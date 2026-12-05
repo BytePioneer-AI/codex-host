@@ -155,11 +155,32 @@ function roomUpdatedAtMs(room: GroupRoom): number {
 
 function isUnsupportedGroupMethodError(error: unknown): boolean {
   if (typeof error === "object" && error !== null) {
-    const code = "code" in error ? (error as { code?: unknown }).code : undefined;
-    if (code === -32601 || code === "rpc/method-not-found") return true;
+    const record = error as { code?: unknown; details?: unknown };
+    const code = record.code;
+    if (
+      code === -32601 ||
+      code === "rpc/method-not-found" ||
+      code === "gateway/not-found" ||
+      code === "host/method-unavailable"
+    ) {
+      return true;
+    }
+    if (typeof record.details === "object" && record.details !== null) {
+      const details = record.details as { hostCode?: unknown; code?: unknown };
+      if (
+        details.hostCode === -32601 ||
+        details.hostCode === "gateway/not-found" ||
+        details.code === "gateway/not-found" ||
+        details.code === "rpc/method-not-found"
+      ) {
+        return true;
+      }
+    }
   }
   const message = error instanceof Error ? error.message : String(error);
-  return /unknown group room method|method is not available|method not found/iu.test(message);
+  return /unknown group room method|method is not available|method not found|no handler for/iu.test(
+    message,
+  );
 }
 
 export interface WebGroupsOptions {

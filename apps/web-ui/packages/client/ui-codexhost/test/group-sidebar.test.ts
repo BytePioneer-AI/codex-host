@@ -1098,5 +1098,50 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       { method: "codexhost/groups/stop", args: { roomId: baseRoom.roomId } },
       { method: "codexhost/groups/update", args: { roomId: baseRoom.roomId, relayPaused: true } },
     ]);
+
+    // Legacy v0.35.1 gateway/not-found envelope also falls back to relayPaused: true.
+    const gatewayCalls: string[] = [];
+    setGroupRpcTransport(async <T>(method: string) => {
+      gatewayCalls.push(method);
+      if (method === "codexhost/groups/stop") {
+        throw new GroupRequestError(
+          "codexhost: no handler for codexhost/groups/stop",
+          "gateway/not-found",
+        );
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: { ...baseRoom, relayPaused: true } } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const gatewayStore = makeStore();
+    const gatewayStopped = await gatewayStore.stopRoom(baseRoom.roomId);
+    expect(gatewayStopped.relayPaused).toBe(true);
+    expect(gatewayCalls).toEqual(["codexhost/groups/stop", "codexhost/groups/update"]);
+    expect(gatewayStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBeUndefined();
+
+    // Real stop failure (e.g. HTTP 500 or remote offline) does NOT fall back, records stopErrorByRoom,
+    // and clears once a subsequent retry succeeds.
+    let shouldFail = true;
+    const retryCalls: string[] = [];
+    setGroupRpcTransport(async <T>(method: string) => {
+      retryCalls.push(method);
+      if (method === "codexhost/groups/stop") {
+        if (shouldFail) throw new GroupRequestError("HTTP 500", "http");
+        return {
+          room: { ...baseRoom, relayPaused: true },
+          clearedPendingMemberIds: [],
+        } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const failingStore = makeStore();
+    await expect(failingStore.stopRoom(baseRoom.roomId)).rejects.toThrow("HTTP 500");
+    expect(retryCalls).toEqual(["codexhost/groups/stop"]);
+    expect(failingStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBe("HTTP 500");
+
+    shouldFail = false;
+    await failingStore.stopRoom(baseRoom.roomId);
+    expect(failingStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBeUndefined();
   });
 });

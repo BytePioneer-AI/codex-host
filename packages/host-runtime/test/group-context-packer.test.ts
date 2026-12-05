@@ -425,6 +425,63 @@ it("clips oversized senderName in overall-budget fallback when long memory fills
   expect(packed.unreadMessageCount).toBe(1);
   expect(packed.packedMessageCount).toBe(1);
   expect(packed.context).toContain('<msg seq="5"');
-  expect(packed.context).toContain("[truncated]");
+  expect(packed.context).toContain("[truncated");
+  expect(packed.context).toContain(`group read ${room.roomId} --from 5 --to 5 --format text`);
   expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("preserves attachment lines and hints --format json when truncating oversized messages with attachments", () => {
+  const self = groupMember("a", { displayName: "A", lastRosterVersion: 1 });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other]);
+  const longText = "detailed-log-line ".repeat(400); // > 7 KiB
+  const messages = [
+    groupMessage(room.roomId, 9, longText, {
+      senderType: "user",
+      attachments: [
+        {
+          attachmentId: "web-file:att-file-1/report.pdf",
+          kind: "file",
+          name: "report.pdf",
+          path: "/tmp/uploads/report.pdf",
+          bytes: 2048,
+        },
+        {
+          attachmentId: "web-img:att-img-1/screen.png",
+          kind: "image",
+          name: "screen.png",
+          path: "/tmp/uploads/screen.png",
+          bytes: 512,
+        },
+      ],
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages);
+  const msgMatch = packed.context.match(/<msg seq="9"[\s\S]*?<\/msg>\n/);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain(`group read ${room.roomId} --from 9 --to 9 --format json`);
+  expect(msgMatch![0]).toContain(
+    "[file: report.pdf path=&quot;/tmp/uploads/report.pdf&quot; bytes=&quot;2048&quot;]",
+  );
+  expect(msgMatch![0]).toContain("[image: screen.png path=&quot;/tmp/uploads/screen.png&quot;]");
+  expect(packed.imagePaths).toEqual(["/tmp/uploads/screen.png"]);
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Also verify overall-budget fallback retains the targeted --format json hint and attachment path.
+  const tightRoom = groupRoom([self, other], { memoryVersion: 2 });
+  const tightPacked = packGroupContextWithImages(tightRoom, self, messages, {
+    memory: { version: 2, content: "M".repeat(15_000) },
+    includeMemory: true,
+  });
+  expect(tightPacked.packedMessageCount).toBe(1);
+  expect(tightPacked.context).toContain(
+    `group read ${tightRoom.roomId} --from 9 --to 9 --format json`,
+  );
+  expect(tightPacked.context).toContain("report.pdf");
+  expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
 });

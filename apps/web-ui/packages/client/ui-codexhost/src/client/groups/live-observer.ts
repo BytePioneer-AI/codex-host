@@ -380,7 +380,9 @@ export class GroupLiveObserver {
               slot.suppressGrace = false;
               slot.hasSeenOpenTurn = false;
               slot.lastOpenActivity = null;
-              slot.turnEpoch += 1;
+              if (turnInfo.closed) {
+                slot.turnEpoch += 1;
+              }
               slot.settledTurnKey = turnInfo.turnKey;
               slot.settledHidden = slot.pendingKind === undefined;
               messageSettledCurrentTurn = true;

@@ -2819,7 +2819,7 @@ it("stops a room by pausing relays, clearing both hop-0 and hop>0 pending wakes,
 });
 
 it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb fan-out amplification", async () => {
-  const { create, post, read, started, answer } = await setup();
+  const { fixture, create, post, read, started, answer } = await setup();
   const {
     roomId,
     members: [a, b, c, d],
@@ -2860,9 +2860,18 @@ it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb 
 
   // @c finishes after the breaker tripped and tries to mention @d: must stay blocked.
   await answer(cTurn, 2, `${formatGroupMemberMentionLink("d", d!.memberId)} late relay`);
+  await vi.waitFor(async () => {
+    const messages = await read(roomId);
+    expect(
+      messages.some((m) => m.senderMemberId === c!.memberId && m.content.includes("late relay")),
+    ).toBe(true);
+  });
   await new Promise((resolve) => setTimeout(resolve, 50));
   const messages = await read(roomId);
   expect(messages.some((m) => m.senderMemberId === d!.memberId)).toBe(false);
+  const dSnapshot = await fixture.adapter.sessions[3]!.readSnapshot();
+  if (!dSnapshot.ok) throw new Error(dSnapshot.error.message);
+  expect(dSnapshot.value.turns).toHaveLength(0);
 });
 
 it("suppresses relays to blocked teammates, skips zero-unread wakes, and warns on superseded busy wakes", async () => {
@@ -4729,3 +4738,454 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     rmSync(baseTmp, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("preserves memberId identity during CLI/turn dedup, serializes dedup inside room lock, protects active relay budgets from eviction, preserves wakes on failed stop/update saves, and rechecks isBlocked at claimWake", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const blockedThreads = new Set<string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let beforeClaimWake: ((threadId: string) => void | Promise<void>) | undefined;
+  let onDelivered: (() => void) | undefined;
+  let failNextSave: string | null = null;
+  let holdNextCliSave: (() => void) | undefined;
+  let cliSaveEntered: (() => void) | undefined;
+
+  const rawStore = fixture.mappingStore;
+  const memoryRooms = new Map<string, Parameters<typeof rawStore.saveGroupRoom>[0]>();
+  const memoryMessages = new Map<
+    string,
+    Array<Parameters<typeof rawStore.appendGroupMessage>[0]>
+  >();
+  let memoryOnlyRoomId: string | null = null;
+  const wrappedStore = {
+    listGroupRooms: async () => {
+      const diskRooms = await rawStore.listGroupRooms();
+      return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
+    },
+    getGroupRoom: async (roomId: string) => {
+      const mem = memoryRooms.get(roomId);
+      if (mem) return structuredClone(mem);
+      return rawStore.getGroupRoom(roomId);
+    },
+    saveGroupRoom: async (room: Parameters<typeof rawStore.saveGroupRoom>[0]) => {
+      if (failNextSave !== null) {
+        const message = failNextSave;
+        failNextSave = null;
+        throw new Error(message);
+      }
+      if (holdNextCliSave !== undefined) {
+        const release = holdNextCliSave;
+        holdNextCliSave = undefined;
+        cliSaveEntered?.();
+        cliSaveEntered = undefined;
+        await new Promise<void>((resolve) => {
+          holdNextCliSave = () => {
+            release();
+            resolve();
+          };
+        });
+      }
+      if (room.roomId === memoryOnlyRoomId || memoryRooms.has(room.roomId)) {
+        const cloned = structuredClone(room);
+        memoryRooms.set(room.roomId, cloned);
+        return structuredClone(cloned);
+      }
+      return rawStore.saveGroupRoom(room);
+    },
+    deleteGroupRoom: async (roomId: string) => {
+      if (memoryRooms.delete(roomId)) {
+        memoryMessages.delete(roomId);
+        return true;
+      }
+      return rawStore.deleteGroupRoom(roomId);
+    },
+    appendGroupMessage: async (msg: Parameters<typeof rawStore.appendGroupMessage>[0]) => {
+      if (msg.roomId === memoryOnlyRoomId || memoryRooms.has(msg.roomId)) {
+        const list = memoryMessages.get(msg.roomId) ?? [];
+        const cloned = structuredClone(msg);
+        list.push(cloned);
+        memoryMessages.set(msg.roomId, list);
+        return structuredClone(cloned);
+      }
+      return rawStore.appendGroupMessage(msg);
+    },
+    readGroupMessages: async (
+      roomId: string,
+      opts?: Parameters<typeof rawStore.readGroupMessages>[1],
+    ) => {
+      if (roomId === memoryOnlyRoomId || memoryRooms.has(roomId)) {
+        const list = memoryMessages.get(roomId) ?? [];
+        const filtered = list.filter((m) => {
+          if (opts?.fromSeq !== undefined && m.seq < opts.fromSeq) return false;
+          if (opts?.toSeq !== undefined && m.seq > opts.toSeq) return false;
+          if (opts?.beforeSeq !== undefined && m.seq >= opts.beforeSeq) return false;
+          return true;
+        });
+        const sliced = opts?.limit !== undefined ? filtered.slice(-opts.limit) : filtered;
+        return {
+          messages: sliced.map((m) => structuredClone(m)),
+          hasMore: sliced.length < filtered.length,
+        };
+      }
+      return rawStore.readGroupMessages(roomId, opts);
+    },
+    readGroupMemory: rawStore.readGroupMemory.bind(rawStore),
+    writeGroupMemory: rawStore.writeGroupMemory.bind(rawStore),
+  };
+
+  const host = new GroupRoomHost({
+    store: wrappedStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-guard-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      await beforeClaimWake?.(threadId);
+      if (!claimWake()) return null;
+      const turnId = `turn-guard-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      onDelivered?.();
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    isBlocked: (threadId) => blockedThreads.has(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    // 1. Rename collision: CLI posts @Alice (member B), then B renames to Bob and C renames to Alice;
+    // turn completion mentioning @Alice now resolves to member C and must NOT be falsely deduplicated.
+    const { room: renameRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Alice" },
+        { kind: "harness", harnessId: "pi", handle: "c", displayName: "Charlie" },
+      ],
+    });
+    const [a, b, c] = renameRoom.members;
+    await host.post({
+      roomId: renameRoom.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const aTurn = delivered[0]!.turnId;
+
+    await host.postFromCli(
+      { roomId: renameRoom.roomId, content: "@Alice please check" },
+      [],
+      a!.threadId,
+    );
+    await host.updateMember({
+      roomId: renameRoom.roomId,
+      memberId: b!.memberId,
+      displayName: "Bob",
+    });
+    await host.updateMember({
+      roomId: renameRoom.roomId,
+      memberId: c!.memberId,
+      displayName: "Alice",
+    });
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn, () => "@Alice please check");
+    await vi.waitFor(async () => {
+      const msgs = (await host.read({ roomId: renameRoom.roomId })).messages;
+      expect(msgs.filter((m) => m.senderMemberId === a!.memberId)).toHaveLength(2);
+    });
+    const renameMsgs = (await host.read({ roomId: renameRoom.roomId })).messages.filter(
+      (m) => m.senderMemberId === a!.memberId,
+    );
+    expect(renameMsgs[0]!.mentionedMemberIds).toEqual([b!.memberId]);
+    expect(renameMsgs[1]!.mentionedMemberIds).toEqual([c!.memberId]);
+
+    // Clean up active turns for b & c before next scenario.
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(3));
+    for (const m of [b!, c!]) {
+      const t = activeTurns.get(m.threadId);
+      activeTurns.delete(m.threadId);
+      if (t) host.turnCompleted(m.threadId, t, () => GROUP_NO_REPLY_MARKER);
+    }
+
+    // 2. Concurrent CLI post & turnCompleted race: dedup runs inside the room lock so duplicates are prevented.
+    const { room: raceRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "r1", displayName: "Racer" }],
+    });
+    const [r1] = raceRoom.members;
+    const beforeRaceCount = delivered.length;
+    await host.post({
+      roomId: raceRoom.roomId,
+      content: `${formatGroupMemberMentionLink("Racer", r1!.memberId)} race`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeRaceCount + 1));
+    const raceTurn = delivered.at(-1)!.turnId;
+
+    let enteredResolve!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    cliSaveEntered = enteredResolve;
+    holdNextCliSave = () => {};
+    const cliPostPromise = host.postFromCli(
+      { roomId: raceRoom.roomId, content: "Exact same update" },
+      [],
+      r1!.threadId,
+    );
+    await enteredPromise;
+    // Turn finishes while CLI post is still holding the room lock inside saveGroupRoom.
+    activeTurns.delete(r1!.threadId);
+    host.turnCompleted(r1!.threadId, raceTurn, () => "Exact same update");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const releaseCliSave = holdNextCliSave!;
+    holdNextCliSave = undefined;
+    releaseCliSave();
+    await cliPostPromise;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const raceMsgs = (await host.read({ roomId: raceRoom.roomId })).messages.filter(
+      (m) => m.senderMemberId === r1!.memberId,
+    );
+    expect(raceMsgs).toHaveLength(1);
+
+    // 3. stop() and update({ relayPaused: true }) persistence failures must not drop queued wakes.
+    const { room: saveFailRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "s1", displayName: "S1" },
+        { kind: "harness", harnessId: "pi", handle: "s2", displayName: "S2" },
+      ],
+    });
+    const [s1, s2] = saveFailRoom.members;
+    activeTurns.set(s1!.threadId, "busy-s1");
+    await host.post({
+      roomId: saveFailRoom.roomId,
+      content: `${formatGroupMemberMentionLink("S1", s1!.memberId)} queued task`,
+    });
+    failNextSave = "disk full on stop";
+    await expect(host.stop({ roomId: saveFailRoom.roomId })).rejects.toThrow("disk full on stop");
+    const afterFailedStopRoom = (await host.get({ roomId: saveFailRoom.roomId })).room!;
+    expect(afterFailedStopRoom.relayPaused).toBe(false);
+
+    // Also test failed update({ relayPaused: true }) with a queued relay wake.
+    activeTurns.set(s2!.threadId, "busy-s2");
+    failNextSave = "disk full on update";
+    await expect(host.update({ roomId: saveFailRoom.roomId, relayPaused: true })).rejects.toThrow(
+      "disk full on update",
+    );
+
+    // Releasing s1 must still deliver the preserved queued wake because stop() did not persist.
+    const beforeRelease = delivered.length;
+    activeTurns.delete(s1!.threadId);
+    host.threadIdle(s1!.threadId);
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeRelease + 1));
+    expect(delivered.at(-1)!.threadId).toBe(s1!.threadId);
+    expect(delivered.at(-1)!.context).toContain("queued task");
+    activeTurns.delete(s1!.threadId);
+    host.turnCompleted(s1!.threadId, delivered.at(-1)!.turnId, () => GROUP_NO_REPLY_MARKER);
+    activeTurns.delete(s2!.threadId);
+
+    // 4. claimWake() rechecks isBlocked for hop > 0 relays right at the send boundary.
+    const { room: claimBlockRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "cb1", displayName: "CB1" },
+        { kind: "harness", harnessId: "pi", handle: "cb2", displayName: "CB2" },
+      ],
+    });
+    const [cb1, cb2] = claimBlockRoom.members;
+    const beforeCb = delivered.length;
+    await host.post({
+      roomId: claimBlockRoom.roomId,
+      content: `${formatGroupMemberMentionLink("CB1", cb1!.memberId)} kick off`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeCb + 1));
+    const cb1Turn = delivered.at(-1)!.turnId;
+    beforeClaimWake = (tid) => {
+      if (tid === cb2!.threadId) blockedThreads.add(tid);
+    };
+    activeTurns.delete(cb1!.threadId);
+    host.turnCompleted(
+      cb1!.threadId,
+      cb1Turn,
+      () => `${formatGroupMemberMentionLink("CB2", cb2!.memberId)} handoff`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(delivered.some((d) => d.threadId === cb2!.threadId)).toBe(false);
+    beforeClaimWake = undefined;
+    blockedThreads.delete(cb2!.threadId);
+
+    // 5. >512 relay budget rounds must never evict a budget key still referenced by an active flight.
+    const { room: budgetRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 2,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "b1", displayName: "B1" },
+        { kind: "harness", harnessId: "pi", handle: "b2", displayName: "B2" },
+        { kind: "harness", harnessId: "pi", handle: "b3", displayName: "B3" },
+      ],
+    });
+    const [b1, b2, b3] = budgetRoom.members;
+    const beforeBudget = delivered.length;
+    await host.post({
+      roomId: budgetRoom.roomId,
+      content: `${formatGroupMemberMentionLink("B1", b1!.memberId)} start protected epoch`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeBudget + 1));
+    const b1Turn = delivered.at(-1)!.turnId;
+    // B1 wakes B2 (uses 1 of 2 relay wakes in epoch 1). B2 stays active in flight!
+    activeTurns.delete(b1!.threadId);
+    host.turnCompleted(
+      b1!.threadId,
+      b1Turn,
+      () => `${formatGroupMemberMentionLink("B2", b2!.memberId)} step 1`,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeBudget + 2));
+    const b2Turn = delivered.at(-1)!.turnId;
+
+    // Generate >512 distinct budget keys in another room (backed in memory for fast LRU churn).
+    const { room: churnRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 2,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "c1", displayName: "C1" },
+        { kind: "harness", harnessId: "pi", handle: "c2", displayName: "C2" },
+      ],
+    });
+    memoryOnlyRoomId = churnRoom.roomId;
+    memoryRooms.set(churnRoom.roomId, structuredClone(churnRoom));
+    memoryMessages.set(churnRoom.roomId, []);
+    const [c1, c2] = churnRoom.members;
+    activeTurns.set(c1!.threadId, "churn-turn");
+    for (let i = 0; i < 520; i++) {
+      await host.post({ roomId: churnRoom.roomId, content: `epoch ${i}` });
+      const beforeChurn = delivered.length;
+      const deliveredNext = new Promise<void>((resolve) => {
+        onDelivered = () => {
+          if (delivered.length >= beforeChurn + 1) {
+            onDelivered = undefined;
+            resolve();
+          }
+        };
+      });
+      await host.postFromCli(
+        {
+          roomId: churnRoom.roomId,
+          content: `${formatGroupMemberMentionLink("C2", c2!.memberId)} ping ${i}`,
+        },
+        [],
+        c1!.threadId,
+      );
+      if (delivered.length < beforeChurn + 1) await deliveredNext;
+      onDelivered = undefined;
+      const c2Turn = delivered.at(-1)!.turnId;
+      activeTurns.delete(c2!.threadId);
+      host.turnCompleted(c2!.threadId, c2Turn, () => GROUP_NO_REPLY_MARKER);
+    }
+
+    // Now B2 tries to fan out to both B1 and B3 (+2 new wakes -> 1 + 2 = 3 > maxAgentHops 2).
+    // Because B2's active flight budget key was protected from eviction, the breaker MUST trip!
+    activeTurns.delete(b2!.threadId);
+    host.turnCompleted(
+      b2!.threadId,
+      b2Turn,
+      () =>
+        `${formatGroupMemberMentionLink("B1", b1!.memberId)} ${formatGroupMemberMentionLink("B3", b3!.memberId)} exceed budget`,
+    );
+    await vi.waitFor(async () => {
+      const msgs = (await host.read({ roomId: budgetRoom.roomId })).messages;
+      expect(
+        msgs.some((m) => m.senderType === "system" && m.content.includes("2-wake limit")),
+      ).toBe(true);
+    });
+    expect(delivered.some((d) => d.threadId === b3!.threadId)).toBe(false);
+  } finally {
+    host.close();
+  }
+}, 30_000);
+
+it("treats pending official Codex approval requests as blocked in standard Desktop mode and clears after resolution", async () => {
+  const { fixture, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+
+  const creating = create([
+    { kind: "harness", harnessId: "pi", handle: "pi1", displayName: "Pi" },
+    {
+      kind: "existing",
+      threadId: "official-approval-thread",
+      handle: "codex1",
+      displayName: "Codex",
+    },
+  ]);
+  await nativeReply("thread/read", {
+    thread: { id: "official-approval-thread", preview: "existing", cwd: "/synthetic" },
+  });
+  const room = await creating;
+  const [piMember, codexMember] = room.members;
+
+  // Native official process sends a commandExecution approval request for Codex's thread.
+  writeRequest(fixture.official.stdout, {
+    id: 777,
+    method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: codexMember!.threadId,
+      turnId: "official-turn-1",
+      command: "rm -rf /tmp/demo",
+    },
+  });
+  const forwardedApproval = await fixture.collector.waitFor(
+    (msg) => msg.method === "item/commandExecution/requestApproval",
+  );
+  const forwardedApprovalId = requiredMessageId(forwardedApproval);
+
+  // Human wakes Pi: Pi's wake envelope should show Codex (blocked) in <activity>,
+  // and Pi's @Codex auto-relay must be suppressed while the approval is pending.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember!.memberId)} check codex`);
+  const piTurn1 = await started(piMember!.threadId);
+  await answer(
+    piTurn1,
+    0,
+    `${formatGroupMemberMentionLink("Codex", codexMember!.memberId)} please run`,
+  );
+  const piSnap1 = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!piSnap1.ok) throw new Error(piSnap1.error.message);
+  expect(piSnap1.value.turns[0]?.input[0]?.text ?? "").toContain(
+    "<activity>busy: Codex (blocked)</activity>",
+  );
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs.some((m) => m.content.includes("please run"))).toBe(true);
+  });
+  // Verify no native turn/start was dispatched to Codex while blocked.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(fixture.official.stdin.readableLength).toBe(0);
+
+  // Desktop replies to the official approval request -> Codex is no longer blocked.
+  writeRequest(fixture.desktopInput, {
+    id: forwardedApprovalId,
+    result: { decision: "accept" },
+  });
+  const forwardedReply = await readJsonLine(fixture.official.stdin);
+  expect(forwardedReply).toEqual({ id: 777, result: { decision: "accept" } });
+
+  // Now a new Pi turn mentioning Codex wakes Codex normally (no longer listed as blocked).
+  await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember!.memberId)} try again`);
+  const piTurn2 = await started(piMember!.threadId, piTurn1);
+  await answer(
+    piTurn2,
+    0,
+    `${formatGroupMemberMentionLink("Codex", codexMember!.memberId)} now unblocked`,
+  );
+  const piSnap2 = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!piSnap2.ok) throw new Error(piSnap2.error.message);
+  expect(piSnap2.value.turns.at(-1)?.input[0]?.text ?? "").not.toContain("Codex (blocked)");
+  // Codex's native thread should now receive thread/resume (first step of starting an official group turn).
+  const nextOfficialReq = await readJsonLine(fixture.official.stdin);
+  expect(["thread/resume", "turn/start"]).toContain(nextOfficialReq.method);
+});

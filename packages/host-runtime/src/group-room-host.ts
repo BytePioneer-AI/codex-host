@@ -9,9 +9,10 @@ import {
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isGroupNoReply,
+  maskGroupMentionCode,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
-  stripGroupMentionLinks,
+  splitGroupMentionSegments,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -122,8 +123,43 @@ const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${thread
 const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) =>
   `${roomId}:${relayGeneration}:${epoch}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
-const normalizeComparableGroupText = (text: string) =>
-  stripGroupMentionLinks(text).replace(/\r\n?/gu, "\n").trim();
+function normalizeComparableGroupText(
+  text: string,
+  members: readonly GroupMember[],
+  senderMemberId?: string,
+): string {
+  const canonical = canonicalizeAgentGroupMentions(text, members, senderMemberId);
+  const byMemberId = new Set<string>();
+  const byHandle = new Map<string, string>();
+  for (const member of members) {
+    if (member.status === "removed") continue;
+    byMemberId.add(member.memberId);
+    const handle = member.handle.trim().toLowerCase();
+    if (handle.length > 0) byHandle.set(handle, member.memberId);
+  }
+  for (const member of members) {
+    if (member.status !== "removed") continue;
+    byMemberId.add(member.memberId);
+    const handle = member.handle.trim().toLowerCase();
+    if (handle.length > 0 && !byHandle.has(handle)) byHandle.set(handle, member.memberId);
+  }
+  let normalized = "";
+  let offset = 0;
+  for (const segment of splitGroupMentionSegments(maskGroupMentionCode(canonical))) {
+    if (segment.kind === "mention") {
+      const target = segment.target.trim();
+      const resolved = byMemberId.has(target)
+        ? target
+        : (byHandle.get(target.toLowerCase()) ?? target);
+      normalized += `\0mention:${resolved}\0`;
+      offset += segment.raw.length;
+    } else {
+      normalized += canonical.slice(offset, offset + segment.text.length);
+      offset += segment.text.length;
+    }
+  }
+  return normalized.replace(/\r\n?/gu, "\n").trim();
+}
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -132,6 +168,8 @@ export class GroupRoomHost {
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
   readonly #handoffPausedThreads = new Set<string>();
+  readonly #stoppingRooms = new Set<string>();
+  readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
@@ -156,6 +194,8 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#handoffPausedThreads.clear();
+    this.#stoppingRooms.clear();
+    this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
     this.#stopGenerations.clear();
     this.#relayBudgets.clear();
@@ -344,13 +384,41 @@ export class GroupRoomHost {
     }
   }
 
+  #activeRelayBudgetKeys(): Set<string> {
+    const active = new Set<string>();
+    for (const flight of this.#flights.values()) {
+      active.add(
+        relayBudgetKey(flight.wake.roomId, flight.wake.relayGeneration, flight.wake.epoch),
+      );
+    }
+    for (const wakes of this.#pending.values()) {
+      for (const wake of wakes.values()) {
+        active.add(relayBudgetKey(wake.roomId, wake.relayGeneration, wake.epoch));
+      }
+    }
+    return active;
+  }
+
   #recordRelayBudget(key: string, used: number): void {
     this.#relayBudgets.delete(key);
     this.#relayBudgets.set(key, used);
-    while (this.#relayBudgets.size > MAX_RELAY_BUDGET_ENTRIES) {
-      const oldest = this.#relayBudgets.keys().next().value;
-      if (oldest === undefined) break;
+    if (this.#relayBudgets.size <= MAX_RELAY_BUDGET_ENTRIES) return;
+    const activeKeys = this.#activeRelayBudgetKeys();
+    for (const oldest of this.#relayBudgets.keys()) {
+      if (this.#relayBudgets.size <= MAX_RELAY_BUDGET_ENTRIES) break;
+      if (oldest === key || activeKeys.has(oldest)) continue;
       this.#relayBudgets.delete(oldest);
+    }
+  }
+
+  #wakeRoomPendingThreads(roomId: string): void {
+    for (const [threadId, wakes] of this.#pending) {
+      for (const wake of wakes.values()) {
+        if (wake.roomId === roomId) {
+          this.threadIdle(threadId);
+          break;
+        }
+      }
     }
   }
 
@@ -740,19 +808,32 @@ export class GroupRoomHost {
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
       const maxAgentHops = resolveGroupMaxAgentHops(room);
-      if (patch.relayPaused === true || patch.allowAgentMentions === false) {
+      const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
+      if (interruptsRelays) this.#pausingRelayRooms.add(roomId);
+      let saved: GroupRoom;
+      try {
+        saved = await this.#save(room);
+      } catch (error) {
+        if (interruptsRelays) {
+          this.#pausingRelayRooms.delete(roomId);
+          this.#wakeRoomPendingThreads(roomId);
+        }
+        throw error;
+      }
+      if (interruptsRelays) {
         this.#interruptRelays(roomId);
+        this.#pausingRelayRooms.delete(roomId);
       } else {
         this.#clearPending(
           roomId,
           (wake) =>
             wake.hop > 0 &&
-            (room.relayPaused ||
-              !room.allowAgentMentions ||
+            (saved.relayPaused ||
+              !saved.allowAgentMentions ||
               (maxAgentHops > 0 && wake.hop > maxAgentHops)),
         );
       }
-      return { room: await this.#save(room) };
+      return { room: saved };
     });
   }
 
@@ -763,6 +844,16 @@ export class GroupRoomHost {
   stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
+      this.#stoppingRooms.add(roomId);
+      room.relayPaused = true;
+      let saved: GroupRoom;
+      try {
+        saved = await this.#save(room);
+      } catch (error) {
+        this.#stoppingRooms.delete(roomId);
+        this.#wakeRoomPendingThreads(roomId);
+        throw error;
+      }
       const clearedMemberIds = new Set<string>();
       this.#stopGenerations.set(roomId, this.#stopGeneration(roomId) + 1);
       this.#relayGenerations.set(roomId, this.#relayGeneration(roomId) + 1);
@@ -771,8 +862,7 @@ export class GroupRoomHost {
         clearedMemberIds.add(wake.memberId);
         return true;
       });
-      room.relayPaused = true;
-      const saved = await this.#save(room);
+      this.#stoppingRooms.delete(roomId);
       return {
         room: saved,
         clearedPendingMemberIds: [...clearedMemberIds],
@@ -1503,15 +1593,23 @@ export class GroupRoomHost {
       );
       if (actualNewTargets.length > remainingBudget) {
         targets = [];
-        this.#interruptRelays(room.roomId);
+        this.#pausingRelayRooms.add(room.roomId);
         room.relayPaused = true;
-        await this.#append(room, {
-          senderType: "system",
-          content: `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${currentUsed} used, ${actualNewTargets.length} requested). Waiting for human input.`,
-          mentionedMemberIds: [],
-          hopCount: hop,
-        });
-        saved = await this.#save(room);
+        try {
+          await this.#append(room, {
+            senderType: "system",
+            content: `Automatic relay reached the ${maxAgentHops}-wake limit for this round (${currentUsed} used, ${actualNewTargets.length} requested). Waiting for human input.`,
+            mentionedMemberIds: [],
+            hopCount: hop,
+          });
+          saved = await this.#save(room);
+          this.#interruptRelays(room.roomId);
+        } catch (error) {
+          this.#pausingRelayRooms.delete(room.roomId);
+          this.#wakeRoomPendingThreads(room.roomId);
+          throw error;
+        }
+        this.#pausingRelayRooms.delete(room.roomId);
       } else if (actualNewTargets.length > 0) {
         this.#recordRelayBudget(budgetKey, currentUsed + actualNewTargets.length);
       }
@@ -1521,7 +1619,9 @@ export class GroupRoomHost {
       wake?.roomId === room.roomId &&
       wake?.memberId === sender?.memberId;
     if (publishOptions?.viaCli && sameFlightRoomAndMember) {
-      matchingFlight.cliPostedContents.push(normalizeComparableGroupText(content));
+      matchingFlight.cliPostedContents.push(
+        normalizeComparableGroupText(content, room.members, sender?.memberId),
+      );
       for (const member of targets) {
         matchingFlight.cliAwakenedMemberIds.add(member.memberId);
       }
@@ -1772,7 +1872,17 @@ export class GroupRoomHost {
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const claimWake = () => {
-        if (this.#closed || this.#handoffPausedThreads.has(threadId) || wakes.get(key) !== wake) {
+        if (
+          this.#closed ||
+          this.#handoffPausedThreads.has(threadId) ||
+          this.#stoppingRooms.has(wake.roomId) ||
+          (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
+          wakes.get(key) !== wake
+        ) {
+          return false;
+        }
+        if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
+          wakes.delete(key);
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -1880,12 +1990,6 @@ export class GroupRoomHost {
     const { roomId, memberId } = flight.wake;
     const content = await finalText();
     if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
-    if (
-      flight.cliPostedContents.length > 0 &&
-      flight.cliPostedContents.includes(normalizeComparableGroupText(content))
-    ) {
-      return;
-    }
     await this.#lock(roomId, async () => {
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
         return;
@@ -1894,18 +1998,25 @@ export class GroupRoomHost {
       const sender = room?.members.find(
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
-      if (room && sender) {
-        await this.#publish(
-          room,
-          { roomId, content },
-          sender,
-          flight,
-          turnId,
-          flight.cliAwakenedMemberIds.size > 0
-            ? { suppressMemberIds: flight.cliAwakenedMemberIds }
-            : undefined,
-        );
+      if (!room || !sender) return;
+      if (
+        flight.cliPostedContents.length > 0 &&
+        flight.cliPostedContents.includes(
+          normalizeComparableGroupText(content, room.members, sender.memberId),
+        )
+      ) {
+        return;
       }
+      await this.#publish(
+        room,
+        { roomId, content },
+        sender,
+        flight,
+        turnId,
+        flight.cliAwakenedMemberIds.size > 0
+          ? { suppressMemberIds: flight.cliAwakenedMemberIds }
+          : undefined,
+      );
     });
   }
 }

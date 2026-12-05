@@ -67,7 +67,6 @@ export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroup
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
-const STOP_ROOM_PRE_CANCEL_BUDGET_MS = 500;
 
 export function GroupChatPage({
   groupStore,
@@ -127,6 +126,8 @@ export function GroupChatPage({
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [stoppingRoomId, setStoppingRoomId] = useState<string | null>(null);
+  const stopRoomAttemptSeqRef = useRef(0);
   const stoppingTimersRef = useRef<Map<string, number>>(new Map());
   const stoppingThreadsRef = useRef<Map<string, string>>(new Map());
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
@@ -349,8 +350,9 @@ export function GroupChatPage({
                   if (expectedTurnKey !== null) {
                     const latestTurn = inspectSessionLatestTurn(ref);
                     if (
-                      latestTurn !== null &&
-                      (latestTurn.closed || latestTurn.turnKey !== expectedTurnKey)
+                      latestTurn === null ||
+                      latestTurn.closed ||
+                      latestTurn.turnKey !== expectedTurnKey
                     ) {
                       return { ok: false as const };
                     }
@@ -404,12 +406,28 @@ export function GroupChatPage({
           })();
         };
 
+  const handleRetryStopRoom = (): void => {
+    const targetRoomId = room.roomId;
+    const attemptSeq = ++stopRoomAttemptSeqRef.current;
+    setStoppingRoomId(targetRoomId);
+    void groupStore
+      .stopRoom(targetRoomId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (stopRoomAttemptSeqRef.current === attemptSeq) {
+          setStoppingRoomId((prev) => (prev === targetRoomId ? null : prev));
+        }
+      });
+  };
+
   const handleStopAll =
     sessions === undefined
       ? undefined
       : (): void => {
           if (handleStopMember === undefined) return;
           const roomAtStart = room.roomId;
+          const roomTitleAtStart = room.title;
+          const attemptSeq = ++stopRoomAttemptSeqRef.current;
           const targetsToCancel = liveTargets
             .filter((target) => !stoppingMemberIds.has(target.member.memberId))
             .map((target) => {
@@ -434,6 +452,7 @@ export function GroupChatPage({
                 probedTurnPromise,
               };
             });
+          setStoppingRoomId(roomAtStart);
           if (targetsToCancel.length > 0) {
             setStoppingMemberIds((prev) => {
               const next = new Set(prev);
@@ -441,45 +460,58 @@ export function GroupChatPage({
               return next;
             });
           }
-          // Pause room relays and clear queued wakes before cancelling active turns so queued
-          // members cannot immediately launch as active turns settle. Simultaneously probe turn
-          // identity for any targets not yet retained by liveObserver (e.g. >6 active members or
-          // pre-history clicks).
-          let preCancelTimer: number | undefined;
-          const stopRoomPromise = groupStore.stopRoom(roomAtStart).catch(() => undefined);
+          // Wait for `codexhost/groups/stop` to settle before cancelling active turns so queued
+          // wakes cannot launch on `threadIdle` before the host pauses relays and clears wakes.
+          // Simultaneously probe turn identity for targets not yet retained by liveObserver.
+          const stopRoomResultPromise = groupStore
+            .stopRoom(roomAtStart)
+            .then(() => ({ ok: true as const }))
+            .catch((error: unknown) => ({
+              ok: false as const,
+              message:
+                error instanceof Error && error.message.trim().length > 0
+                  ? error.message.trim()
+                  : String(error),
+            }));
           const allProbesPromise = Promise.all(
             targetsToCancel.map((target) => target.probedTurnPromise),
           );
-          const probedByMember = new Map<
-            string,
-            { readonly turnKey: string; readonly closed: boolean } | null
-          >();
-          void allProbesPromise.then((results) => {
-            results.forEach((info, index) => {
-              const target = targetsToCancel[index];
-              if (target) probedByMember.set(target.memberId, info);
-            });
-          });
-          void Promise.race([
-            Promise.all([stopRoomPromise, allProbesPromise]),
-            new Promise<void>((resolve) => {
-              preCancelTimer = window.setTimeout(resolve, STOP_ROOM_PRE_CANCEL_BUDGET_MS);
-            }),
-          ])
-            .finally(() => {
-              if (preCancelTimer !== undefined) {
-                window.clearTimeout(preCancelTimer);
-                preCancelTimer = undefined;
+          void Promise.all([stopRoomResultPromise, allProbesPromise]).then(
+            ([stopOutcome, probeResults]) => {
+              if (stopRoomAttemptSeqRef.current === attemptSeq) {
+                setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
               }
-            })
-            .then(() => {
-              for (const target of targetsToCancel) {
-                const probed = probedByMember.get(target.memberId) ?? null;
+              if (!stopOutcome.ok && mountedRoomIdRef.current !== roomAtStart) {
+                groupStore.showNotice(
+                  t("stopRoom.failedNotice", {
+                    title: roomTitleAtStart,
+                    message: stopOutcome.message,
+                  }),
+                );
+              }
+              let skippedUnknownTurnCount = 0;
+              targetsToCancel.forEach((target, index) => {
+                const probed = probeResults[index] ?? null;
                 const probedClosedAtClick =
                   target.stopToken?.turnKey == null && probed?.closed === true;
                 const capturedTurnKey =
                   target.stopToken?.turnKey ??
                   (probed !== null && !probed.closed ? probed.turnKey : null);
+
+                // Never issue an unguarded cancel after an async stopRoom wait when the target's
+                // click-time Turn identity could not be confirmed: a newer Turn may have started.
+                if (capturedTurnKey === null) {
+                  if (!probedClosedAtClick) skippedUnknownTurnCount += 1;
+                  if (mountedRoomIdRef.current === roomAtStart) {
+                    setStoppingMemberIds((prev) => {
+                      if (!prev.has(target.memberId)) return prev;
+                      const next = new Set(prev);
+                      next.delete(target.memberId);
+                      return next;
+                    });
+                  }
+                  return;
+                }
 
                 if (mountedRoomIdRef.current === roomAtStart) {
                   const currentTarget = latestLiveTargetsRef.current.find(
@@ -502,7 +534,6 @@ export function GroupChatPage({
                       target.threadId,
                     );
                     if (
-                      capturedTurnKey !== null &&
                       refreshedToken !== null &&
                       refreshedToken.turnKey !== null &&
                       refreshedToken.turnKey !== capturedTurnKey
@@ -519,7 +550,7 @@ export function GroupChatPage({
                       next.delete(target.memberId);
                       return next;
                     });
-                    continue;
+                    return;
                   }
                   handleStopMember(
                     target.memberId,
@@ -528,32 +559,33 @@ export function GroupChatPage({
                     capturedTurnKey,
                   );
                 } else {
-                  if (probedClosedAtClick) continue;
                   void sessions
                     .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
                       const latestTurn = inspectSessionLatestTurn(ref);
-                      if (capturedTurnKey !== null) {
-                        if (
-                          latestTurn === null ||
-                          latestTurn.closed ||
-                          latestTurn.turnKey !== capturedTurnKey
-                        ) {
-                          return { ok: false as const };
-                        }
-                      } else if (latestTurn !== null && latestTurn.closed) {
+                      if (
+                        latestTurn === null ||
+                        latestTurn.closed ||
+                        latestTurn.turnKey !== capturedTurnKey
+                      ) {
                         return { ok: false as const };
                       }
                       return ref.binding.session.cancel();
                     })
                     .catch(() => undefined);
                 }
+              });
+              if (skippedUnknownTurnCount > 0) {
+                groupStore.showNotice(t("stopRoom.unknownTurnSkipped"));
               }
-            });
+            },
+          );
         };
 
+  const stopRoomError = state.stopErrorByRoom[room.roomId] ?? null;
   const allTargetsStopping =
-    liveTargets.length > 0 &&
-    liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId));
+    stoppingRoomId === room.roomId ||
+    (liveTargets.length > 0 &&
+      liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   const cwdOfThread = (threadId: string): string | undefined =>
     sessionList.byId[threadId as SessionId]?.cwd;
@@ -585,6 +617,35 @@ export function GroupChatPage({
         }
         t={t}
       />
+
+      {stopRoomError !== null && (
+        <div className={css.stopErrorBar} role="alert" data-group-stop-error-banner="true">
+          <div className={css.stopErrorItem}>
+            <div className={css.stopErrorInfo}>
+              <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
+              <span>{t("stopRoom.failed", { message: stopRoomError })}</span>
+            </div>
+            <div className={css.stopErrorActions}>
+              <button
+                type="button"
+                className={css.stopErrorAction}
+                disabled={stoppingRoomId === room.roomId}
+                onClick={handleRetryStopRoom}
+              >
+                {stoppingRoomId === room.roomId ? t("stopRoom.retrying") : t("stopRoom.retry")}
+              </button>
+              <button
+                type="button"
+                className={css.stopErrorDismiss}
+                aria-label={t("stopRoom.dismiss")}
+                onClick={() => groupStore.clearStopError(room.roomId)}
+              >
+                {t("stopRoom.dismiss")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {topNeedsYouItems.length > 0 && (
         <div className={css.needsYouBar} role="region" aria-label={t("needsYou.title")}>

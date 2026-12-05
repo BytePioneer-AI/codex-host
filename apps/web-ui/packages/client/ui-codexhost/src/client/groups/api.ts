@@ -276,7 +276,7 @@ export const groupsApi = {
     return groupCall<GroupsUpdateResult>(GROUPS_UPDATE_METHOD, params);
   },
   stop(params: GroupsStopParams): Promise<GroupsStopResult> {
-    return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params);
+    return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
   },
   delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
     return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);

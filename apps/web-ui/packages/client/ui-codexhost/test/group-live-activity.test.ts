@@ -1189,4 +1189,44 @@ describe("GroupLiveObserver", () => {
 
     observer.dispose();
   });
+
+  it("keeps stop token current when a CLI group message settles the preview of the same still-open turn", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 97_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+    const target = { member: alice, status: "running" as const };
+
+    observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [] });
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 97_100));
+    source.append(liveChunk({ type: "text-delta", index: 0, text: "Working on task…" }));
+
+    const stopToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(stopToken?.turnKey).toMatch(/^\d+:1$/);
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(true);
+
+    // While stopRoom is in flight, the same open turn posts a CLI message that hides the duplicate preview.
+    const cliMsg: GroupMessage = {
+      ...makeAgentMessage("m-alice", 5, "Progress update via CLI"),
+      createdAt: new Date(97_200).toISOString(),
+    };
+    observer.sync({ active: true, roomId: "room-1", targets: [target], messages: [cliMsg] });
+    expect(observer.getSnapshot().entries).toHaveLength(0);
+
+    // Turn 1 is still open -> stopToken must remain current and suppressGrace must still match!
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(true);
+    expect(observer.suppressGrace("m-alice", stopToken!)).toBe(true);
+
+    // Once Turn 1 actually ends and Turn 2 starts, the old token becomes stale.
+    source.append(durable("turn/end", { turn: 1, reason: "completed" }, 97_300));
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(false);
+    source.append(durable("turn/start", { turn: 2 }, 97_400));
+    expect(observer.isMemberStopTokenCurrent(stopToken)).toBe(false);
+
+    observer.dispose();
+  });
 });

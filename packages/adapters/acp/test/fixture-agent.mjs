@@ -6,36 +6,15 @@ const [mode] = process.argv.slice(2);
 const sessionId = "fixture-session";
 const message = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
 
-if (mode === "drain-child") {
-  process.stdout.on("error", () => {});
-  const sendLate = () => {
-    message({
-      method: "session/request_permission",
-      id: "late",
-      params: { sessionId, options: [], toolCall: { toolCallId: "late" } },
-    });
-    message({
-      method: "session/update",
-      params: {
-        sessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: "drained" },
-        },
-      },
-    });
-  };
-  let scheduled = false;
-  const scheduleLate = () => {
-    if (scheduled) return;
-    scheduled = true;
-    clearTimeout(safetyExit);
-    setTimeout(sendLate, 100);
-  };
-  const safetyExit = setTimeout(() => process.exit(0), 5_000);
-  safetyExit.unref();
-  process.once("disconnect", scheduleLate);
-  process.send("ready");
+if (mode === "crash") {
+  // Keep stdio untouched in the leader so Windows never binds the pipe FILE_OBJECT to this
+  // process's IOCP before crash-worker owns stdin/stdout across the leader's exit.
+  const worker = spawn(process.execPath, [import.meta.filename, "crash-worker"], {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    windowsHide: true,
+  });
+  worker.once("message", () => process.exit(23));
+  worker.once("exit", (code) => process.exit(code ?? 0));
 } else if (mode === "stubborn-child") {
   if (process.platform !== "win32") process.on("SIGTERM", () => {});
   setInterval(() => {}, 10_000);
@@ -66,12 +45,37 @@ if (mode === "drain-child") {
         id,
         result: { protocolVersion: 1, _meta: { pid: process.pid, descendant: descendant?.pid } },
       });
-    } else if (method === "session/prompt" && mode === "crash") {
-      const child = spawn(process.execPath, [import.meta.filename, "drain-child"], {
-        stdio: ["ignore", "inherit", "inherit", "ipc"],
-        windowsHide: true,
+    } else if (method === "session/prompt" && mode === "crash-worker") {
+      process.stdout.on("error", () => {});
+      let scheduled = false;
+      const sendLate = () => {
+        message({
+          method: "session/request_permission",
+          id: "late",
+          params: { sessionId, options: [], toolCall: { toolCallId: "late" } },
+        });
+        message({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "drained" },
+            },
+          },
+        });
+      };
+      const safetyExit = setTimeout(() => process.exit(0), 5_000);
+      safetyExit.unref();
+      process.once("disconnect", () => {
+        if (scheduled) return;
+        scheduled = true;
+        clearTimeout(safetyExit);
+        setTimeout(sendLate, 100);
       });
-      child.once("message", () => process.exit(23));
+      lines.close();
+      process.stdin.pause();
+      process.send("exit-now");
     } else if (method === "session/prompt" && mode === "leader-exits-stubborn") {
       process.exit(0);
     }

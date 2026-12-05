@@ -93,6 +93,7 @@ import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { resolveAntigravityExecutable } from "./command.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import {
+  normalizeAntigravityStoredModelRef,
   parseAntigravityModels,
   parseAntigravityAcpModelCatalog,
   readAcpEffectiveModelState,
@@ -804,7 +805,11 @@ export class AntigravitySession implements HarnessSession {
       executionPolicy: this.#options.unattended ? "unattended-full-access" : "default",
       permissionModeId: skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
     };
-    const effective = readAcpEffectiveModelState(this.#configOptions, this.#catalog);
+    const effective = readAcpEffectiveModelState(
+      this.#configOptions,
+      this.#catalog,
+      this.#availableModels,
+    );
     if (!effective.effectiveModel && opened.models?.currentModelId) {
       const current = splitAntigravityModelAndEffort(opened.models.currentModelId);
       effective.effectiveModel = current.modelRef;
@@ -832,7 +837,7 @@ export class AntigravitySession implements HarnessSession {
     this.#state = {
       ...(nativeRef ? { nativeRef } : {}),
       ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
-      ...readAcpEffectiveModelState(config, this.#catalog),
+      ...readAcpEffectiveModelState(config, this.#catalog, this.#availableModels),
     };
     this.#syncUsageModel(true);
   }
@@ -2177,6 +2182,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
+  readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
   readonly sessionImport: AntigravitySessionImport;
   readonly usageStatistics: ReturnType<typeof createAntigravityUsageStatistics>;
   readonly #environment: NodeJS.ProcessEnv;

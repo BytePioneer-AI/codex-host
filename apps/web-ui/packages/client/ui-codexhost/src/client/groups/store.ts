@@ -498,6 +498,8 @@ export class GroupStore {
       const { room } = await groupsApi.update({ roomId, leaderMemberId: nextLeaderId });
       if (this.deletedRoomIds.has(roomId)) return;
       if (!this.store.getSnapshot().rooms.some((item) => item.roomId === roomId)) return;
+      this.listEpoch += 1;
+      this.roomEpoch.set(roomId, (this.roomEpoch.get(roomId) ?? 0) + 1);
       this.upsertRoom(room);
     });
   }

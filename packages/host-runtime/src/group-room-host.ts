@@ -81,6 +81,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 interface Wake {
   roomId: string;
   memberId: string;
+  senderMemberId?: string | undefined;
   epoch: number;
   hop: number;
   relayGeneration: number;
@@ -623,6 +624,7 @@ export class GroupRoomHost {
       room.leaderMemberId = leader.memberId;
       if (room.unmentionedPolicy === "none") {
         room.unmentionedMemberId = leader.memberId;
+        room.leaderSyncedDefaultMember = true;
       }
     }
     validateGroupRoster(room);
@@ -674,6 +676,9 @@ export class GroupRoomHost {
   update({ roomId, ...patch }: GroupsUpdateParams) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
+      const previousLeaderId = room.leaderMemberId;
+      const explicitUnmentionedChange =
+        patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
         if (patch.unmentionedPolicy !== undefined && patch.unmentionedPolicy !== "none") {
           throw invalid('A default member can only be set when unmentionedPolicy is "none"');
@@ -687,23 +692,28 @@ export class GroupRoomHost {
         }
         room.unmentionedPolicy = "none";
         room.unmentionedMemberId = patch.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
       } else if (patch.unmentionedMemberId === null) {
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
         if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
       } else if (patch.unmentionedPolicy !== undefined) {
         room.unmentionedPolicy = patch.unmentionedPolicy;
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
       }
       if (patch.title !== undefined) room.title = patch.title;
-      const previousLeaderId = room.leaderMemberId;
-      const explicitUnmentionedChange =
-        patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.leaderMemberId !== undefined) {
         if (patch.leaderMemberId === null) {
           if (room.leaderMemberId !== undefined) {
-            if (!explicitUnmentionedChange && room.unmentionedMemberId === room.leaderMemberId) {
+            if (
+              !explicitUnmentionedChange &&
+              room.leaderSyncedDefaultMember === true &&
+              room.unmentionedMemberId === room.leaderMemberId
+            ) {
               delete room.unmentionedMemberId;
             }
+            delete room.leaderSyncedDefaultMember;
             delete room.leaderMemberId;
             room.rosterVersion++;
             room.leaderClearedRosterVersion = room.rosterVersion;
@@ -725,13 +735,15 @@ export class GroupRoomHost {
           } else {
             delete room.leaderClearedRosterVersion;
           }
-          if (
-            !explicitUnmentionedChange &&
-            room.unmentionedPolicy === "none" &&
-            (room.unmentionedMemberId === undefined ||
-              room.unmentionedMemberId === previousLeaderId)
-          ) {
-            room.unmentionedMemberId = patch.leaderMemberId;
+          if (!explicitUnmentionedChange && room.unmentionedPolicy === "none") {
+            const canAutoSyncDefault =
+              (previousLeaderId === undefined && room.unmentionedMemberId === undefined) ||
+              (room.leaderSyncedDefaultMember === true &&
+                room.unmentionedMemberId === previousLeaderId);
+            if (canAutoSyncDefault) {
+              room.unmentionedMemberId = patch.leaderMemberId;
+              room.leaderSyncedDefaultMember = true;
+            }
           }
         }
       }
@@ -750,7 +762,8 @@ export class GroupRoomHost {
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
-      const maxAgentHops = resolveGroupMaxAgentHops(room);
+      const saved = await this.#save(room);
+      const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (patch.relayPaused === true || patch.allowAgentMentions === false) {
         this.#interruptRelays(roomId);
       } else {
@@ -758,12 +771,13 @@ export class GroupRoomHost {
           roomId,
           (wake) =>
             wake.hop > 0 &&
-            (room.relayPaused ||
-              !room.allowAgentMentions ||
-              (maxAgentHops > 0 && wake.hop > maxAgentHops)),
+            (saved.relayPaused ||
+              !saved.allowAgentMentions ||
+              (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
+              !this.#relayPermittedByLeader(saved, wake)),
         );
       }
-      return { room: await this.#save(room) };
+      return { room: saved };
     });
   }
 
@@ -819,9 +833,17 @@ export class GroupRoomHost {
       Object.assign(member, normalizedPatch);
       if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
       }
       let clearedLeader = false;
       if (member.status === "removed" && room.leaderMemberId === memberId) {
+        if (
+          room.leaderSyncedDefaultMember === true &&
+          room.unmentionedMemberId === room.leaderMemberId
+        ) {
+          delete room.unmentionedMemberId;
+        }
+        delete room.leaderSyncedDefaultMember;
         delete room.leaderMemberId;
         clearedLeader = true;
       }
@@ -1459,6 +1481,7 @@ export class GroupRoomHost {
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
         memberId: member.memberId,
+        ...(sender ? { senderMemberId: sender.memberId } : {}),
         epoch,
         hop: sender ? hop + 1 : 0,
         relayGeneration,
@@ -1534,6 +1557,11 @@ export class GroupRoomHost {
       });
   }
 
+  #relayPermittedByLeader(room: GroupRoom, wake: Wake): boolean {
+    if (wake.hop === 0 || room.leaderMemberId === undefined) return true;
+    return wake.senderMemberId === room.leaderMemberId || wake.memberId === room.leaderMemberId;
+  }
+
   async #eligible(threadId: string, wake: Wake) {
     const room = await this.options.store.getGroupRoom(wake.roomId);
     const maxAgentHops = room ? resolveGroupMaxAgentHops(room) : 0;
@@ -1543,7 +1571,8 @@ export class GroupRoomHost {
         (!this.#relayValid(room.roomId, wake.relayGeneration) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
-          (maxAgentHops > 0 && wake.hop > maxAgentHops)))
+          (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
+          !this.#relayPermittedByLeader(room, wake)))
     )
       return null;
     const member = room.members.find(

@@ -339,6 +339,19 @@ describe("Group Chat contracts", () => {
       ...room,
       leaderMemberId: memberId,
     });
+    expect(
+      contracts.groupRoomSchema.parse({
+        ...room,
+        leaderMemberId: memberId,
+        unmentionedMemberId: memberId,
+        leaderSyncedDefaultMember: true,
+      }),
+    ).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+      unmentionedMemberId: memberId,
+      leaderSyncedDefaultMember: true,
+    });
   });
 
   it("supports optional hasCommits, hasHeadCommit, and autoInitGitSupported fields in cwd/inspect results", () => {

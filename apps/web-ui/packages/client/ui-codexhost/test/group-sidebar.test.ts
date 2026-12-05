@@ -1362,4 +1362,57 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().pendingLeaderByRoom["room-1"]).toBeUndefined();
     expect(store.store.getSnapshot().leaderErrorByRoom["room-1"]).toBeUndefined();
   });
+
+  it("prevents a slower concurrent refreshRooms snapshot from overwriting a newly saved leader selection", async () => {
+    const room1 = makeRoom("room-1", "Room 1", [
+      { memberId: "m-a", threadId: "t-a" },
+      { memberId: "m-b", threadId: "t-b" },
+    ]);
+    const updatedRoom1: GroupRoom = {
+      ...room1,
+      leaderMemberId: "m-b",
+      unmentionedMemberId: "m-b",
+      leaderSyncedDefaultMember: true,
+      rosterVersion: room1.rosterVersion + 1,
+    };
+    const store = makeGroupStore([room1]);
+
+    let listCallCount = 0;
+    let resolveSlowList: ((value: { rooms: GroupRoom[] }) => void) | undefined;
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/list") {
+        listCallCount += 1;
+        if (listCallCount === 1) {
+          return new Promise((resolve) => {
+            resolveSlowList = resolve as (value: { rooms: GroupRoom[] }) => void;
+          });
+        }
+        return { rooms: [updatedRoom1] } as never;
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: updatedRoom1 } as never;
+      }
+      return {} as never;
+    });
+
+    // 1. Start a slow list refresh while the room still has no leader.
+    const slowListPromise = store.refreshRooms();
+    expect(listCallCount).toBe(1);
+
+    // 2. While the slow refresh is in flight, select leader B and let the update finish first.
+    store.selectRoomLeader("room-1", "m-b");
+    await flush();
+    expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
+
+    // 3. The earlier slow list refresh resolves with stale pre-update room1 -> must NOT roll back
+    // the saved leader selection, and schedules a follow-up refresh to reconcile cleanly.
+    resolveSlowList?.({ rooms: [room1] });
+    await slowListPromise;
+    expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
+    expect(store.store.getSnapshot().rooms[0]?.rosterVersion).toBe(updatedRoom1.rosterVersion);
+
+    await flush();
+    expect(listCallCount).toBe(2);
+    expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
+  });
 });

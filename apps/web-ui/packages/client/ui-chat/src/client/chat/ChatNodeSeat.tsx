@@ -20,12 +20,14 @@ import {
 } from "../contract/turn-process.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
 import { useNearViewport } from "./near-viewport.ts";
-import { useSearchableHidden } from "./searchable-hidden.ts";
+import { isSearchableHiddenSupported, useSearchableHidden } from "./searchable-hidden.ts";
 import { useTurnAnnotations } from "./turn-annotations.ts";
 import css from "./ChatView.module.css";
 
 interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotations"> {
   readonly nodeKey: string;
+  /** Optional node key targeted by an active response-annotation jump so folded process seats auto-expand. */
+  readonly revealNodeKey?: string | undefined;
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore;
   readonly useChatNode: ChatViewSlotProps["useChatNode"];
@@ -246,6 +248,7 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
  */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey,
+  revealNodeKey,
   groupPart,
   nodeStore,
   useChatNode,
@@ -342,10 +345,38 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const compactAnswer =
     processAnswer && foldable && processPresentation.compactAnswer && !processOpen;
   const processHidden = controllerInactive || (foldable && processMember && !processOpen);
+  const searchableHidden = isSearchableHiddenSupported();
+  const [mountedWhileVisible, setMountedWhileVisible] = useState(!processHidden);
+  if (!processHidden && !mountedWhileVisible) {
+    setMountedWhileVisible(true);
+  }
+  const shouldRenderSlot = !processHidden || searchableHidden || mountedWhileVisible;
   const revealProcess = useCallback(() => {
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
+  useLayoutEffect(() => {
+    if (revealNodeKey === nodeKey && foldable && !processOpen) {
+      setOpen(true);
+      return;
+    }
+    if (processHidden && mountedWhileVisible && !searchableHidden) {
+      const element = wrapperRef.current;
+      if (element === null || !element.contains(element.ownerDocument.activeElement)) {
+        setMountedWhileVisible(false);
+      }
+    }
+  }, [
+    foldable,
+    mountedWhileVisible,
+    nodeKey,
+    processHidden,
+    processOpen,
+    revealNodeKey,
+    searchableHidden,
+    setOpen,
+    wrapperRef,
+  ]);
   useNearViewport(wrapperRef, node !== undefined && !processHidden);
   const flowKey =
     routedNode === undefined
@@ -360,7 +391,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   useLayoutEffect(() => {
     const element = wrapperRef.current;
     if (element === null) return;
-    if (!hasRow) {
+    if (!hasRow || !shouldRenderSlot) {
       if (element.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
         element.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
       }
@@ -375,7 +406,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     return () => {
       coordinator.unobserve(element);
     };
-  }, [hasRow, flowKey, nodeKind, wrapperRef]);
+  }, [hasRow, shouldRenderSlot, flowKey, nodeKind, wrapperRef]);
   const [disclosureReset] = useState(() => createSnapshotStore(0));
   // A reply resolves its annotation citations against the message it answers.
   const responseAnnotations = useTurnAnnotations(nodeStore, turn);
@@ -447,17 +478,19 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-turn-process-hidden={processHidden || undefined}
       data-turn-process-answer={compactAnswer || undefined}
     >
-      {renderSlot("conversation.chat.node", routedOwner, {
-        entryKey: routedNode.kind,
-        hookContext,
-        fallback: (
-          <JsonBlock
-            label={t("message.unknownSurface", { type: routedNode.kind })}
-            payload={routedNode.data}
-            truncatedLabel={(total) => t("json.truncated", { total })}
-          />
-        ),
-      })}
+      {shouldRenderSlot
+        ? renderSlot("conversation.chat.node", routedOwner, {
+            entryKey: routedNode.kind,
+            hookContext,
+            fallback: (
+              <JsonBlock
+                label={t("message.unknownSurface", { type: routedNode.kind })}
+                payload={routedNode.data}
+                truncatedLabel={(total) => t("json.truncated", { total })}
+              />
+            ),
+          })
+        : null}
     </div>
   );
 });

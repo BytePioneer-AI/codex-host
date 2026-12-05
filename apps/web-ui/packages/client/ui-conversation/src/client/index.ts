@@ -155,6 +155,7 @@ export type {
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,
+  OriginalImageLease,
   RenderMessageImages,
   UseConversation,
   UseConversationViews,

@@ -604,6 +604,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function officialRequestThreadId(params: JsonObject): string | undefined {
+  if (typeof params.threadId === "string" && params.threadId.length > 0) return params.threadId;
+  const thread = isRecord(params.thread) ? params.thread : undefined;
+  if (thread && typeof thread.id === "string" && thread.id.length > 0) return thread.id;
+  return undefined;
+}
+
 function isUnacceptedSessionBusyError(error: unknown): boolean {
   return (
     (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
@@ -1173,6 +1180,7 @@ export class AppServerHost {
   /** Desktop `thread/delete` requests forwarded to the official runtime, by request ID. */
   #pendingOfficialDeletes = new Map<string | number, string>();
   #pendingOfficialTerminalStatuses = new Map<string, DelegationStartResult["status"]>();
+  #officialThreadOperations = new Map<string, Promise<void>>();
   readonly #officialRateLimits = new AccountRateLimits();
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
@@ -3545,13 +3553,20 @@ export class AppServerHost {
     refresh = true,
     beforeSend?: () => void,
   ): Promise<JsonObject> {
-    if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
-    const options = this.#observedSessionUsage.requestOptions(method, params);
-    return this.#officialRuntime.request(
-      method,
-      options ? { ...params, ...options } : params,
-      beforeSend,
-    );
+    const run = async (): Promise<JsonObject> => {
+      if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
+      const options = this.#observedSessionUsage.requestOptions(method, params);
+      return this.#officialRuntime.request(
+        method,
+        options ? { ...params, ...options } : params,
+        beforeSend,
+      );
+    };
+    const threadId = officialRequestThreadId(params);
+    if (this.#options.externalOnly && threadId) {
+      return this.#runOfficialThreadOperation(threadId, run);
+    }
+    return run();
   }
 
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
@@ -3743,8 +3758,67 @@ export class AppServerHost {
       if (delegation) {
         await this.#repository.setDelegationStatus(delegation.delegationId, status);
       }
+      // Enqueue unsubscribe before waking waiters so a follow-up resume is serialized behind it.
+      if (delegation) void this.#unsubscribeIdleOfficialDelegationThread(params.threadId);
       this.#notifyThreadIdle(params.threadId);
     }
+  }
+
+  /**
+   * Delegated Threads keep the official app-server's exclusive writer lock for as long as they
+   * stay subscribed, which blocks other `codex` processes from archiving or resuming them.
+   * Shared Host only: Desktop shares this official connection, so unsubscribing there would
+   * cut Desktop's observation state. Once a delegated Thread reaches a terminal Turn with
+   * nothing pending and no Web follower, unsubscribe so the official app-server unloads it
+   * and releases the lock. Route the request outside `#requestOfficial` so it can share the
+   * per-Thread queue with later `thread/resume` / `turn/start` without deadlocking, and tell
+   * `NativeClientChannel` so `#resumedThreads` is not left dirty.
+   */
+  #canUnsubscribeIdleOfficialDelegationThread(threadId: string): boolean {
+    if (!this.#options.externalOnly) return false;
+    if (this.#hasLiveActiveOfficialTurn(threadId)) return false;
+    if (this.#pendingOfficialDelegationThreads.has(threadId)) return false;
+    if ([...this.#pendingOfficialTurnStarts.values()].some((p) => p.threadId === threadId))
+      return false;
+    if (this.#pendingDelegationQuestions(threadId).length > 0) return false;
+    if (this.#client.hasNativeClientInterest(threadId)) return false;
+    return true;
+  }
+
+  async #runOfficialThreadOperation<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.#officialThreadOperations.get(threadId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const current = previous.then(
+      () => gate,
+      () => gate,
+    );
+    this.#officialThreadOperations.set(threadId, current);
+    try {
+      await previous;
+      return await operation();
+    } finally {
+      release();
+      if (this.#officialThreadOperations.get(threadId) === current) {
+        this.#officialThreadOperations.delete(threadId);
+      }
+    }
+  }
+
+  async #unsubscribeIdleOfficialDelegationThread(threadId: string): Promise<void> {
+    if (!this.#options.externalOnly) return;
+    await this.#runOfficialThreadOperation(threadId, async () => {
+      if (!this.#canUnsubscribeIdleOfficialDelegationThread(threadId)) return;
+      if (this.#options.externalOnly) await this.#initializeSharedOfficial(false);
+      const response = await this.#officialRuntime
+        .request("thread/unsubscribe", { threadId })
+        .catch(() => undefined);
+      if (response && !isRecord(response.error)) {
+        this.#client.observeNativeThreadUnsubscribed(threadId);
+      }
+    });
   }
 
   #notifyThreadIdle(threadId: string): void {
@@ -4271,9 +4345,11 @@ export class AppServerHost {
     if (!this.#officialRuntimeScope.owner.isTurnCompleted(threadId, turnId)) {
       this.#activeOfficialTurns.set(threadId, turnId);
     }
+    let pendingTerminal: DelegationStartResult["status"] | undefined;
     try {
-      const pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
+      pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId);
       await this.#repository.setDelegationStatus(delegationId, pendingTerminal ?? "running");
+      pendingTerminal = this.#pendingOfficialTerminalStatuses.get(threadId) ?? pendingTerminal;
       this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
       this.clientEvents.changed(threadId, "thread/start");
       if (this.#options.externalOnly && thread) {
@@ -4332,8 +4408,11 @@ export class AppServerHost {
       await this.#requestOfficial("thread/delete", { threadId }).catch(() => undefined);
       throw error;
     } finally {
+      // Re-read after setDelegationStatus: the Turn may have finished during that await.
+      const terminal = this.#pendingOfficialTerminalStatuses.get(threadId) ?? pendingTerminal;
       this.#pendingOfficialDelegationThreads.delete(threadId);
       this.#pendingOfficialTerminalStatuses.delete(threadId);
+      if (terminal) void this.#unsubscribeIdleOfficialDelegationThread(threadId);
     }
   }
 

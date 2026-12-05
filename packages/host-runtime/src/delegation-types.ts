@@ -453,6 +453,29 @@ export interface ThreadWatchListResult {
   watches: ThreadWatchEntry[];
 }
 
+/** `thread unwatch`: stop notifying a Thread, for example when a successor takes over its work. */
+export interface ThreadUnwatchInput {
+  /** Thread whose notifications are removed. */
+  notifyThreadId: string;
+  /** Only the watch on this Thread; otherwise every watch notifying `notifyThreadId`. */
+  threadId?: string;
+}
+
+export interface ThreadUnwatchResult {
+  notifyThreadId: string;
+  threadId?: string;
+  /**
+   * Watches removed, by their state then. `afterDelivery` is a mailbox message the notified
+   * Thread sent with a watch: the message is still delivered, only its watch is removed.
+   */
+  removed: {
+    threadId: string;
+    state: ThreadWatchEntry["state"] | "afterDelivery";
+  }[];
+  /** Notifications already being sent; they cannot be withdrawn. */
+  inFlight: { threadId: string }[];
+}
+
 /**
  * Opt-in, one-shot notifications when a watched Thread stops. Separate from
  * DelegationControlApi so Host sessions keep implementing only the per-Thread
@@ -461,6 +484,7 @@ export interface ThreadWatchListResult {
 export interface DelegationWatchApi {
   watch(input: ThreadWatchInput): Promise<ThreadWatchResult>;
   watches(): Promise<ThreadWatchListResult>;
+  unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult>;
   mail(input: ThreadMailInput): Promise<ThreadSendResult | ThreadSendMailboxResult>;
 }
 
@@ -515,6 +539,8 @@ export type DelegationControlErrorCode =
   | "QUESTION_NOT_PENDING"
   /** The recipient Thread's pending mailbox reached its message or size limit. */
   | "MAILBOX_FULL"
+  /** Optimistic concurrency conflict (e.g. stale expectedVersion when updating shared memory). */
+  | "CONFLICT"
   | "INTERNAL_ERROR";
 
 export class DelegationControlError extends Error {

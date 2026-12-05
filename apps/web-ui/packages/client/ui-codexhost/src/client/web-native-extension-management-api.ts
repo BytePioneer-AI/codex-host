@@ -138,7 +138,20 @@ export function isHostExtensionRevisionConflictError(error: unknown): boolean {
 }
 
 export const hostExtensionsApi = {
-  list: (signal?: AbortSignal) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.list, {}, signal),
+  list: async (signal?: AbortSignal) => {
+    try {
+      return await callHostExtensionsRpc(
+        HOST_EXTENSIONS_RPC.list,
+        { includeOperations: true },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof HostExtensionRpcError && error.code === -32602) {
+        return callHostExtensionsRpc(HOST_EXTENSIONS_RPC.list, {}, signal);
+      }
+      throw error;
+    }
+  },
 
   snapshot: (signal?: AbortSignal) =>
     callHostExtensionsRpc(HOST_EXTENSIONS_RPC.snapshot, {}, signal),
@@ -151,8 +164,21 @@ export const hostExtensionsApi = {
   install: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) =>
     callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params),
 
-  update: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) =>
-    callHostExtensionsRpc(HOST_EXTENSIONS_RPC.update, params),
+  update: async (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) => {
+    try {
+      return await callHostExtensionsRpc(HOST_EXTENSIONS_RPC.update, params);
+    } catch (error) {
+      if (
+        params.expectedVersion !== undefined &&
+        error instanceof HostExtensionRpcError &&
+        error.code === -32602
+      ) {
+        const { expectedVersion: _omitted, ...legacyParams } = params;
+        return callHostExtensionsRpc(HOST_EXTENSIONS_RPC.update, legacyParams);
+      }
+      throw error;
+    }
+  },
 
   enable: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.enable>) =>
     callHostExtensionsRpc(HOST_EXTENSIONS_RPC.enable, params),

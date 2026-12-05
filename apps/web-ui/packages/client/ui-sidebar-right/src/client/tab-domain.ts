@@ -109,20 +109,33 @@ export class TabDomain {
    */
   sync(sessionId: SessionId, layout: LayoutState): void {
     const held = this.session(sessionId);
+    const vanished: Held[] = [];
     for (const [tabId, occurrence] of held) {
       if (layout.tabs[tabId] !== undefined) continue;
       held.delete(tabId);
-      occurrence.controller.abort();
+      vanished.push(occurrence);
     }
+    const toPin: Held[] = [];
     for (const tab of Object.values(layout.tabs)) {
       const occurrence =
         held.get(tab.id) ??
         this.hold(sessionId, tab.id, { address: tab.contentId, params: undefined, revision: 0 });
       const pane = findTabPane(layout, tab.id);
       occurrence.paneId = pane.host === "dock" ? pane.id : undefined;
-      if (occurrence.pinned) continue;
-      occurrence.pinned = true;
-      this.pin(occurrence.navigation.getSnapshot().address, occurrence.signal);
+      if (!occurrence.pinned) {
+        occurrence.pinned = true;
+        toPin.push(occurrence);
+      }
+    }
+    // Notify external abort/pin callbacks only after `held` reconciliation completes so
+    // reentrant closes inside cleanup handlers cannot resurrect closed tabs from a stale snapshot.
+    for (const occurrence of vanished) {
+      occurrence.controller.abort();
+    }
+    for (const occurrence of toPin) {
+      if (!occurrence.signal.aborted) {
+        this.pin(occurrence.navigation.getSnapshot().address, occurrence.signal);
+      }
     }
   }
 

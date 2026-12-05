@@ -10,6 +10,7 @@ import type {
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
+import { useSplitPaneContext } from "../split/context.ts";
 import css from "./ConversationRoot.module.css";
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
@@ -58,6 +59,7 @@ export function ConversationContent(props: ConversationContentProps) {
     useFactorySlot,
   } = props;
   const session = useSession((snapshot) => snapshot);
+  const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
@@ -203,14 +205,11 @@ export function ConversationContent(props: ConversationContentProps) {
     !switchingWorkspace && sessionId !== undefined && session?.openState === "error";
   const sessionUnsupported = sessionLoadFailed && session?.openError?.code === "remote/unsupported";
   const preparingSession =
-    switchingWorkspace ||
-    (!sessionLoadFailed &&
-      (sessionId === undefined || session?.openState !== "open") &&
-      !workspaceRequired);
+    switchingWorkspace || (!sessionLoadFailed && sessionId === undefined && !workspaceRequired);
   const inert =
     switchingWorkspace ||
     sessionId === undefined ||
-    session?.openState !== "open" ||
+    sessionLoadFailed ||
     (hero && workspaceRequired);
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. The no-workspace state wins
@@ -316,6 +315,7 @@ export function ConversationContent(props: ConversationContentProps) {
         editor={referenceEditor}
         useSessions={useSessions}
         t={t}
+        composerOnly={props.variant === "main" && splitContext.splitCapable}
       />
     </div>
   );

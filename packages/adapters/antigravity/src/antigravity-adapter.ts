@@ -93,9 +93,11 @@ import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import { resolveAntigravityExecutable } from "./command.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import {
+  normalizeAntigravityStoredModelRef,
   parseAntigravityModels,
   parseAntigravityAcpModelCatalog,
   readAcpEffectiveModelState,
+  resolveAntigravityAcpModelSelection,
   splitAntigravityModelAndEffort,
 } from "./model-catalog.js";
 import { AntigravityWakeObserver } from "./wake-observer.js";
@@ -397,6 +399,7 @@ export class AntigravitySession implements HarnessSession {
   #unsavedPromptWindows: AntigravityPromptWindow[] = [];
   #promptWindowWrites: Promise<void> = Promise.resolve();
   #toolOwners = new Map<string, ActiveTurn>();
+  #settledToolCallIds = new Set<string>();
   #pending = new Map<string, PendingInteraction>();
   #usage: AntigravitySessionUsageTracker | undefined;
   #usageWork: Promise<void> | undefined;
@@ -714,11 +717,18 @@ export class AntigravitySession implements HarnessSession {
           this.#requested.thinkingOptionId,
         );
         if (!applied.bakedInThinking) {
-          const desiredThinking = this.#resolveThinkingChoice(
-            this.#requested.thinkingOptionId ?? applied.impliedThinking,
-          );
-          if (desiredThinking) {
-            await this.#setConfig("thinking", desiredThinking);
+          if (this.#requested.thinkingOptionId) {
+            const desiredThinking = this.#resolveThinkingChoice(this.#requested.thinkingOptionId);
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
+          } else if (applied.impliedThinking) {
+            await this.#setConfig("thinking", applied.impliedThinking);
+          } else {
+            const desiredThinking = this.#resolveThinkingChoice();
+            if (desiredThinking) {
+              await this.#setConfig("thinking", desiredThinking);
+            }
           }
         }
       } else if (
@@ -795,7 +805,11 @@ export class AntigravitySession implements HarnessSession {
       executionPolicy: this.#options.unattended ? "unattended-full-access" : "default",
       permissionModeId: skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
     };
-    const effective = readAcpEffectiveModelState(this.#configOptions, this.#catalog);
+    const effective = readAcpEffectiveModelState(
+      this.#configOptions,
+      this.#catalog,
+      this.#availableModels,
+    );
     if (!effective.effectiveModel && opened.models?.currentModelId) {
       const current = splitAntigravityModelAndEffort(opened.models.currentModelId);
       effective.effectiveModel = current.modelRef;
@@ -823,7 +837,7 @@ export class AntigravitySession implements HarnessSession {
     this.#state = {
       ...(nativeRef ? { nativeRef } : {}),
       ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
-      ...readAcpEffectiveModelState(config, this.#catalog),
+      ...readAcpEffectiveModelState(config, this.#catalog, this.#availableModels),
     };
     this.#syncUsageModel(true);
   }
@@ -857,36 +871,22 @@ export class AntigravitySession implements HarnessSession {
         `Antigravity does not offer model=${requestedModelId}`,
       );
     }
-    let targetValue = requestedModelId;
-    let impliedThinking: HarnessThinkingOptionId | undefined;
-    let bakedInThinking = false;
-    if (!option.options.some((choice) => choice.value === requestedModelId)) {
-      const split = splitAntigravityModelAndEffort(requestedModelId);
-      if (split.effort && option.options.some((choice) => choice.value === split.modelRef.id)) {
-        targetValue = split.modelRef.id;
-        impliedThinking = split.effort;
-      } else if (
-        requestedThinking &&
-        option.options.some((choice) => choice.value === `${requestedModelId}-${requestedThinking}`)
-      ) {
-        targetValue = `${requestedModelId}-${requestedThinking}`;
-        bakedInThinking = true;
-      } else {
-        const variants = option.options.filter(
-          (choice) =>
-            choice.value.startsWith(`${requestedModelId}-`) &&
-            /^(?:low|medium|high|xhigh)$/u.test(choice.value.slice(requestedModelId.length + 1)),
-        );
-        if (!requestedThinking && variants.length === 1 && variants[0]) {
-          targetValue = variants[0].value;
-          bakedInThinking = true;
-        }
-      }
+    const resolved = resolveAntigravityAcpModelSelection(
+      option.options,
+      this.#availableModels,
+      requestedModelId,
+      requestedThinking,
+    );
+    if (!resolved) {
+      throw new AntigravityTransportError(
+        "unsupported",
+        `Antigravity does not offer model=${requestedModelId}`,
+      );
     }
-    await this.#setConfig("model", targetValue);
+    await this.#setConfig("model", resolved.targetValue);
     return {
-      ...(impliedThinking ? { impliedThinking } : {}),
-      bakedInThinking,
+      ...(resolved.impliedThinking ? { impliedThinking: resolved.impliedThinking } : {}),
+      bakedInThinking: resolved.bakedInThinking,
     };
   }
   async #setConfig(category: "model" | "thinking", value: string): Promise<void> {
@@ -914,6 +914,8 @@ export class AntigravitySession implements HarnessSession {
         this.#handleToolEvent(owner, event);
         return;
       }
+      if (event.type === "tool.call") this.#settledToolCallIds.delete(event.toolCallId);
+      else if (this.#settledToolCallIds.has(event.toolCallId)) return;
     }
     if (
       ((event.type === "agent.text" || event.type === "agent.thought") && event.text.trim()) ||
@@ -1426,9 +1428,13 @@ export class AntigravitySession implements HarnessSession {
         const applied = await this.#setModelConfig(command.model.id);
         try {
           if (!applied.bakedInThinking) {
-            const desiredThinking = this.#resolveThinkingChoice(applied.impliedThinking);
-            if (desiredThinking) {
-              await this.#setConfig("thinking", desiredThinking);
+            if (applied.impliedThinking) {
+              await this.#setConfig("thinking", applied.impliedThinking);
+            } else {
+              const desiredThinking = this.#resolveThinkingChoice();
+              if (desiredThinking) {
+                await this.#setConfig("thinking", desiredThinking);
+              }
             }
           }
         } finally {
@@ -1715,6 +1721,14 @@ export class AntigravitySession implements HarnessSession {
   #isCurrent(turn: ActiveTurn): boolean {
     return this.#active === turn && !turn.ended;
   }
+  #markToolSettled(toolCallId: string): void {
+    this.#settledToolCallIds.delete(toolCallId);
+    this.#settledToolCallIds.add(toolCallId);
+    if (this.#settledToolCallIds.size > 256) {
+      const oldest = this.#settledToolCallIds.values().next().value;
+      if (oldest !== undefined) this.#settledToolCallIds.delete(oldest);
+    }
+  }
   #handleToolEvent(
     turn: ActiveTurn,
     event: Extract<AntigravityAcpEvent, { type: "tool.call" | "tool.update" }>,
@@ -1726,6 +1740,7 @@ export class AntigravitySession implements HarnessSession {
       (turn.ended && !turn.detachedToolCallIds.has(event.toolCallId))
     )
       return;
+    this.#settledToolCallIds.delete(event.toolCallId);
     this.#toolOwners.set(event.toolCallId, turn);
     turn.hasToolCalls = true;
     if (event.status === "completed" || event.status === "failed")
@@ -1734,6 +1749,7 @@ export class AntigravitySession implements HarnessSession {
     if (event.status === "completed" || event.status === "failed") {
       turn.detachedToolCallIds.delete(event.toolCallId);
       this.#toolOwners.delete(event.toolCallId);
+      this.#markToolSettled(event.toolCallId);
     }
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {
@@ -1868,8 +1884,10 @@ export class AntigravitySession implements HarnessSession {
     this.#closeInteractions("cancelled", turn, outcome.status === "succeeded");
     turn.tracker?.finishPending(outcome);
     for (const [toolCallId, owner] of this.#toolOwners) {
-      if (owner === turn && !turn.detachedToolCallIds.has(toolCallId))
+      if (owner === turn && !turn.detachedToolCallIds.has(toolCallId)) {
         this.#toolOwners.delete(toolCallId);
+        this.#markToolSettled(toolCallId);
+      }
     }
     turn.ended = true;
     this.#active = undefined;
@@ -2164,6 +2182,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
+  readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
   readonly sessionImport: AntigravitySessionImport;
   readonly usageStatistics: ReturnType<typeof createAntigravityUsageStatistics>;
   readonly #environment: NodeJS.ProcessEnv;

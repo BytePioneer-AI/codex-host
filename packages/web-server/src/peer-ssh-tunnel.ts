@@ -418,7 +418,12 @@ export function classifySshExecFailure(
       error: `Remote Node.js ${unsupportedNodeVersion} is not supported; @codexhost/cli requires Node.js 22.19.0 or later, except 23.x.`,
     };
   }
+  const brokenPlatformPackage =
+    /missing optional platform package|cannot read platform package metadata|platform package version mismatch|missing launcher:/iu.test(
+      combined,
+    );
   if (
+    brokenPlatformPackage ||
     /unrecognized subcommand\s+['`"]?ssh-handshake/iu.test(combined) ||
     /unknown (?:command|subcommand|web option).*ssh-handshake/iu.test(combined) ||
     /unexpected argument\s+['`"]?ssh-handshake/iu.test(combined) ||
@@ -427,7 +432,9 @@ export function classifySshExecFailure(
     return {
       codexhostInstalled: true,
       errorCode: "remote/ssh-codexhost-outdated",
-      error: "Remote codexhost version does not support SSH handshake; please upgrade",
+      error: brokenPlatformPackage
+        ? "Remote codexhost installation is missing its native platform package; please reinstall"
+        : "Remote codexhost version does not support SSH handshake; please upgrade",
     };
   }
   if (

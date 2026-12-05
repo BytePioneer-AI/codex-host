@@ -6,6 +6,7 @@ import {
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
+  normalizeGroupRoomMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -79,7 +80,7 @@ export class GroupRooms {
     const text = await readText(file);
     if (text === null) return null;
     try {
-      const room = groupRoomSchema.parse(JSON.parse(text));
+      const room = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(JSON.parse(text)));
       if (room.roomId !== roomId) throw new Error("Room ID does not match filename");
       return room;
     } catch (error) {
@@ -89,7 +90,7 @@ export class GroupRooms {
   }
 
   async save(room: GroupRoom): Promise<GroupRoom> {
-    const parsed = groupRoomSchema.parse(room);
+    const parsed = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(room));
     await atomicWrite(this.roomFile(parsed.roomId), `${JSON.stringify(parsed, null, 2)}\n`);
     return parsed;
   }
@@ -103,7 +104,23 @@ export class GroupRooms {
       },
     );
     await rm(this.messageFile(roomId), { force: true });
+    await rm(this.memoryFile(roomId), { force: true });
     return deleted;
+  }
+
+  async readMemory(roomId: string): Promise<string> {
+    return (await readText(this.memoryFile(roomId))) ?? "";
+  }
+
+  async writeMemory(roomId: string, content: string): Promise<string> {
+    if (!(await this.get(roomId))) throw new Error(`Group Room not found: ${roomId}`);
+    const file = this.memoryFile(roomId);
+    if (content.length === 0) {
+      await rm(file, { force: true });
+      return "";
+    }
+    await atomicWrite(file, content);
+    return content;
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
@@ -161,5 +178,9 @@ export class GroupRooms {
 
   private messageFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.messages.jsonl`);
+  }
+
+  private memoryFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory.md`);
   }
 }

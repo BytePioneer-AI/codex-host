@@ -252,6 +252,13 @@ export function GroupOverlays({
           onDone={() => groupStore.clearHideToast()}
         />
       )}
+      {state.noticeToast !== null && (
+        <Toast
+          key={`notice-${String(state.noticeToast.seq)}`}
+          text={state.noticeToast.text}
+          onDone={() => groupStore.clearNotice(state.noticeToast?.seq)}
+        />
+      )}
     </>
   );
 }

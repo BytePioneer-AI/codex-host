@@ -8,6 +8,7 @@ export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
 export * from "./extension-services.js";
 export * from "./host-extension-management.js";
+export * from "./host-extension-ranking.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
 export * from "./skills.js";
@@ -31,6 +32,7 @@ export * from "./web.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
+export * from "./github-star.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,

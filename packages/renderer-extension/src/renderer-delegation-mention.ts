@@ -365,14 +365,21 @@ export function installRendererDelegationMention(
   let refreshPending = false;
 
   const close = (): void => {
+    const wasActive =
+      isMenuOpen() ||
+      active !== null ||
+      openedFor !== null ||
+      entries.length > 0 ||
+      lastRenderKey !== null;
     active = null;
     openedFor = null;
     entries = [];
     optionElements = [];
     highlightedIndex = -1;
     lastRenderKey = null;
+    if (!wasActive) return;
     setMenuOpen(false);
-    list.replaceChildren();
+    if (list.childNodes.length > 0) list.replaceChildren();
     options.onClose?.();
   };
 
@@ -626,11 +633,12 @@ export function installRendererDelegationMention(
     if (!selection?.isCollapsed || selection.rangeCount === 0) return null;
     const node = selection.anchorNode;
     if (!node || node.nodeType !== node.TEXT_NODE) return null;
+    const text = node as Text;
+    if (!text.data.includes("#") && !text.data.includes("\uFF03")) return null;
     const editor = node.parentElement?.closest<HTMLElement>('[contenteditable="true"]');
     if (!editor || !options.isComposerEditor(editor)) return null;
     // Rich-text inline code and code blocks keep `#` as text.
     if (node.parentElement?.closest("code, pre")) return null;
-    const text = node as Text;
     const found = findDelegationTrigger(text.data.slice(0, selection.anchorOffset));
     if (!found) return null;
     return {

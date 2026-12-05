@@ -11,6 +11,7 @@ const MS_PER_DAY = 86_400_000;
 const DEFAULT_STATE_PATH = path.resolve(".codexhost/loop/state.json");
 
 const SKIP_LABELS = new Set(["暂缓", "on-hold", "automation:ignore"]);
+const SKIP_ISSUE_NUMBERS = new Set([43]);
 const MAINTAINER_LOGINS = new Set(["iruriQ", "BytePioneer-AI"]);
 const REGULAR_CONTRIBUTOR_MERGED_THRESHOLD = 5;
 const FEATURE_ONLY_LABELS = new Set(["enhancement", "类型:功能请求", "haha😆"]);
@@ -679,6 +680,14 @@ function runPreflight(args) {
     openIssues = fetchOpenIssuesWithLastComment(100);
 
     for (const issue of openIssues) {
+      if (SKIP_ISSUE_NUMBERS.has(issue.number)) {
+        skippedIssues.push({
+          number: issue.number,
+          title: issue.title,
+          reason: "ignored-issue",
+        });
+        continue;
+      }
       const labels = (issue.labels ?? []).map((l) => l.name);
       const skipLabel = labels.find((name) => SKIP_LABELS.has(name));
       if (skipLabel) {

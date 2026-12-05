@@ -93,6 +93,8 @@ export type DraftFileUpload =
       readonly status: "ready";
       readonly receiptId: FileUploadReceiptId;
       readonly file: FileAttachmentRef;
+      /** Stored path from the upload response. Not part of the receipt identity. */
+      readonly nativePath?: string;
     }
   | { readonly status: "error"; readonly message: string; readonly transport: boolean };
 
@@ -530,11 +532,28 @@ export interface ComposerBarOwnerProps {
   accessory?: ReactNode;
 }
 
+/** One mounted composer registered for document-level file pastes outside editable controls. */
+export interface ComposerFileIntakeTarget {
+  /** Mounted composer card; focus inside it selects this composer and modal/inert ancestry gates routing. */
+  readonly card: HTMLElement;
+  /** Occurrence kind: main is the fallback when no previously focused composer can accept files. */
+  readonly occurrence: ConversationContentInputProps["variant"];
+  /** Whether this composer currently accepts pasted files. */
+  accepts(): boolean;
+  /** Deliver pasted files through the composer's normal intake and validation path. */
+  add(files: readonly File[], directories?: ReadonlySet<File>): void;
+}
+
+/** Register one mounted composer with the plugin's document-level file-paste router. */
+export type ComposerFileIntake = (target: ComposerFileIntakeTarget) => () => void;
+
 /** Package-private operations injected into the resident composer bar. */
 export interface ComposerBarInjected {
   keyboard: ComposerKeyboard | undefined;
   /** Lightweight plain-text draft editor used while a New Session is still creating. */
   pendingDraft: PendingDraftFace | undefined;
+  /** Register this mounted composer as a document-level file-paste target. */
+  registerFileIntake: ComposerFileIntake;
   /**
    * Register one picked batch; resolves to the rejection copy or null. Where
    * the browser shell reports host paths (the Desktop application), files
@@ -668,7 +687,8 @@ export type ConversationHeaderProps = PropsRuntime<"conversation.header"> &
     | "conversation.header.shortcuts"
     | "conversation.header.trailing"
     | "conversation.session.header"
-  >;
+  > &
+  PropsLocale<"conversation">;
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps = PropsRuntime<"conversation.session.header"> &

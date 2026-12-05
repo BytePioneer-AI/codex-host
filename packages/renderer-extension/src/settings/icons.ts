@@ -1,5 +1,6 @@
 import type { IconNode } from "lucide";
 import createElement from "lucide/dist/esm/createElement.mjs";
+import ArrowUpDown from "lucide/dist/esm/icons/arrow-up-down.mjs";
 import Smartphone from "lucide/dist/esm/icons/smartphone.mjs";
 import Boxes from "lucide/dist/esm/icons/boxes.mjs";
 import CalendarClock from "lucide/dist/esm/icons/calendar-clock.mjs";
@@ -83,6 +84,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "unavailable",
   "alert",
   "arrow-up",
+  "arrow-up-down",
   "check",
   "check-mark",
   "diagnose",
@@ -165,6 +167,7 @@ const iconNodes = {
     ["polyline", { points: "17 11 12 6 7 11" }],
     ["line", { x1: "12", y1: "6", x2: "12", y2: "18" }],
   ],
+  "arrow-up-down": ArrowUpDown,
   check: Check,
   "check-mark": CheckMark,
   diagnose: Stethoscope,

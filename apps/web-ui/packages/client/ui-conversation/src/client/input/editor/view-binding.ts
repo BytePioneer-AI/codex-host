@@ -160,6 +160,8 @@ export function installDraftKeymap(
     dismissPopup: () => {
       keyboard.dismissPopup();
     },
+    recallHistory: (direction) =>
+      gate.current.locked || gate.current.machineBusy ? false : keyboard.recallHistory(direction),
     canSubmit: () =>
       !gate.current.locked &&
       !gate.current.machineBusy &&

@@ -124,7 +124,7 @@ export function MemberAvatar({
   shape = "squircle",
   className,
 }: MemberAvatarProps): ReactNode {
-  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
   const roleIdentity =
     member.roleSnapshot ??
     (member.roleSlug !== undefined ? knownRoleAvatar(member.roleSlug) : undefined);
@@ -190,7 +190,7 @@ export function GroupAvatarStack({
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
-  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion);
+  useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
   const active = members.filter((m) => m.status !== "removed");
   const shown = active.slice(0, 3);
   const px = ITEM_PIXEL_SIZE[size];

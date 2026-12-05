@@ -181,3 +181,137 @@ it("keeps attachment order within each message when selecting the latest images 
     images.slice(1).map((image) => image.path),
   );
 });
+
+it("renders teammate activity, shared room memory, cleared memory, truncation, and forceRules", () => {
+  const self = groupMember("pi", { lastRosterVersion: 1, lastMemoryVersion: 1 });
+  const eng = groupMember("eng", { displayName: "Engineer" });
+  const qa = groupMember("qa", { displayName: "QA & Ops" });
+  const room = groupRoom([self, eng, qa], { memoryVersion: 2 });
+  const messages = [groupMessage(room.roomId, 1, "check status")];
+
+  const withMemoryAndActivity = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "# Decisions\nUse <strict> & fast API" },
+    activities: [
+      { memberId: self.memberId, state: "working" },
+      { memberId: eng.memberId, state: "working" },
+      { memberId: qa.memberId, state: "queued" },
+    ],
+  });
+  expect(withMemoryAndActivity.context).not.toContain("Public group chat:");
+  expect(withMemoryAndActivity.context).not.toContain("<roster>");
+  expect(withMemoryAndActivity.context).toContain(
+    "<activity>busy: @Engineer (working), @QA &amp; Ops (queued)</activity>",
+  );
+  expect(withMemoryAndActivity.context).not.toContain("@pi (working)");
+  expect(withMemoryAndActivity.context).toContain(
+    '<memory version="2">\n# Decisions\nUse &lt;strict&gt; &amp; fast API\n</memory>',
+  );
+  // Envelope parser still extracts the message cleanly when activity & memory tags are present.
+  expect(parseGroupContextMessage(withMemoryAndActivity.context)).toMatchObject({
+    roomTitle: room.title,
+    you: "@pi",
+    messages: [{ seq: 1, from: "user", senderType: "user", content: "check status" }],
+  });
+
+  // Same memoryVersion without includeMemory omits <memory>; forceRules re-injects rules only.
+  const syncedSelf = { ...self, lastMemoryVersion: 2 };
+  const rulesOnly = packGroupContextWithImages(room, syncedSelf, messages, {
+    memory: { version: 2, content: "# Decisions" },
+    forceRules: true,
+  });
+  expect(rulesOnly.context).toContain("Public group chat:");
+  expect(rulesOnly.context).toContain("[[NO_REPLY]]");
+  expect(rulesOnly.context).toContain(`group memory read|update ${room.roomId}`);
+  expect(rulesOnly.context).not.toContain("<roster>");
+  expect(rulesOnly.context).not.toContain("<memory");
+
+  // Cleared memory (version > 0 and blank content) renders self-closing cleared tag.
+  const cleared = packGroupContextWithImages({ ...room, memoryVersion: 3 }, syncedSelf, messages, {
+    memory: { version: 3, content: "   " },
+  });
+  expect(cleared.context).toContain('<memory version="3" cleared="true"/>');
+
+  // Oversized memory is safely truncated inside GROUP_CONTEXT_MAX_BYTES without splitting UTF-8.
+  const huge = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 2, content: "记忆🌙".repeat(4_000) },
+    includeMemory: true,
+  });
+  expect(Buffer.byteLength(huge.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(huge.context).toContain("… [truncated; run");
+  expect(huge.context).not.toContain("\uFFFD");
+});
+
+it("gracefully omits <activity> instead of throwing when a near-full roster leaves no budget", () => {
+  const self = groupMember("self", { displayName: "Self", lastRosterVersion: 0 });
+  const others = Array.from({ length: 18 }, (_, i) =>
+    groupMember(`member-${i}`, {
+      displayName: `LongTeammateDisplayName-${i}`,
+      note: "x".repeat(750),
+    }),
+  );
+  // Trim the last member's note so the roster passes groupRosterFits with tight headroom.
+  const members = [self, ...others];
+  let room = groupRoom(members);
+  while (!groupRosterFits(room) && members.length > 2) {
+    members.pop();
+    room = groupRoom(members);
+  }
+  // Top up the last member's note to approach the exact groupRosterFits ceiling.
+  const last = members.at(-1)!;
+  let noteLen = last.note?.length ?? 0;
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 64) }]),
+    )
+  ) {
+    noteLen += 64;
+  }
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 1) }]),
+    )
+  ) {
+    noteLen += 1;
+  }
+  members[members.length - 1] = { ...last, note: "x".repeat(noteLen) };
+  room = groupRoom(members);
+  expect(groupRosterFits(room)).toBe(true);
+
+  const activities = members
+    .filter((m) => m.memberId !== self.memberId)
+    .map((m, idx) => ({
+      memberId: m.memberId,
+      state: (idx % 2 === 0 ? "working" : "queued") as "working" | "queued",
+    }));
+  const messages = [groupMessage(room.roomId, 1, "urgent handoff")];
+  const packed = packGroupContextWithImages(room, self, messages, { activities });
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(packed.context).not.toContain("<activity>busy:");
+  expect(packed.context).not.toContain("</activity>");
+  expect(packed.context).toContain("urgent handoff");
+  expect(packed.memoryDelivered).toBe(true);
+
+  const roomWithMemory = { ...room, memoryVersion: 2 };
+  const omittedContent = packGroupContextWithImages(roomWithMemory, self, messages, {
+    memory: { version: 2, content: "# Durable notes" },
+    includeMemory: true,
+  });
+  expect(omittedContent.context).not.toContain("<memory");
+  expect(omittedContent.memoryDelivered).toBe(false);
+
+  const omittedCleared = packGroupContextWithImages(roomWithMemory, self, messages, {
+    memory: { version: 2, content: "" },
+    includeMemory: true,
+  });
+  expect(omittedCleared.context).not.toContain("<memory");
+  expect(omittedCleared.memoryDelivered).toBe(false);
+
+  // Follow-up wake with synced roster drops <roster>, freeing budget so memory delivers cleanly.
+  const syncedMember = { ...self, lastRosterVersion: roomWithMemory.rosterVersion };
+  const deliveredLater = packGroupContextWithImages(roomWithMemory, syncedMember, messages, {
+    memory: { version: 2, content: "# Durable notes" },
+    includeMemory: true,
+  });
+  expect(deliveredLater.memoryDelivered).toBe(true);
+  expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
+});

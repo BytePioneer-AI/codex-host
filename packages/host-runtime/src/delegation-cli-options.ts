@@ -6,10 +6,11 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--task",
   "--task-name",
   "--message",
+  "--content",
   "--note",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
-const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice"]);
+const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
 

@@ -197,14 +197,14 @@ it(
     });
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-06T23:59:59Z") });
     f.web.setEnabled(true);
-    for (let i = 0; i < 50 && f.web.access?.quotaUntil === undefined; i++) await delay(10);
+    await until(() => f.web.access?.quotaUntil !== undefined);
     assert.equal(f.web.access?.quotaUntil, "2026-11-07T00:00:00.000Z");
     assert.equal(readServiceOptions(f.data).relayEnabled, true);
     assert.equal(
       readServiceOptions(f.data).relayRegistrations[OFFICIAL_RELAY_HOST]?.hostname,
       "alice.relay.test",
     );
-    await delay(1_100);
+    await until(() => f.web.access?.quotaUntil === undefined);
     assert.equal(f.web.access?.quotaUntil, undefined);
     assert.equal(checks, 1);
     assert.equal(f.web.state.status, "missing-certificate");

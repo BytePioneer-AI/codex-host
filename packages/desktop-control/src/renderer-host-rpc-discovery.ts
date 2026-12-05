@@ -37,7 +37,7 @@ export interface RendererHostRpcRoot {
   getElementById?(id: string): unknown;
 }
 
-/** The root app scope node. Any Desktop `useScope` ref leads to it through `parent`. */
+/** The root app scope node. A Desktop `useScope` handle leads to it through `parent`. */
 export function findRendererAppScopeStore(root: RendererHostRpcRoot): RendererHostRpcStore | null {
   const MAX_VISITED_FIBERS = 50_000;
   const record = (value: unknown): value is Record<string, unknown> =>
@@ -66,7 +66,8 @@ export function findRendererAppScopeStore(root: RendererHostRpcRoot): RendererHo
     let hook = fiber.memoizedState;
     for (let index = 0; record(hook) && "next" in hook && index < 150; index += 1) {
       const state = hook.memoizedState;
-      const handle = record(state) ? state.current : null;
+      // Newer Desktop builds store the handle in a React memo tuple.
+      const handle = Array.isArray(state) ? state[0] : record(state) ? state.current : null;
       if (isScopeHandle(handle)) {
         let node: Record<string, unknown> = handle.node;
         const nodes = new Set<unknown>();

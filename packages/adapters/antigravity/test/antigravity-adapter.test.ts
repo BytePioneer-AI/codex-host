@@ -248,7 +248,9 @@ it("keeps an unconfirmed startup shutdown visible across later attempts", async 
         throw new Error("shutdown unconfirmed");
       });
   });
-  const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: "/tmp" }));
+  const { session, outputs } = await sessionOf(
+    await adapter.open({ kind: "create", cwd: process.cwd() }),
+  );
   const send = (id: string) =>
     session.execute({
       type: "turn.start",

@@ -151,17 +151,19 @@ export function HandoffModal({
     };
   }, [currentHarnessId, initialHarnessId, loadModelCatalog]);
 
+  const groupBindingsSeqRef = useRef(0);
+
   const refreshGroupBindings = useCallback(() => {
     if (loadGroupBindings === undefined) return () => {};
-    let active = true;
+    const seq = ++groupBindingsSeqRef.current;
     setResolvedGroupState({ status: "loading" });
     void loadGroupBindings().then(
       (bindings) => {
-        if (!active) return;
+        if (groupBindingsSeqRef.current !== seq) return;
         setResolvedGroupState({ status: "ready", bindings });
       },
       (error: unknown) => {
-        if (!active) return;
+        if (groupBindingsSeqRef.current !== seq) return;
         setResolvedGroupState({
           status: "error",
           message: error instanceof Error ? error.message : String(error),
@@ -169,32 +171,11 @@ export function HandoffModal({
       },
     );
     return () => {
-      active = false;
+      if (groupBindingsSeqRef.current === seq) {
+        groupBindingsSeqRef.current++;
+      }
     };
   }, [loadGroupBindings]);
-
-  const latestGroupBindingsStateRef = useRef<ChatHandoffGroupBindingsState>(
-    groupBindingsState ?? { status: "ready", bindings: [] },
-  );
-  latestGroupBindingsStateRef.current = groupBindingsState ?? { status: "ready", bindings: [] };
-  const refreshGroupBindingsRef = useRef(refreshGroupBindings);
-  refreshGroupBindingsRef.current = refreshGroupBindings;
-
-  useEffect(() => {
-    if (!open) return;
-    setSubmitError(null);
-    setModelQuery("");
-    setRebindGroupMembers(true);
-    const initial = latestGroupBindingsStateRef.current;
-    setResolvedGroupState(initial);
-    const cancelCatalog = loadCatalog();
-    const cancelGroupBindings =
-      initial.status !== "ready" ? refreshGroupBindingsRef.current() : undefined;
-    return () => {
-      cancelCatalog();
-      cancelGroupBindings?.();
-    };
-  }, [open, loadCatalog]);
 
   const incomingGroupSignature = useMemo(() => {
     const state = groupBindingsState ?? { status: "ready", bindings: [] };
@@ -212,8 +193,41 @@ export function HandoffModal({
     return "loading";
   }, [groupBindingsState]);
 
+  const latestGroupBindingsStateRef = useRef<ChatHandoffGroupBindingsState>(
+    groupBindingsState ?? { status: "ready", bindings: [] },
+  );
+  latestGroupBindingsStateRef.current = groupBindingsState ?? { status: "ready", bindings: [] };
+  const incomingGroupSignatureRef = useRef(incomingGroupSignature);
+  incomingGroupSignatureRef.current = incomingGroupSignature;
+  const syncedGroupSignatureRef = useRef<string | null>(null);
+  const refreshGroupBindingsRef = useRef(refreshGroupBindings);
+  refreshGroupBindingsRef.current = refreshGroupBindings;
+
   useEffect(() => {
     if (!open) return;
+    groupBindingsSeqRef.current++;
+    syncedGroupSignatureRef.current = incomingGroupSignatureRef.current;
+    setSubmitError(null);
+    setModelQuery("");
+    setRebindGroupMembers(true);
+    const initial = latestGroupBindingsStateRef.current;
+    setResolvedGroupState(initial);
+    const cancelCatalog = loadCatalog();
+    const cancelGroupBindings =
+      initial.status !== "ready" ? refreshGroupBindingsRef.current() : undefined;
+    return () => {
+      cancelCatalog();
+      cancelGroupBindings?.();
+      groupBindingsSeqRef.current++;
+      syncedGroupSignatureRef.current = null;
+    };
+  }, [open, loadCatalog]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (syncedGroupSignatureRef.current === incomingGroupSignature) return;
+    syncedGroupSignatureRef.current = incomingGroupSignature;
+    groupBindingsSeqRef.current++;
     setResolvedGroupState(latestGroupBindingsStateRef.current);
   }, [open, incomingGroupSignature]);
 

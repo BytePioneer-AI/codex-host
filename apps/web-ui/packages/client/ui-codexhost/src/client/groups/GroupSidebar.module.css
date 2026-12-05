@@ -427,9 +427,9 @@
   }
 
   .headingRetryButton {
-    min-width: 34px;
-    height: 34px;
-    padding: 0 8px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
   }
 
   .row {
@@ -464,9 +464,9 @@
 }
 
 :global([data-phone-drawer]) .headingRetryButton {
-  min-width: 34px;
-  height: 34px;
-  padding: 0 8px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
 }
 
 :global([data-phone-drawer]) .row {

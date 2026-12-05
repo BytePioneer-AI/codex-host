@@ -156,6 +156,7 @@ export interface SidebarGroupRoomItem {
 
 /** Loading / remote-failure status for the Group Chats sidebar section. */
 export interface SidebarGroupListStatus {
+  readonly loading: boolean;
   readonly listError: boolean;
   readonly failedHostIds: readonly string[];
 }

@@ -2808,10 +2808,12 @@ function WorkspaceBrowserContent({
   }, [groupListStatus.failedHostIds, scopedRemoteHostIds]);
   const showGroupsSection = singleRemoteHostScoped
     ? scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
       groupListStatus.listError ||
       scopedFailedRemoteHostIds.length > 0
     : localPaginationInScope ||
       scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
       groupListStatus.listError ||
       scopedFailedRemoteHostIds.length > 0;
   const scopedSessionIds = useMemo<ReadonlySet<SessionId> | null>(() => {

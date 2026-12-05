@@ -46,7 +46,11 @@ import {
 import { RpcError } from "./transport.ts";
 
 export interface ChHostClient {
-  request<T = unknown>(method: string, params: Record<string, unknown>): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T>;
   projects(threadIds: string[]): Promise<ChProjectSnapshot>;
   /** Shared Host native sections; returns the confirmed official and External pin order. */
   pins(change?: ChPinChange): Promise<string[]>;

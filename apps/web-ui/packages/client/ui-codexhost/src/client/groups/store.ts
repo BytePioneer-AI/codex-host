@@ -196,6 +196,7 @@ export class GroupStore {
   >([]);
   readonly sidebarStatus: SnapshotStore<SidebarGroupListStatus> =
     createSnapshotStore<SidebarGroupListStatus>({
+      loading: false,
       listError: false,
       failedHostIds: [],
     });
@@ -238,6 +239,7 @@ export class GroupStore {
       if (draft.listStatus !== "ready") draft.listStatus = "loading";
       draft.listError = null;
     });
+    this.syncSidebarStatus();
     const op = groupsApi
       .list({})
       .then(({ rooms, failedHostIds }) => {
@@ -671,8 +673,12 @@ export class GroupStore {
     const visible = showInSidebar ?? snap.showInSidebar;
     this.sidebarStatus.set(
       visible
-        ? { listError: snap.listStatus === "error", failedHostIds: snap.failedHostIds }
-        : { listError: false, failedHostIds: [] },
+        ? {
+            loading: snap.listStatus === "loading",
+            listError: snap.listStatus === "error",
+            failedHostIds: snap.failedHostIds,
+          }
+        : { loading: false, listError: false, failedHostIds: [] },
     );
   }
 
@@ -786,13 +792,19 @@ export class GroupStore {
     const nextLastRead = shouldAdvanceRead
       ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
+    let statusChanged = false;
     this.store.update((draft) => {
       draft.rooms = next;
-      if (draft.listStatus !== "ready") draft.listStatus = "ready";
+      if (draft.listStatus !== "ready") {
+        draft.listStatus = "ready";
+        draft.listError = null;
+        statusChanged = true;
+      }
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(next);
+    if (statusChanged) this.syncSidebarStatus();
   }
 
   private removeRoomLocal(roomId: string): void {

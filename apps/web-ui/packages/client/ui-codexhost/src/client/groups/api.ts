@@ -82,20 +82,34 @@ export class GroupRequestError extends Error {
   }
 }
 
-async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+interface GroupCallOptions {
+  readonly timeoutMs?: number;
+}
+
+const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
+
+async function groupCall<TResult>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: GroupCallOptions,
+): Promise<TResult> {
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
   const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
-  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+  const timeoutMs = options?.timeoutMs;
+  const controller =
+    timeoutMs !== undefined && typeof AbortController === "function"
+      ? new AbortController()
+      : undefined;
   let timedOut = false;
   const timer =
-    controller === undefined
+    controller === undefined || timeoutMs === undefined
       ? undefined
       : setTimeout(() => {
           timedOut = true;
           controller.abort();
-        }, GROUP_REQUEST_TIMEOUT_MS);
+        }, timeoutMs);
   try {
     const response = await fetch(`api/codexhost/groups/${subpath}`, {
       method: "POST",
@@ -244,10 +258,10 @@ export async function uploadGroupAttachment(
 
 export const groupsApi = {
   list(params: GroupsListParams = {}): Promise<GroupsListResult> {
-    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params);
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, READ_CALL_OPTIONS);
   },
   get(params: GroupsGetParams): Promise<GroupsGetResult> {
-    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params);
+    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params, READ_CALL_OPTIONS);
   },
   create(params: GroupsCreateParams): Promise<GroupsCreateResult> {
     return groupCall<GroupsCreateResult>(GROUPS_CREATE_METHOD, params);
@@ -271,15 +285,19 @@ export const groupsApi = {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);
   },
   readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
-    return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+    return groupCall<GroupsReadMessagesResult>(
+      GROUPS_READ_MESSAGES_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
   },
   readMemory(params: GroupsReadMemoryParams): Promise<GroupsReadMemoryResult> {
-    return groupCall<GroupsReadMemoryResult>(GROUPS_READ_MEMORY_METHOD, params);
+    return groupCall<GroupsReadMemoryResult>(GROUPS_READ_MEMORY_METHOD, params, READ_CALL_OPTIONS);
   },
   updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
     return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);
+    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);
   },
 };

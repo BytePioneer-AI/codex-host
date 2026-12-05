@@ -245,8 +245,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   readonly recentVisits: RecentVisits;
   /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
   readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
-  /** Group Chat list error and remote peer failure status. */
+  /** Group Chat list loading, error, and remote peer failure status. */
   readonly groupListStatus = createSnapshotStore<SidebarGroupListStatus>({
+    loading: false,
     listError: false,
     failedHostIds: [],
   });
@@ -312,7 +313,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     };
     const syncStatus = (): void => {
       this.groupListStatus.set(
-        statusSource?.getSnapshot() ?? { listError: false, failedHostIds: [] },
+        statusSource?.getSnapshot() ?? { loading: false, listError: false, failedHostIds: [] },
       );
     };
     syncRooms();
@@ -328,7 +329,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
         this.groupRooms.set([]);
-        this.groupListStatus.set({ listError: false, failedHostIds: [] });
+        this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;

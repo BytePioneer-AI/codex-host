@@ -326,14 +326,16 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     expect(groupsZh["section.hiddenToast"]).not.toContain("通用");
   });
 
-  it("aborts hanging groupCall HTTP requests after the default timeout", async () => {
+  it("applies the 15s timeout only to read-only group RPCs and never aborts non-idempotent writes", async () => {
     vi.useFakeTimers();
-    let capturedSignal: AbortSignal | undefined;
+    const calls: Array<{ url: string; signal: AbortSignal | undefined }> = [];
+    const pendingResolvers: Array<(res: Response) => void> = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((_input: unknown, init?: RequestInit) => {
-        capturedSignal = init?.signal ?? undefined;
-        return new Promise<Response>((_resolve, reject) => {
+      vi.fn((input: unknown, init?: RequestInit) => {
+        calls.push({ url: String(input), signal: init?.signal ?? undefined });
+        return new Promise<Response>((resolve, reject) => {
+          pendingResolvers.push(resolve);
           init?.signal?.addEventListener("abort", () => {
             reject(new Error("aborted"));
           });
@@ -341,30 +343,123 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       }),
     );
 
-    const pending = groupsApi.list({});
-    const rejection = expect(pending).rejects.toSatisfy(
-      (err: unknown) => err instanceof GroupRequestError && err.code === "timeout",
-    );
-    await vi.advanceTimersByTimeAsync(GROUP_REQUEST_TIMEOUT_MS);
-    await rejection;
-    expect(capturedSignal?.aborted).toBe(true);
+    const readCases: Array<() => Promise<unknown>> = [
+      () => groupsApi.list({}),
+      () => groupsApi.get({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.readMessages({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.readMemory({ roomId: "11111111-1111-4111-8111-111111111111" }),
+      () => groupsApi.inspectCwd({ cwd: "/workspace/demo" }),
+    ];
+
+    for (const invokeRead of readCases) {
+      const idx = calls.length;
+      const pending = invokeRead();
+      const rejection = expect(pending).rejects.toSatisfy(
+        (err: unknown) => err instanceof GroupRequestError && err.code === "timeout",
+      );
+      await vi.advanceTimersByTimeAsync(GROUP_REQUEST_TIMEOUT_MS);
+      await rejection;
+      expect(calls[idx]?.signal?.aborted).toBe(true);
+    }
+
+    // Write RPCs must not attach a timeout abort signal and must survive past GROUP_REQUEST_TIMEOUT_MS.
+    const writeStartIdx = calls.length;
+    const createdRoom = makeRoom("room-created", "Created", []);
+    const pendingCreate = groupsApi.create({ defaultCwd: "/workspace/demo", members: [] });
+    const pendingPost = groupsApi.postMessage({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      content: "hello",
+    });
+    const pendingAddMember = groupsApi.addMember({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      member: { kind: "harness", harnessId: "claude-code" },
+    });
+    const pendingUpdate = groupsApi.update({
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Renamed",
+    });
+
+    await vi.advanceTimersByTimeAsync(GROUP_REQUEST_TIMEOUT_MS * 2);
+
+    for (let i = writeStartIdx; i < calls.length; i += 1) {
+      expect(calls[i]?.signal).toBeUndefined();
+    }
+
+    const okJson = (value: unknown) =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => ({ result: { ok: true, value } }),
+      }) as Response;
+    pendingResolvers[writeStartIdx]?.(okJson({ room: createdRoom }));
+    pendingResolvers[writeStartIdx + 1]?.(okJson({ room: createdRoom, awakenedMemberIds: [] }));
+    pendingResolvers[writeStartIdx + 2]?.(okJson({ room: createdRoom }));
+    pendingResolvers[writeStartIdx + 3]?.(okJson({ room: createdRoom }));
+
+    await expect(pendingCreate).resolves.toEqual({ room: createdRoom });
+    await expect(pendingPost).resolves.toEqual({ room: createdRoom, awakenedMemberIds: [] });
+    await expect(pendingAddMember).resolves.toEqual({ room: createdRoom });
+    await expect(pendingUpdate).resolves.toEqual({ room: createdRoom });
   });
 
-  it("tracks failedHostIds in GroupStore and sidebarStatus, clearing them on clean refresh", async () => {
+  it("tracks loading, failedHostIds, and upsertRoom recovery in GroupStore and sidebarStatus", async () => {
     const room = makeRoom("room-1", "Local Room", [{ memberId: "m1", threadId: "t1" }]);
+    const createdRoom = makeRoom("room-2", "Created Room", [{ memberId: "m2", threadId: "t2" }]);
     let callCount = 0;
-    setGroupRpcTransport(async () => {
+    let resolveLoadingList: ((value: unknown) => void) | undefined;
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/create") {
+        return { room: createdRoom } as never;
+      }
       callCount += 1;
       if (callCount === 1) {
-        return { rooms: [room], failedHostIds: ["remote-peer:peer-a"] } as never;
+        return await new Promise((resolve) => {
+          resolveLoadingList = resolve;
+        });
+      }
+      if (callCount === 2) {
+        throw new Error("temporary offline");
       }
       return { rooms: [room] } as never;
     });
 
-    const store = makeGroupStore([], true);
-    await store.refreshRooms();
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    const firstRefresh = store.refreshRooms();
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: true,
+      listError: false,
+      failedHostIds: [],
+    });
+    resolveLoadingList?.({ rooms: [room], failedHostIds: ["remote-peer:peer-a"] });
+    await firstRefresh;
+
     expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-peer:peer-a"]);
     expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: false,
+      failedHostIds: ["remote-peer:peer-a"],
+    });
+
+    // When list refresh fails and a room is created via upsertRoom, sidebarStatus clears listError.
+    await expect(store.refreshRooms()).rejects.toThrow("temporary offline");
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
+      listError: true,
+      failedHostIds: ["remote-peer:peer-a"],
+    });
+
+    await store.createRoom({ defaultCwd: "/workspace/demo", members: [] });
+    expect(store.store.getSnapshot().listStatus).toBe("ready");
+    expect(store.store.getSnapshot().listError).toBeNull();
+    expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
       listError: false,
       failedHostIds: ["remote-peer:peer-a"],
     });
@@ -372,6 +467,7 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     await store.refreshRooms();
     expect(store.store.getSnapshot().failedHostIds).toEqual([]);
     expect(store.sidebarStatus.getSnapshot()).toEqual({
+      loading: false,
       listError: false,
       failedHostIds: [],
     });
@@ -560,7 +656,7 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     );
     expect(localOnlyHtml).not.toContain('data-group-remote-error=""');
 
-    // 4. Touch / phone drawer CSS hides the eye button
+    // 4. Touch / phone drawer CSS hides the eye button and gives headingRetryButton a 44px touch target
     const cssText = readFileSync(
       new URL("../src/client/groups/GroupSidebar.module.css", import.meta.url),
       "utf8",
@@ -570,6 +666,12 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     );
     expect(cssText).toMatch(
       /:global\(\[data-phone-drawer\]\)\s*\.hideButton\s*\{\s*display:\s*none;/,
+    );
+    expect(cssText).toMatch(
+      /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)[\s\S]*?\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
+    );
+    expect(cssText).toMatch(
+      /:global\(\[data-phone-drawer\]\)\s*\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
     );
   });
 });

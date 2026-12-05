@@ -321,6 +321,63 @@ describe("deriveLiveActivityFromEvents", () => {
     });
   });
 
+  it("hides [[NO_REPLY]] sentinel and partial prefix in live preview, falling back to thinking", () => {
+    for (const hiddenText of ["[[NO_", "  \n[[NO_", "`[[NO_", "  [[NO_REPLY]]\n"]) {
+      const partial = deriveLiveActivityFromEvents(
+        [
+          durable("turn/start", { turn: 1 }, 42_000),
+          liveChunk({ type: "text-delta", index: 0, text: hiddenText }),
+        ],
+        undefined,
+        1_000,
+      );
+      expect(partial).toEqual({
+        phase: "thinking",
+        startedAtMs: 42_000,
+        turnClosed: false,
+      });
+    }
+
+    const settled = deriveLiveActivityFromEvents(
+      [
+        durable("turn/start", { turn: 1 }, 42_000),
+        assistantMsg([
+          { type: "reasoning", text: "**Waiting for research subagent**" },
+          { type: "text", text: "[[NO_REPLY]]" },
+        ]),
+      ],
+      undefined,
+      1_000,
+    );
+    expect(settled).toEqual({
+      phase: "thinking",
+      startedAtMs: 42_000,
+      reasoningHeadline: "Waiting for research subagent",
+      turnClosed: false,
+    });
+
+    for (const visibleText of [
+      "[report](file:///tmp/a.md)",
+      "[[no_reply]]",
+      "[[NO_REPLY]] extra",
+    ]) {
+      const visible = deriveLiveActivityFromEvents(
+        [
+          durable("turn/start", { turn: 1 }, 42_000),
+          liveChunk({ type: "text-delta", index: 0, text: visibleText }),
+        ],
+        undefined,
+        1_000,
+      );
+      expect(visible).toEqual({
+        phase: "streaming",
+        startedAtMs: 42_000,
+        streamingText: visibleText,
+        turnClosed: false,
+      });
+    }
+  });
+
   it("streams assistant text and falls back to tool progress if a tool interrupts transitional prose", () => {
     const base: SessionEventLikeEntry[] = [
       durable("turn/start", { turn: 1 }, 50_000),
@@ -1541,6 +1598,59 @@ describe("GroupLiveObserver", () => {
       observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
       expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
       expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe("Alpha Beta");
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retain [[NO_REPLY]] sentinel in post-turn grace preview on turn/end or slot retirement", () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeSessions();
+      const observer = new GroupLiveObserver(fake.sessions, {
+        graceMs: 2_500,
+        throttleMs: 48,
+        now: () => 85_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source = fake.sources.get("t-alice")!;
+      source.append(durable("turn/start", { turn: 1 }, 85_000));
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "  [[NO_" }));
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
+
+      source.append(liveChunk({ type: "text-delta", index: 0, text: "REPLY]]\n" }));
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
+
+      // Turn closes with [[NO_REPLY]] -> must NOT enter grace period with sentinel text.
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 85_020));
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(false);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBeUndefined();
+
+      // Retiring the member removes the slot immediately without a grace bubble.
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // Retiring mid-turn while [[NO_REPLY]] is still buffered also skips grace.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source2 = fake.sources.get("t-alice")!;
+      source2.append(durable("turn/start", { turn: 2 }, 86_000));
+      source2.append(liveChunk({ type: "text-delta", index: 0, text: "[[NO_REPLY]]" }));
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
 
       observer.dispose();
     } finally {

@@ -2,6 +2,7 @@
  * Pure derivation of per-member live progress and streaming reply state from
  * SessionEventSource entries, plus compact work-duration formatting.
  */
+import { GROUP_NO_REPLY_MARKER, isGroupNoReply } from "@codexhost/shared-contracts";
 import type { SessionEventLikeEntry } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupPendingInteractionKind } from "./derive.ts";
@@ -270,6 +271,13 @@ export function extractReasoningHeadline(reasoningText: string): string | undefi
   return undefined;
 }
 
+function isHiddenNoReplyPreview(text: string): boolean {
+  if (isGroupNoReply(text)) return true;
+  const trimmed = text.trim();
+  const unwrapped = trimmed.startsWith("`") ? trimmed.slice(1) : trimmed;
+  return unwrapped.length >= 2 && GROUP_NO_REPLY_MARKER.startsWith(unwrapped);
+}
+
 function compactParts(parts: string[]): string {
   if (parts.length === 0) return "";
   if (parts.length === 1) return parts[0]!;
@@ -349,13 +357,13 @@ export class LiveActivityTracker {
   }
 
   private resolveStreamingText(): string | undefined {
+    let text: string | undefined;
     if (this.nonBlankStreamTextIndices.size > 0) {
-      return joinOrderedChunkMap(this.streamTextByIndex);
+      text = joinOrderedChunkMap(this.streamTextByIndex);
+    } else if (this.settledText !== undefined && this.settledText.trim().length > 0) {
+      text = this.settledText;
     }
-    if (this.settledText !== undefined && this.settledText.trim().length > 0) {
-      return this.settledText;
-    }
-    return undefined;
+    return text !== undefined && !isHiddenNoReplyPreview(text) ? text : undefined;
   }
 
   private closeLatestTurn(): void {

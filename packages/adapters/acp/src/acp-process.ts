@@ -15,7 +15,11 @@ import {
   type HarnessErrorCode,
 } from "@codexhost/harness-adapter";
 import type { CommandInvocation } from "@codexhost/harness-discovery";
-import { terminateProcessTree, waitForProcessExit } from "./process-termination.js";
+import {
+  isProcessGroupAlive,
+  terminateProcessTree,
+  waitForProcessExit,
+} from "./process-termination.js";
 
 export type AcpClientHandlers = Partial<
   Pick<Client, "requestPermission" | "extMethod" | "extNotification">
@@ -50,6 +54,69 @@ export interface AcpProcessOptions extends AcpConnectionOptions {
 export interface AcpByteStreams {
   readable: ReadableStream<Uint8Array>;
   writable: WritableStream<Uint8Array>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidToolCallContentEntry(entry: unknown): boolean {
+  if (!isRecord(entry) || typeof entry.type !== "string") return false;
+  switch (entry.type) {
+    case "content":
+      return (
+        isRecord(entry.content) &&
+        typeof entry.content.type === "string" &&
+        (entry.content.type !== "text" || typeof entry.content.text === "string")
+      );
+    case "diff":
+      return typeof entry.path === "string" && typeof entry.newText === "string";
+    default:
+      return true;
+  }
+}
+
+function isValidSessionUpdate(update: unknown): boolean {
+  if (!isRecord(update) || typeof update.sessionUpdate !== "string") return false;
+  switch (update.sessionUpdate) {
+    case "user_message_chunk":
+    case "agent_message_chunk":
+    case "agent_thought_chunk":
+      return (
+        isRecord(update.content) &&
+        typeof update.content.type === "string" &&
+        (update.content.type !== "text" || typeof update.content.text === "string")
+      );
+    case "tool_call":
+    case "tool_call_update":
+      return (
+        typeof update.toolCallId === "string" &&
+        (update.content == null ||
+          (Array.isArray(update.content) && update.content.every(isValidToolCallContentEntry)))
+      );
+    case "available_commands_update":
+      return Array.isArray(update.availableCommands);
+    case "current_mode_update":
+      return typeof update.currentModeId === "string";
+    case "config_option_update":
+      return Array.isArray(update.configOptions);
+    case "plan":
+      return Array.isArray(update.entries);
+    case "usage_update":
+      return typeof update.used === "number" && typeof update.size === "number";
+    case "session_info_update":
+    case "plan_update":
+    case "plan_removed":
+      return true;
+    default:
+      return true;
+  }
+}
+
+function isValidSessionNotification(params: unknown): params is SessionNotification {
+  return (
+    isRecord(params) && typeof params.sessionId === "string" && isValidSessionUpdate(params.update)
+  );
 }
 
 function failure(code: HarnessErrorCode, message: string, stderrTail?: string): HarnessError {
@@ -180,24 +247,15 @@ export class AcpProcess {
               ) {
                 // SDK notification handlers may run after a later response has resolved.
                 // Consume updates here, before making that response visible to the SDK.
-                const params = message.params;
-                if (
-                  message.jsonrpc !== "2.0" ||
-                  typeof params !== "object" ||
-                  params === null ||
-                  !("sessionId" in params) ||
-                  typeof params.sessionId !== "string" ||
-                  !("update" in params) ||
-                  typeof params.update !== "object" ||
-                  params.update === null ||
-                  !("sessionUpdate" in params.update) ||
-                  typeof params.update.sessionUpdate !== "string"
-                ) {
-                  this.#fault(failure("protocolError", "Invalid ACP session update envelope"));
+                if (message.jsonrpc !== "2.0" || !isValidSessionNotification(message.params)) {
                   return;
                 }
-                const delivery = options.onSessionUpdate?.(params as SessionNotification);
-                if (delivery) await this.bounded(delivery, null);
+                try {
+                  const delivery = options.onSessionUpdate?.(message.params);
+                  if (delivery) await this.bounded(delivery, null);
+                } catch {
+                  // Isolate per-notification failures so one bad update cannot tear down the stream.
+                }
                 return;
               }
               controller.enqueue(message);
@@ -342,13 +400,16 @@ export class AcpProcess {
       child.stdin.end();
       let detail: string | undefined;
       try {
-        if (
-          child.pid &&
-          child.exitCode === null &&
-          child.signalCode === null &&
-          !(await waitForProcessExit(closed, graceMs))
-        ) {
-          detail = await terminateProcessTree(child, exited, { detached });
+        const leaderAlive = () => child.exitCode === null && child.signalCode === null;
+        const groupAlive = () =>
+          Boolean(
+            child.pid && detached && process.platform !== "win32" && isProcessGroupAlive(child.pid),
+          );
+        if (child.pid && (leaderAlive() || groupAlive())) {
+          const settled = await waitForProcessExit(closed, graceMs);
+          if (!settled || leaderAlive() || groupAlive()) {
+            detail = await terminateProcessTree(child, exited, { detached });
+          }
         }
       } finally {
         child.stdin.destroy();

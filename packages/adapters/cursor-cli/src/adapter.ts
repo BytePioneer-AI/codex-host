@@ -344,7 +344,7 @@ export class CursorAdapter implements HarnessAdapter {
     let session: HarnessSession | undefined;
     let transport: CursorTransport | undefined;
     const cancel = () => {
-      void transport?.close();
+      void transport?.close().catch(() => undefined);
     };
     signal.addEventListener("abort", cancel, { once: true });
     try {
@@ -626,7 +626,7 @@ export class CursorSession implements HarnessSession {
     } catch (error) {
       return { ok: false, error: cursorError(error) };
     } finally {
-      await replay?.close();
+      await replay?.close().catch(() => undefined);
       this.#configuring = false;
     }
   }
@@ -665,10 +665,10 @@ export class CursorSession implements HarnessSession {
       try {
         await this.transport.cancel();
       } catch {
-        await this.transport.close();
+        await this.transport.close().catch(() => undefined);
       }
       const timer = setTimeout(() => {
-        if (this.#active === active) void this.transport.close();
+        if (this.#active === active) void this.transport.close().catch(() => undefined);
       }, 5_000);
       void active.task.finally(() => clearTimeout(timer));
       return { ok: true, value: { cancellationRequested: true } };

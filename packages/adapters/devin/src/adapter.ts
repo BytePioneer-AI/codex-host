@@ -540,7 +540,7 @@ export class DevinSession implements HarnessSession {
       try {
         await this.transport.cancel();
       } catch {
-        await this.transport.close();
+        await this.transport.close().catch(() => undefined);
       }
       if (active.phase === "prompting") {
         const timer = setTimeout(() => {

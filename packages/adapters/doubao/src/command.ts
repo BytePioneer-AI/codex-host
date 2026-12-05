@@ -64,17 +64,19 @@ export interface DoubaoCliResult {
 }
 
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
+const CLEANUP_TIMEOUT_MS = 5_000;
 
 /** Runs a fixed read-only Doubao command and returns its output regardless of exit status. */
 export function runDoubaoCli(
   executable: string,
   args: readonly string[],
   environment: NodeJS.ProcessEnv,
-  options: { cwd?: string; timeoutMs?: number } = {},
+  options: { cwd?: string; timeoutMs?: number; cleanupTimeoutMs?: number } = {},
 ): Promise<DoubaoCliResult> {
   const env = doubaoEnvironment(environment);
   const invocation = commandInvocation(executable, args, env);
   const detached = process.platform !== "win32";
+  const cleanupTimeoutMs = options.cleanupTimeoutMs ?? CLEANUP_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     const child = spawn(invocation.command, invocation.arguments, {
       cwd: options.cwd,
@@ -88,15 +90,44 @@ export function runDoubaoCli(
     const output = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
     const text = { stdout: "", stderr: "" };
     let failure: DoubaoError | undefined;
-    const fail = (error: DoubaoError) => {
-      failure ??= error;
-      void terminateProcessTree(child, exited, { detached }).catch(() => undefined);
+    let settled = false;
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(cleanupTimer);
+      settle();
     };
+
+    const fail = (error: DoubaoError) => {
+      if (failure || settled) return;
+      failure = error;
+      clearTimeout(timer);
+      const terminate = terminateProcessTree(child, exited, { detached }).catch(() => undefined);
+      cleanupTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(() => reject(error));
+      }, cleanupTimeoutMs);
+      void terminate.finally(() => {
+        if (settled) return;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(() => reject(error));
+      });
+    };
+
     for (const stream of ["stdout", "stderr"] as const) {
       child[stream].on("data", (bytes: Buffer) => {
-        text[stream] += output[stream].write(bytes);
-        if (text[stream].length > OUTPUT_LIMIT)
+        if (failure) return;
+        const next = output[stream].write(bytes);
+        if (text[stream].length + next.length > OUTPUT_LIMIT) {
           fail(new DoubaoError("protocolError", "Doubao CLI output exceeded its limit"));
+          return;
+        }
+        text[stream] += next;
       });
     }
     const timer = setTimeout(
@@ -104,18 +135,22 @@ export function runDoubaoCli(
       options.timeoutMs ?? 30_000,
     );
     child.once("error", () => {
-      clearTimeout(timer);
-      reject(new DoubaoError("nativeFailure", "Doubao CLI could not be started"));
+      finish(() => reject(new DoubaoError("nativeFailure", "Doubao CLI could not be started")));
     });
     child.once("close", (exitCode) => {
-      clearTimeout(timer);
-      if (failure) reject(failure);
-      else
-        resolve({
-          exitCode,
-          stdout: text.stdout + output.stdout.end(),
-          stderr: text.stderr + output.stderr.end(),
-        });
+      if (failure) {
+        finish(() => reject(failure));
+        return;
+      }
+      const stdout = text.stdout + output.stdout.end();
+      const stderr = text.stderr + output.stderr.end();
+      if (stdout.length > OUTPUT_LIMIT || stderr.length > OUTPUT_LIMIT) {
+        finish(() =>
+          reject(new DoubaoError("protocolError", "Doubao CLI output exceeded its limit")),
+        );
+        return;
+      }
+      finish(() => resolve({ exitCode, stdout, stderr }));
     });
   });
 }

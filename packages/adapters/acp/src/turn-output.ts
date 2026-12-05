@@ -90,7 +90,10 @@ export class AcpTurnOutput {
   #index = 0;
   #text: TextItem | undefined;
   #finished = false;
-  readonly #tools = new Map<string, { state: ToolCallUpdate; item: ToolItem }>();
+  readonly #tools = new Map<
+    string,
+    { state: ToolCallUpdate; item: ToolItem; emittedOutput: string }
+  >();
   readonly #finishedTools = new Set<string>();
 
   constructor(readonly options: AcpTurnOutputOptions) {}
@@ -181,14 +184,25 @@ export class AcpTurnOutput {
     const state = mergeTool(previous?.state, update);
     const projection = this.options.classifyTool(state);
     let item: ToolItem;
+    let emittedOutput: string;
     if (previous) {
       item = updateProjection(previous.item, projection, update.content);
+      emittedOutput = previous.emittedOutput;
     } else {
       this.#finishText();
       item = { ...projection, itemId: this.#nextId() };
+      emittedOutput = item.type === "commandExecution" ? (item.output ?? "") : "";
       this.#start(item);
     }
-    item = this.#updateToolOutput(item, previous?.item, state, update.content != null);
+    const updated = this.#updateToolOutput(
+      item,
+      previous?.item,
+      emittedOutput,
+      state,
+      update.content != null,
+    );
+    item = updated.item;
+    emittedOutput = updated.emittedOutput;
     if (state.status === "completed" || state.status === "failed") {
       this.#tools.delete(id);
       this.#finishedTools.add(id);
@@ -211,16 +225,17 @@ export class AcpTurnOutput {
         }
       }
     } else {
-      this.#tools.set(id, { state, item });
+      this.#tools.set(id, { state, item, emittedOutput });
     }
   }
 
   #updateToolOutput(
     item: ToolItem,
     previous: ToolItem | undefined,
+    priorEmittedOutput: string,
     state: AcpToolState,
     contentChanged: boolean,
-  ): ToolItem {
+  ): { item: ToolItem; emittedOutput: string } {
     const { turnId, emit } = this.options;
     const { itemId } = item;
     if (item.type === "fileChange") {
@@ -232,7 +247,7 @@ export class AcpTurnOutput {
           update: { type: "fileChanges.replace", changes: item.changes },
         });
       }
-      return item;
+      return { item, emittedOutput: priorEmittedOutput };
     }
     const text = contentChanged ? nativeOutput(state) : undefined;
     if (item.type === "toolExecution") {
@@ -246,25 +261,30 @@ export class AcpTurnOutput {
       if (output && output !== (previous?.type === "toolExecution" ? previous.output : undefined)) {
         emit({ type: "item.updated", turnId, itemId, update: { type: "output.replace", output } });
       }
-      return output ? { ...item, output } : item;
+      return { item: output ? { ...item, output } : item, emittedOutput: priorEmittedOutput };
     }
     const output = text?.slice(0, OUTPUT_LIMIT) ?? item.output;
-    const prior = previous?.type === "commandExecution" ? (previous.output ?? "") : "";
-    if (output?.startsWith(prior) && output.length > prior.length) {
+    let emittedOutput = priorEmittedOutput;
+    if (output?.startsWith(emittedOutput) && output.length > emittedOutput.length) {
       emit({
         type: "item.updated",
         turnId,
         itemId,
-        update: { type: "output.append", text: output.slice(prior.length) },
+        update: { type: "output.append", text: output.slice(emittedOutput.length) },
       });
+      emittedOutput = output;
     }
     // The final snapshot carries replacements that append-only command updates cannot express.
-    return text === undefined
-      ? item
-      : {
-          ...item,
-          output: text.slice(0, OUTPUT_LIMIT),
-          outputTruncated: text.length > OUTPUT_LIMIT,
-        };
+    return {
+      item:
+        text === undefined
+          ? item
+          : {
+              ...item,
+              output: text.slice(0, OUTPUT_LIMIT),
+              outputTruncated: text.length > OUTPUT_LIMIT,
+            },
+      emittedOutput,
+    };
   }
 }

@@ -124,10 +124,17 @@ export class DoubaoAdapter implements HarnessAdapter {
     try {
       const executable = resolveDoubaoExecutable(this.#baseEnvironment, this.options.command);
       const environment = this.#baseEnvironment;
-      const [version, auth] = await Promise.all([
+      const versionTask = this.#track(
         runDoubaoCli(executable, ["--version"], environment, { cwd }),
+      );
+      const authTask = this.#track(
         runDoubaoCli(executable, ["auth", "status"], environment, { cwd }),
-      ]);
+      );
+      const [versionResult, authResult] = await Promise.allSettled([versionTask, authTask]);
+      if (versionResult.status === "rejected") throw versionResult.reason;
+      if (authResult.status === "rejected") throw authResult.reason;
+      const version = versionResult.value;
+      const auth = authResult.value;
       const label =
         version.exitCode === 0 ? /\d+(?:\.\d+)+\S*/u.exec(version.stdout)?.[0] : undefined;
       if (auth.exitCode !== 0) throw doubaoCliFailure(auth, label);

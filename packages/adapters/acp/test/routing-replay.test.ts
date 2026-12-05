@@ -35,6 +35,9 @@ test("routes matching notifications by mode and signals bounded replay overflow"
   router.update(reply);
   expect(router.replay).toEqual([first]);
   expect(router.replayOverflow).toBe(true);
+  expect(router.takeReplay()).toEqual([first]);
+  expect(router.replay).toEqual([]);
+  expect(router.replayOverflow).toBe(false);
   router.startTurn((note) => {
     activeUpdates.push(note);
   });

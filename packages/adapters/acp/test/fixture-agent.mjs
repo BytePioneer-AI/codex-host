@@ -33,7 +33,7 @@ if (mode === "drain-child") {
   process.send("ready");
   process.disconnect();
 } else {
-  const stubborn = mode === "stubborn";
+  const stubborn = mode === "stubborn" || mode === "leader-exits-stubborn";
   const descendant = stubborn
     ? spawn(process.execPath, [import.meta.filename, "stubborn-child"], {
         stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -63,6 +63,8 @@ if (mode === "drain-child") {
         windowsHide: true,
       });
       child.once("message", () => process.exit(23));
+    } else if (method === "session/prompt" && mode === "leader-exits-stubborn") {
+      process.exit(0);
     }
   });
   if (stubborn) {

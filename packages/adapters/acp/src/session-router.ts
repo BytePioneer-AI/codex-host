@@ -27,6 +27,13 @@ export class AcpSessionRouter {
     return this.#replay;
   }
 
+  takeReplay(): readonly SessionNotification[] {
+    const replay = this.#replay;
+    this.#replay = [];
+    this.#replayOverflow = false;
+    return replay;
+  }
+
   get replayOverflow(): boolean {
     return this.#replayOverflow;
   }

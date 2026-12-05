@@ -141,7 +141,7 @@ export class DoubaoSession implements HarnessSession {
         kind: "event",
         event: { type: "session.faulted", error: doubaoError(error) },
       });
-      void this.close();
+      void this.close().catch(() => undefined);
     });
   }
 
@@ -309,7 +309,7 @@ export class DoubaoSession implements HarnessSession {
     });
     if (fault) {
       emit({ type: "session.faulted", error: fault });
-      void this.close();
+      void this.close().catch(() => undefined);
     }
   }
 
@@ -323,15 +323,19 @@ export class DoubaoSession implements HarnessSession {
     this.#interactions.cancelAll();
     // Only an in-flight prompt has native work to stop; afterPrompt keeps the native outcome.
     if (active.phase !== "prompting") return accepted;
-    try {
-      await this.connection.cancel();
-    } catch {
-      void this.connection.close();
-    }
+    const closeQuietly = () => {
+      void this.connection.close().catch(() => undefined);
+    };
     const timer = setTimeout(() => {
-      if (this.#active === active) void this.connection.close();
+      if (this.#active === active) closeQuietly();
     }, CANCEL_GRACE_MS);
     void active.task.finally(() => clearTimeout(timer));
+    try {
+      await this.connection.cancel(CANCEL_GRACE_MS);
+    } catch {
+      clearTimeout(timer);
+      closeQuietly();
+    }
     return accepted;
   }
 

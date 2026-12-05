@@ -231,3 +231,42 @@ test("close unblocks the SDK when an ordered update receiver is still pending", 
   await acp.connection.closed;
   delivery.reject(new Error("late receiver rejection"));
 });
+
+test("isolates malformed session/update notifications and throwing handlers without closing the connection", async () => {
+  const received: string[] = [];
+  const { acp, agent } = connect(
+    {
+      prompt: () => ({ updates: [text("after")], response: { stopReason: "end_turn" } }),
+    },
+    {
+      onSessionUpdate: (notification) => {
+        if (
+          notification.update.sessionUpdate === "agent_message_chunk" &&
+          notification.update.content.type === "text"
+        ) {
+          if (notification.update.content.text === "boom") {
+            throw new Error("handler boom");
+          }
+          received.push(notification.update.content.text);
+        }
+      },
+    },
+  );
+  await agent.sendFrame(
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "agent_message_chunk" } },
+    },
+    {
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate: "tool_call" } },
+    },
+    { jsonrpc: "2.0", method: "session/update", params: text("boom") },
+    { jsonrpc: "2.0", method: "session/update", params: text("valid") },
+  );
+  await expect(acp.connection.prompt(prompt)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(acp.isClosedOrFaulted).toBe(false);
+  expect(received).toEqual(["valid", "after"]);
+});

@@ -39,8 +39,8 @@ Harness ID 为 `cursor-cli`。插件通过 stdio 调用原生 `cursor-agent acp`
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | `adapter.ts` 未提供 `usageStatistics` |
 | C8 | 账号额度 | 可选 | P2 | 支持 | `account-usage.ts` 读取 Cursor Dashboard 的 Auto/API 原生额度，见 `account-usage.test.ts` |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 包内依赖和 TypeScript 项目引用指向 ACP 共享包 |
-| D2 | 预装清单 | 预装时必做 | P1 | 待验证 | 独立候选包与预装发行使用不同验证入口 |
-| D3 | 加载测试 | 预装时必做 | P1 | 待验证 | 独立包已通过 Host Loader，预装加载测试属于发行验证 |
+| D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json` 已包含 `packages/adapters/cursor-cli`，见 `tests/release/payload.test.mjs` |
+| D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` 验证预装加载与工厂调用 |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | `docs/harnesses/cursor/cursor-cli-experimental.md` 记录原生语义和限制 |
 | D5 | 其他 | 可选 | P2 | 不适用 | 包内迁移不影响 Desktop 界面与排序 |
 
@@ -48,7 +48,7 @@ Harness ID 为 `cursor-cli`。插件通过 stdio 调用原生 `cursor-agent acp`
 
 - Cursor Task 的内部步骤流不可用，子 Thread 展示可核验的原生输入与结果。ACP 未确认结束的后台 Task 在父 Turn 结束时标为中断。
 - 后台通知可随原生历史恢复。适配器不把它们投影成实时自主 Turn。
-- 委派覆盖执行策略和环境传递，真实委派、预装加载与 Desktop 端到端验收由相应集成验证覆盖。
+- 委派覆盖执行策略和环境传递，真实委派与 Desktop 端到端验收由相应集成验证覆盖。
 - 会话检查会创建一个空的原生 ACP Session 来读取目录，不提交提示。历史 Turn 结果为 `unknown`，因为 ACP 回放未提供其 stop reason。
 
 ## 插件外改动

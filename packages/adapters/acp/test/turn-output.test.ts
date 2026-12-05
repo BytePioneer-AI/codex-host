@@ -123,3 +123,45 @@ test("edit projections replace a full diff and unfinished tools get a terminal o
     },
   ]);
 });
+
+test("command output does not emit stale append deltas after a non-prefix replacement", () => {
+  const events: HostEvent[] = [];
+  const output = new AcpTurnOutput({
+    turnId,
+    emit: (event) => events.push(event),
+    classifyTool: defaultClassifyAcpTool,
+  });
+  output.update(
+    toolUpdate({ toolCallId: "cmd", kind: "execute", title: "Run", status: "in_progress" }),
+  );
+  output.update(
+    toolUpdate({
+      toolCallId: "cmd",
+      content: [{ type: "content", content: { type: "text", text: "abc" } }],
+    }),
+  );
+  output.update(
+    toolUpdate({
+      toolCallId: "cmd",
+      content: [{ type: "content", content: { type: "text", text: "x" } }],
+    }),
+  );
+  output.update(
+    toolUpdate({
+      toolCallId: "cmd",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "xy" } }],
+    }),
+  );
+  output.finish({ status: "succeeded" });
+
+  const appends = events.flatMap((event) =>
+    event.type === "item.updated" && event.update.type === "output.append"
+      ? [event.update.text]
+      : [],
+  );
+  expect(appends).toEqual(["abc"]);
+  expect(events.find((event) => event.type === "item.completed")).toMatchObject({
+    snapshot: { item: { type: "commandExecution", output: "xy" } },
+  });
+});

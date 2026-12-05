@@ -40,7 +40,7 @@ export function createDoubaoInstallation(environment: NodeJS.ProcessEnv, command
                   "请使用 doubao update 或原包管理器更新。此处更新仅支持全局 npm 安装的 @bytedance/doubao-cli。",
               },
               message:
-                "This Doubao CLI installation is not a global npm installation of @bytedance/doubao-cli",
+                "Update with doubao update or the original package manager. Updates here require a global npm installation of @bytedance/doubao-cli.",
             }),
       };
     },

@@ -1,6 +1,6 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   harnessInspectionSchema,
   harnessModelRefSchema,
@@ -11,15 +11,25 @@ import {
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 import type { HarnessSession } from "@codexhost/harness-adapter";
+import { runDoubaoCli } from "../src/command.js";
 import { DoubaoAdapter } from "../src/index.js";
 import { alive, fixtureCli, record } from "./helpers.js";
 
 let cli: Awaited<ReturnType<typeof fixtureCli>>;
 let cwd: string;
+const adapters: DoubaoAdapter[] = [];
+function createAdapter(options?: ConstructorParameters<typeof DoubaoAdapter>[0]): DoubaoAdapter {
+  const adapter = new DoubaoAdapter(options);
+  adapters.push(adapter);
+  return adapter;
+}
 beforeAll(async () => {
   cli = await fixtureCli();
   cwd = path.join(cli.root, "project");
   await mkdir(cwd);
+});
+afterEach(async () => {
+  await Promise.allSettled(adapters.splice(0).map((adapter) => adapter.close()));
 });
 afterAll(() => cli.remove());
 
@@ -38,7 +48,7 @@ async function lastPid(): Promise<number> {
 
 describe("Doubao inspection", () => {
   it("separates not installed, signed out and ready states without opening a Session", async () => {
-    const missing = new DoubaoAdapter({
+    const missing = createAdapter({
       environment: {
         ...cli.environment(),
         CODEXHOST_DOUBAO_COMMAND: path.join(cli.root, "missing"),
@@ -49,7 +59,7 @@ describe("Doubao inspection", () => {
       error: { code: "notInstalled" },
     });
 
-    const signedOut = new DoubaoAdapter({ environment: cli.environment("signed-out") });
+    const signedOut = createAdapter({ environment: cli.environment("signed-out") });
     for (const purpose of [undefined, "availability"] as const) {
       const inspection = await signedOut.inspect({ cwd, ...(purpose ? { purpose } : {}) });
       expect(inspection).toMatchObject({
@@ -58,7 +68,7 @@ describe("Doubao inspection", () => {
       });
     }
 
-    const ready = new DoubaoAdapter({ environment: cli.environment() });
+    const ready = createAdapter({ environment: cli.environment() });
     const availability = await ready.inspect({ cwd, purpose: "availability" });
     expect(availability).toMatchObject({ status: "ready", catalog: { models: [] } });
     expect(availability).not.toHaveProperty("permissionModes");
@@ -104,7 +114,7 @@ describe("Doubao inspection", () => {
 
 describe("Doubao Sessions over the native CLI process", () => {
   it("creates, runs, closes and resumes the same native Session with stable Turn identity", async () => {
-    const adapter = new DoubaoAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({ environment: cli.environment() });
     const session = await opened(adapter, {
       kind: "create",
       cwd,
@@ -199,7 +209,7 @@ describe("Doubao Sessions over the native CLI process", () => {
   }, 30_000);
 
   it("switches Model, Thinking and permission mode only after native confirmation", async () => {
-    const adapter = new DoubaoAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({ environment: cli.environment() });
     const session = await opened(adapter, { kind: "create", cwd });
     const outputs = record(session);
     expect(
@@ -240,7 +250,7 @@ describe("Doubao Sessions over the native CLI process", () => {
   }, 30_000);
 
   it("maps unattended-full-access to a confirmed bypass_permissions mode or refuses it", async () => {
-    const adapter = new DoubaoAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({ environment: cli.environment() });
     const session = await opened(adapter, {
       kind: "create",
       cwd,
@@ -263,7 +273,7 @@ describe("Doubao Sessions over the native CLI process", () => {
     ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
     await adapter.close();
 
-    const refusing = new DoubaoAdapter({ environment: cli.environment("refuse-bypass") });
+    const refusing = createAdapter({ environment: cli.environment("refuse-bypass") });
     expect(
       await refusing.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
     ).toMatchObject({ ok: false, error: { code: "unsupported" } });
@@ -272,7 +282,7 @@ describe("Doubao Sessions over the native CLI process", () => {
   }, 30_000);
 
   it("rejects Fork, rollback, other Harness refs and missing Sessions", async () => {
-    const adapter = new DoubaoAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({ environment: cli.environment() });
     const sourceRef = nativeSessionRefSchema.parse({
       harnessId: "doubao",
       nativeSessionId: "s",
@@ -310,7 +320,7 @@ describe("Doubao Sessions over the native CLI process", () => {
       ok: false,
       error: { code: "sessionNotFound" },
     });
-    const signedOut = new DoubaoAdapter({ environment: cli.environment("signed-out") });
+    const signedOut = createAdapter({ environment: cli.environment("signed-out") });
     expect(await signedOut.open({ kind: "create", cwd })).toMatchObject({
       ok: false,
       error: { code: "authenticationRequired" },
@@ -319,23 +329,27 @@ describe("Doubao Sessions over the native CLI process", () => {
   }, 30_000);
 
   it("lists and resolves importable Sessions by their resumable ACP IDs", async () => {
-    const adapter = new DoubaoAdapter({ environment: cli.environment() });
-    const extra = await opened(adapter, { kind: "create", cwd });
-    const extraOutputs = record(extra);
-    await extra.execute({
-      type: "turn.start",
-      turnId: turn("import-1"),
-      input: [{ type: "text", text: "x" }],
-    });
-    await extraOutputs.completed("import-1");
-    await extra.close();
+    const adapter = createAdapter({ environment: cli.environment() });
+    const createdIds: string[] = [];
+    for (const suffix of ["1", "2"]) {
+      const session = await opened(adapter, { kind: "create", cwd });
+      const outputs = record(session);
+      await session.execute({
+        type: "turn.start",
+        turnId: turn(`import-${suffix}`),
+        input: [{ type: "text", text: `x-${suffix}` }],
+      });
+      await outputs.completed(`import-${suffix}`);
+      createdIds.push(session.initialState.nativeRef!.nativeSessionId);
+      await session.close();
+    }
     const listed = await adapter.sessionImport.listCandidates();
     if (!listed.ok) throw new Error(listed.error.message);
-    // Sessions with history from this file; the fixture returns one per page.
+    // The fixture returns one Session per page, so 2 Sessions exercise pagination in isolation.
     expect(listed.value.length).toBeGreaterThanOrEqual(2);
-    expect(listed.value.map(({ nativeSessionId }) => nativeSessionId)).toContain(
-      extra.initialState.nativeRef!.nativeSessionId,
-    );
+    for (const id of createdIds) {
+      expect(listed.value.map(({ nativeSessionId }) => nativeSessionId)).toContain(id);
+    }
     const [first] = listed.value;
     expect(first).toMatchObject({ cwd, running: null });
     expect(await adapter.sessionImport.resolveCandidate(first!.nativeSessionId)).toEqual({
@@ -369,4 +383,66 @@ describe("Doubao Sessions over the native CLI process", () => {
       error: { code: "invalidState" },
     });
   }, 30_000);
+});
+
+describe("runDoubaoCli process cleanup and output bounds", () => {
+  it.skipIf(process.platform === "win32")(
+    "terminates a stubborn descendant holding stdio after the leader exits and rejects cleanly",
+    async () => {
+      const pidFile = path.join(cli.root, "descendant.pid");
+      const script = path.join(cli.root, "leader-exits.mjs");
+      await writeFile(
+        script,
+        [
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          "if (process.argv[2] === 'child') {",
+          "  process.on('SIGTERM', () => {});",
+          "  setInterval(() => {}, 10_000);",
+          "  process.send('ready');",
+          "  process.disconnect();",
+          "} else {",
+          "  const child = spawn(process.execPath, [import.meta.filename, 'child'], {",
+          "    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],",
+          "  });",
+          `  child.once('message', () => { writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); process.exit(0); });`,
+          "}",
+        ].join("\n"),
+      );
+      await expect(
+        runDoubaoCli(process.execPath, [script], process.env, {
+          cwd,
+          timeoutMs: 200,
+          cleanupTimeoutMs: 2_000,
+        }),
+      ).rejects.toMatchObject({ code: "unavailable" });
+      const descendantPid = Number(await readFile(pidFile, "utf8"));
+      expect(descendantPid).toBeGreaterThan(0);
+      try {
+        await vi.waitFor(() => expect(alive(descendantPid)).toBe(false));
+      } finally {
+        if (alive(descendantPid)) process.kill(descendantPid, "SIGKILL");
+      }
+    },
+    15_000,
+  );
+
+  it("stops buffering and terminates promptly when CLI output exceeds the limit", async () => {
+    const script = path.join(cli.root, "overflow.mjs");
+    await writeFile(
+      script,
+      [
+        "const chunk = 'a'.repeat(256 * 1024);",
+        "const timer = setInterval(() => { try { process.stdout.write(chunk); } catch {} }, 1);",
+        "setTimeout(() => clearInterval(timer), 30_000);",
+      ].join("\n"),
+    );
+    await expect(
+      runDoubaoCli(process.execPath, [script], process.env, {
+        cwd,
+        timeoutMs: 10_000,
+        cleanupTimeoutMs: 2_000,
+      }),
+    ).rejects.toMatchObject({ code: "protocolError" });
+  }, 15_000);
 });

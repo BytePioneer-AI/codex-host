@@ -137,12 +137,15 @@ export class DoubaoConnection {
           LOAD_TIMEOUT_MS,
         ),
       );
+      const overflow = this.router.replayOverflow;
+      const replay = this.router.takeReplay();
+      if (overflow)
+        throw new DoubaoError("protocolError", "Doubao history exceeds the supported replay limit");
+      return replay;
     } finally {
       this.router.setIdle();
+      this.router.takeReplay();
     }
-    if (this.router.replayOverflow)
-      throw new DoubaoError("protocolError", "Doubao history exceeds the supported replay limit");
-    return this.router.replay;
   }
 
   listSessions(cursor?: string): Promise<ListSessionsResponse> {
@@ -167,8 +170,8 @@ export class DoubaoConnection {
     }
   }
 
-  cancel(): Promise<void> {
-    return this.acp.connection.cancel({ sessionId: this.sessionId });
+  cancel(timeoutMs?: number): Promise<void> {
+    return this.acp.bounded(this.acp.connection.cancel({ sessionId: this.sessionId }), timeoutMs);
   }
 
   async setMode(modeId: string): Promise<void> {

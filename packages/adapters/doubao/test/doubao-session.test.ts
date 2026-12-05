@@ -9,6 +9,7 @@ import type { HarnessSession, HostItem } from "@codexhost/harness-adapter";
 import { hostInteractionIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { DoubaoAdapter } from "../src/index.js";
+import { doubaoCliErrorCode } from "../src/errors.js";
 import { record } from "./helpers.js";
 
 const sessionId = "fake-session";
@@ -387,4 +388,42 @@ it("closes idempotently during a pending approval, settling every lifecycle and 
     ok: false,
     error: { code: "invalidState" },
   });
+});
+
+it("bounds a hung cancel by the grace deadline and suppresses close rejections during cancel", async () => {
+  vi.useFakeTimers();
+  try {
+    const { session, outputs, acp } = await open({
+      prompt: async (_request, agent) => {
+        await agent.update(chunk("agent_message_chunk", "working", "m1"));
+        return new Promise(() => undefined);
+      },
+    });
+    await start(session, "t1");
+    await outputs.until(() => outputs.events().find((event) => event.type === "item.updated"));
+
+    vi.spyOn(acp.connection, "cancel").mockImplementation(() => new Promise(() => undefined));
+    const originalClose = acp.close.bind(acp);
+    const closeSpy = vi.spyOn(acp, "close").mockImplementation(async (graceMs) => {
+      await originalClose(graceMs);
+      throw new Error("pipe close failed");
+    });
+
+    const cancelResult = session.execute({ type: "turn.cancel", turnId: turn("t1") });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await cancelResult).toEqual({
+      ok: true,
+      value: { cancellationRequested: true },
+    });
+    expect(closeSpy).toHaveBeenCalled();
+    expect((await outputs.completed("t1")).outcome).toEqual({ status: "cancelled" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("ignores prototype keys when mapping Doubao CLI error codes", () => {
+  expect(doubaoCliErrorCode("toString")).toBeUndefined();
+  expect(doubaoCliErrorCode("__proto__")).toBeUndefined();
+  expect(doubaoCliErrorCode("login_required")).toBe("authenticationRequired");
 });

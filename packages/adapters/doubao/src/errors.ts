@@ -32,7 +32,7 @@ const RPC_CODES: Readonly<Record<number, HarnessErrorCode>> = {
 };
 
 export function doubaoCliErrorCode(code: string | undefined): HarnessErrorCode | undefined {
-  return code ? CLI_CODES[code] : undefined;
+  return code && Object.hasOwn(CLI_CODES, code) ? CLI_CODES[code] : undefined;
 }
 
 function message(value: unknown): string {

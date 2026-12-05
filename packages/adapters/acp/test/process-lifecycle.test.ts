@@ -143,6 +143,30 @@ test("forced close terminates the process and its stubborn descendant", async ()
   }
 });
 
+test.skipIf(process.platform === "win32")(
+  "terminates stubborn POSIX process-group descendants after the leader already exited",
+  async () => {
+    const acp = spawnFixture("leader-exits-stubborn");
+    const response = await acp.bounded(acp.connection.initialize({ protocolVersion: 1 }));
+    const { pid, descendant } = response._meta as { pid: number; descendant: number };
+    try {
+      expect(isRunning(pid)).toBe(true);
+      expect(isRunning(descendant)).toBe(true);
+      await expect(
+        acp.bounded(acp.connection.prompt({ sessionId: "fixture-session", prompt: [] }), null),
+      ).rejects.toMatchObject({ code: "processExited" });
+      await acp.close(20);
+      await vi.waitFor(() => {
+        expect(isRunning(pid)).toBe(false);
+        expect(isRunning(descendant)).toBe(false);
+      });
+    } finally {
+      if (isRunning(descendant)) process.kill(descendant, "SIGKILL");
+      await acp.close();
+    }
+  },
+);
+
 test("spawn failure retires the connection and rejects unfinished work", async () => {
   const acp = AcpProcess.spawn({
     invocation: { command: fixture + ".missing", arguments: [], windowsVerbatimArguments: false },

@@ -129,39 +129,58 @@ export async function waitForProcessExit(
   }
 }
 
-/** Dispatches termination while the owned process is still alive. */
+function signalTarget(target: number, value: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(target, value);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+export function isProcessGroupAlive(pid: number): boolean {
+  if (process.platform === "win32" || pid <= 0) return false;
+  return signalTarget(-pid, 0);
+}
+
+/** Dispatches termination while the owned process or its POSIX process group is still alive. */
 export async function terminateProcessTree(
   child: ChildProcess,
   exited: Promise<void>,
   { detached = false, termGraceMs = 500 }: ProcessTerminationOptions = {},
 ): Promise<string | undefined> {
   const pid = child.pid;
-  if (!pid || child.exitCode !== null || child.signalCode !== null) return;
+  const leaderExited = child.exitCode !== null || child.signalCode !== null;
+  if (!pid) return;
   if (process.platform === "win32") {
+    if (leaderExited) return;
     const detail = await terminateWindowsProcessTree(child, exited);
     if (detail && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     return detail;
   }
+  if (!detached && leaderExited) return;
 
   const target = detached ? -pid : pid;
-  const signal = (value: NodeJS.Signals | 0) => {
-    try {
-      return process.kill(target, value);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw error;
-    }
-  };
+  const signal = (value: NodeJS.Signals | 0) => signalTarget(target, value);
+  if (leaderExited && !signal(0)) return;
   if (!signal("SIGTERM")) return;
   const deadline = Date.now() + termGraceMs;
-  const parentExited = await waitForProcessExit(exited, termGraceMs);
+  const parentExited = leaderExited || (await waitForProcessExit(exited, termGraceMs));
   if (parentExited && (!detached || !signal(0))) return;
   // A tool can outlive the group leader after SIGTERM. Give it the remaining grace period.
   if (parentExited) {
-    await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())));
+    while (signal(0) && Date.now() < deadline) {
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.min(25, Math.max(0, deadline - Date.now()))),
+      );
+    }
+    if (!signal(0)) return;
   }
   signal("SIGKILL");
-  return (await waitForProcessExit(exited, 3_000))
+  return child.exitCode !== null ||
+    child.signalCode !== null ||
+    (await waitForProcessExit(exited, 3_000))
     ? undefined
     : "ACP process did not exit after SIGKILL";
 }

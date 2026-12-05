@@ -21,6 +21,7 @@ import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
+import { registerChatFileMentions } from "./chat-file-mentions.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
@@ -1062,6 +1063,7 @@ export function apply(ctx: ClientContext): void {
   });
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
+  registerChatFileMentions(ctx);
   const face = {
     openSession: (sessionId: string) => {
       ctx.layout.selectPanel(null);

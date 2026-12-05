@@ -34,7 +34,7 @@ import {
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { isGitWorkingTree } from "./delegation-worktree.js";
+import { inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -554,7 +554,12 @@ export class GroupRoomHost {
   }
 
   async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return { isGitRepo: await isGitWorkingTree(cwd) };
+    const inspection = await inspectGitWorkingTree(cwd);
+    return {
+      isGitRepo: inspection.isGitRepo,
+      hasCommits: inspection.hasCommits,
+      autoInitGitSupported: true,
+    };
   }
 
   async create(input: GroupsCreateParams) {

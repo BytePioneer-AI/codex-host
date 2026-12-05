@@ -908,6 +908,17 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.worktreeNotice {
+  flex: none;
+  margin: 0 18px 10px 16px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
 /* ==================== Footer ==================== */
 
 .footer {

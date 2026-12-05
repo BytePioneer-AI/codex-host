@@ -312,6 +312,23 @@ describe("Group Chat contracts", () => {
     ).toBe(false);
   });
 
+  it("supports optional hasCommits and autoInitGitSupported fields in cwd/inspect results", () => {
+    expect(contracts.groupsInspectCwdResultSchema.parse({ isGitRepo: false })).toEqual({
+      isGitRepo: false,
+    });
+    expect(
+      contracts.groupsInspectCwdResultSchema.parse({
+        isGitRepo: true,
+        hasCommits: false,
+        autoInitGitSupported: true,
+      }),
+    ).toEqual({
+      isGitRepo: true,
+      hasCommits: false,
+      autoInitGitSupported: true,
+    });
+  });
+
   it("encodes 0 and >20 hop limits into v0.34.0-compatible room fields", () => {
     const v034RoomSchema = z.object({
       maxAgentHops: z.int().positive().max(contracts.LEGACY_MAX_GROUP_AGENT_HOPS),

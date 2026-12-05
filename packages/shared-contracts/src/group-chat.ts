@@ -441,6 +441,8 @@ export const groupsInspectCwdParamsSchema = z.strictObject({
 });
 export const groupsInspectCwdResultSchema = z.object({
   isGitRepo: z.boolean(),
+  hasCommits: z.boolean().optional(),
+  autoInitGitSupported: z.boolean().optional(),
 });
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;

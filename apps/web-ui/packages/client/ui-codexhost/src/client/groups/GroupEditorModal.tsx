@@ -45,6 +45,13 @@ import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
 
+interface CwdInspectionState {
+  readonly status: "idle" | "loading" | "ready";
+  readonly isGitRepo: boolean;
+  readonly hasCommits: boolean;
+  readonly autoInitGitSupported: boolean;
+}
+
 interface DraftMember {
   readonly key: string;
   readonly kind: "role" | "harness" | "existing";
@@ -199,9 +206,16 @@ export function GroupEditorModal({
     () => sessionsList.getSnapshot(),
   );
 
+  const isRemoteRoom = mode === "add-member" && existingRoom?.remote !== undefined;
+
   const [title, setTitle] = useState("");
   const [defaultCwd, setDefaultCwd] = useState("");
-  const [isGitRepo, setIsGitRepo] = useState(false);
+  const [cwdInspection, setCwdInspection] = useState<CwdInspectionState>({
+    status: "idle",
+    isGitRepo: false,
+    hasCommits: false,
+    autoInitGitSupported: !isRemoteRoom,
+  });
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
@@ -261,36 +275,62 @@ export function GroupEditorModal({
 
   useEffect(() => {
     if (!open || effectiveCwd === "") {
-      setIsGitRepo(false);
+      setCwdInspection({
+        status: "idle",
+        isGitRepo: false,
+        hasCommits: false,
+        autoInitGitSupported: !isRemoteRoom,
+      });
       return;
     }
     let cancelled = false;
-    setIsGitRepo(false);
+    setCwdInspection({
+      status: "loading",
+      isGitRepo: false,
+      hasCommits: false,
+      autoInitGitSupported: !isRemoteRoom,
+    });
     void groupsApi
       .inspectCwd({
         cwd: effectiveCwd,
         ...(mode === "add-member" && existingRoom ? { roomId: existingRoom.roomId } : {}),
       })
       .then((result) => {
-        if (!cancelled) setIsGitRepo(result.isGitRepo);
+        if (!cancelled) {
+          setCwdInspection({
+            status: "ready",
+            isGitRepo: result.isGitRepo,
+            hasCommits: result.hasCommits ?? result.isGitRepo,
+            autoInitGitSupported: result.autoInitGitSupported ?? !isRemoteRoom,
+          });
+        }
       })
       .catch(() => {
-        if (!cancelled) setIsGitRepo(false);
+        if (!cancelled) {
+          setCwdInspection({
+            status: "idle",
+            isGitRepo: false,
+            hasCommits: false,
+            autoInitGitSupported: !isRemoteRoom,
+          });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [open, effectiveCwd, mode, existingRoom?.roomId]);
+  }, [open, effectiveCwd, mode, existingRoom?.roomId, isRemoteRoom]);
 
-  // Clear any previously toggled worktree flags when switching to a non-Git or projectless workspace.
+  const canUseWorktree = cwdInspection.autoInitGitSupported || cwdInspection.isGitRepo;
+
+  // Clear previously toggled worktree flags only when targeting a legacy remote host that cannot auto-init non-Git workspaces.
   useEffect(() => {
-    if (isGitRepo) return;
+    if (canUseWorktree) return;
     setSelected((prev) =>
       prev.some((item) => item.worktree)
         ? prev.map((item) => (item.worktree ? { ...item, worktree: false } : item))
         : prev,
     );
-  }, [isGitRepo]);
+  }, [canUseWorktree]);
 
   const existingThreadIds = useMemo(() => {
     const set = new Set<string>();
@@ -636,7 +676,7 @@ export function GroupEditorModal({
           kind: "role",
           roleSlug: item.roleSlug,
           displayName,
-          ...(isGitRepo && item.worktree ? { worktree: true } : {}),
+          ...(canUseWorktree && item.worktree ? { worktree: true } : {}),
         };
       }
       if (item.kind === "existing" && item.threadId !== undefined) {
@@ -662,7 +702,7 @@ export function GroupEditorModal({
         ...(trimmedThinking.length > 0
           ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
           : {}),
-        ...(isGitRepo && item.worktree ? { worktree: true } : {}),
+        ...(canUseWorktree && item.worktree ? { worktree: true } : {}),
       };
     });
 
@@ -708,6 +748,15 @@ export function GroupEditorModal({
 
   const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
   const canSubmit = !submitting && selected.length > 0;
+  const hasWorktreeMember = selected.some((item) => item.kind !== "existing" && item.worktree);
+  const worktreeAutoInitNotice = useMemo(() => {
+    if (!hasWorktreeMember || !cwdInspection.autoInitGitSupported) return null;
+    if (effectiveCwd === "") return t("editor.worktreeAutoInitProjectless");
+    if (cwdInspection.status !== "ready") return null;
+    if (!cwdInspection.isGitRepo) return t("editor.worktreeAutoInitNoGit");
+    if (!cwdInspection.hasCommits) return t("editor.worktreeAutoInitNoCommits");
+    return null;
+  }, [hasWorktreeMember, cwdInspection, effectiveCwd, t]);
   const footerNote =
     mode === "create"
       ? title.trim().length === 0
@@ -1076,6 +1125,12 @@ export function GroupEditorModal({
             </span>
           </div>
 
+          {worktreeAutoInitNotice !== null && (
+            <div className={css.worktreeNotice} role="status">
+              {worktreeAutoInitNotice}
+            </div>
+          )}
+
           {selected.length === 0 ? (
             <div className={css.rosterEmpty}>
               <svg
@@ -1123,7 +1178,7 @@ export function GroupEditorModal({
                 const hasThinkingSelect = thinkingEfforts.length > 0;
                 const hasHarnessSelectors =
                   item.kind === "harness" && (hasModelSelect || hasThinkingSelect);
-                const showWorktree = item.kind !== "existing" && isGitRepo;
+                const showWorktree = item.kind !== "existing" && canUseWorktree;
                 const isCompactCard = !hasHarnessSelectors && !showWorktree;
 
                 return (

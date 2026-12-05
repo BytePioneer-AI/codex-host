@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -1330,15 +1338,47 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
   const nonGitResult = groupsInspectCwdResultSchema.parse(
     await call(GROUPS_INSPECT_CWD_METHOD, { cwd: created.defaultCwd }),
   );
-  expect(nonGitResult).toEqual({ isGitRepo: false });
+  expect(nonGitResult).toEqual({
+    isGitRepo: false,
+    hasCommits: false,
+    autoInitGitSupported: true,
+  });
 
   const gitDir = mkdtempSync(path.join(tmpdir(), "codexhost-group-git-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: gitDir });
-    const gitResult = groupsInspectCwdResultSchema.parse(
+    const unbornGitResult = groupsInspectCwdResultSchema.parse(
       await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
     );
-    expect(gitResult).toEqual({ isGitRepo: true });
+    expect(unbornGitResult).toEqual({
+      isGitRepo: true,
+      hasCommits: false,
+      autoInitGitSupported: true,
+    });
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@local",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      ],
+      { cwd: gitDir },
+    );
+    const committedGitResult = groupsInspectCwdResultSchema.parse(
+      await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
+    );
+    expect(committedGitResult).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      autoInitGitSupported: true,
+    });
   } finally {
     rmSync(gitDir, { recursive: true, force: true });
   }
@@ -2619,5 +2659,316 @@ it("retries full memory reconciliation and never injects unreconciled content un
     expect((await host.get({ roomId })).room!.members[0]?.lastMemoryVersion).toBe(2);
   } finally {
     host.close();
+  }
+});
+
+it("auto-initializes Git with an empty root commit for non-Git and unborn group worktrees while preserving existing files and repositories", async () => {
+  const { fixture, call } = await setup();
+  const baseTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "codexhost-group-autoinit-")));
+
+  try {
+    // 1. Blank non-Git directory with two worktree members and one regular member.
+    const blankDir = path.join(baseTmp, "blank-project");
+    mkdirSync(blankDir);
+    const blankRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Blank Worktree Room",
+        defaultCwd: blankDir,
+        members: [
+          { kind: "harness", harnessId: "pi", handle: "wt1", worktree: true },
+          { kind: "harness", harnessId: "pi", handle: "wt2", worktree: true },
+          { kind: "harness", harnessId: "pi", handle: "maindir" },
+        ],
+      }),
+    ).room;
+    expect(blankRoom.members).toHaveLength(3);
+    const blankSessions = fixture.adapter.sessions.slice(-3);
+    const blankWorktreesRoot = path.join(baseTmp, "blank-project.worktrees");
+    expect(blankSessions[0]?.cwd).toBe(
+      path.join(blankWorktreesRoot, `codexhost-group-${blankRoom.members[0]!.memberId}`),
+    );
+    expect(blankSessions[1]?.cwd).toBe(
+      path.join(blankWorktreesRoot, `codexhost-group-${blankRoom.members[1]!.memberId}`),
+    );
+    expect(blankSessions[2]?.cwd).toBe(blankDir);
+    expect(
+      execFileSync("git", ["-C", blankDir, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(
+      execFileSync("git", ["-C", blankDir, "ls-tree", "-r", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe("");
+
+    // 2. Non-Git directory containing existing files: must not stage or commit user files.
+    const existingFilesDir = path.join(baseTmp, "existing-files");
+    mkdirSync(existingFilesDir);
+    writeFileSync(path.join(existingFilesDir, ".env"), "SECRET=keep-out\n");
+    writeFileSync(path.join(existingFilesDir, "notes.txt"), "existing draft\n");
+    const existingFilesRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Existing Files Room",
+        defaultCwd: existingFilesDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "coder", worktree: true }],
+      }),
+    ).room;
+    const existingFilesSession = fixture.adapter.sessions.at(-1);
+    expect(existingFilesSession?.cwd).toBe(
+      path.join(
+        baseTmp,
+        "existing-files.worktrees",
+        `codexhost-group-${existingFilesRoom.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      execFileSync("git", ["-C", existingFilesDir, "ls-tree", "-r", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("");
+    expect(readFileSync(path.join(existingFilesDir, ".env"), "utf8")).toBe("SECRET=keep-out\n");
+    expect(readFileSync(path.join(existingFilesDir, "notes.txt"), "utf8")).toBe("existing draft\n");
+    const existingFilesStatus = execFileSync("git", ["-C", existingFilesDir, "status", "--short"], {
+      encoding: "utf8",
+    });
+    expect(existingFilesStatus).toContain("?? .env");
+    expect(existingFilesStatus).toContain("?? notes.txt");
+
+    // 3. Unborn Git repo (git init without commits) with staged + untracked files and no git identity configured.
+    const unbornDir = path.join(baseTmp, "unborn-repo");
+    mkdirSync(unbornDir);
+    execFileSync("git", ["-C", unbornDir, "init", "-q"]);
+    writeFileSync(path.join(unbornDir, "staged.txt"), "keep staged\n");
+    writeFileSync(path.join(unbornDir, "untracked.txt"), "keep untracked\n");
+    execFileSync("git", ["-C", unbornDir, "add", "staged.txt"]);
+    const savedGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const savedGitConfigNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = path.join(baseTmp, "empty-gitconfig");
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    try {
+      const unbornRoom = groupsCreateResultSchema.parse(
+        await call(GROUPS_CREATE_METHOD, {
+          title: "Unborn Repo Room",
+          defaultCwd: unbornDir,
+          members: [{ kind: "harness", harnessId: "pi", handle: "worker", worktree: true }],
+        }),
+      ).room;
+      expect(fixture.adapter.sessions.at(-1)?.cwd).toBe(
+        path.join(
+          baseTmp,
+          "unborn-repo.worktrees",
+          `codexhost-group-${unbornRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedGitConfigGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = savedGitConfigGlobal;
+      if (savedGitConfigNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = savedGitConfigNoSystem;
+    }
+    expect(
+      execFileSync("git", ["-C", unbornDir, "ls-tree", "-r", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe("");
+    const unbornStatus = execFileSync("git", ["-C", unbornDir, "status", "--short"], {
+      encoding: "utf8",
+    });
+    expect(unbornStatus).toContain("A  staged.txt");
+    expect(unbornStatus).toContain("?? untracked.txt");
+
+    // 4. Existing committed Git repository: reuse HEAD without adding extra commits.
+    const committedDir = path.join(baseTmp, "committed-repo");
+    mkdirSync(committedDir);
+    execFileSync("git", ["-C", committedDir, "init", "-q"]);
+    writeFileSync(path.join(committedDir, "app.ts"), "export const ok = true;\n");
+    execFileSync("git", ["-C", committedDir, "add", "app.ts"]);
+    execFileSync("git", [
+      "-C",
+      committedDir,
+      "-c",
+      "user.name=Dev",
+      "-c",
+      "user.email=dev@local",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-m",
+      "feat: initial app",
+    ]);
+    const originalHead = execFileSync("git", ["-C", committedDir, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const committedRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Committed Repo Room",
+        defaultCwd: committedDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "dev", worktree: true }],
+      }),
+    ).room;
+    const committedWtCwd = fixture.adapter.sessions.at(-1)!.cwd;
+    expect(committedWtCwd).toBe(
+      path.join(
+        baseTmp,
+        "committed-repo.worktrees",
+        `codexhost-group-${committedRoom.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      execFileSync("git", ["-C", committedDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe(originalHead);
+    expect(
+      execFileSync("git", ["-C", committedDir, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(readFileSync(path.join(committedWtCwd, "app.ts"), "utf8")).toBe(
+      "export const ok = true;\n",
+    );
+
+    // 5. Adding a worktree member later to a room that started on a non-Git directory.
+    const deferredDir = path.join(baseTmp, "deferred-non-git");
+    mkdirSync(deferredDir);
+    const deferredRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Deferred Room",
+        defaultCwd: deferredDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "first" }],
+      }),
+    ).room;
+    expect(
+      groupsInspectCwdResultSchema.parse(
+        await call(GROUPS_INSPECT_CWD_METHOD, { cwd: deferredDir }),
+      ),
+    ).toEqual({ isGitRepo: false, hasCommits: false, autoInitGitSupported: true });
+    const added = groupsAddMemberResultSchema.parse(
+      await call(GROUPS_ADD_MEMBER_METHOD, {
+        roomId: deferredRoom.roomId,
+        member: { kind: "harness", harnessId: "pi", handle: "second", worktree: true },
+      }),
+    );
+    expect(fixture.adapter.sessions.at(-1)?.cwd).toBe(
+      path.join(baseTmp, "deferred-non-git.worktrees", `codexhost-group-${added.member.memberId}`),
+    );
+  } finally {
+    rmSync(baseTmp, { recursive: true, force: true });
+  }
+});
+
+it("auto-initializes Git inside projectless group workspaces without climbing into an enclosing Git repo, and rejects corrupted/orphan/missing targets", async () => {
+  const { fixture } = await setup();
+  const baseTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
+  const createdCwds: string[] = [];
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    allocateDefaultCwd: async () => {
+      const parentGit = path.join(baseTmp, "outer-repo");
+      mkdirSync(parentGit, { recursive: true });
+      if (!statSync(path.join(parentGit, ".git"), { throwIfNoEntry: false })) {
+        execFileSync("git", ["-C", parentGit, "init", "-q"]);
+        execFileSync("git", [
+          "-C",
+          parentGit,
+          "-c",
+          "user.name=Outer",
+          "-c",
+          "user.email=outer@local",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "outer commit",
+        ]);
+      }
+      const cwd = path.join(parentGit, "allocated-room");
+      mkdirSync(cwd, { recursive: true });
+      return {
+        cwd,
+        workspaceRoot: parentGit,
+        outputDirectory: path.join(cwd, "outputs"),
+      };
+    },
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async (input) => {
+      createdCwds.push(input.cwd);
+      return { threadId: hostThreadIdSchema.parse(`thread-${createdCwds.length}`) };
+    },
+    startTurn: async () => null,
+    activeTurn: () => undefined,
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    // Projectless room under an outer Git repo must initialize its own repo and create sibling worktree under outer-repo/allocated-room.worktrees.
+    const { room } = await host.create({
+      title: "Projectless Worktree",
+      members: [{ kind: "harness", harnessId: "pi", handle: "iso", worktree: true }],
+    });
+    expect(createdCwds[0]).toBe(
+      path.join(
+        path.dirname(room.defaultCwd),
+        `${path.basename(room.defaultCwd)}.worktrees`,
+        `codexhost-group-${room.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      execFileSync("git", ["-C", room.defaultCwd, "rev-parse", "--show-toplevel"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe(room.defaultCwd);
+
+    // Corrupted .git must fail instead of being overwritten by git init.
+    const brokenDir = path.join(baseTmp, "broken-git");
+    mkdirSync(brokenDir);
+    writeFileSync(path.join(brokenDir, ".git"), "gitdir: /nonexistent/corrupted\n");
+    await expect(
+      host.create({
+        title: "Broken Git",
+        defaultCwd: brokenDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a valid Git working tree/);
+
+    // Missing directory must not be created automatically.
+    const missingDir = path.join(baseTmp, "does-not-exist");
+    await expect(
+      host.create({
+        title: "Missing Dir",
+        defaultCwd: missingDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not an existing directory/);
+    expect(statSync(missingDir, { throwIfNoEntry: false })).toBeUndefined();
+
+    // Repo that already has commits on another branch but is currently on an unborn orphan branch must not get an unexpected empty commit.
+    const orphanDir = path.join(baseTmp, "orphan-repo");
+    mkdirSync(orphanDir);
+    execFileSync("git", ["-C", orphanDir, "init", "-q"]);
+    execFileSync("git", [
+      "-C",
+      orphanDir,
+      "-c",
+      "user.name=Dev",
+      "-c",
+      "user.email=dev@local",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "existing history",
+    ]);
+    execFileSync("git", ["-C", orphanDir, "checkout", "--orphan", "unborn-orphan"]);
+    await expect(
+      host.create({
+        title: "Orphan Branch",
+        defaultCwd: orphanDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/Cannot resolve worktree base to a commit: HEAD/);
+  } finally {
+    host.close();
+    rmSync(baseTmp, { recursive: true, force: true });
   }
 });

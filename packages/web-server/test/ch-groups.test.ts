@@ -126,7 +126,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       content: "# Decisions\nUpdated.",
       updatedAt: TIMESTAMP,
     },
-    [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
+    [GROUPS_INSPECT_CWD_METHOD]: {
+      isGitRepo: true,
+      hasCommits: false,
+      autoInitGitSupported: true,
+    },
   };
   const rpc = new RpcRegistry();
   const groups = new WebGroups(

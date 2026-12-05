@@ -231,6 +231,12 @@ export const en = {
   "editor.selectedTitle": "Selected members ({count})",
   "editor.selectedEmpty": "Select a Role, Harness, or existing Thread to add.",
   "editor.worktree": "Isolated Worktree",
+  "editor.worktreeAutoInitProjectless":
+    "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
+  "editor.worktreeAutoInitNoGit":
+    "This folder is not a Git repository yet: Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitNoCommits":
+    "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -517,6 +523,12 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.selectedTitle": "已选成员（{count}）",
   "editor.selectedEmpty": "选择角色、原生 Harness 或已有会话加入群聊。",
   "editor.worktree": "独立 Worktree",
+  "editor.worktreeAutoInitProjectless":
+    "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
+  "editor.worktreeAutoInitNoGit":
+    "当前文件夹尚无 Git 仓库：将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitNoCommits":
+    "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",

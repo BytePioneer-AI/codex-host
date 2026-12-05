@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, rmdir } from "node:fs/promises";
+import { lstat, mkdir, realpath, rmdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import { DelegationControlError } from "./delegation-types.js";
 
-const execFileAsync = promisify(execFile);
+const INITIAL_WORKTREE_COMMIT_MESSAGE = "chore: initial empty commit for worktree";
+const autoInitLocks = new Map<string, Promise<unknown>>();
 
 export interface DelegationWorktree {
   path: string;
@@ -14,36 +14,74 @@ export interface DelegationWorktree {
   base: string;
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync(
-    "git",
-    ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
-    { timeout: 30_000, maxBuffer: 1_048_576, windowsHide: true },
-  );
-  return stdout.trim();
+export interface GitWorkingTreeInspection {
+  isGitRepo: boolean;
+  hasCommits: boolean;
+}
+
+interface RunGitOptions {
+  stdin?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  timeoutMs?: number | undefined;
+  maxBuffer?: number | undefined;
+}
+
+function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "git",
+      ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
+      {
+        timeout: options.timeoutMs ?? 30_000,
+        maxBuffer: options.maxBuffer ?? 1_048_576,
+        windowsHide: true,
+        ...(options.env ? { env: options.env } : {}),
+      },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(stdout.trim());
+      },
+    );
+    if (options.stdin !== undefined) {
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(options.stdin);
+    }
+  });
+}
+
+async function git(cwd: string, args: string[], options?: RunGitOptions): Promise<string> {
+  return runGit(cwd, args, options);
+}
+
+/** Fast read-only inspection of whether an absolute directory is a Git working tree and has HEAD commits. */
+export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTreeInspection> {
+  if (!path.isAbsolute(cwd)) return { isGitRepo: false, hasCommits: false };
+  try {
+    const inside = await runGit(cwd, ["rev-parse", "--is-inside-work-tree"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+    });
+    if (inside !== "true") return { isGitRepo: false, hasCommits: false };
+  } catch {
+    return { isGitRepo: false, hasCommits: false };
+  }
+  try {
+    await runGit(cwd, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], {
+      timeoutMs: 3_000,
+      maxBuffer: 65_536,
+    });
+    return { isGitRepo: true, hasCommits: true };
+  } catch {
+    return { isGitRepo: true, hasCommits: false };
+  }
 }
 
 /** Fast read-only check whether an absolute directory resides inside a Git working tree. */
 export async function isGitWorkingTree(cwd: string): Promise<boolean> {
-  if (!path.isAbsolute(cwd)) return false;
-  try {
-    const { stdout } = await execFileAsync(
-      "git",
-      [
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        "-C",
-        cwd,
-        "rev-parse",
-        "--is-inside-work-tree",
-      ],
-      { timeout: 3_000, maxBuffer: 65_536, windowsHide: true },
-    );
-    return stdout.trim() === "true";
-  } catch {
-    return false;
-  }
+  return (await inspectGitWorkingTree(cwd)).isGitRepo;
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -60,6 +98,46 @@ function invalid(message: string): DelegationControlError {
   return new DelegationControlError("INVALID_ARGUMENT", message);
 }
 
+async function withAutoInitLock<T>(directory: string, work: () => Promise<T>): Promise<T> {
+  const key = await realpath(directory).catch(() => path.resolve(directory));
+  const result = (autoInitLocks.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+  autoInitLocks.set(key, result);
+  const clean = () => {
+    if (autoInitLocks.get(key) === result) autoInitLocks.delete(key);
+  };
+  void result.then(clean, clean);
+  return result;
+}
+
+async function buildGitEnv(ceilingDirectory?: string): Promise<NodeJS.ProcessEnv | undefined> {
+  if (!ceilingDirectory) return undefined;
+  const resolved = await realpath(ceilingDirectory).catch(() => path.resolve(ceilingDirectory));
+  const existing = process.env.GIT_CEILING_DIRECTORIES;
+  return {
+    ...process.env,
+    GIT_CEILING_DIRECTORIES: existing ? `${resolved}${path.delimiter}${existing}` : resolved,
+  };
+}
+
+async function readGitConfig(cwd: string, key: string): Promise<string | undefined> {
+  try {
+    const value = await git(cwd, ["config", "--get", key]);
+    return value.length > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function assertCleanGitState(root: string): Promise<void> {
+  for (const name of ["MERGE_HEAD", "rebase-merge", "rebase-apply"]) {
+    const state = await git(root, ["rev-parse", "--path-format=absolute", "--git-path", name]);
+    if (await exists(state))
+      throw invalid(`Git working tree has an in-progress merge or rebase (${name}): ${root}`);
+  }
+  if (await git(root, ["ls-files", "--unmerged"]))
+    throw invalid(`Git working tree has an unmerged index: ${root}`);
+}
+
 /** Checks the source checkout's own Git state, not another worktree's index. */
 async function checkRepository(cwd: string): Promise<string> {
   let root: string;
@@ -68,14 +146,131 @@ async function checkRepository(cwd: string): Promise<string> {
   } catch {
     throw invalid(`--worktree cwd is not a Git working tree: ${cwd}`);
   }
-  for (const name of ["MERGE_HEAD", "rebase-merge", "rebase-apply"]) {
-    const state = await git(root, ["rev-parse", "--path-format=absolute", "--git-path", name]);
-    if (await exists(state))
-      throw invalid(`Git working tree has an in-progress merge or rebase (${name}): ${root}`);
-  }
-  if (await git(root, ["ls-files", "--unmerged"]))
-    throw invalid(`Git working tree has an unmerged index: ${root}`);
+  await assertCleanGitState(root);
   return root;
+}
+
+async function ensureWorktreeRepository(
+  cwd: string,
+  options: { autoInitGit?: boolean | undefined; ceilingDirectory?: string | undefined },
+): Promise<string> {
+  if (!options.autoInitGit) return checkRepository(cwd);
+
+  let directoryStat;
+  try {
+    directoryStat = await stat(cwd);
+  } catch {
+    throw invalid(`--worktree cwd is not an existing directory: ${cwd}`);
+  }
+  if (!directoryStat.isDirectory()) {
+    throw invalid(`--worktree cwd is not an existing directory: ${cwd}`);
+  }
+
+  const root = await withAutoInitLock(cwd, async () => {
+    const env = await buildGitEnv(options.ceilingDirectory);
+    try {
+      return await git(cwd, ["rev-parse", "--show-toplevel"], { env });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw invalid(`Git is not available to initialize worktree repository: ${cwd}`);
+      }
+      const isBare = await git(cwd, ["rev-parse", "--is-bare-repository"], { env }).catch(() => "");
+      if (isBare === "true") {
+        throw invalid(`--worktree cwd is not a Git working tree: ${cwd}`);
+      }
+      if (await exists(path.join(cwd, ".git"))) {
+        throw invalid(`Existing .git in ${cwd} is not a valid Git working tree`);
+      }
+      try {
+        await git(cwd, ["init"], { env });
+        return await git(cwd, ["rev-parse", "--show-toplevel"], { env });
+      } catch (initError) {
+        throw invalid(
+          `Cannot initialize Git repository at ${cwd}: ${initError instanceof Error ? initError.message : String(initError)}`,
+        );
+      }
+    }
+  });
+  await assertCleanGitState(root);
+  return root;
+}
+
+async function tryResolveCommit(root: string, ref: string): Promise<string | undefined> {
+  try {
+    return await git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveWorktreeBase(
+  root: string,
+  input: { base?: string | undefined; autoInitGit?: boolean | undefined },
+): Promise<string> {
+  const ref = input.base ?? "HEAD";
+  const resolved = await tryResolveCommit(root, ref);
+  if (resolved) return resolved;
+  if (!input.autoInitGit || input.base !== undefined) {
+    throw invalid(`Cannot resolve worktree base to a commit: ${ref}`);
+  }
+
+  return withAutoInitLock(root, async () => {
+    const rechecked = await tryResolveCommit(root, "HEAD");
+    if (rechecked) return rechecked;
+
+    const headRef = await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "");
+    if (!headRef.startsWith("refs/heads/")) {
+      throw invalid("Cannot resolve worktree base to a commit: HEAD");
+    }
+    const existingCommit = await git(root, ["rev-list", "--all", "--max-count=1"]).catch(
+      () => "unavailable",
+    );
+    if (existingCommit !== "") {
+      throw invalid("Cannot resolve worktree base to a commit: HEAD");
+    }
+
+    const identityArgs: string[] = [];
+    if (!(await readGitConfig(root, "user.name"))) {
+      identityArgs.push("-c", "user.name=CodexHost");
+    }
+    if (!(await readGitConfig(root, "user.email"))) {
+      identityArgs.push("-c", "user.email=codexhost@local");
+    }
+
+    try {
+      // Create an empty root commit via plumbing commands so existing untracked/staged files are untouched.
+      const emptyTree = await git(root, ["mktree"], { stdin: "" });
+      const commit = await git(root, [
+        ...identityArgs,
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        emptyTree,
+        "-m",
+        INITIAL_WORKTREE_COMMIT_MESSAGE,
+      ]);
+      try {
+        await git(root, [
+          "update-ref",
+          "--create-reflog",
+          "-m",
+          INITIAL_WORKTREE_COMMIT_MESSAGE,
+          headRef,
+          commit,
+          "",
+        ]);
+        return commit;
+      } catch (updateError) {
+        const concurrent = await tryResolveCommit(root, "HEAD");
+        if (concurrent) return concurrent;
+        throw updateError;
+      }
+    } catch (error) {
+      throw invalid(
+        `Cannot create initial Git commit for worktree: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  });
 }
 
 function retainedError(error: unknown, worktree: DelegationWorktree): DelegationControlError {
@@ -93,35 +288,50 @@ async function createWorktree(
     cwd: string;
     branch: string;
     base?: string | undefined;
+    autoInitGit?: boolean | undefined;
+    ceilingDirectory?: string | undefined;
   },
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
   } = {},
 ): Promise<DelegationWorktree> {
-  const root = await checkRepository(input.cwd);
-  // Validate the literal ref: --branch would expand checkout shorthand such as @{-1}.
+  // Validate the literal ref before touching the repository: --branch would expand checkout shorthand such as @{-1}.
   if (input.branch.startsWith("-") || input.branch === "HEAD")
     throw invalid(`Invalid worktree branch: ${input.branch}`);
   try {
-    await git(root, ["check-ref-format", `refs/heads/${input.branch}`]);
-  } catch {
+    await git(input.cwd, ["check-ref-format", `refs/heads/${input.branch}`]);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw invalid(`Git is not available to prepare worktree: ${input.cwd}`);
+    }
+    // Re-check directory existence when cwd itself is missing so callers get a clear cwd error.
+    const cwdIsDir = await stat(input.cwd).then(
+      (info) => info.isDirectory(),
+      () => false,
+    );
+    if (!cwdIsDir) {
+      throw invalid(
+        input.autoInitGit
+          ? `--worktree cwd is not an existing directory: ${input.cwd}`
+          : `--worktree cwd is not a Git working tree: ${input.cwd}`,
+      );
+    }
     throw invalid(`Invalid worktree branch: ${input.branch}`);
   }
+
+  const autoInit = input.autoInitGit === true && input.base === undefined;
+  const root = await ensureWorktreeRepository(input.cwd, {
+    autoInitGit: autoInit,
+    ceilingDirectory: input.ceilingDirectory,
+  });
   const branches = await git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
   if (branches.split("\n").includes(`refs/heads/${input.branch}`))
     throw invalid(`Git branch already exists: ${input.branch}`);
 
-  let base: string;
-  try {
-    base = await git(root, [
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${input.base ?? "HEAD"}^{commit}`,
-    ]);
-  } catch {
-    throw invalid(`Cannot resolve worktree base to a commit: ${input.base ?? "HEAD"}`);
-  }
+  const base = await resolveWorktreeBase(root, {
+    base: input.base,
+    autoInitGit: autoInit,
+  });
   // The first entry is the main working tree, even when cwd is a linked worktree.
   const listed = await git(root, ["worktree", "list", "--porcelain", "-z"]);
   const main = listed.split("\0")[0]?.slice("worktree ".length);
@@ -180,7 +390,13 @@ async function createWorktree(
 
 /** Shared CLI/Host filesystem preparation; callers must resolve their own source cwd. */
 export async function startWithDelegationWorktree<T>(
-  input: { cwd?: string | undefined; branch?: string | undefined; base?: string | undefined },
+  input: {
+    cwd?: string | undefined;
+    branch?: string | undefined;
+    base?: string | undefined;
+    autoInitGit?: boolean | undefined;
+    ceilingDirectory?: string | undefined;
+  },
   start: (cwd: string | undefined) => Promise<T>,
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
@@ -202,6 +418,8 @@ export async function startWithDelegationWorktree<T>(
       cwd: path.resolve(input.cwd),
       branch: input.branch,
       base: input.base,
+      autoInitGit: input.autoInitGit,
+      ceilingDirectory: input.ceilingDirectory,
     },
     options.onWorktreePlanned ? { onWorktreePlanned: options.onWorktreePlanned } : {},
   );

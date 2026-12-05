@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -48,6 +49,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupLeaderMode,
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
@@ -205,6 +207,7 @@ export function GroupChatHeader({
   } | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -215,6 +218,16 @@ export function GroupChatHeader({
       setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
     },
   });
+  const pendingLeaderId = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+  );
+  const roomLeaderError = useSyncExternalStore(
+    (fn) => groupStore.store.subscribe(fn),
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+  );
   const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
@@ -274,27 +287,60 @@ export function GroupChatHeader({
   ]);
 
   useEffect(() => {
+    const roomChanged = prevRoomIdRef.current !== room.roomId;
+    prevRoomIdRef.current = room.roomId;
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
     setHopsError(null);
+    if (roomChanged) setJumpHint(null);
     setMemoryOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
   }, [room.roomId]);
 
-  useEffect(() => () => policyQueueRef.current?.reset(), []);
+  useEffect(() => {
+    if (roomLeaderError === null) return;
+    if (!groupStore.consumeRoomLeaderErrorNotice(room.roomId, roomLeaderError.seq)) return;
+    setJumpHint(
+      translateRef.current("settings.leaderMode.updateFailed", {
+        message: roomLeaderError.message,
+      }),
+    );
+  }, [groupStore, room.roomId, roomLeaderError]);
+
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+    },
+    [],
+  );
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
   const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
+  const leaderModeSupported = canConfigureGroupLeaderMode(room);
+  const effectiveLeaderMemberId =
+    pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
+  const leaderError =
+    roomLeaderError !== null
+      ? t("settings.leaderMode.updateFailed", { message: roomLeaderError.message })
+      : null;
+
+  const selectLeader = (nextLeaderId: string | null): void => {
+    groupStore.selectRoomLeader(room.roomId, nextLeaderId);
+  };
   const canOpenWorkspaceSidebar =
     onToggleWorkspaceSidebar !== undefined &&
     room.members.length > 0 &&
     (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
+  const effectiveLeaderMember =
+    effectiveLeaderMemberId !== undefined
+      ? members.find((member) => member.memberId === effectiveLeaderMemberId)
+      : undefined;
   const displayRoom = useMemo(
     () => applyPendingReplyPolicy(room, pendingPolicy),
     [room, pendingPolicy],
@@ -734,6 +780,59 @@ export function GroupChatHeader({
                 />
               </div>
 
+              {leaderModeSupported && members.length > 0 && (
+                <div className={css.settingsField}>
+                  <span className={css.settingsLabel}>{t("settings.leaderMode")}</span>
+                  <SelectField<string>
+                    size="sm"
+                    portal={false}
+                    ariaLabel={t("settings.leaderMode")}
+                    value={effectiveLeaderMemberId ?? ""}
+                    options={[
+                      { value: "", label: t("settings.leaderMode.off") },
+                      ...members
+                        .filter(
+                          (member) =>
+                            member.status === "active" ||
+                            member.memberId === effectiveLeaderMemberId,
+                        )
+                        .map((member) => ({
+                          value: member.memberId,
+                          label: t(
+                            member.status === "muted"
+                              ? "settings.leaderMode.memberMuted"
+                              : "settings.leaderMode.member",
+                            { name: member.displayName },
+                          ),
+                        })),
+                    ]}
+                    onChange={(nextLeaderId) => {
+                      selectLeader(nextLeaderId === "" ? null : nextLeaderId);
+                    }}
+                  />
+                  <div className={css.settingsHopsHint}>{t("settings.leaderMode.hint")}</div>
+                  {effectiveLeaderMember?.status === "muted" && (
+                    <div
+                      className={css.settingsCautionNote}
+                      role="note"
+                      data-group-leader-muted-note=""
+                    >
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.leaderMode.mutedCaution")}</span>
+                    </div>
+                  )}
+                  {leaderError !== null && (
+                    <div
+                      className={css.settingsMemberError}
+                      role="alert"
+                      data-group-leader-error=""
+                    >
+                      {leaderError}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className={css.settingsSwitchRow}>
                 <span className={css.settingsLabel}>{t("settings.allowAgentMentions")}</span>
                 <Switch
@@ -1050,6 +1149,7 @@ export function GroupChatHeader({
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
+          const isLeader = effectiveLeaderMemberId === member.memberId;
 
           return (
             <div
@@ -1076,6 +1176,11 @@ export function GroupChatHeader({
                 >
                   <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
+                  {isLeader && (
+                    <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
+                      {t("member.leaderBadge")}
+                    </span>
+                  )}
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                 </button>
               </Tooltip>
@@ -1110,6 +1215,16 @@ export function GroupChatHeader({
                 >
                   {t("member.openThread")}
                 </MenuItemButton>
+                {leaderModeSupported && (member.status === "active" || isLeader) && (
+                  <MenuItemButton
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      selectLeader(isLeader ? null : member.memberId);
+                    }}
+                  >
+                    {isLeader ? t("member.clearLeader") : t("member.setLeader")}
+                  </MenuItemButton>
+                )}
                 {canHandoffMember && (
                   <MenuItemButton
                     icon={<HandoffSwapIcon />}

@@ -417,6 +417,7 @@ export class PeerHostManager {
       filePreview: client.manifest?.capabilities?.attachments === 1,
       memberSidebarVisibility: client.manifest?.capabilities?.groupMemberSidebarVisibility === 1,
       sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
+      leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
       sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
       host,
     };

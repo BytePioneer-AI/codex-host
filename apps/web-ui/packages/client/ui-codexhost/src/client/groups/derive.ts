@@ -141,6 +141,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
   return room.remote === undefined || room.remote.sharedMemory === true;
 }
 
+/** Whether configuring optional leader mode (`leaderMemberId`) is supported for this room. */
+export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.leaderMode === true;
+}
+
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;

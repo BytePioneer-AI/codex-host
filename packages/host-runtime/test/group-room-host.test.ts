@@ -2747,6 +2747,155 @@ it("retries full memory reconciliation and never injects unreconciled content un
   }
 });
 
+it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  expect(created.leaderMemberId).toBe(lead!.memberId);
+  expect(created.unmentionedMemberId).toBe(lead!.memberId);
+
+  // 1. Unmentioned human message automatically routes to the leader.
+  const kick = await post(roomId, "Implement and verify the patch");
+  expect(kick.awakenedMemberIds).toEqual([lead!.memberId]);
+  const leadTurn1 = await started(lead!.threadId);
+
+  // 2. Leader can @mention any teammate (e.g. Eng).
+  await answer(leadTurn1, 0, `${formatGroupMemberMentionLink("Eng", eng!.memberId)} please build`);
+  const engTurn1 = await started(eng!.threadId);
+
+  // 3. Non-leader mentions both peer QA and Lead -> ONLY Lead is woken, QA is NOT woken.
+  await answer(
+    engTurn1,
+    1,
+    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+  );
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, "All set, ready for review.");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const messagesAfterEng = await read(roomId);
+  expect(messagesAfterEng.some((m) => m.senderMemberId === qa!.memberId)).toBe(false);
+
+  // 4. Humans can still explicitly @mention non-leaders directly.
+  const humanToQa = await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} check`);
+  expect(humanToQa.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn1 = await started(qa!.threadId);
+  // Non-leader QA mentioning peer Eng does NOT wake Eng.
+  await answer(
+    qaTurn1,
+    2,
+    `Looks good, synced with ${formatGroupMemberMentionLink("Eng", eng!.memberId)}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect((await read(roomId)).filter((m) => m.senderMemberId === eng!.memberId)).toHaveLength(1);
+
+  // 5. Clearing leader mode restores open peer-to-peer relays, clears auto-bound default member,
+  // and explicitly informs previously-woken threads that the leader restriction has been lifted.
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: null }),
+  );
+  expect(cleared.room.leaderMemberId).toBeUndefined();
+  expect(cleared.room.unmentionedMemberId).toBeUndefined();
+  expect(cleared.room.rosterVersion).toBeGreaterThan(created.rosterVersion);
+  expect(cleared.room.leaderClearedRosterVersion).toBe(cleared.room.rosterVersion);
+
+  await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} open chat test`);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    qaTurn2,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} peer relay works again`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  await answer(engTurn2, 1, "received in open mode");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe("received in open mode"),
+  );
+  const qaSession = fixture.adapter.sessions[2]!;
+  const qaSnap = await qaSession.readSnapshot();
+  if (!qaSnap.ok) throw new Error(qaSnap.error.message);
+  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain("<leader_mode>Leader mode is now off:");
+
+  // 6. Muted members cannot be newly assigned as leader.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "muted",
+  });
+  await expect(
+    call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  ).rejects.toThrow(/muted/i);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "active",
+  });
+
+  // 7. Setting an active leader later clears leaderClearedRosterVersion, muting the current leader
+  // prevents auto-wakes to the muted leader while preserving message posting, and removing the
+  // leader records leaderClearedRosterVersion again.
+  const promoted = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  );
+  expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
+  expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
+  expect(promoted.room.leaderClearedRosterVersion).toBeUndefined();
+
+  const afterMuteLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId,
+      memberId: eng!.memberId,
+      status: "muted",
+    }),
+  );
+  expect(afterMuteLeader.room.leaderMemberId).toBe(eng!.memberId);
+
+  const qaHumanWakeMuted = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} report while leader is muted`,
+  );
+  expect(qaHumanWakeMuted.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+  const engTurnCountBefore = (await readTurns(1)).length;
+  const leadTurnCountBefore = (await readTurns(0)).length;
+  await answer(
+    qaTurn3,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("Lead", lead!.memberId)} report posted while leader muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("report posted while leader muted"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Neither muted leader Eng nor peer Lead should be woken, and QA received the muted-leader guidance.
+  expect((await readTurns(1)).length).toBe(engTurnCountBefore);
+  expect((await readTurns(0)).length).toBe(leadTurnCountBefore);
+  expect((await readTurns(2)).at(-1)?.input[0]?.text).toContain(
+    "Leader mode: Eng is the group leader (muted).",
+  );
+
+  const afterRemove = groupsUpdateResultSchema.parse(
+    await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),
+  );
+  expect(afterRemove.room.leaderMemberId).toBeUndefined();
+  expect(afterRemove.room.unmentionedMemberId).toBeUndefined();
+  expect(afterRemove.room.leaderClearedRosterVersion).toBe(afterRemove.room.rosterVersion);
+});
+
 it("auto-rebinds group members on cross-harness handoff, delivers role + handoff context on next group wake, and isolates private 1:1 injections", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));

@@ -437,6 +437,20 @@
   white-space: nowrap;
 }
 
+.leaderBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 600;
+  flex: none;
+}
+
 .statusDot {
   width: 6px;
   height: 6px;

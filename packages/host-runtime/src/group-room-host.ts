@@ -615,6 +615,16 @@ export class GroupRoomHost {
       room.members.push(plan.member);
       plans.push(plan);
     }
+    if (input.leaderMemberIndex !== undefined) {
+      const leader = room.members[input.leaderMemberIndex];
+      if (!leader) {
+        throw invalid("Leader member index must reference a member in the room");
+      }
+      room.leaderMemberId = leader.memberId;
+      if (room.unmentionedPolicy === "none") {
+        room.unmentionedMemberId = leader.memberId;
+      }
+    }
     validateGroupRoster(room);
     if (input.defaultCwd === undefined) {
       const prompt = input.title?.trim() || "group-chat";
@@ -685,6 +695,46 @@ export class GroupRoomHost {
         delete room.unmentionedMemberId;
       }
       if (patch.title !== undefined) room.title = patch.title;
+      const previousLeaderId = room.leaderMemberId;
+      const explicitUnmentionedChange =
+        patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
+      if (patch.leaderMemberId !== undefined) {
+        if (patch.leaderMemberId === null) {
+          if (room.leaderMemberId !== undefined) {
+            if (!explicitUnmentionedChange && room.unmentionedMemberId === room.leaderMemberId) {
+              delete room.unmentionedMemberId;
+            }
+            delete room.leaderMemberId;
+            room.rosterVersion++;
+            room.leaderClearedRosterVersion = room.rosterVersion;
+          }
+        } else {
+          const leaderCandidate = room.members.find(
+            (m) => m.memberId === patch.leaderMemberId && m.status !== "removed",
+          );
+          if (!leaderCandidate) {
+            throw invalid("The group leader must be a non-removed room member");
+          }
+          if (leaderCandidate.status === "muted") {
+            throw invalid("A muted member cannot be assigned as the group leader");
+          }
+          if (room.leaderMemberId !== patch.leaderMemberId) {
+            room.leaderMemberId = patch.leaderMemberId;
+            delete room.leaderClearedRosterVersion;
+            room.rosterVersion++;
+          } else {
+            delete room.leaderClearedRosterVersion;
+          }
+          if (
+            !explicitUnmentionedChange &&
+            room.unmentionedPolicy === "none" &&
+            (room.unmentionedMemberId === undefined ||
+              room.unmentionedMemberId === previousLeaderId)
+          ) {
+            room.unmentionedMemberId = patch.leaderMemberId;
+          }
+        }
+      }
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) {
@@ -770,7 +820,15 @@ export class GroupRoomHost {
       if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
       }
+      let clearedLeader = false;
+      if (member.status === "removed" && room.leaderMemberId === memberId) {
+        delete room.leaderMemberId;
+        clearedLeader = true;
+      }
       if (rosterChanged) room.rosterVersion++;
+      if (clearedLeader) {
+        room.leaderClearedRosterVersion = room.rosterVersion;
+      }
       validateGroupRoster(room);
       const saved = await this.#save(room);
       if (!wasRemoved && member.status === "removed") {
@@ -1319,6 +1377,10 @@ export class GroupRoomHost {
     const named = new Set([...parsed.memberIds, ...(input.targetMemberIds ?? [])]);
     const mentioned = active.filter((m) => mentionAll || named.has(m.memberId));
     let targets = mentioned;
+    if (sender && room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
+      // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
+      targets = targets.filter((m) => m.memberId === room.leaderMemberId);
+    }
     if (!sender && !mentionAll && !parsed.addressed && input.targetMemberIds === undefined) {
       targets =
         room.unmentionedMemberId !== undefined

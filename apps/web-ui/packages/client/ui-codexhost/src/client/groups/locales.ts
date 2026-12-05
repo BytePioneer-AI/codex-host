@@ -94,6 +94,15 @@ export const en = {
   "settings.unmentioned.all.desc": "Wake all active members in parallel",
   "settings.allowAgentMentions": "Allow member @ relay",
   "settings.allowAgentMentions.desc": "Let agents @mention each other up to the hop limit",
+  "settings.leaderMode": "Leader mode",
+  "settings.leaderMode.off": "Off (open group chat)",
+  "settings.leaderMode.member": "Leader: {name}",
+  "settings.leaderMode.memberMuted": "Leader: {name} (muted)",
+  "settings.leaderMode.hint":
+    "Only the leader can auto-wake other teammates; non-leaders can only @mention the leader.",
+  "settings.leaderMode.mutedCaution":
+    "The current leader is muted. Teammates’ @leader reports still post to the group, but automatic leader wakes stay paused until you unmute or pick another leader.",
+  "settings.leaderMode.updateFailed": "Couldn’t update leader mode. {message}",
   "settings.maxAgentHops": "Relay hop limit",
   "settings.maxAgentHops.hint": "0 = unlimited",
   "settings.maxAgentHops.unlimitedCaution":
@@ -114,6 +123,9 @@ export const en = {
     "{name} hasn’t spoken yet — @mention them first to open their remote Thread.",
   "member.menu": "Actions for {name}",
   "member.openThread": "Open native Thread",
+  "member.leaderBadge": "Lead",
+  "member.setLeader": "Set as leader",
+  "member.clearLeader": "Remove leader role",
   "member.handoff": "Hand off to another Agent",
   "member.handoffTitle": "Hand off {name}",
   "member.handoffDesc":
@@ -272,6 +284,13 @@ export const en = {
   "editor.selectedTitle": "Selected members ({count})",
   "editor.selectedEmpty": "Select a Role, Harness, or existing Thread to add.",
   "editor.worktree": "Isolated Worktree",
+  "editor.leaderMode": "Leader mode",
+  "editor.leaderModeDesc":
+    "Optional: only the leader can @mention teammates; others only report back to the leader.",
+  "editor.leaderBadge": "Lead",
+  "editor.setAsLeader": "Set as lead",
+  "editor.leaderCurrent": "Leader: {name}",
+  "editor.leaderPickHint": "Pick members below to assign a leader",
   "editor.worktreeAutoInitProjectless":
     "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
   "editor.worktreeAutoInitChecking":
@@ -435,6 +454,15 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.unmentioned.all.desc": "并行唤醒群内所有未静音的活跃成员",
   "settings.allowAgentMentions": "允许成员互相 @ 接力",
   "settings.allowAgentMentions.desc": "成员回复中 @ 其他成员时自动接力唤醒",
+  "settings.leaderMode": "领队模式",
+  "settings.leaderMode.off": "关闭（自由群聊）",
+  "settings.leaderMode.member": "领队：{name}",
+  "settings.leaderMode.memberMuted": "领队：{name}（已静音）",
+  "settings.leaderMode.hint":
+    "仅领队可自动 @ 调度其他成员，其余成员仅可 @ 领队汇报，减少无效消耗。",
+  "settings.leaderMode.mutedCaution":
+    "当前领队已静音：成员的 @领队 汇报仍会发布到群聊，但不会自动唤醒领队，请取消静音或更换领队。",
+  "settings.leaderMode.updateFailed": "更新领队模式失败。{message}",
   "settings.maxAgentHops": "自动接力跳数上限",
   "settings.maxAgentHops.hint": "0 表示不限制",
   "settings.maxAgentHops.unlimitedCaution":
@@ -454,6 +482,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.jumpPendingToast": "{name} 尚未发言，先在群里 @ 它聊一句后再查看远程原生会话。",
   "member.menu": "成员 {name} 的操作",
   "member.openThread": "进入原生会话",
+  "member.leaderBadge": "领队",
+  "member.setLeader": "设为领队",
+  "member.clearLeader": "取消领队",
   "member.handoff": "交接至其他 Agent",
   "member.handoffTitle": "交接成员「{name}」",
   "member.handoffDesc":
@@ -609,6 +640,13 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.selectedTitle": "已选成员（{count}）",
   "editor.selectedEmpty": "选择角色、原生 Harness 或已有会话加入群聊。",
   "editor.worktree": "独立 Worktree",
+  "editor.leaderMode": "领队模式",
+  "editor.leaderModeDesc":
+    "可选：仅领队可 @ 调度其他成员，其余成员仅可 @ 领队汇报，减少无效额度消耗。",
+  "editor.leaderBadge": "领队",
+  "editor.setAsLeader": "设为领队",
+  "editor.leaderCurrent": "领队：{name}",
+  "editor.leaderPickHint": "请先在下方选择成员",
   "editor.worktreeAutoInitProjectless":
     "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
   "editor.worktreeAutoInitChecking":

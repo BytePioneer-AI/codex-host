@@ -310,6 +310,35 @@ describe("Group Chat contracts", () => {
     expect(
       contracts.groupsCreateParamsSchema.safeParse({ defaultCwd: "   ", members: [] }).success,
     ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.parse({
+        members: [harnessInput, existingInput],
+        leaderMemberIndex: 1,
+      }),
+    ).toEqual({
+      members: [harnessInput, existingInput],
+      leaderMemberIndex: 1,
+    });
+    for (const badIndex of [-1, 1, 2]) {
+      expect(
+        contracts.groupsCreateParamsSchema.safeParse({
+          members: [harnessInput],
+          leaderMemberIndex: badIndex,
+        }).success,
+      ).toBe(false);
+    }
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: memberId })).toEqual({
+      roomId,
+      leaderMemberId: memberId,
+    });
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: null })).toEqual({
+      roomId,
+      leaderMemberId: null,
+    });
+    expect(contracts.groupRoomSchema.parse({ ...room, leaderMemberId: memberId })).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+    });
   });
 
   it("supports optional hasCommits, hasHeadCommit, and autoInitGitSupported fields in cwd/inspect results", () => {

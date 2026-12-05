@@ -218,3 +218,54 @@ test("plays a 43MB sent video outside the workspace and downloads another file t
   assert.match(saved.headers.get("content-disposition") ?? "", /^attachment;/u);
   assert.equal(await saved.text(), "PK\u0003\u0004zip");
 });
+
+test("workspace media resolves uncached local sessions via ensureLocalWorkspaceRoot without a prior session/list and rejects unsafe paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-workspace-video-lazy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bytes = Buffer.from("lazy-video-bytes");
+  writeFileSync(join(root, "walkthrough.mp4"), bytes);
+  const host = new FakeChHost();
+  host.add("uncached-group-member", root);
+  const debug = await startFakeChDebugger(host);
+  t.after(() => debug.close());
+  const url = new URL(
+    await startServer(
+      t,
+      resolve(import.meta.dirname, ".."),
+      ["--import", "tsx", "src/main.ts"],
+      ["--ch-cdp", debug.endpoint],
+      { authenticated: true },
+    ),
+  );
+  const headers = { authorization: `Bearer ${url.searchParams.get("token")}` };
+
+  // Directly request media without priming sessions via session/list first.
+  const media = new URL(
+    `/api/workspace-file/media?${new URLSearchParams({
+      sessionId: "uncached-group-member",
+      path: "walkthrough.mp4",
+    })}`,
+    url,
+  );
+  const res = await fetch(media, { headers: { ...headers, range: "bytes=0-3" } });
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get("content-type"), "video/mp4");
+  assert.equal(res.headers.get("content-range"), `bytes 0-3/${bytes.byteLength}`);
+  assert.equal(await res.text(), "lazy");
+
+  for (const unsafe of [
+    "\\\\server\\share\\clip.mp4",
+    "//server/share/clip.mp4",
+    "clip\n.mp4",
+    "clip\u0000.mp4",
+  ]) {
+    const bad = new URL(
+      `/api/workspace-file/media?${new URLSearchParams({
+        sessionId: "uncached-group-member",
+        path: unsafe,
+      })}`,
+      url,
+    );
+    assert.equal((await fetch(bad, { headers })).status, 404, unsafe);
+  }
+});

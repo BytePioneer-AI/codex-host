@@ -1,5 +1,5 @@
-/** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+/** Context menu for Markdown/file links and full-screen media lightbox in Group Chat timeline. */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -9,6 +9,7 @@ import {
   IconCloseOutlineRegular,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
+  IconPlayOutlineMedium,
   IconRightUpOutlineMedium,
   LinkIconMedium,
   Menu,
@@ -19,8 +20,10 @@ import {
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
+  isInlinePreviewableVideoPath,
   isSafeGroupFilePath,
   resolveGroupFileImageUrl,
+  resolveGroupFileVideoUrl,
   type GroupLinkMenuState,
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
@@ -28,27 +31,134 @@ import {
 import css from "./GroupChatPage.module.css";
 
 export interface GroupPreviewImageState {
+  readonly kind?: "image" | undefined;
   readonly url: string;
   readonly name: string;
   readonly returnFocusTarget?: HTMLElement | null;
 }
 
-export function GroupImageLightbox({
-  image,
-  closeLabel,
+export interface GroupPreviewVideoState {
+  readonly kind: "video";
+  readonly url: string;
+  readonly name: string;
+  readonly returnFocusTarget?: HTMLElement | null;
+}
+
+export type GroupPreviewMediaState = GroupPreviewImageState | GroupPreviewVideoState;
+
+export interface GroupMediaLightboxLabels {
+  readonly close: string;
+  readonly videoLoading: string;
+  readonly videoFailed: string;
+  readonly videoRetry: string;
+  readonly videoPreview: (name: string) => string;
+}
+
+function LightboxVideoPlayer({
+  url,
+  name,
+  labels,
+}: {
+  readonly url: string;
+  readonly name: string;
+  readonly labels: GroupMediaLightboxLabels;
+}): ReactNode {
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [retryNonce, setRetryNonce] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const element = videoRef.current;
+    return () => {
+      if (!element) return;
+      if (typeof element.pause === "function") element.pause();
+      element.removeAttribute("src");
+      if (typeof element.load === "function") element.load();
+    };
+  }, [url, retryNonce]);
+
+  const handleRetry = (): void => {
+    setStatus("loading");
+    setRetryNonce((prev) => prev + 1);
+  };
+
+  if (status === "failed") {
+    return (
+      <div
+        className={css.mediaLightboxError}
+        role="alert"
+        data-group-video-lightbox-error=""
+        onClick={(event) => event.stopPropagation()}
+      >
+        <p className={css.mediaLightboxErrorText}>{labels.videoFailed}</p>
+        <button type="button" className={css.mediaLightboxRetryBtn} onClick={handleRetry}>
+          {labels.videoRetry}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={css.mediaLightboxStage}
+      data-group-video-lightbox=""
+      onClick={(event) => event.stopPropagation()}
+    >
+      {status === "loading" && (
+        <p className={css.mediaLightboxStatus} role="status">
+          {labels.videoLoading}
+        </p>
+      )}
+      <video
+        key={retryNonce}
+        ref={videoRef}
+        src={url}
+        controls
+        autoPlay
+        playsInline
+        preload="metadata"
+        tabIndex={0}
+        aria-label={labels.videoPreview(name)}
+        className={css.mediaLightboxVideo}
+        data-group-video-lightbox-player=""
+        onClick={(event) => event.stopPropagation()}
+        onLoadedMetadata={() => setStatus("ready")}
+        onCanPlay={() => setStatus("ready")}
+        onError={() => setStatus("failed")}
+      />
+      <div className={css.mediaLightboxCaption} title={name}>
+        {name}
+      </div>
+    </div>
+  );
+}
+
+export function GroupMediaLightbox({
+  media,
+  labels,
   onClose,
 }: {
-  readonly image: GroupPreviewImageState | null;
-  readonly closeLabel: string;
+  readonly media: GroupPreviewMediaState | null;
+  readonly labels: GroupMediaLightboxLabels;
   readonly onClose: () => void;
 }): ReactNode {
   const portalContainer = usePortalContainer();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const returnFocusTargetRef = useRef<HTMLElement | null>(null);
-  returnFocusTargetRef.current = image?.returnFocusTarget ?? null;
-  const open = image !== null;
+  const pointerDownOnBackdropRef = useRef<boolean | null>(null);
+  returnFocusTargetRef.current = media?.returnFocusTarget ?? null;
+  const open = media !== null;
 
-  useModalLayer(dialogRef, open, onClose);
+  const handleModalClose = useCallback(() => {
+    const doc = dialogRef.current?.ownerDocument;
+    if (doc?.fullscreenElement) {
+      void doc.exitFullscreen?.().catch(() => undefined);
+      return;
+    }
+    onClose();
+  }, [onClose]);
+
+  useModalLayer(dialogRef, open, handleModalClose);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -75,7 +185,9 @@ export function GroupImageLightbox({
     };
   }, [open]);
 
-  if (image === null || typeof document === "undefined") return null;
+  if (media === null || typeof document === "undefined") return null;
+
+  const isVideo = media.kind === "video";
 
   return createPortal(
     <div
@@ -83,14 +195,23 @@ export function GroupImageLightbox({
       className={css.imageLightbox}
       role="dialog"
       aria-modal="true"
-      aria-label={image.name}
+      aria-label={media.name}
+      data-group-media-lightbox={isVideo ? "video" : "image"}
       tabIndex={-1}
-      onClick={onClose}
+      onPointerDown={(event) => {
+        pointerDownOnBackdropRef.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const allowBackdropClose =
+          event.target === event.currentTarget && pointerDownOnBackdropRef.current !== false;
+        pointerDownOnBackdropRef.current = null;
+        if (allowBackdropClose) onClose();
+      }}
     >
       <button
         type="button"
         className={css.imageLightboxClose}
-        aria-label={closeLabel}
+        aria-label={labels.close}
         data-modal-autofocus=""
         onClick={(event) => {
           event.stopPropagation();
@@ -99,26 +220,56 @@ export function GroupImageLightbox({
       >
         <IconCloseOutlineRegular size={16} />
       </button>
-      <img
-        src={image.url}
-        alt={image.name}
-        className={css.imageLightboxImg}
-        onClick={(event) => event.stopPropagation()}
-      />
+      {isVideo ? (
+        <LightboxVideoPlayer key={media.url} url={media.url} name={media.name} labels={labels} />
+      ) : (
+        <img
+          src={media.url}
+          alt={media.name}
+          className={css.imageLightboxImg}
+          onClick={(event) => event.stopPropagation()}
+        />
+      )}
     </div>,
     portalContainer,
+  );
+}
+
+/** Backwards-compatible wrapper for image-only lightbox callers. */
+export function GroupImageLightbox({
+  image,
+  closeLabel,
+  onClose,
+}: {
+  readonly image: GroupPreviewImageState | null;
+  readonly closeLabel: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  return (
+    <GroupMediaLightbox
+      media={image}
+      labels={{
+        close: closeLabel,
+        videoLoading: "",
+        videoFailed: "",
+        videoRetry: "",
+        videoPreview: (name) => name,
+      }}
+      onClose={onClose}
+    />
   );
 }
 
 export function GroupLinkMenu({
   linkMenu,
   room,
+  defaultMemberThreadId,
   remoteProxySessionId,
   canOpenFiles,
   hideLocalFileActions,
   onOpenFile,
   onClose,
-  onPreviewImage,
+  onPreviewMedia,
   onOpenFileBypassLightbox,
   onOpenExternalLink,
   onCopyText,
@@ -126,12 +277,13 @@ export function GroupLinkMenu({
 }: {
   readonly linkMenu: GroupLinkMenuState | null;
   readonly room: GroupRoom;
+  readonly defaultMemberThreadId: string | undefined;
   readonly remoteProxySessionId: string | undefined;
   readonly canOpenFiles: boolean;
   readonly hideLocalFileActions: boolean;
   readonly onOpenFile: GroupOpenFileHandler | undefined;
   readonly onClose: () => void;
-  readonly onPreviewImage: (image: GroupPreviewImageState) => void;
+  readonly onPreviewMedia: (media: GroupPreviewMediaState) => void;
   readonly onOpenFileBypassLightbox: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenExternalLink: (href: string) => void;
   readonly onCopyText: (value: string, successText?: string) => void;
@@ -149,6 +301,17 @@ export function GroupLinkMenu({
           senderThreadId: linkMenu.threadId,
           remoteProxySessionId,
           cwd: linkMenu.cwd,
+          rawPath: linkMenu.target.path,
+        })
+      : undefined;
+  const menuVideoPreviewUrl =
+    linkMenu?.target.kind === "file" && isInlinePreviewableVideoPath(linkMenu.target.path)
+      ? resolveGroupFileVideoUrl({
+          baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+          room,
+          senderThreadId: linkMenu.threadId,
+          defaultMemberThreadId,
+          cwd: linkMenu.threadCwd,
           rawPath: linkMenu.target.path,
         })
       : undefined;
@@ -176,7 +339,8 @@ export function GroupLinkMenu({
                 const targetPath = linkMenu.target.kind === "file" ? linkMenu.target.path : "";
                 const returnFocusTarget = linkMenu.target.trigger;
                 onClose();
-                onPreviewImage({
+                onPreviewMedia({
+                  kind: "image",
                   url: menuImagePreviewUrl,
                   name: fileNameOfPath(targetPath),
                   ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
@@ -184,6 +348,24 @@ export function GroupLinkMenu({
               }}
             >
               {t("markdown.linkMenu.previewImage")}
+            </MenuItemButton>
+          )}
+          {linkMenu.target.kind === "file" && menuVideoPreviewUrl !== undefined && (
+            <MenuItemButton
+              icon={<IconPlayOutlineMedium size={14} />}
+              onSelect={() => {
+                const targetPath = linkMenu.target.kind === "file" ? linkMenu.target.path : "";
+                const returnFocusTarget = linkMenu.target.trigger;
+                onClose();
+                onPreviewMedia({
+                  kind: "video",
+                  url: menuVideoPreviewUrl,
+                  name: fileNameOfPath(targetPath),
+                  ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
+                });
+              }}
+            >
+              {t("markdown.linkMenu.previewVideo")}
             </MenuItemButton>
           )}
           {allowOpenFileInApp && linkMenu.target.kind === "file" && (

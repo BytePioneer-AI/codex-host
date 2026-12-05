@@ -34,17 +34,20 @@ import {
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
 import {
-  GroupImageLightbox,
   GroupLinkMenu,
-  type GroupPreviewImageState,
+  GroupMediaLightbox,
+  type GroupMediaLightboxLabels,
+  type GroupPreviewMediaState,
 } from "./GroupLinkMenu.tsx";
 import {
   AgentMessageMarkdown,
   fileNameOfPath,
   isInlinePreviewableImagePath,
+  isInlinePreviewableVideoPath,
   isSafeGroupFilePath,
   remotePeerFileMediaUrl,
   resolveGroupFileImageUrl,
+  resolveGroupFileVideoUrl,
   type GroupLinkMenuState,
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
@@ -57,8 +60,10 @@ import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
 export {
+  isInlinePreviewableVideoPath,
   isSafeGroupFilePath,
   resolveGroupFileImageUrl,
+  resolveGroupFileVideoUrl,
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 };
@@ -155,7 +160,7 @@ export function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
+  const [previewMedia, setPreviewMedia] = useState<GroupPreviewMediaState | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const stickToBottomRef = useRef(true);
@@ -184,7 +189,7 @@ export function GroupTimeline({
   );
 
   const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
-  const closePreviewImage = useCallback(() => setPreviewImage(null), []);
+  const closePreviewMedia = useCallback(() => setPreviewMedia(null), []);
   const hydratedRoomRef = useRef<string | null>(null);
   const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
@@ -215,6 +220,16 @@ export function GroupTimeline({
       failed: t("markdown.image.failed"),
       dialog: t("markdown.image.dialog"),
       close: t("markdown.image.close"),
+    }),
+    [t],
+  );
+  const lightboxLabels = useMemo<GroupMediaLightboxLabels>(
+    () => ({
+      close: t("close"),
+      videoLoading: t("markdown.video.loading"),
+      videoFailed: t("markdown.video.failed"),
+      videoRetry: t("markdown.video.retry"),
+      videoPreview: (name: string) => t("markdown.video.preview", { name }),
     }),
     [t],
   );
@@ -276,7 +291,23 @@ export function GroupTimeline({
           rawPath: path,
         });
         if (imageUrl !== undefined) {
-          setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
+          setPreviewMedia({ kind: "image", url: imageUrl, name: fileNameOfPath(path) });
+          return;
+        }
+      }
+      if (!effectiveExternal && !effectiveReveal && isInlinePreviewableVideoPath(path)) {
+        const videoCwd =
+          options?.threadId !== undefined ? cwdOfThread?.(options.threadId) : options?.cwd;
+        const videoUrl = resolveGroupFileVideoUrl({
+          baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+          room,
+          senderThreadId: options?.threadId,
+          defaultMemberThreadId,
+          cwd: videoCwd,
+          rawPath: path,
+        });
+        if (videoUrl !== undefined) {
+          setPreviewMedia({ kind: "video", url: videoUrl, name: fileNameOfPath(path) });
           return;
         }
       }
@@ -302,6 +333,7 @@ export function GroupTimeline({
       canOpenFiles,
       onOpenFile,
       copyText,
+      cwdOfThread,
       defaultMemberThreadId,
       reportOpenFileFailure,
       showToast,
@@ -356,11 +388,12 @@ export function GroupTimeline({
           position: pointRect(event.clientX, event.clientY),
           trigger: event.currentTarget,
         },
-        threadId: defaultMemberThreadId,
+        threadId: undefined,
+        threadCwd: room.defaultCwd,
         cwd: room.defaultCwd,
       });
     },
-    [isRemoteRoom, defaultMemberThreadId, room.defaultCwd],
+    [isRemoteRoom, room.defaultCwd],
   );
   const memberById = useMemo(
     () => new Map(room.members.map((m) => [m.memberId, m])),
@@ -647,7 +680,7 @@ export function GroupTimeline({
                             type="button"
                             className={css.msgImageBtn}
                             title={item.name}
-                            onClick={() => setPreviewImage({ url, name: item.name })}
+                            onClick={() => setPreviewMedia({ kind: "image", url, name: item.name })}
                           >
                             <img
                               src={url}
@@ -751,7 +784,8 @@ export function GroupTimeline({
             const displayName = member?.displayName ?? msg.senderName ?? "Agent";
             const harnessId = member?.harnessId ?? "codex";
             const threadId = msg.senderThreadId ?? member?.threadId;
-            const messageCwd = (threadId ? cwdOfThread?.(threadId) : undefined) ?? room.defaultCwd;
+            const threadCwd = threadId ? cwdOfThread?.(threadId) : undefined;
+            const messageCwd = threadCwd ?? room.defaultCwd;
             const accent = resolveMemberAccent(member);
 
             return (
@@ -814,6 +848,7 @@ export function GroupTimeline({
                       room={room}
                       remoteProxySessionId={remoteProxySessionId}
                       threadId={threadId}
+                      threadCwd={threadCwd}
                       cwd={messageCwd}
                       canOpenFiles={canOpenFiles}
                       hideLocalFileActions={effectiveHideLocalFileActions}
@@ -912,6 +947,7 @@ export function GroupTimeline({
                             room={room}
                             remoteProxySessionId={remoteProxySessionId}
                             threadId={member.threadId}
+                            threadCwd={cwdOfThread?.(member.threadId)}
                             cwd={cwdOfThread?.(member.threadId) ?? room.defaultCwd}
                             canOpenFiles={canOpenFiles}
                             hideLocalFileActions={effectiveHideLocalFileActions}
@@ -1008,11 +1044,11 @@ export function GroupTimeline({
             </div>
           )}
         </div>
-        {previewImage !== null && (
-          <GroupImageLightbox
-            image={previewImage}
-            closeLabel={t("close")}
-            onClose={closePreviewImage}
+        {previewMedia !== null && (
+          <GroupMediaLightbox
+            media={previewMedia}
+            labels={lightboxLabels}
+            onClose={closePreviewMedia}
           />
         )}
       </div>
@@ -1020,12 +1056,13 @@ export function GroupTimeline({
         <GroupLinkMenu
           linkMenu={linkMenu}
           room={room}
+          defaultMemberThreadId={defaultMemberThreadId}
           remoteProxySessionId={remoteProxySessionId}
           canOpenFiles={canOpenFiles}
           hideLocalFileActions={effectiveHideLocalFileActions}
           onOpenFile={onOpenFile}
           onClose={closeLinkMenu}
-          onPreviewImage={setPreviewImage}
+          onPreviewMedia={setPreviewMedia}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
           onOpenExternalLink={openExternalLink}
           onCopyText={copyText}

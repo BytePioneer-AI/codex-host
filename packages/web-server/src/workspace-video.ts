@@ -5,6 +5,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
+
 const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
   ".m4v": "video/mp4",
@@ -34,12 +37,43 @@ export async function serveWorkspaceMedia(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<string | undefined> | string | undefined,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
-  const root = workspace(url.searchParams.get("sessionId") ?? "");
+  const sessionId = url.searchParams.get("sessionId") ?? "";
   const path = url.searchParams.get("path");
-  if (!root || !path || path.includes("\0")) {
+  if (!path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
+    response.writeHead(404).end();
+    return;
+  }
+  const nativePath = process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(nativePath)) {
+    response.writeHead(404).end();
+    return;
+  }
+  const lifetime = new AbortController();
+  const abort = (): void => {
+    if (!response.writableEnded) lifetime.abort(new Error("Web request closed"));
+  };
+  const abortRequestClose = (): void => {
+    if (!request.complete) abort();
+  };
+  request.once("close", abortRequestClose);
+  response.once("close", abort);
+  let root: string | undefined;
+  try {
+    root = await workspace(sessionId, lifetime.signal);
+  } catch {
+    root = undefined;
+  } finally {
+    request.off("close", abortRequestClose);
+    response.off("close", abort);
+  }
+  if (lifetime.signal.aborted || response.destroyed) return;
+  if (!root) {
     response.writeHead(404).end();
     return;
   }
@@ -48,8 +82,6 @@ export async function serveWorkspaceMedia(
   try {
     // Use the same Session scope and absolute-path semantics as file previews and downloads.
     // Codex Markdown can spell a Windows drive path as /D:/workspace/clip.mp4.
-    const nativePath =
-      process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
     file = await open(resolve(root, nativePath), constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");

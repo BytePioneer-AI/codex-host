@@ -1,7 +1,11 @@
 /** Markdown rendering, path validation, and image URL resolution for Group Chat messages. */
 import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { REMOTE_PEER_FILE_PROXY_PATH, type GroupRoom } from "@codexhost/shared-contracts";
-import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
+import {
+  fileMediaUrl,
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+} from "@deepseek-ai/dsh-util-workspace-path";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -29,10 +33,12 @@ export type GroupOpenFileHandler = (
 export interface GroupLinkMenuState {
   readonly target: MarkdownLinkMenuTarget;
   readonly threadId: string | undefined;
+  readonly threadCwd?: string | undefined;
   readonly cwd: string | undefined;
 }
 
 const INLINE_PREVIEW_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/iu;
+const INLINE_PREVIEW_VIDEO_EXT = /\.(?:mp4|m4v|mov|webm|ogv)$/iu;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 
@@ -56,6 +62,10 @@ export function isInlinePreviewableImagePath(rawPath: string): boolean {
     classifyLinkPath(rawPath) === "image" &&
     INLINE_PREVIEW_IMAGE_EXT.test(rawPath)
   );
+}
+
+export function isInlinePreviewableVideoPath(rawPath: string): boolean {
+  return isSafeGroupFilePath(rawPath) && INLINE_PREVIEW_VIDEO_EXT.test(rawPath);
 }
 
 export function remotePeerFileMediaUrl(
@@ -101,11 +111,65 @@ export function resolveGroupFileImageUrl(options: {
   return fileMediaUrl(baseUri, resolved);
 }
 
+/** Resolve a local workspace video path to an authenticated seekable media URL for Group Chat lightbox playback. */
+export function resolveGroupFileVideoUrl(options: {
+  readonly baseUri: string | undefined;
+  readonly room: Pick<GroupRoom, "defaultCwd" | "remote">;
+  readonly senderThreadId?: string | undefined;
+  readonly defaultMemberThreadId?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly rawPath: string;
+  readonly allowLocalFileMedia?: boolean | undefined;
+}): string | undefined {
+  const {
+    baseUri,
+    room,
+    senderThreadId,
+    defaultMemberThreadId,
+    cwd,
+    rawPath,
+    allowLocalFileMedia,
+  } = options;
+  if (!baseUri || !/^https?:/u.test(baseUri) || !isInlinePreviewableVideoPath(rawPath)) {
+    return undefined;
+  }
+  // Remote peer rooms do not yet proxy seekable workspace video streams.
+  if (room.remote !== undefined) {
+    return undefined;
+  }
+  if (!(allowLocalFileMedia ?? isGroupAttachmentsEnabled())) {
+    return undefined;
+  }
+  const sessionId = senderThreadId ?? defaultMemberThreadId;
+  if (!sessionId) {
+    return undefined;
+  }
+  let targetPath = rawPath;
+  if (!isAbsoluteWorkspacePath(rawPath)) {
+    // Keep relative paths relative when backed by the sender's own thread without a cached cwd,
+    // so the server resolves against that member's real workspace (including isolated worktrees).
+    // When falling back to defaultMemberThreadId (e.g. user attachments), anchor to cwd / defaultCwd.
+    const anchorCwd = cwd || (senderThreadId === undefined ? room.defaultCwd : undefined);
+    if (anchorCwd) {
+      targetPath = resolveWorkspacePath(anchorCwd, rawPath);
+    }
+  }
+  if (!isSafeGroupFilePath(targetPath)) {
+    return undefined;
+  }
+  const query = new URLSearchParams({
+    sessionId,
+    path: targetPath,
+  });
+  return new URL(`api/workspace-file/media?${query.toString()}`, baseUri).href;
+}
+
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   content,
   room,
   remoteProxySessionId,
   threadId,
+  threadCwd,
   cwd,
   canOpenFiles,
   hideLocalFileActions,
@@ -121,6 +185,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   readonly room: GroupRoom;
   readonly remoteProxySessionId: string | undefined;
   readonly threadId: string | undefined;
+  readonly threadCwd?: string | undefined;
   readonly cwd: string | undefined;
   readonly canOpenFiles: boolean;
   readonly hideLocalFileActions: boolean;
@@ -208,9 +273,9 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   );
   const handleContextMenu = useCallback(
     (target: MarkdownLinkMenuTarget) => {
-      onOpenContextMenu({ target, threadId, cwd });
+      onOpenContextMenu({ target, threadId, threadCwd, cwd });
     },
-    [onOpenContextMenu, threadId, cwd],
+    [onOpenContextMenu, threadId, threadCwd, cwd],
   );
 
   return (

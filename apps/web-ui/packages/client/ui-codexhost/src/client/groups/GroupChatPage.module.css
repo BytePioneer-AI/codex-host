@@ -1972,6 +1972,7 @@
   position: fixed;
   top: 18px;
   right: 18px;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 34px;
@@ -1993,6 +1994,87 @@
   border-radius: 12px;
   object-fit: contain;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.mediaLightboxStage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: min(92vw, 1200px);
+  max-height: 88vh;
+}
+
+.mediaLightboxVideo {
+  display: block;
+  max-width: min(92vw, 1200px);
+  max-height: calc(88vh - 34px);
+  min-width: min(320px, 86vw);
+  border-radius: 12px;
+  background: #000000;
+  object-fit: contain;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.mediaLightboxCaption {
+  max-width: min(86vw, 720px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.mediaLightboxStatus {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.mediaLightboxError {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: min(88vw, 380px);
+  padding: 24px 28px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 23, 42, 0.92);
+  color: rgba(255, 255, 255, 0.92);
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.mediaLightboxErrorText {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.mediaLightboxRetryBtn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.mediaLightboxRetryBtn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.mediaLightboxRetryBtn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 
 .replyMenuAnchor {
@@ -2240,6 +2322,16 @@
 
   .composerDock {
     padding: 6px 10px max(10px, env(safe-area-inset-bottom));
+  }
+
+  .imageLightbox {
+    padding: 14px;
+  }
+
+  .mediaLightboxVideo {
+    min-width: min(280px, 92vw);
+    max-width: 94vw;
+    max-height: calc(84vh - 34px);
   }
 }
 

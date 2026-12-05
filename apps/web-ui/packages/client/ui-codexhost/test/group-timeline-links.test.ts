@@ -13,7 +13,12 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
 import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
-import { GroupTimeline, resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
+import {
+  GroupTimeline,
+  isInlinePreviewableVideoPath,
+  resolveGroupFileImageUrl,
+  resolveGroupFileVideoUrl,
+} from "../src/client/groups/GroupTimeline.tsx";
 import {
   GroupFileOpenTimeoutError,
   openGroupWorkspaceFile,
@@ -214,6 +219,148 @@ describe("resolveGroupFileImageUrl", () => {
           rawPath: unsafe,
         }),
       ).toBeUndefined();
+    }
+  });
+});
+
+describe("resolveGroupFileVideoUrl", () => {
+  it("recognizes supported video extensions case-insensitively and rejects unsupported or unsafe paths", () => {
+    for (const valid of [
+      "clips/demo.mp4",
+      "clips/demo.MP4",
+      "clips/demo.m4v",
+      "clips/demo.mov",
+      "clips/demo.webm",
+      "clips/demo.ogv",
+    ]) {
+      expect(isInlinePreviewableVideoPath(valid)).toBe(true);
+    }
+    for (const invalid of [
+      "clips/demo.png",
+      "clips/demo.mkv",
+      "clips/demo.mp3",
+      "clips/demo.txt",
+      "\\\\server\\share\\demo.mp4",
+      "//server/share/demo.mp4",
+      "bad\u0000demo.mp4",
+      "",
+    ]) {
+      expect(isInlinePreviewableVideoPath(invalid)).toBe(false);
+    }
+  });
+
+  it("resolves local video paths with sender threadId, preserves relative paths for uncached worktree members, and anchors fallback attachments to room.defaultCwd", () => {
+    const room = makeRoom({ defaultCwd: "/workspace/default" });
+
+    // Sender with known cwd resolves relative path against that cwd.
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/codex/",
+        room,
+        senderThreadId: "thread-member-1",
+        defaultMemberThreadId: "thread-member-1",
+        cwd: "/workspace/member-a",
+        rawPath: "demos/walkthrough.mp4",
+      }),
+    ).toBe(
+      "http://127.0.0.1:4321/codex/api/workspace-file/media?sessionId=thread-member-1&path=%2Fworkspace%2Fmember-a%2Fdemos%2Fwalkthrough.mp4",
+    );
+
+    // Sender without a cached cwd keeps relative paths relative so the server resolves the member's real worktree.
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/",
+        room,
+        senderThreadId: "thread-member-1",
+        defaultMemberThreadId: "thread-member-1",
+        cwd: undefined,
+        rawPath: "demos/walkthrough.webm",
+      }),
+    ).toBe(
+      "http://127.0.0.1:4321/api/workspace-file/media?sessionId=thread-member-1&path=demos%2Fwalkthrough.webm",
+    );
+
+    // Fallback (no senderThreadId, e.g. user attachment) uses defaultMemberThreadId and anchors relative paths to room.defaultCwd.
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/",
+        room,
+        senderThreadId: undefined,
+        defaultMemberThreadId: "thread-member-1",
+        cwd: undefined,
+        rawPath: "uploads/clip.mov",
+      }),
+    ).toBe(
+      "http://127.0.0.1:4321/api/workspace-file/media?sessionId=thread-member-1&path=%2Fworkspace%2Fdefault%2Fuploads%2Fclip.mov",
+    );
+
+    // Absolute paths are passed straight through.
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/",
+        room,
+        senderThreadId: undefined,
+        defaultMemberThreadId: "thread-member-1",
+        cwd: "/workspace/default",
+        rawPath: "/tmp/uploads/recording.mp4",
+      }),
+    ).toBe(
+      "http://127.0.0.1:4321/api/workspace-file/media?sessionId=thread-member-1&path=%2Ftmp%2Fuploads%2Frecording.mp4",
+    );
+  });
+
+  it("returns undefined for remote rooms, dsh-app:// origins, disabled attachments, or rooms without members", () => {
+    const localRoom = makeRoom();
+    const remoteRoom = makeRoom({
+      remote: {
+        peerId: "peer-1",
+        peerName: "Remote",
+        roomId: "remote-room-1",
+        filePreview: true,
+      },
+    });
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/",
+        room: remoteRoom,
+        senderThreadId: "web-remote:sess-1",
+        defaultMemberThreadId: "web-remote:sess-1",
+        cwd: "/remote/cwd",
+        rawPath: "clip.mp4",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "dsh-app://app/index.html",
+        room: localRoom,
+        senderThreadId: "thread-member-1",
+        cwd: "/workspace/default",
+        rawPath: "/tmp/clip.mp4",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveGroupFileVideoUrl({
+        baseUri: "http://127.0.0.1:4321/",
+        room: localRoom,
+        senderThreadId: undefined,
+        defaultMemberThreadId: undefined,
+        cwd: "/workspace/default",
+        rawPath: "/tmp/clip.mp4",
+      }),
+    ).toBeUndefined();
+    setGroupAttachmentsEnabled(false);
+    try {
+      expect(
+        resolveGroupFileVideoUrl({
+          baseUri: "http://127.0.0.1:4321/",
+          room: localRoom,
+          senderThreadId: "thread-member-1",
+          cwd: "/workspace/default",
+          rawPath: "/tmp/clip.mp4",
+        }),
+      ).toBeUndefined();
+    } finally {
+      setGroupAttachmentsEnabled(true);
     }
   });
 });

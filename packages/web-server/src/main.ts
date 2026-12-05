@@ -826,8 +826,12 @@ const server = createWebServer((request, response) => {
       (pathname === "/api/workspace-file/media" || pathname === "/api/workspace-file/video") &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
-      await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
-        sessions.fileWorkspaceRoot(id),
+      await serveWorkspaceMedia(
+        request,
+        response,
+        new URL(url, "http://localhost"),
+        async (id, signal) =>
+          sessions.fileWorkspaceRoot(id) ?? (await sessions.ensureLocalWorkspaceRoot(id, signal)),
       );
       return;
     }

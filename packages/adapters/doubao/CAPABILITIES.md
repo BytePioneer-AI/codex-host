@@ -49,7 +49,7 @@
 | C6 | 会话导入 | 可选 | P2 | 受限 | `src/session-import.ts`、`src/doubao-adapter.ts`（`sessionImport`） | `doubao-cli.test.ts`「lists and resolves importable Sessions…」 | 仅本设备，见缺口 4 |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | 不提供 `usageStatistics` | 原生无本地用量存储或统计命令 | |
 | C8 | 账号额度 | 可选 | P2 | 不支持 | 不提供 `inspectAccount` / `credits` | 原生 CLI 与 ACP 无额度查询 | |
-| D1 | Workspace / 构建 | 预装时必做 | P1 | 受限 | 根 `tsconfig.json` references | `npm run build:typescript` | `package-lock.json` 在合流阶段统一同步，本分支未修改 |
+| D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 根 `tsconfig.json` references、`package-lock.json` | `npm run build:typescript`；`tests/release/host-bundle.test.mjs` | 无新增第三方依赖 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json` | `host-bundle.test.mjs` | 无新增运行依赖 |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | 该测试通过 | |
 | D4 | 文档 | 预装时必做 | P1 | 支持 | `docs/harnesses/doubao/doubao-harness-integration.md`、`docs/index.md`、`docs/harnesses/capability-boundaries.md`、`docs/architecture/harness-plugin-runtime.md`、README 徽章行 | `npx prettier --check docs/harnesses/doubao`；`docs/index.md` 链接指向新文档 | 仓库 README 以徽章行列出 Harness，无独立能力表 |
@@ -64,7 +64,6 @@
 5. **文件变更（B8）**：原生 ACP 把编辑 diff 作为工具的文本内容（`detail.diff`），不发送结构化 ACP diff。只有恰好一个 `locations` 且文本含标准 unified hunk 时才另产生 `fileChange`（`sourceItemIds` 指向工具），否则只保留为工具输出；真实 diff 文本格式未在登录态核对。原生 `plan` 更新没有公共 Item，不投影。命令无退出码。
 6. **接收委派（B15）**：普通可写 Thread、无人值守与环境传播已由模拟测试覆盖，真实登录态委派未实测；Turn 运行中原生以 busy 拒绝配置写入，插件原样返回 `sessionBusy`。
 7. **`_ext/session/executing_session`（待登录态复验）**：2.39.2 源码中该扩展返回 `{hasExecutingSession, sessionId, title}`，未登录时报认证错误；插件不使用它，载荷未实测。
-8. **构建（D1）**：本分支按并行约定不修改 `package-lock.json`，新 workspace 包的 lockfile 条目在合流阶段补齐。
 
 ## 插件外改动
 

@@ -15,6 +15,14 @@ function __codexhostDesktopShellInit(config) {
   const isEmbeddedPage =
     location.protocol + "//" + location.host === appOrigin &&
     [onboarding, loading].includes(location.pathname);
+  // Secondary preview windows on macOS share the opener's WKUserContentController.
+  // Skip shell bridge setup on `about:blank`, `blob:`, `data:`, and media/API paths.
+  const isMainWebPage =
+    (location.protocol === "http:" || location.protocol === "https:") &&
+    (location.pathname === "/" ||
+      location.pathname === "/index.html" ||
+      location.pathname === "/extensions");
+  if (!isEmbeddedPage && !isMainWebPage) return;
 
   const ZOOM_CACHE_KEY = "codexhost:desktop-shell-zoom-v1";
   const ZOOM_LADDER = Array.isArray(zoomLadder) && zoomLadder.length > 0 ? zoomLadder : [100];

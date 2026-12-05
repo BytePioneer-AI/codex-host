@@ -13,10 +13,15 @@ import {
 } from "../src/client/groups/api.ts";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
+  createRoomMemoryMaxBytesCoordinator,
   deriveSidebarGroupRooms,
+  groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
+  resolveGroupEditorWorktreeState,
 } from "../src/client/groups/derive.ts";
 import { GroupSidebarSection } from "../src/client/groups/GroupSidebarSection.tsx";
 import {
@@ -249,6 +254,29 @@ describe("deriveSidebarGroupRooms", () => {
       }),
     ).toBe(false);
   });
+
+  it("gates configurable memoryMaxBytes on dedicated remote capability so v0.35.x peers hide the setting", () => {
+    expect(canConfigureGroupSharedMemoryMaxBytes({})).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:new",
+          displayName: "New Peer",
+          sharedMemory: true,
+          sharedMemoryMaxBytes: true,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:v35",
+          displayName: "v0.35.1 Peer",
+          sharedMemory: true,
+        },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("parseGroupMaxAgentHopsInput", () => {
@@ -261,6 +289,228 @@ describe("parseGroupMaxAgentHopsInput", () => {
     for (const invalid of ["-1", "-0", "0.5", "1.5", "201", "1e2", "", "   ", "0a", "abc"]) {
       expect(parseGroupMaxAgentHopsInput(invalid)).toBeNull();
     }
+  });
+});
+
+describe("parseGroupMemoryMaxKbInput & groupMemoryMaxBytesToKb", () => {
+  it("accepts integer KB values in 1..256 and rejects zero, negatives, decimals, and out-of-range strings", () => {
+    expect(parseGroupMemoryMaxKbInput("1")).toBe(1);
+    expect(parseGroupMemoryMaxKbInput("4")).toBe(4);
+    expect(parseGroupMemoryMaxKbInput(" 16 ")).toBe(16);
+    expect(parseGroupMemoryMaxKbInput("256")).toBe(256);
+    for (const invalid of ["0", "-1", "257", "4.5", "1e2", "", "   ", "16kb", "abc"]) {
+      expect(parseGroupMemoryMaxKbInput(invalid)).toBeNull();
+    }
+  });
+
+  it("converts byte limits to rounded and clamped integer KB values", () => {
+    expect(groupMemoryMaxBytesToKb(1_024)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(4_096)).toBe(4);
+    expect(groupMemoryMaxBytesToKb(16_384)).toBe(16);
+    expect(groupMemoryMaxBytesToKb(262_144)).toBe(256);
+    expect(groupMemoryMaxBytesToKb(5_000)).toBe(5);
+    expect(groupMemoryMaxBytesToKb(512)).toBe(1);
+    expect(groupMemoryMaxBytesToKb(500_000)).toBe(256);
+  });
+});
+
+describe("createRoomMemoryMaxBytesCoordinator", () => {
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 8; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  it("overrides non-KiB byte limits, serializes A -> B -> A, re-associates same-target resubmits, and drains queued writes across detach", async () => {
+    const roomId = "room-1";
+    const pendingHistory: Array<number | null> = [];
+    const rollbacks: string[] = [];
+    const detachedErrors: string[] = [];
+    const coordinator = createRoomMemoryMaxBytesCoordinator();
+    const observer = {
+      onPendingChange: (next: number | null) => pendingHistory.push(next),
+      onRollback: (err: unknown) =>
+        rollbacks.push(err instanceof Error ? err.message : String(err)),
+    };
+    expect(coordinator.attach(roomId, observer)).toBeNull();
+
+    // 1. Non-KiB byte limit (1500 B displays as 1 KB): explicit 1 KB (1024 B) still submits.
+    const submittedBytes: number[] = [];
+    expect(
+      coordinator.submit(roomId, 1_024, 1_500, async (bytes) => {
+        submittedBytes.push(bytes);
+      }),
+    ).toBe(true);
+    await flush();
+    expect(submittedBytes).toEqual([1_024]);
+    expect(pendingHistory).toEqual([1_024, null]);
+
+    // 2. Rapid 4 KB -> 16 KB -> 4 KB while 16 KB is still in-flight serializes 4 KB next.
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const calls: number[] = [];
+    const applySerial = (bytes: number): Promise<void> => {
+      calls.push(bytes);
+      return new Promise<void>((resolve) => {
+        if (calls.length === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      });
+    };
+    expect(coordinator.submit(roomId, 16_384, 4_096, applySerial)).toBe(true);
+    expect(coordinator.submit(roomId, 4_096, 4_096, applySerial)).toBe(true);
+    expect(calls).toEqual([16_384]);
+    resolveFirst();
+    await flush();
+    expect(calls).toEqual([16_384, 4_096]);
+    resolveSecond();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 3. Stale failure when a newer submit is queued must not roll back or drop the newer submit.
+    let rejectStale!: (err: Error) => void;
+    let resolveNewer!: () => void;
+    const raceCalls: number[] = [];
+    const applyRace = (bytes: number): Promise<void> => {
+      raceCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (raceCalls.length === 1) rejectStale = reject;
+        else resolveNewer = resolve;
+      });
+    };
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyRace)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyRace)).toBe(true);
+    rejectStale(new Error("stale failure"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+    expect(raceCalls).toEqual([16_384, 32_768]);
+    resolveNewer();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 4. Unsubmitted typing during in-flight request suppresses rollback on failure.
+    let rejectDuringEdit!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectDuringEdit = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    rejectDuringEdit(new Error("superseded by typing"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 5. Editing to 32 then back to 16 and explicitly re-submitting re-associates failure ownership.
+    let rejectResubmitted!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectResubmitted = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    expect(coordinator.submit(roomId, 16_384, 4_096, async () => {})).toBe(false);
+    rejectResubmitted(new Error("resubmitted failure"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure"]);
+
+    // 6. Detaching on room switch/unmount still drains queued writes and reports detached failures.
+    let resolveBeforeNav!: () => void;
+    let rejectAfterNav!: (err: Error) => void;
+    const navCalls: number[] = [];
+    const applyNav = (bytes: number): Promise<void> => {
+      navCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (navCalls.length === 1) resolveBeforeNav = resolve;
+        else rejectAfterNav = reject;
+      });
+    };
+    const onDetachedError = (err: unknown) =>
+      detachedErrors.push(err instanceof Error ? err.message : String(err));
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyNav, onDetachedError)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyNav, onDetachedError)).toBe(true);
+    coordinator.detach(roomId, observer);
+    resolveBeforeNav();
+    await flush();
+    expect(navCalls).toEqual([16_384, 32_768]);
+    // Re-attaching before the queued write finishes surfaces the in-flight target immediately.
+    expect(coordinator.getPendingBytes(roomId)).toBe(32_768);
+    expect(coordinator.attach(roomId, observer)).toBe(32_768);
+    coordinator.detach(roomId, observer);
+    rejectAfterNav(new Error("background save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure"]);
+    expect(detachedErrors).toEqual(["background save failed"]);
+
+    // 7. Typing an unsubmitted draft, leaving, and re-attaching restores pending ownership so failure rolls back;
+    //    typing again after re-attach still suppresses rollback.
+    let resolveFirstReattach!: () => void;
+    let rejectQueuedReattach!: (err: Error) => void;
+    const reattachCalls: number[] = [];
+    const applyReattach = (bytes: number): Promise<void> => {
+      reattachCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (reattachCalls.length === 1) resolveFirstReattach = resolve;
+        else rejectQueuedReattach = reject;
+      });
+    };
+    expect(coordinator.attach(roomId, observer)).toBeNull();
+    expect(coordinator.submit(roomId, 16_384, 4_096, applyReattach)).toBe(true);
+    expect(coordinator.submit(roomId, 32_768, 4_096, applyReattach)).toBe(true);
+    // Unsubmitted edit to 64 before leaving.
+    coordinator.markEdited(roomId);
+    coordinator.detach(roomId, observer);
+    // Re-attach restores pending 32 and re-associates failure ownership.
+    expect(coordinator.attach(roomId, observer)).toBe(32_768);
+    resolveFirstReattach();
+    await flush();
+    rejectQueuedReattach(new Error("reattached save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+    expect(coordinator.getPendingBytes(roomId)).toBeNull();
+
+    // New edit AFTER re-attach still protects the new draft from rollback.
+    let rejectAfterReattachEdit!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterReattachEdit = reject)),
+      ),
+    ).toBe(true);
+    coordinator.detach(roomId, observer);
+    expect(coordinator.attach(roomId, observer)).toBe(16_384);
+    coordinator.markEdited(roomId);
+    rejectAfterReattachEdit(new Error("edited after reattach"));
+    await flush();
+    expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+
+    // 8. Discarding an invalid/unsubmitted draft via reassociatePending restores rollback ownership,
+    //    while another markEdited afterwards suppresses rollback again.
+    let rejectAfterRestore!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterRestore = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    expect(coordinator.reassociatePending(roomId)).toBe(16_384);
+    rejectAfterRestore(new Error("failed after draft discarded"));
+    await flush();
+    expect(rollbacks).toEqual([
+      "resubmitted failure",
+      "reattached save failed",
+      "failed after draft discarded",
+    ]);
+    expect(coordinator.reassociatePending(roomId)).toBeNull();
   });
 });
 
@@ -297,6 +547,130 @@ describe("mergeRoomSnapshot", () => {
     const merged2 = mergeRoomSnapshot(merged, newerCoreOlderMemory);
     expect(merged2.lastSeq).toBe(12);
     expect(merged2.memoryVersion).toBe(2);
+  });
+});
+
+describe("resolveGroupEditorWorktreeState", () => {
+  it("distinguishes non-Git, empty unborn repo, unresolvable HEAD with history, committed repo, checking/error fallback, projectless, and legacy remote peers", () => {
+    // Projectless auto-allocated directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "idle",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "projectless" });
+
+    // Inspection loading vs failed/idle on local cwd distinguish active checking from failed verification
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/local-dir",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "loading",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "checking" });
+    for (const status of ["error", "idle"] as const) {
+      expect(
+        resolveGroupEditorWorktreeState({
+          effectiveCwd: "/tmp/local-dir",
+          hasWorktreeMember: true,
+          inspection: {
+            status,
+            isGitRepo: false,
+            hasCommits: false,
+            hasHeadCommit: false,
+            autoInitGitSupported: true,
+          },
+        }),
+      ).toEqual({ canUseWorktree: true, noticeKind: "check-failed" });
+    }
+
+    // Non-Git directory
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-git" });
+
+    // Empty unborn Git repository (zero commits anywhere)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/empty-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "no-commits" });
+
+    // Existing-history repository with unresolvable HEAD (e.g. unborn orphan branch)
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/orphan-branch-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "head-unresolved" });
+
+    // Committed repository with resolvable HEAD needs no notice
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/committed-repo",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: true,
+          hasCommits: true,
+          hasHeadCommit: true,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: null });
+
+    // Legacy remote peer without autoInitGitSupported on non-Git path disables worktree
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/srv/non-git",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "ready",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: false,
+        },
+      }),
+    ).toEqual({ canUseWorktree: false, noticeKind: null });
   });
 });
 

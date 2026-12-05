@@ -7,6 +7,9 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
   type GroupMember,
   type GroupRoom,
@@ -138,6 +141,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
   return room.remote === undefined || room.remote.sharedMemory === true;
 }
 
+/** Whether per-room shared memory max size configuration is supported for this room. */
+export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {
@@ -214,6 +222,222 @@ export function parseGroupMaxAgentHopsInput(raw: string): number | null {
   return parsed;
 }
 
+/** Convert a room's shared memory byte limit into the integer KB value shown in Group Settings. */
+export function groupMemoryMaxBytesToKb(bytes: number): number {
+  return Math.max(
+    GROUP_MEMORY_MIN_KB,
+    Math.min(GROUP_MEMORY_MAX_KB, Math.round(bytes / GROUP_MEMORY_BYTES_PER_KB)),
+  );
+}
+
+/**
+ * Parse a shared memory size limit input strictly as an integer KB in `GROUP_MEMORY_MIN_KB..GROUP_MEMORY_MAX_KB`.
+ * Rejects zero, negatives, decimals, blanks, and out-of-range strings.
+ */
+export function parseGroupMemoryMaxKbInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < GROUP_MEMORY_MIN_KB ||
+    parsed > GROUP_MEMORY_MAX_KB
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+export interface MemoryMaxBytesQueueObserver {
+  readonly onPendingChange: (pendingBytes: number | null) => void;
+  readonly onRollback: (error: unknown) => void;
+}
+
+export interface RoomMemoryMaxBytesCoordinator {
+  /** Return the current in-flight or queued target bytes for `roomId`, if any. */
+  getPendingBytes(roomId: string): number | null;
+  /** Bind the active UI observer for `roomId` and return any in-flight/queued target bytes. */
+  attach(roomId: string, observer: MemoryMaxBytesQueueObserver): number | null;
+  /** Detach the UI observer without cancelling already-accepted queued writes for `roomId`. */
+  detach(roomId: string, observer: MemoryMaxBytesQueueObserver): void;
+  /** Submit a byte limit against the latest pending or saved room limit; serializes rapid edits. */
+  submit(
+    roomId: string,
+    nextBytes: number,
+    savedBytes: number,
+    apply: (bytes: number) => Promise<void>,
+    onDetachedError?: (error: unknown) => void,
+  ): boolean;
+  /** Advance the edit generation so an in-flight failure never overwrites newer unsubmitted input. */
+  markEdited(roomId: string): void;
+  /**
+   * Re-associate failure rollback ownership with the current pending target (if any)
+   * after the UI discards an unsubmitted draft and restores the pending value.
+   */
+  reassociatePending(roomId: string): number | null;
+}
+
+interface PendingMemoryMaxBytesItem {
+  readonly targetBytes: number;
+  seq: number;
+  readonly apply: (bytes: number) => Promise<void>;
+  readonly onDetachedError: ((error: unknown) => void) | undefined;
+}
+
+interface RoomMemoryMaxBytesEntry {
+  observer: MemoryMaxBytesQueueObserver | null;
+  editSeq: number;
+  pending: PendingMemoryMaxBytesItem | null;
+  queued: PendingMemoryMaxBytesItem | null;
+  inFlight: boolean;
+}
+
+/**
+ * Per-room coordinator for serializing shared memory limit updates:
+ * - Compares byte limits against `pending ?? savedBytes` so explicit KB submits override non-KiB limits
+ *   and rapid A -> B -> A submits while B is in-flight are serialized rather than skipped.
+ * - Re-associates failure ownership when the user explicitly re-submits the same in-flight/queued target.
+ * - Detaching on room switch or unmount unbinds UI callbacks without dropping accepted queued writes.
+ */
+export function createRoomMemoryMaxBytesCoordinator(): RoomMemoryMaxBytesCoordinator {
+  const rooms = new Map<string, RoomMemoryMaxBytesEntry>();
+
+  const getOrCreate = (roomId: string): RoomMemoryMaxBytesEntry => {
+    let entry = rooms.get(roomId);
+    if (entry === undefined) {
+      entry = { observer: null, editSeq: 0, pending: null, queued: null, inFlight: false };
+      rooms.set(roomId, entry);
+    }
+    return entry;
+  };
+
+  const cleanupIfIdle = (roomId: string, entry: RoomMemoryMaxBytesEntry): void => {
+    if (
+      !entry.inFlight &&
+      entry.observer === null &&
+      entry.pending === null &&
+      entry.queued === null &&
+      rooms.get(roomId) === entry
+    ) {
+      rooms.delete(roomId);
+    }
+  };
+
+  const drain = async (
+    roomId: string,
+    entry: RoomMemoryMaxBytesEntry,
+    initial: PendingMemoryMaxBytesItem,
+  ): Promise<void> => {
+    entry.inFlight = true;
+    let active: PendingMemoryMaxBytesItem | null = initial;
+    try {
+      while (active !== null) {
+        const item = active;
+        active = null;
+        try {
+          await item.apply(item.targetBytes);
+        } catch (error: unknown) {
+          if (entry.queued === null) {
+            entry.pending = null;
+            entry.observer?.onPendingChange(null);
+            if (entry.observer !== null) {
+              if (entry.editSeq === item.seq) {
+                entry.observer.onRollback(error);
+              }
+            } else {
+              item.onDetachedError?.(error);
+            }
+          }
+        }
+        if (entry.queued !== null) {
+          active = entry.queued;
+          entry.queued = null;
+        } else if (entry.pending === item) {
+          entry.pending = null;
+          entry.observer?.onPendingChange(null);
+        }
+      }
+    } finally {
+      entry.inFlight = false;
+      cleanupIfIdle(roomId, entry);
+    }
+  };
+
+  return {
+    getPendingBytes(roomId) {
+      return rooms.get(roomId)?.pending?.targetBytes ?? null;
+    },
+    attach(roomId, observer) {
+      const entry = getOrCreate(roomId);
+      entry.observer = observer;
+      if (entry.pending !== null) {
+        // Re-attaching restores the pending target into the input, so re-own failure rollback.
+        entry.pending.seq = ++entry.editSeq;
+      }
+      return entry.pending?.targetBytes ?? null;
+    },
+    detach(roomId, observer) {
+      const entry = rooms.get(roomId);
+      if (entry === undefined) return;
+      if (entry.observer === observer) {
+        entry.observer = null;
+      }
+      cleanupIfIdle(roomId, entry);
+    },
+    submit(roomId, nextBytes, savedBytes, apply, onDetachedError) {
+      const existing = rooms.get(roomId);
+      if (existing?.pending !== null && existing?.pending !== undefined) {
+        if (nextBytes === existing.pending.targetBytes) {
+          // Explicit re-submission of the same in-flight/queued target re-owns rollback on failure.
+          existing.pending.seq = ++existing.editSeq;
+          return false;
+        }
+      } else if (nextBytes === savedBytes) {
+        return false;
+      }
+      const entry = existing ?? getOrCreate(roomId);
+      const next: PendingMemoryMaxBytesItem = {
+        targetBytes: nextBytes,
+        seq: ++entry.editSeq,
+        apply,
+        onDetachedError,
+      };
+      entry.pending = next;
+      entry.observer?.onPendingChange(nextBytes);
+      if (entry.inFlight) {
+        entry.queued = next;
+        return true;
+      }
+      void drain(roomId, entry, next);
+      return true;
+    },
+    markEdited(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry !== undefined) {
+        entry.editSeq += 1;
+      }
+    },
+    reassociatePending(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry?.pending === null || entry?.pending === undefined) return null;
+      entry.pending.seq = ++entry.editSeq;
+      return entry.pending.targetBytes;
+    },
+  };
+}
+
+const memoryMaxBytesCoordinators = new WeakMap<object, RoomMemoryMaxBytesCoordinator>();
+
+/** Resolve the store-scoped per-room memory limit coordinator so queued writes survive navigation. */
+export function getRoomMemoryMaxBytesCoordinator(owner: object): RoomMemoryMaxBytesCoordinator {
+  let coordinator = memoryMaxBytesCoordinators.get(owner);
+  if (coordinator === undefined) {
+    coordinator = createRoomMemoryMaxBytesCoordinator();
+    memoryMaxBytesCoordinators.set(owner, coordinator);
+  }
+  return coordinator;
+}
+
 /** Clock time `HH:mm` for message bubbles. */
 export function formatMessageClock(iso: string): string {
   const ms = roomTimestampMs(iso);
@@ -222,4 +446,69 @@ export function formatMessageClock(iso: string): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+export interface GroupEditorCwdInspection {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly isGitRepo: boolean;
+  readonly hasCommits: boolean;
+  readonly hasHeadCommit: boolean;
+  readonly autoInitGitSupported: boolean;
+}
+
+export type GroupEditorWorktreeNoticeKind =
+  "projectless" | "checking" | "check-failed" | "no-git" | "no-commits" | "head-unresolved" | null;
+
+export interface GroupEditorWorktreeState {
+  readonly canUseWorktree: boolean;
+  readonly noticeKind: GroupEditorWorktreeNoticeKind;
+}
+
+/**
+ * Derive Isolated Worktree availability and user-facing notice state for GroupEditorModal.
+ * Keeps worktree available whenever the host supports Git auto-init or the cwd is already a Git repo,
+ * surfaces a fallback notice while inspection is pending/failed, and distinguishes empty unborn repos
+ * from existing-history repos whose HEAD cannot be resolved (e.g. an unborn orphan branch).
+ */
+export function resolveGroupEditorWorktreeState(input: {
+  readonly effectiveCwd: string;
+  readonly hasWorktreeMember: boolean;
+  readonly inspection: GroupEditorCwdInspection;
+}): GroupEditorWorktreeState {
+  const { effectiveCwd, hasWorktreeMember, inspection } = input;
+  const canUseWorktree = inspection.autoInitGitSupported || inspection.isGitRepo;
+  if (!hasWorktreeMember || !canUseWorktree) {
+    return { canUseWorktree, noticeKind: null };
+  }
+  if (effectiveCwd === "") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "projectless" : null,
+    };
+  }
+  if (inspection.status === "loading") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "checking" : null,
+    };
+  }
+  if (inspection.status !== "ready") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "check-failed" : null,
+    };
+  }
+  if (!inspection.isGitRepo) {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "no-git" : null,
+    };
+  }
+  if (inspection.hasHeadCommit) {
+    return { canUseWorktree, noticeKind: null };
+  }
+  if (!inspection.hasCommits && inspection.autoInitGitSupported) {
+    return { canUseWorktree, noticeKind: "no-commits" };
+  }
+  return { canUseWorktree, noticeKind: "head-unresolved" };
 }

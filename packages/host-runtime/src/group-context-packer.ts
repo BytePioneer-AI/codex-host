@@ -62,7 +62,7 @@ function rulesBlock(room: GroupRoom): string {
     `Avoid @mentioning teammates marked working, blocked, or queued in <activity>; refer to them without @ instead. ` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
-    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise, never store secrets).\n`
+    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise).\n`
   );
 }
 

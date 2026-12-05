@@ -11,6 +11,7 @@ export const REMOTE_PEERS_METHODS = {
   reconnect: "codexhost/remote-peers/reconnect",
   test: "codexhost/remote-peers/test",
   syncMesh: "codexhost/remote-peers/syncMesh",
+  enableRelay: "codexhost/remote-peers/enableRelay",
   listDirs: "codexhost/remote-peers/listDirs",
   createDir: "codexhost/remote-peers/createDir",
   createWorkspace: "codexhost/remote-peers/createWorkspace",
@@ -105,6 +106,21 @@ export const remotePeerStateSchema = z.enum([
 ]);
 export type RemotePeerState = z.infer<typeof remotePeerStateSchema>;
 
+export const remotePeerShareOriginKindSchema = z.enum([
+  "public",
+  "relay",
+  "tailscale-funnel",
+  "tailscale-https",
+  "lan",
+]);
+export type RemotePeerShareOriginKind = z.infer<typeof remotePeerShareOriginKindSchema>;
+
+export const remotePeerShareOriginSchema = z.object({
+  origin: z.string().min(1).max(2048),
+  kind: remotePeerShareOriginKindSchema,
+});
+export type RemotePeerShareOrigin = z.infer<typeof remotePeerShareOriginSchema>;
+
 /** Browser-safe view of a configured remote peer; access tokens are never exposed. */
 export const remotePeerSummarySchema = z.object({
   peerId: remotePeerIdSchema,
@@ -114,11 +130,13 @@ export const remotePeerSummarySchema = z.object({
   color: remotePeerColorSchema.optional(),
   origin: z.string().min(1).max(2048),
   transportKind: remotePeerTransportKindSchema,
+  shareOrigins: z.array(remotePeerShareOriginSchema).max(16).optional(),
   ssh: remotePeerSshSummarySchema.optional(),
   encrypted: z.boolean(),
   enabled: z.boolean(),
   state: remotePeerStateSchema,
   supportsPeerPairing: z.boolean().optional(),
+  supportsSshPeerPairing: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
   /** Other configured remote peerIds on this Hub present in this peer's `manifest.peerNodes`. */
@@ -158,13 +176,48 @@ export const remotePeerAddParamsSchema = z
   );
 export type RemotePeerAddParams = z.infer<typeof remotePeerAddParamsSchema>;
 
-export const remotePeerIntroduceParamsSchema = z.strictObject({
+export const remotePeerIntroducedSshTargetSchema = z.strictObject({
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535).optional(),
+  user: z.string().trim().min(1).max(128).optional(),
+  remoteDataDir: z.string().trim().min(1).max(1024).optional(),
+});
+export type RemotePeerIntroducedSshTarget = z.infer<typeof remotePeerIntroducedSshTargetSchema>;
+
+export const remotePeerSshPrepareParamsSchema = z.strictObject({
+  ssh: remotePeerIntroducedSshTargetSchema,
+  expectedNodeId: remotePeerNodeIdSchema.optional(),
+});
+export type RemotePeerSshPrepareParams = z.infer<typeof remotePeerSshPrepareParamsSchema>;
+
+export const remotePeerSshPrepareResultSchema = z.object({
+  status: z.enum(["prepared", "existing"]),
+  keyId: z.string().min(1).max(128).optional(),
+  publicKey: z.string().min(1).max(2048).optional(),
+  peerId: remotePeerIdSchema.optional(),
+  hostId: remotePeerHostIdSchema.optional(),
+  nodeId: remotePeerNodeIdSchema.optional(),
+});
+export type RemotePeerSshPrepareResult = z.infer<typeof remotePeerSshPrepareResultSchema>;
+
+const remotePeerAddressIntroductionSchema = z.strictObject({
   origin: z.string().min(1).max(2048),
   token: z.string().min(1).max(2048),
   name: z.string().trim().min(1).max(120).optional(),
   color: remotePeerColorSchema.optional(),
   expectedNodeId: remotePeerNodeIdSchema.optional(),
 });
+export const remotePeerIntroduceParamsSchema = z.union([
+  remotePeerAddressIntroductionSchema,
+  z.strictObject({
+    transportKind: z.literal("ssh"),
+    ssh: remotePeerIntroducedSshTargetSchema,
+    keyId: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(120).optional(),
+    color: remotePeerColorSchema.optional(),
+    expectedNodeId: remotePeerNodeIdSchema.optional(),
+  }),
+]);
 export type RemotePeerIntroduceParams = z.infer<typeof remotePeerIntroduceParamsSchema>;
 
 export const remotePeerIntroduceResultSchema = z.object({
@@ -199,13 +252,28 @@ export const remotePeerPairingReportSchema = z.object({
 });
 export type RemotePeerPairingReport = z.infer<typeof remotePeerPairingReportSchema>;
 
+export const remotePeerBroadcastModeSchema = z.enum(["address", "ssh", "outbound-only"]);
+export type RemotePeerBroadcastMode = z.infer<typeof remotePeerBroadcastModeSchema>;
+
 export const remotePeerSyncMeshParamsSchema = z.object({
   peerIds: z.array(remotePeerIdSchema).max(64).optional(),
   includeSelf: z.boolean().optional(),
   includeMesh: z.boolean().optional(),
   selfOrigin: z.string().min(1).max(2048).optional(),
+  peerOrigins: z.record(remotePeerIdSchema, z.string().min(1).max(2048)).optional(),
+  peerModes: z.record(remotePeerIdSchema, remotePeerBroadcastModeSchema).optional(),
 });
 export type RemotePeerSyncMeshParams = z.infer<typeof remotePeerSyncMeshParamsSchema>;
+
+export const remotePeerEnableRelayParamsSchema = z.object({ peerId: remotePeerIdSchema });
+export type RemotePeerEnableRelayParams = z.infer<typeof remotePeerEnableRelayParamsSchema>;
+export const remotePeerEnableRelayResultSchema = z.object({
+  ok: z.boolean(),
+  peer: remotePeerSummarySchema,
+  relayOrigin: z.string().max(2048).optional(),
+  error: z.string().max(1000).optional(),
+});
+export type RemotePeerEnableRelayResult = z.infer<typeof remotePeerEnableRelayResultSchema>;
 
 export const remotePeerUpdateParamsSchema = z.object({
   peerId: remotePeerIdSchema,
@@ -289,12 +357,15 @@ export const remotePeerCapabilitiesSchema = z.object({
   delegation: z.literal(1).optional(),
   /** POST /api/peer/v1/peers is available. */
   peerPairing: z.literal(1).optional(),
+  sshPeerPairing: z.literal(1).optional(),
   /** Host supports includeOperations on extensions/list and expectedVersion on extensions/update. */
   extensionUpdateTracking: z.literal(1).optional(),
   /** Peer supports per-member `showInSidebar` in `codexhost/groups/member/update`. */
   groupMemberSidebarVisibility: z.literal(1).optional(),
   /** Peer supports `codexhost/groups/memory/read` and `codexhost/groups/memory/update`. */
   groupSharedMemory: z.literal(1).optional(),
+  /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
+  groupSharedMemoryMaxBytes: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 
@@ -310,6 +381,7 @@ export const remotePeerManifestSchema = z.object({
     .refine((v) => Object.keys(v).length <= 128)
     .optional(),
   projects: z.array(remotePeerManifestProjectSchema),
+  shareOrigins: z.array(remotePeerShareOriginSchema).max(16).optional(),
   capabilities: remotePeerCapabilitiesSchema.optional(),
 });
 export type RemotePeerManifest = z.infer<typeof remotePeerManifestSchema>;

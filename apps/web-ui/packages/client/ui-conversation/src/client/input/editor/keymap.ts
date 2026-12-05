@@ -35,6 +35,7 @@ import {
 import { mergeRegister } from "@lexical/utils";
 import { hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArbitrateKey, ArbitrateOutcome } from "../../contract/draft-editor.ts";
+import type { DroppedDirectories } from "../../contract/slots.ts";
 import { clipboardFiles } from "../file-intake.ts";
 import { $composerLayout, $detectOffsetOfPoint } from "./projection.ts";
 
@@ -57,7 +58,7 @@ export interface ComposerKeymapHandlers {
    * @param files - browser files in clipboard order.
    * @param directories - known directory members; absent when no entry identifies a directory.
    */
-  intakeFiles(files: readonly File[], directories?: ReadonlySet<File>): void;
+  intakeFiles(files: readonly File[], directories?: DroppedDirectories): void;
   /** Pasted plain text (sanitized insertion through the shell). */
   pasteText(text: string): void;
 }

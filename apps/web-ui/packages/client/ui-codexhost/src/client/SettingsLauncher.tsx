@@ -35,8 +35,10 @@ export interface SettingsLauncherFace {
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
-const CLI_INITIAL_FETCH_DELAY_MS = 1_500;
+const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
 const CLI_REFRESH_INTERVAL_MS = 12 * 60_000;
+const CLI_SETTINGS_CLOSE_COOLDOWN_MS = 60_000;
+const CLI_CHECK_CONCURRENCY = 1;
 const CLI_RPC_TIMEOUT_MS = 12_000;
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 
@@ -44,15 +46,42 @@ function withTimeout(signal: AbortSignal): AbortSignal {
   return AbortSignal.any([signal, AbortSignal.timeout(CLI_RPC_TIMEOUT_MS)]);
 }
 
+async function mapSettledBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  signal: AbortSignal,
+  worker: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let cursor = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const runWorker = async (): Promise<void> => {
+    while (!signal.aborted) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      try {
+        results[index] = { status: "fulfilled", value: await worker(items[index]!) };
+      } catch (reason: unknown) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results.filter((entry): entry is PromiseSettledResult<R> => entry !== undefined);
+}
+
 async function fetchCliUpdates(signal: AbortSignal): Promise<OpsCliUpdate[]> {
   const { plugins } = await opsStripApi.listHarnessPlugins(withTimeout(signal));
   const sessionPlugins = plugins.filter((plugin) => plugin.kind !== "usage");
   if (signal.aborted || sessionPlugins.length === 0) return [];
-  const checked = await Promise.allSettled(
-    sessionPlugins.map(async (plugin): Promise<HarnessCliCheckInput> => {
+  const checked = await mapSettledBounded(
+    sessionPlugins,
+    CLI_CHECK_CONCURRENCY,
+    signal,
+    async (plugin): Promise<HarnessCliCheckInput> => {
       const state = await opsStripApi.checkHarnessInstallation(plugin.id, withTimeout(signal));
       return { plugin, state };
-    }),
+    },
   );
   const inputs = checked.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
   if (inputs.length === 0) throw new Error("All harness installation checks failed");
@@ -83,6 +112,7 @@ export function SettingsLauncher({
   const cliPopoverRef = useRef<HTMLDivElement | null>(null);
   const cliControllerRef = useRef<AbortController | null>(null);
   const cliLastFetchedAtRef = useRef(0);
+  const forceCliRefreshOnCloseRef = useRef(false);
   const prevSettingsOpenRef = useRef(settingsOpen);
 
   useEffect(() => {
@@ -195,7 +225,15 @@ export function SettingsLauncher({
       !prefs.cliUpdatesMuted &&
       document.visibilityState === "visible"
     ) {
-      refreshCliUpdates();
+      const force = forceCliRefreshOnCloseRef.current;
+      forceCliRefreshOnCloseRef.current = false;
+      if (
+        force ||
+        cliLastFetchedAtRef.current === 0 ||
+        Date.now() - cliLastFetchedAtRef.current >= CLI_SETTINGS_CLOSE_COOLDOWN_MS
+      ) {
+        refreshCliUpdates();
+      }
     }
   }, [connected, prefs.cliUpdatesMuted, refreshCliUpdates, settingsOpen]);
 
@@ -327,6 +365,7 @@ export function SettingsLauncher({
                   className={css.cliPrimaryAction}
                   data-cli-updates-open=""
                   onClick={() => {
+                    forceCliRefreshOnCloseRef.current = true;
                     setCliPopoverOpen(false);
                     openSection("codexhost-connections");
                   }}

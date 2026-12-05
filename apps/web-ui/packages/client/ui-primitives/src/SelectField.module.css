@@ -12,7 +12,7 @@
   min-width: 0;
   height: 36px;
   padding: 0 11px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 10px;
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
@@ -23,6 +23,7 @@
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
+  touch-action: manipulation;
   transition:
     border-color 140ms ease,
     background-color 140ms ease,
@@ -38,7 +39,7 @@
 }
 
 .trigger:hover:not(:disabled) {
-  border-color: var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.18));
+  border-color: var(--dsw-alias-border-l3);
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -153,4 +154,14 @@
   max-width: min(420px, calc(100vw - 32px));
   max-height: 300px;
   overflow-y: auto;
+}
+
+@media (pointer: coarse) {
+  .trigger {
+    min-height: 44px;
+  }
+
+  .triggerSm {
+    min-height: 36px;
+  }
 }

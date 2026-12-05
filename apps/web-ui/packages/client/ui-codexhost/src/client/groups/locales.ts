@@ -54,15 +54,19 @@ export const en = {
   "header.relayPausedBadge": "Relay paused",
   "header.settings": "Group settings",
   "header.workspace": "Workspace: {name}",
+  "header.workspaceButton": "Workspace",
+  "header.workspaceOpenTooltip": "Open workspace sidebar",
+  "header.workspaceCloseTooltip": "Collapse workspace sidebar",
   "memory.title": "Shared Room Memory",
   "memory.description":
-    "Durable facts, goals, and handoff notes shared across all harnesses in this group. Automatically re-injected when updated or after context compaction.",
+    "Durable decisions, goals, and handoff notes shared across harnesses — re-injected automatically after updates or compaction.",
   "memory.placeholder":
     "e.g.\n- Goal: ...\n- Architecture decisions: ...\n- Current owner & next step: ...",
-  "memory.version": "Version v{version}",
-  "memory.bytes": "{used} / {max} B",
-  "memory.overLimit": "Exceeds the {max}-byte limit. Please shorten before saving.",
+  "memory.version": "v{version}",
+  "memory.bytes": "{used} / {max}",
+  "memory.overLimit": "Exceeds the {max} limit. Shorten the text before saving.",
   "memory.refresh": "Refresh",
+  "memory.loadLatest": "Load latest",
   "memory.clear": "Clear",
   "memory.saving": "Saving…",
   "memory.loading": "Loading shared memory…",
@@ -70,7 +74,13 @@ export const en = {
   "memory.cleared": "Shared memory cleared (v{version}).",
   "memory.loadFailed": "Couldn’t load shared memory. {message}",
   "memory.saveFailed": "Couldn’t save shared memory. {message}",
-  "memory.outOfDate": "Room memory was updated (v{version}). Click Refresh to load the latest.",
+  "memory.outOfDate": "Updated externally to v{version}. Refresh to load the latest content.",
+  "memory.unsaved": "Unsaved",
+  "memory.modeLabel": "Memory editor view",
+  "memory.tabEdit": "Edit",
+  "memory.tabPreview": "Preview",
+  "memory.previewEmpty": "No shared memory written yet.",
+  "memory.previewEmptyAction": "Start writing",
   "settings.title": "Group settings",
   "settings.name": "Group name",
   "settings.unmentioned": "When no one is @mentioned",
@@ -88,6 +98,8 @@ export const en = {
   "settings.maxAgentHops.hint": "0 = unlimited",
   "settings.maxAgentHops.unlimitedCaution":
     "Unlimited relay is active for unattended runs. This may consume significant tokens—turn off member @ relay in group settings or stop running members anytime.",
+  "settings.memoryMaxKb": "Memory size limit",
+  "settings.memoryMaxKb.hint": "KB, default 4 (1–256)",
   "settings.memberNames": "Manage members ({count})",
   "settings.pin": "Pin to top",
   "settings.unpin": "Unpin from top",
@@ -234,6 +246,18 @@ export const en = {
   "editor.selectedTitle": "Selected members ({count})",
   "editor.selectedEmpty": "Select a Role, Harness, or existing Thread to add.",
   "editor.worktree": "Isolated Worktree",
+  "editor.worktreeAutoInitProjectless":
+    "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
+  "editor.worktreeAutoInitChecking":
+    "Checking Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitCheckFailed":
+    "Could not verify Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitNoGit":
+    "This folder is not a Git repository yet: Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitNoCommits":
+    "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
+  "editor.worktreeHeadUnresolved":
+    "Current HEAD cannot be resolved (for example, on an unborn orphan branch in a repository with existing commits). An initial commit is only created automatically when the repository has no commits at all—switch to a committed branch or create a commit first.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -346,15 +370,18 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "header.relayPausedBadge": "接力已暂停",
   "header.settings": "群设置",
   "header.workspace": "工作区：{name}",
+  "header.workspaceButton": "工作区",
+  "header.workspaceOpenTooltip": "打开工作区侧边栏",
+  "header.workspaceCloseTooltip": "收起工作区侧边栏",
   "memory.title": "群聊共享记忆",
-  "memory.description":
-    "跨 Harness 共享的稳定决策、目标与交接状态。内容更新或成员发生上下文压缩后，系统会自动回注到下一轮群聊上下文。",
+  "memory.description": "跨 Harness 共享的决策、目标与交接状态，更新或上下文压缩后自动回注。",
   "memory.placeholder":
     "例如：\n- 当前目标：...\n- 已确认架构/接口约定：...\n- 当前负责人与下一步：...",
-  "memory.version": "版本 v{version}",
-  "memory.bytes": "{used} / {max} B",
-  "memory.overLimit": "超出 {max} 字节上限，请精简后再保存。",
+  "memory.version": "v{version}",
+  "memory.bytes": "{used} / {max}",
+  "memory.overLimit": "超出 {max} 上限，请精简后再保存。",
   "memory.refresh": "刷新",
+  "memory.loadLatest": "加载最新",
   "memory.clear": "清空",
   "memory.saving": "保存中…",
   "memory.loading": "正在加载共享记忆…",
@@ -362,7 +389,13 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "memory.cleared": "已清空共享记忆（v{version}）。",
   "memory.loadFailed": "无法加载共享记忆。{message}",
   "memory.saveFailed": "保存共享记忆失败。{message}",
-  "memory.outOfDate": "共享记忆已被更新至 v{version}，点击「刷新」加载最新内容。",
+  "memory.outOfDate": "外部已更新至 v{version}，请刷新以加载最新内容。",
+  "memory.unsaved": "未保存",
+  "memory.modeLabel": "共享记忆视图切换",
+  "memory.tabEdit": "编辑",
+  "memory.tabPreview": "预览",
+  "memory.previewEmpty": "暂未记录共享记忆。",
+  "memory.previewEmptyAction": "开始编写",
   "settings.title": "群聊设置",
   "settings.name": "群名称",
   "settings.unmentioned": "未 @ 成员时默认行为",
@@ -380,6 +413,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.maxAgentHops.hint": "0 表示不限制",
   "settings.maxAgentHops.unlimitedCaution":
     "当前为不限制模式（适合挂机推进），可能持续消耗较多 Token，随时可在群设置关闭互相 @ 接力或停止运行中的成员。",
+  "settings.memoryMaxKb": "记忆文件大小上限",
+  "settings.memoryMaxKb.hint": "单位 KB，默认 4（1–256）",
   "settings.memberNames": "成员管理（{count}）",
   "settings.pin": "置顶群聊",
   "settings.unpin": "取消置顶",
@@ -523,6 +558,18 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.selectedTitle": "已选成员（{count}）",
   "editor.selectedEmpty": "选择角色、原生 Harness 或已有会话加入群聊。",
   "editor.worktree": "独立 Worktree",
+  "editor.worktreeAutoInitProjectless":
+    "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
+  "editor.worktreeAutoInitChecking":
+    "正在检测目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitCheckFailed":
+    "暂未能确认目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitNoGit":
+    "当前文件夹尚无 Git 仓库：将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitNoCommits":
+    "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
+  "editor.worktreeHeadUnresolved":
+    "当前 HEAD 无法解析（例如已有提交历史的仓库正处于无提交的 orphan 分支）。仅当整个仓库没有任何提交时才会自动创建初始提交，请先切换分支或提交后再使用独立 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",

@@ -90,6 +90,8 @@
 
 .header {
   --dsh-group-avatar-ring: var(--dsw-alias-bg-base);
+
+  container-type: inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -151,6 +153,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspacePillBtn {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.workspacePillBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.workspacePillBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.workspaceSidebarIcon {
+  transform: scaleX(-1);
 }
 
 .remoteHostPill {
@@ -315,85 +340,20 @@
   line-height: 1;
 }
 
-.memoryModalBody {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
+@container (max-width: 600px) {
+  .workspacePill {
+    display: none;
+  }
 
-.memoryMetaRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
+  .actionBtnLabel,
+  .memoryVersionPill {
+    display: none;
+  }
 
-.memoryVersionBadge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.memoryBytes {
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.memoryBytesOver {
-  color: var(--dsw-alias-state-error-primary);
-  font-weight: 600;
-}
-
-.memoryOutOfDateBanner {
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
-  color: var(--dsw-alias-state-warn-primary);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.memoryTextarea {
-  width: 100%;
-  min-height: 200px;
-  max-height: 360px;
-  resize: vertical;
-  padding: 10px 12px;
-  border-radius: var(--dsw-radius-md, 8px);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12.5px;
-  line-height: 1.55;
-  box-sizing: border-box;
-}
-
-.memoryTextarea:focus {
-  outline: none;
-  border-color: var(--dsw-alias-state-business-primary);
-}
-
-.memoryModalFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-}
-
-.memoryModalFooterLeft,
-.memoryModalFooterRight {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  .headerActionBtn {
+    width: 28px;
+    padding: 0;
+  }
 }
 
 .headerIconOnlyBtn {

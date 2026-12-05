@@ -378,6 +378,10 @@ export type WorkspaceBrowserInjected = {
   copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
   open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Read-only single-slot speculative prewarm for pointerdown/hover. */
+  prewarmSession?: ((sessionId: SessionId) => void) | undefined;
+  /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
+  cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
   /**

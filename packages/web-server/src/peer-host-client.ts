@@ -1,6 +1,9 @@
 import * as c from "@codexhost/shared-contracts";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { setTimeout as sleep } from "node:timers/promises";
+import { aborted } from "node:util";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
@@ -27,9 +30,10 @@ import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
+export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
+export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export interface PeerFetchInit {
@@ -383,6 +387,7 @@ export class PeerHostClient {
   private manifestVerified = false;
   private readonly listeners = new Set<(update: HostClientUpdate) => void>();
   private readonly streamIdleTimeoutMs: number;
+  private readonly manifestRefreshIntervalMs: number;
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
@@ -415,6 +420,7 @@ export class PeerHostClient {
     private changed: (hostId?: string) => void,
     options: {
       streamIdleTimeoutMs?: number;
+      manifestRefreshIntervalMs?: number;
       initialManifest?: c.RemotePeerManifest;
       rejectNodeId?: string;
       allowLoopback?: boolean;
@@ -426,6 +432,8 @@ export class PeerHostClient {
   ) {
     this.state = record.enabled ? "connecting" : "disabled";
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+    this.manifestRefreshIntervalMs =
+      options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
     this.managedLoopbackPort = options.managedLoopbackPort;
@@ -510,8 +518,17 @@ export class PeerHostClient {
           ...(this.record.sshKeyPath !== undefined ? { keyInstalled: true } : {}),
         }
       : undefined;
-    const { version, platform, hostname, homeDir, projects, nodeId, peerNodes, capabilities } =
-      this.manifest ?? {};
+    const {
+      version,
+      platform,
+      hostname,
+      homeDir,
+      projects,
+      nodeId,
+      peerNodes,
+      capabilities,
+      shareOrigins,
+    } = this.manifest ?? {};
     const pairedBack =
       this.rejectNodeId !== undefined && peerNodes !== undefined
         ? Object.values(peerNodes).includes(this.rejectNodeId)
@@ -527,7 +544,13 @@ export class PeerHostClient {
       hostId: this.hostId,
       ...(nodeId !== undefined ? { nodeId } : {}),
       state: this.state,
-      ...(this.manifest ? { supportsPeerPairing: capabilities?.peerPairing === 1 } : {}),
+      ...(this.manifest
+        ? {
+            supportsPeerPairing: capabilities?.peerPairing === 1,
+            supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
+          }
+        : {}),
+      ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       ...(pairedBack === undefined ? {} : { pairedBack }),
       encrypted,
       transportKind,
@@ -663,31 +686,59 @@ export class PeerHostClient {
     }
   }
 
-  async probe() {
+  private async fetchManifest(signal: AbortSignal, raceAbort = false) {
+    if (raceAbort) signal.throwIfAborted();
     const start = Date.now();
+    let resolvedAddresses: typeof this.probedAddresses;
+    const pendingManifest = pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
+      allowLoopback: this.allowLoopback,
+      managedLoopbackPort: this.managedLoopbackPort,
+      dnsLookup: this.dnsLookup,
+      signal,
+      onResolved: (addresses) => {
+        resolvedAddresses = addresses;
+      },
+    });
+    const manifest = c.remotePeerManifestSchema.parse(
+      await (raceAbort
+        ? Promise.race([
+            pendingManifest,
+            aborted(signal, pendingManifest).then(() => signal.throwIfAborted()),
+          ])
+        : pendingManifest),
+    );
+    if (raceAbort) signal.throwIfAborted();
+    if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
+      throw Error(SELF_PAIR_ERROR);
+    }
+    // Only accept bare network origins before using advertisements in pairing or browser summaries.
+    if (manifest.shareOrigins !== undefined) {
+      manifest.shareOrigins = manifest.shareOrigins.filter(({ origin }) => {
+        try {
+          return parsePeerUrl(origin).origin === origin;
+        } catch {
+          return false;
+        }
+      });
+    }
+    return { manifest, resolvedAddresses, latencyMs: Date.now() - start };
+  }
+
+  async probe(signal?: AbortSignal) {
+    const operation = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
     try {
-      let resolvedAddresses: typeof this.probedAddresses;
-      const manifest = c.remotePeerManifestSchema.parse(
-        await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
-          allowLoopback: this.allowLoopback,
-          managedLoopbackPort: this.managedLoopbackPort,
-          dnsLookup: this.dnsLookup,
-          signal: this.life.signal,
-          onResolved: (addresses) => {
-            resolvedAddresses = addresses;
-          },
-        }),
+      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(
+        operation,
+        signal !== undefined,
       );
-      if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
-        throw Error(SELF_PAIR_ERROR);
-      }
       this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
       this.manifestVerified = true;
-      this.latencyMs = Date.now() - start;
+      this.latencyMs = latencyMs;
       delete this.lastError;
       this.state = this.streamOnline ? "connected" : "connecting";
     } catch (e) {
+      if (signal) operation.throwIfAborted();
       this.manifestVerified = false;
       this.probedAddresses = undefined;
       if (
@@ -712,6 +763,41 @@ export class PeerHostClient {
       this.setStreamOffline();
       this.initialConnection.resolve(undefined);
       throw Error(message);
+    }
+  }
+
+  private async refreshManifest(streamAbort: AbortController): Promise<void> {
+    const signal = AbortSignal.any([streamAbort.signal, this.life.signal]);
+    try {
+      const before = JSON.stringify(this.manifest);
+      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(signal);
+      if (signal.aborted) return;
+      this.probedAddresses = resolvedAddresses;
+      this.manifest = manifest;
+      this.manifestVerified = true;
+      this.latencyMs = latencyMs;
+      delete this.lastError;
+      if (before !== JSON.stringify(manifest)) this.changed(this.hostId);
+    } catch (e) {
+      if (signal.aborted) return;
+      if (
+        e instanceof PeerHostPolicyError ||
+        e instanceof PeerProxyConfigError ||
+        (e instanceof Error && e.message === SELF_PAIR_ERROR)
+      ) {
+        delete this.manifest;
+        this.state = "offline";
+        this.lastError = e.message;
+        streamAbort.abort(e);
+        return;
+      }
+      if (e instanceof RpcError && e.code === "remote/auth-error") {
+        this.state = "auth-error";
+        this.lastError = "Remote peer rejected the access token";
+        streamAbort.abort(e);
+      }
+      // Transient network/timeout failures during background manifest refresh must not tear down
+      // an active event stream; stream disconnects and streamIdleTimeoutMs handle dead links.
     }
   }
 
@@ -755,6 +841,7 @@ export class PeerHostClient {
         );
         if (!response.body) throw new RpcError("remote/offline", "Remote peer stream unavailable");
         let checked = Date.now();
+        let manifestRefreshInFlight = false;
         let pending = "";
         const decoder = new TextDecoder();
         let receivedHello = false;
@@ -762,11 +849,15 @@ export class PeerHostClient {
         for await (const chunk of response.body) {
           if (receivedHello) {
             resetIdleTimer();
-            if (Date.now() - checked >= 30000) {
-              const before = JSON.stringify(this.manifest);
-              await this.probe();
+            if (
+              !manifestRefreshInFlight &&
+              Date.now() - checked >= this.manifestRefreshIntervalMs
+            ) {
               checked = Date.now();
-              if (before !== JSON.stringify(this.manifest)) this.changed(this.hostId);
+              manifestRefreshInFlight = true;
+              void this.refreshManifest(streamAbort).finally(() => {
+                manifestRefreshInFlight = false;
+              });
             }
           }
           pending += decoder.decode(chunk, { stream: true });
@@ -816,8 +907,17 @@ export class PeerHostClient {
           if (pending.length > 4194304) throw Error("Invalid stream");
         }
       } catch (e) {
-        if (e instanceof RpcError && e.code === "remote/auth-error") this.state = "auth-error";
-        this.lastError = e instanceof Error ? e.message : "Remote peer stream disconnected";
+        const failure =
+          e instanceof RpcError
+            ? e
+            : streamAbort.signal.aborted && streamAbort.signal.reason instanceof Error
+              ? streamAbort.signal.reason
+              : e;
+        if (failure instanceof RpcError && failure.code === "remote/auth-error") {
+          this.state = "auth-error";
+        }
+        this.lastError =
+          failure instanceof Error ? failure.message : "Remote peer stream disconnected";
       } finally {
         if (idleTimer) clearTimeout(idleTimer);
         streamAbort.abort();
@@ -849,7 +949,69 @@ export class PeerHostClient {
     this.knownTurnsEpoch = undefined;
   }
 
-  async introduce(params: c.RemotePeerIntroduceParams): Promise<c.RemotePeerIntroduceResult> {
+  async prepareSshIntroduce(
+    params: c.RemotePeerSshPrepareParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerSshPrepareResult> {
+    if (!this.isHttpReady || this.manifest?.capabilities?.sshPeerPairing !== 1) {
+      throw new RpcError("remote/unsupported", "Remote peer does not support SSH auto-pairing");
+    }
+    const response = await peerFetch(this.record, "/api/peer/v1/peers/ssh-prepare", {
+      method: "POST",
+      body: params,
+      timeoutMs: 20_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const result = c.remotePeerSshPrepareResultSchema.safeParse(
+      await response.json().catch(() => undefined),
+    );
+    if (
+      !result.success ||
+      (result.data.status === "prepared" && (!result.data.keyId || !result.data.publicKey))
+    ) {
+      throw new RpcError(
+        "remote/read-failed",
+        "Remote peer returned an invalid SSH preparation result",
+      );
+    }
+    return result.data;
+  }
+
+  async enableRemoteRelay(signal?: AbortSignal): Promise<void> {
+    const method = "codexhost/relaySet";
+    const rpcId = randomUUID();
+    const response = await peerFetch(this.record, "/api/codexhost/relaySet", {
+      method: "POST",
+      body: {
+        type: "client-request",
+        rpcId,
+        method,
+        payload: { args: { enabled: true, kind: "official" } },
+      },
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const envelope = z
+      .object({
+        type: z.literal("server-response"),
+        rpcId: z.literal(rpcId),
+        result: z.discriminatedUnion("ok", [
+          z.object({ ok: z.literal(true) }),
+          z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+        ]),
+      })
+      .safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success)
+      throw new RpcError("remote/read-failed", "Remote peer returned an invalid Relay response");
+    if (!envelope.data.result.ok)
+      throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+  }
+
+  async introduce(
+    params: c.RemotePeerIntroduceParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerIntroduceResult> {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
@@ -859,8 +1021,8 @@ export class PeerHostClient {
     const response = await peerFetch(this.record, "/api/peer/v1/peers", {
       method: "POST",
       body: params,
-      timeoutMs: 15_000,
-      signal: this.life.signal,
+      timeoutMs: "transportKind" in params ? 65_000 : 15_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
       ...this.outboundFetchOptions(),
     });
     const result = c.remotePeerIntroduceResultSchema.safeParse(
@@ -907,7 +1069,9 @@ export class PeerHostClient {
     const result = c.remotePeerWorkspaceMutationResultSchema.parse(
       await (await this.fetch("/api/peer/v1/workspaces", method, params)).json(),
     );
-    this.manifest = result.manifest;
+    // Workspace mutation manifests do not advertise network access.
+    const shareOrigins = this.manifest?.shareOrigins;
+    this.manifest = { ...result.manifest, shareOrigins };
     this.changed(this.hostId);
     return result;
   }

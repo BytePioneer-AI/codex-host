@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Button, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Modal, SelectField } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import css from "./WorkspaceBrowser.module.css";
@@ -79,33 +79,33 @@ export function MoveSectionForm({
         </>
       }
     >
-      <select
-        className={css.renameInput}
-        aria-label={t("section.destination")}
+      <SelectField
+        ariaLabel={t("section.destination")}
         value={effectiveTarget}
         disabled={active || disabled}
-        data-modal-autofocus
-        onChange={({ target }) => {
-          setChoice(target.value);
+        autoFocus
+        options={[
+          ...(targetDeleted
+            ? [
+                {
+                  value: effectiveTarget,
+                  label: t(
+                    deletedTargetLabel === undefined
+                      ? "section.destination"
+                      : "section.targetDeletedOption",
+                  ),
+                  disabled: true,
+                },
+              ]
+            : []),
+          { value: "", label: defaultLabel },
+          ...sections.map(({ id, name }) => ({ value: id, label: name })),
+        ]}
+        onChange={(next) => {
+          setChoice(next);
           if (deletedTargetLabel !== undefined) setFailed(false);
         }}
-      >
-        {targetDeleted && (
-          <option value={effectiveTarget} disabled>
-            {t(
-              deletedTargetLabel === undefined
-                ? "section.destination"
-                : "section.targetDeletedOption",
-            )}
-          </option>
-        )}
-        <option value="">{defaultLabel}</option>
-        {sections.map(({ id, name }) => (
-          <option key={id} value={id}>
-            {name}
-          </option>
-        ))}
-      </select>
+      />
       {message !== undefined && (
         <div className={css.renameError} role="alert">
           {message}

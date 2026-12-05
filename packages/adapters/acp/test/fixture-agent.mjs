@@ -8,9 +8,11 @@ const message = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", 
 
 if (mode === "crash") {
   // Keep stdio untouched in the leader so Windows never binds the pipe FILE_OBJECT to this
-  // process's IOCP before crash-worker owns stdin/stdout across the leader's exit.
+  // process's IOCP, and detach on Windows so libuv's KILL_ON_JOB_CLOSE job object does not
+  // terminate crash-worker the moment the leader exits.
   const worker = spawn(process.execPath, [import.meta.filename, "crash-worker"], {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
+    detached: process.platform === "win32",
     windowsHide: true,
   });
   worker.once("message", () => process.exit(23));
@@ -66,7 +68,6 @@ if (mode === "crash") {
         });
       };
       const safetyExit = setTimeout(() => process.exit(0), 5_000);
-      safetyExit.unref();
       process.once("disconnect", () => {
         if (scheduled) return;
         scheduled = true;

@@ -823,6 +823,10 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       splitController.openSessionSideBySide(sessionId, side);
     },
     splitMaxPanes: splitController.maxPanesSnapshot,
+    splitWorkspace: splitController.visibleWorkspaceSnapshot,
+    focusSplitSession: (sessionId) => {
+      splitController.focusSession(sessionId);
+    },
   });
   ctx.plugin(todoDockEntry);
   ctx.plugin(queueDockEntry, inputHub);

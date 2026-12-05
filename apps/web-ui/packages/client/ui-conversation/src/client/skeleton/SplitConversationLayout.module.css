@@ -1,5 +1,6 @@
 .workspace {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: row;
   width: 100%;

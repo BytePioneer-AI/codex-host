@@ -12,6 +12,7 @@ export interface GroupMemoryModalProps {
   readonly open: boolean;
   readonly roomId: string;
   readonly roomMemoryVersion: number;
+  readonly roomMemoryMaxBytes?: number | undefined;
   readonly groupStore: GroupStore;
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
@@ -22,6 +23,7 @@ export function GroupMemoryModal({
   open,
   roomId,
   roomMemoryVersion,
+  roomMemoryMaxBytes = GROUP_MEMORY_MAX_BYTES,
   groupStore,
   onClose,
   onNotify,
@@ -108,7 +110,7 @@ export function GroupMemoryModal({
 
   const saveRoomMemory = async (nextContent: string): Promise<void> => {
     if (saving || loading) return;
-    if (groupUtf8ByteLength(nextContent) > GROUP_MEMORY_MAX_BYTES) return;
+    if (groupUtf8ByteLength(nextContent) > roomMemoryMaxBytes) return;
     const targetRoomId = roomId;
     const reqId = ++requestSeqRef.current;
     setSaving(true);
@@ -143,7 +145,7 @@ export function GroupMemoryModal({
   };
 
   const memoryBytes = groupUtf8ByteLength(draft);
-  const memoryOverLimit = memoryBytes > GROUP_MEMORY_MAX_BYTES;
+  const memoryOverLimit = memoryBytes > roomMemoryMaxBytes;
   const memoryDirty = draft !== savedContent;
   const memoryOutOfDate = open && !loading && roomMemoryVersion > version;
 
@@ -200,7 +202,7 @@ export function GroupMemoryModal({
           <span className={clsx(css.memoryBytes, memoryOverLimit && css.memoryBytesOver)}>
             {t("memory.bytes", {
               used: String(memoryBytes),
-              max: String(GROUP_MEMORY_MAX_BYTES),
+              max: String(roomMemoryMaxBytes),
             })}
           </span>
         </div>
@@ -239,7 +241,7 @@ export function GroupMemoryModal({
         />
         {memoryOverLimit && (
           <div className={css.modalError} role="alert">
-            {t("memory.overLimit", { max: String(GROUP_MEMORY_MAX_BYTES) })}
+            {t("memory.overLimit", { max: String(roomMemoryMaxBytes) })}
           </div>
         )}
         {error !== null && (

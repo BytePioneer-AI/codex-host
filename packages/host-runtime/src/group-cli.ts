@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import {
-  GROUP_MEMORY_MAX_BYTES,
+  GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
   GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
@@ -614,8 +614,10 @@ export async function runGroupCli(input: {
       }
       content = resolved;
     }
-    if (groupUtf8ByteLength(content) > GROUP_MEMORY_MAX_BYTES) {
-      throw invalid(`Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+    if (groupUtf8ByteLength(content) > GROUP_MEMORY_HARD_MAX_BYTES) {
+      throw invalid(
+        `Shared room memory must be at most ${GROUP_MEMORY_HARD_MAX_BYTES} UTF-8 bytes`,
+      );
     }
     const rawExpectedVersion = options.get("--expected-version");
     let expectedVersion: number | undefined;

@@ -856,12 +856,26 @@ export function ConversationPanel({
               data-split-last={isLast ? "true" : undefined}
               data-split-edge-hint-active={paneEdgeHintActive ? "true" : undefined}
               data-split-header-drop={paneReplaceActive ? "replace" : undefined}
-              onPointerDownCapture={() => {
+              onPointerDownCapture={(event) => {
                 suppressAutoFocusUntil.current = 0;
+                const target =
+                  event.target instanceof Element
+                    ? event.target
+                    : event.target instanceof Node
+                      ? event.target.parentElement
+                      : null;
+                if (target?.closest("[data-sidebar-right-expand]") !== null) return;
                 if (!pane.focused) splitActions.focusPane(pane.id);
               }}
-              onFocusCapture={() => {
+              onFocusCapture={(event) => {
                 if (performance.now() < suppressAutoFocusUntil.current) return;
+                const target =
+                  event.target instanceof Element
+                    ? event.target
+                    : event.target instanceof Node
+                      ? event.target.parentElement
+                      : null;
+                if (target?.closest("[data-sidebar-right-expand]") !== null) return;
                 if (!pane.focused) splitActions.focusPane(pane.id);
               }}
             >

@@ -71,17 +71,21 @@ function createConcurrencyGate(limit: number) {
   let active = 0;
   const waiters: Array<() => void> = [];
   const release = (): void => {
-    active -= 1;
     const next = waiters.shift();
-    if (next) next();
+    if (next) {
+      next();
+    } else {
+      active -= 1;
+    }
   };
   return async <T,>(run: () => Promise<T>): Promise<T> => {
     if (active >= limit) {
       await new Promise<void>((resolve) => {
         waiters.push(resolve);
       });
+    } else {
+      active += 1;
     }
-    active += 1;
     try {
       return await run();
     } finally {

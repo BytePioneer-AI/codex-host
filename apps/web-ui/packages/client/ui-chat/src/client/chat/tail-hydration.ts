@@ -84,6 +84,7 @@ export interface TailFirstHydrationInput {
 
 export interface TailFirstHydrationResult {
   readonly visibleEntries: readonly RenderEntry[];
+  readonly tailStartIndex: number;
   readonly tailHydrating: boolean;
   readonly flushTailHydration: () => void;
 }
@@ -200,6 +201,7 @@ export function useTailFirstHydration({
 
   return {
     visibleEntries,
+    tailStartIndex: effectiveStartIndex,
     tailHydrating,
     flushTailHydration,
   };

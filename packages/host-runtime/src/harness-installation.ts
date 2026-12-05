@@ -21,6 +21,7 @@ const MAX_CACHED_INSTALLATION_CHECKS = 64;
 interface AdapterCheckCacheState {
   generation: number;
   inFlight?: {
+    readonly globalGeneration: number;
     readonly generation: number;
     readonly promise: Promise<HarnessInstallationState>;
   };
@@ -28,6 +29,7 @@ interface AdapterCheckCacheState {
 
 interface CachedCheckEntry {
   readonly adapter: HarnessAdapter;
+  readonly globalGeneration: number;
   readonly generation: number;
   readonly state: HarnessInstallationState;
   readonly expiresAt: number;
@@ -36,6 +38,7 @@ interface CachedCheckEntry {
 const installing = new WeakMap<HarnessAdapter, Promise<HarnessInstallationState>>();
 const adapterCheckStates = new WeakMap<HarnessAdapter, AdapterCheckCacheState>();
 const cachedChecksByHarnessId = new Map<string, CachedCheckEntry>();
+let globalCacheGeneration = 0;
 
 function stateForAdapter(adapter: HarnessAdapter): AdapterCheckCacheState {
   let state = adapterCheckStates.get(adapter);
@@ -56,6 +59,7 @@ function readCachedCheck(
   const adapterState = adapterCheckStates.get(adapter);
   if (
     cached.adapter !== adapter ||
+    cached.globalGeneration !== globalCacheGeneration ||
     cached.generation !== (adapterState?.generation ?? 0) ||
     cached.expiresAt <= now
   ) {
@@ -70,15 +74,17 @@ function readCachedCheck(
 function writeCachedCheck(
   harnessId: string,
   adapter: HarnessAdapter,
+  globalGeneration: number,
   generation: number,
   state: HarnessInstallationState,
   now = Date.now(),
 ): void {
   const currentGeneration = stateForAdapter(adapter).generation;
-  if (generation !== currentGeneration) return;
+  if (globalGeneration !== globalCacheGeneration || generation !== currentGeneration) return;
   cachedChecksByHarnessId.delete(harnessId);
   cachedChecksByHarnessId.set(harnessId, {
     adapter,
+    globalGeneration,
     generation,
     state,
     expiresAt: now + HARNESS_INSTALLATION_CHECK_TTL_MS,
@@ -101,6 +107,7 @@ export function invalidateHarnessInstallationCache(
     delete state.inFlight;
   }
   if (harnessId === undefined) {
+    globalCacheGeneration += 1;
     cachedChecksByHarnessId.clear();
     return;
   }
@@ -142,19 +149,23 @@ export async function handleHarnessInstallation(
       const cached = readCachedCheck(harnessId, adapter);
       if (cached) return cached;
       const checkState = stateForAdapter(adapter);
-      if (checkState.inFlight?.generation === checkState.generation) {
+      if (
+        checkState.inFlight?.globalGeneration === globalCacheGeneration &&
+        checkState.inFlight.generation === checkState.generation
+      ) {
         return await checkState.inFlight.promise;
       }
+      const globalGeneration = globalCacheGeneration;
       const generation = checkState.generation;
       const checkPromise = (async () => {
         const raw = await (confirmedVersion === undefined
           ? installation("check")
           : installation("check", confirmedVersion));
         const validated = harnessInstallationStateSchema.parse(raw);
-        writeCachedCheck(harnessId, adapter, generation, validated);
+        writeCachedCheck(harnessId, adapter, globalGeneration, generation, validated);
         return validated;
       })();
-      checkState.inFlight = { generation, promise: checkPromise };
+      checkState.inFlight = { globalGeneration, generation, promise: checkPromise };
       try {
         return await checkPromise;
       } finally {

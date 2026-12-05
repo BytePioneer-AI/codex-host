@@ -45,34 +45,30 @@ const VOICE_VISIBILITY_REFRESH_THROTTLE_MS = 30_000;
 interface CachedVoiceStatus {
   readonly available: boolean;
   readonly audioFormat: "native" | "wav";
-  readonly fetchedAt: number;
 }
 
 const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
   available: false,
   audioFormat: "native",
-  fetchedAt: 0,
 };
 
 let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
+let voiceStatusFetchedAt = 0;
 let voiceStatusRevision = 0;
 let voiceStatusInFlight: Promise<void> | null = null;
 let voiceStatusWatchDispose: (() => void) | null = null;
+let voiceStatusWatchRetainers = 0;
 const voiceStatusSubscribers = new Set<() => void>();
 
-function publishCachedVoiceStatus(next: CachedVoiceStatus): void {
+function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): void {
+  voiceStatusFetchedAt = fetchedAt;
   if (
     next.available === cachedVoiceStatus.available &&
-    next.audioFormat === cachedVoiceStatus.audioFormat &&
-    next.fetchedAt === cachedVoiceStatus.fetchedAt
+    next.audioFormat === cachedVoiceStatus.audioFormat
   ) {
     return;
   }
-  const visibleChanged =
-    next.available !== cachedVoiceStatus.available ||
-    next.audioFormat !== cachedVoiceStatus.audioFormat;
   cachedVoiceStatus = next;
-  if (!visibleChanged) return;
   for (const listener of [...voiceStatusSubscribers]) listener();
 }
 
@@ -84,19 +80,23 @@ export function refreshCachedVoiceStatus(options?: { readonly force?: boolean })
     .then(
       (status) => {
         if (request !== voiceStatusRevision) return;
-        publishCachedVoiceStatus({
-          available: status.available,
-          audioFormat: status.audioFormat ?? "native",
-          fetchedAt: Date.now(),
-        });
+        publishCachedVoiceStatus(
+          {
+            available: status.available,
+            audioFormat: status.audioFormat ?? "native",
+          },
+          Date.now(),
+        );
       },
       () => {
         if (request !== voiceStatusRevision) return;
-        publishCachedVoiceStatus({
-          available: false,
-          audioFormat: "native",
-          fetchedAt: Date.now(),
-        });
+        publishCachedVoiceStatus(
+          {
+            available: false,
+            audioFormat: "native",
+          },
+          Date.now(),
+        );
       },
     )
     .finally(() => {
@@ -122,7 +122,7 @@ function ensureVoiceStatusWatchers(): void {
   });
   const onVisibilityChange = (): void => {
     if (document.visibilityState !== "visible") return;
-    if (Date.now() - cachedVoiceStatus.fetchedAt >= VOICE_VISIBILITY_REFRESH_THROTTLE_MS) {
+    if (Date.now() - voiceStatusFetchedAt >= VOICE_VISIBILITY_REFRESH_THROTTLE_MS) {
       void refreshCachedVoiceStatus();
     }
   };
@@ -135,17 +135,34 @@ function ensureVoiceStatusWatchers(): void {
   };
 }
 
+function maybeDisposeVoiceStatusWatchers(): void {
+  if (voiceStatusWatchRetainers === 0 && voiceStatusSubscribers.size === 0) {
+    voiceStatusWatchDispose?.();
+  }
+}
+
+/** Keep module-level voice status watchers active for the plugin scope lifetime. */
+export function retainVoiceStatusWatchers(): () => void {
+  voiceStatusWatchRetainers += 1;
+  ensureVoiceStatusWatchers();
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    voiceStatusWatchRetainers = Math.max(0, voiceStatusWatchRetainers - 1);
+    maybeDisposeVoiceStatusWatchers();
+  };
+}
+
 function subscribeCachedVoiceStatus(listener: () => void): () => void {
   ensureVoiceStatusWatchers();
   voiceStatusSubscribers.add(listener);
-  if (cachedVoiceStatus.fetchedAt === 0) {
+  if (voiceStatusFetchedAt === 0) {
     void refreshCachedVoiceStatus();
   }
   return () => {
     voiceStatusSubscribers.delete(listener);
-    if (voiceStatusSubscribers.size === 0) {
-      voiceStatusWatchDispose?.();
-    }
+    maybeDisposeVoiceStatusWatchers();
   };
 }
 
@@ -157,7 +174,9 @@ function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
 export function resetCachedVoiceStatusForTest(): void {
   voiceStatusRevision += 1;
   voiceStatusInFlight = null;
+  voiceStatusWatchRetainers = 0;
   voiceStatusWatchDispose?.();
+  voiceStatusFetchedAt = 0;
   cachedVoiceStatus = INITIAL_VOICE_STATUS;
 }
 

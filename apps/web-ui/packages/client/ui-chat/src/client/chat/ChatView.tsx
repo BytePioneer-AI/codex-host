@@ -502,18 +502,20 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
-  const { visibleEntries, tailHydrating, flushTailHydration } = useTailFirstHydration({
-    sessionId,
-    entries,
-    nodeStore,
-    chatScroll,
-    viewRequest,
-  });
+  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+    useTailFirstHydration({
+      sessionId,
+      entries,
+      nodeStore,
+      chatScroll,
+      viewRequest,
+    });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
     historyReady: openState === "open",
     order,
     renderedCount: visibleEntries.length,
+    tailStartIndex,
     tailHydrating,
     onFlushTailHydration: flushTailHydration,
     firstSeq,

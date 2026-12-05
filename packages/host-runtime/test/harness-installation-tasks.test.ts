@@ -162,6 +162,27 @@ describe("Harness installation background tasks", () => {
       vi.advanceTimersByTime(HARNESS_INSTALLATION_CHECK_TTL_MS + 1);
       await handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
       expect(adapter.installation).toHaveBeenCalledTimes(4);
+
+      // Global invalidation prevents a stale in-flight check from repopulating the cache.
+      invalidateHarnessInstallationCache();
+      const staleInFlight = Promise.withResolvers<typeof state>();
+      adapter.installation.mockImplementationOnce(async () => staleInFlight.promise);
+      const staleCheck = handleHarnessInstallation({ harnessId: "pi", action: "check" }, adapters);
+      expect(adapter.installation).toHaveBeenCalledTimes(5);
+      invalidateHarnessInstallationCache();
+      staleInFlight.resolve({
+        currentVersion: "0.9.0",
+        latestVersion: "1.1.0",
+        updateAvailable: true,
+        canUpdate: true,
+      });
+      await staleCheck;
+      const freshAfterGlobalInvalidation = await handleHarnessInstallation(
+        { harnessId: "pi", action: "check" },
+        adapters,
+      );
+      expect(freshAfterGlobalInvalidation.currentVersion).toBe("1.1.0");
+      expect(adapter.installation).toHaveBeenCalledTimes(6);
     } finally {
       invalidateHarnessInstallationCache();
       vi.useRealTimers();

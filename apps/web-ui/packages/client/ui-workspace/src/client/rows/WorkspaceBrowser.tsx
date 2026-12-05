@@ -2409,44 +2409,69 @@ function WorkspaceBrowserContent({
   const mainSessionId = Object.values(list.byId).find(
     (session) => (session.retainedBy.mainView ?? 0) > 0,
   )?.id;
-  const [pendingSelectedId, setPendingSelectedId] = useState<SessionId | undefined>(undefined);
+  const [pendingSelected, setPendingSelected] = useState<
+    { readonly id: SessionId; readonly token: number } | undefined
+  >(undefined);
+  const pendingTokenRef = useRef(0);
   const pendingOpenFrameRef = useRef<number | null>(null);
+  const lastDispatchedOpenIdRef = useRef<SessionId | undefined>(undefined);
   const cancelPendingOpen = useCallback(() => {
     if (pendingOpenFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(pendingOpenFrameRef.current);
       pendingOpenFrameRef.current = null;
     }
   }, []);
+  const pendingSelectedId =
+    pendingSelected !== undefined &&
+    !(mainSessionId === pendingSelected.id && !panelActive) &&
+    !archivedSessionIds.includes(pendingSelected.id)
+      ? pendingSelected.id
+      : undefined;
   const prevMainSessionRef = useRef(mainSessionId);
   const prevPanelActiveRef = useRef(panelActive);
-  if (
-    pendingSelectedId !== undefined &&
-    ((mainSessionId === pendingSelectedId && !panelActive) ||
-      archivedSessionIds.includes(pendingSelectedId) ||
-      (prevMainSessionRef.current !== mainSessionId && mainSessionId !== pendingSelectedId) ||
-      (!prevPanelActiveRef.current && panelActive))
-  ) {
-    if (mainSessionId !== pendingSelectedId || panelActive) {
-      cancelPendingOpen();
+  useEffect(() => {
+    const prevMain = prevMainSessionRef.current;
+    const prevPanelActive = prevPanelActiveRef.current;
+    prevMainSessionRef.current = mainSessionId;
+    prevPanelActiveRef.current = panelActive;
+    if (pendingSelected === undefined) return;
+    if (mainSessionId === pendingSelected.id && !panelActive) {
+      if (lastDispatchedOpenIdRef.current === pendingSelected.id) {
+        lastDispatchedOpenIdRef.current = undefined;
+      }
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+      return;
     }
-    setPendingSelectedId(undefined);
-  }
-  prevMainSessionRef.current = mainSessionId;
-  prevPanelActiveRef.current = panelActive;
+    if (archivedSessionIds.includes(pendingSelected.id) || (!prevPanelActive && panelActive)) {
+      cancelPendingOpen();
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+      return;
+    }
+    if (prevMain !== mainSessionId && mainSessionId !== pendingSelected.id) {
+      const isStaleDispatchedSettling =
+        pendingOpenFrameRef.current !== null && mainSessionId === lastDispatchedOpenIdRef.current;
+      if (!isStaleDispatchedSettling) {
+        cancelPendingOpen();
+        setPendingSelected((current) => (current === pendingSelected ? undefined : current));
+      }
+    }
+  }, [archivedSessionIds, cancelPendingOpen, mainSessionId, panelActive, pendingSelected]);
   useEffect(() => () => cancelPendingOpen(), [cancelPendingOpen]);
   useEffect(() => {
-    if (pendingSelectedId === undefined || pendingOpenFrameRef.current !== null) return;
+    if (pendingSelected === undefined) return;
     const timer = window.setTimeout(() => {
-      setPendingSelectedId((current) => (current === pendingSelectedId ? undefined : current));
+      cancelPendingOpen();
+      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
     }, 2_000);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [pendingSelectedId, mainSessionId]);
+  }, [cancelPendingOpen, pendingSelected]);
   const guardedStartSession = useCallback(
     (workspaceId?: WorkspaceId): void => {
       cancelPendingOpen();
-      setPendingSelectedId(undefined);
+      lastDispatchedOpenIdRef.current = undefined;
+      setPendingSelected(undefined);
       startSession(workspaceId);
     },
     [cancelPendingOpen, startSession],
@@ -2463,17 +2488,20 @@ function WorkspaceBrowserContent({
       if (
         options?.split === true ||
         typeof requestAnimationFrame !== "function" ||
-        (sessionId === mainSessionId && !panelActive && pendingSelectedId === undefined)
+        (sessionId === mainSessionId && !panelActive)
       ) {
         cancelPendingOpen();
-        setPendingSelectedId(undefined);
+        lastDispatchedOpenIdRef.current = undefined;
+        setPendingSelected(undefined);
         open(sessionId, options);
         return;
       }
       cancelPendingOpen();
-      setPendingSelectedId(sessionId);
+      const token = ++pendingTokenRef.current;
+      setPendingSelected({ id: sessionId, token });
       pendingOpenFrameRef.current = requestAnimationFrame(() => {
         pendingOpenFrameRef.current = null;
+        lastDispatchedOpenIdRef.current = sessionId;
         open(sessionId, options);
       });
     },
@@ -2484,7 +2512,6 @@ function WorkspaceBrowserContent({
       notifyArchivedNotOpenable,
       open,
       panelActive,
-      pendingSelectedId,
       threadView,
     ],
   );
@@ -3082,7 +3109,8 @@ function WorkspaceBrowserContent({
     setQuery("");
     setSearchExpanded(false);
     cancelPendingOpen();
-    setPendingSelectedId(undefined);
+    lastDispatchedOpenIdRef.current = undefined;
+    setPendingSelected(undefined);
     threadView.reveal(sessionId);
     open(sessionId, options);
   };

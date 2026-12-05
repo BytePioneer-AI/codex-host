@@ -60,6 +60,7 @@ import {
 import { VoiceInput } from "./voice-input.ts";
 import {
   refreshCachedVoiceStatus,
+  retainVoiceStatusWatchers,
   VoiceActivity,
   VoiceInputButton,
   VoiceNotice,
@@ -468,6 +469,7 @@ export function apply(ctx: ClientContext): void {
     });
     const tray = new VoiceTray();
     void refreshCachedVoiceStatus();
+    scope.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
     scope.effect(
       () =>
         scope.on("connection/reset", () => {

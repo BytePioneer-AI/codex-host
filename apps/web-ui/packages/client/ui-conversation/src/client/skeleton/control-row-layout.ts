@@ -139,8 +139,6 @@ export function observeControlRow(
     };
     const expanded = phone ? demand() : desktopDemand();
     const currentScrollLeft = scrollport.scrollLeft;
-    const phoneFitsWithoutScroll =
-      phone && currentScrollLeft !== 0 ? scrollport.scrollWidth <= scrollport.clientWidth : true;
     const modelCompact = !phone && expanded > available;
     const action = row.querySelector<HTMLElement>("[data-composer-overflow-action]");
     const menuTrigger = row.querySelector<HTMLButtonElement>('[data-toolbar-fixed="start"] button');
@@ -167,11 +165,7 @@ export function observeControlRow(
       onLayout?.(last);
     }
     if (currentScrollLeft !== 0) {
-      if (!phone) {
-        scrollport.scrollLeft = 0;
-      } else if (
-        overflowActions ? scrollport.scrollWidth <= scrollport.clientWidth : phoneFitsWithoutScroll
-      ) {
+      if (!phone || scrollport.scrollWidth <= scrollport.clientWidth) {
         scrollport.scrollLeft = 0;
       }
     } else if (!phone && wasPhone) {

@@ -64,8 +64,13 @@ function observeMermaidNearViewport(element: Element, onVisible: () => void): ()
         }
         if (callbacks.size === 0) {
           observer.disconnect();
-          if (root !== null) mermaidObserversByRoot.delete(root);
-          else if (viewportMermaidObserver?.observer === observer) viewportMermaidObserver = null;
+          if (root !== null) {
+            if (mermaidObserversByRoot.get(root)?.observer === observer) {
+              mermaidObserversByRoot.delete(root);
+            }
+          } else if (viewportMermaidObserver?.observer === observer) {
+            viewportMermaidObserver = null;
+          }
         }
       },
       { root, rootMargin: `${MERMAID_LOAD_MARGIN_PX}px 0px` },
@@ -84,8 +89,13 @@ function observeMermaidNearViewport(element: Element, onVisible: () => void): ()
     unregPrint();
     if (activeShared.callbacks.size === 0) {
       activeShared.observer.disconnect();
-      if (root !== null) mermaidObserversByRoot.delete(root);
-      else if (viewportMermaidObserver === activeShared) viewportMermaidObserver = null;
+      if (root !== null) {
+        if (mermaidObserversByRoot.get(root) === activeShared) {
+          mermaidObserversByRoot.delete(root);
+        }
+      } else if (viewportMermaidObserver === activeShared) {
+        viewportMermaidObserver = null;
+      }
     }
     onVisible();
   };
@@ -99,8 +109,13 @@ function observeMermaidNearViewport(element: Element, onVisible: () => void): ()
     activeShared.observer.unobserve(element);
     if (activeShared.callbacks.size === 0) {
       activeShared.observer.disconnect();
-      if (root !== null) mermaidObserversByRoot.delete(root);
-      else if (viewportMermaidObserver === activeShared) viewportMermaidObserver = null;
+      if (root !== null) {
+        if (mermaidObserversByRoot.get(root) === activeShared) {
+          mermaidObserversByRoot.delete(root);
+        }
+      } else if (viewportMermaidObserver === activeShared) {
+        viewportMermaidObserver = null;
+      }
     }
   };
 }

@@ -18,6 +18,7 @@ export interface ChatScrollInput extends ChatNavigationInput {
   readonly displayReady: boolean;
   readonly order: readonly string[];
   readonly renderedCount?: number | undefined;
+  readonly tailStartIndex?: number | undefined;
   readonly tailHydrating?: boolean | undefined;
   readonly onFlushTailHydration?: (() => void) | undefined;
   readonly lastKey: string | null;
@@ -50,6 +51,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     historyReady,
     order,
     renderedCount,
+    tailStartIndex,
     tailHydrating = false,
     onFlushTailHydration,
     firstSeq,
@@ -117,8 +119,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       previous === null ? 0 : (previous.renderedCount ?? previous.order.length);
     const tailBatchPrepended =
       previous !== null &&
-      currentRenderedCount > previousRenderedCount &&
-      current.order === previous.order;
+      ((current.tailStartIndex !== undefined &&
+        previous.tailStartIndex !== undefined &&
+        current.tailStartIndex < previous.tailStartIndex &&
+        current.firstSeq === previous.firstSeq) ||
+        (currentRenderedCount > previousRenderedCount && current.order === previous.order));
     if (reading.pending && !ownInput && !historyPrepended && !tailBatchPrepended) return;
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
@@ -230,6 +235,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       displayReady,
       order,
       renderedCount,
+      tailStartIndex,
       tailHydrating,
       onFlushTailHydration,
       lastKey,
@@ -245,6 +251,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     const layoutChanged =
       previous.order !== order ||
       previous.renderedCount !== renderedCount ||
+      previous.tailStartIndex !== tailStartIndex ||
       previous.displayReady !== displayReady;
     if (layoutChanged) viewport.invalidate();
     processContent();
@@ -257,6 +264,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     displayReady,
     order,
     renderedCount,
+    tailStartIndex,
     tailHydrating,
     onFlushTailHydration,
     lastKey,

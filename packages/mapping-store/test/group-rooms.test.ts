@@ -6,12 +6,14 @@ import path from "node:path";
 import {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   groupRoomSchema,
+  groupTaskSchema,
   harnessIdSchema,
   hostThreadIdSchema,
   nativeSessionRefSchema,
   resolveGroupMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
+  type GroupTask,
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MappingStore } from "../src/index.js";
@@ -47,6 +49,25 @@ function sampleMessage(roomId: string, seq: number): GroupMessage {
     hopCount: 0,
     createdAt: timestamp,
   };
+}
+
+function sampleTask(
+  roomId: string,
+  shortId: number,
+  overrides: Partial<GroupTask> = {},
+): GroupTask {
+  return groupTaskSchema.parse({
+    taskId: randomUUID(),
+    shortId,
+    roomId,
+    title: `Task ${shortId}`,
+    status: "todo",
+    needsHuman: false,
+    createdByType: "user",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...overrides,
+  });
 }
 
 describe("MappingStore Group Rooms", () => {
@@ -172,6 +193,7 @@ describe("MappingStore Group Rooms", () => {
             lastDeliveredSeq: 0,
             lastRosterVersion: 0,
             lastMemoryVersion: 0,
+            lastBoardVersion: 0,
             createdAt: timestamp,
           },
         ],
@@ -179,10 +201,14 @@ describe("MappingStore Group Rooms", () => {
     );
     await store.appendGroupMessage(sampleMessage(roomId, 1));
     await store.writeGroupMemory(roomId, "# Shared Notes\nKeep interfaces stable.");
+    await store.writeGroupTasks(roomId, {
+      nextShortId: 2,
+      tasks: [sampleTask(roomId, 1)],
+    });
 
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(true);
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(false);
-    for (const suffix of [".json", ".messages.jsonl", ".memory.md"]) {
+    for (const suffix of [".json", ".messages.jsonl", ".memory.md", ".tasks.json"]) {
       await expect(readFile(groupFile(`${roomId}${suffix}`))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -252,5 +278,40 @@ describe("MappingStore Group Rooms", () => {
 
     const missingRoomId = randomUUID();
     await expect(store.writeGroupMemory(missingRoomId, "orphan")).rejects.toThrow(/not found/u);
+  });
+
+  it("persists, reloads, normalizes, and diagnoses group task boards across restart", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    await expect(store.readGroupTasks(roomId)).resolves.toEqual({ nextShortId: 1, tasks: [] });
+
+    const t1 = sampleTask(roomId, 1, { status: "in_progress", progressNote: "Working" });
+    const t2 = sampleTask(roomId, 3, { status: "blocked", needsHuman: true });
+    // Even if nextShortId is smaller than max shortId + 1, writeGroupTasks normalizes it.
+    const saved = await store.writeGroupTasks(roomId, { nextShortId: 2, tasks: [t1, t2] });
+    expect(saved).toEqual({ nextShortId: 4, tasks: [t1, t2] });
+    expect(JSON.parse(await readFile(groupFile(`${roomId}.tasks.json`), "utf8"))).toEqual(saved);
+
+    await store.close();
+    store = new MappingStore({ directory, diagnose: (message) => diagnostics.push(message) });
+    await store.initialize();
+    await expect(store.readGroupTasks(roomId)).resolves.toEqual(saved);
+
+    // Rejects tasks belonging to a different room or writing to a missing room.
+    const otherRoomId = randomUUID();
+    await expect(
+      store.writeGroupTasks(roomId, {
+        nextShortId: 5,
+        tasks: [sampleTask(otherRoomId, 4)],
+      }),
+    ).rejects.toThrow(/room ID/u);
+    await expect(store.writeGroupTasks(otherRoomId, { nextShortId: 1, tasks: [] })).rejects.toThrow(
+      /not found/u,
+    );
+
+    // Corrupt tasks file degrades gracefully to empty board and emits diagnostic.
+    const file = groupFile(`${roomId}.tasks.json`);
+    await writeFile(file, "{bad json");
+    await expect(store.readGroupTasks(roomId)).resolves.toEqual({ nextShortId: 1, tasks: [] });
+    expect(diagnostics).toEqual([expect.stringContaining(file)]);
   });
 });

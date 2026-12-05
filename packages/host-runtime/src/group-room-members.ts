@@ -169,6 +169,7 @@ export async function planGroupMember(
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,
     lastRosterVersion: 0,
     lastMemoryVersion: 0,
+    lastBoardVersion: 0,
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };

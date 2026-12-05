@@ -278,6 +278,9 @@ export class ExternalThreadRepository {
   readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
+  readGroupTasks: GroupRoomStore["readGroupTasks"] = (id) => this.store.readGroupTasks(id);
+  writeGroupTasks: GroupRoomStore["writeGroupTasks"] = (id, state) =>
+    this.store.writeGroupTasks(id, state);
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;

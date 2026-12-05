@@ -5,10 +5,13 @@ import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -17,6 +20,7 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
@@ -24,8 +28,11 @@ import {
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
   groupsCreateResultSchema,
+  groupsCreateTaskResultSchema,
+  groupsDeleteTaskResultSchema,
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
+  groupsListTasksResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
@@ -33,6 +40,7 @@ import {
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
+  groupsUpdateTaskResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
@@ -2620,4 +2628,126 @@ it("retries full memory reconciliation and never injects unreconciled content un
   } finally {
     host.close();
   }
+});
+
+it("manages shared group task board CRUD, assignee validation, incremental <board> injection, and deletion", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [alice, bob],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" },
+    { kind: "harness", harnessId: "pi", handle: "bob", displayName: "bob" },
+  ]);
+
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+
+  // Initial board is empty at version 0.
+  const initial = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(initial).toMatchObject({ roomId, boardVersion: 0, tasks: [] });
+
+  // Create task #1 assigned to @alice with human assistance flag.
+  const created = groupsCreateTaskResultSchema.parse(
+    await call(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Fix retry backoff",
+      status: "in_progress",
+      assigneeMemberId: alice!.memberId,
+      needsHuman: true,
+      progressNote: "Waiting on prod logs",
+      sourceMessageSeq: 1,
+    }),
+  );
+  expect(created.boardVersion).toBe(1);
+  expect(created.room.boardVersion).toBe(1);
+  expect(created.task).toMatchObject({
+    shortId: 1,
+    roomId,
+    title: "Fix retry backoff",
+    status: "in_progress",
+    needsHuman: true,
+    createdByType: "user",
+    assignedByType: "user",
+    assigneeMemberId: alice!.memberId,
+    progressNote: "Waiting on prod logs",
+    sourceMessageSeq: 1,
+  });
+  expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+
+  // Reject invalid / removed assigneeMemberId.
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: bob!.memberId });
+  const badAssignee = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+    roomId,
+    title: "Should fail",
+    assigneeMemberId: bob!.memberId,
+  });
+  expect("error" in badAssignee).toBe(true);
+
+  // Turn 1 injects <board version="1"> and advances @alice's lastBoardVersion.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} start work`);
+  const t1 = await started(alice!.threadId);
+  await answer(t1, 0, "on it");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("on it"));
+
+  let snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[0]?.input[0]?.text).toContain('<board version="1">');
+  expect(snap.value.turns[0]?.input[0]?.text).toContain(
+    "#1 [in_progress|needs_human] @alice &lt;- user: Fix retry backoff — Waiting on prod logs [msg #1]",
+  );
+  const afterT1 = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+  expect(afterT1.members.find((m) => m.memberId === alice!.memberId)?.lastBoardVersion).toBe(1);
+
+  // Turn 2 without board changes omits <board>.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} ping again`);
+  const t2 = await started(alice!.threadId, t1);
+  await answer(t2, 0, "still on it");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("still on it"));
+
+  snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[1]?.input[0]?.text).not.toContain("<board");
+
+  // Update task #1 to done, clear assignee and note -> boardVersion advances to 2 and completedAt is set.
+  const updated = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      status: "done",
+      needsHuman: false,
+      assigneeMemberId: null,
+      progressNote: null,
+      sourceMessageSeq: null,
+    }),
+  );
+  expect(updated.boardVersion).toBe(2);
+  expect(updated.task.status).toBe("done");
+  expect(updated.task.needsHuman).toBe(false);
+  expect(updated.task.completedAt).toEqual(expect.any(String));
+  expect(updated.task.assigneeMemberId).toBeUndefined();
+  expect(updated.task.progressNote).toBeUndefined();
+  expect(updated.task.sourceMessageSeq).toBeUndefined();
+
+  // Delete task #1 -> boardVersion advances to 3; repeating delete returns deleted=false without bumping version.
+  const deleted = groupsDeleteTaskResultSchema.parse(
+    await call(GROUPS_DELETE_TASK_METHOD, { roomId, taskId: created.task.taskId }),
+  );
+  expect(deleted).toMatchObject({ boardVersion: 3, deleted: true });
+  const deletedAgain = groupsDeleteTaskResultSchema.parse(
+    await call(GROUPS_DELETE_TASK_METHOD, { roomId, taskId: created.task.taskId }),
+  );
+  expect(deletedAgain).toMatchObject({ boardVersion: 3, deleted: false });
+
+  // Turn 3 reflects empty board at version 3.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} check empty board`);
+  const t3 = await started(alice!.threadId, t2);
+  await answer(t3, 0, "board clear");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("board clear"));
+
+  snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[2]?.input[0]?.text).toContain('<board version="3" empty="true"/>');
 });

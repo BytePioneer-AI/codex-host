@@ -222,6 +222,41 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("--expected-version"),
   });
+  expect(await cli({}, ["group", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group task list"),
+  });
+  expect(await cli({}, ["group", "task", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group task add"),
+  });
+  expect(await cli({}, ["group", "task", "update", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--clear-note"),
+  });
+  const clearNoteConflict = await cli({}, [
+    "group",
+    "task",
+    "update",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--task",
+    "#1",
+    "--clear-note",
+    "--note",
+    "conflict",
+  ]);
+  expect(clearNoteConflict.code).not.toBe(0);
+  expect(clearNoteConflict.error).toContain("--clear-note cannot be combined");
+  const emptyTaskUpdate = await cli({}, [
+    "group",
+    "task",
+    "update",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--task",
+    "#1",
+  ]);
+  expect(emptyTaskUpdate.code).not.toBe(0);
+  expect(emptyTaskUpdate.error).toContain("at least one field");
   const clearWithContent = await cli({}, [
     "group",
     "memory",
@@ -659,6 +694,131 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
     expect(JSON.parse(cleared.output)).toMatchObject({
       memoryVersion: 2,
       content: "",
+    });
+
+    // Shared task board CLI: list/add/update/delete with read/dispatch/agent scoping.
+    const initialBoard = await cli(readEnv, ["group", "task", "list", room1.roomId]);
+    expect(initialBoard.code, initialBoard.error).toBe(0);
+    expect(JSON.parse(initialBoard.output)).toMatchObject({
+      roomId: room1.roomId,
+      boardVersion: 0,
+      tasks: [],
+    });
+
+    const readClientAdd = await cli(readEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Forbidden write",
+    ]);
+    expect(readClientAdd.code).not.toBe(0);
+    expect(readClientAdd.error).toContain("FORBIDDEN");
+
+    const outsiderList = await cli(carolAgentEnv, ["group", "task", "list", room1.roomId]);
+    expect(outsiderList.code).not.toBe(0);
+    expect(outsiderList.error).toContain("FORBIDDEN");
+
+    const outsiderAdd = await cli(carolAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Outsider task",
+    ]);
+    expect(outsiderAdd.code).not.toBe(0);
+    expect(outsiderAdd.error).toContain("FORBIDDEN");
+
+    // Member agent (@bob) creates a task assigned to @alice.
+    const bobAdd = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Review migration script",
+      "--assignee",
+      "@alice",
+      "--status",
+      "in_progress",
+      "--note",
+      "Check rollback path",
+      "--seq",
+      "1",
+    ]);
+    expect(bobAdd.code, bobAdd.error).toBe(0);
+    expect(JSON.parse(bobAdd.output)).toMatchObject({
+      boardVersion: 1,
+      task: {
+        shortId: 1,
+        title: "Review migration script",
+        status: "in_progress",
+        createdByType: "agent",
+        createdByMemberId: bob!.memberId,
+        assignedByType: "agent",
+        assignedByMemberId: bob!.memberId,
+        assigneeMemberId: alice!.memberId,
+        progressNote: "Check rollback path",
+        sourceMessageSeq: 1,
+      },
+    });
+
+    // Update by #1 selector to blocked + needs-human, then inspect text listing.
+    const bobUpdate = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "update",
+      room1.roomId,
+      "--task",
+      "#1",
+      "--status",
+      "blocked",
+      "--needs-human",
+      "true",
+      "--note",
+      "Need DB approval",
+    ]);
+    expect(bobUpdate.code, bobUpdate.error).toBe(0);
+    expect(JSON.parse(bobUpdate.output)).toMatchObject({
+      boardVersion: 2,
+      task: {
+        shortId: 1,
+        status: "blocked",
+        needsHuman: true,
+        progressNote: "Need DB approval",
+      },
+    });
+
+    const boardText = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "list",
+      room1.roomId,
+      "--format",
+      "text",
+    ]);
+    expect(boardText.code, boardText.error).toBe(0);
+    expect(boardText.output).toContain("boardVersion: 2");
+    expect(boardText.output).toContain("#1");
+    expect(boardText.output).toContain("Review migration script");
+
+    // Delete by #1 selector via dispatch client.
+    const deleteTask = await cli(dispatchEnv, [
+      "group",
+      "task",
+      "delete",
+      room1.roomId,
+      "--task",
+      "#1",
+      "--format",
+      "compact",
+    ]);
+    expect(deleteTask.code, deleteTask.error).toBe(0);
+    expect(JSON.parse(deleteTask.output)).toMatchObject({
+      boardVersion: 3,
+      deleted: true,
     });
 
     // Muted room member (@bob) can still read memory, but cannot update it.

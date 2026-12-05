@@ -6,10 +6,13 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -17,19 +20,26 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
   type GroupsCreateParams,
   type GroupsCreateResult,
+  type GroupsCreateTaskParams,
+  type GroupsCreateTaskResult,
   type GroupsDeleteParams,
   type GroupsDeleteResult,
+  type GroupsDeleteTaskParams,
+  type GroupsDeleteTaskResult,
   type GroupsGetParams,
   type GroupsGetResult,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
   type GroupsListParams,
   type GroupsListResult,
+  type GroupsListTasksParams,
+  type GroupsListTasksResult,
   type GroupsPostMessageParams,
   type GroupsPostMessageResult,
   type GroupsReadMemoryParams,
@@ -44,6 +54,8 @@ import {
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
   type GroupsUpdateResult,
+  type GroupsUpdateTaskParams,
+  type GroupsUpdateTaskResult,
 } from "@codexhost/shared-contracts";
 
 const METHOD_PREFIX = "codexhost/groups/";
@@ -257,6 +269,18 @@ export const groupsApi = {
   },
   updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
     return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
+  },
+  listTasks(params: GroupsListTasksParams): Promise<GroupsListTasksResult> {
+    return groupCall<GroupsListTasksResult>(GROUPS_LIST_TASKS_METHOD, params);
+  },
+  createTask(params: GroupsCreateTaskParams): Promise<GroupsCreateTaskResult> {
+    return groupCall<GroupsCreateTaskResult>(GROUPS_CREATE_TASK_METHOD, params);
+  },
+  updateTask(params: GroupsUpdateTaskParams): Promise<GroupsUpdateTaskResult> {
+    return groupCall<GroupsUpdateTaskResult>(GROUPS_UPDATE_TASK_METHOD, params);
+  },
+  deleteTask(params: GroupsDeleteTaskParams): Promise<GroupsDeleteTaskResult> {
+    return groupCall<GroupsDeleteTaskResult>(GROUPS_DELETE_TASK_METHOD, params);
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);

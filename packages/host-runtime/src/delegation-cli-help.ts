@@ -18,6 +18,14 @@ Bind an existing non-removed member seat to another native Thread while preservi
 Read the shared room memory document (Markdown/plain text, up to 4096 UTF-8 bytes) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
 Replace or clear the shared room memory document (max 4096 UTF-8 bytes). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction. Use --content-file - for stdin.`,
+  "group task list": `usage: codexhost group task list <roomId> [--format text|json|compact]
+List tasks on the room's shared task board with status, assignee, needsHuman flag, progressNote, and current boardVersion. Readable by room members, local CLI, and read-scope external clients.`,
+  "group task add": `usage: codexhost group task add <roomId> --title <text> [--status todo|in_progress|blocked|done|cancelled] [--assignee <@handle|memberId>] [--needs-human true|false] [--note <text>] [--seq <n>] [--format text|json|compact]
+Add a task to the room's shared task board. Records the caller (human or calling member Thread) as creator and, when --assignee is provided, as assigner. Updated board state is automatically injected into member harnesses on next wake or after context compaction.`,
+  "group task update": `usage: codexhost group task update <roomId> --task <taskId|#shortId|shortId> [--title <text>] [--status todo|in_progress|blocked|done|cancelled] [--assignee <@handle|memberId|none>] [--needs-human true|false] [--note <text> | --clear-note] [--seq <n>|none] [--format text|json|compact]
+Update an existing task on the room's shared task board. Pass --assignee none to unassign, --clear-note to clear progressNote, and --needs-human true when human input or decision is needed.`,
+  "group task delete": `usage: codexhost group task delete <roomId> --task <taskId|#shortId|shortId> [--format text|json|compact]
+Delete a task from the room's shared task board.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -31,7 +39,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read, memory read and task list, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind, memory update and task mutations; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -129,7 +137,7 @@ Compact output keeps task links, Harness, status, title, workspace, parent, mode
 export type DelegationCliCommand = keyof typeof COMMAND_HELP;
 
 const COMMON_HELP = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --title, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
 --format json is the compatible full JSON output (default); --format compact returns concise JSON using task links instead of internal IDs.
 --format text returns readable key/value lines with unescaped Thread bodies and at least the compact fields. It is not supported by client or events commands; unsupported commands return an explicit error. Errors remain JSON on stderr in every format.
 Success is written to stdout; errors {"error":{"code":"...","message":"...","details":{...}}} go to stderr with exit code 1. Exit code 0 means the command succeeded, not that the delegated task succeeded.
@@ -137,7 +145,7 @@ read/wait are non-consuming. Native Codex callers need local Runtime access; RUN
 Native Codex shell commands also need the Host-provided CODEXHOST_* environment variables. If shell_environment_policy filters them, prefer inherit = "all" with ignore_default_excludes = true and a narrow include_only containing "CODEXHOST_RUNTIME_ENDPOINT" and "CODEXHOST_RUNTIME_TOKEN" plus the variables required by the platform and invoked tools. Avoid unconstrained inherit = "all", which forwards unrelated ambient variables.`;
 
 const COMMAND_TAIL = `Thread references accept a bare ID or codex://threads/<id>.
-Options accept --name <value> or --name=<value>. --task, --task-name, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
+Options accept --name <value> or --name=<value>. --task, --task-name, --title, --message, --content, and --note take the next argument verbatim, even when it is empty or starts with --.
 Output formats, errors and environment requirements: codexhost delegate --help.`;
 
 export const DELEGATION_HELP = `usage:
@@ -164,6 +172,10 @@ export const DELEGATION_HELP = `usage:
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
+  codexhost group task list <roomId>
+  codexhost group task add <roomId> --title <text> [--status <status>] [--assignee <@handle|memberId>] [--needs-human true|false] [--note <text>]
+  codexhost group task update <roomId> --task <taskId|#n> [--title <text>] [--status <status>] [--assignee <@handle|memberId|none>] [--needs-human true|false] [--note <text>|--clear-note]
+  codexhost group task delete <roomId> --task <taskId|#n>
   codexhost client add|list|set|remove
   codexhost events
 
@@ -205,7 +217,7 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   }
   if (
     group === "group" &&
-    (command === "member" || command === "memory") &&
+    (command === "member" || command === "memory" || command === "task") &&
     (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help")
   ) {
     const usages = Object.entries(COMMAND_HELP)

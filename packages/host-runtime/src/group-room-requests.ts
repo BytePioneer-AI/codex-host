@@ -2,10 +2,13 @@ import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -14,12 +17,16 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   groupsAddMemberParamsSchema,
   groupsCreateParamsSchema,
+  groupsCreateTaskParamsSchema,
   groupsDeleteParamsSchema,
+  groupsDeleteTaskParamsSchema,
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
   groupsListParamsSchema,
+  groupsListTasksParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMemoryParamsSchema,
   groupsReadMessagesParamsSchema,
@@ -28,6 +35,7 @@ import {
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
+  groupsUpdateTaskParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -49,6 +57,10 @@ export type GroupRoomRpc = Pick<
   | "read"
   | "readMemory"
   | "updateMemory"
+  | "listTasks"
+  | "createTask"
+  | "updateTask"
+  | "deleteTask"
   | "inspectCwd"
 >;
 
@@ -99,6 +111,18 @@ const handlers = {
   ),
   [GROUPS_UPDATE_MEMORY_METHOD]: endpoint(groupsUpdateMemoryParamsSchema, (groups, params) =>
     groups.updateMemory(params),
+  ),
+  [GROUPS_LIST_TASKS_METHOD]: endpoint(groupsListTasksParamsSchema, (groups, params) =>
+    groups.listTasks(params),
+  ),
+  [GROUPS_CREATE_TASK_METHOD]: endpoint(groupsCreateTaskParamsSchema, (groups, params) =>
+    groups.createTask(params),
+  ),
+  [GROUPS_UPDATE_TASK_METHOD]: endpoint(groupsUpdateTaskParamsSchema, (groups, params) =>
+    groups.updateTask(params),
+  ),
+  [GROUPS_DELETE_TASK_METHOD]: endpoint(groupsDeleteTaskParamsSchema, (groups, params) =>
+    groups.deleteTask(params),
   ),
   [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
     groups.inspectCwd(params),

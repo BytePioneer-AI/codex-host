@@ -1,4 +1,9 @@
-import { GROUP_CONTEXT_MAX_BYTES, parseGroupContextMessage } from "@codexhost/shared-contracts";
+import {
+  GROUP_BOARD_RECENT_DONE_LIMIT,
+  GROUP_CONTEXT_MAX_BYTES,
+  parseGroupContextMessage,
+  type GroupTask,
+} from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
   groupRosterFits,
@@ -314,4 +319,111 @@ it("gracefully omits <activity> instead of throwing when a near-full roster leav
   });
   expect(deliveredLater.memoryDelivered).toBe(true);
   expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
+});
+
+it("renders shared task board incrementally, respects recent-done cap, empty state, and byte budget", () => {
+  const self = groupMember("pi", { lastRosterVersion: 1, lastBoardVersion: 1 });
+  const lead = groupMember("lead", { displayName: "Lead" });
+  const eng = groupMember("eng", { displayName: "Eng" });
+  const room = groupRoom([self, lead, eng], { boardVersion: 2 });
+  const messages = [groupMessage(room.roomId, 1, "check board")];
+
+  const makeTask = (shortId: number, patch: Partial<GroupTask>): GroupTask => ({
+    taskId: `00000000-0000-4000-8000-${String(shortId).padStart(12, "0")}`,
+    shortId,
+    roomId: room.roomId,
+    title: `Task ${shortId}`,
+    status: "todo",
+    needsHuman: false,
+    createdByType: "user",
+    createdAt: `2026-01-01T00:00:${String(shortId).padStart(2, "0")}.000Z`,
+    updatedAt: `2026-01-01T00:00:${String(shortId).padStart(2, "0")}.000Z`,
+    ...patch,
+  });
+
+  const doneTasks = Array.from({ length: GROUP_BOARD_RECENT_DONE_LIMIT + 2 }, (_, idx) =>
+    makeTask(10 + idx, {
+      status: "done",
+      title: `Completed item ${idx + 1}`,
+      completedAt: `2026-01-01T01:00:${String(idx).padStart(2, "0")}.000Z`,
+    }),
+  );
+
+  const tasks: GroupTask[] = [
+    makeTask(1, {
+      status: "blocked",
+      needsHuman: true,
+      title: "Approve production token",
+      assigneeMemberId: eng.memberId,
+      assignedByType: "agent",
+      assignedByMemberId: lead.memberId,
+      progressNote: "Need human confirmation",
+      sourceMessageSeq: 4,
+    }),
+    makeTask(2, {
+      status: "in_progress",
+      title: "Implement <board> XML",
+      assigneeMemberId: self.memberId,
+      assignedByType: "user",
+    }),
+    makeTask(3, {
+      status: "todo",
+      title: "Write docs",
+    }),
+    makeTask(4, {
+      status: "cancelled",
+      title: "Dropped spike",
+    }),
+    ...doneTasks,
+  ];
+
+  const packed = packGroupContextWithImages(room, self, messages, {
+    board: { version: 2, tasks },
+  });
+  expect(packed.context).toContain('<board version="2">');
+  expect(packed.context).toContain(
+    `summary: blocked=1, in_progress=1, todo=1, done=${GROUP_BOARD_RECENT_DONE_LIMIT + 2}, cancelled=1`,
+  );
+  expect(packed.context).toContain(
+    "#1 [blocked|needs_human] @Eng &lt;- @Lead: Approve production token — Need human confirmation [msg #4]",
+  );
+  expect(packed.context).toContain("#2 [in_progress] @pi &lt;- user: Implement &lt;board&gt; XML");
+  expect(packed.context).toContain("#3 [todo] unassigned: Write docs");
+  expect(packed.context).toContain("(2 earlier done tasks omitted)");
+  expect(packed.context).not.toContain("Dropped spike");
+  expect(parseGroupContextMessage(packed.context)).toMatchObject({
+    roomTitle: room.title,
+    you: "@pi",
+    messages: [{ seq: 1, from: "user", senderType: "user", content: "check board" }],
+  });
+
+  // Same boardVersion omits <board>.
+  const syncedSelf = { ...self, lastBoardVersion: 2 };
+  const omitted = packGroupContextWithImages(room, syncedSelf, messages, {
+    board: { version: 2, tasks },
+  });
+  expect(omitted.context).not.toContain("<board");
+
+  // Empty board with version > 0 renders self-closing empty tag when changed.
+  const emptied = packGroupContextWithImages({ ...room, boardVersion: 3 }, syncedSelf, messages, {
+    board: { version: 3, tasks: [] },
+  });
+  expect(emptied.context).toContain('<board version="3" empty="true"/>');
+
+  // Huge task board truncates cleanly inside GROUP_CONTEXT_MAX_BYTES without splitting UTF-8.
+  const hugeTasks = Array.from({ length: 120 }, (_, idx) =>
+    makeTask(idx + 1, {
+      status: "todo",
+      title: `任务🌙 ${idx + 1} ${"长标题".repeat(25)}`,
+      progressNote: "进展备注".repeat(40),
+    }),
+  );
+  const truncated = packGroupContextWithImages(room, self, messages, {
+    board: { version: 2, tasks: hugeTasks },
+    includeBoard: true,
+  });
+  expect(Buffer.byteLength(truncated.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(truncated.context).toContain("… [truncated; run");
+  expect(truncated.context).toContain(`group task list ${room.roomId}`);
+  expect(truncated.context).not.toContain("\uFFFD");
 });

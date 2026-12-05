@@ -2,10 +2,13 @@ import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -13,18 +16,25 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   groupsAddMemberParamsSchema,
   groupsAddMemberResultSchema,
   groupsCreateParamsSchema,
   groupsCreateResultSchema,
+  groupsCreateTaskParamsSchema,
+  groupsCreateTaskResultSchema,
   groupsDeleteParamsSchema,
   groupsDeleteResultSchema,
+  groupsDeleteTaskParamsSchema,
+  groupsDeleteTaskResultSchema,
   groupsGetParamsSchema,
   groupsGetResultSchema,
   groupsInspectCwdParamsSchema,
   groupsInspectCwdResultSchema,
   groupsListParamsSchema,
   groupsListResultSchema,
+  groupsListTasksParamsSchema,
+  groupsListTasksResultSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryParamsSchema,
@@ -39,10 +49,13 @@ import {
   groupsUpdateMemoryResultSchema,
   groupsUpdateParamsSchema,
   groupsUpdateResultSchema,
+  groupsUpdateTaskParamsSchema,
+  groupsUpdateTaskResultSchema,
   hostThreadIdSchema,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
+  type GroupTask,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
@@ -134,6 +147,13 @@ function projectRemoteMessage(hostId: string, message: GroupMessage): GroupMessa
           senderThreadId: hostThreadIdSchema.parse(remoteSessionId(hostId, message.senderThreadId)),
         }
       : {}),
+  };
+}
+
+function projectRemoteTask(hostId: string, task: GroupTask): GroupTask {
+  return {
+    ...task,
+    roomId: remoteGroupRoomId(hostId, task.roomId),
   };
 }
 
@@ -416,6 +436,80 @@ export class WebGroups {
         roomId: nativeRoomId,
       });
       const result = groupsUpdateMemoryResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+            };
+      this.emitChanged(projected.room.roomId);
+      return projected;
+    });
+
+    rpc.register(GROUPS_LIST_TASKS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsListTasksParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_LIST_TASKS_METHOD, {
+        roomId: nativeRoomId,
+      });
+      const result = groupsListTasksResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return {
+        ...result,
+        roomId: parsed.roomId,
+        tasks: result.tasks.map((task) => projectRemoteTask(peer.hostId, task)),
+      };
+    });
+
+    rpc.register(GROUPS_CREATE_TASK_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsCreateTaskParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_CREATE_TASK_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsCreateTaskResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              task: projectRemoteTask(peer.hostId, result.task),
+            };
+      this.emitChanged(projected.room.roomId);
+      return projected;
+    });
+
+    rpc.register(GROUPS_UPDATE_TASK_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsUpdateTaskParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_TASK_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsUpdateTaskResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              task: projectRemoteTask(peer.hostId, result.task),
+            };
+      this.emitChanged(projected.room.roomId);
+      return projected;
+    });
+
+    rpc.register(GROUPS_DELETE_TASK_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsDeleteTaskParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_DELETE_TASK_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsDeleteTaskResultSchema.parse(raw);
       const projected =
         peer === undefined
           ? result

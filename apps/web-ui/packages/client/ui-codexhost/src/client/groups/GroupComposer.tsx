@@ -65,9 +65,16 @@ export interface GroupComposerSendPayload {
   readonly replyToSeq?: number;
 }
 
+export interface GroupComposerDraftRequest {
+  readonly id: number;
+  readonly memberId?: string | undefined;
+  readonly suffix?: string | undefined;
+}
+
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly replyTarget: GroupMessage | null;
+  readonly draftRequest?: GroupComposerDraftRequest | null | undefined;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly onStopAll?: (() => void) | undefined;
@@ -240,6 +247,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 export function GroupComposer({
   room,
   replyTarget,
+  draftRequest = null,
   runningCount = 0,
   stoppingAll = false,
   onStopAll,
@@ -345,6 +353,42 @@ export function GroupComposer({
       }
     });
   }, [replyTarget, memberById]);
+
+  // Apply external draft insertions (e.g. clicking "@Follow up" on a task card).
+  useEffect(() => {
+    if (draftRequest === null) return;
+    const targetMember =
+      draftRequest.memberId !== undefined ? memberById.get(draftRequest.memberId) : undefined;
+    setDraft((prev) => {
+      let next = prev;
+      if (
+        targetMember !== undefined &&
+        !next.spans.some((s) => s.target === targetMember.memberId)
+      ) {
+        next = insertMentionInDraft(
+          next,
+          0,
+          0,
+          targetMember.displayName,
+          targetMember.memberId,
+          false,
+        ).draft;
+      }
+      const suffix = draftRequest.suffix ?? "";
+      if (suffix.length > 0 && !next.text.includes(suffix.trim())) {
+        const sep = next.text.length > 0 && !/\s$/u.test(next.text) ? " " : "";
+        next = { ...next, text: `${next.text}${sep}${suffix}` };
+      }
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [draftRequest, memberById]);
 
   // Auto-resize textarea height cleanly.
   useEffect(() => {

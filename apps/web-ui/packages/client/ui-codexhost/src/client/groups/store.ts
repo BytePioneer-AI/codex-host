@@ -9,14 +9,18 @@ import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/
 import type {
   GroupMessage,
   GroupRoom,
+  GroupTask,
   GroupsAddMemberParams,
   GroupsCreateParams,
+  GroupsCreateTaskParams,
+  GroupsDeleteTaskParams,
   GroupsPostMessageParams,
   GroupsReadMemoryResult,
   GroupsUpdateMemberParams,
   GroupsUpdateMemoryParams,
   GroupsUpdateMemoryResult,
   GroupsUpdateParams,
+  GroupsUpdateTaskParams,
 } from "@codexhost/shared-contracts";
 import { groupsApi } from "./api.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
@@ -24,8 +28,28 @@ import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 const MESSAGE_PAGE_LIMIT = 80;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
 const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
+const TASK_BOARD_OPEN_STORAGE_KEY = "codexhost.groups.taskBoardOpen.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
 const REPLY_SUPPRESS_GRACE_MS = 15_000;
+
+function readPersistedTaskBoardOpen(): boolean {
+  try {
+    if (typeof window === "undefined") return false;
+    const raw = window.localStorage.getItem(TASK_BOARD_OPEN_STORAGE_KEY);
+    return raw === "true" || raw === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writePersistedTaskBoardOpen(open: boolean): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(TASK_BOARD_OPEN_STORAGE_KEY, open ? "true" : "false");
+  } catch {
+    /* ignore storage quota or private mode errors */
+  }
+}
 
 function readPersistedShowInSidebar(): boolean {
   try {
@@ -83,6 +107,11 @@ export interface GroupStoreState {
   readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
   readonly messagesByRoom: Readonly<Record<string, readonly GroupMessage[]>>;
   readonly hasMoreByRoom: Readonly<Record<string, boolean>>;
+  readonly tasksByRoom: Readonly<Record<string, readonly GroupTask[]>>;
+  readonly boardVersionByRoom: Readonly<Record<string, number>>;
+  readonly loadingTasksRoomId: string | null;
+  readonly tasksErrorByRoom: Readonly<Record<string, string | null>>;
+  readonly taskBoardOpen: boolean;
   readonly loadingRoomId: string | null;
   readonly loadingOlderRoomId: string | null;
   readonly roomError: string | null;
@@ -172,6 +201,11 @@ export class GroupStore {
     lastReadSeqByRoom: readPersistedLastReadSeq(),
     messagesByRoom: {},
     hasMoreByRoom: {},
+    tasksByRoom: {},
+    boardVersionByRoom: {},
+    loadingTasksRoomId: null,
+    tasksErrorByRoom: {},
+    taskBoardOpen: readPersistedTaskBoardOpen(),
     loadingRoomId: null,
     loadingOlderRoomId: null,
     roomError: null,
@@ -194,6 +228,8 @@ export class GroupStore {
   private listStale = false;
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
+  private tasksInflight = new Map<string, Promise<readonly GroupTask[]>>();
+  private tasksStale = new Set<string>();
   private messageWindowGen = new Map<string, number>();
   private hideToastCounter = 0;
   private noticeToastCounter = 0;
@@ -262,6 +298,7 @@ export class GroupStore {
     }
     this.callbacks.selectGroupPanel();
     void this.loadRoom(roomId).catch(() => undefined);
+    void this.loadTasks(roomId).catch(() => undefined);
   }
 
   /** Sync read cursor when the user switches back into the Group Chat panel. */
@@ -420,6 +457,9 @@ export class GroupStore {
       draft.createModalOpen = false;
       draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: [] };
       draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: false };
+      draft.tasksByRoom = { ...draft.tasksByRoom, [room.roomId]: [] };
+      draft.boardVersionByRoom = { ...draft.boardVersionByRoom, [room.roomId]: room.boardVersion };
+      draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
     });
     this.openRoom(room.roomId);
     return room;
@@ -439,6 +479,119 @@ export class GroupStore {
     const result = await groupsApi.updateMemory(params);
     this.upsertRoom(result.room);
     return result;
+  }
+
+  setTaskBoardOpen(open: boolean): void {
+    const prev = this.store.getSnapshot().taskBoardOpen;
+    writePersistedTaskBoardOpen(open);
+    if (prev !== open) {
+      this.store.update((draft) => {
+        draft.taskBoardOpen = open;
+      });
+    }
+    if (open) {
+      const activeRoomId = this.store.getSnapshot().activeRoomId;
+      if (activeRoomId !== null) {
+        void this.loadTasks(activeRoomId).catch(() => undefined);
+      }
+    }
+  }
+
+  toggleTaskBoard(): void {
+    this.setTaskBoardOpen(!this.store.getSnapshot().taskBoardOpen);
+  }
+
+  loadTasks(roomId: string): Promise<readonly GroupTask[]> {
+    const existing = this.tasksInflight.get(roomId);
+    if (existing !== undefined) {
+      this.tasksStale.add(roomId);
+      return existing;
+    }
+    this.tasksStale.delete(roomId);
+    this.store.update((draft) => {
+      if (draft.tasksByRoom[roomId] === undefined) {
+        draft.loadingTasksRoomId = roomId;
+      }
+      if (draft.tasksErrorByRoom[roomId] !== null) {
+        draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [roomId]: null };
+      }
+    });
+    const op = groupsApi
+      .listTasks({ roomId })
+      .then(({ tasks, boardVersion }) => {
+        this.store.update((draft) => {
+          draft.tasksByRoom = { ...draft.tasksByRoom, [roomId]: tasks };
+          draft.boardVersionByRoom = { ...draft.boardVersionByRoom, [roomId]: boardVersion };
+          draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [roomId]: null };
+          if (draft.loadingTasksRoomId === roomId) draft.loadingTasksRoomId = null;
+        });
+        return tasks;
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.update((draft) => {
+          if (draft.loadingTasksRoomId === roomId) draft.loadingTasksRoomId = null;
+          draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [roomId]: message };
+        });
+        throw error;
+      })
+      .finally(() => {
+        this.tasksInflight.delete(roomId);
+        if (this.tasksStale.has(roomId)) {
+          this.tasksStale.delete(roomId);
+          void this.loadTasks(roomId).catch(() => undefined);
+        }
+      });
+    this.tasksInflight.set(roomId, op);
+    return op;
+  }
+
+  async createTask(params: GroupsCreateTaskParams): Promise<GroupTask> {
+    const { room, boardVersion, task } = await groupsApi.createTask(params);
+    this.store.update((draft) => {
+      const prev = draft.tasksByRoom[room.roomId] ?? [];
+      const next = [...prev.filter((item) => item.taskId !== task.taskId), task].sort(
+        (a, b) => a.shortId - b.shortId,
+      );
+      draft.tasksByRoom = { ...draft.tasksByRoom, [room.roomId]: next };
+      draft.boardVersionByRoom = { ...draft.boardVersionByRoom, [room.roomId]: boardVersion };
+      draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
+    });
+    this.upsertRoom(room);
+    return task;
+  }
+
+  async updateTask(params: GroupsUpdateTaskParams): Promise<GroupTask> {
+    const { room, boardVersion, task } = await groupsApi.updateTask(params);
+    this.store.update((draft) => {
+      const prev = draft.tasksByRoom[room.roomId] ?? [];
+      const exists = prev.some((item) => item.taskId === task.taskId);
+      const next = exists
+        ? prev.map((item) => (item.taskId === task.taskId ? task : item))
+        : [...prev, task].sort((a, b) => a.shortId - b.shortId);
+      draft.tasksByRoom = { ...draft.tasksByRoom, [room.roomId]: next };
+      draft.boardVersionByRoom = { ...draft.boardVersionByRoom, [room.roomId]: boardVersion };
+      draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
+    });
+    this.upsertRoom(room);
+    return task;
+  }
+
+  async deleteTask(params: GroupsDeleteTaskParams): Promise<boolean> {
+    const { room, boardVersion, deleted } = await groupsApi.deleteTask(params);
+    if (deleted) {
+      this.store.update((draft) => {
+        const prev = draft.tasksByRoom[room.roomId] ?? [];
+        draft.tasksByRoom = {
+          ...draft.tasksByRoom,
+          [room.roomId]: prev.filter((item) => item.taskId !== params.taskId),
+        };
+        draft.boardVersionByRoom = { ...draft.boardVersionByRoom, [room.roomId]: boardVersion };
+        draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
+      });
+    }
+    this.upsertRoom(room);
+    return deleted;
   }
 
   async deleteRoom(roomId: string): Promise<void> {
@@ -660,6 +813,7 @@ export class GroupStore {
     const activeRoomId = this.store.getSnapshot().activeRoomId;
     if (activeRoomId !== null && (roomId === undefined || roomId === activeRoomId)) {
       void this.loadRoom(activeRoomId).catch(() => undefined);
+      void this.loadTasks(activeRoomId).catch(() => undefined);
     }
   }
 
@@ -747,6 +901,18 @@ export class GroupStore {
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(sorted);
+    const activeRoomId = this.store.getSnapshot().activeRoomId;
+    if (activeRoomId !== null) {
+      const activeRoom = sorted.find((room) => room.roomId === activeRoomId);
+      const cachedVersion = this.store.getSnapshot().boardVersionByRoom[activeRoomId];
+      if (
+        activeRoom !== undefined &&
+        cachedVersion !== undefined &&
+        activeRoom.boardVersion > cachedVersion
+      ) {
+        void this.loadTasks(activeRoomId).catch(() => undefined);
+      }
+    }
   }
 
   private upsertRoom(room: GroupRoom): void {
@@ -769,6 +935,15 @@ export class GroupStore {
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(next);
+    const snapshot = this.store.getSnapshot();
+    const cachedVersion = snapshot.boardVersionByRoom[room.roomId];
+    if (
+      snapshot.activeRoomId === room.roomId &&
+      cachedVersion !== undefined &&
+      room.boardVersion > cachedVersion
+    ) {
+      void this.loadTasks(room.roomId).catch(() => undefined);
+    }
   }
 
   private removeRoomLocal(roomId: string): void {
@@ -788,8 +963,15 @@ export class GroupStore {
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;
       const { [roomId]: _removedMore, ...restMore } = draft.hasMoreByRoom;
+      const { [roomId]: _removedTasks, ...restTasks } = draft.tasksByRoom;
+      const { [roomId]: _removedBoardVer, ...restBoardVer } = draft.boardVersionByRoom;
+      const { [roomId]: _removedTasksErr, ...restTasksErr } = draft.tasksErrorByRoom;
       draft.messagesByRoom = restMsgs;
       draft.hasMoreByRoom = restMore;
+      draft.tasksByRoom = restTasks;
+      draft.boardVersionByRoom = restBoardVer;
+      draft.tasksErrorByRoom = restTasksErr;
+      if (draft.loadingTasksRoomId === roomId) draft.loadingTasksRoomId = null;
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);

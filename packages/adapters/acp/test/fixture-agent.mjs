@@ -7,7 +7,7 @@ const sessionId = "fixture-session";
 const message = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
 
 if (mode === "drain-child") {
-  const parentPid = Number(process.argv[3]);
+  process.stdout.on("error", () => {});
   const sendLate = () => {
     message({
       method: "session/request_permission",
@@ -29,28 +29,13 @@ if (mode === "drain-child") {
   const scheduleLate = () => {
     if (scheduled) return;
     scheduled = true;
-    clearInterval(poll);
-    setTimeout(sendLate, 50);
+    clearTimeout(safetyExit);
+    setTimeout(sendLate, 100);
   };
-  const deadline = Date.now() + 5_000;
-  const poll = setInterval(() => {
-    if (Date.now() > deadline) {
-      clearInterval(poll);
-      return;
-    }
-    try {
-      process.kill(parentPid, 0);
-    } catch {
-      scheduleLate();
-    }
-  }, 10);
-  process.send("ready", () => {
-    try {
-      if (process.connected) process.disconnect();
-    } catch {
-      // Parent may already have exited.
-    }
-  });
+  const safetyExit = setTimeout(() => process.exit(0), 5_000);
+  safetyExit.unref();
+  process.once("disconnect", scheduleLate);
+  process.send("ready");
 } else if (mode === "stubborn-child") {
   if (process.platform !== "win32") process.on("SIGTERM", () => {});
   setInterval(() => {}, 10_000);
@@ -82,14 +67,10 @@ if (mode === "drain-child") {
         result: { protocolVersion: 1, _meta: { pid: process.pid, descendant: descendant?.pid } },
       });
     } else if (method === "session/prompt" && mode === "crash") {
-      const child = spawn(
-        process.execPath,
-        [import.meta.filename, "drain-child", String(process.pid)],
-        {
-          stdio: ["ignore", "inherit", "inherit", "ipc"],
-          windowsHide: true,
-        },
-      );
+      const child = spawn(process.execPath, [import.meta.filename, "drain-child"], {
+        stdio: ["ignore", "inherit", "inherit", "ipc"],
+        windowsHide: true,
+      });
       child.once("message", () => process.exit(23));
     } else if (method === "session/prompt" && mode === "leader-exits-stubborn") {
       process.exit(0);

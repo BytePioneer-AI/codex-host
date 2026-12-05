@@ -3662,7 +3662,7 @@ it("auto-initializes Git with an empty root commit for non-Git and unborn group 
         encoding: "utf8",
       }).trim(),
     ).toBe("1");
-    expect(readFileSync(path.join(committedWtCwd, "app.ts"), "utf8")).toBe(
+    expect(readFileSync(path.join(committedWtCwd, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe(
       "export const ok = true;\n",
     );
 

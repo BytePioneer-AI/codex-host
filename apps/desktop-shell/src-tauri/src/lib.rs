@@ -291,21 +291,33 @@ fn web_event(app: &AppHandle, event: WebEvent) {
 
 #[cfg(target_os = "macos")]
 fn apply_macos_dock_icon() {
-    use objc2::{AnyThread, MainThreadMarker};
+    use std::cell::OnceCell;
+
+    use objc2::{AnyThread, MainThreadMarker, rc::Retained};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
     const DOCK_ICON_PNG: &[u8] = include_bytes!("../icons/dock.png");
+
+    thread_local! {
+        static DOCK_ICON_IMAGE: OnceCell<Option<Retained<NSImage>>> = const { OnceCell::new() };
+    }
+
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let data = NSData::with_bytes(DOCK_ICON_PNG);
-    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-        let app = NSApplication::sharedApplication(mtm);
-        unsafe {
-            app.setApplicationIconImage(Some(&image));
+    DOCK_ICON_IMAGE.with(|cell| {
+        let image = cell.get_or_init(|| {
+            let data = NSData::with_bytes(DOCK_ICON_PNG);
+            NSImage::initWithData(NSImage::alloc(), &data)
+        });
+        if let Some(image) = image.as_deref() {
+            let app = NSApplication::sharedApplication(mtm);
+            unsafe {
+                app.setApplicationIconImage(Some(image));
+            }
         }
-    }
+    });
 }
 
 const WINDOW_HIDE_RECONCILE_DELAYS: [Duration; 2] =

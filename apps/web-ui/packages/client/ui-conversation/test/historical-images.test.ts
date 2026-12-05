@@ -837,4 +837,349 @@ describe("HistoricalImageCache", () => {
       }),
     );
   });
+
+  it("downsamples large gallery images to resizeWidth, closes ImageBitmap immediately, falls back WebP -> JPEG, charges thumbnail decoded budget, and leases originals on demand", async () => {
+    // 2x Retina DPR -> targetWidth = 240 * 2 = 480.
+    // Thumbnail for 1920x1080 is 480x270 -> 480 * 270 * 4 = 518,400 decoded bytes (~0.5 MiB),
+    // whereas full 1920x1080 would be 8,294,400 bytes (~8.3 MiB).
+    const harness = createHarness({
+      maxEntries: 10,
+      maxBytes: 24 * 1024 * 1024,
+      maxDecodedBytes: 1_800_000,
+    });
+    const createdBlobs: Blob[] = [];
+    const baseCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return baseCreate(blob);
+    });
+
+    const bitmapCloses: number[] = [];
+    const bitmapOptionsLog: Array<ImageBitmapOptions | undefined> = [];
+    let webpMode: "ok" | "silent-png" | "throw" = "ok";
+
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        bitmapOptionsLog.push(opts);
+        const w = opts?.resizeWidth ?? 1920;
+        const h = Math.round((1080 * w) / 1920);
+        let closed = 0;
+        return {
+          width: w,
+          height: h,
+          close: () => {
+            closed += 1;
+            bitmapCloses.push(closed);
+          },
+        } as ImageBitmap;
+      },
+    );
+
+    class MockOffscreenCanvas {
+      readonly drawn: Array<{ w: number; h: number }> = [];
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        if (kind !== "2d") return null;
+        return {
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            this.drawn.push({ w, h });
+          },
+        };
+      }
+      async convertToBlob(options?: ImageEncodeOptions): Promise<Blob> {
+        if (options?.type === "image/webp") {
+          if (webpMode === "throw") throw new Error("webp unsupported");
+          if (webpMode === "silent-png") {
+            return new Blob([new Uint8Array(64)], { type: "image/png" });
+          }
+          return new Blob([new Uint8Array(120)], { type: "image/webp" });
+        }
+        if (options?.type === "image/jpeg") {
+          return new Blob([new Uint8Array(140)], { type: "image/jpeg" });
+        }
+        return new Blob([new Uint8Array(200)], { type: "image/png" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2);
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", MockOffscreenCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const originalBytes = new Uint8Array(300_000);
+    originalBytes[0] = 0x89;
+    const session = harness.mountSession(
+      "sess-thumb",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, {
+            mediaType: attachmentId === "hd-3" ? "image/jpeg" : "image/png",
+            bytes: originalBytes.byteLength,
+            width: 1920,
+            height: 1080,
+          }),
+          data: originalBytes,
+        },
+      })),
+    );
+
+    // 1. WebP thumbnail path (1920x1080 -> 480x270)
+    const ref1 = makeRef("hd-1", {
+      mediaType: "image/png",
+      bytes: originalBytes.byteLength,
+      width: 1920,
+      height: 1080,
+    });
+    const thumbUrl1 = await harness.cache.resolve("sess-thumb" as SessionId, ref1);
+    expect(thumbUrl1).toBe("blob:test-1");
+    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 480, resizeQuality: "medium" });
+    expect(bitmapCloses).toEqual([1]);
+    expect(createdBlobs[0]?.type).toBe("image/webp");
+    expect(createdBlobs[0]?.size).toBe(120);
+    expect(harness.cache.peekDimensions("sess-thumb" as SessionId, ref1)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+
+    // 2. WebKit silent-PNG fallback keeps alpha-capable PNG sources as downsampled PNG (never black JPEG),
+    //    while opaque JPEG sources fall back to JPEG when WebP is unavailable.
+    //    All 3 thumbnails fit comfortably inside 1.8 MB decoded budget (3 * 518,400 = 1,555,200 <= 1,800,000)!
+    webpMode = "silent-png";
+    const ref2 = makeRef("hd-2", { mediaType: "image/png", width: 1920, height: 1080 });
+    const thumbUrl2 = await harness.cache.resolve("sess-thumb" as SessionId, ref2);
+    expect(createdBlobs[1]?.type).toBe("image/png");
+    expect(createdBlobs[1]?.size).toBe(64);
+
+    webpMode = "throw";
+    const ref3 = makeRef("hd-3", { mediaType: "image/jpeg", width: 1920, height: 1080 });
+    const thumbUrl3 = await harness.cache.resolve("sess-thumb" as SessionId, ref3);
+    expect(createdBlobs[2]?.type).toBe("image/jpeg");
+    expect(harness.revokedUrls).toEqual([]);
+    expect(harness.cache.peek("sess-thumb" as SessionId, ref1)).toBe(thumbUrl1);
+    expect(harness.cache.peek("sess-thumb" as SessionId, ref2)).toBe(thumbUrl2);
+    expect(harness.cache.peek("sess-thumb" as SessionId, ref3)).toBe(thumbUrl3);
+
+    // 3. On-demand original lease for lightbox loads full PNG bytes and revokes ONLY on release().
+    expect(session.readAttachment).toHaveBeenCalledTimes(3);
+    const lease = await harness.cache.resolveOriginal("sess-thumb" as SessionId, ref1);
+    expect(session.readAttachment).toHaveBeenCalledTimes(4);
+    expect(lease.url).toBe("blob:test-4");
+    expect(createdBlobs[3]?.type).toBe("image/png");
+    expect(createdBlobs[3]?.size).toBe(originalBytes.byteLength);
+    expect(harness.revokedUrls).toEqual([]);
+
+    lease.release();
+    lease.release(); // idempotent
+    expect(harness.revokedUrls).toEqual(["blob:test-4"]);
+    // Gallery thumbnail stays alive in LRU cache.
+    expect(harness.cache.peek("sess-thumb" as SessionId, ref1)).toBe(thumbUrl1);
+  });
+
+  it("never upscales small images and gracefully falls back to original bytes when thumbnail conversion fails", async () => {
+    const harness = createHarness();
+    const createdBlobs: Blob[] = [];
+    const baseCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return baseCreate(blob);
+    });
+
+    let shouldThrowDecode = false;
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        if (shouldThrowDecode) throw new Error("corrupt or unsupported bitmap");
+        return {
+          width: opts?.resizeWidth ?? 320,
+          height: 200,
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+      },
+    );
+    class BrokenCanvas {
+      getContext() {
+        return null;
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2); // targetWidth = 480
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", BrokenCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const smallBytes = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const largeBytes = new Uint8Array([9, 8, 7, 6, 5, 4, 3, 2]);
+    const session = harness.mountSession(
+      "sess-fallback",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment:
+            attachmentId === "small-known"
+              ? makeRef(attachmentId, {
+                  mediaType: "image/png",
+                  bytes: smallBytes.byteLength,
+                  width: 320,
+                  height: 200,
+                })
+              : attachmentId === "small-unknown"
+                ? makeRef(attachmentId, {
+                    mediaType: "image/png",
+                    bytes: smallBytes.byteLength,
+                    width: 0,
+                    height: 0,
+                  })
+                : makeRef(attachmentId, {
+                    mediaType: "image/png",
+                    bytes: largeBytes.byteLength,
+                    width: 1920,
+                    height: 1080,
+                  }),
+          data: attachmentId.startsWith("small") ? smallBytes : largeBytes,
+        },
+      })),
+    );
+
+    // 1. Small image with known 320x200 (<= 480): skips resize completely, keeps original PNG,
+    //    and resolveOriginal reuses cached URL without a second RPC or premature revocation.
+    const smallKnown = makeRef("small-known", {
+      mediaType: "image/png",
+      bytes: smallBytes.byteLength,
+      width: 320,
+      height: 200,
+    });
+    const smallUrl = await harness.cache.resolve("sess-fallback" as SessionId, smallKnown);
+    expect(createImageBitmapMock).not.toHaveBeenCalled();
+    expect(createdBlobs[0]?.size).toBe(smallBytes.byteLength);
+    expect(session.readAttachment).toHaveBeenCalledTimes(1);
+
+    const smallLease = await harness.cache.resolveOriginal(
+      "sess-fallback" as SessionId,
+      smallKnown,
+    );
+    expect(smallLease.url).toBe(smallUrl);
+    expect(session.readAttachment).toHaveBeenCalledTimes(1);
+    smallLease.release();
+    expect(harness.revokedUrls).toEqual([]); // Still held by LRU cache!
+
+    // 2. Small image with unknown metadata dimensions: probes 320x200 without resizeWidth, records dimensions, does NOT upscale.
+    const smallUnknown = makeRef("small-unknown", {
+      mediaType: "image/png",
+      bytes: smallBytes.byteLength,
+      width: 0,
+      height: 0,
+    });
+    await harness.cache.resolve("sess-fallback" as SessionId, smallUnknown);
+    expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
+    expect(createImageBitmapMock.mock.calls[0]?.[1]).toBeUndefined();
+    expect(harness.cache.peekDimensions("sess-fallback" as SessionId, smallUnknown)).toEqual({
+      width: 320,
+      height: 200,
+    });
+
+    // 3. Large image when OffscreenCanvas / createImageBitmap fails: gracefully falls back to original bytes.
+    shouldThrowDecode = true;
+    const largeFallback = makeRef("large-broken", {
+      mediaType: "image/png",
+      bytes: largeBytes.byteLength,
+      width: 1920,
+      height: 1080,
+    });
+    const fallbackUrl = await harness.cache.resolve("sess-fallback" as SessionId, largeFallback);
+    expect(fallbackUrl).toBe("blob:test-3");
+    expect(createdBlobs[2]?.size).toBe(largeBytes.byteLength);
+    expect(createdBlobs[2]?.type).toBe("image/png");
+  });
+
+  it("applies symmetric minimum cropped height protection for ultra-wide panoramas (> 4:1)", async () => {
+    const harness = createHarness();
+    const bitmapOptionsLog: Array<ImageBitmapOptions | undefined> = [];
+    const drawnSizes: Array<{ width: number; height: number }> = [];
+
+    const createImageBitmapMock = vi.fn(
+      async (_source: ImageBitmapSource, opts?: ImageBitmapOptions) => {
+        bitmapOptionsLog.push(opts);
+        const w = opts?.resizeWidth ?? 4000;
+        const h = Math.round((400 * w) / 4000);
+        return {
+          width: w,
+          height: h,
+          close: vi.fn(),
+        } as unknown as ImageBitmap;
+      },
+    );
+    class CaptureOffscreenCanvas {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext(kind: string) {
+        if (kind !== "2d") return null;
+        return {
+          drawImage: (_img: unknown, _x: number, _y: number, width: number, height: number) => {
+            drawnSizes.push({ width, height });
+          },
+        };
+      }
+      async convertToBlob(): Promise<Blob> {
+        return new Blob([new Uint8Array(96)], { type: "image/webp" });
+      }
+    }
+
+    vi.stubGlobal("devicePixelRatio", 2); // targetMax = 480 -> minCroppedHeight = 120
+    vi.stubGlobal("createImageBitmap", createImageBitmapMock);
+    vi.stubGlobal("OffscreenCanvas", CaptureOffscreenCanvas);
+
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+
+    const panoBytes = new Uint8Array(128_000);
+    harness.mountSession(
+      "sess-pano",
+      vi.fn(async (attachmentId: AttachmentId) => ({
+        ok: true as const,
+        value: {
+          attachment: makeRef(attachmentId, {
+            mediaType: "image/png",
+            bytes: panoBytes.byteLength,
+            width: 4000,
+            height: 400,
+          }),
+          data: panoBytes,
+        },
+      })),
+    );
+
+    const panoRef = makeRef("pano-wide", {
+      mediaType: "image/png",
+      bytes: panoBytes.byteLength,
+      width: 4000,
+      height: 400,
+    });
+    await harness.cache.resolve("sess-pano" as SessionId, panoRef);
+
+    // 4000x400 (10:1) keeps height >= targetMax / 4 (120px) -> 1200x120 instead of blurry 480x48.
+    expect(bitmapOptionsLog[0]).toEqual({ resizeWidth: 1200, resizeQuality: "medium" });
+    expect(drawnSizes).toEqual([{ width: 1200, height: 120 }]);
+    expect(harness.cache.peekDimensions("sess-pano" as SessionId, panoRef)).toEqual({
+      width: 4000,
+      height: 400,
+    });
+  });
 });

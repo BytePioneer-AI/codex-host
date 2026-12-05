@@ -1,5 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
+let searchableHiddenOverride: boolean | undefined;
+
+function detectSearchableHiddenSupport(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.body !== null) return "onbeforematch" in document.body;
+  return document.documentElement !== null && "onbeforematch" in document.documentElement;
+}
+
+/**
+ * Override `isSearchableHiddenSupported()` in unit tests; pass `undefined` to restore DOM capability detection.
+ */
+export function setSearchableHiddenSupportedForTest(supported: boolean | undefined): void {
+  searchableHiddenOverride = supported;
+}
+
+/**
+ * Check whether the host engine supports `hidden="until-found"` and `beforematch` reveal.
+ */
+export function isSearchableHiddenSupported(): boolean {
+  if (searchableHiddenOverride !== undefined) return searchableHiddenOverride;
+  return detectSearchableHiddenSupport();
+}
+
 /**
  * Apply searchable hidden state without unmounting a stable subtree.
  * @param hidden - whether the subtree is currently hidden.

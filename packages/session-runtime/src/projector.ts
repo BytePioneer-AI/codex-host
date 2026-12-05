@@ -19,6 +19,8 @@ export interface HostFileChange {
   path: string;
   kind: "add" | "update" | "delete";
   unifiedDiff: string;
+  /** Exact full-diff line counts and UTF-8 bytes preserved when a snapshot diff was truncated. */
+  truncatedStats?: { added: number; removed: number; bytes: number } | undefined;
 }
 
 export type HostItem =
@@ -145,6 +147,7 @@ export function diffTexts(change: HostFileChange): {
   path: string;
   oldText: string | null;
   newText: string;
+  stats?: { added: number; removed: number; bytes: number };
 } {
   const oldLines: string[] = [];
   const newLines: string[] = [];
@@ -169,6 +172,7 @@ export function diffTexts(change: HostFileChange): {
     path: change.path,
     oldText: change.kind === "add" ? null : oldLines.join("\n"),
     newText: change.kind === "delete" ? "" : newLines.join("\n"),
+    ...(change.truncatedStats ? { stats: change.truncatedStats } : {}),
   };
 }
 

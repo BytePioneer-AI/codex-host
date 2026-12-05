@@ -29,7 +29,11 @@ import { inspectRequestPrompt } from "../contract/request-inspection.ts";
 import { inspectSystemPrompt, type SystemPromptState } from "../contract/system-prompt.ts";
 import { ConversationNodeAssembler } from "./assembler.ts";
 import { ConversationEventRegistry } from "./event-registry.ts";
-import { HistoricalImageCache, type UploadedImageCacheEntry } from "./historical-images.ts";
+import {
+  HistoricalImageCache,
+  type OriginalImageLease,
+  type UploadedImageCacheEntry,
+} from "./historical-images.ts";
 import { ConversationViewRegistry } from "./view-registry.ts";
 import { ConversationGroupRegistry } from "./group-registry.ts";
 
@@ -396,6 +400,28 @@ export class UiConversation extends Service {
    */
   peekImageUrl(sessionId: SessionId, attachment: ImageAttachmentRef): string | undefined {
     return this.images.peek(sessionId, attachment);
+  }
+
+  /**
+   * Read recorded intrinsic original dimensions (`naturalWidth`/`naturalHeight`)
+   * for a cached attachment when available.
+   */
+  peekImageDimensions(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): { readonly width: number; readonly height: number } | undefined {
+    return this.images.peekDimensions(sessionId, attachment);
+  }
+
+  /**
+   * Resolve a full-resolution original image URL on demand (for lightbox preview
+   * or queued message editing) and return a release callback for temporary URLs.
+   */
+  originalImageUrl(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): Promise<OriginalImageLease> {
+    return this.images.resolveOriginal(sessionId, attachment);
   }
 
   /**

@@ -1,10 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { ConversationPanel } from "../src/client/skeleton/ConversationPanel.tsx";
 import { shouldAutoFocusSplitPane } from "../src/client/split/context.ts";
 import { SplitPaneController } from "../src/client/split/controller.ts";
 import {
   MIN_SPLIT_PANE_WIDTH,
+  MULTI_PANE_EDGE_MAX_PX,
+  MULTI_PANE_EDGE_MIN_PX,
+  SINGLE_PANE_EDGE_MAX_PX,
+  SINGLE_PANE_EDGE_MIN_PX,
+  canExecuteSplitDrop,
   closePane,
   createInitialSplitState,
   equalizePaneWeights,
@@ -15,9 +24,11 @@ import {
   resizeAdjacentPanes,
   resolveSplitDropZone,
   selectVisiblePanes,
+  splitEdgeZoneWidth,
   syncMainSession,
   type RectLike,
 } from "../src/client/split/state.ts";
+import { THREAD_REFERENCE_MIME } from "../src/client/thread-reference.ts";
 
 const S1 = "session-1" as SessionId;
 const S2 = "session-2" as SessionId;
@@ -310,15 +321,26 @@ describe("split conversation state reducer", () => {
 
 describe("resolveSplitDropZone", () => {
   const paneRect = rect(200, 0, 1000, 800);
+  const headerRect = rect(200, 0, 1000, 52);
   const composerRect = rect(350, 640, 700, 140);
+
+  it("clamps narrow edge band width for single-pane and multi-pane layouts", () => {
+    expect(splitEdgeZoneWidth(400, 1)).toBe(SINGLE_PANE_EDGE_MIN_PX);
+    expect(splitEdgeZoneWidth(750, 1)).toBeCloseTo(120, 5);
+    expect(splitEdgeZoneWidth(1400, 1)).toBe(SINGLE_PANE_EDGE_MAX_PX);
+
+    expect(splitEdgeZoneWidth(400, 2)).toBe(MULTI_PANE_EDGE_MIN_PX);
+    expect(splitEdgeZoneWidth(600, 2)).toBeCloseTo(96, 5);
+    expect(splitEdgeZoneWidth(1200, 2)).toBe(MULTI_PANE_EDGE_MAX_PX);
+  });
 
   it("excludes drops inside the Composer so drag-to-reference runs untouched", () => {
     expect(
       resolveSplitDropZone({
-        clientX: 600,
+        clientX: 1180,
         clientY: 700,
         paneRect,
-        composerRect,
+        composerRect: rect(350, 640, 850, 140),
         targetPaneId: "pane-1",
         paneCount: 1,
         maxPanes: 2,
@@ -327,7 +349,7 @@ describe("resolveSplitDropZone", () => {
 
     expect(
       resolveSplitDropZone({
-        clientX: 250,
+        clientX: 1150,
         clientY: 200,
         paneRect,
         composerRect: null,
@@ -339,94 +361,538 @@ describe("resolveSplitDropZone", () => {
     ).toBeNull();
   });
 
-  it("resolves left 35% vs right/center-right in single-pane mode", () => {
+  it("keeps single-pane center, left edge, and header as null (reference/sidebar safe) and triggers split-right only in the right narrow band", () => {
+    // 1px inside left edge (right beside sidebar) must NEVER trigger split.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 340,
+        clientX: 201,
         clientY: 300,
         paneRect,
         composerRect,
+        headerRect,
         targetPaneId: "pane-1",
         paneCount: 1,
         maxPanes: 2,
+        isFirstPane: true,
       }),
-    ).toEqual({ targetPaneId: "pane-1", intent: "split-left" });
+    ).toBeNull();
 
+    // Center transcript returns null so ThreadReferenceDropTarget owns it.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 500,
+        clientX: 700,
         clientY: 300,
         paneRect,
         composerRect,
+        headerRect,
         targetPaneId: "pane-1",
         paneCount: 1,
         maxPanes: 2,
+        isFirstPane: true,
+      }),
+    ).toBeNull();
+
+    // Just outside right narrow band (1000px * 0.16 = 160 -> clamped to 148px -> starts at 1052px).
+    expect(
+      resolveSplitDropZone({
+        clientX: 1050,
+        clientY: 300,
+        paneRect,
+        composerRect,
+        headerRect,
+        targetPaneId: "pane-1",
+        paneCount: 1,
+        maxPanes: 2,
+        isFirstPane: true,
+      }),
+    ).toBeNull();
+
+    // Header in single pane returns null even near right corner controls.
+    expect(
+      resolveSplitDropZone({
+        clientX: 1150,
+        clientY: 24,
+        paneRect,
+        composerRect,
+        headerRect,
+        targetPaneId: "pane-1",
+        paneCount: 1,
+        maxPanes: 2,
+        isFirstPane: true,
+      }),
+    ).toBeNull();
+
+    // Inside right narrow band below header triggers split-right.
+    expect(
+      resolveSplitDropZone({
+        clientX: 1100,
+        clientY: 300,
+        paneRect,
+        composerRect,
+        headerRect,
+        targetPaneId: "pane-1",
+        paneCount: 1,
+        maxPanes: 2,
+        isFirstPane: true,
       }),
     ).toEqual({ targetPaneId: "pane-1", intent: "split-right" });
   });
 
-  it("resolves left 35%, center 30% replace, and right 35% when already split below cap", () => {
+  it("handles multi-pane below cap: protects first-pane left edge, allows non-first left/right bands, header replace, and returns center body to reference", () => {
+    const firstPane = rect(200, 0, 500, 800);
+    const firstHeader = rect(200, 0, 500, 52);
+    const secondPane = rect(700, 0, 500, 800);
+    const secondHeader = rect(700, 0, 500, 52);
+
+    // First pane left edge never triggers split-left.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 200,
+        clientX: 210,
         clientY: 300,
-        paneRect,
-        composerRect,
+        paneRect: firstPane,
+        composerRect: null,
+        headerRect: firstHeader,
+        targetPaneId: "pane-1",
+        paneCount: 2,
+        maxPanes: 3,
+        isFirstPane: true,
+      }),
+    ).toBeNull();
+
+    // First pane right narrow band triggers split-right.
+    expect(
+      resolveSplitDropZone({
+        clientX: 660,
+        clientY: 300,
+        paneRect: firstPane,
+        composerRect: null,
+        headerRect: firstHeader,
+        targetPaneId: "pane-1",
+        paneCount: 2,
+        maxPanes: 3,
+        isFirstPane: true,
+      }),
+    ).toEqual({ targetPaneId: "pane-1", intent: "split-right" });
+
+    // Non-first pane left narrow band (500 * 0.16 = 80px) triggers split-left.
+    expect(
+      resolveSplitDropZone({
+        clientX: 740,
+        clientY: 300,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
         targetPaneId: "pane-2",
         paneCount: 2,
         maxPanes: 3,
+        isFirstPane: false,
       }),
     ).toEqual({ targetPaneId: "pane-2", intent: "split-left" });
 
+    // Non-first pane center body returns null (returns to reference drop!).
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 500,
+        clientX: 950,
         clientY: 300,
-        paneRect,
-        composerRect,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
         targetPaneId: "pane-2",
         paneCount: 2,
         maxPanes: 3,
+        isFirstPane: false,
       }),
-    ).toEqual({ targetPaneId: "pane-2", intent: "replace" });
+    ).toBeNull();
 
+    // Non-first pane right narrow band triggers split-right.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 800,
+        clientX: 1160,
         clientY: 300,
-        paneRect,
-        composerRect,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
         targetPaneId: "pane-2",
         paneCount: 2,
         maxPanes: 3,
+        isFirstPane: false,
       }),
     ).toEqual({ targetPaneId: "pane-2", intent: "split-right" });
-  });
 
-  it("falls back to replace at maxPanes cap and returns null on narrow single-pane viewports", () => {
+    // Multi-pane Header triggers replace.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 100,
+        clientX: 950,
+        clientY: 24,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
+        targetPaneId: "pane-2",
+        paneCount: 2,
+        maxPanes: 3,
+        isFirstPane: false,
+      }),
+    ).toEqual({ targetPaneId: "pane-2", intent: "replace" });
+  });
+
+  it("at maxPanes cap replaces only on Header or right narrow band and keeps center body for reference", () => {
+    const secondPane = rect(700, 0, 500, 800);
+    const secondHeader = rect(700, 0, 500, 52);
+
+    // Center body still returns null for reference drop.
+    expect(
+      resolveSplitDropZone({
+        clientX: 950,
         clientY: 300,
-        paneRect,
-        composerRect,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
         targetPaneId: "pane-2",
         paneCount: 2,
         maxPanes: 2,
+        isFirstPane: false,
+      }),
+    ).toBeNull();
+
+    // Header replaces.
+    expect(
+      resolveSplitDropZone({
+        clientX: 950,
+        clientY: 24,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
+        targetPaneId: "pane-2",
+        paneCount: 2,
+        maxPanes: 2,
+        isFirstPane: false,
       }),
     ).toEqual({ targetPaneId: "pane-2", intent: "replace" });
 
+    // Right narrow band replaces.
     expect(
       resolveSplitDropZone({
-        clientX: 200 + 500,
+        clientX: 1170,
+        clientY: 300,
+        paneRect: secondPane,
+        composerRect: null,
+        headerRect: secondHeader,
+        targetPaneId: "pane-2",
+        paneCount: 2,
+        maxPanes: 2,
+        isFirstPane: false,
+      }),
+    ).toEqual({ targetPaneId: "pane-2", intent: "replace" });
+
+    // Narrow single-pane viewport returns null everywhere.
+    expect(
+      resolveSplitDropZone({
+        clientX: 1170,
         clientY: 300,
         paneRect,
         composerRect,
+        headerRect,
         targetPaneId: "pane-1",
         paneCount: 1,
         maxPanes: 1,
+        isFirstPane: true,
       }),
     ).toBeNull();
+  });
+});
+
+describe("canExecuteSplitDrop", () => {
+  it("rejects lying previews on blank/hero single panes, same-session drops, and no-op reorders", () => {
+    const emptySingle = createInitialSplitState(undefined);
+    expect(
+      canExecuteSplitDrop(emptySingle, {
+        sessionId: S2,
+        targetPaneId: "pane-1",
+        intent: "split-right",
+        maxPanes: 2,
+      }),
+    ).toBe(false);
+
+    const blankSingle = createInitialSplitState(S1);
+    expect(
+      canExecuteSplitDrop(blankSingle, {
+        sessionId: S2,
+        targetPaneId: "pane-1",
+        intent: "split-right",
+        maxPanes: 2,
+        isTargetBlank: true,
+      }),
+    ).toBe(false);
+
+    // Same session in single pane -> false.
+    expect(
+      canExecuteSplitDrop(blankSingle, {
+        sessionId: S1,
+        targetPaneId: "pane-1",
+        intent: "split-right",
+        maxPanes: 2,
+        isTargetBlank: false,
+      }),
+    ).toBe(false);
+
+    // Different active session in non-blank single pane -> true.
+    expect(
+      canExecuteSplitDrop(blankSingle, {
+        sessionId: S2,
+        targetPaneId: "pane-1",
+        intent: "split-right",
+        maxPanes: 2,
+        isTargetBlank: false,
+      }),
+    ).toBe(true);
+
+    // Multi-pane [S1, S2]:
+    const twoPanes = openInSplit(blankSingle, {
+      sessionId: S2,
+      targetPaneId: "pane-1",
+      intent: "split-right",
+      maxPanes: 3,
+    });
+    // Dropping S2 on its own pane -> false.
+    expect(
+      canExecuteSplitDrop(twoPanes, {
+        sessionId: S2,
+        targetPaneId: "pane-2",
+        intent: "split-right",
+        maxPanes: 3,
+      }),
+    ).toBe(false);
+    // Dropping already-open S1 onto pane-2 header (replace) would not replace pane-2 -> false.
+    expect(
+      canExecuteSplitDrop(twoPanes, {
+        sessionId: S1,
+        targetPaneId: "pane-2",
+        intent: "replace",
+        maxPanes: 3,
+      }),
+    ).toBe(false);
+    // Dropping already-open S1 onto pane-2 left edge keeps order [S1, S2] (no-op) -> false.
+    expect(
+      canExecuteSplitDrop(twoPanes, {
+        sessionId: S1,
+        targetPaneId: "pane-2",
+        intent: "split-left",
+        maxPanes: 3,
+      }),
+    ).toBe(false);
+    // Dropping already-open S1 onto pane-2 right edge reorders to [S2, S1] -> true.
+    expect(
+      canExecuteSplitDrop(twoPanes, {
+        sessionId: S1,
+        targetPaneId: "pane-2",
+        intent: "split-right",
+        maxPanes: 3,
+      }),
+    ).toBe(true);
+    // Dropping new session S3 onto pane-2 header -> true.
+    expect(
+      canExecuteSplitDrop(twoPanes, {
+        sessionId: S3,
+        targetPaneId: "pane-2",
+        intent: "replace",
+        maxPanes: 3,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("ConversationPanel drag non-interception and edge affordance", () => {
+  let root: Root | null = null;
+  let dom: JSDOM | null = null;
+
+  afterEach(() => {
+    if (root !== null) {
+      act(() => {
+        root!.unmount();
+      });
+      root = null;
+    }
+    dom?.window.close();
+    dom = null;
+    vi.unstubAllGlobals();
+  });
+
+  function mountPanel(options: { readonly paneSessionId: SessionId; readonly blank?: boolean }) {
+    dom = new JSDOM("<!doctype html><html><body><div id='host'></div></body></html>", {
+      url: "http://localhost",
+    });
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("Element", dom.window.Element);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("Node", dom.window.Node);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(dom.window, "innerWidth", { value: 1200, configurable: true });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const openInSplitSpy = vi.fn();
+    const sessionsById = {
+      [S1]: {
+        id: S1,
+        displayTitle: "Session One",
+        title: "Session One",
+        blank: options.blank === true,
+        retainedBy: { mainView: 1 },
+        projectionValues: { threadReference: { hostId: "local", threadId: S1 } },
+      },
+      [S2]: {
+        id: S2,
+        displayTitle: "Session Two",
+        title: "Session Two",
+        blank: false,
+        retainedBy: {},
+        projectionValues: { threadReference: { hostId: "local", threadId: S2 } },
+      },
+    };
+    const workspaceSnapshot = {
+      focusedPaneId: "pane-1",
+      panes: [
+        {
+          id: "pane-1",
+          sessionId: options.paneSessionId,
+          weight: 1,
+          focused: true,
+          reference: undefined,
+        },
+      ],
+    };
+
+    const host = dom.window.document.getElementById("host")!;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(ConversationPanel as never, {
+          SessionProvider: ({ children }: { children: unknown }) => children,
+          renderSlot: () =>
+            createElement(
+              "div",
+              { "data-phase": options.blank ? "hero" : "active" },
+              createElement("header", { "data-conversation-header": "" }),
+              createElement("div", { "data-conversation-content": "" }),
+            ),
+          useSessions: (selector: (list: unknown) => unknown) => selector({ byId: sessionsById }),
+          useWorkspaces: (selector: (list: unknown) => unknown) =>
+            selector({ archivedSessionIds: [] }),
+          useSplitWorkspace: (selector: (snap: unknown) => unknown) => selector(workspaceSnapshot),
+          splitActions: {
+            focusPane: vi.fn(),
+            openInSplit: openInSplitSpy,
+            closePane: vi.fn(),
+            resizeAdjacent: vi.fn(),
+            equalizeWeights: vi.fn(),
+            setMaxPanes: vi.fn(),
+            mountReference: () => () => {},
+            isReferenceAlive: () => true,
+          },
+          t: (key: string) => key,
+        }),
+      );
+    });
+
+    const workspaceEl = host.querySelector<HTMLElement>("[data-split-workspace]")!;
+    Object.defineProperty(workspaceEl, "clientWidth", { value: 1000, configurable: true });
+    const paneEl = host.querySelector<HTMLElement>("[data-split-pane-id='pane-1']")!;
+    paneEl.getBoundingClientRect = () => rect(200, 0, 1000, 800) as DOMRect;
+    const headerEl = host.querySelector<HTMLElement>("[data-conversation-header]")!;
+    headerEl.getBoundingClientRect = () => rect(200, 0, 1000, 50) as DOMRect;
+
+    return { dom, host, paneEl, openInSplitSpy };
+  }
+
+  function dispatchThreadDrag(
+    domInstance: JSDOM,
+    target: EventTarget,
+    type: "dragover" | "drop",
+    clientX: number,
+    clientY: number,
+    sessionId: SessionId,
+  ) {
+    const payload = JSON.stringify({
+      threadId: sessionId,
+      hostId: "local",
+      title: "Dragged Session",
+    });
+    const dataTransfer = {
+      types: [THREAD_REFERENCE_MIME],
+      dropEffect: "move",
+      getData: (mime: string) => (mime === THREAD_REFERENCE_MIME ? payload : ""),
+    };
+    const event = new domInstance.window.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperties(event, {
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+      dataTransfer: { value: dataTransfer },
+    });
+    target.dispatchEvent(event);
+    return { event, dataTransfer };
+  }
+
+  it("does not preventDefault or mutate dropEffect in center/left zones, and activates split preview only in the right narrow band", () => {
+    const { dom: domInstance, host, paneEl } = mountPanel({ paneSessionId: S1, blank: false });
+    const bodyEl = host.querySelector<HTMLElement>("[data-conversation-content]")!;
+
+    // 1px inside left edge (sidebar slip): must NOT intercept or alter dropEffect.
+    let leftResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      leftResult = dispatchThreadDrag(domInstance, bodyEl, "dragover", 201, 300, S2);
+    });
+    expect(leftResult.event.defaultPrevented).toBe(false);
+    expect(leftResult.dataTransfer.dropEffect).toBe("move");
+    expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
+    expect(host.querySelector("[data-split-edge-hint='right']")).not.toBeNull();
+
+    // Center transcript: must NOT intercept (leaves event for ThreadReferenceDropTarget).
+    let centerResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      centerResult = dispatchThreadDrag(domInstance, bodyEl, "dragover", 700, 300, S2);
+    });
+    expect(centerResult.event.defaultPrevented).toBe(false);
+    expect(centerResult.dataTransfer.dropEffect).toBe("move");
+    expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
+    expect(host.querySelector("[data-split-edge-hint='right']")).not.toBeNull();
+
+    // Right narrow band: intercepts, sets dropEffect = "copy", shows split-right preview, hides edge hint.
+    let rightResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      rightResult = dispatchThreadDrag(domInstance, paneEl, "dragover", 1120, 300, S2);
+    });
+    expect(rightResult.event.defaultPrevented).toBe(true);
+    expect(rightResult.dataTransfer.dropEffect).toBe("copy");
+    expect(host.querySelector("[data-split-drop-preview='split-right']")).not.toBeNull();
+    expect(host.querySelector("[data-split-edge-hint]")).toBeNull();
+
+    // Same already-open session (S1) over right narrow band: must NOT show lying preview or intercept.
+    let selfResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      selfResult = dispatchThreadDrag(domInstance, paneEl, "dragover", 1120, 300, S1);
+    });
+    expect(selfResult.event.defaultPrevented).toBe(false);
+    expect(selfResult.dataTransfer.dropEffect).toBe("move");
+    expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
+    expect(host.querySelector("[data-split-edge-hint]")).toBeNull();
+  });
+
+  it("never shows a lying split preview on a blank/hero single pane", () => {
+    const { dom: domInstance, host, paneEl } = mountPanel({ paneSessionId: S1, blank: true });
+    let result!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      result = dispatchThreadDrag(domInstance, paneEl, "dragover", 1120, 300, S2);
+    });
+    expect(result.event.defaultPrevented).toBe(false);
+    expect(result.dataTransfer.dropEffect).toBe("move");
+    expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
+    expect(host.querySelector("[data-split-edge-hint]")).toBeNull();
   });
 });
 

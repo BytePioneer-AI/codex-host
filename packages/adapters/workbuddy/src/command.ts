@@ -260,7 +260,7 @@ export function resolveWorkBuddyLaunch(
       (!hasExplicitCliProduct &&
         (platform === "linux" ||
           (platform === "win32" &&
-            /^(?:WorkBuddy(?:-app)?|WorkBuddy AI|WorkBuddyAI)\.exe$/iu.test(
+            /^(?:WorkBuddy(?:-app)?|WorkBuddy AI|WorkBuddyAI(?:-app)?)\.exe$/iu.test(
               targetPath(platform).basename(explicitExecutable),
             )) ||
           (platform === "darwin" &&

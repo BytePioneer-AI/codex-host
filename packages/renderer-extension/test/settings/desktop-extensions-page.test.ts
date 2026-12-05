@@ -1681,12 +1681,16 @@ describe("Unified Host extensions settings page", () => {
         featuredOrder: 0,
       }),
       makeCatalogEntry({
+        id: "web-only-community",
+        targets: ["web"],
+        apis: { web: 1 },
+        downloads: 700,
+      }),
+      makeCatalogEntry({
         id: "web-theme-with-page",
         targets: ["desktop", "web"],
         apis: { page: 1, web: 1 },
         categories: ["appearance"],
-        featured: true,
-        featuredOrder: 0,
         downloads: 800,
       }),
       makeCatalogEntry({ id: "feat-1", featured: true, featuredOrder: 1, downloads: 500 }),
@@ -1735,7 +1739,7 @@ describe("Unified Host extensions settings page", () => {
       ).toBe(true),
     );
 
-    // Featured excludes desktop-incompatible entries and preserves all compatible explicit featured items.
+    // Featured preserves all explicit featured items regardless of host compatibility.
     const featuredSection = must(
       descendants(mounted.content).find((el) => el.dataset.marketSection === "featured"),
     );
@@ -1743,7 +1747,7 @@ describe("Unified Host extensions settings page", () => {
       descendants(featuredSection)
         .filter((el) => el.tagName === "article")
         .map((el) => el.dataset.extensionId),
-    ).toEqual(["feat-1", "feat-2", "feat-3", "feat-4"]);
+    ).toEqual(["feat-web-only", "feat-1", "feat-2", "feat-3", "feat-4"]);
 
     const communityIds = () => {
       const community = must(
@@ -1760,10 +1764,10 @@ describe("Unified Host extensions settings page", () => {
     expect(defaultCommunity.indexOf("fresh-tabs")).toBeLessThan(
       defaultCommunity.indexOf("legacy-most-downloads"),
     );
-    expect(defaultCommunity.slice(-2)).toEqual(["web-theme-with-page", "feat-web-only"]);
+    expect(defaultCommunity.slice(-2)).toEqual(["web-theme-with-page", "web-only-community"]);
 
     // Cross-platform page Web theme is demoted in ranking but NOT mislabeled as "仅 Web 端";
-    // pure Web-only entry keeps its "仅 Web 端" badge.
+    // pure Web-only entry keeps its "仅 Web 端" badge even inside Featured.
     const webThemeCard = must(
       descendants(mounted.content).find(
         (el) => el.tagName === "article" && el.dataset.extensionId === "web-theme-with-page",

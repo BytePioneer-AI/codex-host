@@ -218,3 +218,71 @@ test("plays a 43MB sent video outside the workspace and downloads another file t
   assert.match(saved.headers.get("content-disposition") ?? "", /^attachment;/u);
   assert.equal(await saved.text(), "PK\u0003\u0004zip");
 });
+
+test("warms uncached local session workspaces on demand for media, download, and download-ticket HTTP routes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-workspace-cold-http-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const clipBytes = Buffer.from("cold-mp4-bytes");
+  const docBytes = Buffer.from("cold-doc-bytes");
+  writeFileSync(join(root, "clip.mp4"), clipBytes);
+  writeFileSync(join(root, "doc.txt"), docBytes);
+
+  const host = new FakeChHost();
+  host.add("cold-media-thread", root);
+  host.add("cold-download-thread", root);
+  host.add("cold-ticket-thread", root);
+  const debug = await startFakeChDebugger(host);
+  t.after(() => debug.close());
+
+  const url = new URL(
+    await startServer(
+      t,
+      resolve(import.meta.dirname, ".."),
+      ["--import", "tsx", "src/main.ts"],
+      ["--ch-cdp", debug.endpoint],
+      { authenticated: true },
+    ),
+  );
+  const headers = { authorization: `Bearer ${url.searchParams.get("token")}` };
+
+  // Deliberately skip session/list to simulate a cold reload opening a hidden group member's files.
+  const mediaRes = await fetch(
+    new URL(
+      `/api/workspace-file/media?${new URLSearchParams({ sessionId: "cold-media-thread", path: "clip.mp4" })}`,
+      url,
+    ),
+    { headers },
+  );
+  assert.equal(mediaRes.status, 200);
+  assert.equal(mediaRes.headers.get("content-type"), "video/mp4");
+  assert.deepEqual(Buffer.from(await mediaRes.arrayBuffer()), clipBytes);
+
+  const downloadRes = await fetch(
+    new URL(
+      `/api/workspace-file/download?${new URLSearchParams({ sessionId: "cold-download-thread", path: "doc.txt" })}`,
+      url,
+    ),
+    { headers },
+  );
+  assert.equal(downloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await downloadRes.arrayBuffer()), docBytes);
+
+  const ticketRes = await fetch(new URL("/api/workspace-file/download-ticket", url), {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json", origin: url.origin },
+    body: JSON.stringify({ sessionId: "cold-ticket-thread", path: "doc.txt" }),
+  });
+  assert.equal(ticketRes.status, 200);
+  const ticketPayload = (await ticketRes.json()) as { ticket: string; name: string; size: number };
+  assert.equal(ticketPayload.name, "doc.txt");
+  assert.equal(ticketPayload.size, docBytes.length);
+
+  const ticketDownloadRes = await fetch(
+    new URL(
+      `/api/workspace-file/download?${new URLSearchParams({ ticket: ticketPayload.ticket })}`,
+      url,
+    ),
+  );
+  assert.equal(ticketDownloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await ticketDownloadRes.arrayBuffer()), docBytes);
+});

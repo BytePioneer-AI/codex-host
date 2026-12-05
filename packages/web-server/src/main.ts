@@ -759,6 +759,26 @@ async function readBody(
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const resolveLocalWorkspaceRoot = async (
+  response: ServerResponse,
+  sessionId: string,
+): Promise<string | undefined> => {
+  if (!sessionId) return undefined;
+  const cached = sessions.fileWorkspaceRoot(sessionId);
+  if (cached !== undefined) return cached;
+  const abort = new AbortController();
+  const abortOnClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", abortOnClose);
+  try {
+    await sessions.ensureLocalWorkspaceRoot(sessionId, abort.signal).catch(() => {});
+  } finally {
+    response.off("close", abortOnClose);
+  }
+  return sessions.fileWorkspaceRoot(sessionId);
+};
+
 const server = createWebServer((request, response) => {
   const url = request.url ?? "/";
   const pathname = url.split("?")[0] ?? "/";
@@ -785,7 +805,7 @@ const server = createWebServer((request, response) => {
           request,
           response,
           requestUrl,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           grant,
           remoteWorkspaceFiles,
         );
@@ -812,19 +832,11 @@ const server = createWebServer((request, response) => {
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
-      const downloadUrl = new URL(url, "http://localhost");
-      const downloadSessionId = downloadUrl.searchParams.get("sessionId") ?? "";
-      if (downloadSessionId && sessions.fileWorkspaceRoot(downloadSessionId) === undefined) {
-        const abort = new AbortController();
-        request.once("close", () => abort.abort());
-        await sessions.ensureLocalWorkspaceRoot(downloadSessionId, abort.signal).catch(() => {});
-        if (response.destroyed) return;
-      }
       await downloadWorkspaceFile(
         request,
         response,
-        downloadUrl,
-        (id) => sessions.fileWorkspaceRoot(id),
+        new URL(url, "http://localhost"),
+        (id) => resolveLocalWorkspaceRoot(response, id),
         undefined,
         remoteWorkspaceFiles,
       );
@@ -834,16 +846,8 @@ const server = createWebServer((request, response) => {
       (pathname === "/api/workspace-file/media" || pathname === "/api/workspace-file/video") &&
       (request.method === "GET" || request.method === "HEAD")
     ) {
-      const mediaUrl = new URL(url, "http://localhost");
-      const mediaSessionId = mediaUrl.searchParams.get("sessionId") ?? "";
-      if (mediaSessionId && sessions.fileWorkspaceRoot(mediaSessionId) === undefined) {
-        const abort = new AbortController();
-        request.once("close", () => abort.abort());
-        await sessions.ensureLocalWorkspaceRoot(mediaSessionId, abort.signal).catch(() => {});
-        if (response.destroyed) return;
-      }
-      await serveWorkspaceMedia(request, response, mediaUrl, (id) =>
-        sessions.fileWorkspaceRoot(id),
+      await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
+        resolveLocalWorkspaceRoot(response, id),
       );
       return;
     }
@@ -1060,7 +1064,7 @@ const server = createWebServer((request, response) => {
         await issueWorkspaceDownloadTicket(
           response,
           body,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           downloadTickets,
           requestAuth?.credential,
           remoteWorkspaceFiles,

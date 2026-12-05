@@ -141,7 +141,7 @@ function normalizePathKey(p: string): string {
 }
 
 async function resolveCeilingSet(env?: NodeJS.ProcessEnv): Promise<Set<string>> {
-  const raw = env?.GIT_CEILING_DIRECTORIES ?? process.env.GIT_CEILING_DIRECTORIES;
+  const raw = env !== undefined ? env.GIT_CEILING_DIRECTORIES : process.env.GIT_CEILING_DIRECTORIES;
   const ceilings = new Set<string>();
   if (!raw) return ceilings;
   for (const entry of raw.split(path.delimiter)) {
@@ -153,17 +153,49 @@ async function resolveCeilingSet(env?: NodeJS.ProcessEnv): Promise<Set<string>> 
   return ceilings;
 }
 
+function parseGitEnvBool(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === "" ||
+    normalized === "0" ||
+    normalized === "false" ||
+    normalized === "no" ||
+    normalized === "off"
+  ) {
+    return false;
+  }
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  const numeric = Number(normalized);
+  return Number.isInteger(numeric) && numeric !== 0;
+}
+
 /**
- * Walk `cwd` and its ancestors up to (but excluding) any Git ceiling directory to detect an
- * existing `.git` entry whose discovery failed (e.g., corrupted gitfile, unreadable `.git`,
- * or dubious ownership), so auto-init never creates a nested repository inside a broken parent.
+ * Walk `cwd` and its ancestors up to (but excluding) any Git ceiling directory or filesystem
+ * mount boundary (unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is enabled) to detect an existing
+ * `.git` entry whose discovery failed (e.g., corrupted gitfile, unreadable `.git`, or dubious
+ * ownership), so auto-init never creates a nested repository inside a broken parent.
  */
-async function findEnclosingDotGit(
+export async function findEnclosingDotGit(
   cwd: string,
   env?: NodeJS.ProcessEnv,
+  statDir: (dir: string) => Promise<{ dev: number | bigint }> = stat,
 ): Promise<string | undefined> {
   const ceilings = await resolveCeilingSet(env);
+  const acrossFilesystem = parseGitEnvBool(
+    env !== undefined
+      ? env.GIT_DISCOVERY_ACROSS_FILESYSTEM
+      : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM,
+  );
   let current = await realpath(cwd).catch(() => path.resolve(cwd));
+  const initialDev = acrossFilesystem
+    ? undefined
+    : await statDir(current).then(
+        (info) => info.dev,
+        () => undefined,
+      );
   for (;;) {
     if (await exists(path.join(current, ".git"))) {
       return current;
@@ -171,6 +203,14 @@ async function findEnclosingDotGit(
     const parent = path.dirname(current);
     if (parent === current) return undefined;
     if (ceilings.has(normalizePathKey(parent))) return undefined;
+    if (!acrossFilesystem) {
+      if (initialDev === undefined) return undefined;
+      const parentDev = await statDir(parent).then(
+        (info) => info.dev,
+        () => undefined,
+      );
+      if (parentDev === undefined || parentDev !== initialDev) return undefined;
+    }
     current = parent;
   }
 }

@@ -52,6 +52,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { findEnclosingDotGit } from "../src/delegation-worktree.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   createFixture,
@@ -2969,6 +2970,47 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
       else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
     }
+
+    // Respect filesystem mount boundaries (device ID changes) unless GIT_DISCOVERY_ACROSS_FILESYSTEM is enabled.
+    const mountedChildDir = path.join(brokenDir, "volume", "app");
+    mkdirSync(mountedChildDir, { recursive: true });
+    const mountPrefix = path.join(brokenDir, "volume");
+    const crossDeviceStat = async (dir: string) => ({
+      dev: dir === mountPrefix || dir.startsWith(`${mountPrefix}${path.sep}`) ? 2 : 1,
+    });
+    expect(await findEnclosingDotGit(mountedChildDir, {}, crossDeviceStat)).toBeUndefined();
+    expect(
+      await findEnclosingDotGit(
+        mountedChildDir,
+        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "0" },
+        crossDeviceStat,
+      ),
+    ).toBeUndefined();
+    expect(
+      await findEnclosingDotGit(
+        mountedChildDir,
+        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "false" },
+        crossDeviceStat,
+      ),
+    ).toBeUndefined();
+    expect(
+      await findEnclosingDotGit(
+        mountedChildDir,
+        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" },
+        crossDeviceStat,
+      ),
+    ).toBe(brokenDir);
+    expect(
+      await findEnclosingDotGit(
+        mountedChildDir,
+        { GIT_DISCOVERY_ACROSS_FILESYSTEM: "true" },
+        crossDeviceStat,
+      ),
+    ).toBe(brokenDir);
+    // Same-filesystem ancestor detection remains active without GIT_DISCOVERY_ACROSS_FILESYSTEM.
+    expect(await findEnclosingDotGit(mountedChildDir, {}, async () => ({ dev: 1 }))).toBe(
+      brokenDir,
+    );
 
     // Missing directory must not be created automatically.
     const missingDir = path.join(baseTmp, "does-not-exist");

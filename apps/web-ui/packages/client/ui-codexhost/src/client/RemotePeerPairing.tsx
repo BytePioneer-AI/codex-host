@@ -1,21 +1,37 @@
 /** Mutual pairing helpers, result feedback banner, and one-click mesh sync modal. */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Modal, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconLoadingOutlineRegular,
+  Modal,
+  SelectField,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   resolveRemotePeerColor,
+  type RemotePeerBroadcastMode,
   type RemotePeerPairingReport,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
+  type RemotePeerShareOriginKind,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { accessTokenApi, remotePeersApi } from "./api.ts";
-import { BidirectionalIcon, CheckMarkIcon, CloseIcon } from "./RemoteHostIcon.tsx";
+import {
+  BidirectionalIcon,
+  CheckMarkIcon,
+  CloseIcon,
+  detectFallbackHostPlatform,
+  LockIcon,
+  PlatformOsIcon,
+} from "./RemoteHostIcon.tsx";
+import { SyncMeshTopology } from "./SyncMeshTopology.tsx";
 import {
   isSshPeer,
   type RemotePeerSummaryWithSsh,
   type RemotePeerTransportKindWithSsh,
 } from "./ssh-peer-contracts.ts";
+import type { TopologyNodeId } from "./topology-geometry.ts";
 import css from "./RemotePeersPanel.module.css";
 
 export type RemotePeersTranslate = PropsLocale<"codexhostImport">["t"];
@@ -40,7 +56,7 @@ const SHAREABLE_KIND_ORDER = [
   "lan",
 ] as const;
 
-export type ShareableSelfOriginKind = (typeof SHAREABLE_KIND_ORDER)[number];
+export type ShareableSelfOriginKind = RemotePeerShareOriginKind;
 
 export interface ShareableSelfOrigin {
   origin: string;
@@ -48,13 +64,35 @@ export interface ShareableSelfOrigin {
   hostLabel: string;
 }
 
-const SELF_KIND_LABEL: Record<ShareableSelfOriginKind, Parameters<Translate>[0]> = {
+type ShareableOriginOption = Omit<ShareableSelfOrigin, "kind"> & {
+  kind: ShareableSelfOriginKind | "tailscale";
+};
+
+const ORIGIN_KIND_LABEL: Record<
+  Exclude<ShareableOriginOption["kind"], "relay">,
+  Parameters<Translate>[0]
+> = {
   public: "remotePeers.pairing.selfKind.public",
-  relay: "remotePeers.pairing.selfKind.relay",
   "tailscale-funnel": "remotePeers.pairing.selfKind.tailscaleFunnel",
   "tailscale-https": "remotePeers.pairing.selfKind.tailscaleHttps",
   lan: "remotePeers.pairing.selfKind.lan",
+  tailscale: "remotePeers.transport.tailscale",
 };
+
+function tryParseUrl(origin: string): URL | undefined {
+  try {
+    return new URL(origin);
+  } catch {
+    return undefined;
+  }
+}
+
+function shareOriginKindLabel(option: ShareableOriginOption): Parameters<Translate>[0] {
+  if (option.kind !== "relay") return ORIGIN_KIND_LABEL[option.kind];
+  return tryParseUrl(option.origin)?.hostname.endsWith(".r.chost.dev")
+    ? "remotePeers.pairing.selfKind.officialRelay"
+    : "remotePeers.pairing.selfKind.customRelay";
+}
 
 const PAIRING_STATUS_LABEL: Record<RemotePeerPairingStatus, Parameters<Translate>[0]> = {
   added: "remotePeers.pairing.status.added",
@@ -91,12 +129,7 @@ export function extractShareableSelfOrigins(
 }
 
 export function isMeshEligiblePeer(peer: RemotePeerSummaryWithSsh): boolean {
-  return (
-    peer.enabled &&
-    peer.state === "connected" &&
-    !isSshPeer(peer) &&
-    peer.supportsPeerPairing !== false
-  );
+  return peer.enabled && peer.state === "connected" && peer.supportsPeerPairing !== false;
 }
 
 export interface SelfShareOriginsState {
@@ -133,17 +166,53 @@ export function useShareableSelfOrigins(): SelfShareOriginsState {
   return state;
 }
 
+function peerShareOptions(peer: RemotePeerSummaryWithSsh): ShareableOriginOption[] {
+  const options = new Map<string, ShareableOriginOption>();
+  for (const { origin, kind } of peer.shareOrigins ?? []) {
+    const parsed = tryParseUrl(origin);
+    if (!parsed || options.has(origin)) continue;
+    options.set(origin, { origin, kind, hostLabel: parsed.host });
+  }
+  if (!isSshPeer(peer) && !options.has(peer.origin)) {
+    const parsed = tryParseUrl(peer.origin);
+    if (parsed) {
+      const { transportKind } = peer;
+      options.set(peer.origin, {
+        origin: peer.origin,
+        kind: transportKind === "ssh" || transportKind === "custom" ? "public" : transportKind,
+        hostLabel: parsed.host,
+      });
+    }
+  }
+  return [...options.values()];
+}
+
 export function SelfOriginPicker({
-  origins,
-  value,
-  onChange,
-  disabled,
   t,
+  ...props
 }: {
   origins: readonly ShareableSelfOrigin[];
   value: string | undefined;
   onChange: (origin: string) => void;
   disabled?: boolean;
+  t: Translate;
+}): ReactNode {
+  return <ShareOriginPicker {...props} label={t("remotePeers.pairing.selfAddress")} t={t} />;
+}
+
+function ShareOriginPicker({
+  origins,
+  value,
+  onChange,
+  disabled,
+  label,
+  t,
+}: {
+  origins: readonly ShareableOriginOption[];
+  value: string | undefined;
+  onChange: (origin: string) => void;
+  disabled?: boolean;
+  label?: string;
   t: Translate;
 }): ReactNode {
   const selectId = useId();
@@ -152,35 +221,42 @@ export function SelfOriginPicker({
   if (active === undefined) return null;
 
   if (origins.length === 1) {
-    return (
+    const address = (
+      <span className={css.selfOriginValue} title={active.origin}>
+        <span className={css.selfOriginKind}>{t(shareOriginKindLabel(active))}</span>
+        <span className={css.selfOriginHost}>{active.hostLabel}</span>
+      </span>
+    );
+    return label === undefined ? (
+      address
+    ) : (
       <div className={css.selfOriginRow}>
-        <span className={css.selfOriginLabel}>{t("remotePeers.pairing.selfAddress")}</span>
-        <span className={css.selfOriginValue} title={active.origin}>
-          <span className={css.selfOriginKind}>{t(SELF_KIND_LABEL[active.kind])}</span>
-          <span className={css.selfOriginHost}>{active.hostLabel}</span>
-        </span>
+        <span className={css.selfOriginLabel}>{label}</span>
+        {address}
       </div>
     );
   }
 
   return (
     <div className={css.selfOriginPicker}>
-      <label htmlFor={selectId} className={css.selfOriginLabel}>
-        {t("remotePeers.pairing.selfAddress")}
-      </label>
-      <select
+      {label !== undefined && (
+        <label htmlFor={selectId} className={css.selfOriginLabel}>
+          {label}
+        </label>
+      )}
+      <SelectField
         id={selectId}
-        className={css.selfOriginSelect}
+        size="sm"
+        ariaLabel={label === undefined ? t("remotePeers.syncMesh.broadcastAddress") : undefined}
         value={active.origin}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {origins.map((item) => (
-          <option key={item.origin} value={item.origin}>
-            {`${t(SELF_KIND_LABEL[item.kind])} · ${item.hostLabel}`}
-          </option>
-        ))}
-      </select>
+        options={origins.map((item) => ({
+          value: item.origin,
+          label: t(shareOriginKindLabel(item)),
+          description: item.hostLabel,
+        }))}
+        onChange={onChange}
+      />
     </div>
   );
 }
@@ -197,8 +273,18 @@ function formatPairingReason(error: string | undefined, t: Translate): string | 
       return t("remotePeers.pairing.reason.noSelfShare");
     case "The requested address is not a shareable address of this Host":
       return t("remotePeers.pairing.reason.invalidSelfOrigin");
+    case "SSH host has no shareable network address (enable Relay, Tailscale, Public URL, or LAN access on that host to allow incoming connections)":
+      return t("remotePeers.syncMesh.outboundOnlyHint");
+    case "The requested address is not a shareable address of the introduced Host":
+      return t("remotePeers.pairing.reason.invalidPeerOrigin");
     case "Could not resolve this Host's shareable connection":
       return t("remotePeers.pairing.reason.selfShareFailed");
+    case "Host is set to outbound-only for this sync":
+      return t("remotePeers.pairing.reason.outboundOnly");
+    case "Remote peer does not support SSH auto-pairing. Upgrade it or use an address connection.":
+      return t("remotePeers.pairing.reason.sshUnsupported");
+    case "SSH auto-pairing requires an SSH peer":
+      return t("remotePeers.pairing.reason.sshPeerRequired");
     default:
       return error;
   }
@@ -348,37 +434,148 @@ export function PairingReportBanner({
   );
 }
 
+function ModePillGroup({
+  peerName,
+  isSsh,
+  value,
+  disabled,
+  onChange,
+  t,
+}: {
+  peerName: string;
+  isSsh: boolean;
+  value: RemotePeerBroadcastMode;
+  disabled: boolean;
+  onChange: (next: RemotePeerBroadcastMode) => void;
+  t: Translate;
+}): ReactNode {
+  const options: ReadonlyArray<{
+    value: RemotePeerBroadcastMode;
+    label: string;
+    ssh?: boolean;
+  }> = isSsh
+    ? [
+        { value: "ssh", label: t("remotePeers.syncMesh.mode.ssh"), ssh: true },
+        { value: "address", label: t("remotePeers.syncMesh.mode.address") },
+        { value: "outbound-only", label: t("remotePeers.syncMesh.mode.outboundOnly") },
+      ]
+    : [
+        { value: "address", label: t("remotePeers.syncMesh.mode.address") },
+        { value: "outbound-only", label: t("remotePeers.syncMesh.mode.outboundOnly") },
+      ];
+
+  return (
+    <div
+      className={css.syncModePills}
+      role="radiogroup"
+      aria-label={t("remotePeers.syncMesh.modeGroupLabel", { name: peerName })}
+    >
+      {options.map((option) => {
+        const active = value === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={css.syncModePill}
+            data-active={active}
+            data-mode={option.value}
+            disabled={disabled}
+            onClick={() => {
+              if (!active) onChange(option.value);
+            }}
+          >
+            {option.ssh === true && <LockIcon size={10} className={css.syncModePillIcon} />}
+            <span>{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ResultChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
+  return (
+    <svg
+      width={12}
+      height={12}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={css.syncResultChevron}
+      data-expanded={expanded}
+      aria-hidden="true"
+    >
+      <path d="M4.25 6.25 8 10l3.75-3.75" />
+    </svg>
+  );
+}
+
 export function SyncMeshModal({
   peers,
+  localPlatform,
   onClose,
   onSynced,
+  onPeerUpdated,
   onOpenShareTab,
   t,
 }: {
   peers: readonly RemotePeerSummaryWithSsh[];
+  localPlatform?: string;
   onClose: () => void;
   onSynced: (report: RemotePeerPairingReport) => Promise<void>;
+  onPeerUpdated?: (peer: RemotePeerSummaryWithSsh) => void;
   onOpenShareTab: () => void;
   t: Translate;
 }): ReactNode {
+  const [peerOverrides, setPeerOverrides] = useState<
+    ReadonlyMap<string, { peer: RemotePeerSummaryWithSsh; replaced: RemotePeerSummaryWithSsh }>
+  >(() => new Map());
+
+  const effectivePeers = useMemo(
+    () =>
+      peerOverrides.size === 0
+        ? peers
+        : peers.map((peer) => {
+            const override = peerOverrides.get(peer.peerId);
+            return override !== undefined && override.replaced === peer ? override.peer : peer;
+          }),
+    [peerOverrides, peers],
+  );
   const enabledPeers = useMemo(
-    () => peers.filter((peer) => peer.enabled && !isSshPeer(peer)),
-    [peers],
+    () => effectivePeers.filter((peer) => peer.enabled),
+    [effectivePeers],
   );
   const readyPeers = useMemo(
     () => enabledPeers.filter((peer) => isMeshEligiblePeer(peer)),
     [enabledPeers],
   );
+
   const selfState = useShareableSelfOrigins();
   const [includeSelf, setIncludeSelf] = useState(false);
   const [selfInitDone, setSelfInitDone] = useState(false);
   const [selectedSelfOrigin, setSelectedSelfOrigin] = useState<string | undefined>(undefined);
-  const [includeMesh, setIncludeMesh] = useState(true);
+  const [localAttention, setLocalAttention] = useState(false);
+
   const [selectedPeerIds, setSelectedPeerIds] = useState<ReadonlySet<string>>(
     () => new Set(readyPeers.map((peer) => peer.peerId)),
   );
+  const [selectedPeerModes, setSelectedPeerModes] = useState<
+    ReadonlyMap<string, RemotePeerBroadcastMode>
+  >(() => new Map());
+  const [selectedPeerOrigins, setSelectedPeerOrigins] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  const [enablingRelayIds, setEnablingRelayIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [relayErrors, setRelayErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [hoveredNodeId, setHoveredNodeId] = useState<TopologyNodeId | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [report, setReport] = useState<RemotePeerPairingReport | null>(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -391,16 +588,80 @@ export function SyncMeshModal({
   const effectiveSelfOrigin =
     selfState.origins.find((item) => item.origin === selectedSelfOrigin)?.origin ??
     selfState.origins[0]?.origin;
-  const selectedReadyIds = readyPeers
-    .filter((peer) => selectedPeerIds.has(peer.peerId))
-    .map((peer) => peer.peerId);
-  const allReadySelected = readyPeers.length > 0 && selectedReadyIds.length === readyPeers.length;
+  const selectedReadyPeers = useMemo(
+    () => readyPeers.filter((peer) => selectedPeerIds.has(peer.peerId)),
+    [readyPeers, selectedPeerIds],
+  );
+  const selectedReadyIds = useMemo(
+    () => selectedReadyPeers.map((peer) => peer.peerId),
+    [selectedReadyPeers],
+  );
   const effectiveIncludeSelf = includeSelf && hasSelfShare;
-  const effectiveIncludeMesh = includeMesh && selectedReadyIds.length >= 2;
-  const canSync =
-    !syncing && selectedReadyIds.length >= 1 && (effectiveIncludeSelf || effectiveIncludeMesh);
+  const effectiveIncludeMesh = selectedReadyIds.length >= 2;
 
-  const togglePeer = (peerId: string): void => {
+  const peerOptionsById = useMemo(
+    () => new Map(enabledPeers.map((peer) => [peer.peerId, peerShareOptions(peer)])),
+    [enabledPeers],
+  );
+
+  const peerHasShareOrigin = useMemo(
+    () =>
+      new Map(
+        enabledPeers.map((peer) => [
+          peer.peerId,
+          (peerOptionsById.get(peer.peerId)?.length ?? 0) > 0,
+        ]),
+      ),
+    [enabledPeers, peerOptionsById],
+  );
+
+  const resolvedPeerModes = useMemo(() => {
+    const map = new Map<string, RemotePeerBroadcastMode>();
+    for (const peer of enabledPeers) {
+      const custom = selectedPeerModes.get(peer.peerId);
+      map.set(peer.peerId, custom ?? "address");
+    }
+    return map;
+  }, [enabledPeers, selectedPeerModes]);
+
+  const allReadySelected =
+    readyPeers.length > 0 &&
+    selectedReadyIds.length === readyPeers.length &&
+    (!hasSelfShare || includeSelf);
+
+  const isCustomized =
+    !allReadySelected ||
+    selectedPeerModes.size > 0 ||
+    selectedPeerOrigins.size > 0 ||
+    selectedSelfOrigin !== undefined;
+
+  const isRelayBusy = enablingRelayIds.size > 0;
+  const canSync =
+    !syncing &&
+    !isRelayBusy &&
+    selectedReadyIds.length >= 1 &&
+    (effectiveIncludeSelf || effectiveIncludeMesh);
+
+  const clearStaleReport = (): void => {
+    if (report !== null) {
+      setReport(null);
+      setDetailsExpanded(false);
+    }
+  };
+
+  const handleToggleLocal = (): void => {
+    if (syncing) return;
+    if (!hasSelfShare) {
+      setLocalAttention(true);
+      return;
+    }
+    clearStaleReport();
+    setIncludeSelf((current) => !current);
+  };
+
+  const handleTogglePeer = (peerId: string): void => {
+    if (syncing) return;
+    clearStaleReport();
     setSelectedPeerIds((current) => {
       const next = new Set(current);
       if (next.has(peerId)) next.delete(peerId);
@@ -409,20 +670,121 @@ export function SyncMeshModal({
     });
   };
 
+  const handleSelectAll = (): void => {
+    if (syncing) return;
+    clearStaleReport();
+    if (hasSelfShare) setIncludeSelf(true);
+    setSelectedPeerIds(new Set(readyPeers.map((peer) => peer.peerId)));
+  };
+
+  const handleReset = (): void => {
+    if (syncing || isRelayBusy) return;
+    clearStaleReport();
+    setIncludeSelf(hasSelfShare);
+    setSelectedSelfOrigin(undefined);
+    setSelectedPeerIds(new Set(readyPeers.map((peer) => peer.peerId)));
+    setSelectedPeerModes(new Map());
+    setSelectedPeerOrigins(new Map());
+    setRelayErrors(new Map());
+    setLocalAttention(false);
+  };
+
+  const handlePeerModeChange = (peerId: string, mode: RemotePeerBroadcastMode): void => {
+    if (syncing) return;
+    clearStaleReport();
+    setSelectedPeerModes((current) => {
+      const next = new Map(current);
+      if (mode === "address") next.delete(peerId);
+      else next.set(peerId, mode);
+      return next;
+    });
+  };
+
+  const handlePeerOriginChange = (peerId: string, origin: string): void => {
+    if (syncing) return;
+    clearStaleReport();
+    setSelectedPeerOrigins((current) => new Map(current).set(peerId, origin));
+  };
+
+  const handleEnableRelay = async (peer: RemotePeerSummaryWithSsh): Promise<void> => {
+    if (syncing || enablingRelayIds.has(peer.peerId)) return;
+    setEnablingRelayIds((current) => new Set(current).add(peer.peerId));
+    setRelayErrors((current) => {
+      if (!current.has(peer.peerId)) return current;
+      const next = new Map(current);
+      next.delete(peer.peerId);
+      return next;
+    });
+    try {
+      const result = await remotePeersApi.enableRelay({ peerId: peer.peerId });
+      if (!result.ok) {
+        setRelayErrors((current) =>
+          new Map(current).set(
+            peer.peerId,
+            result.error ?? t("remotePeers.syncMesh.enableRelayFailed"),
+          ),
+        );
+        return;
+      }
+      const rawPeer = peers.find((item) => item.peerId === peer.peerId) ?? peer;
+      setPeerOverrides((current) =>
+        new Map(current).set(peer.peerId, { peer: result.peer, replaced: rawPeer }),
+      );
+      onPeerUpdated?.(result.peer);
+      const nextOrigin = result.relayOrigin ?? result.peer.shareOrigins?.[0]?.origin;
+      if (nextOrigin !== undefined) {
+        setSelectedPeerOrigins((current) => new Map(current).set(peer.peerId, nextOrigin));
+      }
+      setSelectedPeerModes((current) => new Map(current).set(peer.peerId, "address"));
+      clearStaleReport();
+    } catch (cause) {
+      setRelayErrors((current) => new Map(current).set(peer.peerId, errorMessageOf(cause)));
+    } finally {
+      setEnablingRelayIds((current) => {
+        const next = new Set(current);
+        next.delete(peer.peerId);
+        return next;
+      });
+    }
+  };
+
   const handleSync = async (): Promise<void> => {
     if (!canSync) return;
     setSyncing(true);
     setError(null);
     try {
+      const peerModeEntries: Array<readonly [string, RemotePeerBroadcastMode]> = [];
+      const peerOriginEntries: Array<readonly [string, string]> = [];
+      if (effectiveIncludeMesh) {
+        for (const peer of selectedReadyPeers) {
+          const mode = resolvedPeerModes.get(peer.peerId) ?? "address";
+          peerModeEntries.push([peer.peerId, mode]);
+          if (mode === "address") {
+            const options = peerOptionsById.get(peer.peerId) ?? [];
+            const preferred = selectedPeerOrigins.get(peer.peerId);
+            const matched = options.find((item) => item.origin === preferred)?.origin;
+            if (matched !== undefined) {
+              peerOriginEntries.push([peer.peerId, matched]);
+            }
+          }
+        }
+      }
+
       const result = await remotePeersApi.syncMesh({
         peerIds: selectedReadyIds,
         includeSelf: effectiveIncludeSelf,
         includeMesh: effectiveIncludeMesh,
+        ...(peerModeEntries.length > 0 ? { peerModes: Object.fromEntries(peerModeEntries) } : {}),
+        ...(peerOriginEntries.length > 0
+          ? { peerOrigins: Object.fromEntries(peerOriginEntries) }
+          : {}),
         ...(effectiveIncludeSelf && effectiveSelfOrigin !== undefined
           ? { selfOrigin: effectiveSelfOrigin }
           : {}),
       });
       setReport(result);
+      setDetailsExpanded(summarizePairingReport(result).tone === "error");
+      setPeerOverrides(new Map());
       await onSynced(result);
     } catch (cause) {
       setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
@@ -432,6 +794,10 @@ export function SyncMeshModal({
   };
 
   const reportSummary = report !== null ? summarizePairingReport(report) : null;
+  const resolvedLocalPlatform = localPlatform ?? detectFallbackHostPlatform();
+  const showLocalConfigRow =
+    effectiveIncludeSelf || localAttention || (selfState.status === "ready" && !hasSelfShare);
+  const participatingCount = selectedReadyPeers.length + (effectiveIncludeSelf ? 1 : 0);
 
   return (
     <Modal
@@ -477,150 +843,329 @@ export function SyncMeshModal({
         )
       }
     >
-      <div className={css.modalForm}>
+      <div className={css.syncMeshBody}>
         <p className={css.syncMeshSubtitle}>{t("remotePeers.syncMesh.description")}</p>
-        <div className={css.pairingSection}>
-          <div className={css.pairingSwitchRow}>
-            <span className={css.switchTitle}>{t("remotePeers.syncMesh.includeSelf")}</span>
-            <Switch
-              checked={effectiveIncludeSelf}
-              disabled={syncing || !hasSelfShare}
-              label={t("remotePeers.syncMesh.includeSelf")}
-              onChange={setIncludeSelf}
-            />
-          </div>
 
-          {selfState.status === "loading" && (
-            <p className={css.pairingNotice}>{t("remotePeers.pairing.checkingSelf")}</p>
-          )}
+        {enabledPeers.length > 0 && (
+          <SyncMeshTopology
+            peers={enabledPeers}
+            {...(resolvedLocalPlatform ? { localPlatform: resolvedLocalPlatform } : {})}
+            hasSelfShare={hasSelfShare}
+            includeSelf={includeSelf}
+            selectedPeerIds={selectedPeerIds}
+            peerModes={resolvedPeerModes}
+            peerHasShareOrigin={peerHasShareOrigin}
+            report={report}
+            hoveredNodeId={hoveredNodeId}
+            onHoverNode={setHoveredNodeId}
+            onToggleLocal={handleToggleLocal}
+            onTogglePeer={handleTogglePeer}
+            onSelectAll={handleSelectAll}
+            onReset={handleReset}
+            canSelectAll={!allReadySelected && readyPeers.length > 0}
+            canReset={!isRelayBusy && isCustomized && readyPeers.length > 0}
+            disabled={syncing}
+            t={t}
+          />
+        )}
 
-          {selfState.status !== "loading" && !hasSelfShare && (
-            <div className={css.pairingNoticeRow}>
-              <span className={css.pairingNotice}>{t("remotePeers.pairing.noSelfShare")}</span>
+        {report !== null && reportSummary !== null && report.results.length > 0 && (
+          <div
+            className={css.syncResultCard}
+            data-tone={reportSummary.tone}
+            role={reportSummary.tone === "error" ? "alert" : "status"}
+          >
+            <div className={css.syncResultBar}>
+              <div className={css.reportBannerTitleRow}>
+                {reportSummary.tone === "success" ? (
+                  <CheckMarkIcon className={css.syncResultCheckIcon} />
+                ) : (
+                  <span
+                    className={css.reportBannerDot}
+                    data-tone={reportSummary.tone}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className={css.reportBannerTitle}>
+                  {reportSummary.tone === "success"
+                    ? t("remotePeers.pairing.report.allOk", { total: reportSummary.total })
+                    : reportSummary.tone === "partial"
+                      ? t("remotePeers.pairing.report.partial", {
+                          ok: reportSummary.ok,
+                          issues: reportSummary.issues,
+                        })
+                      : t("remotePeers.pairing.report.allFailed", {
+                          issues: reportSummary.issues,
+                        })}
+                </span>
+              </div>
               <button
                 type="button"
-                className={css.inlineLinkButton}
-                disabled={syncing}
-                onClick={() => {
-                  onClose();
-                  onOpenShareTab();
-                }}
+                className={css.syncResultToggle}
+                aria-expanded={detailsExpanded}
+                onClick={() => setDetailsExpanded((prev) => !prev)}
               >
-                {t("remotePeers.pairing.goToShare")}
+                <span>
+                  {detailsExpanded
+                    ? t("remotePeers.syncMesh.hideDetails")
+                    : t("remotePeers.syncMesh.detailsCount", { count: report.results.length })}
+                </span>
+                <ResultChevronIcon expanded={detailsExpanded} />
               </button>
             </div>
-          )}
-
-          {effectiveIncludeSelf && hasSelfShare && (
-            <SelfOriginPicker
-              origins={selfState.origins}
-              value={effectiveSelfOrigin}
-              onChange={setSelectedSelfOrigin}
-              disabled={syncing}
-              t={t}
-            />
-          )}
-
-          {readyPeers.length >= 2 && (
-            <>
-              <div className={css.pairingDivider} />
-              <div className={css.pairingSwitchRow}>
-                <span className={css.switchTitle}>{t("remotePeers.syncMesh.includeMesh")}</span>
-                <Switch
-                  checked={includeMesh}
-                  disabled={syncing || selectedReadyIds.length < 2}
-                  label={t("remotePeers.syncMesh.includeMesh")}
-                  onChange={setIncludeMesh}
-                />
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className={css.meshBox}>
-          <div className={css.meshBoxHeader}>
-            <span className={css.label}>
-              {t("remotePeers.syncMesh.selectHosts", {
-                selected: selectedReadyIds.length,
-                total: readyPeers.length,
-              })}
-            </span>
-            {readyPeers.length >= 2 && (
-              <div className={css.meshToolbarActions}>
-                <button
-                  type="button"
-                  className={css.projectsAction}
-                  disabled={syncing || allReadySelected}
-                  onClick={() => setSelectedPeerIds(new Set(readyPeers.map((peer) => peer.peerId)))}
-                >
-                  {t("remotePeers.projectsScope.selectAll")}
-                </button>
-                <button
-                  type="button"
-                  className={css.projectsAction}
-                  disabled={syncing || selectedReadyIds.length === 0}
-                  onClick={() => setSelectedPeerIds(new Set())}
-                >
-                  {t("remotePeers.projectsScope.clear")}
-                </button>
-              </div>
+            {detailsExpanded && (
+              <ul className={`${css.pairingStepList} ${css.syncResultStepList}`}>
+                {report.results.map((step, index) => (
+                  <PairingStepRow
+                    key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
+                    step={step}
+                    t={t}
+                  />
+                ))}
+              </ul>
             )}
+          </div>
+        )}
+
+        <section
+          className={css.syncConfigSection}
+          aria-label={t("remotePeers.syncMesh.configTitle")}
+        >
+          <div className={css.syncConfigHeader}>
+            <span className={css.syncConfigTitle}>{t("remotePeers.syncMesh.configTitle")}</span>
+            <span className={css.syncConfigCount}>
+              {t("remotePeers.syncMesh.configCount", { count: participatingCount })}
+            </span>
           </div>
 
           {readyPeers.length === 0 ? (
-            <p className={css.meshEmptyHint}>{t("remotePeers.syncMesh.noReadyHosts")}</p>
+            <div className={css.syncConfigEmpty}>
+              <p className={css.meshEmptyHint}>{t("remotePeers.syncMesh.noReadyHosts")}</p>
+            </div>
+          ) : !showLocalConfigRow && selectedReadyPeers.length === 0 ? (
+            <div className={css.syncConfigEmpty}>
+              <p className={css.meshEmptyHint}>
+                {t("remotePeers.syncMesh.topo.emptySelectionHint")}
+              </p>
+            </div>
           ) : (
-            <div className={css.meshHostList}>
-              {enabledPeers.map((peer) => {
-                const eligible = isMeshEligiblePeer(peer);
-                const checked = eligible && selectedPeerIds.has(peer.peerId);
+            <div className={css.syncConfigList}>
+              {showLocalConfigRow && (
+                <div
+                  className={css.syncConfigRow}
+                  data-node-id="local"
+                  data-active={hoveredNodeId === "local" || localAttention}
+                  onMouseEnter={() => setHoveredNodeId("local")}
+                  onMouseLeave={() => {
+                    if (hoveredNodeId === "local") setHoveredNodeId(null);
+                  }}
+                >
+                  <div className={css.syncConfigRowTop}>
+                    <div className={css.syncConfigIdentity}>
+                      <span className={css.syncLocalMiniBadge} aria-hidden="true">
+                        <PlatformOsIcon platform={resolvedLocalPlatform} size={11} />
+                      </span>
+                      <span className={css.syncConfigName}>
+                        {t("remotePeers.pairing.localHost")}
+                      </span>
+                    </div>
+                    {selfState.status === "loading" ? (
+                      <span className={css.syncConfigMuted}>
+                        {t("remotePeers.pairing.checkingSelf")}
+                      </span>
+                    ) : !hasSelfShare ? (
+                      <div className={css.syncLocalNoShareInline}>
+                        <span className={css.syncConfigMuted}>
+                          {t("remotePeers.syncMesh.localNoShareShort")}
+                        </span>
+                        <button
+                          type="button"
+                          className={css.inlineLinkButton}
+                          disabled={syncing}
+                          onClick={() => {
+                            onClose();
+                            onOpenShareTab();
+                          }}
+                        >
+                          {t("remotePeers.pairing.goToShare")}
+                        </button>
+                      </div>
+                    ) : selfState.origins.length === 1 ? (
+                      <ShareOriginPicker
+                        origins={selfState.origins}
+                        value={effectiveSelfOrigin}
+                        onChange={(origin) => {
+                          clearStaleReport();
+                          setSelectedSelfOrigin(origin);
+                        }}
+                        disabled={syncing}
+                        t={t}
+                      />
+                    ) : null}
+                  </div>
+                  {hasSelfShare && selfState.origins.length >= 2 && (
+                    <div className={css.syncConfigDetail}>
+                      <ShareOriginPicker
+                        origins={selfState.origins}
+                        value={effectiveSelfOrigin}
+                        onChange={(origin) => {
+                          clearStaleReport();
+                          setSelectedSelfOrigin(origin);
+                        }}
+                        disabled={syncing}
+                        t={t}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {selectedReadyPeers.map((peer) => {
+                const sshPeer = isSshPeer(peer);
                 const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
-                const unavailableReason =
-                  peer.state !== "connected"
-                    ? t("remotePeers.syncMesh.hostNotConnected")
-                    : peer.supportsPeerPairing === false
-                      ? t("remotePeers.syncMesh.hostUnsupported")
-                      : undefined;
+                const mode = resolvedPeerModes.get(peer.peerId) ?? "address";
+                const options = peerOptionsById.get(peer.peerId) ?? [];
+                const activeOrigin =
+                  selectedPeerOrigins.get(peer.peerId) ??
+                  (sshPeer ? options[0]?.origin : peer.origin);
+                const enablingRelay = enablingRelayIds.has(peer.peerId);
+                const relayError = relayErrors.get(peer.peerId);
+                const unsupportedSshTargets =
+                  sshPeer && mode === "ssh" && effectiveIncludeMesh
+                    ? selectedReadyPeers.filter(
+                        (other) =>
+                          other.peerId !== peer.peerId && other.supportsSshPeerPairing === false,
+                      )
+                    : [];
 
                 return (
-                  <label key={peer.peerId} className={css.meshHostRow} data-disabled={!eligible}>
-                    <input
-                      type="checkbox"
-                      className={css.projectCheckbox}
-                      checked={checked}
-                      disabled={syncing || !eligible}
-                      onChange={() => togglePeer(peer.peerId)}
-                    />
-                    <span
-                      className={css.colorDot}
-                      data-color={peerColor}
-                      data-state={peer.state}
-                      aria-hidden="true"
-                    />
-                    <span className={css.meshHostName}>{peer.name}</span>
-                    {unavailableReason !== undefined ? (
-                      <span className={css.meshHostStatus}>{unavailableReason}</span>
-                    ) : (
-                      <span className={css.meshHostMeta}>
-                        {peer.pairedBack === true
-                          ? t("remotePeers.pairedBack.badge")
-                          : t(TRANSPORT_LABEL[peer.transportKind])}
-                      </span>
+                  <div
+                    key={peer.peerId}
+                    className={css.syncConfigRow}
+                    data-node-id={peer.peerId}
+                    data-active={hoveredNodeId === peer.peerId}
+                    onMouseEnter={() => setHoveredNodeId(peer.peerId)}
+                    onMouseLeave={() => {
+                      if (hoveredNodeId === peer.peerId) setHoveredNodeId(null);
+                    }}
+                  >
+                    <div className={css.syncConfigRowTop}>
+                      <div className={css.syncConfigIdentity}>
+                        <span
+                          className={css.colorDot}
+                          data-color={peerColor}
+                          data-state={peer.state}
+                          aria-hidden="true"
+                        />
+                        <span className={css.syncConfigName}>{peer.name}</span>
+                        {sshPeer && (
+                          <span className={css.sshTransportBadge} data-transport="ssh">
+                            <LockIcon size={9} />
+                            <span>{t(TRANSPORT_LABEL.ssh)}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {effectiveIncludeMesh ? (
+                        <ModePillGroup
+                          peerName={peer.name}
+                          isSsh={sshPeer}
+                          value={mode}
+                          disabled={syncing || enablingRelay}
+                          onChange={(nextMode) => handlePeerModeChange(peer.peerId, nextMode)}
+                          t={t}
+                        />
+                      ) : (
+                        <span className={css.syncConfigMuted}>
+                          {t("remotePeers.syncMesh.connectToLocalOnly")}
+                        </span>
+                      )}
+                    </div>
+
+                    {effectiveIncludeMesh && (
+                      <div className={css.syncConfigDetail}>
+                        {mode === "ssh" && (
+                          <>
+                            <div className={css.syncSshHintRow}>
+                              <LockIcon size={11} className={css.syncSshHintIcon} />
+                              <span>{t("remotePeers.syncMesh.sshModeHint")}</span>
+                            </div>
+                            {unsupportedSshTargets.length > 0 && (
+                              <p className={css.syncInlineWarn} role="status">
+                                {t("remotePeers.syncMesh.sshUnsupportedTargets", {
+                                  names: unsupportedSshTargets
+                                    .map((item) => item.name)
+                                    .join(t("remotePeers.topology.listSeparator")),
+                                })}
+                              </p>
+                            )}
+                          </>
+                        )}
+
+                        {mode === "address" && (
+                          <>
+                            {options.length > 0 ? (
+                              <ShareOriginPicker
+                                origins={options}
+                                value={activeOrigin}
+                                onChange={(origin) => handlePeerOriginChange(peer.peerId, origin)}
+                                disabled={syncing}
+                                t={t}
+                              />
+                            ) : (
+                              <div className={css.syncNoAddressRow}>
+                                <span className={css.syncConfigMuted}>
+                                  {t("remotePeers.syncMesh.noShareAddress")}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={css.syncEnableRelayBtn}
+                                  disabled={syncing || enablingRelay}
+                                  aria-busy={enablingRelay}
+                                  onClick={() => void handleEnableRelay(peer)}
+                                >
+                                  {enablingRelay && (
+                                    <span className={css.spinner} aria-hidden="true">
+                                      <IconLoadingOutlineRegular size={12} />
+                                    </span>
+                                  )}
+                                  <span>
+                                    {t(
+                                      enablingRelay
+                                        ? "remotePeers.syncMesh.enablingRelay"
+                                        : "remotePeers.syncMesh.enableRelay",
+                                    )}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+                            {relayError !== undefined && (
+                              <p className={css.syncInlineError} role="alert">
+                                {relayError}
+                              </p>
+                            )}
+                          </>
+                        )}
+
+                        {mode === "outbound-only" && (
+                          <span className={css.syncConfigMuted}>
+                            {t("remotePeers.syncMesh.outboundOnlyModeHint")}
+                          </span>
+                        )}
+                      </div>
                     )}
-                  </label>
+                  </div>
                 );
               })}
             </div>
           )}
-        </div>
+        </section>
 
-        {readyPeers.length > 0 && !canSync && !syncing && (
+        {readyPeers.length > 0 && !canSync && !syncing && !isRelayBusy && (
           <p className={css.hint}>
-            {readyPeers.length === 1 && !effectiveIncludeSelf
-              ? t("remotePeers.syncMesh.nothingSelected")
-              : selectedReadyIds.length === 1 && !effectiveIncludeSelf
-                ? t("remotePeers.syncMesh.singleHostHint")
-                : t("remotePeers.syncMesh.nothingSelected")}
+            {selectedReadyIds.length === 1 && !effectiveIncludeSelf
+              ? t("remotePeers.syncMesh.singleHostHint")
+              : t("remotePeers.syncMesh.nothingSelected")}
           </p>
         )}
 
@@ -628,47 +1173,6 @@ export function SyncMeshModal({
           <p className={css.error} role="alert">
             {error}
           </p>
-        )}
-
-        {report !== null && reportSummary !== null && report.results.length > 0 && (
-          <div
-            className={css.modalReportBox}
-            data-tone={reportSummary.tone}
-            role={reportSummary.tone === "error" ? "alert" : "status"}
-          >
-            <div className={css.modalReportHeader}>
-              {reportSummary.tone === "success" ? (
-                <CheckMarkIcon className={css.reportBannerIcon} />
-              ) : (
-                <span
-                  className={css.reportBannerDot}
-                  data-tone={reportSummary.tone}
-                  aria-hidden="true"
-                />
-              )}
-              <span className={css.reportBannerTitle}>
-                {reportSummary.tone === "success"
-                  ? t("remotePeers.pairing.report.allOk", { total: reportSummary.total })
-                  : reportSummary.tone === "partial"
-                    ? t("remotePeers.pairing.report.partial", {
-                        ok: reportSummary.ok,
-                        issues: reportSummary.issues,
-                      })
-                    : t("remotePeers.pairing.report.allFailed", {
-                        issues: reportSummary.issues,
-                      })}
-              </span>
-            </div>
-            <ul className={css.pairingStepList}>
-              {report.results.map((step, index) => (
-                <PairingStepRow
-                  key={`${step.targetPeerId}-${step.introducedHost}-${String(index)}`}
-                  step={step}
-                  t={t}
-                />
-              ))}
-            </ul>
-          </div>
         )}
       </div>
     </Modal>

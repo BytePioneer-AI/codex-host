@@ -1,5 +1,5 @@
 /** One transient, native drag target for Conversation thread-reference insertion. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { LexicalEditor } from "lexical";
 import { DRAGOVER_COMMAND, DROP_COMMAND } from "lexical";
 import { ReferenceIconRegular } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -16,12 +16,14 @@ import css from "./ThreadReferenceDropTarget.module.css";
 
 export function ThreadReferenceDropTarget({
   container,
+  containerRef,
   editor,
   useSessions,
   t,
   suppressed = false,
 }: {
   container: HTMLDivElement | null;
+  containerRef?: RefObject<HTMLDivElement | null> | undefined;
   editor: LexicalEditor | undefined;
   useSessions: ConversationContentProps["useSessions"];
   t: ConversationContentProps["t"];
@@ -38,7 +40,8 @@ export function ThreadReferenceDropTarget({
   }, [suppressed]);
 
   useEffect(() => {
-    if (container === null || editor === undefined) return;
+    const resolvedContainer = container ?? containerRef?.current ?? null;
+    if (resolvedContainer === null || editor === undefined) return;
     let dragged: ThreadReference | undefined;
     const reset = () => {
       dragged = undefined;
@@ -67,9 +70,9 @@ export function ThreadReferenceDropTarget({
       return supported(parsed) ? parsed : undefined;
     };
     const insideContainer = (target: EventTarget | null) => {
-      if (!(target instanceof Node) || !container.contains(target)) return false;
+      if (!(target instanceof Node) || !resolvedContainer.contains(target)) return false;
       const element = target instanceof Element ? target : target.parentElement;
-      return element?.closest("[data-conversation-content]") === container;
+      return element?.closest("[data-conversation-content]") === resolvedContainer;
     };
     const start = (event: DragEvent) => {
       reset();
@@ -99,13 +102,13 @@ export function ThreadReferenceDropTarget({
       }
     };
     const leave = (event: DragEvent) => {
-      if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) {
+      if (event.relatedTarget instanceof Node && resolvedContainer.contains(event.relatedTarget)) {
         return;
       }
-      const bounds = container.getBoundingClientRect();
+      const bounds = resolvedContainer.getBoundingClientRect();
       if (
         event.relatedTarget !== null ||
-        event.target === container ||
+        event.target === resolvedContainer ||
         event.clientX <= bounds.left ||
         event.clientX >= bounds.right ||
         event.clientY <= bounds.top ||
@@ -155,7 +158,7 @@ export function ThreadReferenceDropTarget({
       window.removeEventListener("blur", reset);
       window.removeEventListener("keydown", cancel, true);
     };
-  }, [container, editor]);
+  }, [container, containerRef, editor]);
 
   if (suppressed || reference === null) return null;
 

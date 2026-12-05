@@ -3,7 +3,13 @@ import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./age
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
-export const GROUP_MEMORY_MAX_BYTES = 4_096;
+export const GROUP_MEMORY_BYTES_PER_KB = 1_024;
+export const GROUP_MEMORY_MIN_BYTES = GROUP_MEMORY_BYTES_PER_KB;
+export const GROUP_MEMORY_MAX_BYTES = 4 * GROUP_MEMORY_BYTES_PER_KB;
+export const GROUP_MEMORY_HARD_MAX_BYTES = 256 * GROUP_MEMORY_BYTES_PER_KB;
+export const GROUP_MEMORY_MIN_KB = 1;
+export const GROUP_MEMORY_DEFAULT_KB = 4;
+export const GROUP_MEMORY_MAX_KB = 256;
 export const GROUP_NO_REPLY_MARKER = "[[NO_REPLY]]";
 export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
@@ -64,6 +70,7 @@ export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
 const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
+const memoryMaxBytesSchema = z.int().min(GROUP_MEMORY_MIN_BYTES).max(GROUP_MEMORY_HARD_MAX_BYTES);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
 const timestamp = z.iso.datetime();
 const optionalMemberEdits = {
@@ -104,6 +111,7 @@ export const groupRoomRemoteHostSchema = z.object({
   filePreview: z.boolean().optional(),
   memberSidebarVisibility: z.boolean().optional(),
   sharedMemory: z.boolean().optional(),
+  sharedMemoryMaxBytes: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
@@ -125,6 +133,7 @@ const groupRoomObjectSchema = z
       .string()
       .regex(/^[0-9a-f]{64}$/u)
       .optional(),
+    memoryMaxBytes: memoryMaxBytesSchema.optional(),
     humanEpoch: nonnegativeInteger,
     relayPaused: z.boolean(),
     pinned: z.boolean(),
@@ -239,6 +248,7 @@ const roomEdits = {
   unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
+  memoryMaxBytes: memoryMaxBytesSchema.optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({});
@@ -427,8 +437,8 @@ export const groupsUpdateMemoryParamsSchema = z.strictObject({
   content: z
     .string()
     .refine(
-      (value) => groupUtf8ByteLength(value) <= GROUP_MEMORY_MAX_BYTES,
-      `Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`,
+      (value) => groupUtf8ByteLength(value) <= GROUP_MEMORY_HARD_MAX_BYTES,
+      `Shared room memory must be at most ${GROUP_MEMORY_HARD_MAX_BYTES} UTF-8 bytes`,
     ),
   expectedVersion: nonnegativeInteger.optional(),
 });
@@ -444,6 +454,9 @@ export const groupsInspectCwdParamsSchema = z.strictObject({
 });
 export const groupsInspectCwdResultSchema = z.object({
   isGitRepo: z.boolean(),
+  hasCommits: z.boolean().optional(),
+  hasHeadCommit: z.boolean().optional(),
+  autoInitGitSupported: z.boolean().optional(),
 });
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
@@ -456,6 +469,13 @@ export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspace
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+
+/** Resolve a room's effective shared memory byte limit (defaults to `GROUP_MEMORY_MAX_BYTES`). */
+export function resolveGroupMemoryMaxBytes(
+  room?: Pick<GroupRoom, "memoryMaxBytes"> | null,
+): number {
+  return room?.memoryMaxBytes ?? GROUP_MEMORY_MAX_BYTES;
+}
 
 /** Resolve a room's effective relay hop limit (`0` = unlimited, `1..200` = finite cap). */
 export function resolveGroupMaxAgentHops(

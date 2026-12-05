@@ -382,19 +382,12 @@ Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머
 
 ## 微信交流群
 
-- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
+- **微信交流群**：扫码加入微信交流群；也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
 - **GitHub**: 버그 제보 및 기능 제안은 [Issues](https://github.com/BytePioneer-AI/codex-host/issues), 사용 팁 공유는 [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions)에서 참여하실 수 있습니다.
 
-<details>
-<summary><b>查看微信交流群二维码</b></summary>
-
-<br />
-
 <p align="center">
-  <img width="200" alt="WeChat QR Code" src="../imgs/wechat-contact-qrcode.jpg" />
+  <img width="200" alt="WeChat Group QR Code" src="../imgs/wechat-group-qrcode.jpg" />
 </p>
-
-</details>
 
 <details>
 <summary><b>소스 빌드 및 로컬 개발</b></summary>

@@ -481,6 +481,7 @@ export function AppFrame({
             viewportWidth: viewport,
             bindSwipeNavigation,
             canShow: normal.rightbar > 0,
+            trackedCenterWidth: normal.center,
           })}
         </RightbarColumn>
       </>

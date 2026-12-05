@@ -61,8 +61,10 @@ export interface PeerEndpointOptions {
   extensionUpdateTracking?: boolean;
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
+  groupSharedMemoryMaxBytes?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
+  getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
 }
 
 export async function peerEndpoint(
@@ -75,17 +77,18 @@ export async function peerEndpoint(
   version: string,
   options?: PeerEndpointOptions,
 ) {
-  const manifest = () => {
+  const manifest = (shareOrigins?: readonly c.RemotePeerShareOrigin[]) => {
     if (!epoch) throw new PeerEndpointError(503, "Host realtime channel is not ready");
     const capabilities: c.RemotePeerCapabilities = {
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
-      ...(options?.peerPairing ? { peerPairing: 1 } : {}),
+      ...(options?.peerPairing ? { peerPairing: 1, sshPeerPairing: 1 } : {}),
       ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
+      ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,
@@ -95,6 +98,7 @@ export async function peerEndpoint(
       homeDir: homedir(),
       ...(options?.nodeId !== undefined ? { nodeId: options.nodeId } : {}),
       ...(options?.peerNodes !== undefined ? { peerNodes: options.peerNodes } : {}),
+      ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       projects: workspaces
         .list()
         .filter((w) => !w.remote)
@@ -103,7 +107,9 @@ export async function peerEndpoint(
     });
   };
   const route = url.pathname.slice("/api/peer/v1/".length);
-  if (method === "GET" && route === "manifest") return manifest();
+  if (method === "GET" && route === "manifest") {
+    return manifest(await options?.getShareOrigins?.());
+  }
   if (route === "dirs" && method === "GET") {
     const rawPath = url.searchParams.get("path");
     if (rawPath !== null && rawPath.length > 0 && !isAbsolute(rawPath)) {

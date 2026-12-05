@@ -34,6 +34,8 @@ const ThreadTreeContext = createContext<{
   reveal: (id: SessionId) => void;
   selectSidebarRow: (id: SessionId) => void;
   isSidebarSelection: (id: SessionId) => boolean;
+  prewarmSession: (id: SessionId) => void;
+  cancelPrewarmSession: () => void;
 }>({
   t: (key) => key,
   forest: EMPTY_FOREST,
@@ -49,6 +51,8 @@ const ThreadTreeContext = createContext<{
   reveal: () => {},
   selectSidebarRow: () => {},
   isSidebarSelection: () => false,
+  prewarmSession: () => {},
+  cancelPrewarmSession: () => {},
 });
 
 export function useThreadTreeView() {
@@ -184,10 +188,14 @@ export function ThreadTreeViewProvider({
       reveal,
       selectSidebarRow,
       isSidebarSelection,
+      prewarmSession: browser.prewarmSession ?? (() => {}),
+      cancelPrewarmSession: browser.cancelPrewarmSession ?? (() => {}),
     }),
     [
       browser.t,
       browser.markCompletionsRead,
+      browser.prewarmSession,
+      browser.cancelPrewarmSession,
       actions,
       forest,
       expansion,

@@ -70,6 +70,7 @@ Load a skill only when its task occurs; read its `SKILL.md` before following it.
 
 - Inspect related implementations, tests, contracts, and documentation before making changes. Prefer established repository patterns and public APIs over parallel implementations.
 - Check [LESSONS.md](LESSONS.md) for known repository pitfalls and compatibility invariants before reviewing or editing risky paths.
+- Read [DESIGN.md](DESIGN.md) before creating or modifying UI under `apps/web-ui`, `packages/renderer-extension`, or `packages/console-server`.
 - Reuse code only when semantics and ownership are aligned. Abstractions and encapsulation should solve current, concrete problems; avoid layers of indirection without a clear benefit.
 - Use as few concepts, states, entry points, and runtime actions as possible to express the real business flow directly.
 - Keep changes narrowly scoped. Avoid unrelated refactors, renames, dependency upgrades, or formatting churn.

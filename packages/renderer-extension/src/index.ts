@@ -49,6 +49,12 @@ export {
 } from "./renderer-transcript-dom.js";
 export type { RendererTranscriptContractInspection } from "./renderer-transcript-dom.js";
 export {
+  REASONING_LIVE_OUTPUT_ATTRIBUTE,
+  REASONING_LIVE_OUTPUT_SELECTOR,
+  installReasoningTranscriptLiveOutput,
+} from "./renderer-reasoning-live-output.js";
+export type { ReasoningTranscriptLiveOutputOptions } from "./renderer-reasoning-live-output.js";
+export {
   inspectRendererComposerContract,
   isNativeContextUsageControlCandidate,
   nativeContextUsageControlForComposer,

@@ -30,7 +30,6 @@ export class SidebarSessionViews {
    */
   select(sessionId: SessionId | undefined): void {
     if (this.closed || this.selected === sessionId) return;
-    this.selected = sessionId;
     if (sessionId !== undefined && !this.views.has(sessionId)) {
       const view = new SidebarSessionView(
         sessionId,
@@ -45,6 +44,7 @@ export class SidebarSessionViews {
       this.views.set(sessionId, view);
       this.viewsByReference.set(view.reference, view);
     }
+    this.selected = sessionId;
     for (const view of this.views.values()) this.prune(view);
     this.publish();
   }

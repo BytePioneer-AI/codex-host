@@ -385,6 +385,7 @@ export class AntigravitySession implements HarnessSession {
   #state: HarnessSessionState = {};
   #requested: RequestedConfiguration;
   #transport: AntigravityAcpTransportLike | undefined;
+  #startupCleanup: "released" | "uncertain" | undefined;
   #opening: Promise<void> | undefined;
   #availableModels: AntigravityAcpAvailableModel[] = [];
   #configOptions: AntigravityAcpConfigOption[] = [];
@@ -456,6 +457,9 @@ export class AntigravitySession implements HarnessSession {
   }
   get nativeRef(): NativeSessionRef | undefined {
     return this.#state.nativeRef;
+  }
+  get failedStartupReleased(): boolean {
+    return this.#startupCleanup === "released";
   }
   #hasActiveDetachedWork(now = Date.now()): boolean {
     const ttlMs = this.#options.adapter.detachedToolCallIdleTtlMs ?? DETACHED_TOOL_CALL_IDLE_TTL_MS;
@@ -646,6 +650,7 @@ export class AntigravitySession implements HarnessSession {
     return this.#opening;
   }
   async #open(): Promise<void> {
+    if (this.#startupCleanup === "released") this.#startupCleanup = undefined;
     const skip = this.#options.unattended || this.#requested.permissionModeId === SKIP;
     const transport = this.#newTransport(skip);
     this.#transport = transport;
@@ -759,8 +764,18 @@ export class AntigravitySession implements HarnessSession {
       }
       if (!this.#configurationQueue) this.#publishState();
     } catch (error) {
-      await transport.close().catch(() => undefined);
+      const released = await transport.close().then(
+        () => true,
+        () => false,
+      );
       if (this.#transport === transport) {
+        if (!released) this.#startupCleanup = "uncertain";
+        else if (
+          !this.nativeRef &&
+          !this.#options.nativeRef &&
+          this.#startupCleanup !== "uncertain"
+        )
+          this.#startupCleanup = "released";
         this.#transport = undefined;
         this.#resetCommandCatalog();
       }

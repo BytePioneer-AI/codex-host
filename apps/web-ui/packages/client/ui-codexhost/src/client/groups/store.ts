@@ -208,6 +208,32 @@ export interface GroupStoreCallbacks {
   readonly onShowInSidebarChange?: (visible: boolean) => void;
 }
 
+/**
+ * Prune historical task deletion watermarks and entity versions covered by an authoritative full
+ * snapshot once no single-task mutations remain in flight for the room.
+ * Returns whether pruning ran so callers can drop empty deletion maps cleanly.
+ */
+export function pruneSettledTaskWatermarks(options: {
+  readonly boardVersion: number;
+  readonly activeTaskIds: ReadonlySet<string>;
+  readonly deletedVersions: Map<string, number>;
+  readonly entityVersions: Map<string, number>;
+  readonly hasInFlightMutations: boolean;
+}): boolean {
+  if (options.hasInFlightMutations) return false;
+  for (const [taskId, deletedVer] of options.deletedVersions) {
+    if (deletedVer <= options.boardVersion && !options.activeTaskIds.has(taskId)) {
+      options.deletedVersions.delete(taskId);
+    }
+  }
+  for (const [knownTaskId, knownVer] of options.entityVersions) {
+    if (knownVer <= options.boardVersion && !options.activeTaskIds.has(knownTaskId)) {
+      options.entityVersions.delete(knownTaskId);
+    }
+  }
+  return true;
+}
+
 export class GroupStore {
   readonly store: SnapshotStore<GroupStoreState> = createSnapshotStore<GroupStoreState>({
     rooms: [],
@@ -608,23 +634,18 @@ export class GroupStore {
           if (boardVersion > prevFullSnapshotVer) {
             this.lastFullSnapshotVersionByRoom.set(roomId, boardVersion);
           }
-          // Once no local create/update/delete requests are in flight for this room,
-          // historical watermarks and entity versions for tasks absent from this full snapshot
-          // can no longer match a delayed delta response; prune them to keep memory bounded.
-          if ((this.inFlightTaskMutationsByRoom.get(roomId) ?? 0) === 0) {
-            for (const [taskId, deletedVer] of deletedVersions) {
-              if (deletedVer <= boardVersion && !mergedById.has(taskId)) {
-                deletedVersions.delete(taskId);
-              }
-            }
-            if (deletedVersions.size === 0) {
-              this.deletedTaskVersionByRoom.delete(roomId);
-            }
-            for (const [knownTaskId, knownVer] of entityVersions) {
-              if (knownVer <= boardVersion && !mergedById.has(knownTaskId)) {
-                entityVersions.delete(knownTaskId);
-              }
-            }
+          const activeTaskIds = new Set(mergedById.keys());
+          if (
+            pruneSettledTaskWatermarks({
+              boardVersion,
+              activeTaskIds,
+              deletedVersions,
+              entityVersions,
+              hasInFlightMutations: (this.inFlightTaskMutationsByRoom.get(roomId) ?? 0) > 0,
+            }) &&
+            deletedVersions.size === 0
+          ) {
+            this.deletedTaskVersionByRoom.delete(roomId);
           }
           const nextTasks = [...mergedById.values()].sort((a, b) => a.shortId - b.shortId);
           draft.tasksByRoom = { ...draft.tasksByRoom, [roomId]: nextTasks };

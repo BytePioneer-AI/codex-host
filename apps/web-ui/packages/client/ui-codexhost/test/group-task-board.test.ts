@@ -9,7 +9,7 @@ import {
   summarizeGroupTasks,
 } from "../src/client/groups/GroupTaskBoard.tsx";
 import { en as groupsEn, zh as groupsZh } from "../src/client/groups/locales.ts";
-import { GroupStore } from "../src/client/groups/store.ts";
+import { GroupStore, pruneSettledTaskWatermarks } from "../src/client/groups/store.ts";
 import {
   collectTaskDisplayArtifacts,
   inferClientTaskArtifactKind,
@@ -1086,5 +1086,45 @@ describe("GroupStore task board state", () => {
       "Task 2 after prune",
     ]);
     expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(6);
+
+    // Directly verify watermark pruning helper retains records while mutations are in flight
+    // and prunes only settled entries <= boardVersion once quiescent.
+    const deletedVersions = new Map<string, number>([
+      [task1.taskId, 4],
+      ["future-deleted", 7],
+    ]);
+    const entityVersions = new Map<string, number>([
+      [task1.taskId, 2],
+      [task2.taskId, 5],
+      ["future-created", 7],
+    ]);
+    const activeTaskIds = new Set<string>([task2.taskId]);
+
+    expect(
+      pruneSettledTaskWatermarks({
+        boardVersion: 5,
+        activeTaskIds,
+        deletedVersions,
+        entityVersions,
+        hasInFlightMutations: true,
+      }),
+    ).toBe(false);
+    expect(deletedVersions.has(task1.taskId)).toBe(true);
+    expect(entityVersions.has(task1.taskId)).toBe(true);
+
+    expect(
+      pruneSettledTaskWatermarks({
+        boardVersion: 5,
+        activeTaskIds,
+        deletedVersions,
+        entityVersions,
+        hasInFlightMutations: false,
+      }),
+    ).toBe(true);
+    expect([...deletedVersions.entries()]).toEqual([["future-deleted", 7]]);
+    expect([...entityVersions.entries()]).toEqual([
+      [task2.taskId, 5],
+      ["future-created", 7],
+    ]);
   });
 });

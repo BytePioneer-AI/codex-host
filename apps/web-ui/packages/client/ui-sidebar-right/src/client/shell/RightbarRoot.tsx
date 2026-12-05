@@ -41,6 +41,7 @@ function SessionView({
   bindSwipeNavigation,
   setExpandedFromSwipe,
   canShow,
+  trackedCenterWidth,
 }: Pick<
   RootProps,
   | "SessionProvider"
@@ -52,6 +53,7 @@ function SessionView({
   | "bindSwipeNavigation"
   | "setExpandedFromSwipe"
   | "canShow"
+  | "trackedCenterWidth"
 > & { readonly view: SidebarSessionViewSnapshot; readonly visible: boolean }) {
   useLayoutEffect(() => mountView(view.reference), [mountView, view.reference]);
   const active = visible && view.selected;
@@ -71,6 +73,7 @@ function SessionView({
           bindSwipeNavigation,
           setExpandedFromSwipe: setExpanded,
           canShow,
+          ...(trackedCenterWidth === undefined ? {} : { trackedCenterWidth }),
           active,
           retainTab: view.retainTab,
         })}

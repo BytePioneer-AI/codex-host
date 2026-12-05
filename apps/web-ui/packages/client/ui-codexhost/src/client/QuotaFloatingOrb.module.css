@@ -1,0 +1,753 @@
+/* Free-floating Dynamic Island & 4-edge full-pill quota telemetry capsule.
+   Always surfaces multiple subscriptions together (up to 3): full multi-orb capsule with calm
+   resting opacity along any edge (vertical on sides, horizontal on top/bottom), live compact
+   island pill in the canvas interior, and smooth smoked-glass readout on hover/tap. */
+
+.edgeSnapGuide {
+  position: fixed;
+  z-index: 819;
+  pointer-events: none;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #ffffff) 28%, transparent);
+  transition: opacity 140ms ease;
+}
+
+.edgeSnapGuide[data-edge="right"] {
+  right: 2px;
+  width: 3px;
+  height: 52px;
+  transform: translateY(-50%);
+}
+
+.edgeSnapGuide[data-edge="left"] {
+  left: 2px;
+  width: 3px;
+  height: 52px;
+  transform: translateY(-50%);
+}
+
+.edgeSnapGuide[data-edge="top"] {
+  top: 2px;
+  width: 52px;
+  height: 3px;
+  transform: translateX(-50%);
+}
+
+.edgeSnapGuide[data-edge="bottom"] {
+  bottom: 2px;
+  width: 52px;
+  height: 3px;
+  transform: translateX(-50%);
+}
+
+.viewportAnchor {
+  --orb-tone-normal: #229a5b;
+  --orb-tone-warn: #c9820b;
+  --orb-tone-critical: #d93e36;
+  --orb-glass-bg: rgb(255 255 255 / 0.78);
+  --orb-glass-shadow:
+    0 0 0 0.5px rgb(15 23 42 / 0.08), 0 6px 18px rgb(15 23 42 / 0.08),
+    0 1px 3px rgb(15 23 42 / 0.04);
+  --orb-glass-shadow-rest: 0 0 0 0.5px rgb(15 23 42 / 0.08), 0 3px 10px rgb(15 23 42 / 0.06);
+  --orb-track: rgb(15 23 42 / 0.09);
+  --orb-divider: rgb(15 23 42 / 0.08);
+  --orb-row-hover: rgb(15 23 42 / 0.045);
+  --orb-name-color: rgb(15 23 42 / 0.78);
+  --orb-name-hover: rgb(15 23 42 / 0.96);
+  --orb-arc-glow: none;
+
+  position: fixed;
+  z-index: 820;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.viewportAnchor[data-dragging="true"] {
+  transform: translate(-50%, -50%);
+}
+
+:global(body[data-ds-dark-theme]) .viewportAnchor {
+  --orb-tone-normal: #34c77b;
+  --orb-tone-warn: #f5b731;
+  --orb-tone-critical: #ff5e57;
+  --orb-glass-bg: rgb(32 34 40 / 0.62);
+  --orb-glass-shadow:
+    inset 0 0.5px 0 rgb(255 255 255 / 0.12), 0 0 0 0.5px rgb(255 255 255 / 0.1),
+    0 6px 18px rgb(0 0 0 / 0.28);
+  --orb-glass-shadow-rest:
+    inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.09),
+    0 3px 10px rgb(0 0 0 / 0.22);
+  --orb-track: rgb(255 255 255 / 0.12);
+  --orb-divider: rgb(255 255 255 / 0.08);
+  --orb-row-hover: rgb(255 255 255 / 0.06);
+  --orb-name-color: rgb(255 255 255 / 0.82);
+  --orb-name-hover: rgb(255 255 255 / 0.98);
+  --orb-arc-glow: none;
+}
+
+.viewportAnchor[data-quota-orb-hidden="true"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.viewportAnchor[data-quota-orb-hidden="true"] .dock,
+.viewportAnchor[data-quota-orb-hidden="true"] .dockSurface,
+.viewportAnchor[data-quota-orb-hidden="true"] .dock * {
+  pointer-events: none;
+}
+
+/* Stationary edge hit zone: stays anchored at the active edge with clean breathing room
+   (clear of scrollbars on sides) so the full capsule stays readable without clipping. */
+.dock {
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: padding 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dock[data-edge="right"] {
+  align-items: flex-end;
+}
+
+.dock[data-edge="left"] {
+  align-items: flex-start;
+}
+
+.dock[data-edge="right"][data-mode="expanded"] {
+  padding: 0 12px 0 6px;
+}
+
+.dock[data-edge="right"][data-mode="compact"],
+.dock[data-edge="right"][data-mode="tucked"] {
+  padding: 0 12px 0 6px;
+}
+
+.dock[data-edge="left"][data-mode="expanded"] {
+  padding: 0 6px 0 12px;
+}
+
+.dock[data-edge="left"][data-mode="compact"],
+.dock[data-edge="left"][data-mode="tucked"] {
+  padding: 0 6px 0 12px;
+}
+
+.dock[data-edge="top"][data-mode="expanded"],
+.dock[data-edge="top"][data-mode="compact"],
+.dock[data-edge="top"][data-mode="tucked"] {
+  padding: 10px 0 6px 0;
+}
+
+.dock[data-edge="bottom"][data-mode="expanded"],
+.dock[data-edge="bottom"][data-mode="compact"],
+.dock[data-edge="bottom"][data-mode="tucked"] {
+  padding: 6px 0 10px 0;
+}
+
+.dock[data-state="revealed"],
+.dock[data-dragging="true"] {
+  pointer-events: auto;
+}
+
+.dock[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+.dock[data-dragging="true"] .dockSurface,
+.dock[data-dragging="true"] .orbIcon {
+  transition: none;
+}
+
+.dockSurface {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  max-width: calc(100vw - 20px);
+  padding: 3px;
+  border: none;
+  border-radius: 17px;
+  corner-shape: round;
+  background: var(--orb-glass-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: var(--orb-glass-shadow);
+  color: var(--dsw-alias-label-primary);
+  font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms ease,
+    opacity 140ms ease;
+}
+
+/* Horizontal capsule layout ONLY for top/bottom tucked or compact icon rails. */
+.dock[data-orientation="horizontal"] .dockSurface {
+  flex-direction: row;
+  align-items: center;
+}
+
+.dock[data-mode="tucked"] .dockSurface,
+.dock[data-mode="floating"] .dockSurface {
+  box-shadow: var(--orb-glass-shadow-rest);
+}
+
+.dock[data-mode="dragging"] .dockSurface {
+  box-shadow: var(--orb-glass-shadow);
+  transform: scale(1.04);
+}
+
+/* Full capsule stays completely visible on all 4 edges with softened resting opacity;
+   hover, drag, or open popover smoothly brings it back to full opacity. */
+.dock[data-mode="tucked"] .dockSurface,
+.dock[data-mode="floating"] .dockSurface {
+  opacity: 0.76;
+}
+
+.dock[data-mode="expanded"] .dockSurface,
+.dock[data-mode="compact"] .dockSurface,
+.dock[data-mode="dragging"] .dockSurface,
+.dock .dockSurface:hover,
+.dock .dockSurface:focus-within {
+  opacity: 1;
+}
+
+.orbList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dock[data-orientation="horizontal"] .orbList {
+  flex-direction: row;
+  align-items: center;
+}
+
+.orbRow {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  corner-shape: round;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+/* On the right half / right edge, place the value drawer to the LEFT of the gauge so each
+   icon stays pinned at its exact pixel when expanding leftward. */
+.dock[data-align-x="end"] .orbRow {
+  flex-direction: row-reverse;
+}
+
+.dock[data-orientation="horizontal"] .orbRow {
+  width: 28px;
+}
+
+.dock[data-mode="dragging"] .orbRow {
+  cursor: grabbing;
+}
+
+.dock[data-mode="floating"] .orbRow:hover,
+.dock[data-mode="expanded"] .orbRow:hover,
+.dock[data-mode="compact"] .orbRow:hover {
+  background: var(--orb-row-hover);
+}
+
+.orbRow:focus-visible,
+.overflowRow:focus-visible,
+.iconAction:focus-visible,
+.linkAction:focus-visible,
+.muteAction:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #2563eb));
+  outline-offset: 2px;
+}
+
+.orbGauge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
+.orbRing {
+  position: absolute;
+  inset: 0;
+  width: 28px;
+  height: 28px;
+  fill: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Clean neutral glass track — never muddy tinted brown/olive on dark surfaces. */
+.orbRingTrack {
+  stroke: var(--orb-track);
+  stroke-width: 1.65;
+}
+
+.orbRingArc {
+  stroke: var(--orb-item-tone);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  filter: var(--orb-arc-glow);
+  transition: stroke-dasharray 280ms ease;
+}
+
+.orbIcon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+}
+
+/* Smooth horizontal drawer for percentage readouts: zero vertical shift, zero icon jump. */
+.orbValueSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  overflow: hidden;
+  max-width: 0;
+  opacity: 0;
+  padding: 0;
+  pointer-events: none;
+  transition:
+    max-width 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 110ms ease,
+    padding 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dock[data-mode="expanded"] .orbValueSlot {
+  max-width: 96px;
+  opacity: 1;
+  padding: 0 8px 0 6px;
+}
+
+.dock[data-mode="expanded"][data-align-x="end"] .orbValueSlot {
+  padding: 0 6px 0 8px;
+}
+
+.orbValue {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: -0.015em;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.orbRow[data-tone="warn"] .orbValue,
+.orbRow[data-tone="critical"] .orbValue {
+  color: var(--orb-item-tone);
+}
+
+.overflowRow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 20px;
+  margin-top: 2px;
+  padding: 2px 6px 0;
+  border: none;
+  border-top: 1px solid var(--orb-divider);
+  border-radius: 0 0 11px 11px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.dock[data-orientation="horizontal"] .overflowRow {
+  width: auto;
+  height: 28px;
+  margin-top: 0;
+  margin-left: 4px;
+  padding: 0 6px 0 7px;
+  border-top: none;
+  border-left: 1px solid var(--orb-divider);
+  border-radius: 0 999px 999px 0;
+  corner-shape: round;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.overflowRow:hover {
+  background: var(--orb-row-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (pointer: coarse) {
+  .dock[data-mode="expanded"] .orbRow {
+    height: 36px;
+  }
+}
+
+/* Detail popover anchored cleanly beside the right-edge orb dock. */
+.popover {
+  --orb-tone-normal: #3d9a64;
+  --orb-tone-warn: #c48515;
+  --orb-tone-critical: #c45c4a;
+
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(296px, calc(100vw - 24px));
+  max-height: min(440px, calc(100vh - 32px));
+  overflow: hidden;
+  padding: 12px 13px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+  background: var(--dsw-specific-menu);
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+  font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  --orb-tone-normal: #4cb579;
+  --orb-tone-warn: #e5a93c;
+  --orb-tone-critical: #e06c5a;
+}
+
+.popoverHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.popoverTitleGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.popoverTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.popoverHint {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.popoverHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.iconAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.iconAction:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.iconAction:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.iconAction svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.iconAction[data-spinning="true"] svg {
+  animation: orb-spin 900ms linear infinite;
+}
+
+@keyframes orb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.linkAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.linkAction:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.chevron {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.accountList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.accountBlock + .accountBlock {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 85%, transparent);
+}
+
+.accountHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.accountIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.accountName {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.accountMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.windowList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.windowRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.windowMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.windowLabelGroup {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.windowLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+}
+
+.windowReset {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.windowValue {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.windowRow[data-tone="warn"] .windowValue,
+.windowRow[data-tone="critical"] .windowValue {
+  color: var(--orb-row-tone);
+}
+
+.progressTrack {
+  height: 4px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  overflow: hidden;
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--orb-row-tone);
+}
+
+.balanceRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.windowList + .balanceRow {
+  margin-top: 7px;
+}
+
+.balanceValue {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.popoverFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 11px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 80%, transparent);
+}
+
+.dragHint {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.muteAction {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 450;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.muteAction:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edgeSnapGuide,
+  .viewportAnchor,
+  .dock,
+  .dockSurface,
+  .orbRow,
+  .orbRingArc,
+  .orbIcon,
+  .orbValueSlot,
+  .overflowRow,
+  .iconAction,
+  .linkAction,
+  .muteAction {
+    transition: none;
+    animation: none;
+  }
+}

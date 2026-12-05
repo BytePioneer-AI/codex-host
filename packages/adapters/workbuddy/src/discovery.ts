@@ -39,6 +39,14 @@ const linuxSpecs: HarnessDiscoverySpec[] = ["workbuddy", "workbuddyai"].map((com
 
 type WorkBuddyBundle = { executable: string; cli: string };
 
+const windowsExecutables = [
+  "WorkBuddy-app.exe",
+  "WorkBuddyAI-app.exe",
+  "WorkBuddy.exe",
+  "WorkBuddy AI.exe",
+  "WorkBuddyAI.exe",
+] as const;
+
 /** Resolve only within the selected installation; never search PATH or another installation. */
 export function resolveWorkBuddyInstallDirectory(
   directory: string,
@@ -50,7 +58,7 @@ export function resolveWorkBuddyInstallDirectory(
   const paths = targetPath(platform);
   const entries =
     platform === "win32"
-      ? ["WorkBuddy-app.exe", "WorkBuddy.exe", "WorkBuddy AI.exe", "WorkBuddyAI.exe"]
+      ? windowsExecutables
       : platform === "darwin"
         ? [paths.join("Contents", "MacOS", "Electron")]
         : platform === "linux"
@@ -93,12 +101,7 @@ function resolveWorkBuddyLauncherLayout(
   }
   for (const name of names) {
     const root = paths.join(versions, name);
-    for (const entry of [
-      "WorkBuddy-app.exe",
-      "WorkBuddy.exe",
-      "WorkBuddy AI.exe",
-      "WorkBuddyAI.exe",
-    ]) {
+    for (const entry of windowsExecutables) {
       const executable = paths.join(root, entry);
       const cli = paths.join(root, "resources", "app.asar.unpacked", "cli", "bin", "codebuddy");
       if (isExecutable(executable) && isExecutable(cli)) return { executable, cli };

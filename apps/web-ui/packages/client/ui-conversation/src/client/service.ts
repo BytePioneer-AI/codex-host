@@ -43,6 +43,19 @@ import type {
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
 import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
 
+/** Minimal read-only summary of one visible split conversation pane. */
+export interface SplitWorkspacePaneSummary {
+  readonly id: string;
+  readonly sessionId: SessionId | undefined;
+  readonly focused: boolean;
+}
+
+/** Minimal read-only summary of the visible split conversation workspace. */
+export interface SplitWorkspaceSummary {
+  readonly panes: readonly SplitWorkspacePaneSummary[];
+  readonly focusedPaneId: string;
+}
+
 /**
  * The outward conversation face (`ctx.conversation`): the scope-addressed
  * verbs and the input registry other plugins may reach — and exactly what a
@@ -89,6 +102,17 @@ export interface IConversation {
    * Optional so minimal test fakes remain compatible.
    */
   readonly splitMaxPanes?: ObservableSnapshot<number>;
+  /**
+   * Observable visible split panes for the active conversation workspace.
+   * Reflects viewport-capped visible panes matching what `ConversationPanel` renders.
+   * Optional so minimal test fakes remain compatible.
+   */
+  readonly splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
+  /**
+   * Focus the split pane currently showing `sessionId`, when present.
+   * Optional so minimal test fakes remain compatible.
+   */
+  focusSplitSession?(sessionId: SessionId): void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -188,8 +212,11 @@ export class ConversationController extends Service implements IConversation {
   private readonly maxConcurrentFileUploads: number;
   /** Observable maximum split pane capacity for the active conversation workspace. */
   readonly splitMaxPanes?: ObservableSnapshot<number> | undefined;
+  /** Observable visible split panes for the active conversation workspace. */
+  readonly splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary> | undefined;
   private readonly onOpenSessionInSplit?:
     ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
+  private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -206,6 +233,8 @@ export class ConversationController extends Service implements IConversation {
       maxConcurrentFileUploads: number;
       openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
       splitMaxPanes?: ObservableSnapshot<number>;
+      splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
+      focusSplitSession?: (sessionId: SessionId) => void;
     },
   ) {
     super(ctx, "conversation");
@@ -214,6 +243,8 @@ export class ConversationController extends Service implements IConversation {
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
     this.onOpenSessionInSplit = config.openSessionInSplit;
     this.splitMaxPanes = config.splitMaxPanes;
+    this.splitWorkspace = config.splitWorkspace;
+    this.onFocusSplitSession = config.focusSplitSession;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -724,6 +755,10 @@ export class ConversationController extends Service implements IConversation {
 
   openSessionInSplit(sessionId: SessionId, side?: "split-left" | "split-right"): void {
     this.onOpenSessionInSplit?.(sessionId, side);
+  }
+
+  focusSplitSession(sessionId: SessionId): void {
+    this.onFocusSplitSession?.(sessionId);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

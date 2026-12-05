@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { it } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
@@ -22,7 +25,9 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { DesktopChHostClient } from "../src/ch-host-client.ts";
-import { WebGroups, remoteGroupRoomId } from "../src/groups.ts";
+import { REMOTE_GROUPS_LIST_TIMEOUT_MS, WebGroups, remoteGroupRoomId } from "../src/groups.ts";
+import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
+import { PeerHostClient } from "../src/peer-host-client.ts";
 import { remoteSessionId } from "../src/remote-sessions.ts";
 import { EventHub, RpcRegistry, type StreamSink } from "../src/transport.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
@@ -525,7 +530,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
 
   const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
   assert.ok(listResult.ok);
-  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  const listValue = listResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  const listed = listValue.rooms;
+  assert.deepEqual(listValue.failedHostIds, ["remote-peer:peer-legacy"]);
   assert.equal(listed.length, 2);
   assert.equal(listed[0]?.roomId, PROJECTED_ROOM_ID);
   assert.equal(listed[0]?.members[0]?.threadId, PROJECTED_THREAD_ID);
@@ -662,6 +669,7 @@ it("keeps pinned default member rooms compatible with v0.34.0 remote listing and
 
   const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
   assert.ok(listResult.ok);
+  assert.equal(Object.hasOwn(listResult.value as object, "failedHostIds"), false);
   const [listedRoom] = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listedRoom?.unmentionedPolicy, "none");
   assert.equal(listedRoom?.unmentionedMemberId, MEMBER_ID);
@@ -783,6 +791,154 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
     params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
   });
   assert.equal((renameAllowed.value as { member: GroupMember }).member.displayName, "Renamed");
+
+  groups.close();
+});
+
+it("times out a hanging remote peer within the server list budget and returns healthy rooms with failedHostIds", async (t) => {
+  assert.ok(
+    REMOTE_GROUPS_LIST_TIMEOUT_MS < 15_000,
+    "server remote list timeout must stay well below the browser 15s timeout",
+  );
+
+  const HANGING_HOST_ID = "remote-peer:peer-hanging";
+  const HEALTHY_HOST_ID = "remote-peer:peer-healthy";
+  const REMOTE_ROOM_ID = "77777777-7777-4777-8777-777777777777";
+  const PROJECTED_HEALTHY_ROOM_ID = remoteGroupRoomId(HEALTHY_HOST_ID, REMOTE_ROOM_ID);
+  const healthyRemoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    title: "Healthy Remote Group",
+    updatedAt: "2026-12-03T00:00:00.000Z",
+  };
+
+  // Real hanging HTTP peer to verify timeoutMs flows through PeerChHostClient -> peerFetch abort.
+  const token = "hanging-peer-secret";
+  const epoch = randomUUID();
+  let hangingRpcRequests = 0;
+  let hangingRpcAborted = false;
+  const hangingServer = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          version: "1.0.0",
+          platform: "darwin",
+          hostname: "hanging-peer",
+          epoch,
+          projects: [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/rpc") {
+      hangingRpcRequests += 1;
+      req.on("close", () => {
+        if (!res.writableEnded) hangingRpcAborted = true;
+      });
+      // Intentionally never respond to simulate a half-open Tailscale peer.
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  hangingServer.listen(0, "127.0.0.1");
+  await once(hangingServer, "listening");
+  const origin = `http://127.0.0.1:${(hangingServer.address() as { port: number }).port}`;
+
+  const peerClient = new PeerHostClient(
+    {
+      peerId: "peer-hanging",
+      name: "Hanging Peer",
+      origin,
+      token,
+      enabled: true,
+      createdAt: "now",
+      updatedAt: "now",
+    },
+    () => {},
+    { allowLoopback: true },
+  );
+  const peerHost = new PeerChHostClient(peerClient.chTransport());
+  t.after(() => {
+    peerHost.close();
+    peerClient.close();
+    hangingServer.closeAllConnections();
+    hangingServer.close();
+  });
+  await peerClient.probe();
+
+  let observedTimeoutMs: number | undefined;
+  const healthyPeer = {
+    hostId: HEALTHY_HOST_ID,
+    displayName: "healthy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, _params: Record<string, unknown>, timeoutMs?: number) => {
+        observedTimeoutMs = timeoutMs;
+        if (method === GROUPS_LIST_METHOD) return { rooms: [healthyRemoteRoom] } as T;
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+  const hangingPeer = {
+    hostId: HANGING_HOST_ID,
+    displayName: "hanging",
+    state: "connected",
+    online: true,
+    host: peerHost,
+  };
+
+  const budgetMs = 80;
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [ROOM] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [hangingPeer, healthyPeer],
+      peer: (hostId) =>
+        hostId === HANGING_HOST_ID
+          ? hangingPeer
+          : hostId === HEALTHY_HOST_ID
+            ? healthyPeer
+            : undefined,
+    },
+    { remoteListTimeoutMs: budgetMs },
+  );
+  groups.register(rpc);
+
+  const startedAt = Date.now();
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.ok(listResult.ok);
+  assert.ok(
+    elapsedMs < 2_000,
+    `expected hanging remote peer to fail fast within server budget, took ${String(elapsedMs)}ms`,
+  );
+  assert.equal(observedTimeoutMs, budgetMs);
+  assert.equal(hangingRpcRequests, 1);
+
+  const value = listResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  assert.deepEqual(value.failedHostIds, [HANGING_HOST_ID]);
+  assert.deepEqual(
+    value.rooms.map((room) => room.roomId),
+    [PROJECTED_HEALTHY_ROOM_ID, ROOM_ID],
+  );
+
+  // Give the server socket a brief tick to observe client abort cleanup.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(hangingRpcAborted, true);
 
   groups.close();
 });

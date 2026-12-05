@@ -20,7 +20,7 @@ const ABSENT_SPLIT_MAX_PANES: HostObservable<number> = {
   subscribe: () => () => {},
 };
 
-interface SplitSessionMenuInjected {
+interface SplitSessionActionInjected {
   readonly hooks: {
     readonly splitMaxPanes: HostObservable<number>;
   };
@@ -28,8 +28,32 @@ interface SplitSessionMenuInjected {
 }
 
 type SplitSessionMenuItemProps = PropsRuntime<"sidebar.workspaces.session.menu.item"> &
-  InjectFace<SplitSessionMenuInjected> &
+  InjectFace<SplitSessionActionInjected> &
   PropsLocale<"conversation">;
+
+/** Shared eligibility rule for sidebar split-pane actions. */
+export function canOpenSessionInSplit(params: {
+  readonly maxPanes: number;
+  readonly archived: boolean;
+  readonly session:
+    | {
+        readonly blank?: boolean;
+        readonly retainedBy: {
+          readonly mainView?: number;
+          readonly splitPane?: number;
+        };
+      }
+    | undefined;
+}): boolean {
+  const { maxPanes, archived, session } = params;
+  if (maxPanes < 2 || archived || session === undefined || session.blank) {
+    return false;
+  }
+  if ((session.retainedBy.mainView ?? 0) > 0 || (session.retainedBy.splitPane ?? 0) > 0) {
+    return false;
+  }
+  return true;
+}
 
 function OpenInSplitMenuItem({
   sessionId,
@@ -44,13 +68,7 @@ function OpenInSplitMenuItem({
   const session = useSessions((snapshot) => snapshot.byId[sessionId]);
   const archived = useWorkspaces((snapshot) => snapshot.archivedSessionIds.includes(sessionId));
   const maxPanes = useSplitMaxPanes((value) => value);
-  if (
-    maxPanes < 2 ||
-    archived ||
-    session === undefined ||
-    session.blank ||
-    (session.retainedBy.mainView ?? 0) > 0
-  ) {
+  if (!canOpenSessionInSplit({ maxPanes, archived, session })) {
     return null;
   }
   return (
@@ -67,6 +85,16 @@ function OpenInSplitMenuItem({
 }
 
 export function registerSplitPaneSidebarAction(ctx: Context): void {
+  const inject = (): SplitSessionActionInjected => ({
+    hooks: {
+      splitMaxPanes: ctx.conversation.splitMaxPanes ?? ABSENT_SPLIT_MAX_PANES,
+    },
+    openInSplit: (sessionId) => {
+      ctx.layout.selectPanel(null);
+      ctx.conversation.openSessionInSplit?.(sessionId, "split-right");
+    },
+  });
+
   ctx.slots.inject("sidebar.workspaces.session.menu.item", () =>
     ctx.slots.register(
       {
@@ -74,15 +102,7 @@ export function registerSplitPaneSidebarAction(ctx: Context): void {
         id: "codexhost.open-in-split-pane",
         order: 355,
         locale: "conversation",
-        inject: (): SplitSessionMenuInjected => ({
-          hooks: {
-            splitMaxPanes: ctx.conversation.splitMaxPanes ?? ABSENT_SPLIT_MAX_PANES,
-          },
-          openInSplit: (sessionId) => {
-            ctx.layout.selectPanel(null);
-            ctx.conversation.openSessionInSplit?.(sessionId, "split-right");
-          },
-        }),
+        inject,
       },
       OpenInSplitMenuItem,
     ),

@@ -154,6 +154,13 @@ export interface SidebarGroupRoomItem {
     | undefined;
 }
 
+/** Loading / remote-failure status for the Group Chats sidebar section. */
+export interface SidebarGroupListStatus {
+  readonly loading: boolean;
+  readonly listError: boolean;
+  readonly failedHostIds: readonly string[];
+}
+
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
   readonly expanded: boolean;
@@ -162,6 +169,8 @@ export interface SidebarGroupSectionOwnerProps {
   readonly roomIds?: readonly string[] | undefined;
   readonly showHost?: boolean | undefined;
   readonly allowCreate?: boolean | undefined;
+  /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
+  readonly scopedRemoteHostIds?: readonly string[] | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
@@ -316,6 +325,12 @@ export type DirectoryPickingInjected = {
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]>;
 
+/** Optional modifier intent when opening a sidebar session row. */
+export interface SessionOpenOptions {
+  /** Open the session side-by-side in a right split pane when eligible (Alt/Option+Click). */
+  readonly split?: boolean;
+}
+
 /**
  * Browser-private injected share (arrives via the register inject factory).
  * Data reads use the global framework hooks; these are the Host actions the
@@ -340,6 +355,8 @@ export type WorkspaceBrowserInjected = {
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
     /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
+    /** Loading / remote-failure status for Group Chat listing. */
+    groupListStatus: HostObservable<SidebarGroupListStatus>;
   };
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
@@ -359,8 +376,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session. */
-  open: (sessionId: SessionId) => void;
+  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
   /**

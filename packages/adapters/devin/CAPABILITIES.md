@@ -5,7 +5,7 @@
 | 项 | 内容 |
 |---|---|
 | Harness ID | `devin` |
-| 原生接口与传输方式 | `devin acp` stdio，`@agentclientprotocol/sdk` |
+| 原生接口与传输方式 | `devin acp` stdio，`@agentclientprotocol/sdk` 与 `@codexhost/adapter-acp` |
 | 已验证的原生版本 | PR 原生记录：3000.10.31；本地 3000.11.205 仅验证隔离未认证的初始化及只读历史请求解析，不代表会话或修改历史验收 |
 | 交付范围 | 预装插件；Desktop 与完整委派验收尚未完成 |
 | 参考插件 | Qoder 的执行策略冲突拒绝；Pi 的配置确认、动态选项、历史边界及聚焦测试（不复用其协议或存储）；公共插件 Loader |
@@ -26,7 +26,7 @@
 | A7 | 只读快照 | 必做 | P0 | 支持 | src/projection.ts、src/history.ts | test/devin-adapter.test.ts、test/history.test.ts；集成记录 | 同连接 load 回放；协商后由 listSteps 的真实 userMessageId 映射 checkpoint |
 | A8 | 持久身份 + resume | 必做 | P0 | 受限 | src/projection.ts、src/adapter.ts | test/devin-adapter.test.ts；集成记录 | 压缩与取消历史未验证 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | src/adapter.ts | test/devin-adapter.test.ts、test/configuration.test.ts | 活动 Turn 与并行配置边界 |
-| A10 | 关闭 | 必做 | P0 | 支持 | src/transport.ts、src/adapter.ts | test/devin-adapter.test.ts | 结束流及子进程 |
+| A10 | 关闭 | 必做 | P0 | 支持 | src/transport.ts、src/adapter.ts | test/devin-adapter.test.ts、test/discovery.test.ts | AcpProcess 回收流及子进程 |
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | src/adapter.ts、src/models.ts | test/configuration.test.ts | 活动 Turn 直接调用原生 config，确认后发布状态 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 受限 | src/models.ts、src/adapter.ts、src/transport.ts | Devin stable changelog v3000.11.1；ACP Session Config Options 的 `category: thought_level`；test/thinking.test.ts、test/configuration-transport.test.ts | 动态发现、create/resume 提示、运行中选择、完整原生确认与选项替换；旧 CLI 返回 unsupported；真实 CLI 字段与行为待验收 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | src/models.ts、src/adapter.ts | test/devin-adapter.test.ts | 原生确认后更新 |
@@ -85,6 +85,7 @@
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
+| 共享 ACP 传输 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test/` | 137 项通过（7 个文件），含 API Key 认证顺序、跨路由配置通知、审批映射和可选 listSteps 超时后的继续执行 |
 | Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test` | 118 项通过（7 个文件）；含 Thinking、原生历史路径、执行策略、运行中 Model、权限状态保留、故障/关闭期间 snapshot 拒绝，以及 sessionless availability、导入超时/进程回收和分页异常 |
 | 原生边界 | Mock ACP；test/fixtures/configuration-acp.mjs、history-acp.mjs、discovery-acp.mjs 合成 stdio 进程 | 请求驱动的配置通知、native history RPC wire/边界/错误、原生分页、挂起 RPC 与忽略 stdin EOF 的子进程回收；不读取凭据、不启动真实 Devin，非真实 CLI 验收 |
 | 整合回归 | `npx vitest run --config tests/vitest.config.js packages/adapters/devin/test packages/host-runtime/test/installed-harness-plugins.test.ts tests/release/host-bundle.test.mjs` | 150 项通过，1 项跳过（缺少 CODEXHOST_OPENCODE_REAL_COMMAND）；覆盖 Devin、公共插件 Loader 与发布 bundle |

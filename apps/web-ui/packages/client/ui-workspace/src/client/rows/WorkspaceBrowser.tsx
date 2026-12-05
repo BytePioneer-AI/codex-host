@@ -72,7 +72,11 @@ import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SidebarGroupRoomItem, WorkspaceBrowserProps } from "../contract/slots.ts";
+import type {
+  SessionOpenOptions,
+  SidebarGroupRoomItem,
+  WorkspaceBrowserProps,
+} from "../contract/slots.ts";
 import {
   ThreadSectionActions,
   type ThreadSectionManageRequest,
@@ -388,6 +392,8 @@ type SessionTreeProps = Pick<
     groupRooms: readonly SidebarGroupRoomItem[];
     /** Whether the local Group Chats section belongs in the active host scope. */
     showGroupsSection?: boolean;
+    /** Remote host IDs currently visible in scope (`undefined` means all remote hosts). */
+    scopedRemoteHostIds?: readonly string[] | undefined;
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
@@ -491,6 +497,7 @@ function SessionTree({
   list,
   groupRooms,
   showGroupsSection = true,
+  scopedRemoteHostIds,
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
@@ -1517,6 +1524,7 @@ function SessionTree({
             roomIds: recentGroupRooms.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
             allowCreate: !singleRemoteHostScoped,
+            scopedRemoteHostIds,
           })}
         <NativeSections
           sections={nativeLayout}
@@ -1698,6 +1706,7 @@ function FlatList({
   list,
   groupRooms,
   showGroupsSection = true,
+  scopedRemoteHostIds,
   sessionIds,
   rowState,
   nativeSections,
@@ -1755,6 +1764,7 @@ function FlatList({
   | "singleRemoteHostScoped"
   | "onResetHostScope"
   | "showGroupsSection"
+  | "scopedRemoteHostIds"
   | "t"
 > &
   ScrollBinding & {
@@ -1962,6 +1972,7 @@ function FlatList({
             roomIds: recentGroupRooms.map((room) => room.roomId),
             showHost: !singleRemoteHostScoped,
             allowCreate: !singleRemoteHostScoped,
+            scopedRemoteHostIds,
           })}
         <NativeSections
           sections={nativeLayout}
@@ -2323,6 +2334,7 @@ function WorkspaceBrowserContent({
   useNativeThreads,
   useMovingSectionSessions,
   useGroupRooms,
+  useGroupListStatus,
   requestSearch,
   requestAddWorkspace,
   closeAddWorkspace,
@@ -2343,6 +2355,7 @@ function WorkspaceBrowserContent({
   const statuses = useSessionStatus((s) => s);
   const nativeThreadIds = useNativeThreads((ids) => ids);
   const groupRooms = useGroupRooms((rooms) => rooms);
+  const groupListStatus = useGroupListStatus((status) => status);
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
@@ -2387,13 +2400,13 @@ function WorkspaceBrowserContent({
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = useCallback(
-    (sessionId: SessionId): void => {
+    (sessionId: SessionId, options?: SessionOpenOptions): void => {
       if (archivedSessionIds.includes(sessionId)) {
         notifyArchivedNotOpenable();
         return;
       }
       threadView.selectSidebarRow(sessionId);
-      open(sessionId);
+      open(sessionId, options);
     },
     [archivedSessionIds, notifyArchivedNotOpenable, open, threadView],
   );
@@ -2767,9 +2780,42 @@ function WorkspaceBrowserContent({
     localPaginationInScope,
     scopedWorkspaces,
   ]);
+  const scopedRemoteHostIds = useMemo<readonly string[] | undefined>(() => {
+    if (!hasRemote || !hostScopeFiltered) return undefined;
+    const selectedHost = effectiveHostScopeFilter.selectedHost;
+    if (selectedHost !== "all") {
+      return selectedHost === "local" ? [] : [selectedHost];
+    }
+    const visibleRemoteHosts = new Set<string>();
+    for (const workspace of orderedWorkspaces) {
+      const hostId = workspace.remote?.hostId;
+      if (hostId === undefined) continue;
+      const hostScope = effectiveHostScopeFilter.perHost[hostId];
+      if (hostScope?.mode === "selected") {
+        if (scopedWorkspaces.some((item) => item.remote?.hostId === hostId)) {
+          visibleRemoteHosts.add(hostId);
+        }
+      } else {
+        visibleRemoteHosts.add(hostId);
+      }
+    }
+    return [...visibleRemoteHosts];
+  }, [hasRemote, hostScopeFiltered, effectiveHostScopeFilter, orderedWorkspaces, scopedWorkspaces]);
+  const scopedFailedRemoteHostIds = useMemo(() => {
+    if (groupListStatus.failedHostIds.length === 0) return [];
+    if (scopedRemoteHostIds === undefined) return groupListStatus.failedHostIds;
+    return groupListStatus.failedHostIds.filter((hostId) => scopedRemoteHostIds.includes(hostId));
+  }, [groupListStatus.failedHostIds, scopedRemoteHostIds]);
   const showGroupsSection = singleRemoteHostScoped
-    ? scopedGroupRooms.length > 0
-    : localPaginationInScope || scopedGroupRooms.length > 0;
+    ? scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
+      groupListStatus.listError ||
+      scopedFailedRemoteHostIds.length > 0
+    : localPaginationInScope ||
+      scopedGroupRooms.length > 0 ||
+      groupListStatus.loading ||
+      groupListStatus.listError ||
+      scopedFailedRemoteHostIds.length > 0;
   const scopedSessionIds = useMemo<ReadonlySet<SessionId> | null>(() => {
     if (!hostScopeFiltered) return null;
     return new Set(
@@ -2931,7 +2977,7 @@ function WorkspaceBrowserContent({
   };
   const composingRef = useRef(false);
 
-  const openSearchResult = (sessionId: SessionId): void => {
+  const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
       notifyArchivedNotOpenable();
       return;
@@ -2961,7 +3007,7 @@ function WorkspaceBrowserContent({
     setQuery("");
     setSearchExpanded(false);
     threadView.reveal(sessionId);
-    open(sessionId);
+    open(sessionId, options);
   };
   const acknowledgeSessionReveal = (sessionId: SessionId): void => {
     const node = scrollRef.current;
@@ -3551,6 +3597,7 @@ function WorkspaceBrowserContent({
               list={scopedList}
               groupRooms={scopedGroupRooms}
               showGroupsSection={showGroupsSection}
+              scopedRemoteHostIds={scopedRemoteHostIds}
               sessionIds={scopedFlatSessionIds}
               rowState={rowState}
               nativeSections={scopedNativeSections}
@@ -3588,6 +3635,7 @@ function WorkspaceBrowserContent({
               list={scopedList}
               groupRooms={scopedGroupRooms}
               showGroupsSection={showGroupsSection}
+              scopedRemoteHostIds={scopedRemoteHostIds}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
               onSessionRenameRequest={requestSessionRename}

@@ -10,11 +10,13 @@ import {
   openInSplit,
   pruneInvalidPanes,
   resizeAdjacentPanes,
+  selectVisiblePanes,
   syncMainSession,
   type SplitDropIntent,
   type SplitPaneId,
   type SplitPaneState,
 } from "./state.ts";
+import type { SplitWorkspaceSummary } from "../service.ts";
 
 declare module "@deepseek-ai/dsh-api-session-controller/client" {
   interface SessionReferenceSourceMap {
@@ -84,6 +86,22 @@ export interface SplitPaneControllerDeps {
   readonly isArchived?: (sessionId: SessionId) => boolean;
 }
 
+function equalVisibleWorkspace(left: SplitWorkspaceSummary, right: SplitWorkspaceSummary): boolean {
+  return (
+    left.focusedPaneId === right.focusedPaneId &&
+    left.panes.length === right.panes.length &&
+    left.panes.every((pane, index) => {
+      const other = right.panes[index];
+      return (
+        other !== undefined &&
+        pane.id === other.id &&
+        pane.sessionId === other.sessionId &&
+        pane.focused === other.focused
+      );
+    })
+  );
+}
+
 /** Owns split-pane state, per-pane SessionReferences, and bidirectional mainView sync. */
 export class SplitPaneController {
   private state: SplitPaneState;
@@ -91,6 +109,9 @@ export class SplitPaneController {
   private readonly retainedByReference = new Map<SessionReference, RetainedSplitSession>();
   private readonly snapshotStore: ReturnType<
     typeof createSnapshotStore<SplitPaneWorkspaceSnapshot>
+  >;
+  private readonly visibleWorkspaceStore: ReturnType<
+    typeof createSnapshotStore<SplitWorkspaceSummary>
   >;
   private readonly maxPanesStore = createSnapshotStore<number>(1);
   private lastMainSessionId: SessionId | undefined;
@@ -103,11 +124,19 @@ export class SplitPaneController {
     this.lastMainSessionId = initialMain;
     this.state = createInitialSplitState(initialMain);
     this.snapshotStore = createSnapshotStore<SplitPaneWorkspaceSnapshot>(this.buildSnapshot());
+    this.visibleWorkspaceStore = createSnapshotStore<SplitWorkspaceSummary>(
+      this.buildVisibleWorkspaceSnapshot(),
+    );
   }
 
   /** Observable split workspace snapshot for React subscribers. */
   get snapshot(): ObservableSnapshot<SplitPaneWorkspaceSnapshot> {
     return this.snapshotStore;
+  }
+
+  /** Observable viewport-capped visible split panes for cross-plugin consumers. */
+  get visibleWorkspaceSnapshot(): ObservableSnapshot<SplitWorkspaceSummary> {
+    return this.visibleWorkspaceStore;
   }
 
   /** Observable container-derived maximum pane count for split entry points. */
@@ -121,6 +150,7 @@ export class SplitPaneController {
     if (next === this.maxPanes) return;
     this.maxPanes = next;
     this.maxPanesStore.set(next);
+    this.publishVisibleWorkspace();
   }
 
   /** Current maximum pane count derived from the last measured workspace width. */
@@ -187,6 +217,14 @@ export class SplitPaneController {
     if (this.closed) return;
     const next = focusPane(this.state, paneId);
     this.commit(next, { syncMain: true });
+  }
+
+  /** Focus the pane currently hosting `sessionId`, when present. */
+  focusSession(sessionId: SessionId): void {
+    if (this.closed) return;
+    const target = this.state.panes.find((pane) => pane.sessionId === sessionId);
+    if (target === undefined) return;
+    this.focusPane(target.id);
   }
 
   /** Open a session via drag-to-split or explicit split intent. */
@@ -387,7 +425,27 @@ export class SplitPaneController {
     };
   }
 
+  private buildVisibleWorkspaceSnapshot(): SplitWorkspaceSummary {
+    const visible = selectVisiblePanes(this.state.panes, this.state.focusedPaneId, this.maxPanes);
+    return {
+      focusedPaneId: this.state.focusedPaneId,
+      panes: visible.map((pane) => ({
+        id: pane.id,
+        sessionId: pane.sessionId,
+        focused: pane.id === this.state.focusedPaneId,
+      })),
+    };
+  }
+
+  private publishVisibleWorkspace(): void {
+    const next = this.buildVisibleWorkspaceSnapshot();
+    if (!equalVisibleWorkspace(this.visibleWorkspaceStore.getSnapshot(), next)) {
+      this.visibleWorkspaceStore.set(next);
+    }
+  }
+
   private publish(): void {
     this.snapshotStore.set(this.buildSnapshot());
+    this.publishVisibleWorkspace();
   }
 }

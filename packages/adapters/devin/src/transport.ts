@@ -1,8 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { Readable, Writable } from "node:stream";
 import {
-  ClientSideConnection,
-  ndJsonStream,
+  CLIENT_METHODS,
+  RequestError,
+  type ClientSideConnection,
   type NewSessionResponse,
   type LoadSessionResponse,
   type ListSessionsRequest,
@@ -10,13 +9,13 @@ import {
   type RequestPermissionRequest,
   type RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
+import { AcpProcess, AcpSessionRouter } from "@codexhost/adapter-acp";
 import { devinInvocation } from "./command.js";
 import { devinApiKey } from "./credentials.js";
 import { listDevinSessions } from "./sessions.js";
 
 /** Devin's agent-type auth method; accepts `_meta.api_key` in place of its PKCE flow. */
 const DEVIN_API_KEY_AUTH_METHOD = "devin-browser";
-const REPLAY_LIMIT = 100_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const OPTIONAL_LIST_STEPS_TIMEOUT_MS = 2_000;
 
@@ -36,110 +35,73 @@ export interface DevinCallbacks {
   notification?(method: string, params: Record<string, unknown>): void;
 }
 export class DevinTransport {
-  sessionId = "";
   nativeHistory = false;
-  replay: SessionNotification[] = [];
+  replay: readonly SessionNotification[] = [];
   onConfigOptions: ((options: NonNullable<DevinSessionInfo["configOptions"]>) => void) | undefined;
-  #child: ChildProcessWithoutNullStreams | undefined;
-  #connection: ClientSideConnection | undefined;
+  readonly #router = new AcpSessionRouter();
+  #process: AcpProcess | undefined;
   #callbacks: DevinCallbacks | undefined;
-  #collecting = false;
-  #replayOverflow = false;
   #optionalListStepsPending = false;
   #closed = false;
-  #closePromise: Promise<void> | undefined;
-  #fault: Error | undefined;
-  #rejectFault!: (error: Error) => void;
-  readonly #failed = new Promise<never>((_, reject) => {
-    this.#rejectFault = reject;
-  });
 
-  constructor(readonly options: DevinTransportOptions) {
-    void this.#failed.catch(() => undefined);
+  constructor(readonly options: DevinTransportOptions) {}
+
+  get sessionId(): string {
+    return this.#router.sessionId ?? "";
+  }
+
+  set sessionId(sessionId: string) {
+    this.#router.sessionId = sessionId || undefined;
   }
 
   get isClosedOrFaulted(): boolean {
-    return this.#closed || this.#fault !== undefined || this.#connection?.signal.aborted === true;
+    return this.#closed || this.#process?.isClosedOrFaulted === true;
   }
 
-  async #bounded<T>(
-    work: Promise<T>,
-    timeout = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    closeOnTimeout = true,
-  ): Promise<T> {
-    if (this.#fault) throw this.#fault;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        work,
-        this.#failed,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new Error("Devin ACP request timed out"));
-            if (closeOnTimeout) void this.close();
-          }, timeout);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async #connect(requiresLoadSession: boolean): Promise<ClientSideConnection> {
-    const invocation = devinInvocation(this.options.environment, this.options.command);
-    const child = spawn(invocation.command, invocation.arguments, {
-      cwd: this.options.cwd,
-      env: this.options.environment,
-      windowsHide: true,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      stdio: "pipe",
-      ...(process.platform === "win32" ? {} : { detached: true }),
-    });
-    this.#child = child;
-    const fault = (message: string) => {
-      this.#fault = new Error(message);
-      this.#rejectFault(this.#fault);
-    };
-    child.on("error", () => fault("Devin ACP process could not start"));
-    child.on("exit", (code) => fault(`Devin ACP process exited (${code ?? "signal"})`));
-    child.stderr.resume(); // Native diagnostics may contain secrets; never copy them to Host events.
-    this.#connection = new ClientSideConnection(
-      () => ({
-        sessionUpdate: (value) => {
-          if (this.sessionId && value.sessionId !== this.sessionId) return;
-          if (value.update.sessionUpdate === "config_option_update")
-            this.onConfigOptions?.(value.update.configOptions);
-          if (this.#callbacks) this.#callbacks.update(value);
-          else if (this.#collecting) {
-            // The SDK swallows notification handler errors, so record overflow for the caller.
-            if (this.replay.length < REPLAY_LIMIT) this.replay.push(value);
-            else this.#replayOverflow = true;
-          }
-        },
+  async #connect(requiresLoadSession: boolean): Promise<AcpProcess> {
+    const { cwd, environment, command, timeoutMs } = this.options;
+    const acp = AcpProcess.spawn({
+      invocation: devinInvocation(environment, command),
+      cwd,
+      environment,
+      stderr: "discard",
+      onSessionUpdate: (notification) => {
+        // Configuration notifications apply during replay, active Turns and idle sessions.
+        if (
+          notification.update.sessionUpdate === "config_option_update" &&
+          (this.#router.sessionId === undefined ||
+            this.#router.sessionId === notification.sessionId)
+        )
+          this.onConfigOptions?.(notification.update.configOptions);
+        return this.#router.update(notification);
+      },
+      clientHandlers: {
         requestPermission: (value) =>
           this.#callbacks && value.sessionId === this.sessionId
             ? this.#callbacks.permission(value)
             : Promise.resolve({ outcome: { outcome: "cancelled" } }),
+        createElicitation: () => {
+          throw RequestError.methodNotFound(CLIENT_METHODS.elicitation_create);
+        },
         extMethod: (method, params) =>
           this.#callbacks
             ? this.#callbacks.extension(method, params)
             : Promise.reject(new Error(`Devin extension ${method} is not supported`)),
-        extNotification: async (method, params) => {
+        extNotification: (method, params) => {
           this.#callbacks?.notification?.(method, params);
         },
-      }),
-      ndJsonStream(
-        Writable.toWeb(child.stdin),
-        Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-      ),
-    );
+      },
+    });
+    this.#process = acp;
+    const { connection } = acp;
     try {
-      const init = await this.#bounded(
-        this.#connection.initialize({
+      const init = await acp.bounded(
+        connection.initialize({
           protocolVersion: 1,
           clientCapabilities: { _meta: { "cognition.ai/revert": true } },
           clientInfo: { name: "codexhost", version: "0.9.0" },
         }),
+        timeoutMs,
       );
       if (
         init.protocolVersion !== 1 ||
@@ -161,10 +123,11 @@ export class DevinTransport {
       )?.id;
       const apiKey = authMethod ? await devinApiKey(this.options.environment) : undefined;
       if (authMethod && apiKey)
-        await this.#bounded(
-          this.#connection.authenticate({ methodId: authMethod, _meta: { api_key: apiKey } }),
+        await acp.bounded(
+          connection.authenticate({ methodId: authMethod, _meta: { api_key: apiKey } }),
+          timeoutMs,
         );
-      return this.#connection;
+      return acp;
     } catch (error) {
       await this.close();
       throw error;
@@ -172,19 +135,26 @@ export class DevinTransport {
   }
 
   async open(sessionId?: string, requireSameCwd = false): Promise<DevinSessionInfo> {
-    if (this.#closed || this.#connection) throw new Error("Devin transport cannot be reopened");
-    const connection = await this.#connect(Boolean(sessionId));
+    if (this.#closed || this.#process) throw new Error("Devin transport cannot be reopened");
+    const acp = await this.#connect(Boolean(sessionId));
+    const { connection } = acp;
     try {
       this.sessionId = sessionId ?? "";
       // Derivation must not use load's cwd parameter to silently relocate its source.
       if (sessionId && requireSameCwd && this.nativeHistory) await this.verifyCwd(this.options.cwd);
-      this.#collecting = true;
-      const info = await (sessionId
-        ? this.#bounded(
-            connection.loadSession({ sessionId, cwd: this.options.cwd, mcpServers: [] }),
-          )
-        : this.#bounded(connection.newSession({ cwd: this.options.cwd, mcpServers: [] })));
-      this.#collecting = false;
+      this.#router.startReplay();
+      const params = { cwd: this.options.cwd, mcpServers: [] };
+      let info: DevinSessionInfo;
+      try {
+        info = await acp.bounded(
+          sessionId
+            ? connection.loadSession({ ...params, sessionId })
+            : connection.newSession(params),
+          this.options.timeoutMs,
+        );
+      } finally {
+        this.#finishReplay();
+      }
       this.#assertReplayComplete();
       if ("sessionId" in info) {
         if (typeof info.sessionId !== "string" || !info.sessionId.trim())
@@ -203,50 +173,57 @@ export class DevinTransport {
 
   /** One-shot sessionless connection for read-only queries like session/list. */
   async probe(): Promise<ClientSideConnection> {
-    if (this.#closed || this.#connection) throw new Error("Devin transport cannot be reopened");
-    return this.#connect(false);
+    if (this.#closed || this.#process) throw new Error("Devin transport cannot be reopened");
+    return (await this.#connect(false)).connection;
   }
 
   /**
    * Devin locks a Native Session to one process, so snapshot reads re-replay
    * through this same connection instead of spawning a second `devin acp`.
    */
-  async reload(): Promise<SessionNotification[]> {
-    if (!this.#connection || this.#closed || !this.sessionId)
-      throw new Error("Devin session is not open");
-    this.replay = [];
-    this.#replayOverflow = false;
-    this.#collecting = true;
+  async reload(): Promise<readonly SessionNotification[]> {
+    const acp = this.#process;
+    if (!acp || this.#closed || !this.sessionId) throw new Error("Devin session is not open");
+    this.#router.startReplay();
     try {
-      const info = await this.#bounded(
-        this.#connection.loadSession({
+      const info = await acp.bounded(
+        acp.connection.loadSession({
           sessionId: this.sessionId,
           cwd: this.options.cwd,
           mcpServers: [],
         }),
+        this.options.timeoutMs,
       );
       if ("sessionId" in info && info.sessionId !== this.sessionId)
         throw new Error("Devin reload returned a different native Session ID");
       if (info.configOptions) this.onConfigOptions?.(info.configOptions);
     } finally {
-      this.#collecting = false;
+      this.#finishReplay();
     }
     this.#assertReplayComplete();
     return this.replay;
   }
 
+  #finishReplay() {
+    this.#router.setIdle();
+    this.replay = this.#router.replay;
+  }
+
   #assertReplayComplete() {
-    if (this.#replayOverflow) throw new Error("Devin replay exceeds the supported history limit");
+    if (this.#router.replayOverflow)
+      throw new Error("Devin replay exceeds the supported history limit");
   }
 
   async historyRequest(method: "listSteps" | "forkFromStep", params: Record<string, unknown> = {}) {
-    if (!this.nativeHistory || !this.#connection || this.#closed || !this.sessionId)
+    const acp = this.#process;
+    if (!this.nativeHistory || !acp || this.#closed || !this.sessionId)
       throw new Error("Devin native history extension is unavailable");
-    return this.#bounded(
-      this.#connection.request(`_cognition.ai/revert/${method}`, {
+    return acp.bounded(
+      acp.connection.request(`_cognition.ai/revert/${method}`, {
         ...params,
         sessionId: this.sessionId,
       }),
+      this.options.timeoutMs,
     );
   }
 
@@ -256,11 +233,12 @@ export class DevinTransport {
    * until the unsettled request settles or the connection closes.
    */
   async optionalListSteps(): Promise<unknown> {
-    if (!this.nativeHistory || !this.#connection || this.#closed || !this.sessionId)
+    const acp = this.#process;
+    if (!this.nativeHistory || !acp || this.#closed || !this.sessionId)
       throw new Error("Devin native history extension is unavailable");
-    if (this.#fault) throw this.#fault;
+    if (acp.isClosedOrFaulted) return acp.failed;
     if (this.#optionalListStepsPending) return undefined;
-    const work = this.#connection.request("_cognition.ai/revert/listSteps", {
+    const work = acp.connection.request("_cognition.ai/revert/listSteps", {
       sessionId: this.sessionId,
     });
     this.#optionalListStepsPending = true;
@@ -268,7 +246,7 @@ export class DevinTransport {
       this.#optionalListStepsPending = false;
     };
     void work.then(clear, clear);
-    return this.#bounded(
+    return acp.bounded(
       work,
       Math.min(this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS, OPTIONAL_LIST_STEPS_TIMEOUT_MS),
       false,
@@ -276,8 +254,9 @@ export class DevinTransport {
   }
 
   async listSessions(params: ListSessionsRequest = {}) {
-    if (!this.#connection || this.#closed) throw new Error("Devin connection is not open");
-    return this.#bounded(this.#connection.listSessions(params));
+    const acp = this.#process;
+    if (!acp || this.#closed) throw new Error("Devin connection is not open");
+    return acp.bounded(acp.connection.listSessions(params), this.options.timeoutMs);
   }
 
   async verifyCwd(cwd: string) {
@@ -288,91 +267,42 @@ export class DevinTransport {
   }
 
   async configure(configId: string, value: string) {
-    if (!this.#connection) throw new Error("Devin session is not open");
-    return this.#bounded(
-      this.#connection.setSessionConfigOption({ sessionId: this.sessionId, configId, value }),
+    const acp = this.#process;
+    if (!acp) throw new Error("Devin session is not open");
+    return acp.bounded(
+      acp.connection.setSessionConfigOption({ sessionId: this.sessionId, configId, value }),
+      this.options.timeoutMs,
     );
   }
 
   async prompt(text: string, callbacks: DevinCallbacks) {
-    if (!this.#connection || this.#closed || this.#callbacks)
-      throw new Error("Devin session is closed or busy");
+    const acp = this.#process;
+    if (!acp || this.#closed || this.#callbacks) throw new Error("Devin session is closed or busy");
     this.#callbacks = callbacks;
+    this.#router.startTurn(callbacks.update);
     try {
-      // Native turns have no arbitrary wall-clock deadline; cancellation/close/process exit settle them.
-      return await Promise.race([
-        this.#connection.prompt({ sessionId: this.sessionId, prompt: [{ type: "text", text }] }),
-        this.#failed,
-      ]);
+      // Native turns settle on the prompt response, cancellation, close or process exit.
+      return await acp.bounded(
+        acp.connection.prompt({ sessionId: this.sessionId, prompt: [{ type: "text", text }] }),
+        null,
+      );
     } finally {
+      this.#router.setIdle();
       this.#callbacks = undefined;
     }
   }
 
   async cancel() {
-    if (this.#connection && !this.#closed)
-      await this.#bounded(this.#connection.cancel({ sessionId: this.sessionId }));
+    const acp = this.#process;
+    if (acp && !this.#closed)
+      await acp.bounded(
+        acp.connection.cancel({ sessionId: this.sessionId }),
+        this.options.timeoutMs,
+      );
   }
 
   close(): Promise<void> {
-    if (this.#closePromise) return this.#closePromise;
     this.#closed = true;
-    this.#fault = new Error("Devin session closed");
-    this.#rejectFault(this.#fault);
-    this.#closePromise = this.#closeResources();
-    return this.#closePromise;
-  }
-
-  async #closeResources() {
-    const child = this.#child;
-    if (!child) return;
-    child.stdin.end();
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 500);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
-    if (child.exitCode === null && child.signalCode === null) {
-      if (process.platform !== "win32" && child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
-      } else if (child.pid) {
-        // Terminate only this owned CLI tree, including a native tool still running.
-        const killer = spawn("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
-        });
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            killer.kill();
-            resolve();
-          }, 2_000);
-          const finish = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          killer.once("error", finish);
-          killer.once("exit", finish);
-        });
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 2_000);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
-    child.stdout.destroy();
-    child.stderr.destroy();
-    child.stdin.destroy();
+    return this.#process?.close() ?? Promise.resolve();
   }
 }

@@ -501,9 +501,20 @@ describe("Group Chat contracts", () => {
     expect(
       contracts.hasGroupNoReplyDirective(`No action needed (${contracts.GROUP_NO_REPLY_MARKER}).`),
     ).toBe(true);
+    expect(contracts.hasGroupNoReplyDirective(`状态：${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`status:${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`（${contracts.GROUP_NO_REPLY_MARKER}）`)).toBe(true);
     expect(
       contracts.hasGroupNoReplyDirective(`Use \`${contracts.GROUP_NO_REPLY_MARKER}\` when silent.`),
     ).toBe(false);
+    expect(contracts.hasGroupNoReplyDirective(`\`状态：${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(
+      false,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`foo${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(false);
     expect(
       contracts.hasGroupNoReplyDirective(
         `\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER} example\n\`\`\`\nPlease @reviewer check this.`,

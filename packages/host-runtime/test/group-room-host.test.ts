@@ -46,6 +46,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { DelegationControlError } from "../src/delegation-types.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   createFixture,
@@ -2895,16 +2896,25 @@ it("deduplicates CLI group post and final turn completion within the same turn",
   await fixture.ready;
 
   const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
   const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
   let seqTurn = 0;
 
   const host = new GroupRoomHost({
     store: fixture.mappingStore,
     getRole: async () => null,
-    getThread: async () => null,
-    createThread: async ({ harnessId }) => ({
-      threadId: hostThreadIdSchema.parse(`thread-cli-${++seqTurn}-${harnessId}`),
-    }),
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-cli-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
     startTurn: async (threadId, context, claimWake) => {
       if (!claimWake()) return null;
       const turnId = `turn-cli-${++seqTurn}`;
@@ -2988,6 +2998,177 @@ it("deduplicates CLI group post and final turn completion within the same turn",
     host.turnCompleted(b!.threadId, bTurn2.turnId, () => GROUP_NO_REPLY_MARKER);
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(delivered.filter((d) => d.threadId === b!.threadId)).toHaveLength(2);
+
+    // Case 3: Preserve internal whitespace in code when comparing CLI post vs final turn text.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} check printf snippet`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(3),
+    );
+    const aTurn3 = delivered.filter((d) => d.threadId === a!.threadId)[2]!;
+    await host.postFromCli({ roomId: room.roomId, content: "printf 'a  b'" }, [], a!.threadId);
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn3.turnId, () => "printf 'a b'");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+        "printf 'a b'",
+      ),
+    );
+
+    // Case 4: CLI post to Room B during Room A's turn must not suppress Room A's completion post.
+    const { room: roomB } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "existing", threadId: a!.threadId, handle: "a", displayName: "Alpha" }],
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} finish room A`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === a!.threadId)).toHaveLength(4),
+    );
+    const aTurn4 = delivered.filter((d) => d.threadId === a!.threadId)[3]!;
+    await host.postFromCli({ roomId: roomB.roomId, content: "Done" }, [], a!.threadId);
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn4.turnId, () => "Done");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe("Done"),
+    );
+  } finally {
+    host.close();
+  }
+});
+
+it("drops pre-stop claimed human wakes on THREAD_BUSY and re-checks relay budget after awaits", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let releaseBusyStart: (() => void) | null = null;
+  let busyMode = false;
+  let holdBetaClaim: (() => void) | null = null;
+  let betaWaitingToClaim = false;
+  let betaClaimed = false;
+  let betaThreadId: string | null = null;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-race-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, _context, claimWake) => {
+      if (betaThreadId === threadId && betaWaitingToClaim) {
+        await new Promise<void>((resolve) => {
+          holdBetaClaim = resolve;
+        });
+        betaWaitingToClaim = false;
+        if (!claimWake()) return null;
+        betaClaimed = true;
+        const turnId = `turn-race-${++seqTurn}`;
+        activeTurns.set(threadId, turnId);
+        delivered.push({ threadId, turnId });
+        return turnId;
+      }
+      if (!claimWake()) return null;
+      if (busyMode) {
+        await new Promise<void>((resolve) => {
+          releaseBusyStart = resolve;
+        });
+        throw new DelegationControlError("THREAD_BUSY", "session busy");
+      }
+      const turnId = `turn-race-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 2,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+        { kind: "harness", harnessId: "pi", handle: "c", displayName: "Gamma" },
+      ],
+    });
+    const [a, b, c] = room.members;
+    betaThreadId = b!.threadId;
+
+    // 1. Human wake claimed before stop() returns THREAD_BUSY after stop() -> must NOT requeue.
+    busyMode = true;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} start work`,
+    });
+    await vi.waitFor(() => expect(releaseBusyStart).not.toBeNull());
+    await host.stop({ roomId: room.roomId });
+    busyMode = false;
+    releaseBusyStart!();
+    releaseBusyStart = null;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    host.threadIdle(a!.threadId);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(delivered).toHaveLength(0);
+
+    // 2. Budget re-check after #append/#save awaits: if a previously-pending wake is claimed while
+    // #publish awaits persistence, actual newly enqueued wakes must never exceed maxAgentHops (2).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} kick off`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const aTurn = delivered[0]!;
+    // Let Beta's drain prepare and pause right before claimWake(), so Beta is still in #pending
+    // (1 of 2 budget used) when Alpha's second post starts, and claims mid-await inside saveGroupRoom.
+    betaWaitingToClaim = true;
+    await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Beta", b!.memberId)} queued`,
+      },
+      [],
+      a!.threadId,
+    );
+    await vi.waitFor(() => expect(holdBetaClaim).not.toBeNull());
+
+    const origSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    let intercepted = false;
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementation(async (nextRoom) => {
+      const res = await origSave(nextRoom);
+      if (!intercepted && nextRoom.roomId === room.roomId) {
+        intercepted = true;
+        holdBetaClaim!();
+        holdBetaClaim = null;
+        await vi.waitFor(() => expect(betaClaimed).toBe(true));
+      }
+      return res;
+    });
+
+    // Alpha mentions both Beta (was pending before await, claimed during await) and Gamma (new).
+    // With 1/2 budget left, at most 1 new wake may be enqueued, never 2.
+    const secondCli = await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Beta", b!.memberId)} ${formatGroupMemberMentionLink("Gamma", c!.memberId)} follow up`,
+      },
+      [],
+      a!.threadId,
+    );
+    expect(secondCli.awakenedMemberIds.length).toBeLessThanOrEqual(1);
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, aTurn.turnId, () => GROUP_NO_REPLY_MARKER);
   } finally {
     host.close();
   }

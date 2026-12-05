@@ -23,7 +23,7 @@ import {
   formatLiveActivityPhrase,
   formatWorkDuration,
 } from "../src/client/groups/live-activity.ts";
-import { GroupLiveObserver } from "../src/client/groups/live-observer.ts";
+import { GroupLiveObserver, inspectSessionLatestTurn } from "../src/client/groups/live-observer.ts";
 import {
   en as groupsEn,
   zh as groupsZh,
@@ -1107,5 +1107,46 @@ describe("GroupLiveObserver", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("detects stale stop tokens when a turn ends or is replaced before async cancel runs", async () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 95_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [{ member: alice, status: "running" }],
+      messages: [],
+    });
+    const source = fake.sources.get("t-alice")!;
+    source.append(durable("turn/start", { turn: 1 }, 95_100));
+    const token = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(token?.turnKey).toMatch(/^\d+:1$/);
+    expect(observer.isMemberStopTokenCurrent(token)).toBe(true);
+
+    // While turn 1 is open, inspectSessionLatestTurn matches token.turnKey and closed === false.
+    const ref = fake.sessions.retain("t-alice" as SessionId, { source: "groupLivePreview" });
+    try {
+      expect(inspectSessionLatestTurn(ref)).toEqual({ turnKey: token!.turnKey, closed: false });
+
+      // Turn 1 ends and Turn 2 starts on the same shared thread (e.g. from another room).
+      source.append(durable("turn/end", { turn: 1, reason: "completed" }, 95_200));
+      expect(inspectSessionLatestTurn(ref)).toEqual({ turnKey: token!.turnKey, closed: true });
+      source.append(durable("turn/start", { turn: 2 }, 95_300));
+      expect(observer.isMemberStopTokenCurrent(token)).toBe(false);
+      const latest = inspectSessionLatestTurn(ref);
+      expect(latest?.turnKey).not.toBe(token?.turnKey);
+      expect(latest?.closed).toBe(false);
+    } finally {
+      ref.release();
+    }
+
+    observer.dispose();
   });
 });

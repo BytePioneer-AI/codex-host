@@ -157,12 +157,27 @@ export function groupRosterFits(room: GroupRoom): boolean {
   );
 }
 
-function messageParts(message: GroupMessage) {
-  const from = message.senderName || message.senderHandle || "user";
+const MAX_TRUNCATED_FROM_BYTES = 128;
+
+function messageParts(message: GroupMessage, fromOverride?: string) {
+  const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
   return [
     `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}">`,
     "</msg>\n",
   ] as const;
+}
+
+function truncateAttributeValue(value: string, maxEscapedBytes: number): string {
+  if (maxEscapedBytes <= 0) return "";
+  let budget = maxEscapedBytes;
+  let out = "";
+  for (const point of value) {
+    const encoded = escape(point).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`);
+    budget -= bytes(encoded);
+    if (budget < 0) break;
+    out += point;
+  }
+  return out;
 }
 
 function perMessageTruncationSuffix(room: GroupRoom, seq: number): string {
@@ -174,15 +189,29 @@ function serializeUnreadMessage(
   msg: GroupMessage,
   body: string,
 ): { readonly serialized: string; readonly truncated: boolean } {
-  const [open, close] = messageParts(msg);
+  let [open, close] = messageParts(msg);
   const full = `${open}${escape(body)}${close}`;
   if (bytes(full) <= GROUP_SINGLE_MESSAGE_MAX_BYTES) {
     return { serialized: full, truncated: false };
   }
-  const truncation = perMessageTruncationSuffix(room, msg.seq);
-  const budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
+  let truncation = perMessageTruncationSuffix(room, msg.seq);
+  let budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
   if (budget <= 0) {
-    return { serialized: full, truncated: false };
+    const rawFrom = msg.senderName || msg.senderHandle || "user";
+    const clippedFrom = `${truncateAttributeValue(rawFrom, MAX_TRUNCATED_FROM_BYTES)}…`;
+    [open, close] = messageParts(msg, clippedFrom);
+    budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
+  }
+  if (budget < 0) {
+    truncation = "\n… [truncated]";
+    budget = GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation);
+  }
+  if (budget < 0) {
+    [open, close] = messageParts(msg, "…");
+    budget = Math.max(
+      0,
+      GROUP_SINGLE_MESSAGE_MAX_BYTES - bytes(open) - bytes(close) - bytes(truncation),
+    );
   }
   return {
     serialized: `${open}${truncateEscaped(body, budget)}${truncation}${close}`,
@@ -229,6 +258,20 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES
       ? basePrefixWithActivity
       : basePrefixWithoutActivity;
+  const rawSupersededNote =
+    options?.supersededBySelfSeq !== undefined
+      ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
+      : "";
+  const supersededNote =
+    rawSupersededNote.length > 0 &&
+    bytes(basePrefix) +
+      bytes(rawSupersededNote) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawSupersededNote
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -237,6 +280,7 @@ export function packGroupContextWithImages(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
+      bytes(supersededNote) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
@@ -247,21 +291,6 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const rawSupersededNote =
-    options?.supersededBySelfSeq !== undefined
-      ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
-      : "";
-  const supersededNote =
-    rawSupersededNote.length > 0 &&
-    bytes(basePrefix) +
-      bytes(memorySection) +
-      bytes(rawSupersededNote) +
-      envelopeOverhead +
-      omissionOverhead +
-      MIN_MESSAGES_BUDGET_BYTES <=
-      GROUP_CONTEXT_MAX_BYTES
-      ? rawSupersededNote
-      : "";
   const prefix = `${basePrefix}${memorySection}${supersededNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(

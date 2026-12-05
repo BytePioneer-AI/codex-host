@@ -74,7 +74,7 @@ export function isGroupNoReply(text: string): boolean {
 }
 
 const GROUP_NO_REPLY_DIRECTIVE_PATTERN =
-  /(?:^|[\s([{"'`*_-])\[\[NO_REPLY\]\](?:$|[\s)\]}"'`*_.,!?;:。！？；：])/u;
+  /(?:^|[\s([{"'`*_:;,\-—（【「『“‘：；，、])\[\[NO_REPLY\]\](?:$|[\s)\]}"'`*_.,!?;:。！？；：，、）】」』”’])/u;
 
 /**
  * True when Agent prose (outside Markdown code) includes the standalone `[[NO_REPLY]]` marker,

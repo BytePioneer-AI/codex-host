@@ -193,6 +193,22 @@ function latestSeqOf(messages: readonly GroupMessage[]): number {
   return max;
 }
 
+export interface SessionLatestTurnInfo {
+  readonly turnKey: string;
+  readonly closed: boolean;
+}
+
+/** Read the latest turn identity and completion status from a live SessionReference. */
+export function inspectSessionLatestTurn(
+  ref: SessionReference | null,
+): SessionLatestTurnInfo | null {
+  const entries = readEventEntries(ref);
+  if (entries === null) return null;
+  const latest = inspectLatestTurn(entries);
+  if (latest === null) return null;
+  return { turnKey: latest.turnKey, closed: latest.closed };
+}
+
 function readEventEntries(ref: SessionReference | null): readonly SessionEventLikeEntry[] | null {
   if (ref === null) return null;
   try {
@@ -486,6 +502,18 @@ export class GroupLiveObserver {
       turnKey: slot.lastObservedTurnKey,
       turnEpoch: slot.turnEpoch,
     };
+  }
+
+  /** Check whether a previously captured stop token still matches the member's active turn. */
+  isMemberStopTokenCurrent(token: GroupLiveStopToken | null): boolean {
+    if (this.disposed || token === null || this.roomId !== token.roomId) return false;
+    const slot = this.slots.get(token.memberId);
+    if (slot === undefined || !slot.activeTarget) return false;
+    if (slot.threadId !== token.threadId) return false;
+    if (slot.generation !== token.slotGeneration) return false;
+    if (slot.turnEpoch !== token.turnEpoch) return false;
+    if (slot.lastObservedTurnKey !== token.turnKey) return false;
+    return true;
   }
 
   /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */

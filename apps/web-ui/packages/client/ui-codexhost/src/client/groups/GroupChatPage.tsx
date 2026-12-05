@@ -19,7 +19,12 @@ import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.ts
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
-import { GroupLiveObserver, type GroupLiveObserverTarget } from "./live-observer.ts";
+import {
+  GroupLiveObserver,
+  inspectSessionLatestTurn,
+  type GroupLiveObserverTarget,
+  type GroupLiveStopToken,
+} from "./live-observer.ts";
 import { GroupWidthControls } from "./GroupWidthControls.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
@@ -294,9 +299,16 @@ export function GroupChatPage({
   const handleStopMember =
     sessions === undefined
       ? undefined
-      : (memberId: string, threadId: string): void => {
+      : (
+          memberId: string,
+          threadId: string,
+          preCapturedToken?: GroupLiveStopToken | null,
+        ): void => {
           const roomAtStart = room.roomId;
-          const stopGuard = liveObserver.getMemberStopToken(memberId, threadId);
+          const stopGuard =
+            preCapturedToken !== undefined
+              ? preCapturedToken
+              : liveObserver.getMemberStopToken(memberId, threadId);
           const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
           stoppingRequestSeqRef.current.set(memberId, reqSeq);
           stoppingThreadsRef.current.set(memberId, threadId);
@@ -313,7 +325,18 @@ export function GroupChatPage({
               const result = await sessions.using(
                 threadId as SessionId,
                 { source: "groupLivePreview" },
-                (ref) => ref.binding.session.cancel(),
+                (ref) => {
+                  if (stopGuard?.turnKey) {
+                    const latestTurn = inspectSessionLatestTurn(ref);
+                    if (
+                      latestTurn !== null &&
+                      (latestTurn.closed || latestTurn.turnKey !== stopGuard.turnKey)
+                    ) {
+                      return { ok: false as const };
+                    }
+                  }
+                  return ref.binding.session.cancel();
+                },
               );
               accepted = result.ok;
             } catch {
@@ -367,13 +390,20 @@ export function GroupChatPage({
       : (): void => {
           if (handleStopMember === undefined) return;
           const roomAtStart = room.roomId;
-          const targetsToCancel = liveTargets.filter(
-            (target) => !stoppingMemberIds.has(target.member.memberId),
-          );
+          const targetsToCancel = liveTargets
+            .filter((target) => !stoppingMemberIds.has(target.member.memberId))
+            .map((target) => ({
+              memberId: target.member.memberId,
+              threadId: target.member.threadId,
+              stopToken: liveObserver.getMemberStopToken(
+                target.member.memberId,
+                target.member.threadId,
+              ),
+            }));
           if (targetsToCancel.length > 0) {
             setStoppingMemberIds((prev) => {
               const next = new Set(prev);
-              for (const target of targetsToCancel) next.add(target.member.memberId);
+              for (const target of targetsToCancel) next.add(target.memberId);
               return next;
             });
           }
@@ -396,14 +426,39 @@ export function GroupChatPage({
             .then(() => {
               for (const target of targetsToCancel) {
                 if (mountedRoomIdRef.current === roomAtStart) {
-                  handleStopMember(target.member.memberId, target.member.threadId);
+                  const currentTarget = latestLiveTargetsRef.current.find(
+                    (item) => item.member.memberId === target.memberId,
+                  );
+                  const stillSameTarget =
+                    currentTarget !== undefined &&
+                    currentTarget.member.threadId === target.threadId &&
+                    (target.stopToken === null ||
+                      liveObserver.isMemberStopTokenCurrent(target.stopToken));
+                  if (!stillSameTarget) {
+                    setStoppingMemberIds((prev) => {
+                      if (!prev.has(target.memberId)) return prev;
+                      const next = new Set(prev);
+                      next.delete(target.memberId);
+                      return next;
+                    });
+                    continue;
+                  }
+                  handleStopMember(target.memberId, target.threadId, target.stopToken);
                 } else {
+                  const expectedTurnKey = target.stopToken?.turnKey ?? null;
+                  if (!expectedTurnKey) continue;
                   void sessions
-                    .using(
-                      target.member.threadId as SessionId,
-                      { source: "groupLivePreview" },
-                      (ref) => ref.binding.session.cancel(),
-                    )
+                    .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
+                      const latestTurn = inspectSessionLatestTurn(ref);
+                      if (
+                        latestTurn === null ||
+                        latestTurn.closed ||
+                        latestTurn.turnKey !== expectedTurnKey
+                      ) {
+                        return { ok: false as const };
+                      }
+                      return ref.binding.session.cancel();
+                    })
                     .catch(() => undefined);
                 }
               }

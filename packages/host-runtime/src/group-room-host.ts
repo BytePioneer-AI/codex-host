@@ -111,7 +111,7 @@ const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) 
   `${roomId}:${relayGeneration}:${epoch}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
 const normalizeComparableGroupText = (text: string) =>
-  stripGroupMentionLinks(text).trim().replace(/\s+/gu, " ");
+  stripGroupMentionLinks(text).replace(/\r\n?/gu, "\n").trim();
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -120,6 +120,7 @@ export class GroupRoomHost {
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
+  readonly #stopGenerations = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
@@ -142,6 +143,7 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#relayGenerations.clear();
+    this.#stopGenerations.clear();
     this.#relayBudgets.clear();
     this.#memberBindingGenerations.clear();
     this.#roomIndexRevisions.clear();
@@ -716,10 +718,15 @@ export class GroupRoomHost {
     });
   }
 
+  #stopGeneration(roomId: string): number {
+    return this.#stopGenerations.get(roomId) ?? 0;
+  }
+
   stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
       const clearedMemberIds = new Set<string>();
+      this.#stopGenerations.set(roomId, this.#stopGeneration(roomId) + 1);
       this.#relayGenerations.set(roomId, this.#relayGeneration(roomId) + 1);
       this.#purgeRoomRelayBudgets(roomId);
       this.#clearPending(roomId, (wake) => {
@@ -741,6 +748,7 @@ export class GroupRoomHost {
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
+      this.#stopGenerations.delete(roomId);
       this.#purgeRoomRelayBudgets(roomId);
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
@@ -1100,10 +1108,35 @@ export class GroupRoomHost {
       this.#interruptRelays(room.roomId);
     }
     if (!relayAllowed || breaker) targets = [];
-    if (sender && targets.length > 0 && newRelayTargets.length > 0 && maxAgentHops > 0) {
-      this.#recordRelayBudget(budgetKey, usedRelays + newRelayTargets.length);
+    // Re-evaluate pending membership synchronously after all awaits so the charged budget
+    // matches the exact set of newly enqueued wakes even if a queued wake was claimed mid-await.
+    if (sender && targets.length > 0 && maxAgentHops > 0) {
+      const currentUsed = this.#relayBudgets.get(budgetKey) ?? 0;
+      const remainingBudget = Math.max(0, maxAgentHops - currentUsed);
+      const coalescedTargets: GroupMember[] = [];
+      const actualNewTargets: GroupMember[] = [];
+      for (const member of targets) {
+        if (this.#pending.get(member.threadId)?.has(roomMemberKey(room.roomId, member.memberId))) {
+          coalescedTargets.push(member);
+        } else {
+          actualNewTargets.push(member);
+        }
+      }
+      const allowedNewTargets = actualNewTargets.slice(0, remainingBudget);
+      const allowedIds = new Set([
+        ...coalescedTargets.map((m) => m.memberId),
+        ...allowedNewTargets.map((m) => m.memberId),
+      ]);
+      targets = targets.filter((m) => allowedIds.has(m.memberId));
+      if (allowedNewTargets.length > 0) {
+        this.#recordRelayBudget(budgetKey, currentUsed + allowedNewTargets.length);
+      }
     }
-    if (publishOptions?.viaCli && matchingFlight !== undefined) {
+    const sameFlightRoomAndMember =
+      matchingFlight !== undefined &&
+      wake?.roomId === room.roomId &&
+      wake?.memberId === sender?.memberId;
+    if (publishOptions?.viaCli && sameFlightRoomAndMember) {
       matchingFlight.cliPostedContents.push(normalizeComparableGroupText(content));
       for (const member of targets) {
         matchingFlight.cliAwakenedMemberIds.add(member.memberId);
@@ -1349,8 +1382,10 @@ export class GroupRoomHost {
       this.#flights.set(threadId, flight);
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
+      let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const claimWake = () => {
         if (this.#closed || wakes.get(key) !== wake) return false;
+        claimedStopGeneration = this.#stopGeneration(wake.roomId);
         if (wake.hop === 0) {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }
@@ -1398,6 +1433,7 @@ export class GroupRoomHost {
         if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
+              if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
               const requeued =
                 wake.hop === 0
                   ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }

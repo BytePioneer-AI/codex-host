@@ -345,3 +345,58 @@ it("gracefully omits <activity> instead of throwing when a near-full roster leav
   expect(deliveredLater.memoryDelivered).toBe(true);
   expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
 });
+
+it("keeps single unread messages within 4 KiB even when senderName expands past the cap", () => {
+  const self = groupMember("a", { displayName: "A", lastRosterVersion: 1 });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other]);
+  const hugeSenderName = "&".repeat(900); // 4,500 bytes when XML-escaped
+  const longBody = "payload-line ".repeat(500);
+  const messages = [
+    groupMessage(room.roomId, 1, longBody, {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: hugeSenderName,
+      senderThreadId: other.threadId,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages);
+  const msgMatch = packed.context.match(/<msg seq="1"[\s\S]*?<\/msg>\n/);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain("[truncated");
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});
+
+it("reserves budget for superseded-by-self note before allocating long room memory", () => {
+  const self = groupMember("a", {
+    displayName: "A",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 2,
+  });
+  const other = groupMember("b", { displayName: "B" });
+  const room = groupRoom([self, other], { memoryVersion: 3 });
+  const messages = [
+    groupMessage(room.roomId, 2, "Earlier question", {
+      senderType: "agent",
+      senderMemberId: other.memberId,
+      senderHandle: "b",
+      senderName: "B",
+      senderThreadId: other.threadId,
+      hopCount: 1,
+    }),
+  ];
+  const packed = packGroupContextWithImages(room, self, messages, {
+    memory: { version: 3, content: "durable-note ".repeat(3000) },
+    includeMemory: true,
+    supersededBySelfSeq: 3,
+  });
+  expect(packed.memoryDelivered).toBe(true);
+  expect(packed.context).toContain('<memory version="3">');
+  expect(packed.context).toContain("arrived before your latest reply (seq 3)");
+  expect(packed.context).toContain(GROUP_NO_REPLY_MARKER);
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+});

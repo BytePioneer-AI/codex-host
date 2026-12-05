@@ -6,6 +6,7 @@ import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
+  createLatestMemoryMaxBytesQueue,
   deriveSidebarGroupRooms,
   groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
@@ -267,6 +268,98 @@ describe("parseGroupMemoryMaxKbInput & groupMemoryMaxBytesToKb", () => {
     expect(groupMemoryMaxBytesToKb(5_000)).toBe(5);
     expect(groupMemoryMaxBytesToKb(512)).toBe(1);
     expect(groupMemoryMaxBytesToKb(500_000)).toBe(256);
+  });
+});
+
+describe("createLatestMemoryMaxBytesQueue", () => {
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  it("submits explicit 1 KB over a non-KiB byte limit, serializes A -> B -> A while in-flight, and guards rollback on newer submits/edits", async () => {
+    const pendingHistory: Array<number | null> = [];
+    const rollbacks: string[] = [];
+    const queue = createLatestMemoryMaxBytesQueue({
+      onPendingChange: (next) => pendingHistory.push(next),
+      onRollback: (err) => rollbacks.push(err instanceof Error ? err.message : String(err)),
+    });
+
+    // 1. Non-KiB byte limit (1500 B displays as 1 KB): explicit 1 KB (1024 B) still submits.
+    const submittedBytes: number[] = [];
+    const started = queue.submit(1_024, 1_500, async (bytes) => {
+      submittedBytes.push(bytes);
+    });
+    expect(started).toBe(true);
+    await flush();
+    expect(submittedBytes).toEqual([1_024]);
+    expect(pendingHistory).toEqual([1_024, null]);
+
+    // 2. Rapid 4 KB -> 16 KB -> 4 KB while 16 KB is still in-flight serializes 4 KB next.
+    let resolveFirst!: () => void;
+    let resolveSecond!: () => void;
+    const calls: number[] = [];
+    const applySerial = (bytes: number): Promise<void> => {
+      calls.push(bytes);
+      return new Promise<void>((resolve) => {
+        if (calls.length === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      });
+    };
+    expect(queue.submit(16_384, 4_096, applySerial)).toBe(true);
+    expect(queue.submit(4_096, 4_096, applySerial)).toBe(true);
+    expect(calls).toEqual([16_384]);
+    resolveFirst();
+    await flush();
+    expect(calls).toEqual([16_384, 4_096]);
+    resolveSecond();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 3. Stale failure when a newer submit is queued must not roll back or drop the newer submit.
+    let rejectStale!: (err: Error) => void;
+    let resolveNewer!: () => void;
+    const raceCalls: number[] = [];
+    const applyRace = (bytes: number): Promise<void> => {
+      raceCalls.push(bytes);
+      return new Promise<void>((resolve, reject) => {
+        if (raceCalls.length === 1) rejectStale = reject;
+        else resolveNewer = resolve;
+      });
+    };
+    expect(queue.submit(16_384, 4_096, applyRace)).toBe(true);
+    expect(queue.submit(32_768, 4_096, applyRace)).toBe(true);
+    rejectStale(new Error("stale failure"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+    expect(raceCalls).toEqual([16_384, 32_768]);
+    resolveNewer();
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 4. Failure after user starts editing newer draft does not roll back and clobber input.
+    let rejectDuringEdit!: (err: Error) => void;
+    expect(
+      queue.submit(
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectDuringEdit = reject)),
+      ),
+    ).toBe(true);
+    queue.markEdited();
+    rejectDuringEdit(new Error("superseded by typing"));
+    await flush();
+    expect(rollbacks).toEqual([]);
+
+    // 5. Failure with no newer submit or edit rolls back and reports error.
+    let rejectCurrent!: (err: Error) => void;
+    expect(
+      queue.submit(16_384, 4_096, () => new Promise<void>((_, reject) => (rejectCurrent = reject))),
+    ).toBe(true);
+    rejectCurrent(new Error("save failed"));
+    await flush();
+    expect(rollbacks).toEqual(["save failed"]);
   });
 });
 

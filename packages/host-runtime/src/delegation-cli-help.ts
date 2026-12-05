@@ -15,9 +15,9 @@ Post a public message as the calling member Thread, or as a human from the local
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
-Read the shared room memory document (Markdown/plain text, up to 4096 UTF-8 bytes) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
+Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
-Replace or clear the shared room memory document (max 4096 UTF-8 bytes). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction. Use --content-file - for stdin.`,
+Replace or clear the shared room memory document (per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction. Use --content-file - for stdin.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,

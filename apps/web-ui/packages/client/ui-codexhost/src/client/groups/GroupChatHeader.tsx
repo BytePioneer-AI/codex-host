@@ -47,12 +47,14 @@ import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
   canToggleMemberSidebarVisibility,
+  createLatestMemoryMaxBytesQueue,
   deriveMemberRuntimeStatus,
   groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
   parseGroupMaxAgentHopsInput,
   parseGroupMemoryMaxKbInput,
   visibleRoomMembers,
+  type LatestMemoryMaxBytesQueue,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
@@ -125,6 +127,18 @@ export function GroupChatHeader({
   const [hopsError, setHopsError] = useState<string | null>(null);
   const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(String(effectiveMemoryMaxKb));
   const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
+  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(null);
+  const memoryMaxKbDirtyRef = useRef(false);
+  const effectiveMemoryMaxKbRef = useRef(effectiveMemoryMaxKb);
+  const memoryMaxBytesQueueRef = useRef<LatestMemoryMaxBytesQueue | null>(null);
+  memoryMaxBytesQueueRef.current ??= createLatestMemoryMaxBytesQueue({
+    onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
+    onRollback: (err) => {
+      memoryMaxKbDirtyRef.current = false;
+      setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
+      setMemoryMaxKbError(err instanceof Error ? err.message : String(err));
+    },
+  });
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const hopsInputId = useId();
@@ -172,9 +186,13 @@ export function GroupChatHeader({
   }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
+    effectiveMemoryMaxKbRef.current = effectiveMemoryMaxKb;
+  }, [effectiveMemoryMaxKb]);
+
+  useEffect(() => {
+    if (pendingMemoryMaxBytes !== null || memoryMaxKbDirtyRef.current) return;
     setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
-    setMemoryMaxKbError(null);
-  }, [room.roomId, effectiveMemoryMaxKb]);
+  }, [room.roomId, effectiveMemoryMaxBytes, effectiveMemoryMaxKb, pendingMemoryMaxBytes]);
 
   useEffect(() => {
     setMemberNamesOpen(false);
@@ -182,12 +200,21 @@ export function GroupChatHeader({
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
+    memoryMaxBytesQueueRef.current?.reset();
+    memoryMaxKbDirtyRef.current = false;
     setHopsError(null);
+    setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
     setMemoryMaxKbError(null);
     setMemoryOpen(false);
   }, [room.roomId]);
 
-  useEffect(() => () => policyQueueRef.current?.reset(), []);
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+      memoryMaxBytesQueueRef.current?.reset();
+    },
+    [],
+  );
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
 
@@ -308,25 +335,20 @@ export function GroupChatHeader({
 
   const commitMemoryMaxKb = (): void => {
     const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
+    memoryMaxKbDirtyRef.current = false;
     if (parsedKb === null) {
-      setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
+      const fallbackBytes = pendingMemoryMaxBytes ?? effectiveMemoryMaxBytes;
+      setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
       setMemoryMaxKbError(null);
       return;
     }
     setMemoryMaxKbDraft(String(parsedKb));
     setMemoryMaxKbError(null);
     const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
-    if (parsedKb !== effectiveMemoryMaxKb && nextBytes !== effectiveMemoryMaxBytes) {
-      const targetRoomId = room.roomId;
-      const previousKb = effectiveMemoryMaxKb;
-      void groupStore
-        .updateRoom({ roomId: targetRoomId, memoryMaxBytes: nextBytes })
-        .catch((err: unknown) => {
-          if (activeRoomIdRef.current !== targetRoomId) return;
-          setMemoryMaxKbDraft(String(previousKb));
-          setMemoryMaxKbError(err instanceof Error ? err.message : String(err));
-        });
-    }
+    const targetRoomId = room.roomId;
+    memoryMaxBytesQueueRef.current?.submit(nextBytes, effectiveMemoryMaxBytes, async (bytes) => {
+      await groupStore.updateRoom({ roomId: targetRoomId, memoryMaxBytes: bytes });
+    });
   };
 
   const startEditMember = (member: GroupMember): void => {
@@ -460,6 +482,10 @@ export function GroupChatHeader({
               setMemberNamesOpen(false);
               setMemberNameError(null);
               setHopsError(null);
+              memoryMaxKbDirtyRef.current = false;
+              setMemoryMaxKbDraft(
+                String(groupMemoryMaxBytesToKb(pendingMemoryMaxBytes ?? effectiveMemoryMaxBytes)),
+              );
               setMemoryMaxKbError(null);
             }}
             align="end"
@@ -629,6 +655,8 @@ export function GroupChatHeader({
                       className={css.hopsInput}
                       value={memoryMaxKbDraft}
                       onChange={(e) => {
+                        memoryMaxKbDirtyRef.current = true;
+                        memoryMaxBytesQueueRef.current?.markEdited();
                         setMemoryMaxKbDraft(e.target.value);
                         setMemoryMaxKbError(null);
                       }}

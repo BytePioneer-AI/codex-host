@@ -243,6 +243,99 @@ export function parseGroupMemoryMaxKbInput(raw: string): number | null {
   return parsed;
 }
 
+export interface LatestMemoryMaxBytesQueue {
+  /** Submit a byte limit against the latest pending or saved room limit; serializes rapid edits. */
+  submit(nextBytes: number, savedBytes: number, apply: (bytes: number) => Promise<void>): boolean;
+  /** Advance the edit generation so an in-flight failure never overwrites newer user input. */
+  markEdited(): void;
+  /** Cancel tracking for prior room/session requests on room switch or unmount. */
+  reset(): void;
+}
+
+/**
+ * Serialize per-room shared memory limit updates while preserving the latest user intent:
+ * - Compares byte limits against `pending ?? savedBytes` so non-KiB room limits (e.g. 1500 B -> 1024 B)
+ *   and rapid A -> B -> A submits while B is in-flight are never skipped.
+ * - Tracks an edit/submit sequence so stale or superseded failures never roll back newer edits.
+ */
+export function createLatestMemoryMaxBytesQueue(options: {
+  readonly onPendingChange: (pendingBytes: number | null) => void;
+  readonly onRollback: (error: unknown) => void;
+}): LatestMemoryMaxBytesQueue {
+  let resetEpoch = 0;
+  let editSeq = 0;
+  let pending: { readonly targetBytes: number; readonly seq: number } | null = null;
+  let queued: { readonly targetBytes: number; readonly seq: number } | null = null;
+  let inFlight = false;
+  let currentApply: ((bytes: number) => Promise<void>) | null = null;
+
+  const drain = async (
+    initial: { readonly targetBytes: number; readonly seq: number },
+    epoch: number,
+  ): Promise<void> => {
+    inFlight = true;
+    let active: { readonly targetBytes: number; readonly seq: number } | null = initial;
+    try {
+      while (active !== null && epoch === resetEpoch) {
+        const item = active;
+        active = null;
+        const apply = currentApply;
+        try {
+          if (apply !== null) await apply(item.targetBytes);
+        } catch (error: unknown) {
+          if (epoch !== resetEpoch) return;
+          if (queued === null) {
+            pending = null;
+            options.onPendingChange(null);
+            if (editSeq === item.seq) {
+              options.onRollback(error);
+            }
+          }
+        }
+        if (epoch !== resetEpoch) return;
+        if (queued !== null) {
+          active = queued;
+          queued = null;
+        } else if (pending?.seq === item.seq) {
+          pending = null;
+          options.onPendingChange(null);
+        }
+      }
+    } finally {
+      if (epoch === resetEpoch) inFlight = false;
+    }
+  };
+
+  return {
+    submit(nextBytes, savedBytes, apply) {
+      const effectiveTargetBytes = pending?.targetBytes ?? savedBytes;
+      if (nextBytes === effectiveTargetBytes) return false;
+      const next = { targetBytes: nextBytes, seq: ++editSeq };
+      pending = next;
+      currentApply = apply;
+      options.onPendingChange(nextBytes);
+      if (inFlight) {
+        queued = next;
+        return true;
+      }
+      void drain(next, resetEpoch);
+      return true;
+    },
+    markEdited() {
+      editSeq += 1;
+    },
+    reset() {
+      resetEpoch += 1;
+      editSeq += 1;
+      pending = null;
+      queued = null;
+      inFlight = false;
+      currentApply = null;
+      options.onPendingChange(null);
+    },
+  };
+}
+
 /** Clock time `HH:mm` for message bubbles. */
 export function formatMessageClock(iso: string): string {
   const ms = roomTimestampMs(iso);

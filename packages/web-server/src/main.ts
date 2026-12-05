@@ -18,7 +18,7 @@ import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-ma
 import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
@@ -901,8 +901,8 @@ const server = createWebServer((request, response) => {
         return;
       }
       const peerRoute = pathname.slice("/api/peer/v1/".length);
-      if (peerRoute === "peers") {
-        await servePeerPairing(request, response, peerManager);
+      if (peerRoute === "peers" || peerRoute === "peers/ssh-prepare") {
+        await servePeerPairing(request, response, peerManager, peerRoute, requestAuth.credential);
         return;
       }
       const sendPeerJson = async (status: number, value: unknown): Promise<void> => {
@@ -995,6 +995,8 @@ const server = createWebServer((request, response) => {
             groupSharedMemoryMaxBytes: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
+            getShareOrigins: async () =>
+              collectPeerShareOrigins((await readNetworkAccess()).networkUrls).slice(0, 16),
           },
         );
         await sendPeerJson(200, result);

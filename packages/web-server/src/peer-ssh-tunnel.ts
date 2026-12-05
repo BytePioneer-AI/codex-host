@@ -3,7 +3,7 @@
  * one-click remote `@codexhost/cli` installation, and supervised `-L` local port forwarding.
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { SshAskpassBroker, SshAskpassSession } from "./peer-ssh-askpass.ts";
 import { expandSshHomePath } from "./peer-ssh-config.ts";
+import { parsePeerUrl } from "./peer-host-store.ts";
 import {
   buildRemoteHandshakeCommand,
   buildRemoteInstallCommand,
@@ -75,6 +76,9 @@ export interface SshRuntimeOverrides {
   sshKeygenBinary?: string | undefined;
   spawnImpl?: SshSpawnFn | undefined;
   homeDir?: string | undefined;
+  /** Introduced targets must not inherit aliases, proxies or personal identities. */
+  directIdentity?: boolean | undefined;
+  resolveDirectHost?: ((host: string) => Promise<string>) | undefined;
 }
 
 /** Validate SSH connection parameters to prevent OpenSSH option or shell injection. */
@@ -135,6 +139,17 @@ function sshDestination(config: c.RemotePeerSshConfig): string {
   return config.user ? `${config.user}@${config.host}` : config.host;
 }
 
+async function directHostArgs(
+  config: c.RemotePeerSshConfig,
+  options: SshRuntimeOverrides,
+): Promise<string[]> {
+  if (!options.resolveDirectHost) return [];
+  const host = await options.resolveDirectHost(config.host);
+  const port = config.port ?? 22;
+  const alias = port === 22 ? config.host : `[${config.host}]:${port}`;
+  return ["-o", `HostName=${host}`, "-o", `HostKeyAlias=${alias}`];
+}
+
 export function buildSshBaseArgs(
   config: c.RemotePeerSshConfig,
   options: {
@@ -142,6 +157,7 @@ export function buildSshBaseArgs(
     homeDir?: string | undefined;
     clearAllForwardings?: boolean | undefined;
     extraArgs?: readonly string[] | undefined;
+    directIdentity?: boolean | undefined;
   },
 ): string[] {
   const safe = validateSshConfig(config);
@@ -170,6 +186,11 @@ export function buildSshBaseArgs(
     options.clearAllForwardings === false ? "ClearAllForwardings=no" : "ClearAllForwardings=yes",
   ];
 
+  if (options.directIdentity) {
+    if (safe.identityFile === undefined)
+      throw new RpcError("remote/ssh-invalid-config", "Dedicated SSH identity is missing");
+    args.push("-F", "none", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey");
+  }
   if (!options.interactive) {
     args.push("-o", "BatchMode=yes");
   } else {
@@ -309,24 +330,13 @@ async function execChild(
       resolveResult(result);
     };
 
-    const onAbort = () => {
-      terminateChild(child);
-      finish({ stdout, stderr, code: null, signal: "SIGTERM", timedOut: false });
-    };
+    const onAbort = () => terminateChild(child);
 
     const timer = setTimeout(() => {
       timedOut = true;
       terminateChild(child);
     }, options.timeoutMs);
     timer.unref();
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        onAbort();
-        return;
-      }
-      options.signal.addEventListener("abort", onAbort, { once: true });
-    }
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
       stdout = appendBounded(stdout, chunk);
@@ -338,8 +348,20 @@ async function execChild(
       finish({ stdout, stderr, code: null, signal: null, timedOut, spawnError: err });
     });
     child.once("close", (code, sig) => {
-      finish({ stdout, stderr, code, signal: sig, timedOut });
+      finish({
+        stdout,
+        stderr,
+        code: options.signal?.aborted ? null : code,
+        signal: sig,
+        timedOut,
+      });
     });
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdin?.on("error", () => {});
 
     if (options.stdinText !== undefined) {
       child.stdin?.end(options.stdinText, "utf8");
@@ -507,7 +529,8 @@ export async function runSshHandshake(
       ...buildSshBaseArgs(safe, {
         interactive,
         homeDir: options.homeDir,
-        extraArgs: ["-T"],
+        directIdentity: options.directIdentity,
+        extraArgs: ["-T", ...(await directHostArgs(safe, options))],
       }),
       "--",
       sshDestination(safe),
@@ -558,6 +581,145 @@ export async function runSshHandshake(
   }
 }
 
+function validateEd25519PublicKey(key: string): void {
+  const base64 = /^ssh-ed25519 ([A-Za-z0-9+/]{68})(?: [\x20-\x7e]+)?$/u.exec(key)?.[1];
+  if (key.length > 2048 || /[\u0000-\u001f\u007f]/u.test(key) || base64 === undefined) {
+    throw new RpcError("remote/ssh-invalid-key", "Expected a single OpenSSH ed25519 public key");
+  }
+  const blob = Buffer.from(base64, "base64");
+  if (
+    blob.readUInt32BE(0) !== 11 ||
+    blob.toString("utf8", 4, 15) !== "ssh-ed25519" ||
+    blob.readUInt32BE(15) !== 32
+  ) {
+    throw new RpcError("remote/ssh-invalid-key", "Expected a single OpenSSH ed25519 public key");
+  }
+}
+
+export async function generateDedicatedSshKey(
+  options: Pick<SshRuntimeOverrides, "sshKeygenBinary" | "spawnImpl"> & {
+    keyId: string;
+    keysDir: string;
+    signal?: AbortSignal | undefined;
+  },
+): Promise<{ keyPath: string; publicKey: string }> {
+  if (!c.REMOTE_PEER_ID_PATTERN.test(options.keyId)) {
+    throw new RpcError("remote/ssh-invalid-config", "Invalid peer identifier");
+  }
+  mkdirSync(options.keysDir, { recursive: true, mode: 0o700 });
+  const keyPath = join(options.keysDir, options.keyId);
+  if (existsSync(keyPath) || existsSync(`${keyPath}.pub`)) {
+    throw new RpcError("remote/ssh-keygen-failed", "Dedicated SSH key already exists");
+  }
+  try {
+    options.signal?.throwIfAborted();
+    const keygen = await execChild(
+      options.sshKeygenBinary ?? "ssh-keygen",
+      ["-t", "ed25519", "-N", "", "-C", `codexhost-peer-${options.keyId}`, "-f", keyPath],
+      { timeoutMs: KEYGEN_TIMEOUT_MS, signal: options.signal, spawnImpl: options.spawnImpl },
+    );
+    if (keygen.spawnError || keygen.code !== 0) throw new Error("Key generation did not complete");
+    chmodSync(keyPath, 0o600);
+    const publicKey = readFileSync(`${keyPath}.pub`, "utf8").replace(/\r?\n$/u, "");
+    validateEd25519PublicKey(publicKey);
+    return { keyPath, publicKey };
+  } catch {
+    removeSshKeyFiles(keyPath);
+    throw new RpcError("remote/ssh-keygen-failed", "Failed to generate dedicated SSH key");
+  }
+}
+
+export async function appendRemoteSshAuthorizedKey(
+  config: c.RemotePeerSshConfig,
+  publicKey: string,
+  options: SshRuntimeOverrides & { signal?: AbortSignal | undefined } = {},
+): Promise<void> {
+  validateEd25519PublicKey(publicKey);
+  options.signal?.throwIfAborted();
+  const result = await execChild(
+    options.sshBinary ?? "ssh",
+    [
+      ...buildSshBaseArgs(config, {
+        interactive: false,
+        homeDir: options.homeDir,
+        directIdentity: options.directIdentity,
+        extraArgs: ["-T", ...(await directHostArgs(config, options))],
+      }),
+      "--",
+      sshDestination(validateSshConfig(config)),
+      AUTHORIZED_KEYS_REMOTE_COMMAND,
+    ],
+    {
+      stdinText: `${publicKey}\n`,
+      timeoutMs: HANDSHAKE_TIMEOUT_MS,
+      signal: options.signal,
+      spawnImpl: options.spawnImpl,
+    },
+  );
+  if (result.spawnError || result.code !== 0) {
+    throw new RpcError(
+      "remote/ssh-key-authorize-failed",
+      "Could not authorize the dedicated key over SSH. Check that non-interactive SSH works or use an address or Relay.",
+    );
+  }
+}
+
+export function normalizeIntroducedSshTarget(
+  target: c.RemotePeerIntroducedSshTarget,
+  allowLoopback: boolean,
+): c.RemotePeerIntroducedSshTarget {
+  const { host, user, port, remoteDataDir } = validateSshConfig({ ...target, authMode: "key" });
+  // Only literal IPs or DNS names, not SSH destinations, options, URL syntax or scoped addresses.
+  const address = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const urlHost = address.includes(":") ? `[${address}]` : address;
+  if (
+    !/^[a-zA-Z0-9_.:-]+$/u.test(address) ||
+    (user !== undefined && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\$?$/u.test(user))
+  ) {
+    throw new RpcError("remote/ssh-invalid-config", "Invalid direct SSH host or username");
+  }
+  const hostname = parsePeerUrl(`http://${urlHost}`, { allowLoopback }).hostname;
+  return {
+    host: hostname.replace(/^\[|\]$/gu, ""),
+    port: port ?? 22,
+    ...(user === undefined ? {} : { user }),
+    ...(remoteDataDir === undefined ? {} : { remoteDataDir }),
+  };
+}
+
+export async function resolveEffectiveSshTarget(
+  config: c.RemotePeerSshConfig,
+  options: SshRuntimeOverrides & { allowLoopback?: boolean; signal?: AbortSignal | undefined } = {},
+): Promise<c.RemotePeerIntroducedSshTarget> {
+  const result = await execChild(
+    options.sshBinary ?? "ssh",
+    [
+      ...buildSshBaseArgs(config, {
+        interactive: false,
+        homeDir: options.homeDir,
+        directIdentity: options.directIdentity,
+        extraArgs: ["-G"],
+      }),
+      "--",
+      sshDestination(validateSshConfig(config)),
+    ],
+    { timeoutMs: KEYGEN_TIMEOUT_MS, signal: options.signal, spawnImpl: options.spawnImpl },
+  );
+  const lines = result.stdout.split(/\r?\n/u);
+  const value = (key: string) =>
+    lines.find((line) => line.startsWith(`${key} `))?.slice(key.length + 1);
+  const parsed = c.remotePeerIntroducedSshTargetSchema.safeParse({
+    host: value("hostname"),
+    port: Number(value("port")),
+    user: value("user"),
+    remoteDataDir: config.remoteDataDir,
+  });
+  if (result.spawnError || result.code !== 0 || !parsed.success) {
+    throw new RpcError("remote/ssh-invalid-config", "Could not resolve the direct SSH target");
+  }
+  return normalizeIntroducedSshTarget(parsed.data, options.allowLoopback === true);
+}
+
 /** Generate a dedicated `ed25519` key pair under `<keysDir>/<peerId>` and append its public key remotely. */
 export async function installSshAuthorizedKey(
   config: c.RemotePeerSshConfig,
@@ -571,67 +733,19 @@ export async function installSshAuthorizedKey(
   },
 ): Promise<{ keyPath: string }> {
   const safe = validateSshConfig(config);
-  if (!c.REMOTE_PEER_ID_PATTERN.test(options.peerId)) {
-    throw new RpcError("remote/ssh-invalid-config", "Invalid peer identifier");
-  }
-
-  mkdirSync(options.keysDir, { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(options.keysDir, 0o700);
-  } catch {
-    // Ignore on platforms without POSIX permissions.
-  }
-
-  const keyPath = join(options.keysDir, options.peerId);
-  const pubPath = `${keyPath}.pub`;
-  removeSshKeyFiles(keyPath);
-
-  const keygen = await execChild(
-    options.sshKeygenBinary ?? "ssh-keygen",
-    ["-t", "ed25519", "-N", "", "-C", `codexhost-peer-${options.peerId}`, "-f", keyPath],
-    {
-      timeoutMs: KEYGEN_TIMEOUT_MS,
-      signal: options.signal,
-      spawnImpl: options.spawnImpl,
-    },
-  );
-  if (keygen.spawnError || keygen.code !== 0) {
-    removeSshKeyFiles(keyPath);
-    throw new RpcError(
-      "remote/ssh-keygen-failed",
-      keygen.spawnError
-        ? keygen.spawnError.message
-        : firstSanitizedLine(keygen.stderr, "Failed to generate dedicated SSH key"),
-    );
-  }
-
-  try {
-    chmodSync(keyPath, 0o600);
-  } catch {
-    // Ignore on non-POSIX filesystems.
-  }
-
-  let publicKey: string;
-  try {
-    publicKey = readFileSync(pubPath, "utf8").trim();
-    if (!publicKey) throw new Error("Generated SSH public key is empty");
-  } catch (error) {
-    removeSshKeyFiles(keyPath);
-    throw new RpcError(
-      "remote/ssh-keygen-failed",
-      error instanceof Error ? error.message : "Failed to read generated SSH public key",
-    );
-  }
-
-  const askpassSession = await options.askpass.openSession({
-    host: safe.host,
-    sessionId: options.sessionId,
-    peerId: options.peerId,
-    initialPassword: options.password,
-    signal: options.signal,
+  const { keyPath, publicKey } = await generateDedicatedSshKey({
+    ...options,
+    keyId: options.peerId,
   });
-
+  let askpassSession: SshAskpassSession | undefined;
   try {
+    askpassSession = await options.askpass.openSession({
+      host: safe.host,
+      sessionId: options.sessionId,
+      peerId: options.peerId,
+      initialPassword: options.password,
+      signal: options.signal,
+    });
     const args = [
       ...buildSshBaseArgs(safe, {
         interactive: true,
@@ -650,7 +764,6 @@ export async function installSshAuthorizedKey(
       spawnImpl: options.spawnImpl,
     });
     if (result.spawnError || result.code !== 0) {
-      removeSshKeyFiles(keyPath);
       const failure = classifySshExecFailure(result, {
         wasCanceled: askpassSession.wasCanceled(),
         interactive: true,
@@ -658,8 +771,11 @@ export async function installSshAuthorizedKey(
       throw new RpcError(failure.errorCode, `Failed to install SSH key: ${failure.error}`);
     }
     return { keyPath };
+  } catch (error) {
+    removeSshKeyFiles(keyPath);
+    throw error;
   } finally {
-    askpassSession.close();
+    askpassSession?.close();
   }
 }
 
@@ -859,6 +975,7 @@ export class SshTunnel {
       : this.life.signal;
     const allocatePort = this.options.allocatePortImpl ?? allocateFreeLoopbackPort;
     const spawnFn = this.options.spawnImpl ?? spawn;
+    const pinnedArgs = await directHostArgs(this.config, this.options);
 
     let lastError: RpcError | undefined;
     for (let attempt = 0; attempt < TUNNEL_PORT_RETRY_LIMIT; attempt += 1) {
@@ -883,8 +1000,10 @@ export class SshTunnel {
         ...buildSshBaseArgs(this.config, {
           interactive: options.interactive,
           homeDir: this.options.homeDir,
+          directIdentity: this.options.directIdentity,
           clearAllForwardings: false,
           extraArgs: [
+            ...pinnedArgs,
             "-v",
             "-N",
             "-T",
@@ -1059,6 +1178,8 @@ export class SshTunnel {
           sshKeygenBinary: this.options.sshKeygenBinary,
           spawnImpl: this.options.spawnImpl,
           homeDir: this.options.homeDir,
+          directIdentity: this.options.directIdentity,
+          resolveDirectHost: this.options.resolveDirectHost,
         });
         if (!handshakeResult.ok) {
           throw new RpcError(handshakeResult.errorCode, handshakeResult.error);

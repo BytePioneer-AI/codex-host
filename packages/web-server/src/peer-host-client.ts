@@ -1,6 +1,9 @@
 import * as c from "@codexhost/shared-contracts";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { setTimeout as sleep } from "node:timers/promises";
+import { aborted } from "node:util";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
@@ -30,7 +33,7 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
+export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export interface PeerFetchInit {
@@ -515,8 +518,17 @@ export class PeerHostClient {
           ...(this.record.sshKeyPath !== undefined ? { keyInstalled: true } : {}),
         }
       : undefined;
-    const { version, platform, hostname, homeDir, projects, nodeId, peerNodes, capabilities } =
-      this.manifest ?? {};
+    const {
+      version,
+      platform,
+      hostname,
+      homeDir,
+      projects,
+      nodeId,
+      peerNodes,
+      capabilities,
+      shareOrigins,
+    } = this.manifest ?? {};
     const pairedBack =
       this.rejectNodeId !== undefined && peerNodes !== undefined
         ? Object.values(peerNodes).includes(this.rejectNodeId)
@@ -532,7 +544,13 @@ export class PeerHostClient {
       hostId: this.hostId,
       ...(nodeId !== undefined ? { nodeId } : {}),
       state: this.state,
-      ...(this.manifest ? { supportsPeerPairing: capabilities?.peerPairing === 1 } : {}),
+      ...(this.manifest
+        ? {
+            supportsPeerPairing: capabilities?.peerPairing === 1,
+            supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
+          }
+        : {}),
+      ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       ...(pairedBack === undefined ? {} : { pairedBack }),
       encrypted,
       transportKind,
@@ -668,29 +686,51 @@ export class PeerHostClient {
     }
   }
 
-  private async fetchManifest(signal: AbortSignal) {
+  private async fetchManifest(signal: AbortSignal, raceAbort = false) {
+    if (raceAbort) signal.throwIfAborted();
     const start = Date.now();
     let resolvedAddresses: typeof this.probedAddresses;
+    const pendingManifest = pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
+      allowLoopback: this.allowLoopback,
+      managedLoopbackPort: this.managedLoopbackPort,
+      dnsLookup: this.dnsLookup,
+      signal,
+      onResolved: (addresses) => {
+        resolvedAddresses = addresses;
+      },
+    });
     const manifest = c.remotePeerManifestSchema.parse(
-      await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
-        allowLoopback: this.allowLoopback,
-        managedLoopbackPort: this.managedLoopbackPort,
-        dnsLookup: this.dnsLookup,
-        signal,
-        onResolved: (addresses) => {
-          resolvedAddresses = addresses;
-        },
-      }),
+      await (raceAbort
+        ? Promise.race([
+            pendingManifest,
+            aborted(signal, pendingManifest).then(() => signal.throwIfAborted()),
+          ])
+        : pendingManifest),
     );
+    if (raceAbort) signal.throwIfAborted();
     if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
       throw Error(SELF_PAIR_ERROR);
+    }
+    // Only accept bare network origins before using advertisements in pairing or browser summaries.
+    if (manifest.shareOrigins !== undefined) {
+      manifest.shareOrigins = manifest.shareOrigins.filter(({ origin }) => {
+        try {
+          return parsePeerUrl(origin).origin === origin;
+        } catch {
+          return false;
+        }
+      });
     }
     return { manifest, resolvedAddresses, latencyMs: Date.now() - start };
   }
 
-  async probe() {
+  async probe(signal?: AbortSignal) {
+    const operation = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
     try {
-      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(this.life.signal);
+      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(
+        operation,
+        signal !== undefined,
+      );
       this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
       this.manifestVerified = true;
@@ -698,6 +738,7 @@ export class PeerHostClient {
       delete this.lastError;
       this.state = this.streamOnline ? "connected" : "connecting";
     } catch (e) {
+      if (signal) operation.throwIfAborted();
       this.manifestVerified = false;
       this.probedAddresses = undefined;
       if (
@@ -908,7 +949,69 @@ export class PeerHostClient {
     this.knownTurnsEpoch = undefined;
   }
 
-  async introduce(params: c.RemotePeerIntroduceParams): Promise<c.RemotePeerIntroduceResult> {
+  async prepareSshIntroduce(
+    params: c.RemotePeerSshPrepareParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerSshPrepareResult> {
+    if (!this.isHttpReady || this.manifest?.capabilities?.sshPeerPairing !== 1) {
+      throw new RpcError("remote/unsupported", "Remote peer does not support SSH auto-pairing");
+    }
+    const response = await peerFetch(this.record, "/api/peer/v1/peers/ssh-prepare", {
+      method: "POST",
+      body: params,
+      timeoutMs: 20_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const result = c.remotePeerSshPrepareResultSchema.safeParse(
+      await response.json().catch(() => undefined),
+    );
+    if (
+      !result.success ||
+      (result.data.status === "prepared" && (!result.data.keyId || !result.data.publicKey))
+    ) {
+      throw new RpcError(
+        "remote/read-failed",
+        "Remote peer returned an invalid SSH preparation result",
+      );
+    }
+    return result.data;
+  }
+
+  async enableRemoteRelay(signal?: AbortSignal): Promise<void> {
+    const method = "codexhost/relaySet";
+    const rpcId = randomUUID();
+    const response = await peerFetch(this.record, "/api/codexhost/relaySet", {
+      method: "POST",
+      body: {
+        type: "client-request",
+        rpcId,
+        method,
+        payload: { args: { enabled: true, kind: "official" } },
+      },
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const envelope = z
+      .object({
+        type: z.literal("server-response"),
+        rpcId: z.literal(rpcId),
+        result: z.discriminatedUnion("ok", [
+          z.object({ ok: z.literal(true) }),
+          z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+        ]),
+      })
+      .safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success)
+      throw new RpcError("remote/read-failed", "Remote peer returned an invalid Relay response");
+    if (!envelope.data.result.ok)
+      throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+  }
+
+  async introduce(
+    params: c.RemotePeerIntroduceParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerIntroduceResult> {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
@@ -918,8 +1021,8 @@ export class PeerHostClient {
     const response = await peerFetch(this.record, "/api/peer/v1/peers", {
       method: "POST",
       body: params,
-      timeoutMs: 15_000,
-      signal: this.life.signal,
+      timeoutMs: "transportKind" in params ? 65_000 : 15_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
       ...this.outboundFetchOptions(),
     });
     const result = c.remotePeerIntroduceResultSchema.safeParse(
@@ -966,7 +1069,9 @@ export class PeerHostClient {
     const result = c.remotePeerWorkspaceMutationResultSchema.parse(
       await (await this.fetch("/api/peer/v1/workspaces", method, params)).json(),
     );
-    this.manifest = result.manifest;
+    // Workspace mutation manifests do not advertise network access.
+    const shareOrigins = this.manifest?.shareOrigins;
+    this.manifest = { ...result.manifest, shareOrigins };
     this.changed(this.hostId);
     return result;
   }

@@ -3834,7 +3834,16 @@ export class AppServerHost {
       };
     }
     const nativeThread = await this.#readLocalNativeThread(threadId);
-    if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    if (!nativeThread) {
+      if (
+        !this.#officialRuntime.knowsThread(threadId) ||
+        (await this.#repository.getThreadHandoff(threadId)) === null
+      ) {
+        return null;
+      }
+    } else if (isArchivedOfficialThread(nativeThread)) {
+      return null;
+    }
     return {
       threadId,
       harnessId: harnessIdSchema.parse("codex"),
@@ -7929,6 +7938,7 @@ export class AppServerHost {
       repository: this.#repository,
       runtime: this.#externalRuntime,
       environment: this.#options.environment ?? process.env,
+      getRole: (slug) => this.#roles.get(slug),
       harnessLabel: (harnessId) => this.#harnessDisplayLabel(harnessId),
       locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
       resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
@@ -7942,9 +7952,27 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
       return;
     }
-    await this.#writer.json(
-      rpcEnvelope(request, { result: jsonValueSchema.parse(execution.result) }),
-    );
+    let result = execution.result;
+    if (
+      parsed.data.rebindGroupMembers !== false &&
+      !this.#options.sharedThreads?.options.delegateCreates
+    ) {
+      try {
+        const reboundGroups = await this.#groups.rebindThreadsForHandoff({
+          sourceThreadId: parsed.data.sourceThreadId,
+          targetThread: {
+            threadId: execution.result.threadId,
+            harnessId: execution.result.handoff.targetHarnessId,
+          },
+        });
+        if (reboundGroups.length > 0) {
+          result = { ...execution.result, reboundGroups };
+        }
+      } catch (error) {
+        this.#diagnose(error);
+      }
+    }
+    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
     if (execution.externalStartedThread) {
       await this.#notifyExternalThreadStarted(execution.externalStartedThread);
@@ -8621,8 +8649,14 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
+      const handoffPreview =
+        beforeGroupStart &&
+        (stored?.releasedInjectedTexts ?? 0) === 0 &&
+        (stored?.pendingInjectedText?.length ?? 0) > 0
+          ? (await this.#repository.getThreadHandoff(thread.id))?.preview
+          : undefined;
       const injected = beforeGroupStart
-        ? withRoleOnlyInjectedText(stored, text)
+        ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
       beforeGroupStart?.();
       const result = await thread.session.execute({

@@ -31,7 +31,9 @@ import {
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
+  type HarnessId,
   type HostThreadId,
+  type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import { isGitWorkingTree } from "./delegation-worktree.js";
@@ -756,6 +758,92 @@ export class GroupRoomHost {
 
   rebindMemberFromCli(input: GroupCliRebindMemberParams): Promise<GroupsRebindMemberResult> {
     return this.#rebind(input);
+  }
+
+  /**
+   * Rebind every non-removed group member seat currently pointing at `sourceThreadId`
+   * to the freshly handed-off `targetThread`, preserving seat identity, sidebar visibility,
+   * and unread message cursor while clearing stale wakes and invalidating old flights.
+   */
+  async rebindThreadsForHandoff(input: {
+    sourceThreadId: HostThreadId;
+    targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+  }): Promise<ThreadHandoffReboundGroup[]> {
+    if (this.#closed || input.sourceThreadId === input.targetThread.threadId) return [];
+    const rooms = await this.options.store.listGroupRooms();
+    const matchingRoomIds = rooms
+      .filter((room) =>
+        room.members.some(
+          (member) => member.status !== "removed" && member.threadId === input.sourceThreadId,
+        ),
+      )
+      .map((room) => room.roomId);
+    const rebound: ThreadHandoffReboundGroup[] = [];
+    for (const roomId of matchingRoomIds) {
+      if (this.#closed) break;
+      try {
+        const entry = await this.#lock(
+          roomId,
+          async (): Promise<ThreadHandoffReboundGroup | null> => {
+            const room = await this.options.store.getGroupRoom(roomId);
+            if (!room) return null;
+            const member = room.members.find(
+              (m) => m.status !== "removed" && m.threadId === input.sourceThreadId,
+            );
+            if (!member) return null;
+            if (
+              room.members.some(
+                (m) => m.status !== "removed" && m.threadId === input.targetThread.threadId,
+              )
+            ) {
+              return null;
+            }
+            const previousThreadId = member.threadId;
+            let nextDeliveredSeq = Math.min(member.lastDeliveredSeq, room.lastSeq);
+            if (nextDeliveredSeq < room.lastSeq) {
+              const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+                fromSeq: nextDeliveredSeq + 1,
+              });
+              for (const msg of messages) {
+                if (msg.senderMemberId === member.memberId || msg.senderType === "system") {
+                  nextDeliveredSeq = msg.seq;
+                } else {
+                  break;
+                }
+              }
+            }
+            member.threadId = input.targetThread.threadId;
+            member.harnessId = input.targetThread.harnessId;
+            member.lastRosterVersion = 0;
+            member.lastMemoryVersion = 0;
+            member.lastDeliveredSeq = nextDeliveredSeq;
+            room.rosterVersion++;
+            validateGroupRoster(room);
+            const saved = await this.#save(room);
+            this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
+            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
+            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
+            this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
+            this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
+            this.#clearPending(
+              saved.roomId,
+              (wake, wakeThreadId) =>
+                wakeThreadId === previousThreadId || wake.memberId === member.memberId,
+            );
+            return {
+              roomId: saved.roomId,
+              roomTitle: saved.title,
+              memberId: member.memberId,
+              displayName: member.displayName,
+            };
+          },
+        );
+        if (entry) rebound.push(entry);
+      } catch (error) {
+        this.options.diagnose(error);
+      }
+    }
+    return rebound;
   }
 
   #rebind(input: {

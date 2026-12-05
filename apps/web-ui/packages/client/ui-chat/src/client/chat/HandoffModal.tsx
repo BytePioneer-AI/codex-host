@@ -7,8 +7,13 @@ import {
   Modal,
   rankByName,
   StateDot,
+  Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { ChatHandoffInput, ChatViewSlotProps } from "../contract/slots.ts";
+import type {
+  ChatHandoffGroupBinding,
+  ChatHandoffInput,
+  ChatViewSlotProps,
+} from "../contract/slots.ts";
 import { HandoffHarnessIcon } from "./handoff-utils.tsx";
 import css from "./HandoffModal.module.css";
 
@@ -17,6 +22,7 @@ export interface HandoffModalProps {
   readonly atSeq?: number | undefined;
   readonly currentHarnessId?: string | undefined;
   readonly initialHarnessId?: string | undefined;
+  readonly groupBindings?: readonly ChatHandoffGroupBinding[] | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
   readonly onSubmit: (input: ChatHandoffInput) => Promise<void>;
   readonly onClose: () => void;
@@ -96,6 +102,7 @@ export function HandoffModal({
   atSeq,
   currentHarnessId,
   initialHarnessId,
+  groupBindings,
   loadModelCatalog,
   onSubmit,
   onClose,
@@ -109,6 +116,7 @@ export function HandoffModal({
   const [selectedHarnessId, setSelectedHarnessId] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(undefined);
   const [modelQuery, setModelQuery] = useState("");
+  const [rebindGroupMembers, setRebindGroupMembers] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -141,6 +149,7 @@ export function HandoffModal({
     if (!open) return;
     setSubmitError(null);
     setModelQuery("");
+    setRebindGroupMembers(true);
     return loadCatalog();
   }, [open, loadCatalog]);
 
@@ -170,6 +179,15 @@ export function HandoffModal({
     setSubmitError(null);
   };
 
+  const hasGroupBindings = (groupBindings?.length ?? 0) > 0;
+  const groupBindingsLabel = useMemo(
+    () =>
+      (groupBindings ?? [])
+        .map((binding) => `${binding.roomTitle} · @${binding.displayName}`)
+        .join(", "),
+    [groupBindings],
+  );
+
   const handleConfirm = () => {
     if (submitting || selectedHarnessId === null) return;
     const thinkingOptionId = defaultThinkingForSelection(catalog, selectedGroup, selectedModelId);
@@ -182,6 +200,7 @@ export function HandoffModal({
       targetHarnessId: selectedHarnessId,
       ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
       ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
+      ...(hasGroupBindings ? { rebindGroupMembers } : {}),
     }).then(
       () => {
         setSubmitting(false);
@@ -257,6 +276,25 @@ export function HandoffModal({
 
         {harnesses.length > 0 && (
           <>
+            {hasGroupBindings && (
+              <div className={css.groupRebindRow} data-handoff-group-rebind="">
+                <div className={css.groupRebindText}>
+                  <span className={css.groupRebindTitle}>
+                    {t("handoff.modal.rebindGroupTitle")}
+                  </span>
+                  <span className={css.groupRebindDesc}>
+                    {t("handoff.modal.rebindGroupDesc", { targets: groupBindingsLabel })}
+                  </span>
+                </div>
+                <Switch
+                  checked={rebindGroupMembers}
+                  disabled={submitting}
+                  label={t("handoff.modal.rebindGroupTitle")}
+                  onChange={setRebindGroupMembers}
+                />
+              </div>
+            )}
+
             <div className={css.section}>
               <span className={css.sectionLabel}>{t("handoff.modal.targetHarness")}</span>
               <div

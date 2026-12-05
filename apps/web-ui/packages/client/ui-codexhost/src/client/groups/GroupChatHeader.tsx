@@ -16,6 +16,7 @@ import {
   type GroupMember,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
+import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -49,6 +50,10 @@ import {
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import {
+  GroupMemberHandoffModal,
+  type GroupMemberHandoffSubmitInput,
+} from "./GroupMemberHandoffModal.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
@@ -68,8 +73,24 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
+  readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  readonly onHandoffMember?: ((input: GroupMemberHandoffSubmitInput) => Promise<void>) | undefined;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function HandoffSwapIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 5.5h9.5m0 0L9.8 2.8m2.7 2.7L9.8 8.2M13 10.5H3.5m0 0 2.7-2.7m-2.7 2.7 2.7 2.7"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function EyeIcon(): ReactNode {
@@ -107,6 +128,8 @@ export function GroupChatHeader({
   sessionStatuses,
   groupStore,
   onOpenAddMember,
+  loadModelCatalog,
+  onHandoffMember,
   supportsMemberSidebarVisibility = false,
   t,
 }: GroupChatHeaderProps): ReactNode {
@@ -135,6 +158,7 @@ export function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [handoffMember, setHandoffMember] = useState<GroupMember | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const translateRef = useRef(t);
@@ -167,6 +191,7 @@ export function GroupChatHeader({
     policyQueueRef.current?.reset();
     setHopsError(null);
     setMemoryOpen(false);
+    setHandoffMember(null);
   }, [room.roomId]);
 
   useEffect(() => () => policyQueueRef.current?.reset(), []);
@@ -328,6 +353,20 @@ export function GroupChatHeader({
     } finally {
       setRemovingBusy(false);
     }
+  };
+
+  const canHandoffMember =
+    room.remote === undefined && loadModelCatalog !== undefined && onHandoffMember !== undefined;
+
+  const handleSubmitMemberHandoff = async (input: GroupMemberHandoffSubmitInput): Promise<void> => {
+    if (onHandoffMember === undefined) return;
+    await onHandoffMember(input);
+    setJumpHint(
+      t("member.handoffSucceeded", {
+        name: input.member.displayName,
+        harness: input.targetHarnessLabel,
+      }),
+    );
   };
 
   return (
@@ -799,6 +838,17 @@ export function GroupChatHeader({
                 >
                   {t("member.openThread")}
                 </MenuItemButton>
+                {canHandoffMember && (
+                  <MenuItemButton
+                    icon={<HandoffSwapIcon />}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      setHandoffMember(member);
+                    }}
+                  >
+                    {t("member.handoff")}
+                  </MenuItemButton>
+                )}
                 <MenuItemButton
                   onSelect={() => {
                     setOpenMemberMenuId(null);
@@ -965,6 +1015,17 @@ export function GroupChatHeader({
           groupStore={groupStore}
           onClose={() => setMemoryOpen(false)}
           onNotify={setJumpHint}
+          t={t}
+        />
+      )}
+
+      {canHandoffMember && loadModelCatalog !== undefined && (
+        <GroupMemberHandoffModal
+          key={handoffMember?.memberId ?? "closed"}
+          member={handoffMember}
+          loadModelCatalog={loadModelCatalog}
+          onSubmit={handleSubmitMemberHandoff}
+          onClose={() => setHandoffMember(null)}
           t={t}
         />
       )}

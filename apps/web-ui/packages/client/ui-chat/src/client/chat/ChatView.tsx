@@ -239,6 +239,7 @@ export function ChatView({
   forkAt,
   openSession,
   handoff,
+  handoffGroupBindings,
   clearHandoffRequest,
   loadModelCatalog,
   loadTurnDiffs,
@@ -711,6 +712,7 @@ export function ChatView({
           atSeq={activeHandoffTarget.atSeq}
           currentHarnessId={currentHarnessId}
           initialHarnessId={activeHandoffTarget.initialHarnessId}
+          groupBindings={handoffGroupBindings?.()}
           loadModelCatalog={loadModelCatalog}
           onSubmit={handoff}
           onClose={closeHandoffModal}

@@ -2371,6 +2371,7 @@ export class ChSessions {
         targetHarnessId: string;
         targetModel?: string;
         targetThinkingOptionId?: string;
+        rebindGroupMembers?: boolean;
       }>(args);
       if (
         typeof request.sessionId !== "string" ||
@@ -2383,7 +2384,9 @@ export class ChSessions {
           (typeof request.targetModel !== "string" || !request.targetModel.trim())) ||
         (request.targetThinkingOptionId !== undefined &&
           (typeof request.targetThinkingOptionId !== "string" ||
-            !request.targetThinkingOptionId.trim()))
+            !request.targetThinkingOptionId.trim())) ||
+        (request.rebindGroupMembers !== undefined &&
+          typeof request.rebindGroupMembers !== "boolean")
       )
         throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
       const id = this.id(request.sessionId);
@@ -2401,6 +2404,9 @@ export class ChSessions {
         ...(request.targetModel !== undefined ? { targetModel: request.targetModel } : {}),
         ...(request.targetThinkingOptionId !== undefined
           ? { targetThinkingOptionId: request.targetThinkingOptionId }
+          : {}),
+        ...(request.rebindGroupMembers !== undefined
+          ? { rebindGroupMembers: request.rebindGroupMembers }
           : {}),
       });
       this.handoffs.set(result.sessionId, result.handoff);

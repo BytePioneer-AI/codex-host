@@ -19,10 +19,22 @@ export const threadHandoffParamsSchema = z
       .max(128)
       .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
       .optional(),
+    rebindGroupMembers: z.boolean().optional(),
   })
   .strict();
 
 export type ThreadHandoffParams = z.infer<typeof threadHandoffParamsSchema>;
+
+export const threadHandoffReboundGroupSchema = z
+  .object({
+    roomId: nonBlankTextSchema.max(128),
+    roomTitle: nonBlankTextSchema.max(256),
+    memberId: nonBlankTextSchema.max(128),
+    displayName: nonBlankTextSchema.max(256),
+  })
+  .strict();
+
+export type ThreadHandoffReboundGroup = z.infer<typeof threadHandoffReboundGroupSchema>;
 
 export const threadHandoffMetadataSchema = z
   .object({
@@ -44,11 +56,10 @@ export const threadHandoffMetadataSchema = z
 
 export type ThreadHandoffMetadata = z.infer<typeof threadHandoffMetadataSchema>;
 
-export const threadHandoffResultSchema = z
-  .object({
-    threadId: hostThreadIdSchema,
-    handoff: threadHandoffMetadataSchema,
-  })
-  .strict();
+export const threadHandoffResultSchema = z.object({
+  threadId: hostThreadIdSchema,
+  handoff: threadHandoffMetadataSchema,
+  reboundGroups: z.array(threadHandoffReboundGroupSchema).optional(),
+});
 
 export type ThreadHandoffResult = z.infer<typeof threadHandoffResultSchema>;

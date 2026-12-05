@@ -235,6 +235,9 @@ export const zh = {
   "handoff.modal.submitting": "正在交接…",
   "handoff.modal.failed": "交接失败：{message}",
   "handoff.modal.defaultBadge": "默认",
+  "handoff.modal.rebindGroupTitle": "同步切换群成员会话",
+  "handoff.modal.rebindGroupDesc":
+    "交接完成后自动将群聊中的对应成员（{targets}）切换至新会话，保留原成员名称、角色与群聊上下文。",
   "message.retry.active": "正在重试模型请求",
   "message.retry.cancelled": "模型请求重试已取消",
   "message.retry.started": "已重试模型请求",
@@ -501,6 +504,9 @@ export const en = {
   "handoff.modal.submitting": "Handing off…",
   "handoff.modal.failed": "Handoff failed: {message}",
   "handoff.modal.defaultBadge": "Default",
+  "handoff.modal.rebindGroupTitle": "Update group chat seat",
+  "handoff.modal.rebindGroupDesc":
+    "Automatically rebind {targets} to the new session after handoff, keeping member identity, role, and group context.",
   "message.retry.active": "Retrying model request",
   "message.retry.cancelled": "Model request retry cancelled",
   "message.retry.started": "Retried model request",

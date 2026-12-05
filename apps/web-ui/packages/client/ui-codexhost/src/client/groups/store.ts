@@ -13,10 +13,14 @@ import type {
   GroupsCreateParams,
   GroupsPostMessageParams,
   GroupsReadMemoryResult,
+  GroupsRebindMemberParams,
+  GroupsRebindMemberResult,
   GroupsUpdateMemberParams,
   GroupsUpdateMemoryParams,
   GroupsUpdateMemoryResult,
   GroupsUpdateParams,
+  HarnessId,
+  ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { groupsApi } from "./api.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
@@ -466,6 +470,81 @@ export class GroupStore {
     const { room } = await groupsApi.removeMember({ roomId, memberId });
     this.upsertRoom(room);
     return room;
+  }
+
+  async rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
+    const result = await groupsApi.rebindMember(params);
+    this.upsertRoom(result.room);
+    return result;
+  }
+
+  /** Find all non-removed group member seats currently bound to `threadId`. */
+  findMembersByThreadId(threadId: string): Array<{
+    readonly roomId: string;
+    readonly roomTitle: string;
+    readonly memberId: string;
+    readonly displayName: string;
+  }> {
+    const matches: Array<{
+      readonly roomId: string;
+      readonly roomTitle: string;
+      readonly memberId: string;
+      readonly displayName: string;
+    }> = [];
+    for (const room of this.store.getSnapshot().rooms) {
+      for (const member of room.members) {
+        if (member.status !== "removed" && member.threadId === threadId) {
+          matches.push({
+            roomId: room.roomId,
+            roomTitle: room.title,
+            memberId: member.memberId,
+            displayName: member.displayName,
+          });
+        }
+      }
+    }
+    return matches;
+  }
+
+  /** Sync local store and return banner state immediately after a member Thread handoff. */
+  handleThreadHandoff(
+    sourceThreadId: string,
+    targetThreadId: string,
+    reboundGroups?: readonly ThreadHandoffReboundGroup[],
+    targetHarnessId?: HarnessId,
+  ): void {
+    if (!reboundGroups || reboundGroups.length === 0) return;
+    const reboundRoomIds = new Set(reboundGroups.map((entry) => entry.roomId));
+    this.store.update((draft) => {
+      if (
+        draft.returnToGroupThreadId === sourceThreadId &&
+        draft.returnToGroupRoomId !== null &&
+        reboundRoomIds.has(draft.returnToGroupRoomId)
+      ) {
+        draft.returnToGroupThreadId = targetThreadId;
+      }
+      draft.rooms = draft.rooms.map((room) => {
+        if (!reboundRoomIds.has(room.roomId)) return room;
+        return {
+          ...room,
+          members: room.members.map((member) =>
+            member.status !== "removed" && member.threadId === sourceThreadId
+              ? {
+                  ...member,
+                  threadId: targetThreadId,
+                  ...(targetHarnessId !== undefined ? { harnessId: targetHarnessId } : {}),
+                }
+              : member,
+          ),
+        };
+      });
+    });
+    this.syncSidebarRooms(this.store.getSnapshot().rooms);
+    void this.refreshRooms().catch(() => undefined);
+    const activeRoomId = this.store.getSnapshot().activeRoomId;
+    if (activeRoomId !== null && reboundRoomIds.has(activeRoomId)) {
+      void this.loadRoom(activeRoomId).catch(() => undefined);
+    }
   }
 
   async postMessage(params: GroupsPostMessageParams): Promise<GroupMessage> {

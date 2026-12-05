@@ -386,7 +386,19 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
-  ctx.provide("chatHandoff", handoffApi);
+  let activeGroupStore: GroupStore | undefined;
+  ctx.provide("chatHandoff", {
+    handoff: handoffApi.handoff,
+    groupMemberships: (sessionId) => activeGroupStore?.findMembersByThreadId(sessionId) ?? [],
+    onHandoffCompleted: (sourceSessionId, result) => {
+      activeGroupStore?.handleThreadHandoff(
+        sourceSessionId,
+        result.sessionId,
+        result.reboundGroups,
+        result.handoff.targetHarnessId,
+      );
+    },
+  });
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   ctx.inject(["conversation"], (scope) => {
@@ -633,6 +645,13 @@ export function apply(ctx: ClientContext): void {
         }).catch(() => undefined);
       },
     });
+    activeGroupStore = groupStore;
+    scope.effect(
+      () => () => {
+        if (activeGroupStore === groupStore) activeGroupStore = undefined;
+      },
+      "ui-codexhost: bind active group store for handoff",
+    );
     const syncShowGroupsFromHost = (): void => {
       try {
         void callCodexHostPreference<{ showGroupChatsInSidebar?: unknown }>("get", {})
@@ -787,6 +806,36 @@ export function apply(ctx: ClientContext): void {
         options,
       );
 
+    const loadGroupModelCatalog = async () => {
+      const response = await scope.remote.session.modelCatalog(undefined);
+      if (!response.ok) throw new Error(response.error.message);
+      return response.value;
+    };
+    const handoffGroupMember: NonNullable<GroupChatPageFace["handoffMember"]> = async ({
+      member,
+      targetHarnessId,
+      targetModel,
+      targetThinkingOptionId,
+    }) => {
+      const result = await handoffApi.handoff({
+        sessionId: member.threadId,
+        targetHarnessId,
+        ...(targetModel === undefined ? {} : { targetModel }),
+        ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+        rebindGroupMembers: true,
+      });
+      groupStore.handleThreadHandoff(
+        member.threadId,
+        result.sessionId,
+        result.reboundGroups,
+        result.handoff.targetHarnessId,
+      );
+      const targetId = result.sessionId as SessionId;
+      if (scope.sessions.list.getSnapshot().byId[targetId] === undefined) {
+        await scope.sessions.loadSummary(targetId).catch(() => undefined);
+      }
+    };
+
     scope.slots.inject("main", () =>
       scope.slots.register(
         {
@@ -807,6 +856,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            loadModelCatalog: loadGroupModelCatalog,
+            handoffMember: handoffGroupMember,
             supportsMemberSidebarVisibility: true,
             openFile: openGroupFile,
           }),

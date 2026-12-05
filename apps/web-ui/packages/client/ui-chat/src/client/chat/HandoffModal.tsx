@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
@@ -7,8 +7,14 @@ import {
   Modal,
   rankByName,
   StateDot,
+  Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { ChatHandoffInput, ChatViewSlotProps } from "../contract/slots.ts";
+import type {
+  ChatHandoffGroupBinding,
+  ChatHandoffGroupBindingsState,
+  ChatHandoffInput,
+  ChatViewSlotProps,
+} from "../contract/slots.ts";
 import { HandoffHarnessIcon } from "./handoff-utils.tsx";
 import css from "./HandoffModal.module.css";
 
@@ -17,6 +23,8 @@ export interface HandoffModalProps {
   readonly atSeq?: number | undefined;
   readonly currentHarnessId?: string | undefined;
   readonly initialHarnessId?: string | undefined;
+  readonly groupBindingsState?: ChatHandoffGroupBindingsState | undefined;
+  readonly loadGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
   readonly onSubmit: (input: ChatHandoffInput) => Promise<void>;
   readonly onClose: () => void;
@@ -96,6 +104,8 @@ export function HandoffModal({
   atSeq,
   currentHarnessId,
   initialHarnessId,
+  groupBindingsState,
+  loadGroupBindings,
   loadModelCatalog,
   onSubmit,
   onClose,
@@ -109,6 +119,10 @@ export function HandoffModal({
   const [selectedHarnessId, setSelectedHarnessId] = useState<string | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(undefined);
   const [modelQuery, setModelQuery] = useState("");
+  const [rebindGroupMembers, setRebindGroupMembers] = useState(true);
+  const [resolvedGroupState, setResolvedGroupState] = useState<ChatHandoffGroupBindingsState>(
+    () => groupBindingsState ?? { status: "ready", bindings: [] },
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -137,12 +151,85 @@ export function HandoffModal({
     };
   }, [currentHarnessId, initialHarnessId, loadModelCatalog]);
 
+  const groupBindingsSeqRef = useRef(0);
+
+  const refreshGroupBindings = useCallback(() => {
+    if (loadGroupBindings === undefined) return () => {};
+    const seq = ++groupBindingsSeqRef.current;
+    setResolvedGroupState({ status: "loading" });
+    void loadGroupBindings().then(
+      (bindings) => {
+        if (groupBindingsSeqRef.current !== seq) return;
+        setResolvedGroupState({ status: "ready", bindings });
+      },
+      (error: unknown) => {
+        if (groupBindingsSeqRef.current !== seq) return;
+        setResolvedGroupState({
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return () => {
+      if (groupBindingsSeqRef.current === seq) {
+        groupBindingsSeqRef.current++;
+      }
+    };
+  }, [loadGroupBindings]);
+
+  const incomingGroupSignature = useMemo(() => {
+    const state = groupBindingsState ?? { status: "ready", bindings: [] };
+    if (state.status === "ready") {
+      return `ready:${state.bindings
+        .map(
+          (binding) =>
+            `${binding.roomId}:${binding.memberId}:${binding.roomTitle}:${binding.displayName}`,
+        )
+        .join("|")}`;
+    }
+    if (state.status === "error") {
+      return `error:${state.message ?? ""}`;
+    }
+    return "loading";
+  }, [groupBindingsState]);
+
+  const latestGroupBindingsStateRef = useRef<ChatHandoffGroupBindingsState>(
+    groupBindingsState ?? { status: "ready", bindings: [] },
+  );
+  latestGroupBindingsStateRef.current = groupBindingsState ?? { status: "ready", bindings: [] };
+  const incomingGroupSignatureRef = useRef(incomingGroupSignature);
+  incomingGroupSignatureRef.current = incomingGroupSignature;
+  const syncedGroupSignatureRef = useRef<string | null>(null);
+  const refreshGroupBindingsRef = useRef(refreshGroupBindings);
+  refreshGroupBindingsRef.current = refreshGroupBindings;
+
   useEffect(() => {
     if (!open) return;
+    groupBindingsSeqRef.current++;
+    syncedGroupSignatureRef.current = incomingGroupSignatureRef.current;
     setSubmitError(null);
     setModelQuery("");
-    return loadCatalog();
+    setRebindGroupMembers(true);
+    const initial = latestGroupBindingsStateRef.current;
+    setResolvedGroupState(initial);
+    const cancelCatalog = loadCatalog();
+    const cancelGroupBindings =
+      initial.status !== "ready" ? refreshGroupBindingsRef.current() : undefined;
+    return () => {
+      cancelCatalog();
+      cancelGroupBindings?.();
+      groupBindingsSeqRef.current++;
+      syncedGroupSignatureRef.current = null;
+    };
   }, [open, loadCatalog]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (syncedGroupSignatureRef.current === incomingGroupSignature) return;
+    syncedGroupSignatureRef.current = incomingGroupSignature;
+    groupBindingsSeqRef.current++;
+    setResolvedGroupState(latestGroupBindingsStateRef.current);
+  }, [open, incomingGroupSignature]);
 
   const harnesses = useMemo(() => orderedHarnesses(catalog), [catalog]);
   const selectedGroup = useMemo(
@@ -170,6 +257,18 @@ export function HandoffModal({
     setSubmitError(null);
   };
 
+  const showGroupRebindToggle =
+    resolvedGroupState.status !== "ready" || resolvedGroupState.bindings.length > 0;
+  const groupBindingsLabel = useMemo(
+    () =>
+      resolvedGroupState.status === "ready"
+        ? resolvedGroupState.bindings
+            .map((binding) => `${binding.roomTitle} · @${binding.displayName}`)
+            .join(", ")
+        : "",
+    [resolvedGroupState],
+  );
+
   const handleConfirm = () => {
     if (submitting || selectedHarnessId === null) return;
     const thinkingOptionId = defaultThinkingForSelection(catalog, selectedGroup, selectedModelId);
@@ -182,6 +281,7 @@ export function HandoffModal({
       targetHarnessId: selectedHarnessId,
       ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
       ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
+      rebindGroupMembers,
     }).then(
       () => {
         setSubmitting(false);
@@ -257,6 +357,41 @@ export function HandoffModal({
 
         {harnesses.length > 0 && (
           <>
+            {showGroupRebindToggle && (
+              <div className={css.groupRebindRow} data-handoff-group-rebind="">
+                <div className={css.groupRebindText}>
+                  <span className={css.groupRebindTitle}>
+                    {t("handoff.modal.rebindGroupTitle")}
+                  </span>
+                  <span className={css.groupRebindDesc}>
+                    {resolvedGroupState.status === "ready"
+                      ? t("handoff.modal.rebindGroupDesc", { targets: groupBindingsLabel })
+                      : resolvedGroupState.status === "loading"
+                        ? t("handoff.modal.rebindGroupLoadingDesc")
+                        : t("handoff.modal.rebindGroupUnknownDesc")}
+                  </span>
+                  {resolvedGroupState.status === "error" && loadGroupBindings !== undefined && (
+                    <div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={submitting}
+                        onClick={() => void refreshGroupBindings()}
+                      >
+                        {t("retry")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                <Switch
+                  checked={rebindGroupMembers}
+                  disabled={submitting}
+                  label={t("handoff.modal.rebindGroupTitle")}
+                  onChange={setRebindGroupMembers}
+                />
+              </div>
+            )}
+
             <div className={css.section}>
               <span className={css.sectionLabel}>{t("handoff.modal.targetHarness")}</span>
               <div

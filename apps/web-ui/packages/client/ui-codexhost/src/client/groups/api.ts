@@ -13,6 +13,7 @@ import {
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -37,6 +38,8 @@ import {
   type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
   type GroupsReadMessagesResult,
+  type GroupsRebindMemberParams,
+  type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
   type GroupsStopParams,
@@ -286,6 +289,9 @@ export const groupsApi = {
   },
   removeMember(params: GroupsRemoveMemberParams): Promise<GroupsRemoveMemberResult> {
     return groupCall<GroupsRemoveMemberResult>(GROUPS_REMOVE_MEMBER_METHOD, params);
+  },
+  rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
+    return groupCall<GroupsRebindMemberResult>(GROUPS_REBIND_MEMBER_METHOD, params);
   },
   postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);

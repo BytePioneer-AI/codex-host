@@ -1294,9 +1294,10 @@
 
 .settings-harness-installation-command {
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  padding: 12px 13px;
+  background: var(--settings-surface);
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-harness-installation-actions {
@@ -1580,10 +1581,10 @@
 }
 
 .settings-connection-state-summary {
-  padding: 14px;
+  padding: 12px 13px;
   background: var(--settings-surface);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-empty {

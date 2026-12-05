@@ -188,6 +188,7 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
+  type ThreadHandoffResult,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
@@ -3839,7 +3840,16 @@ export class AppServerHost {
       };
     }
     const nativeThread = await this.#readLocalNativeThread(threadId);
-    if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    if (!nativeThread) {
+      if (
+        !this.#officialRuntime.knowsThread(threadId) ||
+        (await this.#repository.getThreadHandoff(threadId)) === null
+      ) {
+        return null;
+      }
+    } else if (isArchivedOfficialThread(nativeThread)) {
+      return null;
+    }
     return {
       threadId,
       harnessId: harnessIdSchema.parse("codex"),
@@ -7928,28 +7938,115 @@ export class AppServerHost {
       return;
     }
     await this.#waitForPlugins();
-    const execution = await executeThreadHandoff({
-      params: parsed.data,
-      adapters: this.#externalAdapters,
-      repository: this.#repository,
-      runtime: this.#externalRuntime,
-      environment: this.#options.environment ?? process.env,
-      harnessLabel: (harnessId) => this.#harnessDisplayLabel(harnessId),
-      locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
-      resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
-      refreshExternalThread: (thread) => this.#refreshExternalThread(thread),
-      externalHistoryTurns: (thread) => this.#externalHistoryTurns(thread),
-      registerExternalThread: (input) => this.#registerExternalThread(input),
-      requestOfficial: (method, params) => this.#requestOfficial(method, params),
-      diagnose: (error) => this.#diagnose(error),
-    });
-    if (!execution.ok) {
-      await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
-      return;
+    const shouldRebindGroups =
+      parsed.data.rebindGroupMembers !== false &&
+      !this.#options.sharedThreads?.options.delegateCreates;
+    // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
+    // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
+    // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
+    // via the new request parameters.
+    const clientSupportsGroupRebindResult =
+      parsed.data.rebindGroupMembers !== undefined || parsed.data.expectedGroupMember !== undefined;
+    let releaseGroupHandoffGuard: () => void = () => {};
+    if (
+      !this.#options.sharedThreads?.options.delegateCreates &&
+      (shouldRebindGroups || parsed.data.expectedGroupMember !== undefined)
+    ) {
+      try {
+        releaseGroupHandoffGuard = await this.#groups.beginGroupHandoffGuard({
+          sourceThreadId: parsed.data.sourceThreadId,
+          expectedGroupMember: parsed.data.expectedGroupMember,
+          rebindGroupMembers: shouldRebindGroups,
+        });
+      } catch (error) {
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = rawMessage.trim() || "Group member handoff precondition failed";
+        await this.#writer.json(rpcError(request, -32000, message));
+        return;
+      }
     }
-    await this.#writer.json(
-      rpcEnvelope(request, { result: jsonValueSchema.parse(execution.result) }),
-    );
+    let execution: Awaited<ReturnType<typeof executeThreadHandoff>>;
+    let result: ThreadHandoffResult;
+    try {
+      execution = await executeThreadHandoff({
+        params: parsed.data,
+        adapters: this.#externalAdapters,
+        repository: this.#repository,
+        runtime: this.#externalRuntime,
+        environment: this.#options.environment ?? process.env,
+        getRole: (slug) => this.#roles.get(slug),
+        harnessLabel: (harnessId) => this.#harnessDisplayLabel(harnessId),
+        locateExternalThread: (threadId) => this.#locateExternalThread(threadId),
+        resolveExternalThread: (threadId) => this.#resolveExternalThread(threadId),
+        refreshExternalThread: (thread) => this.#refreshExternalThread(thread),
+        externalHistoryTurns: (thread) => this.#externalHistoryTurns(thread),
+        registerExternalThread: (input) => this.#registerExternalThread(input),
+        requestOfficial: (method, params) => this.#requestOfficial(method, params),
+        diagnose: (error) => this.#diagnose(error),
+      });
+      if (!execution.ok) {
+        await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
+        return;
+      }
+      result = execution.result;
+      if (shouldRebindGroups) {
+        try {
+          const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
+            sourceThreadId: parsed.data.sourceThreadId,
+            targetThread: {
+              threadId: execution.result.threadId,
+              harnessId: execution.result.handoff.targetHarnessId,
+            },
+            expectedGroupMember: parsed.data.expectedGroupMember,
+          });
+          if (
+            clientSupportsGroupRebindResult &&
+            (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0)
+          ) {
+            result = {
+              ...execution.result,
+              ...(rebindOutcome.reboundGroups.length > 0
+                ? { reboundGroups: rebindOutcome.reboundGroups }
+                : {}),
+              ...(rebindOutcome.failures.length > 0
+                ? { groupRebindFailures: rebindOutcome.failures }
+                : {}),
+            };
+          } else if (!clientSupportsGroupRebindResult && rebindOutcome.failures.length > 0) {
+            for (const failure of rebindOutcome.failures) {
+              this.#diagnose(
+                new Error(
+                  `Group member rebind failed after handoff${failure.roomId ? ` (${failure.roomId})` : ""}: ${failure.message}`,
+                ),
+              );
+            }
+          }
+        } catch (error) {
+          this.#diagnose(error);
+          if (clientSupportsGroupRebindResult) {
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            result = {
+              ...execution.result,
+              groupRebindFailures: [
+                {
+                  ...(parsed.data.expectedGroupMember
+                    ? {
+                        roomId: parsed.data.expectedGroupMember.roomId,
+                        memberId: parsed.data.expectedGroupMember.memberId,
+                      }
+                    : {}),
+                  message:
+                    rawMessage.trim() || "Failed to update group member binding after handoff.",
+                },
+              ],
+            };
+          }
+        }
+      }
+    } finally {
+      releaseGroupHandoffGuard();
+    }
+    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
     if (execution.externalStartedThread) {
       await this.#notifyExternalThreadStarted(execution.externalStartedThread);
@@ -8617,6 +8714,12 @@ export class AppServerHost {
     try {
       const stored = await this.#repository.find(thread.id);
       await this.#drainPendingAutonomousOutputs(thread);
+      const handoffPreview =
+        beforeGroupStart &&
+        (stored?.releasedInjectedTexts ?? 0) === 0 &&
+        (stored?.pendingInjectedText?.length ?? 0) > 0
+          ? (await this.#repository.getThreadHandoff(thread.id))?.preview
+          : undefined;
       if (!this.#externalSessionAvailable(thread)) {
         throw new Error("External Harness Session is no longer available");
       }
@@ -8627,7 +8730,7 @@ export class AppServerHost {
         );
       }
       const injected = beforeGroupStart
-        ? withRoleOnlyInjectedText(stored, text)
+        ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
       beforeGroupStart?.();
       const result = await thread.session.execute({

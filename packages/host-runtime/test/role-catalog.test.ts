@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -290,14 +290,18 @@ describe("RoleCatalogService", () => {
     expect(postCount).toBe(5);
   });
 
-  it("does not burn local like quota when remote /roles/like fails, and awaits slower likes responses within 2s", async () => {
+  it("ignores unversioned local likes files, does not burn quota on failed POST, and awaits likes within 4s", async () => {
     const home = await makeHome();
+    const likesFile = join(home, "roles", ".likes.json");
+    await mkdir(join(home, "roles"), { recursive: true });
+    await writeFile(likesFile, JSON.stringify({ reviewer: 5 }), "utf8");
+
     let failLike = true;
     const diagnostics: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
       if (url.endsWith("/roles/likes.json")) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await new Promise((resolve) => setTimeout(resolve, 2_100));
         return jsonResponse({
           generatedAt: "2026-12-04T10:00:00.000Z",
           likes: { reviewer: 42 },
@@ -322,11 +326,12 @@ describe("RoleCatalogService", () => {
 
     const catalog = await service.getCatalog();
     expect(catalog.likes).toEqual({ reviewer: 42 });
+    expect(catalog.myLikes).toEqual({});
 
     await expect(service.likeRole("reviewer")).rejects.toThrow("HTTP 404");
     expect(diagnostics.some((line) => line.includes("HTTP 404"))).toBe(true);
 
-    // Local quota was not consumed by the failed 404 request; retry succeeds cleanly.
+    // Local quota was not consumed by the failed 404 request; retry succeeds and writes v2 format.
     failLike = false;
     const retry = await service.likeRole("reviewer");
     expect(retry).toEqual({
@@ -334,6 +339,10 @@ describe("RoleCatalogService", () => {
       likes: 43,
       myLikes: 1,
       maxLikes: 5,
+    });
+    expect(JSON.parse(await readFile(likesFile, "utf8"))).toEqual({
+      version: 2,
+      likes: { reviewer: 1 },
     });
   });
 

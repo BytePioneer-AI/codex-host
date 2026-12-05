@@ -142,7 +142,7 @@ export function mountIdleReleaseControls(
   });
   minutes.addEventListener("change", () => {
     const parsed = idleReleaseSettingsSchema.safeParse({
-      enabled: readIdleReleasePreference(owner).enabled,
+      ...readIdleReleasePreference(owner),
       timeoutMinutes: minutes.valueAsNumber,
     });
     setInvalid(!parsed.success);

@@ -4,6 +4,8 @@ import { webToolOutputPreviews } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { RpcError } from "../src/transport.ts";
 import { FakeChHost } from "./support/ch-host.ts";
+import { FakeChChannel } from "./support/ch-channel.ts";
+import { TOOL_OUTPUT_PREVIEW } from "../src/tool-output.ts";
 import { defined } from "./support/defined.ts";
 import type { ChTurn } from "../src/ch-thread-view.ts";
 
@@ -562,4 +564,142 @@ it("reloads compacted tool output across stale -32602 cursors and >200 pages wit
   const deepLoaded = await deep.view.readToolOutput(deepRef);
   assert.equal(deepLoaded.text, bigOutput);
   assert.equal(invalidated, true);
+});
+
+it("passes truncateToolOutput: true on realtime snapshots and reloads full tool outputs and diffs on demand", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("truncated-snapshot", "/project");
+  const fullCmdOutput = "CMD-HEAD-" + "A".repeat(75_000) + "-CMD-TAIL";
+  const fullMcpOutput = "MCP-HEAD-" + "B".repeat(72_000) + "-MCP-TAIL";
+  const fullDiffBody = Array.from({ length: 1200 }, (_, i) => `+line-${i}-${"x".repeat(60)}`).join(
+    "\n",
+  );
+  row.turns = [
+    {
+      id: "turn-0",
+      status: "completed",
+      items: [
+        { id: "u-0", type: "userMessage", content: [{ type: "text", text: "inspect" }] },
+        {
+          id: "cmd-0",
+          type: "commandExecution",
+          status: "completed",
+          command: "cat big.log",
+          cwd: "/project",
+          aggregatedOutput: fullCmdOutput,
+          exitCode: 1,
+        },
+        {
+          id: "mcp-0",
+          type: "mcpToolCall",
+          status: "completed",
+          server: "docs",
+          tool: "fetch",
+          arguments: {},
+          result: { content: [{ type: "text", text: fullMcpOutput }] },
+        },
+        {
+          id: "diff-0",
+          type: "fileChange",
+          status: "completed",
+          changes: [
+            {
+              path: "src/huge.ts",
+              kind: { type: "add" },
+              diff: `--- /dev/null\n+++ b/src/huge.ts\n@@ -0,0 +1,1200 @@\n${fullDiffBody}\n`,
+            },
+          ],
+        },
+        { id: "a-0", type: "agentMessage", text: "Done" },
+      ],
+    },
+  ];
+
+  const view = new ChThreadHistory(host, row, "fake", () => {});
+  await view.refresh();
+  assert.deepEqual(host.snapshotOptions, [{ knownTurns: [], truncateToolOutput: true }]);
+
+  // Placeholder mismatch fallback also preserves truncateToolOutput: true.
+  host.forgeUnchanged = true;
+  row.turns.push({
+    id: "turn-1",
+    status: "completed",
+    items: [
+      { id: "u-1", type: "userMessage", content: [{ type: "text", text: "next" }] },
+      { id: "a-1", type: "agentMessage", text: "ok" },
+    ],
+  });
+  await view.refresh(true);
+  assert.equal(host.snapshotOptions.length, 3);
+  assert.ok(host.snapshotOptions.every((options) => options.truncateToolOutput === true));
+  host.forgeUnchanged = false;
+
+  // Both settled oversized tool results in turn-0 expose 8 KiB previews with expandable references.
+  const toolResults = view.log.events.filter((event) => event.type === "tool/result");
+  const cmdEvent = defined(
+    toolResults.find(
+      (event) =>
+        (event.data as { message?: { source?: { callId?: string } } }).message?.source?.callId ===
+        "cmd-0",
+    ),
+  );
+  const mcpEvent = defined(
+    toolResults.find(
+      (event) =>
+        (event.data as { message?: { source?: { callId?: string } } }).message?.source?.callId ===
+        "mcp-0",
+    ),
+  );
+  for (const event of [cmdEvent, mcpEvent]) {
+    const data = event.data as { meta?: unknown; message: { content: Array<{ text: string }> } };
+    assert.equal(defined(data.message.content[0]).text.length, TOOL_OUTPUT_PREVIEW);
+    assert.equal(webToolOutputPreviews(data.meta).length, 1);
+  }
+
+  const cmdRef = defined(
+    webToolOutputPreviews((cmdEvent.data as { meta?: unknown }).meta)[0],
+  ).reference;
+  const mcpRef = defined(
+    webToolOutputPreviews((mcpEvent.data as { meta?: unknown }).meta)[0],
+  ).reference;
+  assert.equal((await view.readToolOutput(cmdRef)).text, `${fullCmdOutput}\n[exit code: 1]`);
+  assert.equal((await view.readToolOutput(mcpRef)).text, fullMcpOutput);
+
+  // Scoped diff read reloads the full untruncated fileChange diff on demand,
+  // while Turn summary and projected tool/result meta already carry the full line/byte totals.
+  const renderTurn = (cmdEvent.data as { turn: number }).turn;
+  const turnChanges = (
+    view.log.projections.codexhostTurnChanges as Record<
+      number,
+      Array<{ path: string; added: number; removed: number }>
+    >
+  )[renderTurn];
+  assert.equal(turnChanges?.length, 1);
+  assert.equal(turnChanges?.[0]?.path, "src/huge.ts");
+  assert.equal(turnChanges?.[0]?.added, 1200);
+  assert.equal(turnChanges?.[0]?.removed, 0);
+  const diffEvent = defined(
+    toolResults.find(
+      (event) =>
+        (event.data as { message?: { source?: { callId?: string } } }).message?.source?.callId ===
+        "diff-0",
+    ),
+  );
+  const inlineDiffMeta = (
+    diffEvent.data as {
+      meta?: { diffs?: Array<{ stats?: { added: number; removed: number; bytes: number } }> };
+    }
+  ).meta?.diffs?.[0];
+  assert.equal(inlineDiffMeta?.stats?.added, 1200);
+  assert.equal(inlineDiffMeta?.stats?.removed, 0);
+  assert.ok((inlineDiffMeta?.stats?.bytes ?? 0) > 64 * 1024);
+
+  const diffs = await view.turnDiffsAsync(renderTurn, "src/huge.ts");
+  assert.equal(diffs.length, 1);
+  assert.equal(diffs[0]?.newText.split("\n").length, 1200);
+
+  // Mutating the underlying Host output invalidates the Host-truncated version check.
+  defined(defined(row.turns[0]).items.find((item) => item.id === "cmd-0")).aggregatedOutput =
+    "MUTATED-" + "A".repeat(75_000);
+  await assert.rejects(view.readToolOutput(cmdRef), { code: "session/tool-output-stale" });
 });

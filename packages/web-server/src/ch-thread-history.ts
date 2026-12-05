@@ -183,14 +183,20 @@ export class ChThreadHistory extends ChThreadView {
       .flatMap((turn) =>
         turn.fingerprint ? [{ id: turn.id, fingerprint: turn.fingerprint }] : [],
       );
-    let snapshot = await realtime.snapshot(this.hostThreadId, { knownTurns });
+    let snapshot = await realtime.snapshot(this.hostThreadId, {
+      knownTurns,
+      truncateToolOutput: true,
+    });
     const unresolved = (value: ClientThreadSnapshot) =>
       value.turnsPage.data.some(
         (turn) => turn.unchanged && held.get(turn.id)?.fingerprint !== turn.fingerprint,
       );
     if (unresolved(snapshot)) {
       // `knownTurns: []` still requests fingerprints but can never match a placeholder.
-      snapshot = await realtime.snapshot(this.hostThreadId, { knownTurns: [] });
+      snapshot = await realtime.snapshot(this.hostThreadId, {
+        knownTurns: [],
+        truncateToolOutput: true,
+      });
       if (snapshot.turnsPage.data.some((turn) => turn.unchanged))
         throw new RpcError("host/history-invalid", "CH replaced a Turn it was not asked to.");
     }

@@ -112,16 +112,39 @@ function isDesktopProxy(command: string, environment: NodeJS.ProcessEnv): boolea
   return false;
 }
 
-/** Desktop discovery is supplied by the native launcher; PATH is the fallback. */
+async function supportsSharedHost(
+  command: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  try {
+    const version = versionFromOutput(
+      await runInstallationCommand(command, ["--version"], environment),
+    );
+    return !newerInstallationVersion(version, "0.161.0");
+  } catch {
+    return false;
+  }
+}
+
+/** An explicit CLI wins. On macOS the launcher supplies the bundled CLI as an automatic candidate. */
 export async function resolveOfficialCodexExecutable(
   stockCodexPath: string,
   environment: NodeJS.ProcessEnv,
+  bundledCodexPath?: string,
 ): Promise<string | undefined> {
   if (stockCodexPath)
     return isDesktopProxy(stockCodexPath, environment) ? undefined : stockCodexPath;
   const platform = process.platform;
   const isExecutable = (candidate: string) => isExecutableFile(candidate, platform);
   const runnable = CODEX_DISCOVERY_SPEC.runnableCandidate ?? ((candidate: string) => candidate);
+  const bundled =
+    bundledCodexPath &&
+    isExecutable(bundledCodexPath) &&
+    !isDesktopProxy(bundledCodexPath, environment)
+      ? bundledCodexPath
+      : undefined;
+  if (bundled && (await supportsSharedHost(bundled, environment))) return bundled;
+  const bundledTarget = bundled ? canonical(bundled) : undefined;
   const seen = new Set<string>();
   for (const { candidate } of harnessCandidates(CODEX_DISCOVERY_SPEC, { environment })) {
     const executable = runnable(candidate, { platform, isExecutable });
@@ -130,15 +153,8 @@ export async function resolveOfficialCodexExecutable(
     if (seen.has(command)) continue;
     seen.add(command);
     if (!isExecutable(command) || isDesktopProxy(command, environment)) continue;
-    try {
-      const version = versionFromOutput(
-        await runInstallationCommand(command, ["--version"], environment),
-      );
-      if (newerInstallationVersion(version, "0.161.0")) continue;
-      return command;
-    } catch {
-      continue;
-    }
+    if (bundledTarget && canonical(command) === bundledTarget) continue;
+    if (await supportsSharedHost(command, environment)) return command;
   }
-  return undefined;
+  return bundled;
 }

@@ -402,7 +402,7 @@ Host 提交成功后，目录刷新失败不改变导入成功的事实。页面
 
 Web 默认包含就绪的官方 Codex 与外部会话 Harness。`--harness <id,...>` 仍可限制选择目录；官方 Codex 通过独立的 `harness/inspect` 检查，不使用插件描述符。缺少官方程序不阻止 Web 启动，也不提供“Codex CLI”第二入口。
 
-Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。Web 先启动时沿用最近记录的 Desktop 参数，没有记录时使用基线参数；Desktop 接入且参数不同时，空闲后台可替换，有活动 Turn 时保留。原生 home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。不提供按会话自定义 CLI 路径或版本。
+Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。macOS 独立启动时，如果自动找到的 Desktop 内置程序低于兼容版本，优先使用符合要求的本机 CLI。找不到兼容的本机 CLI 时，沿用内置程序。Web 先启动时沿用最近记录的 Desktop 参数，没有记录时使用基线参数；Desktop 接入且参数不同时，空闲后台可替换，有活动 Turn 时保留。原生 home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。不提供按会话自定义 CLI 路径或版本。
 
 模型目录来自官方 `model/list`，权限菜单保留 `permissionProfile/list` 返回的可选档案。工作区档案可选且 Codex 允许按需审批和自动审查时，菜单同时提供「帮我授权」。该选项使用原生 `:workspace`、`on-request` 和 `auto_review`。Web 根据新建响应、恢复响应和设置更新通知显示原生已确认的组合，包括在 Desktop 启用的设置。如果会话当前使用自动审批，选择「只读」或「工作区写入」会将审批请求交回给用户。Codex 确认「帮我授权」后才提交首条消息。设置未获确认时，Host 尝试通过原生接口删除刚创建的空 Thread，并向 Web 报告失败。新 Codex Thread 优先使用已保存且仍有效的权限偏好；没有有效偏好时，默认选择原生目录中可选的 `:danger-full-access`（完全访问），界面使用草稿选择作为 `thread/start` 的权限设置，不把档案列表顺序当作默认值。原生目录未提供该档案时不传 `permissions`，界面显示“跟随 Codex 设置”。Model、Thinking、权限选择调用 `thread/settings/update`，等待匹配的 `thread/settings/updated` 后发布确认值，影响后续 Turn。未确认或未报告的配置不冒充已生效状态。
 

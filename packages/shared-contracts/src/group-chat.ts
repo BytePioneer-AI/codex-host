@@ -116,6 +116,7 @@ const groupRoomObjectSchema = z
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     unmentionedMemberId: groupMemberIdSchema.optional(),
     leaderMemberId: groupMemberIdSchema.optional(),
+    leaderClearedRosterVersion: positiveInteger.optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),

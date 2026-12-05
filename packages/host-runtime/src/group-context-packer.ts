@@ -39,11 +39,27 @@ function omission(room: GroupRoom, seq: number | string): string {
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
 }
 
+const LEADER_MODE_OFF_SENTENCE =
+  "Leader mode has been turned off. The previous restriction against @mentioning other teammates no longer applies; you may @mention any teammate freely.";
+
 function leaderRuleSentence(
   room: GroupRoom,
-  self: Pick<GroupMember, "displayName"> & { memberId?: string },
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
 ): string {
-  if (room.leaderMemberId === undefined) return "";
+  if (room.leaderMemberId === undefined) {
+    const lastRosterVersion = self.lastRosterVersion ?? 0;
+    if (
+      room.leaderClearedRosterVersion !== undefined &&
+      lastRosterVersion > 0 &&
+      lastRosterVersion < room.leaderClearedRosterVersion
+    ) {
+      return LEADER_MODE_OFF_SENTENCE;
+    }
+    return "";
+  }
   const leader = room.members.find(
     (member) => member.memberId === room.leaderMemberId && member.status !== "removed",
   );
@@ -62,14 +78,17 @@ function leaderRuleSentence(
 
 function rulesBlock(
   room: GroupRoom,
-  self: Pick<GroupMember, "displayName"> & { memberId?: string },
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
 ): string {
   const leaderRule = leaderRuleSentence(room, self);
   return (
     `Public group chat: reply directly to the group. Write @Name to wake a teammate. ` +
     `Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @. ` +
     `Avoid @mentioning teammates already marked working or queued in <activity> unless strictly necessary; refer to them without @ instead. ` +
-    `${leaderRule ? `${leaderRule} ` : ""}` +
+    `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise, never store secrets).\n`
   );
@@ -127,7 +146,10 @@ function memoryBlock(
 
 function header(
   room: GroupRoom,
-  self: Pick<GroupMember, "displayName"> & { memberId?: string },
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
@@ -161,12 +183,15 @@ function header(
 // Leave room for an omission index and the XML envelope even with a full roster.
 export function groupRosterFits(room: GroupRoom): boolean {
   const activeMembers = room.members.filter((member) => member.status !== "removed");
-  const candidates: Array<Pick<GroupMember, "displayName"> & { memberId?: string }> =
-    activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
+  const candidates: Array<
+    Pick<GroupMember, "displayName"> & { memberId?: string; lastRosterVersion?: number }
+  > = activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
   let maxHeaderBytes = 0;
   for (const self of candidates) {
-    const headerBytes = bytes(header(room, self, true, true));
-    if (headerBytes > maxHeaderBytes) maxHeaderBytes = headerBytes;
+    const withRules = bytes(header(room, self, true, true));
+    const withoutRules = bytes(header(room, self, false, true));
+    const candidateMax = Math.max(withRules, withoutRules);
+    if (candidateMax > maxHeaderBytes) maxHeaderBytes = candidateMax;
   }
   return (
     maxHeaderBytes + bytes(omission(room, Number.MAX_SAFE_INTEGER)) + bytes(suffix) + 512 <=

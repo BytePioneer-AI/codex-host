@@ -90,6 +90,7 @@ export const en = {
   "settings.leaderMode.memberMuted": "Leader: {name} (muted)",
   "settings.leaderMode.hint":
     "Only the leader can auto-wake other teammates; non-leaders can only @mention the leader.",
+  "settings.leaderMode.updateFailed": "Couldn’t update leader mode. {message}",
   "settings.maxAgentHops": "Relay hop limit",
   "settings.maxAgentHops.hint": "0 = unlimited",
   "settings.maxAgentHops.unlimitedCaution":
@@ -398,6 +399,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.leaderMode.memberMuted": "领队：{name}（已静音）",
   "settings.leaderMode.hint":
     "仅领队可自动 @ 调度其他成员，其余成员仅可 @ 领队汇报，减少无效消耗。",
+  "settings.leaderMode.updateFailed": "更新领队模式失败。{message}",
   "settings.maxAgentHops": "自动接力跳数上限",
   "settings.maxAgentHops.hint": "0 表示不限制",
   "settings.maxAgentHops.unlimitedCaution":

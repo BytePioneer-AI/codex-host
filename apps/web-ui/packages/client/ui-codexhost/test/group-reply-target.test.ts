@@ -6,6 +6,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   applyPendingReplyPolicy,
+  createLatestLeaderQueue,
   createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
   resolveReplyPolicySelectionId,
@@ -334,6 +335,104 @@ describe("createLatestPolicyQueue", () => {
     await Promise.resolve();
 
     expect(pending).toBeNull();
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("createLatestLeaderQueue", () => {
+  it("serializes fast A -> B -> A leader toggles while B is still in-flight", async () => {
+    let pending: string | null | undefined = undefined;
+    const errors: unknown[] = [];
+    const sent: Array<string | null> = [];
+    const resolvers: Array<() => void> = [];
+
+    const queue = createLatestLeaderQueue({
+      onPendingChange: (next) => {
+        pending = next;
+      },
+      onError: (err) => errors.push(err),
+    });
+
+    const apply = (leaderId: string | null) =>
+      new Promise<void>((resolve) => {
+        sent.push(leaderId);
+        resolvers.push(resolve);
+      });
+
+    // Current saved leader is Alice; switch to Bob, then quickly revert back to Alice before Bob settles.
+    queue.select(bob.memberId, alice.memberId, apply);
+    expect(pending).toBe(bob.memberId);
+    expect(sent).toEqual([bob.memberId]);
+
+    queue.select(alice.memberId, alice.memberId, apply);
+    expect(pending).toBe(alice.memberId);
+    expect(sent).toEqual([bob.memberId]);
+
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sent).toEqual([bob.memberId, alice.memberId]);
+    expect(pending).toBe(alice.memberId);
+
+    resolvers.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pending).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it("rolls back optimistic state and reports errors when leader update fails or clears", async () => {
+    let pending: string | null | undefined = undefined;
+    const errors: unknown[] = [];
+    const queue = createLatestLeaderQueue({
+      onPendingChange: (next) => {
+        pending = next;
+      },
+      onError: (err) => errors.push(err),
+    });
+
+    queue.select(null, alice.memberId, async () => {
+      throw new Error("groups/unsupported");
+    });
+    expect(pending).toBeNull();
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pending).toBeUndefined();
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toBe("groups/unsupported");
+  });
+
+  it("ignores stale rejections after reset on room switch", async () => {
+    let pending: string | null | undefined = undefined;
+    const errors: unknown[] = [];
+    let rejectFirst: ((reason?: unknown) => void) | undefined;
+    const queue = createLatestLeaderQueue({
+      onPendingChange: (next) => {
+        pending = next;
+      },
+      onError: (err) => errors.push(err),
+    });
+
+    queue.select(
+      bob.memberId,
+      null,
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+    queue.reset();
+    expect(pending).toBeUndefined();
+
+    rejectFirst?.(new Error("disconnected"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(pending).toBeUndefined();
     expect(errors).toEqual([]);
   });
 });

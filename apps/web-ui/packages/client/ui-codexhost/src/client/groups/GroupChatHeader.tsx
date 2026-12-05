@@ -54,8 +54,10 @@ import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyPendingReplyPolicy,
+  createLatestLeaderQueue,
   createLatestPolicyQueue,
   resolveReplyPolicySelectionId,
+  type LatestLeaderQueue,
   type LatestPolicyQueue,
   type PendingReplyPolicy,
   type ReplyPolicySelectionId,
@@ -138,6 +140,8 @@ export function GroupChatHeader({
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const [pendingLeaderId, setPendingLeaderId] = useState<string | null | undefined>(undefined);
+  const [leaderError, setLeaderError] = useState<string | null>(null);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -146,6 +150,16 @@ export function GroupChatHeader({
     onError: (err) => {
       const msg = err instanceof Error ? err.message : String(err);
       setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
+  const leaderQueueRef = useRef<LatestLeaderQueue | null>(null);
+  leaderQueueRef.current ??= createLatestLeaderQueue({
+    onPendingChange: (next) => setPendingLeaderId(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      const formatted = translateRef.current("settings.leaderMode.updateFailed", { message: msg });
+      setLeaderError(formatted);
+      setJumpHint(formatted);
     },
   });
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -166,14 +180,33 @@ export function GroupChatHeader({
     setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
     policyQueueRef.current?.reset();
+    leaderQueueRef.current?.reset();
+    setLeaderError(null);
     setHopsError(null);
     setMemoryOpen(false);
   }, [room.roomId]);
 
-  useEffect(() => () => policyQueueRef.current?.reset(), []);
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+      leaderQueueRef.current?.reset();
+    },
+    [],
+  );
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
   const leaderModeSupported = canConfigureGroupLeaderMode(room);
+  const savedLeaderMemberId = room.leaderMemberId ?? null;
+  const effectiveLeaderMemberId =
+    pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
+
+  const selectLeader = (nextLeaderId: string | null): void => {
+    setLeaderError(null);
+    const targetRoomId = room.roomId;
+    leaderQueueRef.current?.select(nextLeaderId, savedLeaderMemberId, async (leaderMemberId) => {
+      await groupStore.updateRoom({ roomId: targetRoomId, leaderMemberId });
+    });
+  };
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -511,7 +544,7 @@ export function GroupChatHeader({
                     size="sm"
                     portal={false}
                     ariaLabel={t("settings.leaderMode")}
-                    value={room.leaderMemberId ?? ""}
+                    value={effectiveLeaderMemberId ?? ""}
                     options={[
                       { value: "", label: t("settings.leaderMode.off") },
                       ...members.map((member) => ({
@@ -525,15 +558,19 @@ export function GroupChatHeader({
                       })),
                     ]}
                     onChange={(nextLeaderId) => {
-                      void groupStore
-                        .updateRoom({
-                          roomId: room.roomId,
-                          leaderMemberId: nextLeaderId === "" ? null : nextLeaderId,
-                        })
-                        .catch(() => undefined);
+                      selectLeader(nextLeaderId === "" ? null : nextLeaderId);
                     }}
                   />
                   <div className={css.settingsHopsHint}>{t("settings.leaderMode.hint")}</div>
+                  {leaderError !== null && (
+                    <div
+                      className={css.settingsMemberError}
+                      role="alert"
+                      data-group-leader-error=""
+                    >
+                      {leaderError}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -774,7 +811,7 @@ export function GroupChatHeader({
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
-          const isLeader = room.leaderMemberId === member.memberId;
+          const isLeader = effectiveLeaderMemberId === member.memberId;
 
           return (
             <div
@@ -844,12 +881,7 @@ export function GroupChatHeader({
                   <MenuItemButton
                     onSelect={() => {
                       setOpenMemberMenuId(null);
-                      void groupStore
-                        .updateRoom({
-                          roomId: room.roomId,
-                          leaderMemberId: isLeader ? null : member.memberId,
-                        })
-                        .catch(() => undefined);
+                      selectLeader(isLeader ? null : member.memberId);
                     }}
                   >
                     {isLeader ? t("member.clearLeader") : t("member.setLeader")}

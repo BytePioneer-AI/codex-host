@@ -39,6 +39,15 @@ export interface PendingReplyPolicy {
   readonly patch: ReplyPolicyPatch;
 }
 
+export interface LatestLeaderQueue {
+  select(
+    leaderMemberId: string | null,
+    savedLeaderMemberId: string | null,
+    apply: (leaderMemberId: string | null) => Promise<void>,
+  ): void;
+  reset(): void;
+}
+
 export interface LatestPolicyQueue {
   select(
     id: string,
@@ -179,6 +188,82 @@ export function createLatestPolicyQueue(options: {
       inFlight = false;
       currentApply = null;
       options.onPendingChange(null);
+    },
+  };
+}
+
+/**
+ * Serialize leader-mode updates while keeping optimistic UI pinned to the latest user choice.
+ * Fast A -> B -> A clicks while B is still in-flight enqueue A instead of ignoring it against stale props.
+ */
+export function createLatestLeaderQueue(options: {
+  readonly onPendingChange: (pendingLeaderId: string | null | undefined) => void;
+  readonly onError: (error: unknown) => void;
+}): LatestLeaderQueue {
+  let resetEpoch = 0;
+  let latestSeq = 0;
+  let pending: { readonly leaderMemberId: string | null; readonly seq: number } | null = null;
+  let queued: { readonly leaderMemberId: string | null; readonly seq: number } | null = null;
+  let inFlight = false;
+  let currentApply: ((leaderMemberId: string | null) => Promise<void>) | null = null;
+
+  const drain = async (
+    initial: { readonly leaderMemberId: string | null; readonly seq: number },
+    epoch: number,
+  ): Promise<void> => {
+    inFlight = true;
+    let active: { readonly leaderMemberId: string | null; readonly seq: number } | null = initial;
+    try {
+      while (active !== null && epoch === resetEpoch) {
+        const item = active;
+        active = null;
+        const apply = currentApply;
+        try {
+          if (apply !== null) await apply(item.leaderMemberId);
+        } catch (error: unknown) {
+          if (epoch !== resetEpoch) return;
+          if (latestSeq === item.seq) {
+            pending = null;
+            options.onPendingChange(undefined);
+            options.onError(error);
+          }
+        }
+        if (epoch !== resetEpoch) return;
+        if (queued !== null) {
+          active = queued;
+          queued = null;
+        } else if (latestSeq === item.seq && pending?.seq === item.seq) {
+          pending = null;
+          options.onPendingChange(undefined);
+        }
+      }
+    } finally {
+      if (epoch === resetEpoch) inFlight = false;
+    }
+  };
+
+  return {
+    select(leaderMemberId, savedLeaderMemberId, apply) {
+      const effective = pending !== null ? pending.leaderMemberId : savedLeaderMemberId;
+      if (leaderMemberId === effective) return;
+      const next = { leaderMemberId, seq: ++latestSeq };
+      pending = next;
+      currentApply = apply;
+      options.onPendingChange(leaderMemberId);
+      if (inFlight) {
+        queued = next;
+        return;
+      }
+      void drain(next, resetEpoch);
+    },
+    reset() {
+      resetEpoch += 1;
+      latestSeq += 1;
+      pending = null;
+      queued = null;
+      inFlight = false;
+      currentApply = null;
+      options.onPendingChange(undefined);
     },
   };
 }

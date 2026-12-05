@@ -672,6 +672,7 @@ export class GroupRoomHost {
             }
             delete room.leaderMemberId;
             room.rosterVersion++;
+            room.leaderClearedRosterVersion = room.rosterVersion;
           }
         } else {
           if (
@@ -681,7 +682,10 @@ export class GroupRoomHost {
           }
           if (room.leaderMemberId !== patch.leaderMemberId) {
             room.leaderMemberId = patch.leaderMemberId;
+            delete room.leaderClearedRosterVersion;
             room.rosterVersion++;
+          } else {
+            delete room.leaderClearedRosterVersion;
           }
           if (
             !explicitUnmentionedChange &&
@@ -774,10 +778,15 @@ export class GroupRoomHost {
       if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
       }
+      let clearedLeader = false;
       if (member.status === "removed" && room.leaderMemberId === memberId) {
         delete room.leaderMemberId;
+        clearedLeader = true;
       }
       if (rosterChanged) room.rosterVersion++;
+      if (clearedLeader) {
+        room.leaderClearedRosterVersion = room.rosterVersion;
+      }
       validateGroupRoster(room);
       const saved = await this.#save(room);
       if (!wasRemoved && member.status === "removed") {

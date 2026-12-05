@@ -2623,7 +2623,7 @@ it("retries full memory reconciliation and never injects unreconciled content un
 });
 
 it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
-  const { call, create, post, read, started, answer } = await setup();
+  const { fixture, call, create, post, read, started, answer } = await setup();
   const created = await create(
     [
       { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
@@ -2673,13 +2673,15 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   await new Promise((resolve) => setTimeout(resolve, 40));
   expect((await read(roomId)).filter((m) => m.senderMemberId === eng!.memberId)).toHaveLength(1);
 
-  // 5. Clearing leader mode restores open peer-to-peer relays and clears auto-bound default member.
+  // 5. Clearing leader mode restores open peer-to-peer relays, clears auto-bound default member,
+  // and explicitly informs previously-woken threads that the leader restriction has been lifted.
   const cleared = groupsUpdateResultSchema.parse(
     await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: null }),
   );
   expect(cleared.room.leaderMemberId).toBeUndefined();
   expect(cleared.room.unmentionedMemberId).toBeUndefined();
   expect(cleared.room.rosterVersion).toBeGreaterThan(created.rosterVersion);
+  expect(cleared.room.leaderClearedRosterVersion).toBe(cleared.room.rosterVersion);
 
   await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} open chat test`);
   const qaTurn2 = await started(qa!.threadId, qaTurn1);
@@ -2693,17 +2695,25 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   await vi.waitFor(async () =>
     expect((await read(roomId)).at(-1)?.content).toBe("received in open mode"),
   );
+  const qaSession = fixture.adapter.sessions[2]!;
+  const qaSnap = await qaSession.readSnapshot();
+  if (!qaSnap.ok) throw new Error(qaSnap.error.message);
+  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain(
+    "<leader_mode>Leader mode has been turned off.",
+  );
 
-  // 6. Setting a leader later and then removing that member clears leaderMemberId cleanly.
+  // 6. Setting a leader later clears leaderClearedRosterVersion, and removing that member records it again.
   const promoted = groupsUpdateResultSchema.parse(
     await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
   );
   expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
   expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
+  expect(promoted.room.leaderClearedRosterVersion).toBeUndefined();
 
   const afterRemove = groupsUpdateResultSchema.parse(
     await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),
   );
   expect(afterRemove.room.leaderMemberId).toBeUndefined();
   expect(afterRemove.room.unmentionedMemberId).toBeUndefined();
+  expect(afterRemove.room.leaderClearedRosterVersion).toBe(afterRemove.room.rosterVersion);
 });

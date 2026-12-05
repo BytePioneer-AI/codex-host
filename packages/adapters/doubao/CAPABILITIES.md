@@ -41,7 +41,7 @@
 | B14 | 请求级计量 | 原生有则必做 | P2 | 不支持 | 不发送 `usage.*` | 同上 | |
 | B15 | 接收委派 | 必做（验证项） | P1 | 受限 | 公共 `open` / `execute`；环境经 `src/doubao-adapter.ts` 传入 ACP 进程 | `doubao-cli.test.ts`（`CODEXHOST_THREAD_ID` 到达原生进程、可写恢复、无人值守） | 未在登录态实测，见缺口 6 |
 | B16 | 向下委派 | 原生有则必做 | P2 | 不支持 | — | `acp serve` 无附加系统提示参数；未确认原生读取 `~/.agents/skills` 或 `~/.claude/skills`，也无运行时注册 Skill 接口 | 环境变量照常传播，但不声称可发现 CLI |
-| C1 | 展示元数据 | 必做 | P1 | 支持 | `manifest.json`（`icon`、`iconStyle`、`links`）、`src/models.ts`（权限模式中英文） | `installed-harness-plugins.test.ts`、`host-bundle.test.mjs`（Manifest schema 校验） | |
+| C1 | 展示元数据 | 必做 | P1 | 支持 | `manifest.json`（`icon`、`links`）、`assets/icon.png`、`src/models.ts`（权限模式中英文） | `installed-harness-plugins.test.ts`、`host-bundle.test.mjs`（Manifest schema 校验） | 使用豆包官方头像 PNG |
 | C2 | 手动安装指引 | 必做 | P1 | 支持 | `manifest.json`（`installation`） | 同上 | `npm install -g @bytedance/doubao-cli --foreground-scripts`，中英文前后说明 |
 | C3 | 版本检查与更新 | 必做 | P1 | 支持 | `src/installation.ts` | `real-cli.test.ts` 本机实测（current 2.39.2 / latest 2.39.2 / canUpdate true） | `npmInstallation` 只更新准确的全局 prefix，允许安装脚本；无法识别时手动更新说明 |
 | C4 | 首次安装 | 可选 | P2 | 支持 | `src/plugin.ts`（`createHarnessInstaller` npm） | 公共安装器既有测试；未在本机执行安装 | |

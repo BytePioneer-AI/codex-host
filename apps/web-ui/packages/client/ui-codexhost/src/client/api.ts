@@ -151,6 +151,10 @@ export const opsStripApi = {
     codexAccountListResultSchema.parse(
       await callHostRpc("codexhost/account/list", {}, signal, "Codex account list failed"),
     ),
+  refreshCodexAccounts: async (signal: AbortSignal) =>
+    codexAccountListResultSchema.parse(
+      await callHostRpc("codexhost/account/refresh", {}, signal, "Codex account refresh failed"),
+    ),
   inspectCodexAccountUsage: async (accountId: string, signal: AbortSignal, refresh?: boolean) =>
     codexAccountUsageResultSchema.parse(
       await callHostRpc(

@@ -1,22 +1,34 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   CLI_UPDATES_MUTED_KEY,
-  DEFAULT_ORB_TOP_RATIO,
+  DEFAULT_ORB_POSITION,
   QUOTA_ORB_HIDDEN_KEY,
+  QUOTA_ORB_POSITION_KEY,
   QUOTA_ORB_TOP_RATIO_KEY,
   opsPreferencesStore,
   reloadOpsPreferences,
   setCliUpdatesMuted,
   setQuotaOrbHidden,
-  setQuotaOrbTopRatio,
+  setQuotaOrbPosition,
 } from "../src/client/ops-preferences-store.ts";
 import {
-  computeClampedOrbTopPx,
+  getLiveQuotaEntry,
+  publishOrbLiveQuota,
+  publishSessionLiveQuota,
+  resetLiveQuotaStore,
+  subscribeLiveQuota,
+} from "../src/client/live-quota-store.ts";
+import {
+  QUOTA_POPOVER_WIDTH,
+  buildDroppedOrbPosition,
   computeQuotaPopoverLayout,
+  detectOrbSnapEdge,
   formatCompactPercent,
+  mergeLiveQuotaCredits,
   quotaTone,
   reconcileFetchedAccountQuotas,
   remainingPercent,
+  resolveOrbAnchor,
   selectOrbQuotas,
   shortHarnessName,
   summarizeAccountQuotas,
@@ -125,6 +137,11 @@ describe("ops-strip-model", () => {
     expect(accounts[1]?.plan).toBe("Pro 20x");
     expect(accounts[2]?.tightest).toBeUndefined();
     expect(accounts[2]?.balance?.amount).toBe(42.5);
+    expect(selectOrbQuotas(accounts).visible.map((item) => item.harnessId)).toEqual([
+      "claude-code",
+      "codex",
+      "deepseek",
+    ]);
     expect(worstQuotaTone(accounts)).toBe("warn");
   });
 
@@ -176,6 +193,53 @@ describe("ops-strip-model", () => {
     expect(accounts[1]?.tightest?.remainingPercent).toBe(75);
   });
 
+  it("picks tightest quota within the primary model scope when an account reports multiple scoped pools", () => {
+    const accounts = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "antigravity",
+          harnessName: "Antigravity CLI",
+          account: {
+            credits: {
+              usedPercent: 10,
+              periodType: "five_hour",
+              scope: { id: "gemini", label: "Gemini 模型" },
+              productUsage: [
+                {
+                  product: "gemini-weekly",
+                  periodType: "weekly",
+                  scope: { id: "gemini", label: "Gemini 模型" },
+                  usagePercent: 40,
+                },
+                {
+                  product: "claude-5h",
+                  periodType: "five_hour",
+                  scope: { id: "claude-gpt", label: "Claude 与 GPT 模型" },
+                  usagePercent: 0,
+                },
+                {
+                  product: "claude-weekly",
+                  periodType: "weekly",
+                  scope: { id: "claude-gpt", label: "Claude 与 GPT 模型" },
+                  usagePercent: 99,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.tightest?.scopeLabel).toBe("Gemini 模型");
+    expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
+    expect(accounts[0]?.tightest?.tone).toBe("normal");
+    expect(accounts[0]?.windows).toHaveLength(4);
+  });
+
   it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
     const accounts = summarizeAccountQuotas({
       locale: "en-US",
@@ -209,6 +273,7 @@ describe("ops-strip-model", () => {
     expect(selected.visible).toHaveLength(3);
     expect(selected.overflowCount).toBe(1);
     expect(shortHarnessName("github-copilot", "GitHub Copilot")).toBe("Copilot");
+    expect(shortHarnessName("antigravity", "Antigravity")).toBe("Antigravity");
   });
 
   it("handles balance with empty-cap credits and assigns unique keys across billing sources", () => {
@@ -368,16 +433,110 @@ describe("ops-strip-model", () => {
     expect(fullEmptySuccess.shouldAdvanceTimestamp).toBe(true);
   });
 
-  it("keeps popover inside viewport bounds on desktop and short mobile screens", () => {
-    const desktopBottom = computeQuotaPopoverLayout(702, 900, false);
-    expect(desktopBottom.top).toBeGreaterThanOrEqual(16);
-    expect(desktopBottom.top + desktopBottom.maxHeight).toBeLessThanOrEqual(900 - 16);
+  it("merges live session quota updates in place and keeps live-quota-store bidirectional without duplicate noise", () => {
+    resetLiveQuotaStore();
+    const initial = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: LABELS,
+      codexAccounts: [
+        {
+          account: { accountId: "current", label: "Codex", planType: "team" },
+          usage: {
+            accountId: "current",
+            usage: null,
+            freshness: "live",
+            observedAt: "2026-12-05T10:00:00Z",
+            accountCredits: {
+              usedPercent: 10,
+              periodType: "five_hour",
+              productUsage: [{ product: "weekly", periodType: "seven_day", usagePercent: 92 }],
+            },
+          },
+        },
+      ],
+      harnessInspections: [],
+    });
 
-    const mobileBottom = computeQuotaPopoverLayout(457, 667, true);
+    const updated = mergeLiveQuotaCredits(
+      initial,
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: {
+          usedPercent: 20,
+          periodType: "five_hour",
+          productUsage: [{ product: "weekly", periodType: "seven_day", usagePercent: 95 }],
+        },
+      },
+      "zh-CN",
+      LABELS,
+    );
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.plan).toBe("Team");
+    expect(updated[0]?.tightest?.remainingPercent).toBe(5);
+    expect(updated[0]?.tightest?.tone).toBe("critical");
+
+    const seen: string[] = [];
+    const unsubscribe = subscribeLiveQuota((entry) => {
+      seen.push(`${entry.source}:${entry.harnessId}:${entry.accountCredits?.usedPercent}`);
+    });
+    publishSessionLiveQuota({
+      harnessId: "antigravity",
+      harnessName: "Antigravity CLI",
+      accountCredits: { usedPercent: 15, periodType: "five_hour" },
+    });
+    // Identical snapshot does not re-emit.
+    publishSessionLiveQuota({
+      harnessId: "antigravity",
+      harnessName: "Antigravity CLI",
+      accountCredits: { usedPercent: 15, periodType: "five_hour" },
+    });
+    publishOrbLiveQuota({
+      harnessId: "antigravity",
+      harnessName: "Antigravity CLI",
+      accountCredits: { usedPercent: 25, periodType: "five_hour" },
+    });
+    unsubscribe();
+
+    expect(seen).toEqual(["session:antigravity:15", "orb:antigravity:25"]);
+    expect(getLiveQuotaEntry("antigravity")?.accountCredits?.usedPercent).toBe(25);
+  });
+
+  it("detects 4-edge snap zones and leaves interior drops free-floating", () => {
+    expect(detectOrbSnapEdge(1415, 450, 1440, 900)).toBe("right");
+    expect(detectOrbSnapEdge(25, 450, 1440, 900)).toBe("left");
+    expect(detectOrbSnapEdge(720, 22, 1440, 900)).toBe("top");
+    expect(detectOrbSnapEdge(720, 878, 1440, 900)).toBe("bottom");
+    expect(detectOrbSnapEdge(620, 420, 1440, 900)).toBeNull();
+  });
+
+  it("keeps popover inside viewport bounds for all 4 edges, interior floating, and mobile screens", () => {
+    const anchors = [
+      { cx: 1422, cy: 702, edge: "right" as const },
+      { cx: 18, cy: 200, edge: "left" as const },
+      { cx: 720, cy: 18, edge: "top" as const },
+      { cx: 720, cy: 882, edge: "bottom" as const },
+      { cx: 400, cy: 360, edge: null },
+      { cx: 1050, cy: 780, edge: null },
+    ];
+    for (const anchor of anchors) {
+      const layout = computeQuotaPopoverLayout(anchor, 1440, 900, false);
+      expect(layout.left).toBeGreaterThanOrEqual(16);
+      expect(layout.left + QUOTA_POPOVER_WIDTH).toBeLessThanOrEqual(1440 - 16);
+      expect(layout.top).toBeGreaterThanOrEqual(16);
+      expect(layout.top + layout.maxHeight).toBeLessThanOrEqual(900 - 16);
+    }
+
+    const mobileBottom = computeQuotaPopoverLayout(
+      { cx: 372, cy: 520, edge: "right" },
+      390,
+      667,
+      true,
+    );
     expect(mobileBottom.top).toBeGreaterThanOrEqual(68);
     expect(mobileBottom.top + mobileBottom.maxHeight).toBeLessThanOrEqual(667 - 16);
 
-    const shortMobile = computeQuotaPopoverLayout(300, 420, true);
+    const shortMobile = computeQuotaPopoverLayout({ cx: 195, cy: 300, edge: null }, 390, 420, true);
     expect(shortMobile.top).toBe(68);
     expect(shortMobile.top + shortMobile.maxHeight).toBeLessThanOrEqual(420 - 16);
   });
@@ -402,68 +561,82 @@ describe("ops-preferences-store", () => {
     reloadOpsPreferences();
   });
 
-  it("persists CLI mute, orb visibility, and clamped edge position in localStorage", () => {
+  it("persists CLI mute, orb visibility, and 2D free-floating or edge-docked position", () => {
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: false,
       quotaOrbHidden: false,
-      quotaOrbTopRatio: DEFAULT_ORB_TOP_RATIO,
+      quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
     });
 
     setCliUpdatesMuted(true);
     setQuotaOrbHidden(true);
-    setQuotaOrbTopRatio(0.95);
+    setQuotaOrbPosition({ xRatio: 0.42, yRatio: 0.35, edge: null });
 
     expect(storage.get(CLI_UPDATES_MUTED_KEY)).toBe("1");
     expect(storage.get(QUOTA_ORB_HIDDEN_KEY)).toBe("1");
-    expect(storage.get(QUOTA_ORB_TOP_RATIO_KEY)).toBe("0.7800");
+    expect(JSON.parse(storage.get(QUOTA_ORB_POSITION_KEY) ?? "{}")).toEqual({
+      xRatio: 0.42,
+      yRatio: 0.35,
+      edge: null,
+    });
     expect(opsPreferencesStore.getSnapshot()).toEqual({
       cliUpdatesMuted: true,
       quotaOrbHidden: true,
-      quotaOrbTopRatio: 0.78,
+      quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
     });
 
     setCliUpdatesMuted(false);
     setQuotaOrbHidden(false);
-    setQuotaOrbTopRatio(0.02);
-    expect(opsPreferencesStore.getSnapshot().quotaOrbTopRatio).toBe(0.14);
+    setQuotaOrbPosition({ xRatio: 0.5, yRatio: 0, edge: "top" });
+    expect(opsPreferencesStore.getSnapshot().quotaOrbPosition).toEqual({
+      xRatio: 0.5,
+      yRatio: 0,
+      edge: "top",
+    });
   });
 
-  it("ignores blank stored orb top ratio instead of treating it as a custom 0 position", () => {
-    storage.set(QUOTA_ORB_TOP_RATIO_KEY, "");
+  it("migrates legacy right-edge top ratio and ignores blank stored values", () => {
+    storage.set(QUOTA_ORB_TOP_RATIO_KEY, "0.62");
     reloadOpsPreferences();
     expect(opsPreferencesStore.getSnapshot()).toMatchObject({
-      quotaOrbTopRatio: DEFAULT_ORB_TOP_RATIO,
-      hasCustomOrbPosition: false,
+      quotaOrbPosition: { xRatio: 1, yRatio: 0.62, edge: "right" },
+      hasCustomOrbPosition: true,
     });
 
     storage.set(QUOTA_ORB_TOP_RATIO_KEY, "   ");
     reloadOpsPreferences();
     expect(opsPreferencesStore.getSnapshot()).toMatchObject({
-      quotaOrbTopRatio: DEFAULT_ORB_TOP_RATIO,
+      quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
     });
   });
 
-  it("round-trips drag clamping through persisted ratio without release jump", () => {
-    for (const [height, mobile] of [
-      [900, false],
-      [1440, false],
-      [667, true],
-      [500, false],
+  it("round-trips free-floating and 4-edge dropped positions without release jump", () => {
+    for (const [width, height, mobile] of [
+      [1440, 900, false],
+      [390, 667, true],
     ] as const) {
-      for (const candidateRatio of [-0.5, 0.05, 0.5, 0.95, 1.5]) {
-        const draggedTop = computeClampedOrbTopPx(candidateRatio, height, mobile, true);
-        setQuotaOrbTopRatio(draggedTop / height);
+      for (const [dropX, dropY] of [
+        [20, 300],
+        [width - 20, 300],
+        [width / 2, 20],
+        [width / 2, height - 20],
+        [width * 0.45, height * 0.4],
+      ] as const) {
+        const dropped = buildDroppedOrbPosition(dropX, dropY, width, height);
+        setQuotaOrbPosition(dropped);
         const persisted = opsPreferencesStore.getSnapshot();
-        const releasedTop = computeClampedOrbTopPx(
-          persisted.quotaOrbTopRatio,
+        const first = resolveOrbAnchor(dropped, width, height, mobile, true);
+        const second = resolveOrbAnchor(
+          persisted.quotaOrbPosition,
+          width,
           height,
           mobile,
           persisted.hasCustomOrbPosition,
         );
-        expect(releasedTop).toBe(draggedTop);
+        expect(second).toEqual(first);
       }
     }
   });

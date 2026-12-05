@@ -295,6 +295,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupMemberSidebarVisibility: z.literal(1).optional(),
   /** Peer supports `codexhost/groups/memory/read` and `codexhost/groups/memory/update`. */
   groupSharedMemory: z.literal(1).optional(),
+  /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
+  groupSharedMemoryMaxBytes: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

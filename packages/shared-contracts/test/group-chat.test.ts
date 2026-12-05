@@ -456,8 +456,37 @@ describe("Group Chat contracts", () => {
     }
   });
 
-  it("validates shared room memory byte limits and no-reply markers", () => {
-    const exactBytes = "a".repeat(contracts.GROUP_MEMORY_MAX_BYTES);
+  it("validates shared room memory byte limits, per-room memoryMaxBytes, and no-reply markers", () => {
+    expect(contracts.resolveGroupMemoryMaxBytes()).toBe(contracts.GROUP_MEMORY_MAX_BYTES);
+    expect(contracts.resolveGroupMemoryMaxBytes({})).toBe(contracts.GROUP_MEMORY_MAX_BYTES);
+    expect(contracts.resolveGroupMemoryMaxBytes({ memoryMaxBytes: 16_384 })).toBe(16_384);
+
+    for (const memoryMaxBytes of [
+      contracts.GROUP_MEMORY_MIN_BYTES,
+      contracts.GROUP_MEMORY_MAX_BYTES,
+      16_384,
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES,
+    ]) {
+      expect(contracts.groupRoomSchema.parse({ ...room, memoryMaxBytes }).memoryMaxBytes).toBe(
+        memoryMaxBytes,
+      );
+      expect(
+        contracts.groupsUpdateParamsSchema.parse({ roomId, memoryMaxBytes }).memoryMaxBytes,
+      ).toBe(memoryMaxBytes);
+    }
+    for (const invalidLimit of [
+      0,
+      contracts.GROUP_MEMORY_MIN_BYTES - 1,
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES + 1,
+      4096.5,
+    ]) {
+      expect(
+        contracts.groupsUpdateParamsSchema.safeParse({ roomId, memoryMaxBytes: invalidLimit })
+          .success,
+      ).toBe(false);
+    }
+
+    const exactBytes = "a".repeat(contracts.GROUP_MEMORY_HARD_MAX_BYTES);
     expect(contracts.groupsUpdateMemoryParamsSchema.parse({ roomId, content: exactBytes })).toEqual(
       { roomId, content: exactBytes },
     );
@@ -468,9 +497,9 @@ describe("Group Chat contracts", () => {
       }).success,
     ).toBe(false);
     // Multibyte CJK characters are counted by UTF-8 byte length (3 bytes each).
-    const cjkTooLong = "中".repeat(Math.floor(contracts.GROUP_MEMORY_MAX_BYTES / 3) + 1);
+    const cjkTooLong = "中".repeat(Math.floor(contracts.GROUP_MEMORY_HARD_MAX_BYTES / 3) + 1);
     expect(contracts.groupUtf8ByteLength(cjkTooLong)).toBeGreaterThan(
-      contracts.GROUP_MEMORY_MAX_BYTES,
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES,
     );
     expect(
       contracts.groupsUpdateMemoryParamsSchema.safeParse({ roomId, content: cjkTooLong }).success,

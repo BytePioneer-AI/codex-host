@@ -1,17 +1,71 @@
 /** Modal editor for viewing, refreshing, saving, and clearing a Group Room's shared memory. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { GROUP_MEMORY_MAX_BYTES, groupUtf8ByteLength } from "@codexhost/shared-contracts";
+import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_BYTES,
+  groupUtf8ByteLength,
+} from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, IconRefreshOutlineRegular, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconCloseOutlineRegular,
+  IconRefreshOutlineRegular,
+  IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
+  IconWarningTriangleOutlineRegular,
+  MarkdownText,
+  Modal,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { useImeGuard } from "./ime-guard.ts";
+import { groupMarkdownLabels } from "./locales.ts";
 import type { GroupStore } from "./store.ts";
-import css from "./GroupChatPage.module.css";
+import css from "./GroupMemoryModal.module.css";
+
+type MemoryViewMode = "edit" | "preview";
+
+const NEAR_LIMIT_RATIO = 0.85;
+
+function formatKbValue(kb: number): string {
+  return Number.isInteger(kb) ? String(kb) : kb.toFixed(1).replace(/\.0$/u, "");
+}
+
+function formatMemoryLimit(maxBytes: number): string {
+  const kb = maxBytes / GROUP_MEMORY_BYTES_PER_KB;
+  return `${formatKbValue(Math.round(kb * 10) / 10)} KB`;
+}
+
+function formatMemoryUsage(usedBytes: number, maxBytes: number): string {
+  if (usedBytes === 0) return "0";
+  if (usedBytes < GROUP_MEMORY_BYTES_PER_KB) return `${usedBytes} B`;
+  const rawKb = usedBytes / GROUP_MEMORY_BYTES_PER_KB;
+  if (usedBytes > maxBytes) {
+    return formatKbValue(Math.ceil(rawKb * 10) / 10);
+  }
+  if (usedBytes === maxBytes) {
+    return formatKbValue(Math.round(rawKb * 10) / 10);
+  }
+  return formatKbValue(Math.floor(rawKb * 10) / 10);
+}
+
+function isMacLikePlatform(): boolean {
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement?.getAttribute("data-platform") === "darwin"
+  ) {
+    return true;
+  }
+  if (typeof navigator !== "undefined" && /mac/iu.test(navigator.platform ?? "")) {
+    return true;
+  }
+  return false;
+}
 
 export interface GroupMemoryModalProps {
   readonly open: boolean;
   readonly roomId: string;
   readonly roomMemoryVersion: number;
+  readonly roomMemoryMaxBytes?: number | undefined;
   readonly groupStore: GroupStore;
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
@@ -22,6 +76,7 @@ export function GroupMemoryModal({
   open,
   roomId,
   roomMemoryVersion,
+  roomMemoryMaxBytes = GROUP_MEMORY_MAX_BYTES,
   groupStore,
   onClose,
   onNotify,
@@ -33,7 +88,12 @@ export function GroupMemoryModal({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<MemoryViewMode>("edit");
 
+  const tabsId = useId();
+  const editTabRef = useRef<HTMLButtonElement>(null);
+  const previewTabRef = useRef<HTMLButtonElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestSeqRef = useRef(0);
   const activeRoomIdRef = useRef(roomId);
   activeRoomIdRef.current = roomId;
@@ -42,6 +102,9 @@ export function GroupMemoryModal({
   const translateRef = useRef(t);
   translateRef.current = t;
   const ime = useImeGuard(`${roomId}:${String(open)}`);
+
+  const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const isMac = useMemo(() => isMacLikePlatform(), []);
 
   const isCurrentRequest = useCallback(
     (reqId: number, targetRoomId: string): boolean =>
@@ -87,6 +150,7 @@ export function GroupMemoryModal({
     setLoading(false);
     setSaving(false);
     setError(null);
+    setMode("edit");
     if (open) {
       void loadRoomMemory(roomId);
     }
@@ -108,7 +172,7 @@ export function GroupMemoryModal({
 
   const saveRoomMemory = async (nextContent: string): Promise<void> => {
     if (saving || loading) return;
-    if (groupUtf8ByteLength(nextContent) > GROUP_MEMORY_MAX_BYTES) return;
+    if (groupUtf8ByteLength(nextContent) > roomMemoryMaxBytes) return;
     const targetRoomId = roomId;
     const reqId = ++requestSeqRef.current;
     setSaving(true);
@@ -142,111 +206,280 @@ export function GroupMemoryModal({
     }
   };
 
+  const switchToEditAndFocus = (): void => {
+    setMode("edit");
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
   const memoryBytes = groupUtf8ByteLength(draft);
-  const memoryOverLimit = memoryBytes > GROUP_MEMORY_MAX_BYTES;
+  const memoryRatio = roomMemoryMaxBytes > 0 ? memoryBytes / roomMemoryMaxBytes : 0;
+  const memoryOverLimit = memoryBytes > roomMemoryMaxBytes;
+  const memoryNearLimit = !memoryOverLimit && memoryRatio >= NEAR_LIMIT_RATIO;
   const memoryDirty = draft !== savedContent;
   const memoryOutOfDate = open && !loading && roomMemoryVersion > version;
+  const canSave = !loading && !saving && !memoryOverLimit && memoryDirty;
+  const canClear = !loading && !saving && (savedContent.length > 0 || draft.length > 0);
+  const capacityPercent = Math.min(100, Math.max(0, memoryRatio * 100));
+  const formattedLimit = formatMemoryLimit(roomMemoryMaxBytes);
+  const formattedUsed = formatMemoryUsage(memoryBytes, roomMemoryMaxBytes);
 
   return (
     <Modal
       open={open}
+      headless
       onClose={handleClose}
       title={t("memory.title")}
-      description={t("memory.description")}
-      closeLabel={t("close")}
-      footer={
-        <div className={css.memoryModalFooter}>
-          <div className={css.memoryModalFooterLeft}>
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<IconRefreshOutlineRegular size={13} />}
+      className={css.modal}
+      onKeyDownCapture={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !ime.isComposing(e) && canSave) {
+          e.preventDefault();
+          void saveRoomMemory(draft);
+        }
+      }}
+    >
+      <div className={css.header}>
+        <div className={css.headerText}>
+          <div className={css.titleRow}>
+            <h2 className={css.title}>{t("memory.title")}</h2>
+            <span className={clsx(css.versionChip, version > 0 && css.versionChipActive)}>
+              {t("memory.version", { version: String(version) })}
+            </span>
+            {memoryDirty && (
+              <span className={css.dirtyIndicator}>
+                <span className={css.dirtyDot} aria-hidden="true" />
+                {t("memory.unsaved")}
+              </span>
+            )}
+          </div>
+          <p className={css.subtitle}>{t("memory.description")}</p>
+        </div>
+        <button
+          type="button"
+          className={css.closeButton}
+          aria-label={t("close")}
+          disabled={saving}
+          onClick={handleClose}
+        >
+          <IconCloseOutlineRegular size={14} />
+        </button>
+      </div>
+
+      <div className={css.body}>
+        {memoryOutOfDate && (
+          <div className={css.outOfDateBanner} role="status">
+            <div className={css.outOfDateContent}>
+              <IconWarningTriangleOutlineRegular size={14} className={css.outOfDateIcon} />
+              <span>{t("memory.outOfDate", { version: String(roomMemoryVersion) })}</span>
+            </div>
+            <button
+              type="button"
+              className={css.outOfDateAction}
               disabled={loading || saving}
               onClick={() => void loadRoomMemory(roomId)}
             >
-              {t("memory.refresh")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className={css.dangerTextBtn}
-              disabled={loading || saving || (savedContent.length === 0 && draft.length === 0)}
-              onClick={() => void saveRoomMemory("")}
-            >
-              {t("memory.clear")}
-            </Button>
-          </div>
-          <div className={css.memoryModalFooterRight}>
-            <Button variant="outline" size="sm" disabled={saving} onClick={handleClose}>
-              {t("cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={loading || saving || memoryOverLimit || !memoryDirty}
-              onClick={() => void saveRoomMemory(draft)}
-            >
-              {saving ? t("memory.saving") : t("save")}
-            </Button>
-          </div>
-        </div>
-      }
-    >
-      <div className={css.memoryModalBody}>
-        <div className={css.memoryMetaRow}>
-          <span className={css.memoryVersionBadge}>
-            {t("memory.version", { version: String(version) })}
-          </span>
-          <span className={clsx(css.memoryBytes, memoryOverLimit && css.memoryBytesOver)}>
-            {t("memory.bytes", {
-              used: String(memoryBytes),
-              max: String(GROUP_MEMORY_MAX_BYTES),
-            })}
-          </span>
-        </div>
-        {memoryOutOfDate && (
-          <div className={css.memoryOutOfDateBanner} role="status">
-            {t("memory.outOfDate", { version: String(roomMemoryVersion) })}
+              {t("memory.loadLatest")}
+            </button>
           </div>
         )}
-        <textarea
-          className={css.memoryTextarea}
-          data-modal-autofocus
-          data-group-memory-textarea
-          rows={10}
-          disabled={loading || saving}
-          placeholder={loading ? t("memory.loading") : t("memory.placeholder")}
-          value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setError(null);
-          }}
-          onCompositionStart={ime.onCompositionStart}
-          onCompositionEnd={ime.onCompositionEnd}
-          onBlur={ime.onBlur}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              (e.metaKey || e.ctrlKey) &&
-              !ime.isComposing(e) &&
-              !memoryOverLimit &&
-              memoryDirty
-            ) {
-              e.preventDefault();
-              void saveRoomMemory(draft);
-            }
-          }}
-        />
+
+        <div className={clsx(css.sheet, memoryOverLimit && css.sheetOverLimit)}>
+          <div className={css.sheetToolbar}>
+            <div
+              className={css.modeTabs}
+              role="tablist"
+              aria-label={t("memory.modeLabel")}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "ArrowLeft" ||
+                  e.key === "ArrowRight" ||
+                  e.key === "Home" ||
+                  e.key === "End"
+                ) {
+                  e.preventDefault();
+                  const nextMode: MemoryViewMode =
+                    e.key === "Home"
+                      ? "edit"
+                      : e.key === "End"
+                        ? "preview"
+                        : mode === "edit"
+                          ? "preview"
+                          : "edit";
+                  if (nextMode !== mode) {
+                    setMode(nextMode);
+                    (nextMode === "edit" ? editTabRef : previewTabRef).current?.focus();
+                  }
+                }
+              }}
+            >
+              <button
+                ref={editTabRef}
+                id={`${tabsId}-edit`}
+                type="button"
+                role="tab"
+                aria-selected={mode === "edit"}
+                aria-controls={`${tabsId}-panel`}
+                tabIndex={mode === "edit" ? 0 : -1}
+                className={css.modeTab}
+                disabled={saving}
+                onClick={() => setMode("edit")}
+              >
+                {t("memory.tabEdit")}
+              </button>
+              <button
+                ref={previewTabRef}
+                id={`${tabsId}-preview`}
+                type="button"
+                role="tab"
+                aria-selected={mode === "preview"}
+                aria-controls={`${tabsId}-panel`}
+                tabIndex={mode === "preview" ? 0 : -1}
+                className={css.modeTab}
+                disabled={saving}
+                onClick={() => setMode("preview")}
+              >
+                {t("memory.tabPreview")}
+              </button>
+            </div>
+
+            <div className={css.toolbarMeta}>
+              <span
+                className={clsx(
+                  css.bytesStat,
+                  memoryNearLimit && css.bytesStatNearLimit,
+                  memoryOverLimit && css.bytesStatOver,
+                )}
+                title={`${memoryBytes} / ${roomMemoryMaxBytes} B`}
+              >
+                {t("memory.bytes", {
+                  used: formattedUsed,
+                  max: formattedLimit,
+                })}
+              </span>
+              <span className={css.toolbarDivider} aria-hidden="true" />
+              <button
+                type="button"
+                className={css.refreshBtn}
+                aria-label={t("memory.refresh")}
+                title={t("memory.refresh")}
+                disabled={loading || saving}
+                onClick={() => void loadRoomMemory(roomId)}
+              >
+                <IconRefreshOutlineRegular size={12} className={clsx(loading && css.spin)} />
+                <span className={css.refreshBtnLabel}>{t("memory.refresh")}</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            id={`${tabsId}-panel`}
+            role="tabpanel"
+            aria-labelledby={mode === "edit" ? `${tabsId}-edit` : `${tabsId}-preview`}
+            className={css.canvas}
+          >
+            {mode === "edit" ? (
+              <textarea
+                ref={textareaRef}
+                className={css.textarea}
+                data-modal-autofocus
+                data-group-memory-textarea
+                disabled={loading || saving}
+                placeholder={loading ? t("memory.loading") : t("memory.placeholder")}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setError(null);
+                }}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onBlur={ime.onBlur}
+              />
+            ) : (
+              <div className={css.previewSurface}>
+                {draft.trim().length > 0 ? (
+                  <MarkdownText text={draft} breaks labels={mdLabels} variant="compact" />
+                ) : (
+                  <div className={css.previewEmpty}>
+                    <span>{loading ? t("memory.loading") : t("memory.previewEmpty")}</span>
+                    {!loading && !saving && (
+                      <button
+                        type="button"
+                        className={css.previewEmptyAction}
+                        onClick={switchToEditAndFocus}
+                      >
+                        {t("memory.previewEmptyAction")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className={css.capacityTrack} aria-hidden="true">
+            <div
+              className={clsx(
+                css.capacityFill,
+                memoryNearLimit && css.capacityFillNearLimit,
+                memoryOverLimit && css.capacityFillOver,
+              )}
+              style={{ width: `${capacityPercent}%` }}
+            />
+          </div>
+        </div>
+
         {memoryOverLimit && (
-          <div className={css.modalError} role="alert">
-            {t("memory.overLimit", { max: String(GROUP_MEMORY_MAX_BYTES) })}
+          <div className={css.alertBanner} role="alert">
+            <IconWarningOutlineRegular size={14} className={css.alertIcon} />
+            <span>{t("memory.overLimit", { max: formattedLimit })}</span>
           </div>
         )}
         {error !== null && (
-          <div className={css.modalError} role="alert">
-            {error}
+          <div className={css.alertBanner} role="alert">
+            <IconWarningOutlineRegular size={14} className={css.alertIcon} />
+            <span>{error}</span>
           </div>
         )}
+      </div>
+
+      <div className={css.footer}>
+        <div className={css.footerLeft}>
+          <button
+            type="button"
+            className={css.clearBtn}
+            disabled={!canClear}
+            onClick={() => void saveRoomMemory("")}
+          >
+            <IconTrashOutlineRegular size={13} />
+            <span>{t("memory.clear")}</span>
+          </button>
+        </div>
+
+        <div className={css.footerRight}>
+          <span className={css.shortcutHint} aria-hidden="true">
+            <kbd className={css.shortcutKey}>{isMac ? "⌘" : "Ctrl"}</kbd>
+            <kbd className={css.shortcutKey}>↵</kbd>
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            className={css.footerActionBtn}
+            disabled={saving}
+            onClick={handleClose}
+          >
+            {t("cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className={clsx(css.footerActionBtn, css.saveBtn)}
+            disabled={!canSave}
+            onClick={() => void saveRoomMemory(draft)}
+          >
+            {saving ? t("memory.saving") : t("save")}
+          </Button>
+        </div>
       </div>
     </Modal>
   );

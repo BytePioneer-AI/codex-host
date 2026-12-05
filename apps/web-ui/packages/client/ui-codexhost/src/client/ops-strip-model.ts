@@ -8,7 +8,7 @@ import {
   type HarnessInstallationState,
   type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
-import { MAX_ORB_TOP_RATIO, MIN_ORB_TOP_RATIO } from "./ops-preferences-store.ts";
+import type { QuotaOrbEdge, QuotaOrbPosition } from "./ops-preferences-store.ts";
 
 export type QuotaTone = "normal" | "warn" | "critical";
 
@@ -20,6 +20,8 @@ export interface OpsQuotaWindow {
   readonly tone: QuotaTone;
   readonly resetsAt?: string | number;
   readonly emptyCap?: boolean;
+  /** True when this window belongs to the Harness's primary quota scope (e.g. Gemini on Antigravity). */
+  readonly primaryScope?: boolean;
 }
 
 export interface OpsAccountQuota {
@@ -109,14 +111,14 @@ export function formatCompactBalance(balance: AccountBalanceSnapshot, locale: st
 export function shortHarnessName(harnessId: string, harnessName: string): string {
   const trimmed = harnessName.trim();
   if (!trimmed) return harnessId;
-  // Keep compact labels legible in a ~216px sidebar without losing identity.
+  // Keep compact labels legible without awkwardly clipping common single-word Harness names.
   if (harnessId === "claude-code" || trimmed.toLowerCase() === "claude code") return "Claude";
   if (harnessId === "gemini-cli" || trimmed.toLowerCase() === "gemini cli") return "Gemini";
   if (harnessId === "github-copilot" || trimmed.toLowerCase() === "github copilot")
     return "Copilot";
-  if (trimmed.length <= 10) return trimmed;
+  if (trimmed.length <= 14) return trimmed;
   const firstWord = trimmed.split(/\s+/u)[0] ?? trimmed;
-  return firstWord.length <= 10 ? firstWord : `${firstWord.slice(0, 9)}…`;
+  return firstWord.length <= 14 ? firstWord : `${firstWord.slice(0, 13)}…`;
 }
 
 function codexPlanLabel(planType: CodexAccountSummary["planType"]): string | undefined {
@@ -170,8 +172,13 @@ function extractCreditsWindows(
     return labels.fallback;
   };
   const sections = groupAccountCreditsWindows(credits, locale, periodLabel, groupedPeriodLabel);
+  const primarySectionIndex = Math.max(
+    0,
+    sections.findIndex((section) => section.windows.some((item) => item.isPrimary)),
+  );
   const windows: OpsQuotaWindow[] = [];
-  for (const section of sections) {
+  for (const [sectionIndex, section] of sections.entries()) {
+    const inPrimaryScope = sectionIndex === primarySectionIndex;
     for (const item of section.windows) {
       const emptyCap = item.limit === 0;
       const scopeLabel = item.scopeLabel ?? section.title;
@@ -183,6 +190,7 @@ function extractCreditsWindows(
         tone: emptyCap ? "normal" : quotaTone(item.usedPercent),
         ...(item.resetsAt === undefined ? {} : { resetsAt: item.resetsAt }),
         ...(emptyCap ? { emptyCap: true } : {}),
+        ...(inPrimaryScope ? { primaryScope: true } : {}),
       });
     }
   }
@@ -221,8 +229,10 @@ function extractCodexFallbackWindows(
 }
 
 function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow | undefined {
-  const candidates = windows.filter((window) => !window.emptyCap);
-  if (candidates.length === 0) return undefined;
+  const nonEmpty = windows.filter((window) => !window.emptyCap);
+  if (nonEmpty.length === 0) return undefined;
+  const primaryCandidates = nonEmpty.filter((window) => window.primaryScope === true);
+  const candidates = primaryCandidates.length > 0 ? primaryCandidates : nonEmpty;
   let tightest = candidates[0];
   for (let index = 1; index < candidates.length; index += 1) {
     const candidate = candidates[index];
@@ -359,6 +369,67 @@ export function reconcileFetchedAccountQuotas(
   };
 }
 
+/**
+ * Merges a live session quota update into the orb's current account list without issuing a
+ * network request. Skips multi-account Harnesses so distinct billing sources are never conflated.
+ */
+export function mergeLiveQuotaCredits(
+  previous: readonly OpsAccountQuota[],
+  update: {
+    readonly harnessId: string;
+    readonly harnessName?: string;
+    readonly accountCredits?: AccountCreditsSnapshot;
+    readonly fallbackUsage?: {
+      readonly planFiveHourUsedPercent?: number;
+      readonly planFiveHourResetsAtUnix?: number;
+      readonly planSevenDayUsedPercent?: number;
+      readonly planSevenDayResetsAtUnix?: number;
+    };
+  },
+  locale: string,
+  labels: OpsQuotaPeriodLabels,
+): readonly OpsAccountQuota[] {
+  const windows = update.accountCredits
+    ? extractCreditsWindows(update.accountCredits, locale, labels)
+    : update.fallbackUsage
+      ? extractCodexFallbackWindows(update.fallbackUsage, labels)
+      : [];
+  const tightest = pickTightestWindow(windows);
+  if (!tightest) return previous;
+
+  const matchingIndexes: number[] = [];
+  previous.forEach((account, index) => {
+    if (account.harnessId === update.harnessId) matchingIndexes.push(index);
+  });
+  if (matchingIndexes.length > 1) return previous;
+
+  if (matchingIndexes.length === 1) {
+    const matchIndex = matchingIndexes[0];
+    const current = matchIndex === undefined ? undefined : previous[matchIndex];
+    if (current === undefined) return previous;
+    const next = [...previous];
+    next[matchIndex] = {
+      ...current,
+      tightest,
+      windows,
+    };
+    return sortAccountQuotas(next);
+  }
+
+  const harnessName =
+    update.harnessName?.trim() || (update.harnessId === "codex" ? "Codex" : update.harnessId);
+  const created: OpsAccountQuota = {
+    id: `${update.harnessId}:live`,
+    harnessId: update.harnessId,
+    harnessName,
+    shortName:
+      update.harnessId === "codex" ? "Codex" : shortHarnessName(update.harnessId, harnessName),
+    tightest,
+    windows,
+  };
+  return sortAccountQuotas([...previous, created]);
+}
+
 export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): OpsCliUpdate[] {
   return checks
     .filter(
@@ -381,50 +452,233 @@ export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): Op
 }
 
 export const QUOTA_POPOVER_MAX_HEIGHT = 440;
+export const QUOTA_POPOVER_WIDTH = 296;
+export const ORB_SIZE_PX = 34;
+export const ORB_EDGE_SNAP_PX = 28;
+const ORB_FLOAT_MARGIN_PX = 12;
+const ORB_CORNER_MARGIN_PX = 46;
 
-/**
- * Computes the floating orb's vertical anchor position using the exact intersection of pixel
- * safety margins and the persisted ratio bounds so drag release never snaps or jumps.
- */
-export function computeClampedOrbTopPx(
-  ratio: number,
+export interface ResolvedOrbAnchor {
+  /** Orb center X in viewport pixels. */
+  readonly cx: number;
+  /** Orb center Y in viewport pixels. */
+  readonly cy: number;
+  /** Docked viewport edge, or null when floating freely inside the viewport. */
+  readonly edge: QuotaOrbEdge | null;
+  /** Horizontal growth direction when expanding into the readout tray. */
+  readonly alignX: "start" | "end";
+  /** Vertical growth direction when expanding into the readout tray. */
+  readonly alignY: "start" | "end";
+}
+
+function clampPx(value: number, min: number, max: number): number {
+  if (max <= min) return Math.round(min);
+  return Math.round(Math.min(max, Math.max(min, value)));
+}
+
+/** Clamps a dragged orb center so it always remains reachable within the viewport. */
+export function clampDraggedOrbCenter(
+  cx: number,
+  cy: number,
+  viewportWidth: number,
   viewportHeight: number,
-  mobile: boolean,
-  hasCustomPosition: boolean,
-): number {
-  const safeHeight = Math.max(1, viewportHeight);
-  const effectiveRatio = mobile && !hasCustomPosition ? 0.24 : ratio;
-  const minPx = mobile ? 76 : 84;
-  const maxPx = Math.max(minPx, safeHeight - (mobile ? 210 : 140));
-  const minRatioPx = Math.ceil(safeHeight * MIN_ORB_TOP_RATIO);
-  const maxRatioPx = Math.floor(safeHeight * MAX_ORB_TOP_RATIO);
-  const minTop = Math.max(minPx, minRatioPx);
-  const maxTop = Math.max(minTop, Math.min(maxPx, maxRatioPx));
-  return Math.round(Math.min(maxTop, Math.max(minTop, safeHeight * effectiveRatio)));
+): { readonly cx: number; readonly cy: number } {
+  const half = ORB_SIZE_PX / 2;
+  return {
+    cx: clampPx(cx, half, Math.max(half, viewportWidth - half)),
+    cy: clampPx(cy, half, Math.max(half, viewportHeight - half)),
+  };
 }
 
 /**
- * Computes the quota popover's `top`, `right`, and `maxHeight` clamped to the actual available
- * viewport height so the footer (including the hide button) is never clipped off-screen.
+ * Detects whether the orb center is close enough to any viewport edge to dock and half-tuck.
+ * When within range of two edges near a corner, snaps to the closer edge (preferring left/right on ties).
  */
-export function computeQuotaPopoverLayout(
-  orbTopPx: number,
+export function detectOrbSnapEdge(
+  cx: number,
+  cy: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): QuotaOrbEdge | null {
+  const half = ORB_SIZE_PX / 2;
+  const distLeft = Math.max(0, cx - half);
+  const distRight = Math.max(0, viewportWidth - cx - half);
+  const distTop = Math.max(0, cy - half);
+  const distBottom = Math.max(0, viewportHeight - cy - half);
+
+  const candidates: readonly { readonly edge: QuotaOrbEdge; readonly dist: number }[] = [
+    { edge: "right", dist: distRight },
+    { edge: "left", dist: distLeft },
+    { edge: "top", dist: distTop },
+    { edge: "bottom", dist: distBottom },
+  ];
+
+  let nearest = candidates[0];
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    if (candidate !== undefined && nearest !== undefined && candidate.dist < nearest.dist) {
+      nearest = candidate;
+    }
+  }
+  if (!nearest || nearest.dist > ORB_EDGE_SNAP_PX) return null;
+  return nearest.edge;
+}
+
+/**
+ * Resolves a persisted orb position into clamped viewport coordinates and smart expansion alignment.
+ * Guarantees an edge-docked orb stays away from extreme corners and a floating orb stays inside margins.
+ */
+export function resolveOrbAnchor(
+  position: QuotaOrbPosition,
+  viewportWidth: number,
   viewportHeight: number,
   mobile: boolean,
-): { readonly top: number; readonly right: number; readonly maxHeight: number } {
+  hasCustomPosition: boolean,
+): ResolvedOrbAnchor {
+  const safeWidth = Math.max(ORB_SIZE_PX + 24, viewportWidth);
+  const safeHeight = Math.max(ORB_SIZE_PX + 24, viewportHeight);
+  const half = ORB_SIZE_PX / 2;
+  const effectiveEdge = hasCustomPosition ? position.edge : "right";
+  const effectiveYRatio = mobile && !hasCustomPosition ? 0.24 : position.yRatio;
+  const effectiveXRatio = hasCustomPosition ? position.xRatio : 1;
+
+  if (effectiveEdge === "right" || effectiveEdge === "left") {
+    const cornerY = Math.min(ORB_CORNER_MARGIN_PX, safeHeight / 3);
+    const cy = clampPx(safeHeight * effectiveYRatio, cornerY, safeHeight - cornerY);
+    const cx = effectiveEdge === "right" ? safeWidth - half : half;
+    return {
+      cx,
+      cy,
+      edge: effectiveEdge,
+      alignX: effectiveEdge === "right" ? "end" : "start",
+      alignY: cy > safeHeight * 0.65 ? "end" : "start",
+    };
+  }
+
+  if (effectiveEdge === "top" || effectiveEdge === "bottom") {
+    const cornerX = Math.min(ORB_CORNER_MARGIN_PX, safeWidth / 3);
+    const cx = clampPx(safeWidth * effectiveXRatio, cornerX, safeWidth - cornerX);
+    const cy = effectiveEdge === "top" ? half : safeHeight - half;
+    return {
+      cx,
+      cy,
+      edge: effectiveEdge,
+      alignX: cx > safeWidth / 2 ? "end" : "start",
+      alignY: effectiveEdge === "bottom" ? "end" : "start",
+    };
+  }
+
+  // Free-floating in viewport interior.
+  const minX = ORB_FLOAT_MARGIN_PX + half;
+  const maxX = safeWidth - ORB_FLOAT_MARGIN_PX - half;
+  const minY = ORB_FLOAT_MARGIN_PX + half;
+  const maxY = safeHeight - ORB_FLOAT_MARGIN_PX - half;
+  const cx = clampPx(safeWidth * effectiveXRatio, minX, maxX);
+  const cy = clampPx(safeHeight * effectiveYRatio, minY, maxY);
+  return {
+    cx,
+    cy,
+    edge: null,
+    alignX: cx > safeWidth / 2 ? "end" : "start",
+    alignY: cy > safeHeight * 0.65 ? "end" : "start",
+  };
+}
+
+/** Converts a dropped pointer center into the normalized persisted position (with 4-edge snap). */
+export function buildDroppedOrbPosition(
+  cx: number,
+  cy: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): QuotaOrbPosition {
+  const safeWidth = Math.max(ORB_SIZE_PX + 24, viewportWidth);
+  const safeHeight = Math.max(ORB_SIZE_PX + 24, viewportHeight);
+  const clamped = clampDraggedOrbCenter(cx, cy, safeWidth, safeHeight);
+  const edge = detectOrbSnapEdge(clamped.cx, clamped.cy, safeWidth, safeHeight);
+  const resolved = resolveOrbAnchor(
+    {
+      xRatio: clamped.cx / safeWidth,
+      yRatio: clamped.cy / safeHeight,
+      edge,
+    },
+    safeWidth,
+    safeHeight,
+    false,
+    true,
+  );
+  return {
+    xRatio: resolved.cx / safeWidth,
+    yRatio: resolved.cy / safeHeight,
+    edge: resolved.edge,
+  };
+}
+
+/**
+ * Computes the quota popover's `left`, `top`, and `maxHeight` relative to any orb anchor (4 edges
+ * or free-floating interior), strictly clamped inside the viewport so the footer is never clipped.
+ */
+export function computeQuotaPopoverLayout(
+  anchor: Pick<ResolvedOrbAnchor, "cx" | "cy" | "edge">,
+  viewportWidth: number,
+  viewportHeight: number,
+  mobile: boolean,
+): { readonly left: number; readonly top: number; readonly maxHeight: number } {
+  const safeWidth = Math.max(240, viewportWidth);
   const safeHeight = Math.max(200, viewportHeight);
+  const marginX = mobile ? 12 : 16;
   const topMargin = mobile ? 68 : 16;
   const bottomMargin = 16;
-  const preferredTop = mobile ? orbTopPx + 46 : orbTopPx - 24;
+  const popoverWidth = Math.min(QUOTA_POPOVER_WIDTH, safeWidth - marginX * 2);
   const viewportBudget = Math.max(160, safeHeight - topMargin - bottomMargin);
   const targetHeight = Math.min(QUOTA_POPOVER_MAX_HEIGHT, viewportBudget);
-  const maxTop = Math.max(topMargin, safeHeight - bottomMargin - targetHeight);
-  const top = Math.round(Math.min(maxTop, Math.max(topMargin, preferredTop)));
+  const clampLeft = (value: number): number =>
+    clampPx(value, marginX, Math.max(marginX, safeWidth - marginX - popoverWidth));
+  const clampTop = (value: number): number =>
+    clampPx(value, topMargin, Math.max(topMargin, safeHeight - bottomMargin - targetHeight));
+
+  if (mobile) {
+    const left = clampLeft((safeWidth - popoverWidth) / 2);
+    const openAbove = anchor.edge === "bottom" || anchor.cy > safeHeight * 0.55;
+    const preferredTop = openAbove ? anchor.cy - 28 - targetHeight : anchor.cy + 28;
+    const top = clampTop(preferredTop);
+    const maxHeight = Math.max(
+      160,
+      Math.min(QUOTA_POPOVER_MAX_HEIGHT, safeHeight - bottomMargin - top),
+    );
+    return { left, top, maxHeight };
+  }
+
+  const railClearance = 46;
+  let left: number;
+  let preferredTop: number;
+
+  if (anchor.edge === "right") {
+    left = clampLeft(safeWidth - 12 - railClearance - popoverWidth);
+    preferredTop = anchor.cy - 42;
+  } else if (anchor.edge === "left") {
+    left = clampLeft(12 + railClearance);
+    preferredTop = anchor.cy - 42;
+  } else if (anchor.edge === "top") {
+    left = clampLeft(anchor.cx - popoverWidth / 2);
+    preferredTop = 54;
+  } else if (anchor.edge === "bottom") {
+    left = clampLeft(anchor.cx - popoverWidth / 2);
+    preferredTop = safeHeight - 54 - targetHeight;
+  } else {
+    // Free-floating orb: place popover on the roomier horizontal side beside the compact rail.
+    const openLeft = anchor.cx > safeWidth / 2;
+    left = openLeft
+      ? clampLeft(anchor.cx - ORB_SIZE_PX / 2 - 14 - popoverWidth)
+      : clampLeft(anchor.cx + ORB_SIZE_PX / 2 + 14);
+    preferredTop = anchor.cy - 42;
+  }
+
+  const top = clampTop(preferredTop);
   const maxHeight = Math.max(
     160,
     Math.min(QUOTA_POPOVER_MAX_HEIGHT, safeHeight - bottomMargin - top),
   );
-  return { top, right: mobile ? 12 : 62, maxHeight };
+  return { left, top, maxHeight };
 }
 
 export function selectOrbQuotas(
@@ -434,9 +688,10 @@ export function selectOrbQuotas(
   readonly visible: readonly OpsAccountQuota[];
   readonly overflowCount: number;
 } {
-  const percentageAccounts = accounts.filter((account) => account.tightest !== undefined);
-  const source = percentageAccounts.length > 0 ? percentageAccounts : accounts;
-  const visible = source.slice(0, maxOrbs);
+  // `accounts` is already sorted with percentage quotas ahead of balance-only accounts,
+  // so slicing preserves percentage priority while letting balance accounts (e.g. DeepSeek CNY)
+  // appear directly whenever slots remain.
+  const visible = accounts.slice(0, maxOrbs);
   const overflowCount = Math.max(0, accounts.length - visible.length);
   return { visible, overflowCount };
 }

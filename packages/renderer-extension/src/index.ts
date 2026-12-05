@@ -47,6 +47,10 @@ export {
   TRANSCRIPT_TEXT_BODY_SELECTOR,
   inspectRendererTranscriptContract,
 } from "./renderer-transcript-dom.js";
+export {
+  installReasoningTranscriptLiveOutput,
+  type RendererMessageTarget,
+} from "./renderer-reasoning-live-output.js";
 export type { RendererTranscriptContractInspection } from "./renderer-transcript-dom.js";
 export {
   inspectRendererComposerContract,

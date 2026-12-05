@@ -90,6 +90,7 @@
 
 .header {
   --dsh-group-avatar-ring: var(--dsw-alias-bg-base);
+  container-type: inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -98,6 +99,22 @@
   border-bottom: 0.5px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-base);
   z-index: 4;
+}
+
+@container (max-width: 600px) {
+  .workspacePill {
+    display: none;
+  }
+
+  .actionBtnLabel,
+  .memoryVersionPill {
+    display: none;
+  }
+
+  .headerActionBtn {
+    width: 28px;
+    padding: 0;
+  }
 }
 
 .headerRow1 {
@@ -151,6 +168,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspacePillBtn {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.workspacePillBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.workspacePillBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.workspaceSidebarIcon {
+  transform: scaleX(-1);
 }
 
 .remoteHostPill {

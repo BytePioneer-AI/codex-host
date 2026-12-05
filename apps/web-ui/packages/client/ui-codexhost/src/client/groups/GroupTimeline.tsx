@@ -266,6 +266,18 @@ export function GroupTimeline({
       const effectiveCwd = options?.cwd ?? room.defaultCwd;
       const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
       const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
+      if (canOpenFiles && onOpenFile !== undefined) {
+        void Promise.resolve(
+          onOpenFile(path, {
+            ...(options?.line === undefined ? {} : { line: options.line }),
+            ...(effectiveExternal ? { external: true } : {}),
+            ...(effectiveReveal ? { reveal: true } : {}),
+            threadId: options?.threadId ?? defaultMemberThreadId,
+            cwd: effectiveCwd,
+          }),
+        ).catch(reportOpenFileFailure);
+        return;
+      }
       if (!effectiveExternal && !effectiveReveal && isInlinePreviewableImagePath(path)) {
         const imageUrl = resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
@@ -281,19 +293,7 @@ export function GroupTimeline({
         }
       }
       if (!canOpenFiles) return;
-      if (onOpenFile === undefined) {
-        copyText(path, t("markdown.fileOpen.copiedFallback"));
-        return;
-      }
-      void Promise.resolve(
-        onOpenFile(path, {
-          ...(options?.line === undefined ? {} : { line: options.line }),
-          ...(effectiveExternal ? { external: true } : {}),
-          ...(effectiveReveal ? { reveal: true } : {}),
-          threadId: options?.threadId ?? defaultMemberThreadId,
-          cwd: effectiveCwd,
-        }),
-      ).catch(reportOpenFileFailure);
+      copyText(path, t("markdown.fileOpen.copiedFallback"));
     },
     [
       room,

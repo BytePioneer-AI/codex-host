@@ -15,7 +15,10 @@ import { isSafeGroupFilePath, type GroupOpenFileOptions } from "./GroupMessageMa
 export type GroupSidebarRightFace = Pick<
   ClientContext["sidebarRight"],
   "mounted" | "openTabIn" | "openResourceIn"
->;
+> &
+  Partial<
+    Pick<ClientContext["sidebarRight"], "ready" | "isExpanded" | "toggleExpanded" | "tabsIn">
+  >;
 
 export type SidebarMountWaitResult = "mounted" | "cancelled" | "timeout";
 
@@ -28,9 +31,41 @@ export class GroupFileOpenTimeoutError extends Error {
   }
 }
 
+/**
+ * Pick the backing Session for a Group Room's right workspace sidebar.
+ * Prefers an explicitly requested member thread (when still in the room), then a non-removed
+ * member whose cwd matches `room.defaultCwd`, then the first non-removed member.
+ */
+export function resolveGroupWorkspaceSessionId(
+  room: GroupRoom | undefined,
+  getSessionCwd: (sessionId: SessionId) => string | undefined,
+  preferredThreadId?: string | undefined,
+): SessionId | undefined {
+  if (room === undefined) return undefined;
+  if (room.remote !== undefined && room.remote.filePreview !== true) return undefined;
+  if (preferredThreadId !== undefined) {
+    const preferredActive = room.members.find(
+      (m) => m.status !== "removed" && m.threadId === preferredThreadId,
+    );
+    if (preferredActive !== undefined) return preferredActive.threadId as SessionId;
+    const preferredAny = room.members.find((m) => m.threadId === preferredThreadId);
+    if (preferredAny !== undefined) return preferredAny.threadId as SessionId;
+  }
+  const activeMembers = room.members.filter((m) => m.status !== "removed");
+  const matchingDefaultCwd = activeMembers.find(
+    (m) => getSessionCwd(m.threadId as SessionId) === room.defaultCwd,
+  );
+  const chosen = matchingDefaultCwd ?? activeMembers[0] ?? room.members[0];
+  return chosen === undefined ? undefined : (chosen.threadId as SessionId);
+}
+
 export interface OpenGroupWorkspaceFileDeps {
   readonly getActiveRoom: () => GroupRoom | undefined;
   readonly getSessionCwd: (sessionId: SessionId) => string | undefined;
+  readonly ensureSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
+  readonly selectGroupSidebarSession?:
+    ((roomId: string | undefined, sessionId: SessionId) => void) | undefined;
+  readonly getCurrentSidebarSessionId?: ((roomId: string) => SessionId | undefined) | undefined;
   readonly jumpToMemberThread: (roomId: string, threadId: string) => void;
   readonly openNativeThread: (threadId: string) => void;
   readonly workspaceFiles: Pick<ClientContext["remote"]["workspaceFiles"], "stat">;
@@ -102,11 +137,97 @@ export function waitForSidebarMounted(
 }
 
 /**
- * Open a Markdown file link or attachment from a Group Chat message:
+ * Open or toggle the Group Chat's in-place right workspace sidebar without leaving the room.
+ * - `mode: "toggle"` collapses when already expanded, restores existing content tabs when collapsed,
+ *   or opens the Workspace Files tab on first expand.
+ * - `mode: "files"` always opens/focuses the Workspace Files tab for the room's workspace.
+ */
+export async function openGroupWorkspaceSidebar(
+  deps: Pick<
+    OpenGroupWorkspaceFileDeps,
+    | "getActiveRoom"
+    | "getSessionCwd"
+    | "ensureSessionSummary"
+    | "selectGroupSidebarSession"
+    | "getCurrentSidebarSessionId"
+    | "getSidebarRight"
+    | "isNavigationCancelled"
+    | "subscribeNavigation"
+    | "mountTimeoutMs"
+  >,
+  mode: "toggle" | "files" = "toggle",
+): Promise<void> {
+  const room = deps.getActiveRoom();
+  if (room === undefined) return;
+  if (room.remote !== undefined && room.remote.filePreview !== true) return;
+  const sidebar = deps.getSidebarRight();
+  if (sidebar === undefined) return;
+
+  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
+  if (sessionId === undefined) return;
+
+  const startRoomId = room.roomId;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const isCancelled = (): boolean =>
+    Boolean(deps.isNavigationCancelled?.()) || deps.getActiveRoom()?.roomId !== startRoomId;
+
+  if (readySource.getSnapshot() !== sessionId) {
+    if (deps.ensureSessionSummary !== undefined) {
+      try {
+        await deps.ensureSessionSummary(sessionId);
+      } catch {
+        return;
+      }
+      if (isCancelled()) return;
+    }
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+    const mountResult = await waitForSidebarMounted(
+      readySource,
+      sessionId,
+      deps.mountTimeoutMs ?? 2000,
+      {
+        isCancelled,
+        subscribeCancel: deps.subscribeNavigation,
+      },
+    );
+    if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId || isCancelled()) {
+      return;
+    }
+  } else if (isCancelled()) {
+    return;
+  }
+
+  if (mode === "toggle" && sidebar.isExpanded?.() === true) {
+    sidebar.toggleExpanded?.();
+    return;
+  }
+
+  const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+  const hasContentTabs = existingTabs.some((tab) => tab.kind !== "guide");
+  if (mode === "toggle" && hasContentTabs && sidebar.toggleExpanded !== undefined) {
+    sidebar.toggleExpanded();
+    return;
+  }
+
+  const soleGuideTab =
+    existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
+  const directory =
+    room.remote !== undefined ? undefined : (deps.getSessionCwd(sessionId) ?? room.defaultCwd);
+  sidebar.openTabIn(sessionId, "files", {
+    ...(directory !== undefined ? { params: { directory } } : {}),
+    ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+  });
+}
+
+/**
+ * Open a Markdown file, video, image, directory link, or attachment from a Group Chat message:
  * - `external` / `reveal`: resolves the workspace path and calls `session/openWorkspacePath`.
- * - default (in-app): jumps to the member's native thread (preserving the return-to-group banner),
- *   waits for the right sidebar to mount that session, and opens either the Files tab (directories)
- *   or Document Preview (files, optionally scrolled to `line`).
+ * - default (in-app): when `selectGroupSidebarSession` is provided, stays inside Group Chat,
+ *   binds the right workspace sidebar to the target member session, and opens either the Files
+ *   tab (directories) or Document/Media/Image Preview (files, optionally scrolled to `line`).
+ *   Falls back to jumping to the member's native thread only when in-place sidebar binding is
+ *   unavailable.
  */
 export async function openGroupWorkspaceFile(
   deps: OpenGroupWorkspaceFileDeps,
@@ -120,10 +241,7 @@ export async function openGroupWorkspaceFile(
   if (room?.remote !== undefined && room.remote.filePreview !== true) {
     throw new Error("File preview is unavailable for this remote room.");
   }
-  const rawThreadId =
-    options?.threadId ??
-    room?.members.find((m) => m.status !== "removed")?.threadId ??
-    room?.members[0]?.threadId;
+  const rawThreadId = options?.threadId ?? resolveGroupWorkspaceSessionId(room, deps.getSessionCwd);
   if (!rawThreadId) {
     throw new Error("No group member session available to open this file.");
   }
@@ -157,8 +275,31 @@ export async function openGroupWorkspaceFile(
     throw new Error("Right sidebar is unavailable.");
   }
 
+  const startRoomId = room?.roomId;
+  const inPlace = deps.selectGroupSidebarSession !== undefined;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const isCancelled = (): boolean =>
+    Boolean(deps.isNavigationCancelled?.()) ||
+    (inPlace && startRoomId !== undefined && deps.getActiveRoom()?.roomId !== startRoomId);
+
   const statPromise = deps.workspaceFiles.stat(sessionId, path);
-  if (sidebar.mounted.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) {
+  if (inPlace) {
+    if (readySource.getSnapshot() !== sessionId) {
+      if (deps.ensureSessionSummary !== undefined) {
+        try {
+          await deps.ensureSessionSummary(sessionId);
+        } catch (error) {
+          void statPromise.catch(() => undefined);
+          throw error;
+        }
+        if (isCancelled()) {
+          void statPromise.catch(() => undefined);
+          return;
+        }
+      }
+      deps.selectGroupSidebarSession(startRoomId, sessionId);
+    }
+  } else if (readySource.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) {
     if (room !== undefined) {
       deps.jumpToMemberThread(room.roomId, rawThreadId);
     } else {
@@ -168,8 +309,8 @@ export async function openGroupWorkspaceFile(
 
   const [meta, mountResult] = await Promise.all([
     statPromise,
-    waitForSidebarMounted(sidebar.mounted, sessionId, deps.mountTimeoutMs ?? 2000, {
-      isCancelled: deps.isNavigationCancelled,
+    waitForSidebarMounted(readySource, sessionId, deps.mountTimeoutMs ?? 2000, {
+      isCancelled,
       subscribeCancel: deps.subscribeNavigation,
     }),
   ]);
@@ -177,7 +318,7 @@ export async function openGroupWorkspaceFile(
   if (mountResult === "timeout") {
     throw new GroupFileOpenTimeoutError();
   }
-  if (sidebar.mounted.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) return;
+  if (readySource.getSnapshot() !== sessionId || isCancelled()) return;
 
   if (
     !meta.ok &&
@@ -190,9 +331,10 @@ export async function openGroupWorkspaceFile(
     return;
   }
 
+  const effectiveCwd = options?.cwd ?? deps.getSessionCwd(sessionId) ?? cwd;
   sidebar.openResourceIn(
     sessionId,
-    fileAddressFor(sessionId, cwd, path),
+    fileAddressFor(sessionId, effectiveCwd, path),
     options?.line === undefined ? undefined : { params: { line: options.line } },
   );
 }

@@ -51,6 +51,9 @@ export const en = {
   "header.relayPausedBadge": "Relay paused",
   "header.settings": "Group settings",
   "header.workspace": "Workspace: {name}",
+  "header.workspaceButton": "Workspace",
+  "header.workspaceOpenTooltip": "Open workspace sidebar",
+  "header.workspaceCloseTooltip": "Collapse workspace sidebar",
   "memory.title": "Shared Room Memory",
   "memory.description":
     "Durable facts, goals, and handoff notes shared across all harnesses in this group. Automatically re-injected when updated or after context compaction.",
@@ -340,6 +343,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "header.relayPausedBadge": "接力已暂停",
   "header.settings": "群设置",
   "header.workspace": "工作区：{name}",
+  "header.workspaceButton": "工作区",
+  "header.workspaceOpenTooltip": "打开工作区侧边栏",
+  "header.workspaceCloseTooltip": "收起工作区侧边栏",
   "memory.title": "群聊共享记忆",
   "memory.description":
     "跨 Harness 共享的稳定决策、目标与交接状态。内容更新或成员发生上下文压缩后，系统会自动回注到下一轮群聊上下文。",

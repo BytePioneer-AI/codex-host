@@ -6,6 +6,7 @@
 import { createElement } from "react";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -27,7 +28,11 @@ import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "./roles/locales.ts";
 import { GroupStore } from "./groups/store.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
-import { openGroupWorkspaceFile } from "./groups/open-file.ts";
+import {
+  openGroupWorkspaceFile,
+  openGroupWorkspaceSidebar,
+  resolveGroupWorkspaceSessionId,
+} from "./groups/open-file.ts";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
 import {
@@ -760,14 +765,137 @@ export function apply(ctx: ClientContext): void {
     const loadSessionSummary = (sessionId: SessionId): Promise<void> =>
       scope.sessions.loadSummary(sessionId);
     const loadMoreSessions = (): Promise<void> => scope.sessions.loadMore();
+    const sidebarSessionByRoom = new Map<string, SessionId>();
+    const pendingSummaryLoads = new Map<SessionId, Promise<void>>();
+    const failedAutoSummaryLoads = new Set<SessionId>();
+    const groupSidebarSession = createSnapshotStore<SessionId | undefined>(undefined);
+    const workspaceSidebarExpanded = createSnapshotStore<boolean>(false);
+    const getActiveGroupRoom = () => {
+      const snap = groupStore.store.getSnapshot();
+      const activeId = snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
+      return activeId === null ? undefined : snap.rooms.find((r) => r.roomId === activeId);
+    };
+    const getSessionCwd = (sessionId: SessionId) =>
+      scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
+    const isSessionKnown = (sessionId: SessionId): boolean =>
+      scope.sessions.list.getSnapshot().byId[sessionId] !== undefined ||
+      scope.sessions.syncSummary?.(sessionId) === true;
+    const ensureSessionSummary = async (sessionId: SessionId): Promise<void> => {
+      if (isSessionKnown(sessionId)) {
+        failedAutoSummaryLoads.delete(sessionId);
+        return;
+      }
+      let pending = pendingSummaryLoads.get(sessionId);
+      if (pending === undefined) {
+        pending = scope.sessions.loadSummary(sessionId).finally(() => {
+          if (pendingSummaryLoads.get(sessionId) === pending) {
+            pendingSummaryLoads.delete(sessionId);
+          }
+        });
+        pendingSummaryLoads.set(sessionId, pending);
+      }
+      await pending;
+      if (isSessionKnown(sessionId)) {
+        failedAutoSummaryLoads.delete(sessionId);
+      }
+    };
+    const syncGroupSidebarSession = (): void => {
+      const room = getActiveGroupRoom();
+      const preferred = room === undefined ? undefined : sidebarSessionByRoom.get(room.roomId);
+      const candidate = resolveGroupWorkspaceSessionId(room, getSessionCwd, preferred);
+      if (room !== undefined && preferred !== undefined && candidate !== preferred) {
+        sidebarSessionByRoom.delete(room.roomId);
+      }
+      let next: SessionId | undefined;
+      if (candidate !== undefined) {
+        if (isSessionKnown(candidate)) {
+          failedAutoSummaryLoads.delete(candidate);
+          next = candidate;
+        } else if (
+          scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID &&
+          !failedAutoSummaryLoads.has(candidate) &&
+          !pendingSummaryLoads.has(candidate)
+        ) {
+          void ensureSessionSummary(candidate)
+            .then(() => {
+              if (!isSessionKnown(candidate)) {
+                failedAutoSummaryLoads.add(candidate);
+              }
+              syncGroupSidebarSession();
+            })
+            .catch(() => {
+              failedAutoSummaryLoads.add(candidate);
+            });
+        }
+      }
+      if (groupSidebarSession.getSnapshot() !== next) {
+        groupSidebarSession.set(next);
+      }
+    };
+    scope.effect(() => {
+      const unsubGroups = groupStore.store.subscribe(syncGroupSidebarSession);
+      const unsubSessions = scope.sessions.list.subscribe(syncGroupSidebarSession);
+      const unsubPanel = scope.layout.panelInfo.subscribe(syncGroupSidebarSession);
+      syncGroupSidebarSession();
+      return () => {
+        unsubGroups();
+        unsubSessions();
+        unsubPanel();
+        sidebarSessionByRoom.clear();
+        pendingSummaryLoads.clear();
+        failedAutoSummaryLoads.clear();
+        groupSidebarSession.set(undefined);
+      };
+    }, "ui-codexhost: sync group right sidebar backing session");
+    scope.inject(["sidebarRight"], (rightScope) => {
+      rightScope.effect(
+        () =>
+          rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
+        "ui-codexhost: bind group chat right sidebar",
+      );
+      rightScope.effect(() => {
+        const syncExpanded = (): void => {
+          const next =
+            scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID &&
+            rightScope.sidebarRight.expanded.getSnapshot();
+          if (workspaceSidebarExpanded.getSnapshot() !== next) {
+            workspaceSidebarExpanded.set(next);
+          }
+        };
+        const unsubExpanded = rightScope.sidebarRight.expanded.subscribe(syncExpanded);
+        const unsubPanel = scope.layout.panelInfo.subscribe(syncExpanded);
+        syncExpanded();
+        return () => {
+          unsubExpanded();
+          unsubPanel();
+          workspaceSidebarExpanded.set(false);
+        };
+      }, "ui-codexhost: mirror group right sidebar expansion");
+    });
+
+    const subscribeGroupNavigation = (listener: () => void): (() => void) => {
+      const unsubPanel = scope.layout.panelInfo.subscribe(listener);
+      const unsubGroup = groupStore.store.subscribe(listener);
+      return () => {
+        unsubPanel();
+        unsubGroup();
+      };
+    };
+    const selectGroupSidebarSession = (roomId: string | undefined, sessionId: SessionId): void => {
+      if (roomId !== undefined) sidebarSessionByRoom.set(roomId, sessionId);
+      syncGroupSidebarSession();
+    };
+    const isGroupSidebarCancelled = (): boolean =>
+      scope.layout.panelInfo.getSnapshot().activePanelId !== GROUP_CHAT_PANEL_ID;
+
     const openGroupFile: NonNullable<GroupChatPageFace["openFile"]> = (path, options) =>
       openGroupWorkspaceFile(
         {
-          getActiveRoom: () => {
-            const snap = groupStore.store.getSnapshot();
-            return snap.rooms.find((r) => r.roomId === snap.activeRoomId);
-          },
-          getSessionCwd: (sessionId) => scope.sessions.list.getSnapshot().byId[sessionId]?.cwd,
+          getActiveRoom: getActiveGroupRoom,
+          getSessionCwd,
+          ensureSessionSummary,
+          selectGroupSidebarSession,
+          getCurrentSidebarSessionId: (roomId) => sidebarSessionByRoom.get(roomId),
           jumpToMemberThread: (roomId, threadId) => {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
@@ -778,11 +906,25 @@ export function apply(ctx: ClientContext): void {
           workspaceFiles: scope.remote.workspaceFiles,
           openWorkspacePath: scope.remote.session.openWorkspacePath,
           getSidebarRight: () => scope.get("sidebarRight"),
-          isNavigationCancelled: () => scope.layout.panelInfo.getSnapshot().activePanelId !== null,
-          subscribeNavigation: (listener) => scope.layout.panelInfo.subscribe(listener),
+          isNavigationCancelled: isGroupSidebarCancelled,
+          subscribeNavigation: subscribeGroupNavigation,
         },
         path,
         options,
+      );
+    const openGroupWorkspace: NonNullable<GroupChatPageFace["openWorkspaceSidebar"]> = (mode) =>
+      openGroupWorkspaceSidebar(
+        {
+          getActiveRoom: getActiveGroupRoom,
+          getSessionCwd,
+          ensureSessionSummary,
+          selectGroupSidebarSession,
+          getCurrentSidebarSessionId: (roomId) => sidebarSessionByRoom.get(roomId),
+          getSidebarRight: () => scope.get("sidebarRight"),
+          isNavigationCancelled: isGroupSidebarCancelled,
+          subscribeNavigation: subscribeGroupNavigation,
+        },
+        mode,
       );
 
     scope.slots.inject("main", () =>
@@ -807,6 +949,8 @@ export function apply(ctx: ClientContext): void {
             loadMoreSessions,
             supportsMemberSidebarVisibility: true,
             openFile: openGroupFile,
+            workspaceSidebarExpanded,
+            openWorkspaceSidebar: openGroupWorkspace,
           }),
         },
         GroupChatPage,

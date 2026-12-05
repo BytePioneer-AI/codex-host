@@ -233,6 +233,10 @@ export async function openGroupWorkspaceSidebar(
     }
   } else if (isCancelled()) {
     return;
+  } else {
+    // Persist the explicit room -> session choice even when already ready so a late
+    // summary arrival for another member cannot hijack the sidebar via list subscriptions.
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
   }
 
   if (mode === "toggle" && sidebar.isExpanded?.() === true) {
@@ -351,6 +355,10 @@ export async function openGroupWorkspaceFile(
         }
       }
       deps.selectGroupSidebarSession(startRoomId, sessionId);
+    } else {
+      // Always record the explicit target session even when already ready so late
+      // session-list updates for another member cannot overwrite the active preview.
+      deps.selectGroupSidebarSession(startRoomId, sessionId);
     }
   } else if (readySource.getSnapshot() !== sessionId || deps.isNavigationCancelled?.()) {
     if (room !== undefined) {
@@ -384,10 +392,11 @@ export async function openGroupWorkspaceFile(
     return;
   }
 
-  const effectiveCwd = options?.cwd ?? deps.getSessionCwd(sessionId) ?? cwd;
+  // Only strip an absolute path against the target session's own known cwd; never use a
+  // pre-hydration room fallback cwd, which would mis-relativize nested worktree paths.
   sidebar.openResourceIn(
     sessionId,
-    fileAddressFor(sessionId, effectiveCwd, path),
+    fileAddressFor(sessionId, deps.getSessionCwd(sessionId), path),
     options?.line === undefined ? undefined : { params: { line: options.line } },
   );
 }

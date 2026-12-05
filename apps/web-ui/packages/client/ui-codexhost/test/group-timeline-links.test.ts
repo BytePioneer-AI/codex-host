@@ -1257,6 +1257,123 @@ describe("openGroupWorkspaceFile", () => {
     await openA;
     expect(selected).toEqual([memberB]);
     expect(openResourceIn).toHaveBeenCalledTimes(1);
+
+    // Even when B is already ready, opening B's file or toggling the sidebar still persists B
+    // via selectGroupSidebarSession so a late summary for another member cannot hijack the room.
+    selected.length = 0;
+    await openGroupWorkspaceFile(baseDeps, "b2.md", { threadId: memberB });
+    expect(selected).toEqual([memberB]);
+
+    selected.length = 0;
+    await openGroupWorkspaceSidebar(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: (id) => cwds[id],
+        selectGroupSidebarSession: (_roomId, target) => {
+          selected.push(target);
+        },
+        getCurrentSidebarSessionId: () => memberB,
+        getSidebarRight: () => ({
+          mounted,
+          ready,
+          openTabIn: vi.fn(),
+          openResourceIn,
+          isExpanded: () => false,
+          toggleExpanded: vi.fn(),
+          tabsIn: () => [],
+        }),
+        isNavigationCancelled: () => false,
+      },
+      "toggle",
+    );
+    expect(selected).toEqual([memberB]);
+  });
+
+  it("relativizes absolute paths only against the target session's hydrated cwd, never a stale fallback options.cwd", async () => {
+    const wtSession = "thread-nested-wt" as SessionId;
+    const room = makeRoom({
+      defaultCwd: "/repo",
+      members: [
+        {
+          memberId: "m-wt",
+          threadId: wtSession,
+          handle: "wt",
+          displayName: "Worktree",
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: false,
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    });
+    const cwds: Record<string, string | undefined> = {};
+    const mounted = createSnapshotStore<SessionId | undefined>(undefined);
+    const ready = createSnapshotStore<SessionId | undefined>(undefined);
+    const openResourceIn = vi.fn();
+
+    // 1. After ensureSessionSummary hydrates /repo/wt, absolute /repo/wt/preview.png resolves
+    //    to preview.png (NOT wt/preview.png from the pre-hydration fallback options.cwd "/repo").
+    await openGroupWorkspaceFile(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: (id) => cwds[id],
+        ensureSessionSummary: async (target) => {
+          cwds[target] = "/repo/wt";
+        },
+        selectGroupSidebarSession: (_roomId, target) => {
+          mounted.set(target);
+          ready.set(target);
+        },
+        jumpToMemberThread: vi.fn(),
+        openNativeThread: vi.fn(),
+        workspaceFiles: {
+          stat: async () => regularFile("/repo/wt/preview.png"),
+        },
+        openWorkspacePath: vi.fn(),
+        getSidebarRight: () => ({ mounted, ready, openTabIn: vi.fn(), openResourceIn }),
+        isNavigationCancelled: () => false,
+      },
+      "/repo/wt/preview.png",
+      { threadId: wtSession, cwd: "/repo" },
+    );
+    expect(openResourceIn).toHaveBeenLastCalledWith(
+      wtSession,
+      `dsh-resource://file/session/${wtSession}/preview.png`,
+      undefined,
+    );
+
+    // 2. When target session cwd remains unknown, absolute paths are preserved intact instead of
+    //    being stripped against a stale fallback options.cwd.
+    cwds[wtSession] = undefined;
+    await openGroupWorkspaceFile(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: (id) => cwds[id],
+        selectGroupSidebarSession: (_roomId, target) => {
+          mounted.set(target);
+          ready.set(target);
+        },
+        jumpToMemberThread: vi.fn(),
+        openNativeThread: vi.fn(),
+        workspaceFiles: {
+          stat: async () => regularFile("/repo/wt/preview.png"),
+        },
+        openWorkspacePath: vi.fn(),
+        getSidebarRight: () => ({ mounted, ready, openTabIn: vi.fn(), openResourceIn }),
+        isNavigationCancelled: () => false,
+      },
+      "/repo/wt/preview.png",
+      { threadId: wtSession, cwd: "/repo" },
+    );
+    expect(openResourceIn).toHaveBeenLastCalledWith(
+      wtSession,
+      `dsh-resource://file/session/${wtSession}//repo/wt/preview.png`,
+      undefined,
+    );
   });
 
   it("throws GroupSidebarUnavailableError when right sidebar service is unavailable", async () => {

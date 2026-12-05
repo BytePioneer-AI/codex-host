@@ -322,6 +322,19 @@
   width: 10px;
 }
 
+/* Anchored controls keep their placement and keyboard navigation, including
+ * menus portaled outside the phone frame. Leave the bottom sheets to phoneList. */
+:global(html[data-ios-vv]:has([data-cx-region="app"][data-phone])) .list:not(.phoneList) {
+  border-radius: 20px;
+}
+
+:global(html[data-ios-vv]:has([data-cx-region="app"][data-phone])) .list:not(.phoneList) .item {
+  min-height: 46px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  font-size: 17px;
+}
+
 /* Only menus explicitly projected into the phone sidebar use this layout. */
 .phoneList.phoneList {
   /* Keep MenuSurface’s absolute material inside the action group. */

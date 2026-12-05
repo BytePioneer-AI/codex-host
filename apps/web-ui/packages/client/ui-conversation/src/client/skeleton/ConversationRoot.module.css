@@ -1046,7 +1046,7 @@ button.crumb:hover {
   .root[data-phase="active"]:has(:global([data-slot="conversation.header.shortcuts"]) nav) {
   --dsh-phone-header-height: calc(env(safe-area-inset-top) + 44px);
 }
-:global(html[data-ios-keyboard]) .header :global([data-slot="conversation.header.shortcuts"]) {
+:global(html[data-ios-keyboard]) .header :global([data-slot="conversation.header.shortcuts"]) nav {
   display: none;
 }
 /* Overlay views (trajectory and the like) expect the seat to cover the bottom

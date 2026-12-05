@@ -106,6 +106,26 @@
   }
 }
 
+/* Scrolling messages behind the floating tabs should not recompute a blur per tab. */
+:global(html[data-ios-vv]) .shortcut {
+  border-radius: 999px;
+}
+
+:global(html[data-ios-vv]) .shortcut::before {
+  background: var(--dsw-alias-bg-layer-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:global(html[data-ios-vv]) .shortcut[data-active]::before {
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+:global(html[data-ios-vv]) .close {
+  flex-basis: 44px;
+  width: 44px;
+}
+
 .select:focus-visible,
 .close:focus-visible {
   outline: none;

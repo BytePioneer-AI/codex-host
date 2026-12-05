@@ -71,6 +71,7 @@ export interface GitDiffViewProps {
   readonly onForceLoad?: () => void;
   readonly onSendCommentToChat?: (comment: GitDiffCommentPayload) => void;
   readonly onBack?: () => void;
+  readonly compactHeader?: boolean;
   readonly labels?: Partial<GitDiffViewLabels>;
 }
 

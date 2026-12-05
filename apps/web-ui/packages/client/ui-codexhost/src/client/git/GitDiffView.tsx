@@ -796,6 +796,7 @@ export function GitDiffView({
   onForceLoad,
   onSendCommentToChat,
   onBack,
+  compactHeader = false,
   labels: labelOverrides,
 }: GitDiffViewProps): ReactNode {
   const modeSwitchId = useId();
@@ -1149,7 +1150,7 @@ export function GitDiffView({
     const showHunkNav = !loading && !error && !diff.binary && !diff.tooLarge && totalChanges > 0;
 
     return (
-      <header className={css.header}>
+      <header className={compactHeader ? `${css.header} ${css.headerCompact}` : css.header}>
         <div className={css.headerLeft}>
           {onBack !== undefined && (
             <button type="button" className={css.backButton} onClick={onBack}>
@@ -1157,7 +1158,7 @@ export function GitDiffView({
               <span>{labels.back}</span>
             </button>
           )}
-          <FileTypeIcon path={diff.path} size={16} className={css.fileIcon} />
+          {!compactHeader && <FileTypeIcon path={diff.path} size={16} className={css.fileIcon} />}
           <div
             className={css.pathWrap}
             title={isRenamed ? `${diff.originalPath} → ${diff.path}` : diff.path}
@@ -1177,10 +1178,12 @@ export function GitDiffView({
               </>
             )}
           </div>
-          <span className={css.statusBadge} data-status={diff.status}>
-            {statusLetter(diff.status, labels)}
-          </span>
-          <span className={css.scopePill}>
+          {!compactHeader && (
+            <span className={css.statusBadge} data-status={diff.status}>
+              {statusLetter(diff.status, labels)}
+            </span>
+          )}
+          <span className={css.scopeText}>
             {formatScopeLabel(diff.scope, diff.commitSha, labels)}
           </span>
         </div>

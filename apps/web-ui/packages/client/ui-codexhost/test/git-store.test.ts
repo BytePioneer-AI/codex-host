@@ -192,4 +192,20 @@ describe("GitWorkbenchStore", () => {
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
     expect(store2.getPreferences().diffMode).toBe("split");
   });
+
+  it("defaults fileViewMode to flat and persists tree mode selection", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        map.set(key, value);
+      },
+    };
+    const store1 = new GitWorkbenchStore({ api: createFakeApi(), storage });
+    expect(store1.getPreferences().fileViewMode).toBe("flat");
+    store1.setFileViewMode("tree");
+
+    const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
+    expect(store2.getPreferences().fileViewMode).toBe("tree");
+  });
 });

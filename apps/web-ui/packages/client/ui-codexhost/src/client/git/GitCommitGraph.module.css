@@ -1,5 +1,4 @@
 .root {
-  container-type: inline-size;
   --git-graph-c0: #2563eb;
   --git-graph-c1: #059669;
   --git-graph-c2: #d97706;
@@ -15,13 +14,12 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--dsw-alias-bg-base);
+  background: transparent;
   color: var(--dsw-alias-label-primary);
   overflow: auto;
 }
 
 :global(body[data-ds-dark-theme]) .root {
-  container-type: inline-size;
   --git-graph-c0: #60a5fa;
   --git-graph-c1: #34d399;
   --git-graph-c2: #fbbf24;
@@ -36,10 +34,10 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 4px 0 12px;
+  padding: 4px 0 14px;
 }
 
-/* ── Compact Single-Line Commit Row (30px) ───────────────────────────────── */
+/* ── Compact Single-Line Commit Row (29px) ───────────────────────────────── */
 
 .commitGroup {
   display: flex;
@@ -51,7 +49,7 @@
   display: flex;
   align-items: center;
   width: 100%;
-  height: 30px;
+  height: 29px;
   padding: 0 10px 0 0;
   border: 0;
   background: transparent;
@@ -67,7 +65,7 @@
 }
 
 .commitRow[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
 }
 
 .commitRow:focus-visible {
@@ -79,7 +77,7 @@
   flex: none;
   display: flex;
   align-items: stretch;
-  height: 30px;
+  height: 29px;
   overflow: visible;
 }
 
@@ -101,7 +99,7 @@
 .subject {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 450;
   color: var(--dsw-alias-label-primary);
   overflow: hidden;
@@ -114,13 +112,13 @@
 }
 
 .commitRight {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
   min-width: 0;
-  max-width: 48%;
+  max-width: 60%;
 }
 
 .refs {
@@ -135,9 +133,8 @@
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
   height: 17px;
   padding: 0 7px;
   border-radius: 999px;
@@ -149,7 +146,7 @@
 
 .refPillText {
   display: block;
-  max-width: 108px;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -161,26 +158,23 @@
 }
 
 .refPill[data-kind="branch"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 13%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
   color: var(--dsw-alias-file-diff-added-marker);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 28%, transparent);
 }
 
 .refPill[data-kind="remote"] {
-  background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 11%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   color: var(--dsw-alias-label-secondary);
-  border: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .refPill[data-kind="tag"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 15%, transparent);
   color: var(--dsw-alias-state-warn-label);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent);
 }
 
 .refOverflow {
   flex: 0 0 auto;
-  padding: 0 4px;
+  padding: 0 5px;
   height: 16px;
   display: inline-flex;
   align-items: center;
@@ -200,13 +194,7 @@
   white-space: nowrap;
 }
 
-@container (max-width: 340px) {
-  .time {
-    display: none;
-  }
-}
-
-/* ── Expanded Commit Details ─────────────────────────────────────────────── */
+/* ── Seamless Cardless Expanded Commit Details ───────────────────────────── */
 
 .detailWrap {
   display: flex;
@@ -220,53 +208,35 @@
   align-items: stretch;
 }
 
-.detailCard {
-  flex: 1;
+.detailFlow {
+  flex: 1 1 auto;
   min-width: 0;
-  margin: 3px 10px 7px 3px;
-  padding: 10px 11px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1);
+  padding: 2px 8px 6px 2px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 2px;
 }
 
-.detailHeader {
+.detailMetaRow {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.detailSubject {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--dsw-alias-label-primary);
-  word-break: break-word;
-}
-
-.detailRefs {
-  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-}
-
-.detailRefs .refPillText {
-  max-width: 220px;
+  min-height: 22px;
+  padding: 0 4px 2px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .copyShaBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  gap: 3px;
+  height: 20px;
+  padding: 0 5px;
+  margin-left: -4px;
+  border: none;
   border-radius: 5px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
@@ -283,32 +253,17 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.copyShaBtn:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 1px;
+.metaDot {
+  opacity: 0.45;
 }
 
-.detailBody {
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--dsw-alias-bg-base);
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  font-family: var(--ds-font-family-code);
-  font-size: 11.5px;
-  line-height: 1.5;
+.metaAuthor {
   color: var(--dsw-alias-label-secondary);
-  white-space: pre-wrap;
-  word-break: break-word;
+  font-weight: 500;
 }
 
-.detailMetaLine {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 9px;
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
+.metaDate {
+  font-variant-numeric: tabular-nums;
 }
 
 .mergeTag {
@@ -316,6 +271,7 @@
   align-items: center;
   height: 16px;
   padding: 0 5px;
+  margin-left: 2px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
   color: var(--dsw-alias-state-business-primary);
@@ -323,19 +279,19 @@
   font-weight: 600;
 }
 
-.filesSection {
+.detailBody {
+  margin: 0 4px 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.filesList {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-top: 5px;
-  border-top: 0.5px solid var(--dsw-alias-border-l3);
-}
-
-.filesHeading {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-tertiary);
-  padding: 2px 4px 4px;
 }
 
 .fileRow {
@@ -346,11 +302,11 @@
   height: 26px;
   padding: 0 6px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   font-family: var(--dsw-font-family);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
   transition: background-color 100ms ease;
@@ -361,7 +317,7 @@
 }
 
 .fileRow[aria-current="true"] {
-  background: var(--dsw-alias-interactive-bg-active);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -379,20 +335,24 @@
   min-width: 0;
   display: flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 6px;
   overflow: hidden;
 }
 
 .fileName {
   flex-shrink: 0;
-  font-weight: 500;
+  font-weight: 450;
   color: var(--dsw-alias-label-primary);
   white-space: nowrap;
 }
 
+.fileRow[aria-current="true"] .fileName {
+  font-weight: 500;
+}
+
 .fileDir {
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -406,6 +366,7 @@
   font-family: var(--ds-font-family-code);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
+  opacity: 0.65;
 }
 
 .statAdd {
@@ -421,41 +382,35 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
+  width: 15px;
   font-family: var(--ds-font-family-code);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 
 .fileStatusBadge[data-status="added"],
 .fileStatusBadge[data-status="untracked"] {
   color: var(--dsw-alias-file-diff-added-marker);
-  background: color-mix(in srgb, var(--dsw-alias-file-diff-added-marker) 13%, transparent);
 }
 
 .fileStatusBadge[data-status="modified"] {
-  color: var(--dsw-alias-state-warn-label);
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
 }
 
 .fileStatusBadge[data-status="deleted"],
 .fileStatusBadge[data-status="conflicted"] {
   color: var(--dsw-alias-file-diff-deleted-marker);
-  background: color-mix(in srgb, var(--dsw-alias-file-diff-deleted-marker) 13%, transparent);
 }
 
 .fileStatusBadge[data-status="renamed"],
 .fileStatusBadge[data-status="copied"] {
   color: var(--dsw-alias-state-business-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
 }
 
 .detailHint {
   margin: 0;
-  padding: 6px 4px;
-  font-size: 12px;
+  padding: 4px 6px;
+  font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -465,6 +420,31 @@
   display: flex;
   justify-content: center;
   padding: 8px 12px 14px;
+}
+
+.loadMoreBtn {
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.loadMoreBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .stateBox {
@@ -482,13 +462,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   margin-bottom: 4px;
-  border-radius: 12px;
+  border-radius: 10px;
   color: var(--dsw-alias-label-secondary);
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
-  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
 .stateTitle {
@@ -500,7 +479,7 @@
 
 .stateDesc {
   margin: 0;
-  max-width: 248px;
+  max-width: 244px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--dsw-alias-label-tertiary);

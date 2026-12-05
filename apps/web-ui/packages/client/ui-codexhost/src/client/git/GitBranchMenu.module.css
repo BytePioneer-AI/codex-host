@@ -73,9 +73,9 @@
   max-height: 380px;
   overflow: hidden;
   background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
-  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.16));
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
+  border-radius: 8px;
+  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.14));
   backdrop-filter: var(--dsw-menu-backdrop-filter, none);
 }
 
@@ -101,14 +101,16 @@
   box-sizing: border-box;
   width: 100%;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 9px;
   color: var(--dsw-alias-label-primary);
   font-size: 12px;
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-base));
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5.5%, transparent);
+  border: none;
   border-radius: 6px;
   outline: none;
-  transition: border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .searchInput {
@@ -117,7 +119,14 @@
 
 .searchInput:focus,
 .createInput:focus {
-  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .searchInput:focus,
+:global(body[data-ds-dark-theme]) .createInput:focus {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, var(--dsw-alias-bg-base));
 }
 
 .searchClear {

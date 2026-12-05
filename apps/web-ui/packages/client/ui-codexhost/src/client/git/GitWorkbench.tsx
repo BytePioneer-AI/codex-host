@@ -795,6 +795,7 @@ export function GitWorkbench({
         onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
         onSendCommentToChat={handleSendCommentToChat}
         onBack={isWide ? undefined : () => setMobileShowingDiff(false)}
+        compactHeader={isWide && openTabs.length > 0}
         labels={diffLabels}
       />
     </div>

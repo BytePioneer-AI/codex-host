@@ -1,10 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Button,
-  FileTypeIcon,
-  relativeTime,
-  writeClipboard,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { FileTypeIcon, relativeTime, writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   computeGitGraphLayout,
   GRAPH_COLOR_COUNT,
@@ -23,7 +18,7 @@ import type {
 } from "./git-types.ts";
 import css from "./GitCommitGraph.module.css";
 
-const ROW_HEIGHT = 30;
+const ROW_HEIGHT = 29;
 const MID_Y = ROW_HEIGHT / 2;
 const LANE_SPACING = 12;
 const PAD_X = 11;
@@ -210,7 +205,7 @@ function renderSegment(segment: GraphSegment, index: number): ReactNode {
   }
 }
 
-/* ── Continuation SVG Rail for Expanded Commit Details ───────────────────── */
+/* ── Continuation SVG Rail for Seamless Expanded Commit Flow ─────────────── */
 
 interface ContinuationRailProps {
   readonly width: number;
@@ -250,9 +245,9 @@ const ContinuationRail = memo(function ContinuationRail({
   );
 });
 
-/* ── Expanded Commit Detail Drawer ───────────────────────────────────────── */
+/* ── Seamless Cardless Expanded Commit Details ───────────────────────────── */
 
-interface CommitDetailDrawerProps {
+interface CommitDetailFlowProps {
   readonly row: GraphCommitRow;
   readonly railWidth: number;
   readonly details: WebGitCommitFilesResult | undefined;
@@ -262,7 +257,7 @@ interface CommitDetailDrawerProps {
   readonly onSelectFile: (sha: string, file: GitFileEntry) => void;
 }
 
-const CommitDetailDrawer = memo(function CommitDetailDrawer({
+const CommitDetailFlow = memo(function CommitDetailFlow({
   row,
   railWidth,
   details,
@@ -270,7 +265,7 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
   selectedFilePath,
   labels,
   onSelectFile,
-}: CommitDetailDrawerProps): ReactNode {
+}: CommitDetailFlowProps): ReactNode {
   const { commit } = row;
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -293,104 +288,83 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
 
   const fullBody = (details?.body ?? commit.body ?? "").trim();
   const files = details?.files ?? [];
-  const allRefs = useMemo(() => normalizeDisplayRefs(commit.refs), [commit.refs]);
 
   return (
     <div className={css.detailWrap}>
       <ContinuationRail width={railWidth} lanes={row.outgoingLanes} />
-      <div className={css.detailCard}>
-        <div className={css.detailHeader}>
-          <p className={css.detailSubject}>{details?.subject ?? commit.subject}</p>
+      <div className={css.detailFlow}>
+        <div className={css.detailMetaRow}>
           <button
             type="button"
             className={css.copyShaBtn}
             onClick={handleCopySha}
             title={copied ? labels.copiedSha : labels.copySha}
           >
-            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+            {copied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
             <span>{copied ? labels.copiedSha : commit.shortSha}</span>
           </button>
-        </div>
-
-        {allRefs.length > 0 && (
-          <div className={css.detailRefs}>
-            {allRefs.map((ref) => (
-              <span
-                key={`detail:${ref.kind}:${ref.name}`}
-                className={css.refPill}
-                data-kind={ref.kind}
-                title={ref.name}
-              >
-                <span className={css.refPillText}>
-                  {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-
-        <div className={css.detailMetaLine}>
-          <span>{commit.authorName}</span>
-          {commit.authorEmail && <span>&lt;{commit.authorEmail}&gt;</span>}
-          <span>{formatFullDate(commit.authoredAt)}</span>
+          <span className={css.metaDot} aria-hidden="true">
+            ·
+          </span>
+          <span className={css.metaAuthor}>{commit.authorName}</span>
+          <span className={css.metaDot} aria-hidden="true">
+            ·
+          </span>
+          <span className={css.metaDate}>{formatFullDate(commit.authoredAt)}</span>
           {row.isMerge && <span className={css.mergeTag}>{labels.mergeCommit}</span>}
         </div>
 
-        {fullBody.length > 0 && <pre className={css.detailBody}>{fullBody}</pre>}
+        {fullBody.length > 0 && <p className={css.detailBody}>{fullBody}</p>}
 
-        <div className={css.filesSection}>
+        <div className={css.filesList}>
           {loadingFiles ? (
             <p className={css.detailHint}>{labels.loadingFiles}</p>
           ) : details === undefined || files.length === 0 ? (
             <p className={css.detailHint}>{labels.noChangedFiles}</p>
           ) : (
-            <>
-              <div className={css.filesHeading}>{labels.filesChanged(files.length)}</div>
-              {files.map((file) => {
-                const isSelected = selectedFilePath === file.path;
-                const { name, dir } = splitFilePath(file.path);
-                const isRenamed =
-                  file.originalPath !== undefined && file.originalPath !== file.path;
-                const displayTitle = isRenamed ? `${file.originalPath} → ${file.path}` : file.path;
+            files.map((file) => {
+              const isSelected = selectedFilePath === file.path;
+              const { name, dir } = splitFilePath(file.path);
+              const isRenamed = file.originalPath !== undefined && file.originalPath !== file.path;
+              const displayTitle = isRenamed ? `${file.originalPath} → ${file.path}` : file.path;
 
-                return (
-                  <button
-                    key={`${file.status}:${file.path}`}
-                    type="button"
-                    className={css.fileRow}
-                    aria-current={isSelected ? "true" : undefined}
-                    title={displayTitle}
-                    onClick={() => {
-                      onSelectFile(commit.sha, file);
-                    }}
-                  >
-                    <FileTypeIcon path={file.path} size={15} className={css.fileIcon} />
-                    <span className={css.filePathWrap}>
-                      <span className={css.fileName}>{name}</span>
-                      {(isRenamed || dir) && (
-                        <span className={css.fileDir}>
-                          {isRenamed ? `${file.originalPath} → ${dir || "."}` : dir}
-                        </span>
-                      )}
-                    </span>
-                    {!file.binary &&
-                      (file.additions !== undefined || file.deletions !== undefined) && (
-                        <span className={css.fileStats}>
-                          {file.additions !== undefined && file.additions > 0 && (
-                            <span className={css.statAdd}>+{file.additions}</span>
-                          )}
-                          {file.deletions !== undefined && file.deletions > 0 && (
-                            <span className={css.statDel}>-{file.deletions}</span>
-                          )}
-                        </span>
-                      )}
-                    <span className={css.fileStatusBadge} data-status={file.status}>
-                      {STATUS_BADGE[file.status]}
-                    </span>
-                  </button>
-                );
-              })}
-            </>
+              return (
+                <button
+                  key={`${file.status}:${file.path}`}
+                  type="button"
+                  className={css.fileRow}
+                  aria-current={isSelected ? "true" : undefined}
+                  title={displayTitle}
+                  onClick={() => {
+                    onSelectFile(commit.sha, file);
+                  }}
+                >
+                  <FileTypeIcon path={file.path} size={15} className={css.fileIcon} />
+                  <span className={css.filePathWrap}>
+                    <span className={css.fileName}>{name}</span>
+                    {(isRenamed || dir) && (
+                      <span className={css.fileDir}>
+                        {isRenamed ? `${file.originalPath} → ${dir || "."}` : dir}
+                      </span>
+                    )}
+                  </span>
+                  {!file.binary &&
+                    (file.additions !== undefined || file.deletions !== undefined) && (
+                      <span className={css.fileStats}>
+                        {file.additions !== undefined && file.additions > 0 && (
+                          <span className={css.statAdd}>+{file.additions}</span>
+                        )}
+                        {file.deletions !== undefined && file.deletions > 0 && (
+                          <span className={css.statDel}>-{file.deletions}</span>
+                        )}
+                      </span>
+                    )}
+                  <span className={css.fileStatusBadge} data-status={file.status}>
+                    {STATUS_BADGE[file.status]}
+                  </span>
+                </button>
+              );
+            })
           )}
         </div>
       </div>
@@ -398,7 +372,7 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
   );
 });
 
-/* ── Single Compact Commit Graph Row (30px) ──────────────────────────────── */
+/* ── Single Compact Commit Graph Row (29px) ──────────────────────────────── */
 
 interface CommitGraphRowItemProps {
   readonly row: GraphCommitRow;
@@ -449,36 +423,41 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
           {row.segments.map(renderSegment)}
           {row.isHead ? (
             <>
-              <circle cx={cx} cy={MID_Y} r={5.8} fill={dotColor} fillOpacity={0.22} />
+              <circle cx={cx} cy={MID_Y} r={5.6} fill={dotColor} fillOpacity={0.22} />
               <circle
                 cx={cx}
                 cy={MID_Y}
-                r={3.7}
+                r={3.6}
                 fill={dotColor}
-                stroke="var(--dsw-alias-bg-base)"
+                stroke="var(--git-sidebar-bg, var(--dsw-alias-bg-base))"
                 strokeWidth={1.3}
               />
-              <circle cx={cx} cy={MID_Y} r={1.35} fill="var(--dsw-alias-bg-base)" />
+              <circle
+                cx={cx}
+                cy={MID_Y}
+                r={1.3}
+                fill="var(--git-sidebar-bg, var(--dsw-alias-bg-base))"
+              />
             </>
           ) : row.isMerge ? (
             <>
               <circle
                 cx={cx}
                 cy={MID_Y}
-                r={4.1}
-                fill="var(--dsw-alias-bg-base)"
+                r={4}
+                fill="var(--git-sidebar-bg, var(--dsw-alias-bg-base))"
                 stroke={dotColor}
                 strokeWidth={1.75}
               />
-              <circle cx={cx} cy={MID_Y} r={1.55} fill={dotColor} />
+              <circle cx={cx} cy={MID_Y} r={1.5} fill={dotColor} />
             </>
           ) : (
             <circle
               cx={cx}
               cy={MID_Y}
-              r={3.2}
+              r={3.1}
               fill={dotColor}
-              stroke="var(--dsw-alias-bg-base)"
+              stroke="var(--git-sidebar-bg, var(--dsw-alias-bg-base))"
               strokeWidth={1.25}
             />
           )}
@@ -599,7 +578,7 @@ export function GitCommitGraph({
                 onToggle={onToggleCommit}
               />
               {isExpanded && (
-                <CommitDetailDrawer
+                <CommitDetailFlow
                   row={row}
                   railWidth={railWidth}
                   details={commitFilesBySha[sha]}
@@ -618,9 +597,14 @@ export function GitCommitGraph({
 
       {hasMore && (
         <div className={css.footer}>
-          <Button variant="outline" size="sm" disabled={loadingMore} onClick={onLoadMore}>
+          <button
+            type="button"
+            className={css.loadMoreBtn}
+            disabled={loadingMore}
+            onClick={onLoadMore}
+          >
             {loadingMore ? labels.loadingMore : labels.loadMore}
-          </Button>
+          </button>
         </div>
       )}
     </section>

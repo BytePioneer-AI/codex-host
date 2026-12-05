@@ -61,8 +61,8 @@ export interface GitSourceControlProps {
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform ?? "");
 const COMMIT_SHORTCUT_LABEL = isMac ? "⌘↵" : "Ctrl+↵";
-const MIN_COMMIT_TEXTAREA_HEIGHT = 54;
-const MAX_COMMIT_TEXTAREA_HEIGHT = 116;
+const MIN_COMMIT_TEXTAREA_HEIGHT = 32;
+const MAX_COMMIT_TEXTAREA_HEIGHT = 112;
 
 interface FileTreeDirNode {
   readonly kind: "dir";
@@ -553,7 +553,7 @@ export function GitSourceControl({
           <textarea
             ref={textareaRef}
             className={css.commitInput}
-            rows={2}
+            rows={1}
             value={message}
             disabled={!canWrite || isBusy}
             placeholder={t("commit.placeholder", { shortcut: COMMIT_SHORTCUT_LABEL })}
@@ -855,7 +855,6 @@ function GroupHeader({
           className={expanded ? css.caret : `${css.caret} ${css.caretCollapsed}`}
         />
         <span className={css.groupTitle}>{title}</span>
-        <span className={css.groupCount}>{count}</span>
         {(totals.additions > 0 || totals.deletions > 0) && (
           <span className={css.groupTotals}>
             {totals.additions > 0 && <span className={css.statAdd}>+{totals.additions}</span>}
@@ -863,7 +862,10 @@ function GroupHeader({
           </span>
         )}
       </button>
-      {actions && <div className={css.groupActions}>{actions}</div>}
+      <div className={css.groupRight}>
+        {actions && <div className={css.groupActions}>{actions}</div>}
+        <span className={css.groupCount}>{count}</span>
+      </div>
     </div>
   );
 }

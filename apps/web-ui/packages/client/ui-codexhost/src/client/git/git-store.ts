@@ -132,9 +132,9 @@ function readStoredFileViewMode(
 ): GitFileViewMode {
   try {
     const raw = storage?.getItem(FILE_VIEW_MODE_STORAGE_KEY);
-    return raw === "flat" ? "flat" : "tree";
+    return raw === "tree" ? "tree" : "flat";
   } catch {
-    return "tree";
+    return "flat";
   }
 }
 

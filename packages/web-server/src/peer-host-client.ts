@@ -27,6 +27,7 @@ import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
+export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
@@ -80,6 +81,7 @@ function peerChRpcTimeoutMs(
   }
   const method = "method" in body && typeof body.method === "string" ? body.method : undefined;
   if (!method) return undefined;
+  if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
@@ -563,11 +565,21 @@ export class PeerHostClient {
     };
   }
 
-  async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+  async post<T>(
+    route: "rpc" | "snapshot" | "respond",
+    body: object,
+    options?: { timeoutMs?: number },
+  ): Promise<T> {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
-    const res = await this.fetch(`/api/ch/v1/${route}`, "POST", body);
+    const res = await this.fetch(
+      `/api/ch/v1/${route}`,
+      "POST",
+      body,
+      undefined,
+      options?.timeoutMs,
+    );
     const payload = await readPeerJson(
       res,
       "remote/read-failed",
@@ -585,7 +597,11 @@ export class PeerHostClient {
 
   chTransport(): PeerChTransport {
     return {
-      post: <T>(route: "rpc" | "snapshot" | "respond", body: object) => this.post<T>(route, body),
+      post: <T>(
+        route: "rpc" | "snapshot" | "respond",
+        body: object,
+        options?: { timeoutMs?: number },
+      ) => this.post<T>(route, body, options),
       subscribe: (listener: (update: HostClientUpdate) => void) => this.subscribe(listener),
       manifest: () => this.manifest,
     };
@@ -621,10 +637,12 @@ export class PeerHostClient {
     method = "GET",
     body?: unknown,
     streamSignal?: AbortSignal,
+    timeoutMs?: number,
   ) {
     return peerFetch(this.record, path, {
       method,
       ...(body === undefined ? {} : { body: body as BodyInit | object }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(streamSignal
         ? { stream: true, signal: AbortSignal.any([streamSignal, this.life.signal]) }
         : { signal: this.life.signal }),

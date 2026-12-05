@@ -57,7 +57,10 @@ import {
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
   type ThreadCommandExecuteResult,
+  type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReboundGroup,
   type HarnessSessionImportCandidate,
   type HarnessSessionImportSourcesResult,
   type HarnessSessionListParams,
@@ -583,8 +586,15 @@ export const handoffApi = {
     targetHarnessId: string;
     targetModel?: string;
     targetThinkingOptionId?: string;
+    rebindGroupMembers?: boolean;
+    expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
-    call<{ sessionId: string; handoff: ThreadHandoffMetadata }>("session/handoff", {
+    call<{
+      sessionId: string;
+      handoff: ThreadHandoffMetadata;
+      reboundGroups?: ThreadHandoffReboundGroup[];
+      groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+    }>("session/handoff", {
       request,
     }),
 };

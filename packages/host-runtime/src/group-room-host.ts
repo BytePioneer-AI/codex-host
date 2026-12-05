@@ -111,6 +111,12 @@ interface Flight {
   completing?: boolean;
 }
 
+interface CompactionRecovery {
+  token: number;
+  memory: boolean;
+  board: boolean;
+}
+
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -264,7 +270,7 @@ export class GroupRoomHost {
   readonly #relayGenerations = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
-  readonly #compactedRoomThreads = new Map<string, number>();
+  readonly #compactedRoomThreads = new Map<string, CompactionRecovery>();
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
@@ -427,7 +433,11 @@ export class GroupRoomHost {
     for (const roomId of rooms) {
       if (skip?.has(roomId)) continue;
       const key = roomThreadKey(roomId, threadId);
-      this.#compactedRoomThreads.set(key, ++this.#nextCompactionToken);
+      this.#compactedRoomThreads.set(key, {
+        token: ++this.#nextCompactionToken,
+        memory: true,
+        board: true,
+      });
     }
   }
 
@@ -1803,18 +1813,19 @@ export class GroupRoomHost {
         }
         const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
         const compactionKey = roomThreadKey(wake.roomId, threadId);
-        const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
-        const compacted = compactedToken > 0;
+        const compaction = this.#compactedRoomThreads.get(compactionKey);
+        const compactedToken = compaction?.token ?? 0;
+        const compacted = compaction !== undefined;
         const memoryUnavailable = memoryContent === undefined;
         const boardUnavailable = boardTasks === undefined;
         const includeMemory =
           !memoryUnavailable &&
-          (compacted ||
+          (compaction?.memory === true ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
         const includeBoard =
           !boardUnavailable &&
-          (compacted ||
+          (compaction?.board === true ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastBoardVersion !== activeRoom.boardVersion);
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
@@ -1896,13 +1907,17 @@ export class GroupRoomHost {
           }
           await this.options.store.saveGroupRoom(room);
           const compactionKey = roomThreadKey(wake.roomId, threadId);
+          const currentCompaction = this.#compactedRoomThreads.get(compactionKey);
           if (
-            prepared.memoryDelivered &&
-            prepared.boardDelivered &&
             prepared.compactedToken > 0 &&
-            this.#compactedRoomThreads.get(compactionKey) === prepared.compactedToken
+            currentCompaction !== undefined &&
+            currentCompaction.token === prepared.compactedToken
           ) {
-            this.#compactedRoomThreads.delete(compactionKey);
+            if (prepared.memoryDelivered) currentCompaction.memory = false;
+            if (prepared.boardDelivered) currentCompaction.board = false;
+            if (!currentCompaction.memory && !currentCompaction.board) {
+              this.#compactedRoomThreads.delete(compactionKey);
+            }
           }
         });
       } catch (error) {

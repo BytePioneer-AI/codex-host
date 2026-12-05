@@ -2935,3 +2935,93 @@ it("handles incremental artifacts, hash filenames, lone surrogates, board rollba
   expect(reconciled.boardVersion).toBe(beforeRollback.boardVersion + 1);
   expect(reconciled.tasks[0]?.title).toBe("Reconciled from disk");
 });
+
+it("tracks compaction recovery independently for memory and task board so delivered memory is not resent while retrying board delivery", async () => {
+  const { fixture, create } = await setup();
+  const {
+    roomId,
+    members: [alice],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" }]);
+
+  let turnSeq = 0;
+  const deliveredContexts: string[] = [];
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `compaction-split-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    await host.list();
+    await host.updateMemory({ roomId, content: "Durable launch constraints" });
+    await host.createTask({
+      roomId,
+      title: "Verify release checklist",
+      assigneeMemberId: alice!.memberId,
+    });
+
+    // Initial wake delivers both memory v1 and board v1.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} sync baseline`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+    expect(deliveredContexts[0]).toContain('<memory version="1">');
+    expect(deliveredContexts[0]).toContain('<board version="1">');
+
+    // Compact member thread; first recovery wake fails both board reads so only memory delivers.
+    host.threadCompacted(alice!.threadId);
+    const originalReadTasks = fixture.mappingStore.readGroupTasks.bind(fixture.mappingStore);
+    const readTasksSpy = vi
+      .spyOn(fixture.mappingStore, "readGroupTasks")
+      .mockRejectedValueOnce(new Error("Transient board read 1"))
+      .mockRejectedValueOnce(new Error("Transient board read 2"))
+      .mockImplementation(originalReadTasks);
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} recovery attempt 1`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(deliveredContexts[1]).toContain('<memory version="1">');
+    expect(deliveredContexts[1]).not.toContain("<board");
+    readTasksSpy.mockRestore();
+
+    // Next wake must deliver the pending board WITHOUT re-injecting already-delivered memory.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} recovery attempt 2`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(3));
+    expect(deliveredContexts[2]).not.toContain("<memory");
+    expect(deliveredContexts[2]).toContain('<board version="1">');
+    expect(deliveredContexts[2]).toContain("Verify release checklist");
+
+    // Once both sections have recovered, subsequent wakes stop forcing rules, memory, or board.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} steady state`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(4));
+    expect(deliveredContexts[3]).not.toContain("Public group chat:");
+    expect(deliveredContexts[3]).not.toContain("<memory");
+    expect(deliveredContexts[3]).not.toContain("<board");
+  } finally {
+    host.close();
+  }
+});

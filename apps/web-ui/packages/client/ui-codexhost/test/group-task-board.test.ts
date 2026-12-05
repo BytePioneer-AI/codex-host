@@ -1001,4 +1001,90 @@ describe("GroupStore task board state", () => {
     expect(store2.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([1, 2]);
     expect(store2.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(3);
   });
+
+  it("prunes stale deletion records only after in-flight mutations settle while still blocking stale deltas", async () => {
+    const store = makeGroupStore();
+    const room = makeRoom({ boardVersion: 1 });
+    const task1 = makeTask(1, { status: "todo", title: "Task 1" });
+    const task2 = makeTask(2, { status: "todo", title: "Task 2" });
+
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.tasksByRoom[ROOM_ID] = [task1, task2];
+      draft.boardVersionByRoom[ROOM_ID] = 1;
+    });
+
+    let resolveLateUpdate!: (value: {
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }) => void;
+    const lateUpdatePromise = new Promise<{
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }>((resolve) => {
+      resolveLateUpdate = resolve;
+    });
+
+    vi.spyOn(groupsApi, "updateTask")
+      .mockReturnValueOnce(lateUpdatePromise)
+      .mockResolvedValueOnce({
+        room: { ...room, boardVersion: 6 },
+        boardVersion: 6,
+        task: { ...task2, title: "Task 2 after prune" },
+      });
+    vi.spyOn(groupsApi, "deleteTask").mockResolvedValueOnce({
+      room: { ...room, boardVersion: 3 },
+      boardVersion: 3,
+      deleted: true,
+    });
+    vi.spyOn(groupsApi, "listTasks")
+      .mockResolvedValueOnce({
+        roomId: ROOM_ID,
+        boardVersion: 4,
+        updatedAt: "2026-12-01T10:04:00.000Z",
+        tasks: [task2],
+      })
+      .mockResolvedValueOnce({
+        roomId: ROOM_ID,
+        boardVersion: 5,
+        updatedAt: "2026-12-01T10:05:00.000Z",
+        tasks: [task2],
+      });
+
+    // Start an update on task1, delete task1, and receive full snapshot v4 while update is still in flight.
+    const lateUpdateCall = store.updateTask({
+      roomId: ROOM_ID,
+      taskId: task1.taskId,
+      title: "Late stale edit",
+    });
+    await store.deleteTask({ roomId: ROOM_ID, taskId: task1.taskId });
+    await store.loadTasks(ROOM_ID);
+
+    // Delayed v2 update arrives after v4 snapshot -> must NOT resurrect task1.
+    resolveLateUpdate({
+      room: { ...room, boardVersion: 2 },
+      boardVersion: 2,
+      task: { ...task1, title: "Late stale edit" },
+    });
+    await lateUpdateCall;
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+
+    // After all in-flight mutations settle, v5 full snapshot prunes historical deleted task records cleanly.
+    await store.loadTasks(ROOM_ID);
+    expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(5);
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+
+    // Subsequent mutations continue working normally after pruning.
+    await store.updateTask({
+      roomId: ROOM_ID,
+      taskId: task2.taskId,
+      title: "Task 2 after prune",
+    });
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.title)).toEqual([
+      "Task 2 after prune",
+    ]);
+    expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(6);
+  });
 });

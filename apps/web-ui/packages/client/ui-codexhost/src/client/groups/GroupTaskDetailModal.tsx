@@ -347,6 +347,11 @@ export function GroupTaskDetailModal({
   onOpenMarkdownContextMenu,
   t,
 }: GroupTaskDetailModalProps): ReactNode {
+  const contextSessionRef = useRef(0);
+  const titleDraftRevRef = useRef(0);
+  const noteDraftRevRef = useRef(0);
+  const detailDraftRevRef = useRef(0);
+  const artifactDraftRevRef = useRef(0);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [editingNote, setEditingNote] = useState(false);
@@ -363,6 +368,11 @@ export function GroupTaskDetailModal({
   const ime = useImeGuard(`task-detail:${room.roomId}:${taskId}`);
 
   useEffect(() => {
+    contextSessionRef.current += 1;
+    titleDraftRevRef.current += 1;
+    noteDraftRevRef.current += 1;
+    detailDraftRevRef.current += 1;
+    artifactDraftRevRef.current += 1;
     setEditingTitle(false);
     setEditingNote(false);
     setEditingDetail(false);
@@ -405,10 +415,13 @@ export function GroupTaskDetailModal({
   const runTaskUpdate = async (
     patch: Parameters<GroupTaskDetailModalProps["onUpdateTask"]>[0],
   ): Promise<boolean> => {
+    const contextSession = contextSessionRef.current;
     setModalError(null);
     const err = await onUpdateTask(patch);
     if (err !== null) {
-      setModalError(err);
+      if (contextSessionRef.current === contextSession) {
+        setModalError(err);
+      }
       return false;
     }
     return true;
@@ -416,32 +429,36 @@ export function GroupTaskDetailModal({
 
   const handleSaveTitle = async (): Promise<void> => {
     if (busy) return;
+    const rev = titleDraftRevRef.current;
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === task.title) {
-      setEditingTitle(false);
+      if (titleDraftRevRef.current === rev) setEditingTitle(false);
       return;
     }
     const ok = await runTaskUpdate({ title: trimmed.slice(0, GROUP_TASK_TITLE_MAX_LENGTH) });
-    if (ok) setEditingTitle(false);
+    if (ok && titleDraftRevRef.current === rev) setEditingTitle(false);
   };
 
   const handleSaveNote = async (clear = false): Promise<void> => {
     if (busy) return;
+    const rev = noteDraftRevRef.current;
     const nextNote = clear ? null : noteDraft.trim() || null;
     const ok = await runTaskUpdate({ progressNote: nextNote });
-    if (ok) setEditingNote(false);
+    if (ok && noteDraftRevRef.current === rev) setEditingNote(false);
   };
 
   const handleSaveDetail = async (clear = false): Promise<void> => {
     if (busy) return;
     if (!clear && detailOverLimit) return;
+    const rev = detailDraftRevRef.current;
     const nextDetail = clear ? null : detailDraft.trim() || null;
     const ok = await runTaskUpdate({ detail: nextDetail });
-    if (ok) setEditingDetail(false);
+    if (ok && detailDraftRevRef.current === rev) setEditingDetail(false);
   };
 
   const handleAddArtifact = async (): Promise<void> => {
     if (busy || atArtifactLimit) return;
+    const rev = artifactDraftRevRef.current;
     const parsed = parseTaskArtifactInput(artifactPathDraft, artifactLabelDraft);
     if (!parsed) {
       setArtifactFormError(t("board.detail.artifactInvalidPath"));
@@ -454,7 +471,7 @@ export function GroupTaskDetailModal({
     }
     setArtifactFormError(null);
     const ok = await runTaskUpdate({ addArtifacts: [parsed] });
-    if (ok) {
+    if (ok && artifactDraftRevRef.current === rev) {
       setArtifactPathDraft("");
       setArtifactLabelDraft("");
       setAddingArtifact(false);
@@ -532,7 +549,11 @@ export function GroupTaskDetailModal({
                 maxLength={GROUP_TASK_TITLE_MAX_LENGTH}
                 readOnly={busy}
                 autoFocus
-                onChange={(e) => setTitleDraft(e.target.value)}
+                onChange={(e) => {
+                  if (busy) return;
+                  titleDraftRevRef.current += 1;
+                  setTitleDraft(e.target.value);
+                }}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onBlur={ime.onBlur}
@@ -543,6 +564,7 @@ export function GroupTaskDetailModal({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
+                    titleDraftRevRef.current += 1;
                     setEditingTitle(false);
                   }
                 }}
@@ -568,6 +590,7 @@ export function GroupTaskDetailModal({
                   aria-label={t("board.titleEdit")}
                   disabled={busy}
                   onClick={() => {
+                    titleDraftRevRef.current += 1;
                     setTitleDraft(task.title);
                     setEditingTitle(true);
                   }}
@@ -675,6 +698,7 @@ export function GroupTaskDetailModal({
                 className={css.taskLinkBtn}
                 disabled={busy}
                 onClick={() => {
+                  noteDraftRevRef.current += 1;
                   setNoteDraft(task.progressNote ?? "");
                   setEditingNote(true);
                 }}
@@ -693,7 +717,11 @@ export function GroupTaskDetailModal({
                 value={noteDraft}
                 readOnly={busy}
                 autoFocus
-                onChange={(e) => setNoteDraft(e.target.value)}
+                onChange={(e) => {
+                  if (busy) return;
+                  noteDraftRevRef.current += 1;
+                  setNoteDraft(e.target.value);
+                }}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onBlur={ime.onBlur}
@@ -704,6 +732,7 @@ export function GroupTaskDetailModal({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
+                    noteDraftRevRef.current += 1;
                     setEditingNote(false);
                   }
                 }}
@@ -723,7 +752,10 @@ export function GroupTaskDetailModal({
                 <button
                   type="button"
                   className={css.taskLinkBtn}
-                  onClick={() => setEditingNote(false)}
+                  onClick={() => {
+                    noteDraftRevRef.current += 1;
+                    setEditingNote(false);
+                  }}
                 >
                   {t("cancel")}
                 </button>
@@ -745,6 +777,7 @@ export function GroupTaskDetailModal({
               className={css.taskDetailEmptyPrompt}
               disabled={busy}
               onClick={() => {
+                noteDraftRevRef.current += 1;
                 setNoteDraft("");
                 setEditingNote(true);
               }}
@@ -764,6 +797,7 @@ export function GroupTaskDetailModal({
                 className={css.taskLinkBtn}
                 disabled={busy}
                 onClick={() => {
+                  detailDraftRevRef.current += 1;
                   setDetailDraft(task.detail ?? "");
                   setEditingDetail(true);
                 }}
@@ -782,7 +816,11 @@ export function GroupTaskDetailModal({
                 value={detailDraft}
                 readOnly={busy}
                 autoFocus
-                onChange={(e) => setDetailDraft(e.target.value)}
+                onChange={(e) => {
+                  if (busy) return;
+                  detailDraftRevRef.current += 1;
+                  setDetailDraft(e.target.value);
+                }}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onBlur={ime.onBlur}
@@ -793,6 +831,7 @@ export function GroupTaskDetailModal({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
+                    detailDraftRevRef.current += 1;
                     setEditingDetail(false);
                   }
                 }}
@@ -820,7 +859,10 @@ export function GroupTaskDetailModal({
                 <button
                   type="button"
                   className={css.taskLinkBtn}
-                  onClick={() => setEditingDetail(false)}
+                  onClick={() => {
+                    detailDraftRevRef.current += 1;
+                    setEditingDetail(false);
+                  }}
                 >
                   {t("cancel")}
                 </button>
@@ -859,6 +901,7 @@ export function GroupTaskDetailModal({
               className={css.taskDetailEmptyPrompt}
               disabled={busy}
               onClick={() => {
+                detailDraftRevRef.current += 1;
                 setDetailDraft("");
                 setEditingDetail(true);
               }}
@@ -884,6 +927,7 @@ export function GroupTaskDetailModal({
                 className={css.taskLinkBtn}
                 disabled={busy}
                 onClick={() => {
+                  artifactDraftRevRef.current += 1;
                   setArtifactFormError(null);
                   setAddingArtifact(true);
                 }}
@@ -906,6 +950,8 @@ export function GroupTaskDetailModal({
                 readOnly={busy}
                 autoFocus
                 onChange={(e) => {
+                  if (busy) return;
+                  artifactDraftRevRef.current += 1;
                   setArtifactPathDraft(e.target.value);
                   setArtifactFormError(null);
                 }}
@@ -919,6 +965,7 @@ export function GroupTaskDetailModal({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
+                    artifactDraftRevRef.current += 1;
                     setAddingArtifact(false);
                   }
                 }}
@@ -932,7 +979,11 @@ export function GroupTaskDetailModal({
                   maxLength={GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH}
                   value={artifactLabelDraft}
                   readOnly={busy}
-                  onChange={(e) => setArtifactLabelDraft(e.target.value)}
+                  onChange={(e) => {
+                    if (busy) return;
+                    artifactDraftRevRef.current += 1;
+                    setArtifactLabelDraft(e.target.value);
+                  }}
                   onCompositionStart={ime.onCompositionStart}
                   onCompositionEnd={ime.onCompositionEnd}
                   onBlur={ime.onBlur}
@@ -943,6 +994,7 @@ export function GroupTaskDetailModal({
                     } else if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
+                      artifactDraftRevRef.current += 1;
                       setAddingArtifact(false);
                     }
                   }}
@@ -950,7 +1002,10 @@ export function GroupTaskDetailModal({
                 <button
                   type="button"
                   className={css.taskLinkBtn}
-                  onClick={() => setAddingArtifact(false)}
+                  onClick={() => {
+                    artifactDraftRevRef.current += 1;
+                    setAddingArtifact(false);
+                  }}
                 >
                   {t("cancel")}
                 </button>

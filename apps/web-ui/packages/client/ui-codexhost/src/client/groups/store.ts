@@ -252,6 +252,8 @@ export class GroupStore {
   private deletedTaskVersionByRoom = new Map<string, Map<string, number>>();
   /** Highest boardVersion observed from an authoritative full `listTasks` snapshot per room. */
   private lastFullSnapshotVersionByRoom = new Map<string, number>();
+  /** Active in-flight single-task mutations per room; watermarks are pruned only when zero. */
+  private inFlightTaskMutationsByRoom = new Map<string, number>();
   private messageWindowGen = new Map<string, number>();
   private hideToastCounter = 0;
   private noticeToastCounter = 0;
@@ -606,6 +608,24 @@ export class GroupStore {
           if (boardVersion > prevFullSnapshotVer) {
             this.lastFullSnapshotVersionByRoom.set(roomId, boardVersion);
           }
+          // Once no local create/update/delete requests are in flight for this room,
+          // historical watermarks and entity versions for tasks absent from this full snapshot
+          // can no longer match a delayed delta response; prune them to keep memory bounded.
+          if ((this.inFlightTaskMutationsByRoom.get(roomId) ?? 0) === 0) {
+            for (const [taskId, deletedVer] of deletedVersions) {
+              if (deletedVer <= boardVersion && !mergedById.has(taskId)) {
+                deletedVersions.delete(taskId);
+              }
+            }
+            if (deletedVersions.size === 0) {
+              this.deletedTaskVersionByRoom.delete(roomId);
+            }
+            for (const [knownTaskId, knownVer] of entityVersions) {
+              if (knownVer <= boardVersion && !mergedById.has(knownTaskId)) {
+                entityVersions.delete(knownTaskId);
+              }
+            }
+          }
           const nextTasks = [...mergedById.values()].sort((a, b) => a.shortId - b.shortId);
           draft.tasksByRoom = { ...draft.tasksByRoom, [roomId]: nextTasks };
           draft.boardVersionByRoom = {
@@ -690,47 +710,65 @@ export class GroupStore {
     });
   }
 
+  private async trackTaskMutation<T>(roomId: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.inFlightTaskMutationsByRoom.get(roomId) ?? 0;
+    this.inFlightTaskMutationsByRoom.set(roomId, prev + 1);
+    try {
+      return await run();
+    } finally {
+      const remaining = (this.inFlightTaskMutationsByRoom.get(roomId) ?? 1) - 1;
+      if (remaining <= 0) this.inFlightTaskMutationsByRoom.delete(roomId);
+      else this.inFlightTaskMutationsByRoom.set(roomId, remaining);
+    }
+  }
+
   async createTask(params: GroupsCreateTaskParams): Promise<GroupTask> {
-    const { room, boardVersion, task } = await groupsApi.createTask(params);
-    this.commitTaskDelta(room.roomId, boardVersion, task);
-    this.upsertRoom(room);
-    return task;
+    return this.trackTaskMutation(params.roomId, async () => {
+      const { room, boardVersion, task } = await groupsApi.createTask(params);
+      this.commitTaskDelta(room.roomId, boardVersion, task);
+      this.upsertRoom(room);
+      return task;
+    });
   }
 
   async updateTask(params: GroupsUpdateTaskParams): Promise<GroupTask> {
-    const { room, boardVersion, task } = await groupsApi.updateTask(params);
-    this.commitTaskDelta(room.roomId, boardVersion, task);
-    this.upsertRoom(room);
-    return task;
+    return this.trackTaskMutation(params.roomId, async () => {
+      const { room, boardVersion, task } = await groupsApi.updateTask(params);
+      this.commitTaskDelta(room.roomId, boardVersion, task);
+      this.upsertRoom(room);
+      return task;
+    });
   }
 
   async deleteTask(params: GroupsDeleteTaskParams): Promise<boolean> {
-    const { room, boardVersion, deleted } = await groupsApi.deleteTask(params);
-    if (deleted) {
-      const deletedVersions =
-        this.deletedTaskVersionByRoom.get(room.roomId) ?? new Map<string, number>();
-      this.deletedTaskVersionByRoom.set(room.roomId, deletedVersions);
-      const prevDeletedVer = deletedVersions.get(params.taskId) ?? -1;
-      deletedVersions.set(params.taskId, Math.max(prevDeletedVer, boardVersion));
-      const entityVer = this.taskEntityVersionByRoom.get(room.roomId)?.get(params.taskId);
-      this.store.update((draft) => {
-        const currentVersion = draft.boardVersionByRoom[room.roomId] ?? 0;
-        if (entityVer === undefined || entityVer <= boardVersion) {
-          const prev = draft.tasksByRoom[room.roomId] ?? [];
-          draft.tasksByRoom = {
-            ...draft.tasksByRoom,
-            [room.roomId]: prev.filter((item) => item.taskId !== params.taskId),
+    return this.trackTaskMutation(params.roomId, async () => {
+      const { room, boardVersion, deleted } = await groupsApi.deleteTask(params);
+      if (deleted) {
+        const deletedVersions =
+          this.deletedTaskVersionByRoom.get(room.roomId) ?? new Map<string, number>();
+        this.deletedTaskVersionByRoom.set(room.roomId, deletedVersions);
+        const prevDeletedVer = deletedVersions.get(params.taskId) ?? -1;
+        deletedVersions.set(params.taskId, Math.max(prevDeletedVer, boardVersion));
+        const entityVer = this.taskEntityVersionByRoom.get(room.roomId)?.get(params.taskId);
+        this.store.update((draft) => {
+          const currentVersion = draft.boardVersionByRoom[room.roomId] ?? 0;
+          if (entityVer === undefined || entityVer <= boardVersion) {
+            const prev = draft.tasksByRoom[room.roomId] ?? [];
+            draft.tasksByRoom = {
+              ...draft.tasksByRoom,
+              [room.roomId]: prev.filter((item) => item.taskId !== params.taskId),
+            };
+          }
+          draft.boardVersionByRoom = {
+            ...draft.boardVersionByRoom,
+            [room.roomId]: Math.max(currentVersion, boardVersion),
           };
-        }
-        draft.boardVersionByRoom = {
-          ...draft.boardVersionByRoom,
-          [room.roomId]: Math.max(currentVersion, boardVersion),
-        };
-        draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
-      });
-    }
-    this.upsertRoom(room);
-    return deleted;
+          draft.tasksErrorByRoom = { ...draft.tasksErrorByRoom, [room.roomId]: null };
+        });
+      }
+      this.upsertRoom(room);
+      return deleted;
+    });
   }
 
   async deleteRoom(roomId: string): Promise<void> {
@@ -1117,6 +1155,7 @@ export class GroupStore {
     this.taskEntityVersionByRoom.delete(roomId);
     this.deletedTaskVersionByRoom.delete(roomId);
     this.lastFullSnapshotVersionByRoom.delete(roomId);
+    this.inFlightTaskMutationsByRoom.delete(roomId);
     this.tasksStale.delete(roomId);
     this.syncSidebarRooms(next);
   }

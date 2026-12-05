@@ -278,6 +278,7 @@ export function GroupTaskBoard({
   t,
 }: GroupTaskBoardProps): ReactNode {
   const drawerRef = useRef<HTMLElement | null>(null);
+  const createDraftRevRef = useRef(0);
   const titleEditSessionRef = useRef(0);
   const noteEditSessionRef = useRef(0);
   const [filter, setFilter] = useState<TaskBoardFilter>("all");
@@ -304,6 +305,7 @@ export function GroupTaskBoard({
   useModalLayer(drawerRef, isOverlay, onClose);
 
   useEffect(() => {
+    createDraftRevRef.current += 1;
     titleEditSessionRef.current += 1;
     noteEditSessionRef.current += 1;
     setFilter("all");
@@ -630,6 +632,7 @@ export function GroupTaskBoard({
   const handleCreate = async (): Promise<void> => {
     const trimmed = newTitle.trim();
     if (!trimmed || creating || atLimit) return;
+    const draftRev = createDraftRevRef.current;
     setCreating(true);
     setActionError(null);
     try {
@@ -643,11 +646,13 @@ export function GroupTaskBoard({
           ? { progressNote: trimmedNote.slice(0, GROUP_TASK_NOTE_MAX_LENGTH) }
           : {}),
       });
-      setNewTitle("");
-      setNewNote("");
-      setNewNeedsHuman(false);
-      setNewAssigneeId(UNASSIGNED_VALUE);
-      setNewExpanded(false);
+      if (createDraftRevRef.current === draftRev) {
+        setNewTitle("");
+        setNewNote("");
+        setNewNeedsHuman(false);
+        setNewAssigneeId(UNASSIGNED_VALUE);
+        setNewExpanded(false);
+      }
     } catch (err: unknown) {
       setActionError(
         t("board.actionFailed", {
@@ -885,9 +890,14 @@ export function GroupTaskBoard({
             aria-label={t("board.newPlaceholder")}
             maxLength={GROUP_TASK_TITLE_MAX_LENGTH}
             value={newTitle}
-            disabled={creating || atLimit}
+            disabled={atLimit}
+            readOnly={creating}
             onFocus={() => setNewExpanded(true)}
-            onChange={(e) => setNewTitle(e.target.value)}
+            onChange={(e) => {
+              if (creating) return;
+              createDraftRevRef.current += 1;
+              setNewTitle(e.target.value);
+            }}
             onCompositionStart={ime.onCompositionStart}
             onCompositionEnd={ime.onCompositionEnd}
             onBlur={ime.onBlur}
@@ -916,17 +926,27 @@ export function GroupTaskBoard({
                 <SelectField<string>
                   size="sm"
                   portal
+                  disabled={creating || atLimit}
                   ariaLabel={t("board.newAssignee")}
                   value={newAssigneeId}
                   options={assigneeOptions}
-                  onChange={(value) => setNewAssigneeId(value)}
+                  onChange={(value) => {
+                    if (creating) return;
+                    createDraftRevRef.current += 1;
+                    setNewAssigneeId(value);
+                  }}
                 />
               </div>
               <label className={css.taskBoardCheckboxLabel}>
                 <input
                   type="checkbox"
+                  disabled={creating || atLimit}
                   checked={newNeedsHuman}
-                  onChange={(e) => setNewNeedsHuman(e.target.checked)}
+                  onChange={(e) => {
+                    if (creating) return;
+                    createDraftRevRef.current += 1;
+                    setNewNeedsHuman(e.target.checked);
+                  }}
                 />
                 <span>{t("board.newNeedsHuman")}</span>
               </label>
@@ -937,8 +957,13 @@ export function GroupTaskBoard({
               placeholder={t("board.newNotePlaceholder")}
               maxLength={GROUP_TASK_NOTE_MAX_LENGTH}
               value={newNote}
-              disabled={creating || atLimit}
-              onChange={(e) => setNewNote(e.target.value)}
+              disabled={atLimit}
+              readOnly={creating}
+              onChange={(e) => {
+                if (creating) return;
+                createDraftRevRef.current += 1;
+                setNewNote(e.target.value);
+              }}
               onCompositionStart={ime.onCompositionStart}
               onCompositionEnd={ime.onCompositionEnd}
               onBlur={ime.onBlur}
@@ -1194,9 +1219,13 @@ export function GroupTaskBoard({
                       className={css.taskInlineInput}
                       value={titleDraft}
                       maxLength={GROUP_TASK_TITLE_MAX_LENGTH}
-                      disabled={busy}
+                      readOnly={busy}
                       autoFocus
-                      onChange={(e) => setTitleDraft(e.target.value)}
+                      onChange={(e) => {
+                        if (busy) return;
+                        titleEditSessionRef.current += 1;
+                        setTitleDraft(e.target.value);
+                      }}
                       onCompositionStart={ime.onCompositionStart}
                       onCompositionEnd={ime.onCompositionEnd}
                       onBlur={ime.onBlur}
@@ -1283,9 +1312,13 @@ export function GroupTaskBoard({
                       maxLength={GROUP_TASK_NOTE_MAX_LENGTH}
                       placeholder={t("board.notePlaceholder")}
                       value={noteDraft}
-                      disabled={busy}
+                      readOnly={busy}
                       autoFocus
-                      onChange={(e) => setNoteDraft(e.target.value)}
+                      onChange={(e) => {
+                        if (busy) return;
+                        noteEditSessionRef.current += 1;
+                        setNoteDraft(e.target.value);
+                      }}
                       onCompositionStart={ime.onCompositionStart}
                       onCompositionEnd={ime.onCompositionEnd}
                       onBlur={ime.onBlur}

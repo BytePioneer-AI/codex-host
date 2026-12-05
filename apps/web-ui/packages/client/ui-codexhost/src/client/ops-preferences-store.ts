@@ -5,8 +5,8 @@ export const QUOTA_ORB_HIDDEN_KEY = "codexhost.ops.quotaOrbHidden";
 export const QUOTA_ORB_TOP_RATIO_KEY = "codexhost.ops.quotaOrbTopRatio";
 
 export const DEFAULT_ORB_TOP_RATIO = 0.46;
-const MIN_ORB_TOP_RATIO = 0.14;
-const MAX_ORB_TOP_RATIO = 0.78;
+export const MIN_ORB_TOP_RATIO = 0.14;
+export const MAX_ORB_TOP_RATIO = 0.78;
 
 export interface OpsPreferencesSnapshot {
   readonly cliUpdatesMuted: boolean;
@@ -40,12 +40,15 @@ function writeStorage(key: string, value: string): void {
 
 function loadInitialSnapshot(): OpsPreferencesSnapshot {
   const rawRatio = readStorage(QUOTA_ORB_TOP_RATIO_KEY);
-  const parsedRatio = rawRatio === null ? DEFAULT_ORB_TOP_RATIO : Number(rawRatio);
+  const trimmedRatio = rawRatio?.trim() ?? "";
+  const hasRawRatio = trimmedRatio.length > 0;
+  const parsedRatio = hasRawRatio ? Number(trimmedRatio) : DEFAULT_ORB_TOP_RATIO;
+  const hasValidRatio = hasRawRatio && Number.isFinite(parsedRatio);
   return {
     cliUpdatesMuted: readStorage(CLI_UPDATES_MUTED_KEY) === "1",
     quotaOrbHidden: readStorage(QUOTA_ORB_HIDDEN_KEY) === "1",
-    quotaOrbTopRatio: clampTopRatio(parsedRatio),
-    hasCustomOrbPosition: rawRatio !== null && Number.isFinite(parsedRatio),
+    quotaOrbTopRatio: clampTopRatio(hasValidRatio ? parsedRatio : DEFAULT_ORB_TOP_RATIO),
+    hasCustomOrbPosition: hasValidRatio,
   };
 }
 

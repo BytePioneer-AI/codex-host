@@ -36,34 +36,59 @@
 
 .viewportAnchor[data-quota-orb-hidden="true"] {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
 }
 
+.viewportAnchor[data-quota-orb-hidden="true"] .dock,
+.viewportAnchor[data-quota-orb-hidden="true"] .dockTrack,
+.viewportAnchor[data-quota-orb-hidden="true"] .dock * {
+  pointer-events: none;
+}
+
+/* Stationary right-edge hit zone: stays anchored at right: 0 so a stationary cursor in the
+   rightmost 12px remains inside the hover target while the inner track slides outward. */
 .dock {
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 6px 12px 6px 8px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dock[data-state="revealed"],
+.dock[data-dragging="true"] {
+  pointer-events: auto;
+}
+
+.dockTrack {
   pointer-events: auto;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  padding: 6px 0 6px 8px;
   touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Half-tucked edge peek: ~42% tucked off-screen so ~21px of the 36px glass orb gently peeks. */
-.dock[data-state="tucked"] {
-  transform: translateX(15px);
+/* Half-tucked edge peek: 12px right padding + 15px off-screen = 27px so ~21px of the 36px orb peeks. */
+.dock[data-state="tucked"] .dockTrack {
+  transform: translateX(27px);
 }
 
-.dock[data-state="revealed"] {
-  transform: translateX(-12px);
+.dock[data-state="revealed"] .dockTrack {
+  transform: translateX(0);
 }
 
 .dock[data-dragging="true"] {
-  transition: none;
   cursor: grabbing;
+}
+
+.dock[data-dragging="true"] .dockTrack {
+  transition: none;
 }
 
 .orbItem {
@@ -252,10 +277,12 @@
 
   position: fixed;
   z-index: 1100;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
   width: min(296px, calc(100vw - 24px));
   max-height: min(440px, calc(100vh - 32px));
-  overflow: auto;
+  overflow: hidden;
   padding: 12px 13px;
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 14px;
@@ -278,6 +305,7 @@
 }
 
 .popoverHeader {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -393,6 +421,10 @@
 }
 
 .accountList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -511,6 +543,10 @@
   gap: 8px;
 }
 
+.windowList + .balanceRow {
+  margin-top: 7px;
+}
+
 .balanceValue {
   font-size: 12.5px;
   font-weight: 600;
@@ -518,6 +554,7 @@
 }
 
 .popoverFooter {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -557,6 +594,7 @@
 @media (prefers-reduced-motion: reduce) {
   .viewportAnchor,
   .dock,
+  .dockTrack,
   .orbItem,
   .orbButton,
   .orbRingArc,

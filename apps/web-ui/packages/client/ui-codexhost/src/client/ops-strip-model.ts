@@ -8,6 +8,7 @@ import {
   type HarnessInstallationState,
   type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
+import { MAX_ORB_TOP_RATIO, MIN_ORB_TOP_RATIO } from "./ops-preferences-store.ts";
 
 export type QuotaTone = "normal" | "warn" | "critical";
 
@@ -244,6 +245,18 @@ export function summarizeAccountQuotas(input: {
 }): OpsAccountQuota[] {
   const results: OpsAccountQuota[] = [];
 
+  const usedIds = new Set<string>();
+  const uniqueId = (baseId: string): string => {
+    let candidate = baseId;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${baseId}#${String(suffix)}`;
+      suffix += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
   for (const { account, usage } of input.codexAccounts) {
     const windows = usage.accountCredits
       ? extractCreditsWindows(usage.accountCredits, input.locale, input.labels)
@@ -253,7 +266,7 @@ export function summarizeAccountQuotas(input: {
     const plan = codexPlanLabel(account.planType);
     const accountLabel = account.email ?? account.label;
     results.push({
-      id: `codex:${account.accountId}`,
+      id: uniqueId(`codex:${account.accountId}`),
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",
@@ -273,23 +286,30 @@ export function summarizeAccountQuotas(input: {
       const tightest = pickTightestWindow(windows);
       if (!tightest && !account.balance) return;
       const accountLabel = account.email ?? account.label ?? account.balance?.label;
+      const baseId = accountLabel
+        ? `${inspection.harnessId}:${String(index)}:${accountLabel}`
+        : `${inspection.harnessId}:${String(index)}`;
       results.push({
-        id: `${inspection.harnessId}:${accountLabel ?? String(index)}`,
+        id: uniqueId(baseId),
         harnessId: inspection.harnessId,
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
-        windows,
+        // Omit empty-cap-only placeholder windows when falling back to a prepaid balance.
+        windows: tightest ? windows : [],
         ...(account.balance ? { balance: account.balance } : {}),
       });
     });
   }
 
-  // Sort tightest percentage quotas first, then Codex before other Harnesses on ties,
-  // and balance-only accounts after percentage quotas.
-  return results.sort((left, right) => {
+  return sortAccountQuotas(results);
+}
+
+/** Sorts tightest percentage quotas first, then Codex before other Harnesses, then balance-only. */
+export function sortAccountQuotas(accounts: readonly OpsAccountQuota[]): OpsAccountQuota[] {
+  return [...accounts].sort((left, right) => {
     const leftHasPct = left.tightest !== undefined;
     const rightHasPct = right.tightest !== undefined;
     if (leftHasPct !== rightHasPct) return leftHasPct ? -1 : 1;
@@ -301,9 +321,42 @@ export function summarizeAccountQuotas(input: {
     if (right.harnessId === "codex" && left.harnessId !== "codex") return 1;
     return (
       left.harnessName.localeCompare(right.harnessName) ||
-      (left.accountLabel ?? "").localeCompare(right.accountLabel ?? "")
+      (left.accountLabel ?? "").localeCompare(right.accountLabel ?? "") ||
+      left.id.localeCompare(right.id)
     );
   });
+}
+
+export interface AccountQuotaFetchOutcome {
+  readonly codexOk: boolean;
+  readonly harnessOk: boolean;
+  readonly accounts: readonly OpsAccountQuota[];
+}
+
+/**
+ * Reconciles a quota fetch against previously loaded accounts so transient RPC failures
+ * never wipe existing quotas or advance the refresh timestamp.
+ */
+export function reconcileFetchedAccountQuotas(
+  previous: readonly OpsAccountQuota[],
+  outcome: AccountQuotaFetchOutcome,
+): { readonly accounts: readonly OpsAccountQuota[]; readonly shouldAdvanceTimestamp: boolean } {
+  if (!outcome.codexOk && !outcome.harnessOk) {
+    return { accounts: previous, shouldAdvanceTimestamp: false };
+  }
+  if (outcome.codexOk && outcome.harnessOk) {
+    return { accounts: outcome.accounts, shouldAdvanceTimestamp: true };
+  }
+  const codexPart = outcome.codexOk
+    ? outcome.accounts.filter((account) => account.harnessId === "codex")
+    : previous.filter((account) => account.harnessId === "codex");
+  const harnessPart = outcome.harnessOk
+    ? outcome.accounts.filter((account) => account.harnessId !== "codex")
+    : previous.filter((account) => account.harnessId !== "codex");
+  return {
+    accounts: sortAccountQuotas([...codexPart, ...harnessPart]),
+    shouldAdvanceTimestamp: false,
+  };
 }
 
 export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): OpsCliUpdate[] {
@@ -311,6 +364,8 @@ export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): Op
     .filter(
       ({ state }) =>
         state.updateAvailable &&
+        state.canUpdate &&
+        state.versionKind !== "application" &&
         state.latestVersion.trim().length > 0 &&
         state.latestVersion.toLowerCase() !== "unknown",
     )
@@ -323,6 +378,53 @@ export function summarizeCliUpdates(checks: readonly HarnessCliCheckInput[]): Op
       versionKind: state.versionKind ?? "cli",
     }))
     .sort((left, right) => left.harnessName.localeCompare(right.harnessName));
+}
+
+export const QUOTA_POPOVER_MAX_HEIGHT = 440;
+
+/**
+ * Computes the floating orb's vertical anchor position using the exact intersection of pixel
+ * safety margins and the persisted ratio bounds so drag release never snaps or jumps.
+ */
+export function computeClampedOrbTopPx(
+  ratio: number,
+  viewportHeight: number,
+  mobile: boolean,
+  hasCustomPosition: boolean,
+): number {
+  const safeHeight = Math.max(1, viewportHeight);
+  const effectiveRatio = mobile && !hasCustomPosition ? 0.24 : ratio;
+  const minPx = mobile ? 76 : 84;
+  const maxPx = Math.max(minPx, safeHeight - (mobile ? 210 : 140));
+  const minRatioPx = Math.ceil(safeHeight * MIN_ORB_TOP_RATIO);
+  const maxRatioPx = Math.floor(safeHeight * MAX_ORB_TOP_RATIO);
+  const minTop = Math.max(minPx, minRatioPx);
+  const maxTop = Math.max(minTop, Math.min(maxPx, maxRatioPx));
+  return Math.round(Math.min(maxTop, Math.max(minTop, safeHeight * effectiveRatio)));
+}
+
+/**
+ * Computes the quota popover's `top`, `right`, and `maxHeight` clamped to the actual available
+ * viewport height so the footer (including the hide button) is never clipped off-screen.
+ */
+export function computeQuotaPopoverLayout(
+  orbTopPx: number,
+  viewportHeight: number,
+  mobile: boolean,
+): { readonly top: number; readonly right: number; readonly maxHeight: number } {
+  const safeHeight = Math.max(200, viewportHeight);
+  const topMargin = mobile ? 68 : 16;
+  const bottomMargin = 16;
+  const preferredTop = mobile ? orbTopPx + 46 : orbTopPx - 24;
+  const viewportBudget = Math.max(160, safeHeight - topMargin - bottomMargin);
+  const targetHeight = Math.min(QUOTA_POPOVER_MAX_HEIGHT, viewportBudget);
+  const maxTop = Math.max(topMargin, safeHeight - bottomMargin - targetHeight);
+  const top = Math.round(Math.min(maxTop, Math.max(topMargin, preferredTop)));
+  const maxHeight = Math.max(
+    160,
+    Math.min(QUOTA_POPOVER_MAX_HEIGHT, safeHeight - bottomMargin - top),
+  );
+  return { top, right: mobile ? 12 : 62, maxHeight };
 }
 
 export function selectOrbQuotas(

@@ -55,6 +55,7 @@ async function fetchCliUpdates(signal: AbortSignal): Promise<OpsCliUpdate[]> {
     }),
   );
   const inputs = checked.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
+  if (inputs.length === 0) throw new Error("All harness installation checks failed");
   return summarizeCliUpdates(inputs);
 }
 

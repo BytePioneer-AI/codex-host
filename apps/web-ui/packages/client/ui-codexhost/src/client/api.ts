@@ -147,11 +147,11 @@ export const opsStripApi = {
     codexAccountListResultSchema.parse(
       await callHostRpc("codexhost/account/list", {}, signal, "Codex account list failed"),
     ),
-  inspectCodexAccountUsage: async (accountId: string, signal: AbortSignal) =>
+  inspectCodexAccountUsage: async (accountId: string, signal: AbortSignal, refresh?: boolean) =>
     codexAccountUsageResultSchema.parse(
       await callHostRpc(
         "codexhost/account/usage/inspect",
-        { accountId },
+        refresh ? { accountId, refresh: true } : { accountId },
         signal,
         "Codex account usage inspect failed",
       ),
@@ -165,11 +165,11 @@ export const opsStripApi = {
         "Harness account sources failed",
       ),
     ),
-  inspectHarnessAccount: async (harnessId: string, signal: AbortSignal) =>
+  inspectHarnessAccount: async (harnessId: string, signal: AbortSignal, refresh?: boolean) =>
     harnessAccountInspectResultSchema.parse(
       await callHostRpc(
         "codexhost/harness/accounts/inspect",
-        { harnessId },
+        refresh ? { harnessId, refresh: true } : { harnessId },
         signal,
         "Harness account inspect failed",
       ),

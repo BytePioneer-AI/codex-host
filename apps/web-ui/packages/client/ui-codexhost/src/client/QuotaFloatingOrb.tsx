@@ -23,11 +23,15 @@ import {
   setQuotaOrbTopRatio,
 } from "./ops-preferences-store.ts";
 import {
+  computeClampedOrbTopPx,
+  computeQuotaPopoverLayout,
   formatCompactBalance,
   formatCompactPercent,
+  reconcileFetchedAccountQuotas,
   selectOrbQuotas,
   summarizeAccountQuotas,
   worstQuotaTone,
+  type AccountQuotaFetchOutcome,
   type CodexAccountQuotaInput,
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
@@ -59,7 +63,8 @@ async function fetchAccountQuotas(
   signal: AbortSignal,
   locale: string,
   labels: OpsQuotaPeriodLabels,
-): Promise<OpsAccountQuota[]> {
+  refresh: boolean,
+): Promise<AccountQuotaFetchOutcome> {
   const [codexSettled, sourcesSettled] = await Promise.allSettled([
     (async (): Promise<CodexAccountQuotaInput[]> => {
       const list = await opsStripApi.listCodexAccounts(withTimeout(signal));
@@ -69,32 +74,42 @@ async function fetchAccountQuotas(
           const usage = await opsStripApi.inspectCodexAccountUsage(
             account.accountId,
             withTimeout(signal),
+            refresh,
           );
           return { account, usage };
         }),
       );
-      return inspected.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
+      const values = inspected.flatMap((entry) =>
+        entry.status === "fulfilled" ? [entry.value] : [],
+      );
+      if (values.length === 0) throw new Error("Codex account usage inspect failed");
+      return values;
     })(),
     (async (): Promise<HarnessAccountInspectResult[]> => {
       const { sources } = await opsStripApi.listHarnessAccountSources(withTimeout(signal));
       if (signal.aborted || sources.length === 0) return [];
       const inspected = await Promise.allSettled(
         sources.map((source) =>
-          opsStripApi.inspectHarnessAccount(source.harnessId, withTimeout(signal)),
+          opsStripApi.inspectHarnessAccount(source.harnessId, withTimeout(signal), refresh),
         ),
       );
-      return inspected.flatMap((entry) => (entry.status === "fulfilled" ? [entry.value] : []));
+      const values = inspected.flatMap((entry) =>
+        entry.status === "fulfilled" ? [entry.value] : [],
+      );
+      if (values.length === 0) throw new Error("Harness account inspect failed");
+      return values;
     })(),
   ]);
 
-  const codexAccounts = codexSettled.status === "fulfilled" ? codexSettled.value : [];
-  const harnessInspections = sourcesSettled.status === "fulfilled" ? sourcesSettled.value : [];
-  return summarizeAccountQuotas({
-    codexAccounts,
-    harnessInspections,
+  const codexOk = codexSettled.status === "fulfilled";
+  const harnessOk = sourcesSettled.status === "fulfilled";
+  const accounts = summarizeAccountQuotas({
+    codexAccounts: codexOk ? codexSettled.value : [],
+    harnessInspections: harnessOk ? sourcesSettled.value : [],
     locale,
     labels,
   });
+  return { codexOk, harnessOk, accounts };
 }
 
 function toneCssVar(tone: QuotaTone): string {
@@ -111,18 +126,6 @@ function accountHeadingDetail(
     return account.accountLabel;
   }
   return account.plan;
-}
-
-function computeClampedTopPx(
-  ratio: number,
-  viewportHeight: number,
-  mobile: boolean,
-  hasCustomPosition: boolean,
-): number {
-  const effectiveRatio = mobile && !hasCustomPosition ? 0.24 : ratio;
-  const minTop = mobile ? 76 : 84;
-  const maxTop = Math.max(minTop, viewportHeight - (mobile ? 210 : 140));
-  return Math.round(Math.min(maxTop, Math.max(minTop, viewportHeight * effectiveRatio)));
 }
 
 export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOrbProps) {
@@ -165,6 +168,8 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeControllerRef = useRef<AbortController | null>(null);
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
   const lastFetchedAtRef = useRef(0);
   const prevSettingsOpenRef = useRef(settingsOpen);
   const retreatTimerRef = useRef<number | null>(null);
@@ -174,6 +179,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     pointerId: number;
     startY: number;
     startTop: number;
+    currentTop: number;
     moved: boolean;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
@@ -193,26 +199,33 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     }, HOVER_RETREAT_DELAY_MS);
   }, [cancelRetreat]);
 
-  const runFetch = useCallback(() => {
-    if (opsPreferencesStore.getSnapshot().quotaOrbHidden) return;
-    activeControllerRef.current?.abort();
-    const controller = new AbortController();
-    activeControllerRef.current = controller;
-    setRefreshing(true);
-    void fetchAccountQuotas(controller.signal, locale, periodLabels)
-      .then((next) => {
-        if (controller.signal.aborted) return;
-        lastFetchedAtRef.current = Date.now();
-        setAccounts(next);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (activeControllerRef.current === controller) {
-          activeControllerRef.current = null;
-          setRefreshing(false);
-        }
-      });
-  }, [locale, periodLabels]);
+  const runFetch = useCallback(
+    (options?: { readonly refresh?: boolean }) => {
+      if (!connectedRef.current || opsPreferencesStore.getSnapshot().quotaOrbHidden) return;
+      activeControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeControllerRef.current = controller;
+      setRefreshing(true);
+      void fetchAccountQuotas(controller.signal, locale, periodLabels, options?.refresh === true)
+        .then((outcome) => {
+          if (controller.signal.aborted) return;
+          if (outcome.codexOk && outcome.harnessOk) {
+            lastFetchedAtRef.current = Date.now();
+          }
+          setAccounts((previous) => reconcileFetchedAccountQuotas(previous, outcome).accounts);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (activeControllerRef.current === controller) {
+            activeControllerRef.current = null;
+            setRefreshing(false);
+          } else if (activeControllerRef.current === null) {
+            setRefreshing(false);
+          }
+        });
+    },
+    [locale, periodLabels],
+  );
 
   useEffect(() => {
     const onResize = (): void => {
@@ -226,6 +239,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     if (!connected || prefs.quotaOrbHidden) {
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      setRefreshing(false);
       return;
     }
     const initialTimer = window.setTimeout(() => {
@@ -249,6 +263,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       document.removeEventListener("visibilitychange", onVisibilityChange);
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      setRefreshing(false);
     };
   }, [connected, prefs.quotaOrbHidden, runFetch]);
 
@@ -307,7 +322,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const isMobile = viewport.width <= 640;
   const topPx =
     dragTopPx ??
-    computeClampedTopPx(
+    computeClampedOrbTopPx(
       prefs.quotaOrbTopRatio,
       viewport.height,
       isMobile,
@@ -322,11 +337,12 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const displayedOrbs = isRevealed && !(isMobile && popoverOpen) ? visible : [primary];
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0 || popoverOpen) return;
+    if (settingsOpen || event.button !== 0 || popoverOpen) return;
     dragStateRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
       startTop: topPx,
+      currentTop: topPx,
       moved: false,
     };
   };
@@ -345,12 +361,13 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
         // Ignore if capture is unavailable.
       }
     }
-    const nextTop = computeClampedTopPx(
+    const nextTop = computeClampedOrbTopPx(
       (drag.startTop + deltaY) / Math.max(1, viewport.height),
       viewport.height,
       isMobile,
       true,
     );
+    drag.currentTop = nextTop;
     setDragTopPx(nextTop);
   };
 
@@ -363,14 +380,24 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       window.setTimeout(() => {
         suppressNextClickRef.current = false;
       }, 60);
-      const finalTop = dragTopPx ?? topPx;
-      setQuotaOrbTopRatio(finalTop / Math.max(1, viewport.height));
+      setQuotaOrbTopRatio(drag.currentTop / Math.max(1, viewport.height));
       setDragging(false);
       setDragTopPx(null);
     }
   };
 
+  const togglePopover = (): void => {
+    setPopoverOpen((open) => {
+      const next = !open;
+      if (next && Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
+        runFetch();
+      }
+      return next;
+    });
+  };
+
   const handleOrbClick = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    if (settingsOpen) return;
     if (suppressNextClickRef.current) {
       event.preventDefault();
       return;
@@ -385,7 +412,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       return;
     }
     setRevealed(true);
-    setPopoverOpen((open) => !open);
+    togglePopover();
   };
 
   const openAccounts = (): void => {
@@ -400,20 +427,18 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     setQuotaOrbHidden(true);
   };
 
-  const popoverStyle: CSSProperties = isMobile
-    ? {
-        right: "12px",
-        top: `${Math.min(Math.max(68, topPx + 46), Math.max(68, viewport.height - 360))}px`,
-      }
-    : {
-        right: "62px",
-        top: `${Math.min(Math.max(16, topPx - 24), Math.max(16, viewport.height - 340))}px`,
-      };
+  const popoverLayout = computeQuotaPopoverLayout(topPx, viewport.height, isMobile);
+  const popoverStyle: CSSProperties = {
+    right: `${String(popoverLayout.right)}px`,
+    top: `${String(popoverLayout.top)}px`,
+    maxHeight: `${String(popoverLayout.maxHeight)}px`,
+  };
 
   return (
     <div
       className={css.viewportAnchor}
       data-quota-orb-hidden={settingsOpen || undefined}
+      aria-hidden={settingsOpen || undefined}
       style={{ top: `${String(topPx)}px` }}
     >
       <div
@@ -424,7 +449,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
         data-tone={worstTone}
         data-dragging={dragging || undefined}
         onPointerEnter={(event) => {
-          if (event.pointerType !== "mouse") return;
+          if (settingsOpen || event.pointerType !== "mouse") return;
           cancelRetreat();
           setRevealed(true);
         }}
@@ -437,74 +462,78 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
       >
-        {displayedOrbs.map((account, index) => {
-          const tightest = account.tightest;
-          const tone = tightest?.tone ?? "normal";
-          const remaining = tightest?.remainingPercent ?? 100;
-          const valueText = tightest
-            ? formatCompactPercent(remaining)
-            : account.balance
-              ? formatCompactBalance(account.balance, locale)
-              : "";
-          return (
-            <div
-              key={account.id}
-              className={css.orbItem}
-              data-tone={tone}
-              style={
-                {
-                  "--orb-item-tone": toneCssVar(tone),
-                  "--orb-item-index": index,
-                } as CSSProperties
-              }
-            >
-              {isRevealed && !popoverOpen ? (
-                <span className={css.orbTag} aria-hidden="true">
-                  <span className={css.orbTagName}>{account.shortName}</span>
-                  <span className={css.orbTagValue}>{valueText}</span>
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className={css.orbButton}
-                data-quota-orb-button={account.harnessId}
-                aria-haspopup="dialog"
-                aria-expanded={popoverOpen}
-                aria-label={`${account.harnessName} ${t("usage.quota.remaining")} ${valueText}`}
-                onClick={handleOrbClick}
+        <div className={css.dockTrack}>
+          {displayedOrbs.map((account, index) => {
+            const tightest = account.tightest;
+            const tone = tightest?.tone ?? "normal";
+            const remaining = tightest?.remainingPercent ?? 100;
+            const valueText = tightest
+              ? formatCompactPercent(remaining)
+              : account.balance
+                ? formatCompactBalance(account.balance, locale)
+                : "";
+            return (
+              <div
+                key={account.id}
+                className={css.orbItem}
+                data-tone={tone}
+                style={
+                  {
+                    "--orb-item-tone": toneCssVar(tone),
+                    "--orb-item-index": index,
+                  } as CSSProperties
+                }
               >
-                <svg className={css.orbRing} viewBox="0 0 36 36" aria-hidden="true">
-                  <circle className={css.orbRingTrack} cx="18" cy="18" r={RING_RADIUS} />
-                  {tightest ? (
-                    <circle
-                      className={css.orbRingArc}
-                      cx="18"
-                      cy="18"
-                      r={RING_RADIUS}
-                      pathLength="100"
-                      strokeDasharray={`${Math.max(8, remaining)} 100`}
-                      transform="rotate(-90 18 18)"
-                    />
-                  ) : null}
-                </svg>
-                <span className={css.orbIcon} aria-hidden="true">
-                  <RoleHarnessIcon harnessId={account.harnessId} size={14} />
-                </span>
-              </button>
-            </div>
-          );
-        })}
+                {isRevealed && !popoverOpen ? (
+                  <span className={css.orbTag} aria-hidden="true">
+                    <span className={css.orbTagName}>{account.shortName}</span>
+                    <span className={css.orbTagValue}>{valueText}</span>
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  className={css.orbButton}
+                  data-quota-orb-button={account.harnessId}
+                  tabIndex={settingsOpen ? -1 : undefined}
+                  aria-haspopup="dialog"
+                  aria-expanded={popoverOpen}
+                  aria-label={`${account.harnessName} ${t("usage.quota.remaining")} ${valueText}`}
+                  onClick={handleOrbClick}
+                >
+                  <svg className={css.orbRing} viewBox="0 0 36 36" aria-hidden="true">
+                    <circle className={css.orbRingTrack} cx="18" cy="18" r={RING_RADIUS} />
+                    {tightest ? (
+                      <circle
+                        className={css.orbRingArc}
+                        cx="18"
+                        cy="18"
+                        r={RING_RADIUS}
+                        pathLength="100"
+                        strokeDasharray={`${Math.max(8, remaining)} 100`}
+                        transform="rotate(-90 18 18)"
+                      />
+                    ) : null}
+                  </svg>
+                  <span className={css.orbIcon} aria-hidden="true">
+                    <RoleHarnessIcon harnessId={account.harnessId} size={14} />
+                  </span>
+                </button>
+              </div>
+            );
+          })}
 
-        {isRevealed && overflowCount > 0 ? (
-          <button
-            type="button"
-            className={css.overflowBead}
-            aria-label={t("opsStrip.quotasAria")}
-            onClick={() => setPopoverOpen((open) => !open)}
-          >
-            +{overflowCount}
-          </button>
-        ) : null}
+          {isRevealed && overflowCount > 0 ? (
+            <button
+              type="button"
+              className={css.overflowBead}
+              tabIndex={settingsOpen ? -1 : undefined}
+              aria-label={t("opsStrip.quotasAria")}
+              onClick={togglePopover}
+            >
+              +{overflowCount}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {popoverOpen
@@ -530,7 +559,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
                     aria-label={t("opsStrip.refresh")}
                     title={t("opsStrip.refresh")}
                     disabled={refreshing}
-                    onClick={runFetch}
+                    onClick={() => runFetch({ refresh: true })}
                   >
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                       <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.61M13.5 2.75v2.75h-2.75" />
@@ -615,7 +644,9 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
                             );
                           })}
                         </div>
-                      ) : account.balance ? (
+                      ) : null}
+
+                      {account.balance ? (
                         <div className={css.balanceRow}>
                           <span className={css.windowLabel}>
                             {account.balance.label ?? t("opsStrip.balance")}

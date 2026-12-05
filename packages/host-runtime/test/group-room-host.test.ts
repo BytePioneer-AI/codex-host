@@ -5,10 +5,13 @@ import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -17,6 +20,7 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
@@ -25,8 +29,11 @@ import {
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
   groupsCreateResultSchema,
+  groupsCreateTaskResultSchema,
+  groupsDeleteTaskResultSchema,
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
+  groupsListTasksResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
@@ -34,6 +41,7 @@ import {
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateResultSchema,
+  groupsUpdateTaskResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
   hostItemIdSchema,
@@ -2692,6 +2700,402 @@ it("retries full memory reconciliation and never injects unreconciled content un
     expect(deliveredContexts[2]).toContain("Public group chat:");
     expect(deliveredContexts[2]).toContain('<memory version="2">\nOrphaned v2 content\n</memory>');
     expect((await host.get({ roomId })).room!.members[0]?.lastMemoryVersion).toBe(2);
+  } finally {
+    host.close();
+  }
+});
+
+it("manages shared group task board CRUD, assignee validation, incremental <board> injection, and deletion", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [alice, bob],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" },
+    { kind: "harness", harnessId: "pi", handle: "bob", displayName: "bob" },
+  ]);
+
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+
+  // Initial board is empty at version 0.
+  const initial = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(initial).toMatchObject({ roomId, boardVersion: 0, tasks: [] });
+
+  // Create task #1 assigned to @alice with human assistance flag, detail summary, and artifacts.
+  const created = groupsCreateTaskResultSchema.parse(
+    await call(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Fix retry backoff",
+      status: "in_progress",
+      assigneeMemberId: alice!.memberId,
+      needsHuman: true,
+      progressNote: "Waiting on prod logs",
+      detail: "## Summary\nInvestigating exponential backoff jitter.",
+      artifacts: [
+        { path: "shots/retry.png", label: "Retry chart" },
+        { path: "clips/repro.mp4" },
+        { path: "shots/retry.png", label: "Duplicate ignored" },
+      ],
+      sourceMessageSeq: 1,
+    }),
+  );
+  expect(created.boardVersion).toBe(1);
+  expect(created.room.boardVersion).toBe(1);
+  expect(created.task).toMatchObject({
+    shortId: 1,
+    roomId,
+    title: "Fix retry backoff",
+    status: "in_progress",
+    needsHuman: true,
+    createdByType: "user",
+    assignedByType: "user",
+    assigneeMemberId: alice!.memberId,
+    progressNote: "Waiting on prod logs",
+    detail: "## Summary\nInvestigating exponential backoff jitter.",
+    artifacts: [
+      { path: "shots/retry.png", label: "Retry chart", kind: "image" },
+      { path: "clips/repro.mp4", kind: "video" },
+    ],
+    sourceMessageSeq: 1,
+  });
+  expect(events).toContainEqual(expect.objectContaining({ type: "groups-changed", roomId }));
+
+  // Reject unsafe artifact paths (e.g. javascript:, data:, file:, control chars).
+  for (const unsafePath of [
+    "javascript:alert(1)",
+    "data:image/png;base64,abc",
+    "file:///etc/passwd",
+    "bad\npath.png",
+  ]) {
+    const badArtifact = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Unsafe artifact",
+      artifacts: [{ path: unsafePath }],
+    });
+    expect("error" in badArtifact, unsafePath).toBe(true);
+  }
+
+  // Reject invalid / removed assigneeMemberId.
+  await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: bob!.memberId });
+  const badAssignee = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+    roomId,
+    title: "Should fail",
+    assigneeMemberId: bob!.memberId,
+  });
+  expect("error" in badAssignee).toBe(true);
+
+  // Turn 1 injects <board version="1"> and advances @alice's lastBoardVersion.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} start work`);
+  const t1 = await started(alice!.threadId);
+  await answer(t1, 0, "on it");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("on it"));
+
+  let snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[0]?.input[0]?.text).toContain('<board version="1">');
+  expect(snap.value.turns[0]?.input[0]?.text).toContain(
+    "#1 [in_progress|needs_human] @alice &lt;- user: Fix retry backoff — Waiting on prod logs [msg #1] [detail, 2 artifacts]",
+  );
+  const afterT1 = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room!;
+  expect(afterT1.members.find((m) => m.memberId === alice!.memberId)?.lastBoardVersion).toBe(1);
+
+  // Turn 2 without board changes omits <board>.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} ping again`);
+  const t2 = await started(alice!.threadId, t1);
+  await answer(t2, 0, "still on it");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("still on it"));
+
+  snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[1]?.input[0]?.text).not.toContain("<board");
+
+  // Update task #1 to done, clear assignee, note, detail, and artifacts -> boardVersion advances to 2 and completedAt is set.
+  const updated = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      status: "done",
+      needsHuman: false,
+      assigneeMemberId: null,
+      progressNote: null,
+      detail: null,
+      artifacts: null,
+      sourceMessageSeq: null,
+    }),
+  );
+  expect(updated.boardVersion).toBe(2);
+  expect(updated.task.status).toBe("done");
+  expect(updated.task.needsHuman).toBe(false);
+  expect(updated.task.completedAt).toEqual(expect.any(String));
+  expect(updated.task.assigneeMemberId).toBeUndefined();
+  expect(updated.task.progressNote).toBeUndefined();
+  expect(updated.task.detail).toBeUndefined();
+  expect(updated.task.artifacts).toBeUndefined();
+  expect(updated.task.sourceMessageSeq).toBeUndefined();
+
+  // Delete task #1 -> boardVersion advances to 3; repeating delete returns deleted=false without bumping version.
+  const deleted = groupsDeleteTaskResultSchema.parse(
+    await call(GROUPS_DELETE_TASK_METHOD, { roomId, taskId: created.task.taskId }),
+  );
+  expect(deleted).toMatchObject({ boardVersion: 3, deleted: true });
+  const deletedAgain = groupsDeleteTaskResultSchema.parse(
+    await call(GROUPS_DELETE_TASK_METHOD, { roomId, taskId: created.task.taskId }),
+  );
+  expect(deletedAgain).toMatchObject({ boardVersion: 3, deleted: false });
+
+  // Turn 3 reflects empty board at version 3.
+  await post(roomId, `${formatGroupMemberMentionLink("alice", alice!.memberId)} check empty board`);
+  const t3 = await started(alice!.threadId, t2);
+  await answer(t3, 0, "board clear");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("board clear"));
+
+  snap = await fixture.adapter.sessions[0]!.readSnapshot();
+  if (!snap.ok) throw new Error(snap.error.message);
+  expect(snap.value.turns[2]?.input[0]?.text).toContain('<board version="3" empty="true"/>');
+});
+
+it("handles incremental artifacts, hash filenames, lone surrogates, board rollback, and sha256 reconciliation", async () => {
+  const { fixture, call, create } = await setup();
+  const {
+    roomId,
+    members: [alice, bob],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" },
+    { kind: "harness", harnessId: "pi", handle: "bob", displayName: "bob" },
+  ]);
+
+  // Filename with '#' or '?' keeps full extension inference (video), and lone surrogates are rejected.
+  const created = groupsCreateTaskResultSchema.parse(
+    await call(GROUPS_CREATE_TASK_METHOD, {
+      roomId,
+      title: "Artifact edge cases",
+      assigneeMemberId: alice!.memberId,
+      artifacts: [
+        {
+          path: "recordings/demo#final.mp4",
+          label: "Final Cut",
+          sourceMemberId: alice!.memberId,
+          cwd: "/workspace/alice-wt",
+        },
+        { path: "shots/check?v1.png" },
+      ],
+    }),
+  );
+  expect(created.boardVersion).toBe(1);
+  expect(created.room.boardSha256).toMatch(/^[0-9a-f]{64}$/u);
+  expect(created.task.artifacts).toEqual([
+    expect.objectContaining({
+      path: "recordings/demo#final.mp4",
+      label: "Final Cut",
+      kind: "video",
+      sourceMemberId: alice!.memberId,
+      cwd: "/workspace/alice-wt",
+    }),
+    expect.objectContaining({
+      path: "shots/check?v1.png",
+      kind: "image",
+    }),
+  ]);
+
+  // Reassigning an artifact's sourceMemberId without an explicit cwd must NOT inherit the old source's cwd.
+  const switchedSource = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      artifacts: [
+        {
+          path: "recordings/demo#final.mp4",
+          label: "Reassigned to Bob",
+          sourceMemberId: bob!.memberId,
+        },
+        { path: "shots/check?v1.png" },
+      ],
+    }),
+  );
+  const reassignedArtifact = switchedSource.task.artifacts?.find(
+    (item) => item.path === "recordings/demo#final.mp4",
+  );
+  expect(reassignedArtifact).toMatchObject({
+    path: "recordings/demo#final.mp4",
+    label: "Reassigned to Bob",
+    sourceMemberId: bob!.memberId,
+  });
+  expect(reassignedArtifact?.cwd).toBeUndefined();
+
+  const loneSurrogate = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
+    roomId,
+    title: "Bad surrogate path",
+    artifacts: [{ path: "clips/\uD800demo.mp4" }],
+  });
+  expect("error" in loneSurrogate).toBe(true);
+
+  // Incremental addArtifacts / removeArtifactPaths preserve concurrent additions without overwriting each other.
+  const [addA, addB] = await Promise.all([
+    call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      addArtifacts: [{ path: "shots/a.png", label: "Shot A" }],
+    }),
+    call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      addArtifacts: [{ path: "shots/b.png", label: "Shot B" }],
+    }),
+  ]);
+  const afterAdds = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(groupsUpdateTaskResultSchema.parse(addA).boardVersion).toBeGreaterThanOrEqual(2);
+  expect(groupsUpdateTaskResultSchema.parse(addB).boardVersion).toBeGreaterThanOrEqual(2);
+  expect(afterAdds.tasks[0]?.artifacts?.map((a) => a.path)).toEqual([
+    "recordings/demo#final.mp4",
+    "shots/check?v1.png",
+    "shots/a.png",
+    "shots/b.png",
+  ]);
+
+  const removedOne = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      removeArtifactPaths: ["shots/a.png"],
+    }),
+  );
+  expect(removedOne.task.artifacts?.map((a) => a.path)).toEqual([
+    "recordings/demo#final.mp4",
+    "shots/check?v1.png",
+    "shots/b.png",
+  ]);
+
+  // Reject combining full artifacts replacement with addArtifacts/removeArtifactPaths.
+  const conflict = await fixture.host.handleClientRequest(GROUPS_UPDATE_TASK_METHOD, {
+    roomId,
+    taskId: created.task.taskId,
+    artifacts: [{ path: "shots/only.png" }],
+    addArtifacts: [{ path: "shots/extra.png" }],
+  });
+  expect("error" in conflict).toBe(true);
+
+  // Roll back tasks file when saving room metadata fails.
+  const beforeRollback = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockRejectedValueOnce(
+    new Error("Synthetic board saveGroupRoom failure"),
+  );
+  const failedUpdate = await fixture.host.handleClientRequest(GROUPS_UPDATE_TASK_METHOD, {
+    roomId,
+    taskId: created.task.taskId,
+    title: "Should roll back",
+  });
+  expect("error" in failedUpdate).toBe(true);
+  const afterRollback = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(afterRollback.boardVersion).toBe(beforeRollback.boardVersion);
+  expect(afterRollback.tasks[0]?.title).toBe("Artifact edge cases");
+
+  // Reconcile boardVersion via boardSha256 when tasks file drifts ahead of room metadata.
+  const diskState = await fixture.mappingStore.readGroupTasks(roomId);
+  await fixture.mappingStore.writeGroupTasks(roomId, {
+    nextShortId: diskState.nextShortId,
+    tasks: diskState.tasks.map((task) => ({ ...task, title: "Reconciled from disk" })),
+  });
+  const reconciled = groupsListTasksResultSchema.parse(
+    await call(GROUPS_LIST_TASKS_METHOD, { roomId }),
+  );
+  expect(reconciled.boardVersion).toBe(beforeRollback.boardVersion + 1);
+  expect(reconciled.tasks[0]?.title).toBe("Reconciled from disk");
+});
+
+it("tracks compaction recovery independently for memory and task board so delivered memory is not resent while retrying board delivery", async () => {
+  const { fixture, create } = await setup();
+  const {
+    roomId,
+    members: [alice],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" }]);
+
+  let turnSeq = 0;
+  const deliveredContexts: string[] = [];
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `compaction-split-${++turnSeq}`;
+      deliveredContexts.push(context);
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    await host.list();
+    await host.updateMemory({ roomId, content: "Durable launch constraints" });
+    await host.createTask({
+      roomId,
+      title: "Verify release checklist",
+      assigneeMemberId: alice!.memberId,
+    });
+
+    // Initial wake delivers both memory v1 and board v1.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} sync baseline`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(1));
+    expect(deliveredContexts[0]).toContain('<memory version="1">');
+    expect(deliveredContexts[0]).toContain('<board version="1">');
+
+    // Compact member thread; first recovery wake fails both board reads so only memory delivers.
+    host.threadCompacted(alice!.threadId);
+    const originalReadTasks = fixture.mappingStore.readGroupTasks.bind(fixture.mappingStore);
+    const readTasksSpy = vi
+      .spyOn(fixture.mappingStore, "readGroupTasks")
+      .mockRejectedValueOnce(new Error("Transient board read 1"))
+      .mockRejectedValueOnce(new Error("Transient board read 2"))
+      .mockImplementation(originalReadTasks);
+
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} recovery attempt 1`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(2));
+    expect(deliveredContexts[1]).toContain('<memory version="1">');
+    expect(deliveredContexts[1]).not.toContain("<board");
+    readTasksSpy.mockRestore();
+
+    // Next wake must deliver the pending board WITHOUT re-injecting already-delivered memory.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} recovery attempt 2`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(3));
+    expect(deliveredContexts[2]).not.toContain("<memory");
+    expect(deliveredContexts[2]).toContain('<board version="1">');
+    expect(deliveredContexts[2]).toContain("Verify release checklist");
+
+    // Once both sections have recovered, subsequent wakes stop forcing rules, memory, or board.
+    await host.post({
+      roomId,
+      content: `${formatGroupMemberMentionLink("alice", alice!.memberId)} steady state`,
+    });
+    await vi.waitFor(() => expect(deliveredContexts).toHaveLength(4));
+    expect(deliveredContexts[3]).not.toContain("Public group chat:");
+    expect(deliveredContexts[3]).not.toContain("<memory");
+    expect(deliveredContexts[3]).not.toContain("<board");
   } finally {
     host.close();
   }

@@ -36,11 +36,30 @@ const INLINE_PREVIEW_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/iu;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 
-/** Reject empty paths, control characters, and Windows UNC/device paths (`\\server\share`, `//server/share`). */
+/** Detect unpaired UTF-16 surrogates that cause `encodeURIComponent` to throw `URIError`. */
+export function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Reject empty paths, control characters, lone surrogates, and Windows UNC/device paths (`\\server\share`, `//server/share`). */
 export function isSafeGroupFilePath(rawPath: string): boolean {
   const trimmed = rawPath.trim();
   if (trimmed === "") return false;
   if (CONTROL_CHAR_PATTERN.test(rawPath)) return false;
+  if (hasLoneSurrogate(rawPath)) return false;
   if (UNC_OR_DEVICE_PATH_PATTERN.test(trimmed)) return false;
   return true;
 }
@@ -63,13 +82,17 @@ export function remotePeerFileMediaUrl(
   sessionId: string,
   rawPath: string,
 ): string | undefined {
-  if (!/^https?:/u.test(base) || !isSafeGroupFilePath(rawPath)) {
+  if (!/^https?:/u.test(base) || !isSafeGroupFilePath(rawPath) || hasLoneSurrogate(sessionId)) {
     return undefined;
   }
-  return new URL(
-    `${REMOTE_PEER_FILE_PROXY_PATH}?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(rawPath)}`,
-    base,
-  ).href;
+  try {
+    return new URL(
+      `${REMOTE_PEER_FILE_PROXY_PATH}?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(rawPath)}`,
+      base,
+    ).href;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Resolve a local or remote-peer image path to a previewable URL for Group Chat messages. */
@@ -81,9 +104,18 @@ export function resolveGroupFileImageUrl(options: {
   readonly cwd: string | undefined;
   readonly rawPath: string;
   readonly allowLocalFileMedia?: boolean | undefined;
+  readonly fallbackToRoomCwd?: boolean | undefined;
 }): string | undefined {
-  const { baseUri, room, remoteProxySessionId, senderThreadId, cwd, rawPath, allowLocalFileMedia } =
-    options;
+  const {
+    baseUri,
+    room,
+    remoteProxySessionId,
+    senderThreadId,
+    cwd,
+    rawPath,
+    allowLocalFileMedia,
+    fallbackToRoomCwd = true,
+  } = options;
   if (!baseUri || !isSafeGroupFilePath(rawPath)) return undefined;
   if (room.remote !== undefined) {
     const proxySessionId = senderThreadId ?? remoteProxySessionId;
@@ -95,10 +127,14 @@ export function resolveGroupFileImageUrl(options: {
   if (!(allowLocalFileMedia ?? isGroupAttachmentsEnabled())) {
     return undefined;
   }
-  const effectiveCwd = cwd || room.defaultCwd;
-  const resolved = resolveWorkspacePath(effectiveCwd, rawPath);
+  const effectiveCwd = cwd || (fallbackToRoomCwd ? room.defaultCwd : undefined);
+  const resolved = effectiveCwd ? resolveWorkspacePath(effectiveCwd, rawPath) : rawPath;
   if (!isSafeGroupFilePath(resolved)) return undefined;
-  return fileMediaUrl(baseUri, resolved);
+  try {
+    return fileMediaUrl(baseUri, resolved);
+  } catch {
+    return undefined;
+  }
 }
 
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({

@@ -8,10 +8,13 @@ import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
@@ -19,11 +22,15 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
+  GROUP_TASK_TITLE_MAX_LENGTH,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
+  type GroupTask,
 } from "@codexhost/shared-contracts";
 import { DesktopChHostClient } from "../src/ch-host-client.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS, WebGroups, remoteGroupRoomId } from "../src/groups.ts";
@@ -35,6 +42,7 @@ import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 
 const ROOM_ID = "11111111-1111-4111-8111-111111111111";
 const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
+const TASK_ID = "77777777-7777-4777-8777-777777777777";
 const EPOCH = "44444444-4444-4444-8444-444444444444";
 const TIMESTAMP = "2026-12-02T00:00:00.000Z";
 
@@ -51,6 +59,7 @@ const MEMBER: GroupMember = {
   lastDeliveredSeq: 0,
   lastRosterVersion: 1,
   lastMemoryVersion: 0,
+  lastBoardVersion: 0,
   createdAt: TIMESTAMP,
 };
 
@@ -65,6 +74,7 @@ const ROOM: GroupRoom = {
   lastSpeakerMemberId: MEMBER_ID,
   rosterVersion: 1,
   memoryVersion: 0,
+  boardVersion: 0,
   humanEpoch: 1,
   relayPaused: false,
   pinned: false,
@@ -84,6 +94,22 @@ const MESSAGE: GroupMessage = {
   createdAt: TIMESTAMP,
 };
 
+const TASK: GroupTask = {
+  taskId: TASK_ID,
+  shortId: 1,
+  roomId: ROOM_ID,
+  title: "Verify retry backoff",
+  status: "in_progress",
+  needsHuman: true,
+  createdByType: "user",
+  assignedByType: "user",
+  assigneeMemberId: MEMBER_ID,
+  progressNote: "Waiting on prod logs",
+  sourceMessageSeq: 1,
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+};
+
 const ALL_GROUP_METHODS = [
   GROUPS_LIST_METHOD,
   GROUPS_GET_METHOD,
@@ -97,6 +123,10 @@ const ALL_GROUP_METHODS = [
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_LIST_TASKS_METHOD,
+  GROUPS_CREATE_TASK_METHOD,
+  GROUPS_UPDATE_TASK_METHOD,
+  GROUPS_DELETE_TASK_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
 ] as const;
 
@@ -138,6 +168,27 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       memoryVersion: 2,
       content: "# Decisions\nUpdated.",
       updatedAt: TIMESTAMP,
+    },
+    [GROUPS_LIST_TASKS_METHOD]: {
+      roomId: ROOM_ID,
+      boardVersion: 1,
+      updatedAt: TIMESTAMP,
+      tasks: [TASK],
+    },
+    [GROUPS_CREATE_TASK_METHOD]: {
+      room: { ...ROOM, boardVersion: 1 },
+      boardVersion: 1,
+      task: TASK,
+    },
+    [GROUPS_UPDATE_TASK_METHOD]: {
+      room: { ...ROOM, boardVersion: 2 },
+      boardVersion: 2,
+      task: { ...TASK, status: "done", needsHuman: false, completedAt: TIMESTAMP },
+    },
+    [GROUPS_DELETE_TASK_METHOD]: {
+      room: { ...ROOM, boardVersion: 3 },
+      boardVersion: 3,
+      deleted: true,
     },
     [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
   };
@@ -218,6 +269,39 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       writes: true,
     },
     {
+      method: GROUPS_LIST_TASKS_METHOD,
+      args: { roomId: ROOM_ID },
+      writes: false,
+    },
+    {
+      method: GROUPS_CREATE_TASK_METHOD,
+      args: {
+        roomId: ROOM_ID,
+        title: "Verify retry backoff",
+        status: "in_progress",
+        assigneeMemberId: MEMBER_ID,
+        needsHuman: true,
+        progressNote: "Waiting on prod logs",
+        sourceMessageSeq: 1,
+      },
+      writes: true,
+    },
+    {
+      method: GROUPS_UPDATE_TASK_METHOD,
+      args: {
+        roomId: ROOM_ID,
+        taskId: TASK_ID,
+        status: "done",
+        needsHuman: false,
+      },
+      writes: true,
+    },
+    {
+      method: GROUPS_DELETE_TASK_METHOD,
+      args: { roomId: ROOM_ID, taskId: TASK_ID },
+      writes: true,
+    },
+    {
       method: GROUPS_INSPECT_CWD_METHOD,
       args: { cwd: "/tmp/project" },
       writes: false,
@@ -293,6 +377,16 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
       method: GROUPS_UPDATE_MEMORY_METHOD,
       args: { roomId: ROOM_ID, content: "x".repeat(GROUP_MEMORY_HARD_MAX_BYTES + 1) },
     },
+    { method: GROUPS_LIST_TASKS_METHOD, args: { roomId: "bad-room" } },
+    {
+      method: GROUPS_CREATE_TASK_METHOD,
+      args: { roomId: ROOM_ID, title: "x".repeat(GROUP_TASK_TITLE_MAX_LENGTH + 1) },
+    },
+    {
+      method: GROUPS_UPDATE_TASK_METHOD,
+      args: { roomId: ROOM_ID, taskId: TASK_ID, status: "unknown" },
+    },
+    { method: GROUPS_DELETE_TASK_METHOD, args: { roomId: ROOM_ID, taskId: "not-a-uuid" } },
     { method: GROUPS_INSPECT_CWD_METHOD, args: { cwd: "   " } },
   ];
 
@@ -398,7 +492,7 @@ it("bridges Host groups-changed and hello realtime events to EventHub and unsubs
   assert.equal(pushed.length, 3);
 });
 
-it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
+it("allows all Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
   const host = new FakeChHost();
   const baseRequest = host.request.bind(host);
   const groupSet = new Set<string>(ALL_GROUP_METHODS);
@@ -446,6 +540,10 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     senderType: "agent",
     senderMemberId: MEMBER_ID,
     senderThreadId: REMOTE_THREAD_ID,
+  };
+  const remoteTask: GroupTask = {
+    ...TASK,
+    roomId: REMOTE_ROOM_ID,
   };
 
   const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -514,6 +612,35 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
             memoryVersion: 2,
             content: "updated remote notes",
             updatedAt: TIMESTAMP,
+          } as T;
+        }
+        if (method === GROUPS_LIST_TASKS_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            boardVersion: 1,
+            updatedAt: TIMESTAMP,
+            tasks: [remoteTask],
+          } as T;
+        }
+        if (method === GROUPS_CREATE_TASK_METHOD) {
+          return {
+            room: { ...remoteRoom, boardVersion: 1 },
+            boardVersion: 1,
+            task: remoteTask,
+          } as T;
+        }
+        if (method === GROUPS_UPDATE_TASK_METHOD) {
+          return {
+            room: { ...remoteRoom, boardVersion: 2 },
+            boardVersion: 2,
+            task: { ...remoteTask, status: "done", needsHuman: false, completedAt: TIMESTAMP },
+          } as T;
+        }
+        if (method === GROUPS_DELETE_TASK_METHOD) {
+          return {
+            room: { ...remoteRoom, boardVersion: 3 },
+            boardVersion: 3,
+            deleted: true,
           } as T;
         }
         if (method === GROUPS_DELETE_METHOD) return { deleted: true } as T;
@@ -644,6 +771,65 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   });
   assert.ok(remoteMemUpdate.ok);
   assert.equal((remoteMemUpdate.value as { room: GroupRoom }).room.roomId, PROJECTED_ROOM_ID);
+  assert.deepEqual(emitted.at(-1), {
+    event: GROUPS_CHANGED_EVENT,
+    args: [{ roomId: PROJECTED_ROOM_ID }],
+  });
+
+  const remoteTasksList = await rpc.dispatch(GROUPS_LIST_TASKS_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.ok(remoteTasksList.ok);
+  assert.deepEqual(remoteTasksList.value, {
+    roomId: PROJECTED_ROOM_ID,
+    boardVersion: 1,
+    updatedAt: TIMESTAMP,
+    tasks: [{ ...remoteTask, roomId: PROJECTED_ROOM_ID }],
+  });
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_LIST_TASKS_METHOD,
+    params: { roomId: REMOTE_ROOM_ID },
+  });
+
+  const remoteTaskCreate = await rpc.dispatch(GROUPS_CREATE_TASK_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, title: "Verify retry backoff", assigneeMemberId: MEMBER_ID },
+  });
+  assert.ok(remoteTaskCreate.ok);
+  assert.equal((remoteTaskCreate.value as { room: GroupRoom }).room.roomId, PROJECTED_ROOM_ID);
+  assert.equal((remoteTaskCreate.value as { task: GroupTask }).task.roomId, PROJECTED_ROOM_ID);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_CREATE_TASK_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, title: "Verify retry backoff", assigneeMemberId: MEMBER_ID },
+  });
+  assert.deepEqual(emitted.at(-1), {
+    event: GROUPS_CHANGED_EVENT,
+    args: [{ roomId: PROJECTED_ROOM_ID }],
+  });
+
+  const remoteTaskUpdate = await rpc.dispatch(GROUPS_UPDATE_TASK_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, taskId: TASK_ID, status: "done", needsHuman: false },
+  });
+  assert.ok(remoteTaskUpdate.ok);
+  assert.equal((remoteTaskUpdate.value as { room: GroupRoom }).room.roomId, PROJECTED_ROOM_ID);
+  assert.equal((remoteTaskUpdate.value as { task: GroupTask }).task.roomId, PROJECTED_ROOM_ID);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_TASK_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, taskId: TASK_ID, status: "done", needsHuman: false },
+  });
+  assert.deepEqual(emitted.at(-1), {
+    event: GROUPS_CHANGED_EVENT,
+    args: [{ roomId: PROJECTED_ROOM_ID }],
+  });
+
+  const remoteTaskDelete = await rpc.dispatch(GROUPS_DELETE_TASK_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, taskId: TASK_ID },
+  });
+  assert.ok(remoteTaskDelete.ok);
+  assert.equal((remoteTaskDelete.value as { room: GroupRoom }).room.roomId, PROJECTED_ROOM_ID);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_DELETE_TASK_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, taskId: TASK_ID },
+  });
   assert.deepEqual(emitted.at(-1), {
     event: GROUPS_CHANGED_EVENT,
     args: [{ roomId: PROJECTED_ROOM_ID }],

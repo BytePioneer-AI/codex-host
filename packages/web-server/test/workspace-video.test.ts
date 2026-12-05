@@ -218,3 +218,33 @@ test("plays a 43MB sent video outside the workspace and downloads another file t
   assert.match(saved.headers.get("content-disposition") ?? "", /^attachment;/u);
   assert.equal(await saved.text(), "PK\u0003\u0004zip");
 });
+
+test("serveWorkspaceMedia awaits async workspace resolver callbacks and returns 404 when unresolved", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-async-media-root-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "clip.mp4"), Buffer.from("asyncmp4"));
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    void serveWorkspaceMedia(request, response, url, async (sessionId) => {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 5));
+      return sessionId === "known-session" ? root : undefined;
+    });
+  });
+  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const okUrl = new URL("/media", base);
+  okUrl.searchParams.set("sessionId", "known-session");
+  okUrl.searchParams.set("path", "clip.mp4");
+  const ok = await fetch(okUrl);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("content-type"), "video/mp4");
+  assert.equal(await ok.text(), "asyncmp4");
+
+  const missUrl = new URL("/media", base);
+  missUrl.searchParams.set("sessionId", "unknown-session");
+  missUrl.searchParams.set("path", "clip.mp4");
+  const miss = await fetch(missUrl);
+  assert.equal(miss.status, 404);
+});

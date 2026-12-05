@@ -15,9 +15,14 @@ import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-cl
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
-import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
+import {
+  GroupComposer,
+  type GroupComposerDraftRequest,
+  type GroupComposerSendPayload,
+} from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { GroupTaskBoard, summarizeGroupTasks } from "./GroupTaskBoard.tsx";
 import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
 import { GroupLiveObserver, type GroupLiveObserverTarget } from "./live-observer.ts";
 import { GroupWidthControls } from "./GroupWidthControls.tsx";
@@ -52,6 +57,12 @@ export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroup
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
+const TASK_BOARD_OVERLAY_MEDIA_QUERY = "(max-width: 980px)";
+
+function readIsNarrowViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(TASK_BOARD_OVERLAY_MEDIA_QUERY).matches;
+}
 
 export function GroupChatPage({
   groupStore,
@@ -101,6 +112,8 @@ export function GroupChatPage({
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
+  const [draftRequest, setDraftRequest] = useState<GroupComposerDraftRequest | null>(null);
+  const draftRequestSeqRef = useRef(0);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const stoppingTimersRef = useRef<Map<string, number>>(new Map());
@@ -108,12 +121,38 @@ export function GroupChatPage({
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
   const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(readIsNarrowViewport);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(TASK_BOARD_OVERLAY_MEDIA_QUERY);
+    const sync = (): void => setIsNarrowViewport(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", sync);
+      return () => mq.removeEventListener("change", sync);
+    }
+    mq.addListener(sync);
+    return () => mq.removeListener(sync);
+  }, []);
+
+  const isTaskBoardModalOverlay = state.taskBoardOpen && isNarrowViewport;
+
+  useEffect(() => {
+    if (!bodyEl) return;
+    bodyEl.inert = isTaskBoardModalOverlay;
+    return () => {
+      bodyEl.inert = false;
+    };
+  }, [bodyEl, isTaskBoardModalOverlay]);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
   const messages = room === undefined ? [] : (state.messagesByRoom[room.roomId] ?? []);
+  const tasks = room === undefined ? [] : (state.tasksByRoom[room.roomId] ?? []);
+  const taskSummary = useMemo(() => summarizeGroupTasks(tasks), [tasks]);
 
   const liveTargets = useMemo<readonly GroupLiveObserverTarget[]>(() => {
     if (room === undefined) return [];
@@ -173,12 +212,14 @@ export function GroupChatPage({
 
   useEffect(() => {
     setReplyTarget(null);
+    setDraftRequest(null);
     setAddMemberOpen(false);
     setFollowingTail(true);
     clearAllStoppingTimers();
     setStoppingMemberIds(new Set());
     if (activeRoomId !== null) {
       void groupStore.loadRoom(activeRoomId).catch(() => undefined);
+      void groupStore.loadTasks(activeRoomId, { dedupeInflight: true }).catch(() => undefined);
     }
   }, [activeRoomId, groupStore]);
 
@@ -258,6 +299,8 @@ export function GroupChatPage({
   const hasMore = state.hasMoreByRoom[room.roomId] ?? false;
   const loadingRoom = state.loadingRoomId === room.roomId && messages.length === 0;
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
+  const loadingTasks = state.loadingTasksRoomId === room.roomId;
+  const tasksError = state.tasksErrorByRoom[room.roomId] ?? null;
   const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
   const liveEntries = liveSnapshot.roomId === room.roomId ? liveSnapshot.entries : [];
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
@@ -385,6 +428,10 @@ export function GroupChatPage({
         sessionList={sessionList}
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
+        taskBoardOpen={state.taskBoardOpen}
+        openTaskCount={taskSummary.open}
+        needsHumanTaskCount={taskSummary.needsHuman}
+        onToggleTaskBoard={() => groupStore.toggleTaskBoard()}
         onOpenAddMember={() => setAddMemberOpen(true)}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
         t={t}
@@ -415,65 +462,105 @@ export function GroupChatPage({
         </div>
       )}
 
-      <div ref={setBodyEl} className={css.pageBody}>
-        <GroupWidthControls container={bodyEl} />
-        {state.roomError !== null && messages.length === 0 ? (
-          <div className={css.centerState} role="alert">
-            <IconWarningOutlineRegular size={18} />
-            <span>{t("load.failed", { message: state.roomError })}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void groupStore.loadRoom(room.roomId).catch(() => undefined);
+      <div className={css.pageBody}>
+        <div
+          ref={setBodyEl}
+          className={css.chatColumn}
+          aria-hidden={isTaskBoardModalOverlay || undefined}
+        >
+          <GroupWidthControls container={bodyEl} />
+          {state.roomError !== null && messages.length === 0 ? (
+            <div className={css.centerState} role="alert">
+              <IconWarningOutlineRegular size={18} />
+              <span>{t("load.failed", { message: state.roomError })}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void groupStore.loadRoom(room.roomId).catch(() => undefined);
+                }}
+              >
+                {t("retry")}
+              </Button>
+            </div>
+          ) : loadingRoom ? (
+            <div className={css.centerState}>
+              <StateDot state="ongoing" />
+              <span>{t("loading")}</span>
+            </div>
+          ) : (
+            <GroupTimeline
+              room={room}
+              messages={messages}
+              hasMore={hasMore}
+              loadingOlder={loadingOlder}
+              liveEntries={liveEntries}
+              harnessLabelOf={harnessLabelOf}
+              cwdOfThread={cwdOfThread}
+              groupStore={groupStore}
+              onLoadEarlier={() => {
+                void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
               }}
-            >
-              {t("retry")}
-            </Button>
-          </div>
-        ) : loadingRoom ? (
-          <div className={css.centerState}>
-            <StateDot state="ongoing" />
-            <span>{t("loading")}</span>
-          </div>
-        ) : (
-          <GroupTimeline
+              onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+              onStopMember={handleStopMember}
+              stoppingMemberIds={stoppingMemberIds}
+              onReply={(msg) => setReplyTarget(msg)}
+              onFollowingTailChange={setFollowingTail}
+              onOpenFile={openFile}
+              hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
+              t={t}
+            />
+          )}
+
+          <GroupComposer
+            key={room.roomId}
             room={room}
-            messages={messages}
-            hasMore={hasMore}
-            loadingOlder={loadingOlder}
-            liveEntries={liveEntries}
-            harnessLabelOf={harnessLabelOf}
-            cwdOfThread={cwdOfThread}
-            groupStore={groupStore}
-            onLoadEarlier={() => {
-              void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
+            replyTarget={replyTarget}
+            draftRequest={draftRequest?.roomId === room.roomId ? draftRequest : null}
+            runningCount={liveTargets.length}
+            stoppingAll={allTargetsStopping}
+            onStopAll={handleStopAll}
+            onClearReply={() => setReplyTarget(null)}
+            onSend={handleSend}
+            onChangePolicy={async (patch) => {
+              await groupStore.updateRoom({ roomId: room.roomId, ...patch });
             }}
-            onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
-            onStopMember={handleStopMember}
-            stoppingMemberIds={stoppingMemberIds}
-            onReply={(msg) => setReplyTarget(msg)}
-            onFollowingTailChange={setFollowingTail}
-            onOpenFile={openFile}
-            hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
             t={t}
           />
-        )}
+        </div>
 
-        <GroupComposer
-          key={room.roomId}
-          room={room}
-          replyTarget={replyTarget}
-          runningCount={liveTargets.length}
-          stoppingAll={allTargetsStopping}
-          onStopAll={handleStopAll}
-          onClearReply={() => setReplyTarget(null)}
-          onSend={handleSend}
-          onChangePolicy={async (patch) => {
-            await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-          }}
-          t={t}
-        />
+        {state.taskBoardOpen && (
+          <>
+            <div
+              className={css.taskBoardBackdrop}
+              aria-hidden="true"
+              onClick={() => groupStore.setTaskBoardOpen(false)}
+            />
+            <GroupTaskBoard
+              room={room}
+              tasks={tasks}
+              messages={messages}
+              loading={loadingTasks}
+              error={tasksError}
+              groupStore={groupStore}
+              cwdOfThread={cwdOfThread}
+              onOpenFile={openFile}
+              hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
+              isOverlay={isNarrowViewport}
+              onClose={() => groupStore.setTaskBoardOpen(false)}
+              onFollowUpTask={(task, assignee) => {
+                draftRequestSeqRef.current += 1;
+                setDraftRequest({
+                  id: draftRequestSeqRef.current,
+                  roomId: room.roomId,
+                  memberId: assignee.memberId,
+                  suffix: `#${String(task.shortId)} `,
+                });
+              }}
+              t={t}
+            />
+          </>
+        )}
       </div>
 
       <GroupEditorModal

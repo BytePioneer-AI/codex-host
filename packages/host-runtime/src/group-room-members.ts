@@ -14,7 +14,9 @@ import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { groupRosterFits } from "./group-context-packer.js";
 import { roleSnapshot } from "./role-threads.js";
 
-type MemberThread = Pick<GroupMember, "threadId" | "harnessId" | "roleSnapshot">;
+type MemberThread = Pick<GroupMember, "threadId" | "harnessId" | "roleSnapshot"> & {
+  cwd?: string | undefined;
+};
 export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   cwd: string;
   title: string;
@@ -169,6 +171,7 @@ export async function planGroupMember(
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,
     lastRosterVersion: 0,
     lastMemoryVersion: 0,
+    lastBoardVersion: 0,
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };

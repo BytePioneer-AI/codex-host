@@ -1,9 +1,11 @@
 import {
+  GROUP_BOARD_RECENT_DONE_LIMIT,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
+  type GroupTask,
 } from "@codexhost/shared-contracts";
 
 export interface GroupMemberActivity {
@@ -16,9 +18,16 @@ export interface GroupContextMemory {
   readonly content: string;
 }
 
+export interface GroupContextBoard {
+  readonly version: number;
+  readonly tasks: readonly GroupTask[];
+}
+
 export interface PackGroupContextOptions {
   readonly memory?: GroupContextMemory | undefined;
   readonly includeMemory?: boolean | undefined;
+  readonly board?: GroupContextBoard | undefined;
+  readonly includeBoard?: boolean | undefined;
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
 }
@@ -45,7 +54,8 @@ function rulesBlock(room: GroupRoom): string {
     `Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @. ` +
     `Avoid @mentioning teammates already marked working or queued in <activity> unless strictly necessary; refer to them without @ instead. ` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
-    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise).\n`
+    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
+    `Shared task board: run "$CODEXHOST_CLI_PATH" group task list|add|update ${room.roomId} to track ownership (who assigned to whom), blockers/human-assistance needed, brief completion outcomes, and optional detail summaries or file/media artifacts.\n`
   );
 }
 
@@ -97,6 +107,152 @@ function memoryBlock(
     excerpt += escaped;
   }
   return `${open}${excerpt}${truncation}${close}`;
+}
+
+function formatTaskActor(
+  type: "user" | "agent" | undefined,
+  memberId: string | undefined,
+  memberNames: ReadonlyMap<string, string>,
+): string | undefined {
+  if (type === "user") return "user";
+  if (memberId !== undefined) {
+    const name = memberNames.get(memberId);
+    return name ? `@${name}` : memberId;
+  }
+  return undefined;
+}
+
+function compareDescIso(a: string | undefined, b: string | undefined): number {
+  const ta = a ? Date.parse(a) : 0;
+  const tb = b ? Date.parse(b) : 0;
+  return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+}
+
+function boardBlock(
+  room: GroupRoom,
+  board: GroupContextBoard | undefined,
+  includeBoard: boolean,
+  maxBytes: number,
+): string {
+  if (!includeBoard || !board) return "";
+  if (board.tasks.length === 0) {
+    if (board.version <= 0) return "";
+    const empty = `<board version="${board.version}" empty="true"/>\n`;
+    return bytes(empty) <= maxBytes ? empty : "";
+  }
+
+  const memberNames = new Map(room.members.map((m) => [m.memberId, m.displayName]));
+  const blocked = board.tasks
+    .filter((t) => t.status === "blocked")
+    .sort(
+      (a, b) =>
+        Number(b.needsHuman) - Number(a.needsHuman) || compareDescIso(a.updatedAt, b.updatedAt),
+    );
+  const inProgress = board.tasks
+    .filter((t) => t.status === "in_progress")
+    .sort((a, b) => compareDescIso(a.updatedAt, b.updatedAt));
+  const todo = board.tasks.filter((t) => t.status === "todo").sort((a, b) => a.shortId - b.shortId);
+  const doneAll = board.tasks
+    .filter((t) => t.status === "done")
+    .sort((a, b) => compareDescIso(a.completedAt ?? a.updatedAt, b.completedAt ?? b.updatedAt));
+  const cancelledCount = board.tasks.filter((t) => t.status === "cancelled").length;
+  const recentDone = doneAll.slice(0, GROUP_BOARD_RECENT_DONE_LIMIT);
+  const hiddenDoneCount = Math.max(0, doneAll.length - recentDone.length);
+
+  const summaryParts = [
+    `blocked=${blocked.length}`,
+    `in_progress=${inProgress.length}`,
+    `todo=${todo.length}`,
+    `done=${doneAll.length}`,
+  ];
+  if (cancelledCount > 0) summaryParts.push(`cancelled=${cancelledCount}`);
+  const summaryLine = `summary: ${summaryParts.join(", ")}`;
+
+  const formatLine = (task: GroupTask): string => {
+    const statusTag =
+      task.status === "blocked" && task.needsHuman
+        ? "blocked|needs_human"
+        : task.needsHuman
+          ? `${task.status}|needs_human`
+          : task.status;
+    const assignee =
+      task.assigneeMemberId !== undefined
+        ? `@${memberNames.get(task.assigneeMemberId) ?? task.assigneeMemberId}`
+        : "unassigned";
+    const assigner = formatTaskActor(task.assignedByType, task.assignedByMemberId, memberNames);
+    const ownerPart = assigner ? `${assignee} <- ${assigner}` : assignee;
+    const note = task.progressNote?.trim().replace(/\s+/gu, " ");
+    const seqPart = task.sourceMessageSeq !== undefined ? ` [msg #${task.sourceMessageSeq}]` : "";
+    const metaTags: string[] = [];
+    if (task.detail?.trim()) metaTags.push("detail");
+    if (task.artifacts?.length) {
+      metaTags.push(
+        `${task.artifacts.length} ${task.artifacts.length === 1 ? "artifact" : "artifacts"}`,
+      );
+    }
+    const metaPart = metaTags.length > 0 ? ` [${metaTags.join(", ")}]` : "";
+    const title = task.title.trim().replace(/\s+/gu, " ");
+    return `#${task.shortId} [${statusTag}] ${ownerPart}: ${title}${note ? ` — ${note}` : ""}${seqPart}${metaPart}`;
+  };
+
+  const lines: string[] = [summaryLine];
+  for (const task of [...blocked, ...inProgress, ...todo, ...recentDone]) {
+    lines.push(formatLine(task));
+  }
+  if (hiddenDoneCount > 0) {
+    lines.push(`(${hiddenDoneCount} earlier done tasks omitted)`);
+  }
+
+  const open = `<board version="${board.version}">\n`;
+  const close = "\n</board>\n";
+  const fullBody = lines.map((line) => escape(line)).join("\n");
+  const full = `${open}${fullBody}${close}`;
+  if (bytes(full) <= maxBytes) return full;
+
+  const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group task list ${room.roomId} --format text]`;
+  const budget = maxBytes - bytes(open) - bytes(close) - bytes(truncation);
+  if (budget <= 0) return "";
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const escapedLine = escape(line);
+    const addition = (kept.length > 0 ? 1 : 0) + bytes(escapedLine);
+    if (used + addition > budget) break;
+    kept.push(escapedLine);
+    used += addition;
+  }
+  if (kept.length === 0) return "";
+  return `${open}${kept.join("\n")}${truncation}${close}`;
+}
+
+function minBoardBlockBytes(room: GroupRoom, board: GroupContextBoard): number {
+  if (board.tasks.length === 0) {
+    return board.version > 0 ? bytes(`<board version="${board.version}" empty="true"/>\n`) : 0;
+  }
+  const open = `<board version="${board.version}">\n`;
+  const close = "\n</board>\n";
+  let blockedCount = 0;
+  let inProgressCount = 0;
+  let todoCount = 0;
+  let doneCount = 0;
+  let cancelledCount = 0;
+  for (const task of board.tasks) {
+    if (task.status === "blocked") blockedCount += 1;
+    else if (task.status === "in_progress") inProgressCount += 1;
+    else if (task.status === "todo") todoCount += 1;
+    else if (task.status === "done") doneCount += 1;
+    else cancelledCount += 1;
+  }
+  const summaryParts = [
+    `blocked=${blockedCount}`,
+    `in_progress=${inProgressCount}`,
+    `todo=${todoCount}`,
+    `done=${doneCount}`,
+  ];
+  if (cancelledCount > 0) summaryParts.push(`cancelled=${cancelledCount}`);
+  const summaryLine = escape(`summary: ${summaryParts.join(", ")}`);
+  const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group task list ${room.roomId} --format text]`;
+  return bytes(`${open}${summaryLine}${truncation}${close}`);
 }
 
 function header(
@@ -173,7 +329,7 @@ export function packGroupContextWithImages(
   member: GroupMember,
   messages: readonly GroupMessage[],
   options?: PackGroupContextOptions,
-): { context: string; imagePaths: string[]; memoryDelivered: boolean } {
+): { context: string; imagePaths: string[]; memoryDelivered: boolean; boardDelivered: boolean } {
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
@@ -195,7 +351,11 @@ export function packGroupContextWithImages(
     options?.includeMemory ??
     (options?.memory !== undefined &&
       (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
-  const maxMemoryBudget = Math.max(
+  const includeBoard =
+    options?.includeBoard ??
+    (options?.board !== undefined &&
+      (isFirstWake || member.lastBoardVersion !== room.boardVersion));
+  const maxMetaBudget = Math.max(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
@@ -203,13 +363,25 @@ export function packGroupContextWithImages(
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
   );
-  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
   const memoryExpected =
     includeMemory &&
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
+  const boardExpected =
+    includeBoard &&
+    options?.board !== undefined &&
+    (options.board.tasks.length > 0 || options.board.version > 0);
+  const boardReserve =
+    memoryExpected && boardExpected && options?.board !== undefined
+      ? Math.min(minBoardBlockBytes(room, options.board), Math.floor(maxMetaBudget / 2))
+      : 0;
+  const maxMemoryBudget = Math.max(0, maxMetaBudget - boardReserve);
+  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}`;
+  const maxBoardBudget = Math.max(0, maxMetaBudget - bytes(memorySection));
+  const boardSection = boardBlock(room, options?.board, includeBoard, maxBoardBudget);
+  const boardDelivered = !boardExpected || boardSection.length > 0;
+  const prefix = `${basePrefix}${memorySection}${boardSection}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>
@@ -269,7 +441,7 @@ export function packGroupContextWithImages(
     imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths, memoryDelivered };
+  return { context, imagePaths, memoryDelivered, boardDelivered };
 }
 
 export function packGroupContext(

@@ -76,9 +76,27 @@ export interface GroupChatHeaderProps {
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
+  readonly taskBoardOpen: boolean;
+  readonly openTaskCount: number;
+  readonly needsHumanTaskCount: number;
+  readonly onToggleTaskBoard: () => void;
   readonly onOpenAddMember: () => void;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function BoardIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M5.5 5.5h5M5.5 8.25h5M5.5 11h3"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 function EyeIcon(): ReactNode {
@@ -115,6 +133,10 @@ export function GroupChatHeader({
   sessionList,
   sessionStatuses,
   groupStore,
+  taskBoardOpen,
+  openTaskCount,
+  needsHumanTaskCount,
+  onToggleTaskBoard,
   onOpenAddMember,
   supportsMemberSidebarVisibility = false,
   t,
@@ -481,6 +503,59 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
+          <Tooltip
+            label={
+              needsHumanTaskCount > 0
+                ? t("header.tasksNeedsHumanTooltip", {
+                    open: String(openTaskCount),
+                    needsHuman: String(needsHumanTaskCount),
+                  })
+                : t("header.tasksTooltip", { open: String(openTaskCount) })
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className={clsx(
+                css.headerActionBtn,
+                taskBoardOpen && css.headerMemoryActiveBtn,
+                needsHumanTaskCount > 0 && css.headerTaskNeedsHumanBtn,
+              )}
+              aria-label={t("header.tasks")}
+              aria-pressed={taskBoardOpen}
+              data-group-task-board-btn
+              onClick={onToggleTaskBoard}
+            >
+              <BoardIcon />
+              <span className={css.actionBtnLabel}>{t("header.tasks")}</span>
+              {needsHumanTaskCount > 0 ? (
+                <span className={css.taskNeedsHumanPill} aria-hidden="true">
+                  {needsHumanTaskCount}
+                </span>
+              ) : openTaskCount > 0 ? (
+                <span className={css.memoryVersionPill} aria-hidden="true">
+                  {openTaskCount}
+                </span>
+              ) : null}
+            </button>
+          </Tooltip>
+          <span
+            className={css.srOnly}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-group-task-status-live=""
+          >
+            {needsHumanTaskCount > 0
+              ? t("header.tasksNeedsHumanTooltip", {
+                  open: String(openTaskCount),
+                  needsHuman: String(needsHumanTaskCount),
+                })
+              : openTaskCount > 0
+                ? t("header.tasksTooltip", { open: String(openTaskCount) })
+                : ""}
+          </span>
+
           {sharedMemorySupported && (
             <Tooltip
               label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}

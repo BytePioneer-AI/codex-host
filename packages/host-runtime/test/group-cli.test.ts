@@ -236,6 +236,41 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("16 KiB"),
   });
+  expect(await cli({}, ["group", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group task list"),
+  });
+  expect(await cli({}, ["group", "task", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group task add"),
+  });
+  expect(await cli({}, ["group", "task", "update", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--clear-note"),
+  });
+  const clearNoteConflict = await cli({}, [
+    "group",
+    "task",
+    "update",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--task",
+    "#1",
+    "--clear-note",
+    "--note",
+    "conflict",
+  ]);
+  expect(clearNoteConflict.code).not.toBe(0);
+  expect(clearNoteConflict.error).toContain("--clear-note cannot be combined");
+  const emptyTaskUpdate = await cli({}, [
+    "group",
+    "task",
+    "update",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--task",
+    "#1",
+  ]);
+  expect(emptyTaskUpdate.code).not.toBe(0);
+  expect(emptyTaskUpdate.error).toContain("at least one field");
   const clearWithContent = await cli({}, [
     "group",
     "memory",
@@ -674,6 +709,205 @@ it("supports group list, member rebind, and system notices with read/dispatch/ag
       memoryVersion: 2,
       content: "",
     });
+
+    // Shared task board CLI: list/add/update/delete with read/dispatch/agent scoping.
+    const initialBoard = await cli(readEnv, ["group", "task", "list", room1.roomId]);
+    expect(initialBoard.code, initialBoard.error).toBe(0);
+    expect(JSON.parse(initialBoard.output)).toMatchObject({
+      roomId: room1.roomId,
+      boardVersion: 0,
+      tasks: [],
+    });
+
+    const readClientAdd = await cli(readEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Forbidden write",
+    ]);
+    expect(readClientAdd.code).not.toBe(0);
+    expect(readClientAdd.error).toContain("FORBIDDEN");
+
+    const outsiderList = await cli(carolAgentEnv, ["group", "task", "list", room1.roomId]);
+    expect(outsiderList.code).not.toBe(0);
+    expect(outsiderList.error).toContain("FORBIDDEN");
+
+    const outsiderAdd = await cli(carolAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Outsider task",
+    ]);
+    expect(outsiderAdd.code).not.toBe(0);
+    expect(outsiderAdd.error).toContain("FORBIDDEN");
+
+    // Member agent (@bob) creates a task assigned to @alice with detail and multiple artifacts.
+    const bobAdd = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Review migration script",
+      "--assignee",
+      "@alice",
+      "--status",
+      "in_progress",
+      "--note",
+      "Check rollback path",
+      "--detail",
+      "## Migration Notes\nVerify rollback SQL before deploy.",
+      "--artifact",
+      "Schema diff|sql/002_rollback.sql",
+      "--artifact",
+      "screenshots/plan.png",
+      "--seq",
+      "1",
+    ]);
+    expect(bobAdd.code, bobAdd.error).toBe(0);
+    expect(JSON.parse(bobAdd.output)).toMatchObject({
+      boardVersion: 1,
+      task: {
+        shortId: 1,
+        title: "Review migration script",
+        status: "in_progress",
+        createdByType: "agent",
+        createdByMemberId: bob!.memberId,
+        assignedByType: "agent",
+        assignedByMemberId: bob!.memberId,
+        assigneeMemberId: alice!.memberId,
+        progressNote: "Check rollback path",
+        detail: "## Migration Notes\nVerify rollback SQL before deploy.",
+        artifacts: [
+          { path: "sql/002_rollback.sql", label: "Schema diff", kind: "file" },
+          { path: "screenshots/plan.png", kind: "image" },
+        ],
+        sourceMessageSeq: 1,
+      },
+    });
+
+    // Update by #1 selector with --detail-file - (stdin) and replacement --artifact, then inspect text listing.
+    const bobUpdate = await cli(
+      bobAgentEnv,
+      [
+        "group",
+        "task",
+        "update",
+        room1.roomId,
+        "--task",
+        "#1",
+        "--status",
+        "blocked",
+        "--needs-human",
+        "true",
+        "--note",
+        "Need DB approval",
+        "--detail-file",
+        "-",
+        "--artifact",
+        "Demo clip|recordings/db-demo.mp4",
+      ],
+      "## Updated Summary\nAttached walkthrough video.\n",
+    );
+    expect(bobUpdate.code, bobUpdate.error).toBe(0);
+    expect(JSON.parse(bobUpdate.output)).toMatchObject({
+      boardVersion: 2,
+      task: {
+        shortId: 1,
+        status: "blocked",
+        needsHuman: true,
+        progressNote: "Need DB approval",
+        detail: "## Updated Summary\nAttached walkthrough video.",
+        artifacts: [{ path: "recordings/db-demo.mp4", label: "Demo clip", kind: "video" }],
+      },
+    });
+
+    const boardText = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "list",
+      room1.roomId,
+      "--format",
+      "text",
+    ]);
+    expect(boardText.code, boardText.error).toBe(0);
+    expect(boardText.output).toContain("boardVersion: 2");
+    expect(boardText.output).toContain("#1");
+    expect(boardText.output).toContain("Review migration script");
+    expect(boardText.output).toContain("detail");
+    expect(boardText.output).toContain("artifacts=1");
+
+    // Clear detail and artifacts via boolean flags.
+    const bobClear = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "update",
+      room1.roomId,
+      "--task",
+      "#1",
+      "--clear-detail",
+      "--clear-artifacts",
+    ]);
+    expect(bobClear.code, bobClear.error).toBe(0);
+    const clearedTask = JSON.parse(bobClear.output);
+    expect(clearedTask.boardVersion).toBe(3);
+    expect(clearedTask.task.detail).toBeUndefined();
+    expect(clearedTask.task.artifacts).toBeUndefined();
+
+    // Delete by #1 selector via dispatch client.
+    const deleteTask = await cli(dispatchEnv, [
+      "group",
+      "task",
+      "delete",
+      room1.roomId,
+      "--task",
+      "#1",
+      "--format",
+      "compact",
+    ]);
+    expect(deleteTask.code, deleteTask.error).toBe(0);
+    expect(JSON.parse(deleteTask.output)).toMatchObject({
+      boardVersion: 4,
+      deleted: true,
+    });
+
+    // Control characters and newlines in task title/note are escaped in --format text output.
+    const controlTask = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "add",
+      room1.roomId,
+      "--title",
+      "Line1\n\u001b[31mInjected",
+      "--note",
+      "Note\twith\rctrl",
+    ]);
+    expect(controlTask.code, controlTask.error).toBe(0);
+    const escapedText = await cli(bobAgentEnv, [
+      "group",
+      "task",
+      "list",
+      room1.roomId,
+      "--format",
+      "text",
+    ]);
+    expect(escapedText.code, escapedText.error).toBe(0);
+    expect(escapedText.output).toContain("Line1\\n\\x1b[31mInjected");
+    expect(escapedText.output).toContain("Note\\twith\\rctrl");
+    expect(escapedText.output).not.toContain("\u001b[31m");
+    const deleteControlTask = await cli(dispatchEnv, [
+      "group",
+      "task",
+      "delete",
+      room1.roomId,
+      "--task",
+      "#2",
+    ]);
+    expect(deleteControlTask.code, deleteControlTask.error).toBe(0);
 
     // Raising the room's memoryMaxBytes lets CLI writes exceed the default 4 KiB limit.
     const raisedMemoryLimit = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {

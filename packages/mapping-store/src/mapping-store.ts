@@ -24,6 +24,7 @@ import {
   hostTurnIdSchema,
   type GroupMessage,
   type GroupRoom,
+  type GroupTaskBoardState,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -1451,6 +1452,16 @@ export class MappingStore {
   async writeGroupMemory(roomId: string, content: string): Promise<string> {
     this.#requireInitialized();
     return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
+  }
+
+  async readGroupTasks(roomId: string): Promise<GroupTaskBoardState> {
+    this.#requireInitialized();
+    return this.#groupRooms.readTasks(roomId);
+  }
+
+  async writeGroupTasks(roomId: string, state: GroupTaskBoardState): Promise<GroupTaskBoardState> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.writeTasks(roomId, state));
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

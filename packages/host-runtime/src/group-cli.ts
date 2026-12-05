@@ -2,12 +2,25 @@ import type { Readable } from "node:stream";
 import {
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+  GROUP_TASK_DETAIL_MAX_LENGTH,
+  GROUP_TASK_MAX_ARTIFACTS,
+  GROUP_TASK_NOTE_MAX_LENGTH,
+  GROUP_TASK_TITLE_MAX_LENGTH,
   groupCliListParamsSchema,
   groupCliListResultSchema,
   groupCliRebindMemberParamsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
+  groupTaskIdSchema,
+  groupTaskStatusSchema,
+  groupsCreateTaskParamsSchema,
+  groupsCreateTaskResultSchema,
+  groupsDeleteTaskResultSchema,
+  groupsListTasksParamsSchema,
+  groupsListTasksResultSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryParamsSchema,
@@ -17,13 +30,21 @@ import {
   groupsRebindMemberResultSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
+  groupsUpdateTaskParamsSchema,
+  groupsUpdateTaskResultSchema,
   groupUtf8ByteLength,
   hostThreadIdSchema,
   type GroupCliListEntry,
   type GroupMessage,
+  type GroupTask,
+  type GroupTaskArtifact,
+  type GroupsCreateTaskResult,
+  type GroupsDeleteTaskResult,
+  type GroupsListTasksResult,
   type GroupsReadMemoryResult,
   type GroupsRebindMemberResult,
   type GroupsUpdateMemoryResult,
+  type GroupsUpdateTaskResult,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
@@ -37,12 +58,20 @@ export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
 export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
 export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
+export const GROUP_CLI_TASK_LIST = "/v1/group/task/list";
+export const GROUP_CLI_TASK_CREATE = "/v1/group/task/create";
+export const GROUP_CLI_TASK_UPDATE = "/v1/group/task/update";
+export const GROUP_CLI_TASK_DELETE = "/v1/group/task/delete";
 export type GroupCliApi = Pick<
   GroupRoomHost,
   | "listForThread"
   | "read"
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
+  | "listTasksFromCli"
+  | "createTaskFromCli"
+  | "updateTaskFromCli"
+  | "deleteTaskFromCli"
   | "postFromCli"
   | "rebindMemberFromCli"
 > & {
@@ -66,7 +95,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "post" | "memoryRead" | "memoryUpdate",
+  action: "list" | "post" | "memoryRead" | "memoryUpdate" | "task",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -78,7 +107,9 @@ function resolveAgentThreadId(
           ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
           : action === "list"
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
-            : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+            : action === "task"
+              ? "Multiple native Codex Threads are active; group task requires an unambiguous Thread identity"
+              : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -92,7 +123,9 @@ function resolveAgentThreadId(
         ? "Group posting from a managed session requires an active Thread identity"
         : action === "list"
           ? "Group listing from a managed session requires an active Thread identity"
-          : "Group memory access from a managed session requires an active Thread identity",
+          : action === "task"
+            ? "Group task access from a managed session requires an active Thread identity"
+            : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -153,6 +186,108 @@ export function routeGroupCliRequest(
         : undefined;
     return api.updateMemoryFromCli(parsed.data, agentThreadId);
   }
+  if (route === GROUP_CLI_TASK_LIST) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsListTasksParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group task list parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "task") : undefined;
+    return api.listTasksFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_TASK_CREATE) {
+    const { callerThreadId, assigneeHandle, ...params } = body;
+    const parsed = groupsCreateTaskParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group task create parameters");
+    }
+    let normalizedHandle: string | undefined;
+    if (assigneeHandle !== undefined) {
+      const parsedHandle = groupMemberHandleSchema.safeParse(assigneeHandle);
+      if (!parsedHandle.success) throw invalid("Invalid assigneeHandle");
+      normalizedHandle = parsedHandle.data;
+    }
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "task") : undefined;
+    return api.createTaskFromCli(
+      {
+        ...parsed.data,
+        ...(normalizedHandle !== undefined ? { assigneeHandle: normalizedHandle } : {}),
+      },
+      agentThreadId,
+    );
+  }
+  if (route === GROUP_CLI_TASK_UPDATE) {
+    const { callerThreadId, assigneeHandle, shortId, ...params } = body;
+    let normalizedShortId: number | undefined;
+    if (shortId !== undefined) {
+      if (!Number.isSafeInteger(shortId) || (shortId as number) < 1) {
+        throw invalid("shortId must be a positive integer");
+      }
+      normalizedShortId = shortId as number;
+    }
+    let normalizedHandle: string | undefined;
+    if (assigneeHandle !== undefined) {
+      const parsedHandle = groupMemberHandleSchema.safeParse(assigneeHandle);
+      if (!parsedHandle.success) throw invalid("Invalid assigneeHandle");
+      normalizedHandle = parsedHandle.data;
+    }
+    const hasTaskId = params.taskId !== undefined;
+    if (hasTaskId === (normalizedShortId !== undefined)) {
+      throw invalid("Provide exactly one of taskId or shortId");
+    }
+    const parsed = groupsUpdateTaskParamsSchema.safeParse({
+      ...params,
+      taskId: hasTaskId ? params.taskId : "00000000-0000-4000-8000-000000000000",
+    });
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group task update parameters");
+    }
+    const { taskId: validatedTaskId, ...rest } = parsed.data;
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "task") : undefined;
+    return api.updateTaskFromCli(
+      {
+        ...rest,
+        ...(hasTaskId ? { taskId: validatedTaskId } : { shortId: normalizedShortId }),
+        ...(normalizedHandle !== undefined ? { assigneeHandle: normalizedHandle } : {}),
+      },
+      agentThreadId,
+    );
+  }
+  if (route === GROUP_CLI_TASK_DELETE) {
+    const { callerThreadId, roomId, taskId, shortId } = body;
+    const parsedRoomId = groupRoomIdSchema.safeParse(roomId);
+    if (!parsedRoomId.success) throw invalid("Invalid roomId");
+    const hasTaskId = taskId !== undefined;
+    const hasShortId = shortId !== undefined;
+    if (hasTaskId === hasShortId) {
+      throw invalid("Provide exactly one of taskId or shortId");
+    }
+    let validatedTaskId: string | undefined;
+    let validatedShortId: number | undefined;
+    if (hasTaskId) {
+      const parsedTaskId = groupTaskIdSchema.safeParse(taskId);
+      if (!parsedTaskId.success) throw invalid("Invalid taskId");
+      validatedTaskId = parsedTaskId.data;
+    } else {
+      if (!Number.isSafeInteger(shortId) || (shortId as number) < 1) {
+        throw invalid("shortId must be a positive integer");
+      }
+      validatedShortId = shortId as number;
+    }
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "task") : undefined;
+    return api.deleteTaskFromCli(
+      {
+        roomId: parsedRoomId.data,
+        ...(validatedTaskId !== undefined ? { taskId: validatedTaskId } : {}),
+        ...(validatedShortId !== undefined ? { shortId: validatedShortId } : {}),
+      },
+      agentThreadId,
+    );
+  }
   if (route !== GROUP_CLI_POST) {
     throw invalid("Unknown group route");
   }
@@ -205,6 +340,140 @@ function formatMemoryRead(result: GroupsReadMemoryResult): string {
 function formatMemoryUpdate(result: GroupsUpdateMemoryResult): string {
   const byteCount = groupUtf8ByteLength(result.content);
   return `Updated memory for ${result.room.roomId} (memoryVersion=${result.memoryVersion}, bytes=${byteCount})`;
+}
+
+function escapeTerminalText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, (ch) => {
+    switch (ch) {
+      case "\n":
+        return "\\n";
+      case "\r":
+        return "\\r";
+      case "\t":
+        return "\\t";
+      default:
+        return `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`;
+    }
+  });
+}
+
+function formatTaskLine(task: GroupTask): string {
+  const flags: string[] = [task.status];
+  if (task.needsHuman) flags.push("NEEDS_HUMAN");
+  const assignee = task.assigneeMemberId ? ` assignee=${task.assigneeMemberId}` : " unassigned";
+  const seq = task.sourceMessageSeq !== undefined ? ` seq=#${task.sourceMessageSeq}` : "";
+  const extras: string[] = [];
+  if (task.detail) extras.push("detail");
+  if (task.artifacts?.length) extras.push(`artifacts=${task.artifacts.length}`);
+  const extraPart = extras.length > 0 ? ` ${extras.join(" ")}` : "";
+  const title = escapeTerminalText(task.title);
+  const note = task.progressNote ? ` — ${escapeTerminalText(task.progressNote)}` : "";
+  return `#${task.shortId} [${flags.join(", ")}] ${title} (${task.taskId}${assignee}${seq}${extraPart})${note}`;
+}
+
+function parseTaskArtifactsOption(rawValues: readonly string[]): GroupTaskArtifact[] {
+  if (rawValues.length > GROUP_TASK_MAX_ARTIFACTS) {
+    throw invalid(`--artifact may be passed at most ${GROUP_TASK_MAX_ARTIFACTS} times`);
+  }
+  return rawValues.map((raw) => {
+    const pipeIndex = raw.indexOf("|");
+    let label: string | undefined;
+    let filePath: string;
+    if (pipeIndex > 0) {
+      const candidateLabel = raw.slice(0, pipeIndex).trim();
+      const candidatePath = raw.slice(pipeIndex + 1).trim();
+      if (candidateLabel && candidatePath) {
+        label = candidateLabel;
+        filePath = candidatePath;
+      } else {
+        filePath = raw.trim();
+      }
+    } else {
+      filePath = raw.trim();
+    }
+    if (!filePath) throw invalid("--artifact requires a non-empty file path");
+    if (filePath.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH) {
+      throw invalid(
+        `--artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+      );
+    }
+    if (label !== undefined && label.length > GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH) {
+      throw invalid(
+        `--artifact label must be at most ${GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH} characters`,
+      );
+    }
+    return {
+      path: filePath,
+      ...(label !== undefined ? { label } : {}),
+    };
+  });
+}
+
+function formatTaskList(result: GroupsListTasksResult): string {
+  const header = `roomId: ${result.roomId}\nboardVersion: ${result.boardVersion}\ntasks: ${result.tasks.length}\n---`;
+  if (result.tasks.length === 0) return `${header}\n(empty)`;
+  return `${header}\n${result.tasks.map(formatTaskLine).join("\n")}`;
+}
+
+function formatTaskMutation(
+  verb: "Created" | "Updated",
+  result: GroupsCreateTaskResult | GroupsUpdateTaskResult,
+): string {
+  return `${verb} ${formatTaskLine(result.task)} (boardVersion=${result.boardVersion})`;
+}
+
+function formatTaskDelete(result: GroupsDeleteTaskResult): string {
+  return result.deleted
+    ? `Deleted task in ${result.room.roomId} (boardVersion=${result.boardVersion})`
+    : `Task not found in ${result.room.roomId} (boardVersion=${result.boardVersion})`;
+}
+
+function parseTaskSelector(raw: string): { taskId: string } | { shortId: number } {
+  const trimmed = raw.trim();
+  const shortMatch = /^#?([0-9]+)$/u.exec(trimmed);
+  if (shortMatch?.[1]) {
+    const value = Number(shortMatch[1]);
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw invalid("--task requires a task UUID or positive #shortId");
+    }
+    return { shortId: value };
+  }
+  const parsed = groupTaskIdSchema.safeParse(trimmed);
+  if (!parsed.success) {
+    throw invalid("--task requires a task UUID or positive #shortId");
+  }
+  return { taskId: parsed.data };
+}
+
+function parseTaskAssigneeOption(
+  raw: string,
+  allowNone: boolean,
+): { assigneeMemberId: string | null } | { assigneeHandle: string } {
+  const trimmed = raw.trim();
+  if (allowNone && trimmed.toLowerCase() === "none") {
+    return { assigneeMemberId: null };
+  }
+  if (trimmed.startsWith("@")) {
+    const handle = groupMemberHandleSchema.safeParse(trimmed.slice(1).toLowerCase());
+    if (!handle.success) throw invalid("--assignee requires @handle or member UUID");
+    return { assigneeHandle: handle.data };
+  }
+  const id = groupMemberIdSchema.safeParse(trimmed);
+  if (!id.success) {
+    throw invalid(
+      allowNone
+        ? "--assignee requires @handle, member UUID, or none"
+        : "--assignee requires @handle or member UUID",
+    );
+  }
+  return { assigneeMemberId: id.data };
+}
+
+function parseBooleanFlag(raw: string | undefined, name: string): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw invalid(`${name} must be true or false`);
 }
 
 function parseFormat(options: ReadonlyMap<string, string>): "json" | "compact" | "text" {
@@ -372,10 +641,244 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, formatMemoryUpdate(result));
   }
 
+  if (input.command === "task") {
+    const [subcommand, ...subArgs] = input.arguments;
+    if (
+      subcommand !== "list" &&
+      subcommand !== "add" &&
+      subcommand !== "update" &&
+      subcommand !== "delete"
+    ) {
+      throw invalid(
+        "Use group task list, group task add, group task update or group task delete; see group task --help",
+      );
+    }
+    const { positionals, options, repeated } = parseDelegationArguments(
+      subArgs,
+      subcommand === "add" || subcommand === "update" ? ["--artifact"] : [],
+    );
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+
+    if (subcommand === "list") {
+      assertAllowedOptions(options, new Set());
+      const result = groupsListTasksResultSchema.parse(
+        await input.request(GROUP_CLI_TASK_LIST, {
+          roomId: roomId.data,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatTaskList(result));
+    }
+
+    if (subcommand === "add") {
+      assertAllowedOptions(
+        options,
+        new Set([
+          "--title",
+          "--status",
+          "--assignee",
+          "--needs-human",
+          "--note",
+          "--detail",
+          "--detail-file",
+          "--artifact",
+          "--seq",
+        ]),
+      );
+      const rawTitle = options.get("--title")?.trim();
+      if (!rawTitle) throw invalid("group task add requires --title");
+      if (rawTitle.length > GROUP_TASK_TITLE_MAX_LENGTH) {
+        throw invalid(`--title must be at most ${GROUP_TASK_TITLE_MAX_LENGTH} characters`);
+      }
+      const rawStatus = options.get("--status");
+      const status =
+        rawStatus !== undefined ? groupTaskStatusSchema.safeParse(rawStatus) : undefined;
+      if (status && !status.success) {
+        throw invalid("--status must be todo, in_progress, blocked, done or cancelled");
+      }
+      const rawAssignee = options.get("--assignee");
+      const assignee =
+        rawAssignee !== undefined ? parseTaskAssigneeOption(rawAssignee, false) : undefined;
+      const needsHuman = parseBooleanFlag(options.get("--needs-human"), "--needs-human");
+      const rawNote = options.get("--note");
+      if (rawNote !== undefined && rawNote.trim().length > GROUP_TASK_NOTE_MAX_LENGTH) {
+        throw invalid(`--note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
+      }
+      const rawDetail = await resolveCliTextInput(options, "--detail", input.stdin);
+      if (rawDetail !== undefined && rawDetail.trim().length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`--detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const rawArtifacts = repeated.get("--artifact") ?? [];
+      const artifacts =
+        rawArtifacts.length > 0 ? parseTaskArtifactsOption(rawArtifacts) : undefined;
+      const rawSeq = options.get("--seq");
+      let sourceMessageSeq: number | undefined;
+      if (rawSeq !== undefined) {
+        const value = /^[0-9]+$/u.test(rawSeq) ? Number(rawSeq) : Number.NaN;
+        if (!Number.isSafeInteger(value) || value < 1) {
+          throw invalid("--seq must be a positive integer");
+        }
+        sourceMessageSeq = value;
+      }
+      const result = groupsCreateTaskResultSchema.parse(
+        await input.request(GROUP_CLI_TASK_CREATE, {
+          roomId: roomId.data,
+          title: rawTitle,
+          ...(status?.success ? { status: status.data } : {}),
+          ...(assignee ?? {}),
+          ...(needsHuman !== undefined ? { needsHuman } : {}),
+          ...(rawNote !== undefined ? { progressNote: rawNote } : {}),
+          ...(rawDetail !== undefined ? { detail: rawDetail } : {}),
+          ...(artifacts !== undefined ? { artifacts } : {}),
+          ...(sourceMessageSeq !== undefined ? { sourceMessageSeq } : {}),
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatTaskMutation("Created", result));
+    }
+
+    if (subcommand === "update") {
+      assertAllowedOptions(
+        options,
+        new Set([
+          "--task",
+          "--title",
+          "--status",
+          "--assignee",
+          "--needs-human",
+          "--note",
+          "--clear-note",
+          "--detail",
+          "--detail-file",
+          "--clear-detail",
+          "--artifact",
+          "--clear-artifacts",
+          "--seq",
+        ]),
+      );
+      const rawTask = options.get("--task");
+      if (!rawTask) throw invalid("group task update requires --task");
+      const selector = parseTaskSelector(rawTask);
+      const clearNote = parseBooleanFlag(options.get("--clear-note"), "--clear-note") ?? false;
+      if (clearNote && options.has("--note")) {
+        throw invalid("--clear-note cannot be combined with --note");
+      }
+      const clearDetail =
+        parseBooleanFlag(options.get("--clear-detail"), "--clear-detail") ?? false;
+      if (clearDetail && (options.has("--detail") || options.has("--detail-file"))) {
+        throw invalid("--clear-detail cannot be combined with --detail or --detail-file");
+      }
+      const clearArtifacts =
+        parseBooleanFlag(options.get("--clear-artifacts"), "--clear-artifacts") ?? false;
+      const rawArtifacts = repeated.get("--artifact") ?? [];
+      if (clearArtifacts && rawArtifacts.length > 0) {
+        throw invalid("--clear-artifacts cannot be combined with --artifact");
+      }
+      const rawTitle = options.get("--title");
+      let title: string | undefined;
+      if (rawTitle !== undefined) {
+        title = rawTitle.trim();
+        if (!title) throw invalid("--title must not be empty");
+        if (title.length > GROUP_TASK_TITLE_MAX_LENGTH) {
+          throw invalid(`--title must be at most ${GROUP_TASK_TITLE_MAX_LENGTH} characters`);
+        }
+      }
+      const rawStatus = options.get("--status");
+      const status =
+        rawStatus !== undefined ? groupTaskStatusSchema.safeParse(rawStatus) : undefined;
+      if (status && !status.success) {
+        throw invalid("--status must be todo, in_progress, blocked, done or cancelled");
+      }
+      const rawAssignee = options.get("--assignee");
+      const assignee =
+        rawAssignee !== undefined ? parseTaskAssigneeOption(rawAssignee, true) : undefined;
+      const needsHuman = parseBooleanFlag(options.get("--needs-human"), "--needs-human");
+      const rawNote = options.get("--note");
+      if (rawNote !== undefined && rawNote.trim().length > GROUP_TASK_NOTE_MAX_LENGTH) {
+        throw invalid(`--note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
+      }
+      const rawDetail = clearDetail
+        ? undefined
+        : await resolveCliTextInput(options, "--detail", input.stdin);
+      if (rawDetail !== undefined && rawDetail.trim().length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`--detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const artifacts =
+        rawArtifacts.length > 0 ? parseTaskArtifactsOption(rawArtifacts) : undefined;
+      const rawSeq = options.get("--seq");
+      let sourceMessageSeq: number | null | undefined;
+      if (rawSeq !== undefined) {
+        if (rawSeq.trim().toLowerCase() === "none") {
+          sourceMessageSeq = null;
+        } else {
+          const value = /^[0-9]+$/u.test(rawSeq) ? Number(rawSeq) : Number.NaN;
+          if (!Number.isSafeInteger(value) || value < 1) {
+            throw invalid("--seq must be a positive integer or none");
+          }
+          sourceMessageSeq = value;
+        }
+      }
+      const hasMutation =
+        title !== undefined ||
+        status !== undefined ||
+        assignee !== undefined ||
+        needsHuman !== undefined ||
+        clearNote ||
+        rawNote !== undefined ||
+        clearDetail ||
+        rawDetail !== undefined ||
+        clearArtifacts ||
+        artifacts !== undefined ||
+        sourceMessageSeq !== undefined;
+      if (!hasMutation) {
+        throw invalid("group task update requires at least one field to update");
+      }
+      const result = groupsUpdateTaskResultSchema.parse(
+        await input.request(GROUP_CLI_TASK_UPDATE, {
+          roomId: roomId.data,
+          ...selector,
+          ...(title !== undefined ? { title } : {}),
+          ...(status?.success ? { status: status.data } : {}),
+          ...(assignee ?? {}),
+          ...(needsHuman !== undefined ? { needsHuman } : {}),
+          ...(clearNote
+            ? { progressNote: null }
+            : rawNote !== undefined
+              ? { progressNote: rawNote }
+              : {}),
+          ...(clearDetail
+            ? { detail: null }
+            : rawDetail !== undefined
+              ? { detail: rawDetail }
+              : {}),
+          ...(clearArtifacts ? { artifacts: null } : artifacts !== undefined ? { artifacts } : {}),
+          ...(sourceMessageSeq !== undefined ? { sourceMessageSeq } : {}),
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatTaskMutation("Updated", result));
+    }
+
+    assertAllowedOptions(options, new Set(["--task"]));
+    const rawTask = options.get("--task");
+    if (!rawTask) throw invalid("group task delete requires --task");
+    const selector = parseTaskSelector(rawTask);
+    const result = groupsDeleteTaskResultSchema.parse(
+      await input.request(GROUP_CLI_TASK_DELETE, {
+        roomId: roomId.data,
+        ...selector,
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatTaskDelete(result));
+  }
+
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group member rebind or group memory; see group --help",
+      "Use group list, group read, group post, group member rebind, group memory or group task; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

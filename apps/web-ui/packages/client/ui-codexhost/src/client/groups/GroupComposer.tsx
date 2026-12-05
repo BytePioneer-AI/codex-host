@@ -65,9 +65,38 @@ export interface GroupComposerSendPayload {
   readonly replyToSeq?: number;
 }
 
+export interface GroupComposerDraftRequest {
+  readonly id: number;
+  readonly roomId: string;
+  readonly memberId?: string | undefined;
+  readonly suffix?: string | undefined;
+}
+
+/** Check whether a task reference or suffix token already exists as a standalone token in draft text. */
+export function hasComposerDraftToken(text: string, suffix: string): boolean {
+  const token = suffix.trim();
+  if (token.length === 0) return true;
+  const isTaskRef = /^#\d+$/u.test(token);
+  let from = 0;
+  while (from <= text.length - token.length) {
+    const idx = text.indexOf(token, from);
+    if (idx < 0) return false;
+    const before = idx > 0 ? text[idx - 1]! : "";
+    const after = idx + token.length < text.length ? text[idx + token.length]! : "";
+    const boundaryBefore =
+      idx === 0 || (isTaskRef ? !/[A-Za-z0-9_#]/u.test(before) : /\s/u.test(before));
+    const boundaryAfter =
+      idx + token.length === text.length || (isTaskRef ? !/\d/u.test(after) : /\s/u.test(after));
+    if (boundaryBefore && boundaryAfter) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly replyTarget: GroupMessage | null;
+  readonly draftRequest?: GroupComposerDraftRequest | null | undefined;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly onStopAll?: (() => void) | undefined;
@@ -240,6 +269,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 export function GroupComposer({
   room,
   replyTarget,
+  draftRequest = null,
   runningCount = 0,
   stoppingAll = false,
   onStopAll,
@@ -345,6 +375,52 @@ export function GroupComposer({
       }
     });
   }, [replyTarget, memberById]);
+
+  const appliedDraftRequestIdRef = useRef<number | null>(null);
+  const memberByIdRef = useRef(memberById);
+  memberByIdRef.current = memberById;
+
+  // Apply external draft insertions once per request id, deferring while a send is in flight.
+  useEffect(() => {
+    if (draftRequest === null) return;
+    if (draftRequest.roomId !== room.roomId) return;
+    if (sending) return;
+    if (appliedDraftRequestIdRef.current === draftRequest.id) return;
+    appliedDraftRequestIdRef.current = draftRequest.id;
+    const targetMember =
+      draftRequest.memberId !== undefined
+        ? memberByIdRef.current.get(draftRequest.memberId)
+        : undefined;
+    setDraft((prev) => {
+      let next = prev;
+      if (
+        targetMember !== undefined &&
+        !next.spans.some((s) => s.target === targetMember.memberId)
+      ) {
+        next = insertMentionInDraft(
+          next,
+          0,
+          0,
+          targetMember.displayName,
+          targetMember.memberId,
+          false,
+        ).draft;
+      }
+      const suffix = draftRequest.suffix ?? "";
+      if (suffix.length > 0 && !hasComposerDraftToken(next.text, suffix)) {
+        const sep = next.text.length > 0 && !/\s$/u.test(next.text) ? " " : "";
+        next = { ...next, text: `${next.text}${sep}${suffix}` };
+      }
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, [draftRequest, room.roomId, sending]);
 
   // Auto-resize textarea height cleanly.
   useEffect(() => {

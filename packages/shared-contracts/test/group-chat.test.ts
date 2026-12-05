@@ -16,6 +16,7 @@ const member = {
   lastDeliveredSeq: 0,
   lastRosterVersion: 0,
   lastMemoryVersion: 0,
+  lastBoardVersion: 0,
   createdAt,
 };
 const room = {
@@ -28,6 +29,7 @@ const room = {
   lastSeq: 1,
   rosterVersion: 1,
   memoryVersion: 0,
+  boardVersion: 0,
   humanEpoch: 1,
   relayPaused: false,
   pinned: false,
@@ -44,6 +46,22 @@ const message = {
   mentionedMemberIds: [memberId],
   hopCount: 0,
   createdAt,
+};
+const taskId = "9d4e3f21-6c5a-4b10-9a88-112233445566";
+const task = {
+  taskId,
+  shortId: 1,
+  roomId,
+  title: "Audit API error mapping",
+  status: "in_progress" as const,
+  needsHuman: false,
+  createdByType: "user" as const,
+  assignedByType: "user" as const,
+  assigneeMemberId: memberId,
+  progressNote: "Checking edge cases",
+  sourceMessageSeq: 1,
+  createdAt,
+  updatedAt: createdAt,
 };
 const roleInput = { kind: "role", roleSlug: "reviewer", model: "gpt-5.4", worktree: true };
 const harnessInput = { kind: "harness", harnessId: "pi", thinkingOptionId: "high" };
@@ -84,9 +102,10 @@ describe("Group Chat contracts", () => {
       allowAgentMentions,
       maxAgentHops,
       memoryVersion,
+      boardVersion,
       ...withoutDefaults
     } = room;
-    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    const { lastMemoryVersion, lastBoardVersion, ...memberWithoutDefault } = member;
     expect(
       contracts.groupRoomSummarySchema.parse({
         ...withoutDefaults,
@@ -94,7 +113,9 @@ describe("Group Chat contracts", () => {
       }),
     ).toEqual(room);
     expect(memoryVersion).toBe(0);
+    expect(boardVersion).toBe(0);
     expect(lastMemoryVersion).toBe(0);
+    expect(lastBoardVersion).toBe(0);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -284,6 +305,54 @@ describe("Group Chat contracts", () => {
         content: "# Decisions\nUse UTF-8",
         updatedAt: createdAt,
       },
+    ],
+    [
+      "tasks/list",
+      contracts.GROUPS_LIST_TASKS_METHOD,
+      contracts.groupsListTasksParamsSchema,
+      { roomId },
+      contracts.groupsListTasksResultSchema,
+      { roomId, boardVersion: 1, tasks: [task], updatedAt: createdAt },
+    ],
+    [
+      "tasks/create",
+      contracts.GROUPS_CREATE_TASK_METHOD,
+      contracts.groupsCreateTaskParamsSchema,
+      {
+        roomId,
+        title: "Audit API error mapping",
+        status: "in_progress",
+        assigneeMemberId: memberId,
+        needsHuman: false,
+        progressNote: "Checking edge cases",
+        sourceMessageSeq: 1,
+      },
+      contracts.groupsCreateTaskResultSchema,
+      { room, boardVersion: 1, task },
+    ],
+    [
+      "tasks/update",
+      contracts.GROUPS_UPDATE_TASK_METHOD,
+      contracts.groupsUpdateTaskParamsSchema,
+      {
+        roomId,
+        taskId,
+        status: "blocked",
+        needsHuman: true,
+        assigneeMemberId: null,
+        progressNote: "Waiting on credentials",
+        sourceMessageSeq: null,
+      },
+      contracts.groupsUpdateTaskResultSchema,
+      { room, boardVersion: 2, task: { ...task, status: "blocked", needsHuman: true } },
+    ],
+    [
+      "tasks/delete",
+      contracts.GROUPS_DELETE_TASK_METHOD,
+      contracts.groupsDeleteTaskParamsSchema,
+      { roomId, taskId },
+      contracts.groupsDeleteTaskResultSchema,
+      { room, boardVersion: 3, deleted: true },
     ],
     [
       "cwd/inspect",
@@ -502,6 +571,103 @@ describe("Group Chat contracts", () => {
     expect(contracts.isGroupNoReply(`\`${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(true);
     expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER} extra`)).toBe(false);
     expect(contracts.isGroupNoReply("Done")).toBe(false);
+  });
+
+  it("validates group task schema limits and defaults", () => {
+    const { needsHuman: _ignored, ...taskWithoutNeedsHuman } = task;
+    expect(contracts.groupTaskSchema.parse(taskWithoutNeedsHuman)).toEqual(task);
+    expect(contracts.groupTaskBoardStateSchema.parse({})).toEqual({
+      nextShortId: 1,
+      tasks: [],
+    });
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "   ",
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "x".repeat(contracts.GROUP_TASK_TITLE_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsUpdateTaskParamsSchema.safeParse({
+        roomId,
+        taskId,
+        progressNote: "x".repeat(contracts.GROUP_TASK_NOTE_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsUpdateTaskParamsSchema.safeParse({
+        roomId,
+        taskId,
+        status: "archived",
+      }).success,
+    ).toBe(false);
+
+    // Detail & artifacts limits and nullable clears.
+    const sampleArtifacts = [
+      { path: "docs/report.md", label: "Report", kind: "file" as const },
+      { path: "screenshots/home.png", kind: "image" as const },
+      { path: "recordings/demo.mp4", label: "Demo clip", kind: "video" as const },
+      { path: "audio/clip.mp3", kind: "audio" as const },
+    ];
+    expect(
+      contracts.groupsCreateTaskParamsSchema.parse({
+        roomId,
+        title: "Verify detail & media",
+        detail: "## Summary\nAll checks passed.",
+        artifacts: sampleArtifacts,
+      }),
+    ).toMatchObject({
+      detail: "## Summary\nAll checks passed.",
+      artifacts: sampleArtifacts,
+    });
+    expect(
+      contracts.groupsUpdateTaskParamsSchema.parse({
+        roomId,
+        taskId,
+        detail: null,
+        artifacts: null,
+      }),
+    ).toEqual({ roomId, taskId, detail: null, artifacts: null });
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Too long detail",
+        detail: "d".repeat(contracts.GROUP_TASK_DETAIL_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Too many artifacts",
+        artifacts: Array.from({ length: contracts.GROUP_TASK_MAX_ARTIFACTS + 1 }, (_, i) => ({
+          path: `file-${i}.png`,
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Blank artifact path",
+        artifacts: [{ path: "   " }],
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateTaskParamsSchema.safeParse({
+        roomId,
+        title: "Oversized artifact label",
+        artifacts: [
+          {
+            path: "a.png",
+            label: "l".repeat(contracts.GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH + 1),
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it("validates a groups-changed cursor with or without a room ID", () => {

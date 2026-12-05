@@ -2,8 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_BOARD_MAX_TASKS,
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH,
+  GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH,
+  GROUP_TASK_DETAIL_MAX_LENGTH,
+  GROUP_TASK_MAX_ARTIFACTS,
+  GROUP_TASK_NOTE_MAX_LENGTH,
+  GROUP_TASK_TITLE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
   groupUtf8ByteLength,
   isGroupNoReply,
@@ -16,11 +23,22 @@ import {
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
+  type GroupTask,
+  type GroupTaskActorType,
+  type GroupTaskArtifact,
+  type GroupTaskArtifactKind,
+  type GroupTaskBoardState,
   type GroupsAddMemberParams,
   type GroupsCreateParams,
+  type GroupsCreateTaskParams,
+  type GroupsCreateTaskResult,
+  type GroupsDeleteTaskParams,
+  type GroupsDeleteTaskResult,
   type GroupsGetParams,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
+  type GroupsListTasksParams,
+  type GroupsListTasksResult,
   type GroupsPostMessageParams,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
@@ -32,6 +50,8 @@ import {
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
+  type GroupsUpdateTaskParams,
+  type GroupsUpdateTaskResult,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
@@ -58,6 +78,8 @@ export type GroupRoomStore = Pick<
   | "readGroupMessages"
   | "readGroupMemory"
   | "writeGroupMemory"
+  | "readGroupTasks"
+  | "writeGroupTasks"
 >;
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
@@ -90,12 +112,155 @@ interface Flight {
   completing?: boolean;
 }
 
+interface CompactionRecovery {
+  token: number;
+  memory: boolean;
+  board: boolean;
+}
+
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
+
+const TASK_ARTIFACT_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const TASK_ARTIFACT_VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".mov", ".webm", ".ogv"]);
+const TASK_ARTIFACT_AUDIO_EXTENSIONS = new Set([".mp3"]);
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inferTaskArtifactKind(filePath: string): GroupTaskArtifactKind {
+  const slashIndex = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  const base = slashIndex >= 0 ? filePath.slice(slashIndex + 1) : filePath;
+  const dotIndex = base.lastIndexOf(".");
+  if (dotIndex <= 0) return "file";
+  const ext = base.slice(dotIndex).toLowerCase();
+  if (TASK_ARTIFACT_IMAGE_EXTENSIONS.has(ext)) return "image";
+  if (TASK_ARTIFACT_VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (TASK_ARTIFACT_AUDIO_EXTENSIONS.has(ext)) return "audio";
+  return "file";
+}
+
+function isSafeTaskArtifactPath(rawPath: string): boolean {
+  if (!rawPath || /[\u0000-\u001f\u007f]/u.test(rawPath) || hasLoneSurrogate(rawPath)) return false;
+  if (rawPath.startsWith("//") || rawPath.startsWith("\\\\")) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(rawPath) && !/^[a-zA-Z]:[/\\]/u.test(rawPath)) {
+    return false;
+  }
+  return true;
+}
+
+interface ArtifactOrigin {
+  sourceMemberId?: string | undefined;
+  cwd?: string | undefined;
+}
+
+function normalizeTaskArtifacts(
+  artifacts: readonly GroupTaskArtifact[] | undefined,
+  defaultOrigin?: ArtifactOrigin,
+  existingByPath?: ReadonlyMap<string, GroupTaskArtifact>,
+): GroupTaskArtifact[] | undefined {
+  if (artifacts === undefined) return undefined;
+  if (artifacts.length > GROUP_TASK_MAX_ARTIFACTS) {
+    throw invalid(`Task supports at most ${GROUP_TASK_MAX_ARTIFACTS} artifacts`);
+  }
+  const seen = new Set<string>();
+  const normalized: GroupTaskArtifact[] = [];
+  for (const item of artifacts) {
+    const filePath = item.path.trim();
+    if (!filePath) throw invalid("Task artifact path is required");
+    if (filePath.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH) {
+      throw invalid(
+        `Task artifact path must be at most ${GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH} characters`,
+      );
+    }
+    if (!isSafeTaskArtifactPath(filePath)) {
+      throw invalid("Task artifact path must be a valid workspace or local file path");
+    }
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+    const label = item.label?.trim();
+    if (label !== undefined && label.length > GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH) {
+      throw invalid(
+        `Task artifact label must be at most ${GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH} characters`,
+      );
+    }
+    const existing = existingByPath?.get(filePath);
+    const sourceMemberId =
+      item.sourceMemberId ?? existing?.sourceMemberId ?? defaultOrigin?.sourceMemberId;
+    let rawCwd = item.cwd?.trim();
+    if (rawCwd === undefined) {
+      if (
+        existing?.cwd !== undefined &&
+        (sourceMemberId === undefined || sourceMemberId === existing.sourceMemberId)
+      ) {
+        rawCwd = existing.cwd.trim();
+      } else if (
+        defaultOrigin?.cwd !== undefined &&
+        (sourceMemberId === undefined || sourceMemberId === defaultOrigin.sourceMemberId)
+      ) {
+        rawCwd = defaultOrigin.cwd.trim();
+      }
+    }
+    if (rawCwd !== undefined && rawCwd.length > 0) {
+      if (rawCwd.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH || !isSafeTaskArtifactPath(rawCwd)) {
+        throw invalid("Task artifact cwd must be a valid workspace or local directory path");
+      }
+    }
+    const kind = item.kind ?? inferTaskArtifactKind(filePath);
+    normalized.push({
+      path: filePath,
+      ...(label ? { label } : {}),
+      kind,
+      ...(sourceMemberId ? { sourceMemberId } : {}),
+      ...(rawCwd ? { cwd: rawCwd } : {}),
+    });
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
+function taskArtifactsEqual(
+  a: readonly GroupTaskArtifact[] | undefined,
+  b: readonly GroupTaskArtifact[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (
+      !left ||
+      !right ||
+      left.path !== right.path ||
+      left.label !== right.label ||
+      left.kind !== right.kind ||
+      left.sourceMemberId !== right.sourceMemberId ||
+      left.cwd !== right.cwd
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function boardStateHash(state: GroupTaskBoardState): string {
+  return sha256Hex(JSON.stringify({ nextShortId: state.nextShortId, tasks: state.tasks }));
+}
 
 export class GroupRoomHost {
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -106,7 +271,7 @@ export class GroupRoomHost {
   readonly #relayGenerations = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
-  readonly #compactedRoomThreads = new Map<string, number>();
+  readonly #compactedRoomThreads = new Map<string, CompactionRecovery>();
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
@@ -269,7 +434,11 @@ export class GroupRoomHost {
     for (const roomId of rooms) {
       if (skip?.has(roomId)) continue;
       const key = roomThreadKey(roomId, threadId);
-      this.#compactedRoomThreads.set(key, ++this.#nextCompactionToken);
+      this.#compactedRoomThreads.set(key, {
+        token: ++this.#nextCompactionToken,
+        memory: true,
+        board: true,
+      });
     }
   }
 
@@ -555,6 +724,477 @@ export class GroupRoomHost {
     });
   }
 
+  #resolveCallerActor(
+    room: GroupRoom,
+    callerThreadId?: string,
+  ): { type: GroupTaskActorType; memberId?: string } {
+    if (!callerThreadId) return { type: "user" };
+    const member = room.members.find(
+      (m) => m.threadId === callerThreadId && m.status !== "removed",
+    );
+    if (!member) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "The calling Thread is not a member of this room",
+      );
+    }
+    return { type: "agent", memberId: member.memberId };
+  }
+
+  #resolveTaskAssigneeMemberId(
+    room: GroupRoom,
+    assigneeMemberId?: string,
+    assigneeHandle?: string,
+  ): string | undefined {
+    if (assigneeMemberId !== undefined && assigneeHandle !== undefined) {
+      throw invalid("Provide either assigneeMemberId or assigneeHandle, not both");
+    }
+    if (assigneeHandle !== undefined) {
+      const target = room.members.find(
+        (m) => m.handle === assigneeHandle && m.status !== "removed",
+      );
+      if (!target) throw invalid(`Unknown group handle @${assigneeHandle}`);
+      return target.memberId;
+    }
+    if (assigneeMemberId !== undefined) {
+      const target = room.members.find(
+        (m) => m.memberId === assigneeMemberId && m.status !== "removed",
+      );
+      if (!target) throw invalid("Task assignee must be a non-removed room member");
+      return target.memberId;
+    }
+    return undefined;
+  }
+
+  #findTaskIndex(
+    tasks: readonly GroupTask[],
+    target: { taskId?: string | undefined; shortId?: number | undefined },
+  ): number {
+    if (target.taskId !== undefined) {
+      return tasks.findIndex((task) => task.taskId === target.taskId);
+    }
+    if (target.shortId !== undefined) {
+      return tasks.findIndex((task) => task.shortId === target.shortId);
+    }
+    throw invalid("Provide taskId or shortId");
+  }
+
+  async #resolveActorArtifactOrigin(
+    room: GroupRoom,
+    actor: { type: GroupTaskActorType; memberId?: string },
+  ): Promise<ArtifactOrigin | undefined> {
+    if (actor.type !== "agent" || actor.memberId === undefined) return undefined;
+    const member = room.members.find((m) => m.memberId === actor.memberId);
+    const thread = member ? await this.options.getThread(member.threadId).catch(() => null) : null;
+    const cwd = thread?.cwd?.trim();
+    return {
+      sourceMemberId: actor.memberId,
+      ...(cwd ? { cwd } : {}),
+    };
+  }
+
+  async #reconcileBoardLocked(
+    room: GroupRoom,
+  ): Promise<{ room: GroupRoom; board: GroupTaskBoardState }> {
+    const board = await this.options.store.readGroupTasks(room.roomId);
+    const actualSha256 = boardStateHash(board);
+    const diverged =
+      (room.boardSha256 !== undefined && room.boardSha256 !== actualSha256) ||
+      (room.boardSha256 === undefined && room.boardVersion === 0 && board.tasks.length > 0);
+    if (!diverged) return { room, board };
+    const previousVersion = room.boardVersion;
+    const previousSha256 = room.boardSha256;
+    room.boardVersion = previousVersion + 1;
+    room.boardSha256 = actualSha256;
+    try {
+      const saved = await this.#save(room);
+      return { room: saved, board };
+    } catch (error) {
+      room.boardVersion = previousVersion;
+      if (previousSha256 === undefined) delete room.boardSha256;
+      else room.boardSha256 = previousSha256;
+      throw error;
+    }
+  }
+
+  async #commitBoardLocked(
+    room: GroupRoom,
+    previousBoard: GroupTaskBoardState,
+    nextBoard: GroupTaskBoardState,
+  ): Promise<GroupRoom> {
+    const previousVersion = room.boardVersion;
+    const previousSha256 = room.boardSha256;
+    const persisted = await this.options.store.writeGroupTasks(room.roomId, nextBoard);
+    room.boardVersion = previousVersion + 1;
+    room.boardSha256 = boardStateHash(persisted);
+    try {
+      return await this.#save(room);
+    } catch (error) {
+      room.boardVersion = previousVersion;
+      if (previousSha256 === undefined) delete room.boardSha256;
+      else room.boardSha256 = previousSha256;
+      try {
+        await this.options.store.writeGroupTasks(room.roomId, previousBoard);
+      } catch (rollbackError) {
+        this.options.diagnose(rollbackError);
+      }
+      throw error;
+    }
+  }
+
+  async #listTasksLocked(room: GroupRoom): Promise<GroupsListTasksResult> {
+    const { room: reconciled, board } = await this.#reconcileBoardLocked(room);
+    return {
+      roomId: reconciled.roomId,
+      boardVersion: reconciled.boardVersion,
+      tasks: board.tasks,
+      updatedAt: reconciled.updatedAt,
+    };
+  }
+
+  async #createTaskLocked(
+    room: GroupRoom,
+    input: Omit<GroupsCreateTaskParams, "roomId"> & { assigneeHandle?: string | undefined },
+    actor: { type: GroupTaskActorType; memberId?: string },
+  ): Promise<GroupsCreateTaskResult> {
+    const title = input.title.trim();
+    if (!title) throw invalid("Task title is required");
+    if (title.length > GROUP_TASK_TITLE_MAX_LENGTH) {
+      throw invalid(`Task title must be at most ${GROUP_TASK_TITLE_MAX_LENGTH} characters`);
+    }
+    const progressNote = input.progressNote?.trim();
+    if (progressNote !== undefined && progressNote.length > GROUP_TASK_NOTE_MAX_LENGTH) {
+      throw invalid(`Task progress note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`);
+    }
+    const detail = input.detail?.trim();
+    if (detail !== undefined && detail.length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+      throw invalid(`Task detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+    }
+    const actorOrigin = await this.#resolveActorArtifactOrigin(room, actor);
+    const artifacts = normalizeTaskArtifacts(input.artifacts, actorOrigin);
+    const { room: reconciled, board } = await this.#reconcileBoardLocked(room);
+    if (board.tasks.length >= GROUP_BOARD_MAX_TASKS) {
+      throw invalid(`Group task board supports at most ${GROUP_BOARD_MAX_TASKS} tasks`);
+    }
+    const assigneeMemberId = this.#resolveTaskAssigneeMemberId(
+      reconciled,
+      input.assigneeMemberId,
+      input.assigneeHandle,
+    );
+    const timestamp = now();
+    const status = input.status ?? "todo";
+    const task: GroupTask = {
+      taskId: randomUUID(),
+      shortId: board.nextShortId,
+      roomId: reconciled.roomId,
+      title,
+      status,
+      needsHuman: input.needsHuman ?? false,
+      createdByType: actor.type,
+      ...(actor.memberId !== undefined ? { createdByMemberId: actor.memberId } : {}),
+      ...(assigneeMemberId !== undefined
+        ? {
+            assigneeMemberId,
+            assignedByType: actor.type,
+            ...(actor.memberId !== undefined ? { assignedByMemberId: actor.memberId } : {}),
+          }
+        : {}),
+      ...(progressNote ? { progressNote } : {}),
+      ...(detail ? { detail } : {}),
+      ...(artifacts ? { artifacts } : {}),
+      ...(input.sourceMessageSeq !== undefined ? { sourceMessageSeq: input.sourceMessageSeq } : {}),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      ...(status === "done" ? { completedAt: timestamp } : {}),
+    };
+    const saved = await this.#commitBoardLocked(reconciled, board, {
+      nextShortId: board.nextShortId + 1,
+      tasks: [...board.tasks, task],
+    });
+    return { room: saved, boardVersion: saved.boardVersion, task };
+  }
+
+  async #updateTaskLocked(
+    room: GroupRoom,
+    input: Omit<GroupsUpdateTaskParams, "roomId" | "taskId"> & {
+      taskId?: string | undefined;
+      shortId?: number | undefined;
+      assigneeHandle?: string | undefined;
+    },
+    actor: { type: GroupTaskActorType; memberId?: string },
+  ): Promise<GroupsUpdateTaskResult> {
+    if (
+      input.artifacts !== undefined &&
+      (input.addArtifacts !== undefined || input.removeArtifactPaths !== undefined)
+    ) {
+      throw invalid("Cannot combine artifacts with addArtifacts or removeArtifactPaths");
+    }
+    const { room: reconciled, board } = await this.#reconcileBoardLocked(room);
+    const index = this.#findTaskIndex(board.tasks, {
+      taskId: input.taskId,
+      shortId: input.shortId,
+    });
+    const existing = index >= 0 ? board.tasks[index] : undefined;
+    if (!existing) throw invalid("Group task not found");
+
+    const updated: GroupTask = { ...existing };
+    let changed = false;
+    const timestamp = now();
+
+    if (input.title !== undefined) {
+      const title = input.title.trim();
+      if (!title) throw invalid("Task title is required");
+      if (title.length > GROUP_TASK_TITLE_MAX_LENGTH) {
+        throw invalid(`Task title must be at most ${GROUP_TASK_TITLE_MAX_LENGTH} characters`);
+      }
+      if (title !== updated.title) {
+        updated.title = title;
+        changed = true;
+      }
+    }
+
+    if (input.status !== undefined && input.status !== updated.status) {
+      updated.status = input.status;
+      if (input.status === "done") {
+        updated.completedAt = timestamp;
+      } else {
+        delete updated.completedAt;
+      }
+      changed = true;
+    }
+
+    if (input.assigneeMemberId === null) {
+      if (input.assigneeHandle !== undefined) {
+        throw invalid("Provide either assigneeMemberId or assigneeHandle, not both");
+      }
+      if (
+        updated.assigneeMemberId !== undefined ||
+        updated.assignedByType !== undefined ||
+        updated.assignedByMemberId !== undefined
+      ) {
+        delete updated.assigneeMemberId;
+        delete updated.assignedByType;
+        delete updated.assignedByMemberId;
+        changed = true;
+      }
+    } else if (input.assigneeMemberId !== undefined || input.assigneeHandle !== undefined) {
+      const nextAssignee = this.#resolveTaskAssigneeMemberId(
+        reconciled,
+        input.assigneeMemberId,
+        input.assigneeHandle,
+      );
+      if (nextAssignee !== undefined && nextAssignee !== updated.assigneeMemberId) {
+        updated.assigneeMemberId = nextAssignee;
+        updated.assignedByType = actor.type;
+        if (actor.memberId !== undefined) updated.assignedByMemberId = actor.memberId;
+        else delete updated.assignedByMemberId;
+        changed = true;
+      }
+    }
+
+    if (input.needsHuman !== undefined && input.needsHuman !== updated.needsHuman) {
+      updated.needsHuman = input.needsHuman;
+      changed = true;
+    }
+
+    if (input.progressNote === null) {
+      if (updated.progressNote !== undefined) {
+        delete updated.progressNote;
+        changed = true;
+      }
+    } else if (input.progressNote !== undefined) {
+      const trimmed = input.progressNote.trim();
+      if (trimmed.length > GROUP_TASK_NOTE_MAX_LENGTH) {
+        throw invalid(
+          `Task progress note must be at most ${GROUP_TASK_NOTE_MAX_LENGTH} characters`,
+        );
+      }
+      const nextNote = trimmed.length > 0 ? trimmed : undefined;
+      if (nextNote !== updated.progressNote) {
+        if (nextNote === undefined) delete updated.progressNote;
+        else updated.progressNote = nextNote;
+        changed = true;
+      }
+    }
+
+    if (input.detail === null) {
+      if (updated.detail !== undefined) {
+        delete updated.detail;
+        changed = true;
+      }
+    } else if (input.detail !== undefined) {
+      const trimmed = input.detail.trim();
+      if (trimmed.length > GROUP_TASK_DETAIL_MAX_LENGTH) {
+        throw invalid(`Task detail must be at most ${GROUP_TASK_DETAIL_MAX_LENGTH} characters`);
+      }
+      const nextDetail = trimmed.length > 0 ? trimmed : undefined;
+      if (nextDetail !== updated.detail) {
+        if (nextDetail === undefined) delete updated.detail;
+        else updated.detail = nextDetail;
+        changed = true;
+      }
+    }
+
+    if (input.artifacts === null) {
+      if (updated.artifacts !== undefined) {
+        delete updated.artifacts;
+        changed = true;
+      }
+    } else if (input.artifacts !== undefined) {
+      const actorOrigin = await this.#resolveActorArtifactOrigin(reconciled, actor);
+      const existingByPath =
+        actor.type === "user" && updated.artifacts
+          ? new Map(updated.artifacts.map((artifact) => [artifact.path, artifact]))
+          : undefined;
+      const nextArtifacts = normalizeTaskArtifacts(input.artifacts, actorOrigin, existingByPath);
+      if (!taskArtifactsEqual(nextArtifacts, updated.artifacts)) {
+        if (nextArtifacts === undefined) delete updated.artifacts;
+        else updated.artifacts = nextArtifacts;
+        changed = true;
+      }
+    } else if (input.addArtifacts !== undefined || input.removeArtifactPaths !== undefined) {
+      const current = updated.artifacts ?? [];
+      const removeSet = new Set(
+        (input.removeArtifactPaths ?? []).map((filePath) => filePath.trim()).filter(Boolean),
+      );
+      const kept = current.filter((artifact) => !removeSet.has(artifact.path));
+      const actorOrigin =
+        input.addArtifacts && input.addArtifacts.length > 0
+          ? await this.#resolveActorArtifactOrigin(reconciled, actor)
+          : undefined;
+      const additions = normalizeTaskArtifacts(input.addArtifacts, actorOrigin) ?? [];
+      const merged: GroupTaskArtifact[] = [...kept];
+      const existingPaths = new Set(kept.map((artifact) => artifact.path));
+      for (const item of additions) {
+        if (existingPaths.has(item.path)) continue;
+        existingPaths.add(item.path);
+        merged.push(item);
+      }
+      if (merged.length > GROUP_TASK_MAX_ARTIFACTS) {
+        throw invalid(`Task supports at most ${GROUP_TASK_MAX_ARTIFACTS} artifacts`);
+      }
+      const nextArtifacts = merged.length > 0 ? merged : undefined;
+      if (!taskArtifactsEqual(nextArtifacts, updated.artifacts)) {
+        if (nextArtifacts === undefined) delete updated.artifacts;
+        else updated.artifacts = nextArtifacts;
+        changed = true;
+      }
+    }
+
+    if (input.sourceMessageSeq === null) {
+      if (updated.sourceMessageSeq !== undefined) {
+        delete updated.sourceMessageSeq;
+        changed = true;
+      }
+    } else if (
+      input.sourceMessageSeq !== undefined &&
+      input.sourceMessageSeq !== updated.sourceMessageSeq
+    ) {
+      updated.sourceMessageSeq = input.sourceMessageSeq;
+      changed = true;
+    }
+
+    if (!changed) {
+      return { room: reconciled, boardVersion: reconciled.boardVersion, task: existing };
+    }
+
+    updated.updatedAt = timestamp;
+    const tasks = [...board.tasks];
+    tasks[index] = updated;
+    const saved = await this.#commitBoardLocked(reconciled, board, {
+      nextShortId: board.nextShortId,
+      tasks,
+    });
+    return { room: saved, boardVersion: saved.boardVersion, task: updated };
+  }
+
+  async #deleteTaskLocked(
+    room: GroupRoom,
+    target: { taskId?: string | undefined; shortId?: number | undefined },
+  ): Promise<GroupsDeleteTaskResult> {
+    const { room: reconciled, board } = await this.#reconcileBoardLocked(room);
+    const index = this.#findTaskIndex(board.tasks, target);
+    if (index < 0) {
+      return { room: reconciled, boardVersion: reconciled.boardVersion, deleted: false };
+    }
+    const tasks = board.tasks.filter((_, currentIndex) => currentIndex !== index);
+    const saved = await this.#commitBoardLocked(reconciled, board, {
+      nextShortId: board.nextShortId,
+      tasks,
+    });
+    return { room: saved, boardVersion: saved.boardVersion, deleted: true };
+  }
+
+  listTasks({ roomId }: GroupsListTasksParams): Promise<GroupsListTasksResult> {
+    return this.#lock(roomId, async () => this.#listTasksLocked(await this.#room(roomId)));
+  }
+
+  createTask(input: GroupsCreateTaskParams): Promise<GroupsCreateTaskResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#createTaskLocked(await this.#room(input.roomId), input, { type: "user" }),
+    );
+  }
+
+  updateTask(input: GroupsUpdateTaskParams): Promise<GroupsUpdateTaskResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#updateTaskLocked(await this.#room(input.roomId), input, { type: "user" }),
+    );
+  }
+
+  deleteTask(input: GroupsDeleteTaskParams): Promise<GroupsDeleteTaskResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#deleteTaskLocked(await this.#room(input.roomId), { taskId: input.taskId }),
+    );
+  }
+
+  listTasksFromCli(
+    input: GroupsListTasksParams,
+    callerThreadId?: string,
+  ): Promise<GroupsListTasksResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#resolveCallerActor(room, callerThreadId);
+      return this.#listTasksLocked(room);
+    });
+  }
+
+  createTaskFromCli(
+    input: GroupsCreateTaskParams & { assigneeHandle?: string | undefined },
+    callerThreadId?: string,
+  ): Promise<GroupsCreateTaskResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const actor = this.#resolveCallerActor(room, callerThreadId);
+      return this.#createTaskLocked(room, input, actor);
+    });
+  }
+
+  updateTaskFromCli(
+    input: Omit<GroupsUpdateTaskParams, "taskId"> & {
+      taskId?: string | undefined;
+      shortId?: number | undefined;
+      assigneeHandle?: string | undefined;
+    },
+    callerThreadId?: string,
+  ): Promise<GroupsUpdateTaskResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const actor = this.#resolveCallerActor(room, callerThreadId);
+      return this.#updateTaskLocked(room, input, actor);
+    });
+  }
+
+  deleteTaskFromCli(
+    input: { roomId: string; taskId?: string | undefined; shortId?: number | undefined },
+    callerThreadId?: string,
+  ): Promise<GroupsDeleteTaskResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#resolveCallerActor(room, callerThreadId);
+      return this.#deleteTaskLocked(room, { taskId: input.taskId, shortId: input.shortId });
+    });
+  }
+
   async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return { isGitRepo: await isGitWorkingTree(cwd) };
   }
@@ -573,6 +1213,7 @@ export class GroupRoomHost {
       ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
         ? { memoryMaxBytes: input.memoryMaxBytes }
         : {}),
+      boardVersion: 0,
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -808,6 +1449,7 @@ export class GroupRoomHost {
       member.showInSidebar = true;
       member.lastRosterVersion = 0;
       member.lastMemoryVersion = 0;
+      member.lastBoardVersion = 0;
       member.lastDeliveredSeq =
         input.redeliverFrom !== undefined ? input.redeliverFrom - 1 : room.lastSeq;
       if (input.note !== undefined) member.note = input.note;
@@ -1161,25 +1803,54 @@ export class GroupRoomHost {
             memoryContent = undefined;
           }
         }
+        let boardTasks: GroupTask[] | undefined;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const reconciledBoard = await this.#reconcileBoardLocked(activeRoom);
+            activeRoom = reconciledBoard.room;
+            activeMember =
+              activeRoom.members.find(
+                (m) =>
+                  m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
+              ) ?? activeMember;
+            boardTasks = reconciledBoard.board.tasks;
+            break;
+          } catch (error) {
+            this.options.diagnose(error);
+            boardTasks = undefined;
+          }
+        }
         const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
         const compactionKey = roomThreadKey(wake.roomId, threadId);
-        const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
-        const compacted = compactedToken > 0;
+        const compaction = this.#compactedRoomThreads.get(compactionKey);
+        const compactedToken = compaction?.token ?? 0;
+        const compacted = compaction !== undefined;
         const memoryUnavailable = memoryContent === undefined;
+        const boardUnavailable = boardTasks === undefined;
         const includeMemory =
           !memoryUnavailable &&
-          (compacted ||
+          (compaction?.memory === true ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+        const includeBoard =
+          !boardUnavailable &&
+          (compaction?.board === true ||
+            activeMember.lastRosterVersion === 0 ||
+            activeMember.lastBoardVersion !== activeRoom.boardVersion);
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
           ...(memoryContent !== undefined
             ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
             : {}),
           includeMemory,
+          ...(boardTasks !== undefined
+            ? { board: { version: activeRoom.boardVersion, tasks: boardTasks } }
+            : {}),
+          includeBoard,
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
         });
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
+        const boardDelivered = !boardUnavailable && packed.boardDelivered;
         return {
           room: activeRoom,
           member: activeMember,
@@ -1188,6 +1859,7 @@ export class GroupRoomHost {
           bindingGeneration,
           compactedToken,
           memoryDelivered,
+          boardDelivered,
         };
       });
       if (!prepared) {
@@ -1239,14 +1911,22 @@ export class GroupRoomHost {
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
           }
+          if (prepared.boardDelivered) {
+            member.lastBoardVersion = prepared.room.boardVersion;
+          }
           await this.options.store.saveGroupRoom(room);
           const compactionKey = roomThreadKey(wake.roomId, threadId);
+          const currentCompaction = this.#compactedRoomThreads.get(compactionKey);
           if (
-            prepared.memoryDelivered &&
             prepared.compactedToken > 0 &&
-            this.#compactedRoomThreads.get(compactionKey) === prepared.compactedToken
+            currentCompaction !== undefined &&
+            currentCompaction.token === prepared.compactedToken
           ) {
-            this.#compactedRoomThreads.delete(compactionKey);
+            if (prepared.memoryDelivered) currentCompaction.memory = false;
+            if (prepared.boardDelivered) currentCompaction.board = false;
+            if (!currentCompaction.memory && !currentCompaction.board) {
+              this.#compactedRoomThreads.delete(compactionKey);
+            }
           }
         });
       } catch (error) {

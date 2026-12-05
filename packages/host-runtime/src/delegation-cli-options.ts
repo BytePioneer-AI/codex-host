@@ -5,12 +5,21 @@ import { DelegationControlError } from "./delegation-types.js";
 const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--task",
   "--task-name",
+  "--title",
   "--message",
   "--content",
   "--note",
+  "--detail",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
-const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
+const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
+  "--interrupt",
+  "--notice",
+  "--clear",
+  "--clear-note",
+  "--clear-detail",
+  "--clear-artifacts",
+]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
 

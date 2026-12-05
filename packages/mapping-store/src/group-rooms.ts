@@ -6,9 +6,11 @@ import {
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
+  groupTaskBoardStateSchema,
   normalizeGroupRoomMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
+  type GroupTaskBoardState,
 } from "@codexhost/shared-contracts";
 
 export interface ReadGroupMessagesOptions {
@@ -105,6 +107,7 @@ export class GroupRooms {
     );
     await rm(this.messageFile(roomId), { force: true });
     await rm(this.memoryFile(roomId), { force: true });
+    await rm(this.tasksFile(roomId), { force: true });
     return deleted;
   }
 
@@ -121,6 +124,41 @@ export class GroupRooms {
     }
     await atomicWrite(file, content);
     return content;
+  }
+
+  async readTasks(roomId: string): Promise<GroupTaskBoardState> {
+    const file = this.tasksFile(roomId);
+    const text = await readText(file);
+    if (text === null) return { nextShortId: 1, tasks: [] };
+    try {
+      const parsed = groupTaskBoardStateSchema.parse(JSON.parse(text));
+      const tasks = parsed.tasks.filter((task) => task.roomId === roomId);
+      const maxShortId = tasks.reduce((max, task) => Math.max(max, task.shortId), 0);
+      return {
+        nextShortId: Math.max(parsed.nextShortId, maxShortId + 1),
+        tasks,
+      };
+    } catch (error) {
+      this.diagnose?.(`${file}: ${String(error)}`);
+      throw error;
+    }
+  }
+
+  async writeTasks(roomId: string, state: GroupTaskBoardState): Promise<GroupTaskBoardState> {
+    if (!(await this.get(roomId))) throw new Error(`Group Room not found: ${roomId}`);
+    const parsed = groupTaskBoardStateSchema.parse(state);
+    for (const task of parsed.tasks) {
+      if (task.roomId !== roomId) {
+        throw new Error("Task room ID does not match target room");
+      }
+    }
+    const maxShortId = parsed.tasks.reduce((max, task) => Math.max(max, task.shortId), 0);
+    const normalized: GroupTaskBoardState = {
+      nextShortId: Math.max(parsed.nextShortId, maxShortId + 1),
+      tasks: parsed.tasks,
+    };
+    await atomicWrite(this.tasksFile(roomId), `${JSON.stringify(normalized, null, 2)}\n`);
+    return normalized;
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
@@ -182,5 +220,9 @@ export class GroupRooms {
 
   private memoryFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory.md`);
+  }
+
+  private tasksFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.tasks.json`);
   }
 }

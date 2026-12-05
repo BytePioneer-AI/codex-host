@@ -1705,6 +1705,14 @@ export class AppServerHost {
                   this.#groups.readMemoryFromCli(input, callerThreadId),
                 updateMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.updateMemoryFromCli(input, callerThreadId),
+                listTasksFromCli: (input, callerThreadId) =>
+                  this.#groups.listTasksFromCli(input, callerThreadId),
+                createTaskFromCli: (input, callerThreadId) =>
+                  this.#groups.createTaskFromCli(input, callerThreadId),
+                updateTaskFromCli: (input, callerThreadId) =>
+                  this.#groups.updateTaskFromCli(input, callerThreadId),
+                deleteTaskFromCli: (input, callerThreadId) =>
+                  this.#groups.deleteTaskFromCli(input, callerThreadId),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
@@ -3831,14 +3839,20 @@ export class AppServerHost {
         threadId,
         harnessId: record.harnessId,
         roleSnapshot: record.roleSnapshot,
+        ...(record.cwd ? { cwd: record.cwd } : {}),
       };
     }
     const nativeThread = await this.#readLocalNativeThread(threadId);
     if (!nativeThread || isArchivedOfficialThread(nativeThread)) return null;
+    const nativeCwd =
+      typeof nativeThread.cwd === "string" && nativeThread.cwd.trim()
+        ? nativeThread.cwd
+        : undefined;
     return {
       threadId,
       harnessId: harnessIdSchema.parse("codex"),
       roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
+      ...(nativeCwd ? { cwd: nativeCwd } : {}),
     };
   }
 

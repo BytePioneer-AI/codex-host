@@ -136,6 +136,7 @@ export type {
   UseMenuOpenState,
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
+  SidebarGroupListStatus,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -654,6 +655,7 @@ export function apply(ctx: Context): void {
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
       groupRooms: uiWorkspace.groupRooms,
+      groupListStatus: uiWorkspace.groupListStatus,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

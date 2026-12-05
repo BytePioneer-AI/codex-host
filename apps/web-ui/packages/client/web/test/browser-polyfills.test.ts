@@ -57,12 +57,25 @@ function createLegacyTarget(options?: {
     configurable: true,
     writable: true,
   });
+  Object.defineProperty(LegacyPromise, "try", {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
 
   function LegacyArray(...items: unknown[]) {
     return items;
   }
   LegacyArray.from = Array.from;
   LegacyArray.prototype = Object.create(null) as unknown[];
+
+  function LegacyObject() {}
+  function LegacyMap<K, V>(): Map<K, V> {
+    return new Map<K, V>();
+  }
+  function LegacyURL(url: string | URL, base?: string | URL): URL {
+    return base !== undefined ? new URL(url, base) : new URL(url);
+  }
 
   const target = {
     AbortSignal: LegacyAbortSignal,
@@ -71,6 +84,9 @@ function createLegacyTarget(options?: {
     Error,
     Promise: LegacyPromise,
     Array: LegacyArray,
+    Object: LegacyObject,
+    Map: LegacyMap,
+    URL: LegacyURL,
     WeakRef: options && "WeakRef" in options ? options.WeakRef : WeakRef,
     WeakMap: options && "WeakMap" in options ? options.WeakMap : WeakMap,
     FinalizationRegistry:
@@ -82,7 +98,7 @@ function createLegacyTarget(options?: {
 
   return target as unknown as Omit<
     typeof globalThis,
-    "AbortSignal" | "AbortController" | "Promise" | "Array"
+    "AbortSignal" | "AbortController" | "Promise" | "Array" | "Object" | "Map" | "URL"
   > & {
     AbortSignal: typeof LegacyAbortSignal & {
       any?: (signals: Iterable<AbortSignal>) => AbortSignal;
@@ -91,11 +107,31 @@ function createLegacyTarget(options?: {
     AbortController: typeof TrackedAbortController;
     Promise: typeof LegacyPromise & {
       withResolvers?: <T>() => PromiseWithResolvers<T>;
+      try?: <T, Args extends readonly unknown[]>(
+        fn: (...args: Args) => T | PromiseLike<T>,
+        ...args: Args
+      ) => Promise<T>;
     };
     Array: typeof LegacyArray & {
       prototype: {
         toSorted?: <T>(this: ArrayLike<T>, compareFn?: (a: T, b: T) => number) => T[];
       };
+    };
+    Object: typeof LegacyObject & {
+      groupBy?: <K extends PropertyKey, T>(
+        items: Iterable<T>,
+        callbackFn: (item: T, index: number) => K,
+      ) => Partial<Record<K, T[]>>;
+    };
+    Map: typeof LegacyMap & {
+      groupBy?: <K, T>(
+        items: Iterable<T>,
+        callbackFn: (item: T, index: number) => K,
+      ) => Map<K, T[]>;
+    };
+    URL: typeof LegacyURL & {
+      canParse?: (url: string | URL, base?: string | URL) => boolean;
+      parse?: (url: string | URL, base?: string | URL) => URL | null;
     };
   };
 }
@@ -348,6 +384,61 @@ describe("installBrowserPolyfills", () => {
     });
   });
 
+  describe("Promise.try", () => {
+    it("resolves sync returns, rejects sync throws, and respects subclass constructors", async () => {
+      const target = createLegacyTarget();
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      await expect(target.Promise.try!((a: number, b: number) => a + b, 3, 4)).resolves.toBe(7);
+      await expect(
+        target.Promise.try!(() => {
+          throw new Error("sync-boom");
+        }),
+      ).rejects.toThrow("sync-boom");
+
+      class SubPromise<T> extends target.Promise<T> {}
+      const sub = SubPromise.try!(() => "sub-ok");
+      expect(sub).toBeInstanceOf(SubPromise);
+      await expect(sub).resolves.toBe("sub-ok");
+    });
+  });
+
+  describe("Object.groupBy and Map.groupBy", () => {
+    it("groups iterable items with indices and null-prototype result for Object.groupBy", () => {
+      const target = createLegacyTarget();
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      const groupedObj = target.Object.groupBy!([1, 2, 3, 4], (n, idx) =>
+        n % 2 === 0 && idx > 0 ? "even" : "odd",
+      );
+      expect(Object.getPrototypeOf(groupedObj)).toBeNull();
+      expect(groupedObj.even).toEqual([2, 4]);
+      expect(groupedObj.odd).toEqual([1, 3]);
+      expect(() => target.Object.groupBy!([1], "not-a-fn" as never)).toThrow(TypeError);
+
+      const groupedMap = target.Map.groupBy!(["a", "bb", "c"], (s) => s.length);
+      expect(groupedMap).toBeInstanceOf(Map);
+      expect(groupedMap.get(1)).toEqual(["a", "c"]);
+      expect(groupedMap.get(2)).toEqual(["bb"]);
+      expect(() => target.Map.groupBy!(["a"], "not-a-fn" as never)).toThrow(TypeError);
+    });
+  });
+
+  describe("URL.canParse and URL.parse", () => {
+    it("parses valid absolute/relative URLs and safely handles invalid inputs", () => {
+      const target = createLegacyTarget();
+      installBrowserPolyfills(target as unknown as typeof globalThis);
+
+      expect(target.URL.canParse!("https://example.com/a")).toBe(true);
+      expect(target.URL.canParse!("/path", "https://example.com")).toBe(true);
+      expect(target.URL.canParse!("://bad")).toBe(false);
+      expect(target.URL.parse!("/path", "https://example.com")?.href).toBe(
+        "https://example.com/path",
+      );
+      expect(target.URL.parse!("://bad")).toBeNull();
+    });
+  });
+
   describe("Array.prototype.toSorted", () => {
     it("installs a non-enumerable method that sorts without mutating the source", () => {
       const target = createLegacyTarget();
@@ -384,12 +475,26 @@ describe("installBrowserPolyfills", () => {
       const nativeAny = vi.fn();
       const nativeTimeout = vi.fn();
       const nativeWithResolvers = vi.fn();
+      const nativeTry = vi.fn();
+      const nativeObjectGroupBy = vi.fn();
+      const nativeMapGroupBy = vi.fn();
+      const nativeCanParse = vi.fn();
+      const nativeParse = vi.fn();
       const nativeToSorted = vi.fn();
 
       const target = {
         AbortSignal: { any: nativeAny, timeout: nativeTimeout },
         AbortController: TrackedAbortController,
-        Promise: Object.assign(function FakePromise() {}, { withResolvers: nativeWithResolvers }),
+        Promise: Object.assign(function FakePromise() {}, {
+          withResolvers: nativeWithResolvers,
+          try: nativeTry,
+        }),
+        Object: Object.assign(function FakeObject() {}, { groupBy: nativeObjectGroupBy }),
+        Map: Object.assign(function FakeMap() {}, { groupBy: nativeMapGroupBy }),
+        URL: Object.assign(function FakeURL() {}, {
+          canParse: nativeCanParse,
+          parse: nativeParse,
+        }),
         Array: Object.assign(function FakeArray() {}, {
           from: Array.from,
           prototype: { toSorted: nativeToSorted },
@@ -401,6 +506,11 @@ describe("installBrowserPolyfills", () => {
       expect(target.AbortSignal.any).toBe(nativeAny);
       expect(target.AbortSignal.timeout).toBe(nativeTimeout);
       expect(target.Promise.withResolvers).toBe(nativeWithResolvers);
+      expect((target.Promise as unknown as { try: unknown }).try).toBe(nativeTry);
+      expect((target.Object as unknown as { groupBy: unknown }).groupBy).toBe(nativeObjectGroupBy);
+      expect((target.Map as unknown as { groupBy: unknown }).groupBy).toBe(nativeMapGroupBy);
+      expect((target.URL as unknown as { canParse: unknown }).canParse).toBe(nativeCanParse);
+      expect((target.URL as unknown as { parse: unknown }).parse).toBe(nativeParse);
       expect(target.Array.prototype.toSorted).toBe(nativeToSorted);
     });
   });

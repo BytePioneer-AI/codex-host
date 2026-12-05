@@ -5,6 +5,7 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import {
   IconChevronDownOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   Tooltip,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -32,6 +33,7 @@ export function GroupSidebarSection({
   roomIds,
   showHost = true,
   allowCreate = true,
+  scopedRemoteHostIds,
   groupStore,
   sessionsList,
   sessionStatus,
@@ -45,6 +47,7 @@ export function GroupSidebarSection({
   const state = useSyncExternalStore(
     (fn) => groupStore.store.subscribe(fn),
     () => groupStore.store.getSnapshot(),
+    () => groupStore.store.getSnapshot(),
   );
   const activePanelId = usePanelInfo((info) => info.activePanelId);
 
@@ -56,9 +59,20 @@ export function GroupSidebarSection({
       ? state.rooms
       : state.rooms.filter((room) => visibleRoomIdSet.has(room.roomId));
 
+  const scopedFailedHostIds =
+    scopedRemoteHostIds === undefined
+      ? state.failedHostIds
+      : state.failedHostIds.filter((hostId) => scopedRemoteHostIds.includes(hostId));
+  const hasRemoteListFailure = state.listStatus !== "error" && scopedFailedHostIds.length > 0;
+  const showHeadingRetry = state.listStatus === "error" || hasRemoteListFailure;
+
   const handleOpenCreate = (): void => {
     phoneSidebar?.close();
     groupStore.openCreateModal();
+  };
+
+  const handleRetryList = (): void => {
+    void groupStore.refreshRooms().catch(() => undefined);
   };
 
   return (
@@ -96,10 +110,35 @@ export function GroupSidebarSection({
           className={clsx(css.chevron, !expanded && css.chevronCollapsed)}
         />
         <span className={css.headingActions}>
+          {showHeadingRetry && (
+            <Tooltip
+              label={
+                state.listStatus === "error" && state.listError !== null
+                  ? t("list.failed", { message: state.listError })
+                  : t("list.retry")
+              }
+              portal
+            >
+              <button
+                type="button"
+                className={css.headingRetryButton}
+                data-group-retry-action=""
+                aria-label={t("list.retry")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleRetryList();
+                }}
+              >
+                <IconRefreshOutlineRegular size={13} />
+                {!expanded && <span>{t("retry")}</span>}
+              </button>
+            </Tooltip>
+          )}
           <Tooltip label={t("section.hide")} portal>
             <button
               type="button"
-              className={css.addButton}
+              className={clsx(css.addButton, css.hideButton)}
+              data-group-hide-action=""
               aria-label={t("section.hide")}
               onClick={(event) => {
                 event.stopPropagation();
@@ -128,6 +167,11 @@ export function GroupSidebarSection({
       </div>
       {expanded && (
         <div className={css.rows}>
+          {state.listStatus === "loading" && visibleRooms.length === 0 && (
+            <div className={css.loadingHint} role="status" data-group-loading="">
+              {t("list.loading")}
+            </div>
+          )}
           {state.listStatus === "error" && (
             <button
               type="button"
@@ -137,17 +181,30 @@ export function GroupSidebarSection({
                   ? undefined
                   : t("list.failed", { message: state.listError })
               }
-              onClick={() => void groupStore.refreshRooms().catch(() => undefined)}
+              onClick={handleRetryList}
             >
               {t("list.retry")}
             </button>
           )}
-          {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
-            <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
-              <IconPlusOutlineRegular size={13} />
-              <span>{t("section.createHint")}</span>
-            </button>
+          {hasRemoteListFailure && (
+            <div className={css.remoteErrorBanner} role="status" data-group-remote-error="">
+              <span className={css.remoteErrorText}>
+                {visibleRooms.length > 0 ? t("list.remotePartialFailed") : t("list.remoteFailed")}
+              </span>
+              <button type="button" className={css.remoteErrorRetry} onClick={handleRetryList}>
+                {t("retry")}
+              </button>
+            </div>
           )}
+          {allowCreate &&
+            visibleRooms.length === 0 &&
+            state.listStatus === "ready" &&
+            !hasRemoteListFailure && (
+              <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
+                <IconPlusOutlineRegular size={13} />
+                <span>{t("section.createHint")}</span>
+              </button>
+            )}
           {visibleRooms.map((room) => (
             <GroupSidebarRowView
               key={room.roomId}

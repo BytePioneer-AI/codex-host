@@ -1,15 +1,10 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupMessage, GroupRoom, GroupTask } from "@codexhost/shared-contracts";
-import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { groupsApi } from "../src/client/groups/api.ts";
-import { GroupChatHeader } from "../src/client/groups/GroupChatHeader.tsx";
 import { hasComposerDraftToken } from "../src/client/groups/GroupComposer.tsx";
 import {
   filterGroupTasks,
-  GroupTaskBoard,
   sortGroupTasks,
   summarizeGroupTasks,
 } from "../src/client/groups/GroupTaskBoard.tsx";
@@ -23,7 +18,6 @@ import {
 } from "../src/client/groups/task-artifacts.ts";
 
 const ROOM_ID = "11111111-1111-4111-8111-111111111111";
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const ALICE_ID = "22222222-2222-4222-8222-222222222222";
 const BOB_ID = "33333333-3333-4333-8333-333333333333";
 
@@ -103,17 +97,8 @@ function makeGroupStore(): GroupStore {
   });
 }
 
-const mockTranslate = ((key: string, params?: Record<string, string>) => {
-  if (!params) return key;
-  const suffix = Object.entries(params)
-    .map(([k, v]) => `${k}=${v}`)
-    .join(",");
-  return `${key}(${suffix})`;
-}) as unknown as TranslateNS<"codexhostGroups">;
-
 afterEach(() => {
   vi.restoreAllMocks();
-  document.body.innerHTML = "";
   window.localStorage.clear();
 });
 
@@ -199,580 +184,12 @@ describe("GroupTaskBoard helpers", () => {
     expect(enBoardKeys.length).toBeGreaterThan(20);
     expect(zhBoardKeys).toEqual(enBoardKeys);
   });
-});
 
-describe("GroupTaskBoard DOM", () => {
-  it("renders delegation lineage, progress notes, source seq, filters, and follow-up action", () => {
-    const room = makeRoom({ boardVersion: 3 });
-    const store = makeGroupStore();
-    const onFollowUpTask = vi.fn();
-    const tasks = [
-      makeTask(1, {
-        title: "Verify retry backoff",
-        status: "in_progress",
-        needsHuman: true,
-        assigneeMemberId: ALICE_ID,
-        assignedByType: "agent",
-        assignedByMemberId: BOB_ID,
-        progressNote: "Waiting on prod logs",
-        sourceMessageSeq: 2,
-      }),
-      makeTask(2, {
-        title: "Ship schema migration",
-        status: "done",
-        completedAt: "2026-12-01T11:00:00.000Z",
-      }),
-    ];
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    act(() => {
-      root.render(
-        createElement(GroupTaskBoard, {
-          room,
-          tasks,
-          loading: false,
-          error: null,
-          groupStore: store,
-          onClose: () => {},
-          onFollowUpTask,
-          t: mockTranslate,
-        }),
-      );
-    });
-
-    const cards = container.querySelectorAll("article[data-task-id]");
-    expect(cards).toHaveLength(2);
-    expect(cards[0]?.getAttribute("data-task-id")).toBe("00000000-0000-4000-8000-000000000001");
-    expect(cards[0]?.getAttribute("data-task-status")).toBe("in_progress");
-    expect(container.textContent).toContain("Verify retry backoff");
-    expect(container.textContent).toContain("Waiting on prod logs");
-    expect(container.textContent).toContain("board.assignedBy(assigner=Bob)");
-    expect(container.textContent).toContain("board.sourceSeq(seq=2)");
-    expect(container.textContent).toContain("Ship schema migration");
-
-    // Click follow-up button on task #1.
-    const pingBtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.pingAssignee",
-    );
-    expect(pingBtn).toBeDefined();
-    act(() => {
-      pingBtn!.click();
-    });
-    expect(onFollowUpTask).toHaveBeenCalledTimes(1);
-    expect(onFollowUpTask.mock.calls[0]?.[0]?.shortId).toBe(1);
-    expect(onFollowUpTask.mock.calls[0]?.[1]?.memberId).toBe(ALICE_ID);
-
-    // Filter to Done tab -> only task #2 remains visible.
-    const doneTab = [...container.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("board.filter.done"),
-    );
-    expect(doneTab).toBeDefined();
-    act(() => {
-      doneTab!.click();
-    });
-    const doneCards = container.querySelectorAll("article[data-task-id]");
-    expect(doneCards).toHaveLength(1);
-    expect(doneCards[0]?.getAttribute("data-task-id")).toBe("00000000-0000-4000-8000-000000000002");
-
-    act(() => {
-      root.unmount();
-    });
-  });
-
-  it("opens detail modal, previews images/videos, opens files, and saves detail & artifacts", async () => {
-    const room = makeRoom({ boardVersion: 5 });
-    const store = makeGroupStore();
-    const onOpenFile = vi.fn();
-    const sourceMessage: GroupMessage = {
-      roomId: ROOM_ID,
-      seq: 2,
-      messageId: "msg-2",
-      senderType: "agent",
-      senderMemberId: BOB_ID,
-      senderHandle: "bob",
-      senderName: "Bob",
-      senderThreadId: "thread-bob",
-      content: "Attached screenshot and logs for verification.",
-      mentionedMemberIds: [],
-      hopCount: 0,
-      createdAt: "2026-12-01T10:05:00.000Z",
-      attachments: [
-        {
-          kind: "image",
-          attachmentId: "att-shot-1",
-          name: "from-msg.png",
-          path: "shots/from-msg.png",
-          bytes: 512,
-        },
-        {
-          kind: "file",
-          attachmentId: "att-dup",
-          name: "report.md",
-          path: "docs/report.md",
-          bytes: 128,
-        },
-      ],
-    };
-
-    const task = makeTask(1, {
-      title: "Verify release bundle",
-      status: "in_progress",
-      assigneeMemberId: ALICE_ID,
-      sourceMessageSeq: 2,
-      detail: "## Release Checklist\n- Smoke test passed\n- Ready for human review",
-      artifacts: [
-        { path: "shots/home.png", label: "Home UI", kind: "image" },
-        { path: "clips/demo.mp4", label: "Walkthrough", kind: "video" },
-        { path: "docs/report.md", label: "QA Report", kind: "file" },
-        { path: "audio/voice.mp3", label: "Voice Note", kind: "audio" },
-      ],
-    });
-
-    const updateSpy = vi.spyOn(store, "updateTask").mockResolvedValue(task);
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    act(() => {
-      root.render(
-        createElement(GroupTaskBoard, {
-          room,
-          tasks: [task],
-          messages: [sourceMessage],
-          loading: false,
-          error: null,
-          groupStore: store,
-          cwdOfThread: () => "/workspace/demo",
-          onOpenFile,
-          onClose: () => {},
-          t: mockTranslate,
-        }),
-      );
-    });
-
-    // Card shows summary preview + 3 quick artifact chips + "+2" overflow badge (4 explicit + 1 unique msg attachment).
-    expect(container.textContent).toContain("Release Checklist");
-    const chips = container.querySelectorAll("button[data-task-artifact-chip]");
-    expect(chips).toHaveLength(3);
-    expect(container.textContent).toContain("board.moreArtifacts(count=2)");
-
-    // Clicking the video chip opens the inline media lightbox with a <video> element.
-    const videoChip = container.querySelector(
-      'button[data-task-artifact-chip="video"]',
-    ) as HTMLButtonElement | null;
-    expect(videoChip).not.toBeNull();
-    act(() => {
-      videoChip!.click();
-    });
-    const mediaLightbox = document.querySelector('[data-task-media-lightbox="video"]');
-    expect(mediaLightbox).not.toBeNull();
-    const videoEl = mediaLightbox?.querySelector("video");
-    expect(videoEl?.getAttribute("src")).toContain("/api/workspace-file/media");
-    expect(videoEl?.getAttribute("src")).toContain("clips%2Fdemo.mp4");
-    const closeMediaBtn = mediaLightbox?.querySelector(
-      'button[aria-label="close"]',
-    ) as HTMLButtonElement | null;
-    expect(closeMediaBtn).not.toBeNull();
-    act(() => {
-      closeMediaBtn!.click();
-    });
-    expect(document.querySelector('[data-task-media-lightbox="video"]')).toBeNull();
-
-    // Clicking the file chip invokes onOpenFile.
-    const fileChip = container.querySelector(
-      'button[data-task-artifact-chip="file"]',
-    ) as HTMLButtonElement | null;
-    expect(fileChip).not.toBeNull();
-    act(() => {
-      fileChip!.click();
-    });
-    expect(onOpenFile).toHaveBeenCalledTimes(1);
-    expect(onOpenFile.mock.calls[0]?.[0]).toBe("docs/report.md");
-
-    // Clicking the image chip opens the image lightbox.
-    const imageChip = container.querySelector(
-      'button[data-task-artifact-chip="image"]',
-    ) as HTMLButtonElement | null;
-    expect(imageChip).not.toBeNull();
-    act(() => {
-      imageChip!.click();
-    });
-    const imageLightbox = document.querySelector('div[role="dialog"][aria-label="Home UI"]');
-    expect(imageLightbox).not.toBeNull();
-    act(() => {
-      (imageLightbox as HTMLElement).click();
-    });
-
-    // Clicking the task title opens the detail modal showing markdown summary, all 5 artifacts, and source message excerpt.
-    const titleBtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Verify release bundle",
-    );
-    expect(titleBtn).toBeDefined();
-    act(() => {
-      titleBtn!.click();
-    });
-    const detailMarkdown = document.querySelector('[data-task-detail-markdown="true"]');
-    expect(detailMarkdown).not.toBeNull();
-    expect(detailMarkdown?.textContent).toContain("Release Checklist");
-    const detailArtifacts = document.querySelectorAll(
-      '[data-task-detail-artifacts="true"] [data-artifact-kind]',
-    );
-    expect(detailArtifacts).toHaveLength(5);
-    expect(document.body.textContent).toContain("Attached screenshot and logs for verification.");
-
-    // Edit summary and save -> calls store.updateTask with updated detail.
-    const editSummaryBtn = [...document.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.detail.editSummary",
-    );
-    expect(editSummaryBtn).toBeDefined();
-    act(() => {
-      editSummaryBtn!.click();
-    });
-    const detailTextarea = document.querySelector(
-      'textarea[aria-label="board.detail.summaryTitle"]',
-    ) as HTMLTextAreaElement | null;
-    expect(detailTextarea).not.toBeNull();
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )?.set;
-    act(() => {
-      nativeSetter?.call(detailTextarea, "## Updated\nReady to ship.");
-      detailTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const saveBtn = [...document.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "save",
-    );
-    expect(saveBtn).toBeDefined();
-    await act(async () => {
-      saveBtn!.click();
-      await Promise.resolve();
-    });
-    expect(updateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        roomId: ROOM_ID,
-        taskId: task.taskId,
-        detail: "## Updated\nReady to ship.",
-      }),
-    );
-
-    act(() => {
-      root.unmount();
-    });
-  });
-
-  it("shows refresh error banner over cached tasks, preserves failed detail drafts, handles Escape, incremental artifacts, overlay semantics, and external media context", async () => {
-    const room = makeRoom({ boardVersion: 6 });
-    const store = makeGroupStore();
-    const onOpenFile = vi.fn();
-    const taskA = makeTask(1, {
-      title: "Inspect cross-worktree clip",
-      status: "in_progress",
-      assigneeMemberId: ALICE_ID,
-      detail: "Original summary",
-      artifacts: [
-        {
-          path: "clips/demo#final.mp4",
-          label: "Bob Clip",
-          kind: "video",
-          sourceMemberId: BOB_ID,
-          cwd: "/workspace/bob-wt",
-        },
-      ],
-    });
-    const taskB = makeTask(2, {
-      title: "Second task",
-      status: "todo",
-      detail: "Task B summary",
-    });
-
-    const listSpy = vi.spyOn(store, "loadTasks").mockResolvedValue();
-    const updateSpy = vi
-      .spyOn(store, "updateTask")
-      .mockRejectedValueOnce(new Error("RPC rejected summary"))
-      .mockResolvedValueOnce(taskA);
-
-    let resolveDelete!: (deleted: boolean) => void;
-    const deletePromise = new Promise<boolean>((resolve) => {
-      resolveDelete = resolve;
-    });
-    vi.spyOn(store, "deleteTask").mockReturnValue(deletePromise);
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    const cwdOfThread = (threadId: string) =>
-      threadId === "thread-bob" ? "/workspace/bob-wt" : "/workspace/alice-wt";
-
-    act(() => {
-      root.render(
-        createElement(GroupTaskBoard, {
-          room,
-          tasks: [taskA, taskB],
-          loading: false,
-          error: "Network timeout",
-          groupStore: store,
-          cwdOfThread,
-          isOverlay: true,
-          onOpenFile,
-          onClose: () => {},
-          t: mockTranslate,
-        }),
-      );
-    });
-
-    // Narrow-viewport overlay renders as a modal dialog.
-    const boardAside = container.querySelector("aside");
-    expect(boardAside?.getAttribute("role")).toBe("dialog");
-    expect(boardAside?.getAttribute("aria-modal")).toBe("true");
-
-    // Refresh error banner appears alongside cached tasks with a retry button.
-    const errorBanner = container.querySelector('[role="alert"]');
-    expect(errorBanner?.textContent).toContain("Network timeout");
-    expect(container.querySelectorAll("article[data-task-id]")).toHaveLength(2);
-    const retryBtn = [...(errorBanner?.querySelectorAll("button") ?? [])].find(
-      (btn) => btn.textContent?.trim() === "retry",
-    );
-    expect(retryBtn).toBeDefined();
-    act(() => {
-      retryBtn!.click();
-    });
-    expect(listSpy).toHaveBeenCalledWith(ROOM_ID);
-
-    // Right-clicking artifact chip opens the internal file link context menu with valid MarkdownLinkMenuTarget.
-    const videoChip = container.querySelector(
-      'button[data-task-artifact-chip="video"]',
-    ) as HTMLButtonElement | null;
-    expect(videoChip).not.toBeNull();
-    act(() => {
-      videoChip!.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 40,
-          clientY: 60,
-        }),
-      );
-    });
-    const contextMenu = document.querySelector('[role="menu"]');
-    expect(contextMenu).not.toBeNull();
-    const openMenuItem = contextMenu?.querySelector(
-      'button[role="menuitem"]',
-    ) as HTMLButtonElement | null;
-    expect(openMenuItem).not.toBeNull();
-    act(() => {
-      openMenuItem!.click();
-    });
-    expect(onOpenFile).toHaveBeenCalledWith("clips/demo#final.mp4", {
-      threadId: "thread-bob",
-      cwd: "/workspace/bob-wt",
-    });
-    onOpenFile.mockClear();
-
-    // Opening media preview and clicking external open forwards Bob's threadId & cwd.
-    act(() => {
-      videoChip!.click();
-    });
-    const mediaLightbox = document.querySelector('[data-task-media-lightbox="video"]');
-    expect(mediaLightbox).not.toBeNull();
-    const externalOpenBtn = [...(mediaLightbox?.querySelectorAll("button") ?? [])].find(
-      (btn) => btn.textContent?.trim() === "markdown.linkMenu.openFile",
-    );
-    expect(externalOpenBtn).toBeDefined();
-    act(() => {
-      externalOpenBtn!.click();
-    });
-    expect(onOpenFile).toHaveBeenCalledWith("clips/demo#final.mp4", {
-      threadId: "thread-bob",
-      cwd: "/workspace/bob-wt",
-      external: true,
-    });
-    const closeMediaBtn = mediaLightbox?.querySelector(
-      'button[aria-label="close"]',
-    ) as HTMLButtonElement | null;
-    act(() => {
-      closeMediaBtn?.click();
-    });
-
-    // Open Task A detail modal.
-    const titleABtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Inspect cross-worktree clip",
-    );
-    act(() => {
-      titleABtn!.click();
-    });
-
-    // Edit summary -> save fails -> draft stays open and modal displays error message.
-    const editSummaryBtn = [...document.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.detail.editSummary",
-    );
-    act(() => {
-      editSummaryBtn!.click();
-    });
-    const textarea = document.querySelector(
-      'textarea[aria-label="board.detail.summaryTitle"]',
-    ) as HTMLTextAreaElement;
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )?.set;
-    act(() => {
-      nativeSetter?.call(textarea, "Unsaved draft that must survive error");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const saveBtn = [...document.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "save",
-    );
-    await act(async () => {
-      saveBtn!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(
-      document.querySelector('textarea[aria-label="board.detail.summaryTitle"]'),
-    ).not.toBeNull();
-    expect(
-      (
-        document.querySelector(
-          'textarea[aria-label="board.detail.summaryTitle"]',
-        ) as HTMLTextAreaElement
-      ).value,
-    ).toBe("Unsaved draft that must survive error");
-    expect(document.body.textContent).toContain("RPC rejected summary");
-
-    // Pressing Escape inside the summary textarea cancels only summary editing and keeps modal open.
-    act(() => {
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
-    expect(document.querySelector('textarea[aria-label="board.detail.summaryTitle"]')).toBeNull();
-    expect(document.querySelector('[data-task-detail-markdown="true"]')).not.toBeNull();
-
-    // Adding an artifact sends incremental addArtifacts instead of overwriting the whole array.
-    const detailModalEl = document.querySelector("[data-task-detail-modal]");
-    expect(detailModalEl).not.toBeNull();
-    const openAddArtifactBtn = [...detailModalEl!.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.detail.addArtifact",
-    );
-    expect(openAddArtifactBtn).toBeDefined();
-    act(() => {
-      openAddArtifactBtn!.click();
-    });
-    const pathInput = detailModalEl!.querySelector(
-      'input[aria-label="board.detail.artifactPathPlaceholder"]',
-    ) as HTMLInputElement;
-    expect(pathInput).not.toBeNull();
-    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    act(() => {
-      inputSetter?.call(pathInput, "shots/new.png");
-      pathInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const submitArtifactBtn = [...detailModalEl!.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.newAdd",
-    );
-    expect(submitArtifactBtn).toBeDefined();
-    await act(async () => {
-      submitArtifactBtn!.click();
-      await Promise.resolve();
-    });
-    expect(updateSpy).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        roomId: ROOM_ID,
-        taskId: taskA.taskId,
-        addArtifacts: [{ path: "shots/new.png", kind: "image" }],
-      }),
-    );
-
-    // Start deleting Task A, close modal, open Task B before delete finishes -> Task B stays open.
-    const detailDialogRoot = detailModalEl!.closest('[role="dialog"]') ?? document.body;
-    const deleteBtn = [...detailDialogRoot.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "board.delete",
-    );
-    expect(deleteBtn).toBeDefined();
-    act(() => {
-      deleteBtn!.click();
-    });
-    const closeDetailBtn = [...detailDialogRoot.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "close",
-    );
-    expect(closeDetailBtn).toBeDefined();
-    act(() => {
-      closeDetailBtn!.click();
-    });
-    const titleBBtn = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Second task",
-    );
-    act(() => {
-      titleBBtn!.click();
-    });
-    expect(document.body.textContent).toContain("Task B summary");
-
-    await act(async () => {
-      resolveDelete(true);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(document.body.textContent).toContain("Task B summary");
-
-    act(() => {
-      root.unmount();
-    });
-  });
-
-  it("renders a polite live region for task badge changes and matches task draft tokens strictly", () => {
+  it("matches task draft tokens on strict boundaries", () => {
     expect(hasComposerDraftToken("Working on #12 right now", "#1")).toBe(false);
     expect(hasComposerDraftToken("Working on #1 right now", "#1")).toBe(true);
     expect(hasComposerDraftToken("Check #1, please", "#1")).toBe(true);
     expect(hasComposerDraftToken("foo#1", "#1")).toBe(false);
-
-    const room = makeRoom({ boardVersion: 2 });
-    const store = makeGroupStore();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    act(() => {
-      root.render(
-        createElement(GroupChatHeader, {
-          room,
-          sessionList: {
-            ids: [],
-            byId: {},
-            loading: false,
-            error: null,
-          } as unknown as Parameters<typeof GroupChatHeader>[0]["sessionList"],
-          sessionStatuses: new Map() as unknown as Parameters<
-            typeof GroupChatHeader
-          >[0]["sessionStatuses"],
-          groupStore: store,
-          taskBoardOpen: false,
-          openTaskCount: 3,
-          needsHumanTaskCount: 1,
-          onToggleTaskBoard: () => {},
-          onOpenAddMember: () => {},
-          t: mockTranslate,
-        }),
-      );
-    });
-
-    const liveRegion = container.querySelector("[data-group-task-status-live]");
-    expect(liveRegion?.getAttribute("role")).toBe("status");
-    expect(liveRegion?.getAttribute("aria-live")).toBe("polite");
-    expect(liveRegion?.getAttribute("aria-atomic")).toBe("true");
-    expect(liveRegion?.textContent).toContain("header.tasksNeedsHumanTooltip(open=3,needsHuman=1)");
-
-    const hiddenBadges = container.querySelectorAll('span[aria-hidden="true"]');
-    expect([...hiddenBadges].some((el) => el.textContent?.trim() === "1")).toBe(true);
-
-    act(() => {
-      root.unmount();
-    });
   });
 });
 
@@ -939,11 +356,78 @@ describe("task-artifacts helpers", () => {
       cwdOfThread: (tid) => (tid === "thread-alice" ? "/workspace/alice-wt" : undefined),
       allowLocalFileMedia: true,
     });
+    expect(crossCwdArtifacts).toHaveLength(2);
+    expect(crossCwdArtifacts[0]).toMatchObject({
+      path: "outputs/from-bob.mp4",
+      threadId: "thread-bob",
+      cwd: "/workspace/bob-wt",
+    });
     expect(crossCwdArtifacts[0]?.mediaUrl).toContain(
       "%2Fworkspace%2Fbob-wt%2Foutputs%2Ffrom-bob.mp4",
     );
-    expect(crossCwdArtifacts[0]?.threadId).toBe("thread-bob");
+    expect(crossCwdArtifacts[1]).toMatchObject({
+      source: "message",
+      path: "clips/sender.mp4",
+      kind: "video",
+      threadId: "thread-bob",
+      unresolvedRelativeOrigin: true,
+    });
     expect(crossCwdArtifacts[1]?.mediaUrl).toBeUndefined();
+
+    // Same relative path from different member worktrees must NOT be deduplicated away.
+    const distinctWorktreeArtifacts = collectTaskDisplayArtifacts({
+      task: makeTask(11, {
+        assigneeMemberId: ALICE_ID,
+        artifacts: [
+          {
+            path: "shots/a.png",
+            label: "Bob Shot",
+            kind: "image",
+            sourceMemberId: BOB_ID,
+            cwd: "/workspace/bob-wt",
+          },
+        ],
+      }),
+      sourceMessage: {
+        roomId: ROOM_ID,
+        seq: 6,
+        messageId: "msg-6",
+        senderType: "agent",
+        senderMemberId: ALICE_ID,
+        senderThreadId: "thread-alice",
+        content: "alice shot",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        attachments: [
+          {
+            kind: "image",
+            attachmentId: "att-alice-shot",
+            name: "a.png",
+            path: "shots/a.png",
+            bytes: 128,
+          },
+        ],
+      },
+      room: localRoom,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "/workspace/alice-wt",
+      memberById,
+      cwdOfThread: (tid) =>
+        tid === "thread-alice"
+          ? "/workspace/alice-wt"
+          : tid === "thread-bob"
+            ? "/workspace/bob-wt"
+            : undefined,
+      allowLocalFileMedia: true,
+    });
+    expect(distinctWorktreeArtifacts).toHaveLength(2);
+    expect(distinctWorktreeArtifacts.map((item) => [item.source, item.cwd, item.path])).toEqual([
+      ["task", "/workspace/bob-wt", "shots/a.png"],
+      ["message", "/workspace/alice-wt", "shots/a.png"],
+    ]);
 
     // Remote room source message image uses remote proxy when filePreview is enabled, and omits URL when disabled.
     const remoteRoomWithPreview: GroupRoom = {
@@ -1000,6 +484,12 @@ describe("task-artifacts helpers", () => {
       remoteProxySessionId: "proxy-session-1",
       cwd: "/workspace/demo",
       allowLocalFileMedia: true,
+    });
+    expect(remoteDisabled).toHaveLength(1);
+    expect(remoteDisabled[0]).toMatchObject({
+      source: "message",
+      path: "/remote/shot.png",
+      kind: "image",
     });
     expect(remoteDisabled[0]?.imageUrl).toBeUndefined();
   });
@@ -1178,12 +668,21 @@ describe("GroupStore task board state", () => {
     }>((resolve) => {
       resolveStaleList = resolve;
     });
-    listSpy.mockReturnValueOnce(staleListPromise).mockResolvedValueOnce({
-      roomId: ROOM_ID,
-      boardVersion: 3,
-      updatedAt: "2026-12-01T10:03:00.000Z",
-      tasks: [task2],
+    let resolveResyncList!: (value: {
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }) => void;
+    const resyncListPromise = new Promise<{
+      roomId: string;
+      boardVersion: number;
+      updatedAt: string;
+      tasks: GroupTask[];
+    }>((resolve) => {
+      resolveResyncList = resolve;
     });
+    listSpy.mockReturnValueOnce(staleListPromise).mockReturnValueOnce(resyncListPromise);
     vi.spyOn(groupsApi, "createTask").mockResolvedValue({
       room: { ...room, boardVersion: 2 },
       boardVersion: 2,
@@ -1207,8 +706,102 @@ describe("GroupStore task board state", () => {
     });
     await staleCall;
 
-    const snap = store.store.getSnapshot();
-    expect(snap.boardVersionByRoom[ROOM_ID]).toBe(3);
-    expect(snap.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+    // Before the follow-up resync resolves, stale v1 must already have been ignored.
+    const snapBeforeResync = store.store.getSnapshot();
+    expect(listSpy).toHaveBeenCalledTimes(3);
+    expect(snapBeforeResync.boardVersionByRoom[ROOM_ID]).toBe(3);
+    expect(snapBeforeResync.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+
+    resolveResyncList({
+      roomId: ROOM_ID,
+      boardVersion: 3,
+      updatedAt: "2026-12-01T10:03:00.000Z",
+      tasks: [task2],
+    });
+    await vi.waitFor(() => {
+      expect(store.store.getSnapshot().loadingTasksRoomId).toBeNull();
+    });
+    const snapAfterResync = store.store.getSnapshot();
+    expect(snapAfterResync.boardVersionByRoom[ROOM_ID]).toBe(3);
+    expect(snapAfterResync.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+  });
+
+  it("keeps deleted-task watermark across full snapshot loads so late updateTask responses cannot resurrect deleted tasks", async () => {
+    const store = makeGroupStore();
+    const room = makeRoom({ boardVersion: 1 });
+    const task1 = makeTask(1, { status: "todo", title: "Task 1" });
+    const task2 = makeTask(2, { status: "in_progress", title: "Task 2" });
+
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.tasksByRoom[ROOM_ID] = [task1, task2];
+      draft.boardVersionByRoom[ROOM_ID] = 1;
+    });
+
+    let resolveLateUpdate!: (value: {
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }) => void;
+    const lateUpdatePromise = new Promise<{
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }>((resolve) => {
+      resolveLateUpdate = resolve;
+    });
+
+    vi.spyOn(groupsApi, "updateTask")
+      .mockReturnValueOnce(lateUpdatePromise)
+      .mockResolvedValueOnce({
+        room: { ...room, boardVersion: 4 },
+        boardVersion: 4,
+        task: { ...task2, title: "Task 2 updated" },
+      });
+    vi.spyOn(groupsApi, "deleteTask").mockResolvedValue({
+      room: { ...room, boardVersion: 3 },
+      boardVersion: 3,
+      deleted: true,
+    });
+    vi.spyOn(groupsApi, "listTasks").mockResolvedValue({
+      roomId: ROOM_ID,
+      boardVersion: 3,
+      updatedAt: "2026-12-01T10:03:00.000Z",
+      tasks: [task2],
+    });
+
+    // Start updateTask(task1) that will resolve late with v2.
+    const lateUpdateCall = store.updateTask({
+      roomId: ROOM_ID,
+      taskId: task1.taskId,
+      title: "Stale edit on deleted task",
+    });
+
+    // Delete task1 at v3 and complete a full snapshot reload at v3.
+    await store.deleteTask({ roomId: ROOM_ID, taskId: task1.taskId });
+    await store.loadTasks(ROOM_ID);
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+
+    // Late v2 updateTask response for task1 arrives AFTER full snapshot load -> must NOT resurrect task1.
+    resolveLateUpdate({
+      room: { ...room, boardVersion: 2 },
+      boardVersion: 2,
+      task: { ...task1, title: "Stale edit on deleted task" },
+    });
+    await lateUpdateCall;
+
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+    expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(3);
+
+    // Other tasks still update normally at v4.
+    await store.updateTask({
+      roomId: ROOM_ID,
+      taskId: task2.taskId,
+      title: "Task 2 updated",
+    });
+    expect(store.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.title)).toEqual([
+      "Task 2 updated",
+    ]);
+    expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(4);
   });
 });

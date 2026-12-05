@@ -556,28 +556,45 @@ export class GroupStore {
           const entityVersions =
             this.taskEntityVersionByRoom.get(roomId) ?? new Map<string, number>();
           this.taskEntityVersionByRoom.set(roomId, entityVersions);
-          const deletedVersions = this.deletedTaskVersionByRoom.get(roomId);
-          if (deletedVersions !== undefined) {
-            for (const [taskId, deletedVer] of deletedVersions) {
-              if (deletedVer <= boardVersion) deletedVersions.delete(taskId);
+          const deletedVersions =
+            this.deletedTaskVersionByRoom.get(roomId) ?? new Map<string, number>();
+          // Advance deletion watermarks up to the full snapshot version instead of clearing them,
+          // so delayed pre-delete updateTask responses cannot resurrect a deleted task.
+          for (const [taskId, deletedVer] of deletedVersions) {
+            if (deletedVer < boardVersion) {
+              deletedVersions.set(taskId, boardVersion);
             }
-            if (deletedVersions.size === 0) this.deletedTaskVersionByRoom.delete(roomId);
           }
           // Preserve any per-task mutation already committed at a strictly newer boardVersion,
           // and drop tasks deleted at a strictly newer boardVersion.
           const mergedById = new Map<string, GroupTask>();
+          const snapshotTaskIds = new Set<string>();
           for (const item of tasks) {
-            const deletedVer = deletedVersions?.get(item.taskId);
+            snapshotTaskIds.add(item.taskId);
+            const deletedVer = deletedVersions.get(item.taskId);
             if (deletedVer !== undefined && deletedVer > boardVersion) continue;
             mergedById.set(item.taskId, item);
             const knownVer = entityVersions.get(item.taskId) ?? -1;
             if (boardVersion >= knownVer) entityVersions.set(item.taskId, boardVersion);
           }
+          // For previously known tasks absent from this full snapshot at `<= boardVersion`,
+          // record a deletion watermark at `boardVersion` so older in-flight deltas cannot resurrect them.
+          for (const [knownTaskId, knownVer] of entityVersions) {
+            if (!snapshotTaskIds.has(knownTaskId) && knownVer <= boardVersion) {
+              const prevDeletedVer = deletedVersions.get(knownTaskId) ?? -1;
+              if (boardVersion > prevDeletedVer) {
+                deletedVersions.set(knownTaskId, boardVersion);
+              }
+            }
+          }
+          if (deletedVersions.size > 0) {
+            this.deletedTaskVersionByRoom.set(roomId, deletedVersions);
+          }
           const prevTasks = draft.tasksByRoom[roomId] ?? [];
           for (const prevItem of prevTasks) {
             const knownVer = entityVersions.get(prevItem.taskId);
             if (knownVer !== undefined && knownVer > boardVersion) {
-              const deletedVer = deletedVersions?.get(prevItem.taskId);
+              const deletedVer = deletedVersions.get(prevItem.taskId);
               if (deletedVer === undefined || deletedVer < knownVer) {
                 mergedById.set(prevItem.taskId, prevItem);
               }

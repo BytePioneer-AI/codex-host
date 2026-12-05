@@ -196,7 +196,20 @@ function normalizeTaskArtifacts(
     const existing = existingByPath?.get(filePath);
     const sourceMemberId =
       item.sourceMemberId ?? existing?.sourceMemberId ?? defaultOrigin?.sourceMemberId;
-    const rawCwd = (item.cwd ?? existing?.cwd ?? defaultOrigin?.cwd)?.trim();
+    let rawCwd = item.cwd?.trim();
+    if (rawCwd === undefined) {
+      if (
+        existing?.cwd !== undefined &&
+        (sourceMemberId === undefined || sourceMemberId === existing.sourceMemberId)
+      ) {
+        rawCwd = existing.cwd.trim();
+      } else if (
+        defaultOrigin?.cwd !== undefined &&
+        (sourceMemberId === undefined || sourceMemberId === defaultOrigin.sourceMemberId)
+      ) {
+        rawCwd = defaultOrigin.cwd.trim();
+      }
+    }
     if (rawCwd !== undefined && rawCwd.length > 0) {
       if (rawCwd.length > GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH || !isSafeTaskArtifactPath(rawCwd)) {
         throw invalid("Task artifact cwd must be a valid workspace or local directory path");

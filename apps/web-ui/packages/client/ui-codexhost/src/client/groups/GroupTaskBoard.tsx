@@ -296,7 +296,9 @@ export function GroupTaskBoard({
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
   const [previewMedia, setPreviewMedia] = useState<GroupPreviewMediaState | null>(null);
-  const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
+  const [linkMenu, setLinkMenu] = useState<
+    (GroupLinkMenuState & { readonly unresolvedOrigin?: boolean | undefined }) | null
+  >(null);
   const ime = useImeGuard(room.roomId);
 
   useModalLayer(drawerRef, isOverlay, onClose);
@@ -452,7 +454,7 @@ export function GroupTaskBoard({
     (task: GroupTask, item: TaskDisplayArtifact, triggerEl: HTMLElement | null) => {
       const ctx = resolveTaskContext(task);
       const artifactThreadId = item.threadId ?? ctx.threadId;
-      const artifactCwd = item.cwd ?? ctx.cwd;
+      const artifactCwd = item.unresolvedRelativeOrigin ? undefined : (item.cwd ?? ctx.cwd);
       if (item.kind === "image" && item.imageUrl) {
         setPreviewImage({
           url: item.imageUrl,
@@ -473,9 +475,13 @@ export function GroupTaskBoard({
         });
         return;
       }
+      if (item.unresolvedRelativeOrigin) {
+        copyText(item.path, t("markdown.fileOpen.copiedFallback"));
+        return;
+      }
       invokeOpenFile(item.path, { threadId: artifactThreadId, cwd: artifactCwd });
     },
-    [invokeOpenFile, resolveTaskContext],
+    [copyText, invokeOpenFile, resolveTaskContext, t],
   );
 
   const openArtifactContextMenu = useCallback(
@@ -484,7 +490,7 @@ export function GroupTaskBoard({
       event.stopPropagation();
       const ctx = resolveTaskContext(task);
       const artifactThreadId = item.threadId ?? ctx.threadId;
-      const artifactCwd = item.cwd ?? ctx.cwd;
+      const artifactCwd = item.unresolvedRelativeOrigin ? undefined : (item.cwd ?? ctx.cwd);
       setLinkMenu({
         target: {
           kind: "file",
@@ -495,6 +501,7 @@ export function GroupTaskBoard({
         },
         threadId: artifactThreadId,
         cwd: artifactCwd,
+        ...(item.unresolvedRelativeOrigin ? { unresolvedOrigin: true } : {}),
       });
     },
     [resolveTaskContext],
@@ -1187,6 +1194,7 @@ export function GroupTaskBoard({
                       className={css.taskInlineInput}
                       value={titleDraft}
                       maxLength={GROUP_TASK_TITLE_MAX_LENGTH}
+                      disabled={busy}
                       autoFocus
                       onChange={(e) => setTitleDraft(e.target.value)}
                       onCompositionStart={ime.onCompositionStart}
@@ -1275,6 +1283,7 @@ export function GroupTaskBoard({
                       maxLength={GROUP_TASK_NOTE_MAX_LENGTH}
                       placeholder={t("board.notePlaceholder")}
                       value={noteDraft}
+                      disabled={busy}
                       autoFocus
                       onChange={(e) => setNoteDraft(e.target.value)}
                       onCompositionStart={ime.onCompositionStart}
@@ -1518,7 +1527,7 @@ export function GroupTaskBoard({
         room={room}
         remoteProxySessionId={remoteProxySessionId}
         canOpenFiles={canOpenFiles}
-        hideLocalFileActions={effectiveHideLocalFileActions}
+        hideLocalFileActions={effectiveHideLocalFileActions || linkMenu?.unresolvedOrigin === true}
         onOpenFile={onOpenFile}
         onClose={() => setLinkMenu(null)}
         onPreviewImage={setPreviewImage}

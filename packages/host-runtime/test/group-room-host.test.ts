@@ -2786,8 +2786,11 @@ it("handles incremental artifacts, hash filenames, lone surrogates, board rollba
   const { fixture, call, create } = await setup();
   const {
     roomId,
-    members: [alice],
-  } = await create([{ kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" }]);
+    members: [alice, bob],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "alice", displayName: "alice" },
+    { kind: "harness", harnessId: "pi", handle: "bob", displayName: "bob" },
+  ]);
 
   // Filename with '#' or '?' keeps full extension inference (video), and lone surrogates are rejected.
   const created = groupsCreateTaskResultSchema.parse(
@@ -2796,7 +2799,12 @@ it("handles incremental artifacts, hash filenames, lone surrogates, board rollba
       title: "Artifact edge cases",
       assigneeMemberId: alice!.memberId,
       artifacts: [
-        { path: "recordings/demo#final.mp4", label: "Final Cut" },
+        {
+          path: "recordings/demo#final.mp4",
+          label: "Final Cut",
+          sourceMemberId: alice!.memberId,
+          cwd: "/workspace/alice-wt",
+        },
         { path: "shots/check?v1.png" },
       ],
     }),
@@ -2808,12 +2816,39 @@ it("handles incremental artifacts, hash filenames, lone surrogates, board rollba
       path: "recordings/demo#final.mp4",
       label: "Final Cut",
       kind: "video",
+      sourceMemberId: alice!.memberId,
+      cwd: "/workspace/alice-wt",
     }),
     expect.objectContaining({
       path: "shots/check?v1.png",
       kind: "image",
     }),
   ]);
+
+  // Reassigning an artifact's sourceMemberId without an explicit cwd must NOT inherit the old source's cwd.
+  const switchedSource = groupsUpdateTaskResultSchema.parse(
+    await call(GROUPS_UPDATE_TASK_METHOD, {
+      roomId,
+      taskId: created.task.taskId,
+      artifacts: [
+        {
+          path: "recordings/demo#final.mp4",
+          label: "Reassigned to Bob",
+          sourceMemberId: bob!.memberId,
+        },
+        { path: "shots/check?v1.png" },
+      ],
+    }),
+  );
+  const reassignedArtifact = switchedSource.task.artifacts?.find(
+    (item) => item.path === "recordings/demo#final.mp4",
+  );
+  expect(reassignedArtifact).toMatchObject({
+    path: "recordings/demo#final.mp4",
+    label: "Reassigned to Bob",
+    sourceMemberId: bob!.memberId,
+  });
+  expect(reassignedArtifact?.cwd).toBeUndefined();
 
   const loneSurrogate = await fixture.host.handleClientRequest(GROUPS_CREATE_TASK_METHOD, {
     roomId,

@@ -27,6 +27,16 @@ function isAbsoluteFilePath(rawPath: string): boolean {
   return /^(?:\/|[a-zA-Z]:[/\\])/u.test(rawPath.trim());
 }
 
+function artifactDedupeKey(
+  filePath: string,
+  cwd: string | undefined,
+  threadId: string | undefined,
+): string {
+  if (isAbsoluteFilePath(filePath)) return `abs:${filePath}`;
+  if (cwd !== undefined) return `resolved:${resolveWorkspacePath(cwd, filePath)}`;
+  return `rel:${threadId ?? ""}:${filePath}`;
+}
+
 export interface TaskDisplayArtifact {
   readonly id: string;
   readonly source: "task" | "message";
@@ -40,6 +50,7 @@ export interface TaskDisplayArtifact {
   readonly sourceMessageSeq?: number | undefined;
   readonly threadId?: string | undefined;
   readonly cwd?: string | undefined;
+  readonly unresolvedRelativeOrigin?: boolean | undefined;
 }
 
 export function inferClientTaskArtifactKind(filePath: string): GroupTaskArtifactKind {
@@ -134,13 +145,12 @@ export function collectTaskDisplayArtifacts(options: {
   } = options;
   const effectiveCwd = resolveTaskEffectiveCwd(room, cwd);
   const result: TaskDisplayArtifact[] = [];
-  const seenPaths = new Set<string>();
+  const seenKeys = new Set<string>();
 
   const taskArtifacts = task.artifacts ?? [];
   taskArtifacts.forEach((artifact, index) => {
     const filePath = artifact.path.trim();
-    if (!filePath || seenPaths.has(filePath)) return;
-    seenPaths.add(filePath);
+    if (!filePath) return;
     const kind = resolveTaskArtifactKind(artifact);
     const isAbs = isAbsoluteFilePath(filePath);
     const sourceMember =
@@ -159,6 +169,10 @@ export function collectTaskDisplayArtifacts(options: {
         : hasDistinctOrigin
           ? undefined
           : effectiveCwd);
+    const dedupeKey = artifactDedupeKey(filePath, resolvedOriginCwd, artifactThreadId);
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    const unresolvedRelativeOrigin = hasDistinctOrigin && !isAbs && resolvedOriginCwd === undefined;
     const canResolveRelative = isAbs || resolvedOriginCwd !== undefined;
     const fallbackToRoomCwd = !hasDistinctOrigin;
     const imageUrl =
@@ -195,6 +209,7 @@ export function collectTaskDisplayArtifacts(options: {
       artifactIndex: index,
       ...(artifactThreadId !== undefined ? { threadId: artifactThreadId } : {}),
       ...(resolvedOriginCwd !== undefined ? { cwd: resolvedOriginCwd } : {}),
+      ...(unresolvedRelativeOrigin ? { unresolvedRelativeOrigin: true } : {}),
       ...(imageUrl !== undefined ? { imageUrl } : {}),
       ...(mediaUrl !== undefined ? { mediaUrl } : {}),
     });
@@ -216,8 +231,10 @@ export function collectTaskDisplayArtifacts(options: {
 
     for (const attachment of sourceMessage.attachments) {
       const filePath = attachment.path.trim();
-      if (!filePath || seenPaths.has(filePath)) continue;
-      seenPaths.add(filePath);
+      if (!filePath) continue;
+      const dedupeKey = artifactDedupeKey(filePath, msgCwd, msgThreadId);
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
       const inferred = inferClientTaskArtifactKind(filePath);
       const kind: GroupTaskArtifactKind =
         attachment.kind === "image"
@@ -226,6 +243,7 @@ export function collectTaskDisplayArtifacts(options: {
             ? inferred
             : "file";
       const isAbs = isAbsoluteFilePath(filePath);
+      const unresolvedRelativeOrigin = hasDistinctSenderThread && !isAbs && msgCwd === undefined;
       const canResolveRelative = isAbs || msgCwd !== undefined;
 
       let imageUrl: string | undefined;
@@ -274,6 +292,7 @@ export function collectTaskDisplayArtifacts(options: {
         sourceMessageSeq: sourceMessage.seq,
         ...(msgThreadId !== undefined ? { threadId: msgThreadId } : {}),
         ...(msgCwd !== undefined ? { cwd: msgCwd } : {}),
+        ...(unresolvedRelativeOrigin ? { unresolvedRelativeOrigin: true } : {}),
         ...(imageUrl !== undefined ? { imageUrl } : {}),
         ...(mediaUrl !== undefined ? { mediaUrl } : {}),
       });

@@ -110,7 +110,9 @@ export async function resolveDroppedFolder(
         // A link candidate could lead anywhere, including slow mounts; only real folders count.
         if ((await lstat(candidate)).isSymbolicLink()) continue;
         real = await realpath(candidate);
-      } catch {
+      } catch (error: unknown) {
+        // Gone or not a folder is a skip; permission or I/O failures leave the search undecided.
+        if (!isAbsent(error)) incomplete = true;
         continue;
       }
       if (seen.has(real)) continue;

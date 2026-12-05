@@ -181,6 +181,7 @@ it("stays undecided when candidates past the cap or unreadable folders were not 
   const home = await mkdtemp(join(tmpdir(), "dropped-folders-"));
   t.after(async () => {
     await chmod(join(home, "locked"), 0o755).catch(() => undefined);
+    await chmod(join(home, "sealed"), 0o755).catch(() => undefined);
     await chmod(join(home, "scan/projects"), 0o755).catch(() => undefined);
     await rm(home, { recursive: true, force: true });
   });
@@ -227,6 +228,24 @@ it("stays undecided when candidates past the cap or unreadable folders were not 
     );
     await chmod(join(home, "locked/Notes"), 0o755);
     assert.equal(locked.status, "ambiguous");
+  }
+  // An unsearchable parent is not a missing folder; another same-named match must not win.
+  if (permissions) {
+    await tree(home, { "sealed/Folder": ["b.md"], "visible/Folder": ["b.md"] });
+    await chmod(join(home, "sealed"), 0o000);
+    const hiddenParent = await resolveDroppedFolder(
+      { name: "Folder", children: ["b.md"], complete: true },
+      signal,
+      {
+        home: () => join(home, "none"),
+        index: async () => ({
+          paths: [join(home, "sealed/Folder"), join(home, "visible/Folder")],
+          complete: true,
+        }),
+      },
+    );
+    await chmod(join(home, "sealed"), 0o755);
+    assert.equal(hiddenParent.status, "ambiguous");
   }
   // Hidden folders are scanned.
   const hidden = join(home, "hidden");

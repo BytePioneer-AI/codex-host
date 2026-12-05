@@ -20,6 +20,7 @@ import {
   releaseAnnouncementGetParamsSchema,
   releaseAnnouncementGetResultSchema,
   remotePeerCreateDirResultSchema,
+  remotePeerEnableRelayResultSchema,
   remotePeerListDirsResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
@@ -45,6 +46,7 @@ import {
   type RemotePeerAddParams,
   type RemotePeerCreateWorkspaceParams,
   type RemotePeerDeleteWorkspaceParams,
+  type RemotePeerEnableRelayParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
   type RemotePeerSyncMeshParams,
@@ -650,6 +652,10 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  enableRelay: async (input: RemotePeerEnableRelayParams) =>
+    remotePeerEnableRelayResultSchema.parse(
+      await call<unknown>(REMOTE_PEERS_METHODS.enableRelay, input),
+    ),
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

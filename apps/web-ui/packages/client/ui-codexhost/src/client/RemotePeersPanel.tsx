@@ -807,9 +807,21 @@ export function RemotePeersPanel({
       {syncMeshOpen && view.kind === "ready" && (
         <SyncMeshModal
           peers={view.peers}
+          {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
           t={t}
           onClose={() => setSyncMeshOpen(false)}
           onOpenShareTab={openShareTab}
+          onPeerUpdated={(updated) => {
+            const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
+              peers.map((item) => (item.peerId === updated.peerId ? updated : item));
+            updateCachedPeers(replacePeer);
+            setView((current) =>
+              current.kind === "ready"
+                ? { ...current, peers: replacePeer(current.peers) }
+                : current,
+            );
+            dispatchRemotePeersUpdated({ source: selfEventSource });
+          }}
           onSynced={async (report) => {
             highlightPairingChanges(report);
             await loadPeers("background", true);

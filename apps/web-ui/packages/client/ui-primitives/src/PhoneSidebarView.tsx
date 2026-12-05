@@ -132,7 +132,7 @@ export function PhoneSidebarView({
       />
       <div
         ref={view}
-        className={clsx(className, css.view)}
+        className={clsx(className, css.view, details != null && css.withDetails)}
         data-phone-sidebar-view
         role="dialog"
         aria-modal="true"

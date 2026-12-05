@@ -46,6 +46,23 @@
   overflow: hidden;
 }
 
+/* Session actions have a fixed summary between the title and the list. Give
+ * the list the remaining track down to the sheet edge, including on WebKit. */
+.view.withDetails {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  overflow: clip;
+}
+
+.view.withDetails::before {
+  justify-self: center;
+}
+
+.view.withDetails > [role="menu"] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
 /* Preserve an actionable row below the header on a short landscape viewport. */
 @media (max-height: 500px) {
   .view:has(> [role="menu"]),
@@ -68,6 +85,10 @@
 @media (prefers-reduced-motion: no-preference) {
   .view.view {
     animation: phone-sheet-up 0.32s cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+
+  .view.withDetails {
+    animation-fill-mode: backwards;
   }
 }
 

@@ -62,6 +62,11 @@ export interface GroupLiveStopGuard {
   readonly turnEpoch?: number | undefined;
 }
 
+export type GroupLiveClickTurnStatus =
+  | { readonly status: "open"; readonly turnKey: string }
+  | { readonly status: "closed" }
+  | { readonly status: "unknown" };
+
 export interface GroupLiveStopToken {
   readonly roomId: string;
   readonly memberId: string;
@@ -489,6 +494,28 @@ export class GroupLiveObserver {
     if (changed || this.snapshot.roomId !== this.roomId) {
       this.publishImmediate();
     }
+  }
+
+  /**
+   * Synchronously inspect the member's click-time Turn identity from the currently retained
+   * event source without performing any async session load (preventing a later Turn from being
+   * misattributed to the click).
+   */
+  inspectMemberClickTurn(memberId: string, threadId: string): GroupLiveClickTurnStatus {
+    if (this.disposed || this.roomId === null) return { status: "unknown" };
+    const slot = this.slots.get(memberId);
+    if (slot === undefined || slot.threadId !== threadId) return { status: "unknown" };
+    const latestTurn = inspectSessionLatestTurn(slot.ref);
+    if (latestTurn !== null) {
+      return latestTurn.closed
+        ? { status: "closed" }
+        : { status: "open", turnKey: latestTurn.turnKey };
+    }
+    if (slot.activity.turnClosed) return { status: "closed" };
+    if (slot.lastObservedTurnKey !== null) {
+      return { status: "open", turnKey: slot.lastObservedTurnKey };
+    }
+    return { status: "unknown" };
   }
 
   /** Capture the current room/thread/slot/turn identity before issuing an async cancel(). */

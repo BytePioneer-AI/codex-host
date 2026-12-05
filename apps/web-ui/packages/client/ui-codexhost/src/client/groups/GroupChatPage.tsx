@@ -375,7 +375,11 @@ export function GroupChatPage({
               accepted && threadStillMatches
                 ? liveObserver.suppressGrace(
                     memberId,
-                    stopGuard ?? { roomId: roomAtStart, threadId },
+                    stopGuard ?? {
+                      roomId: roomAtStart,
+                      threadId,
+                      ...(expectedTurnKey !== null ? { turnKey: expectedTurnKey } : {}),
+                    },
                   )
                 : false;
             if (accepted && threadStillMatches && suppressed) {
@@ -428,30 +432,31 @@ export function GroupChatPage({
           const roomAtStart = room.roomId;
           const roomTitleAtStart = room.title;
           const attemptSeq = ++stopRoomAttemptSeqRef.current;
-          const targetsToCancel = liveTargets
-            .filter((target) => !stoppingMemberIds.has(target.member.memberId))
-            .map((target) => {
-              const stopToken = liveObserver.getMemberStopToken(
-                target.member.memberId,
-                target.member.threadId,
-              );
-              const probedTurnPromise =
-                stopToken?.turnKey != null
-                  ? Promise.resolve(null)
-                  : sessions
-                      .using(
-                        target.member.threadId as SessionId,
-                        { source: "groupLivePreview" },
-                        (ref) => inspectSessionLatestTurn(ref),
-                      )
-                      .catch(() => null);
-              return {
+          // Capture each target's Turn identity synchronously at click time from liveObserver.
+          // Never probe asynchronously via `sessions.using()`, which could resolve after the
+          // click-time Turn ended and misidentify a newer Turn on the same Thread.
+          let skippedUnknownTurnCount = 0;
+          const targetsToCancel: Array<{
+            readonly memberId: string;
+            readonly threadId: string;
+            readonly capturedTurnKey: string;
+          }> = [];
+          for (const target of liveTargets) {
+            if (stoppingMemberIds.has(target.member.memberId)) continue;
+            const clickTurn = liveObserver.inspectMemberClickTurn(
+              target.member.memberId,
+              target.member.threadId,
+            );
+            if (clickTurn.status === "open") {
+              targetsToCancel.push({
                 memberId: target.member.memberId,
                 threadId: target.member.threadId,
-                stopToken,
-                probedTurnPromise,
-              };
-            });
+                capturedTurnKey: clickTurn.turnKey,
+              });
+            } else if (clickTurn.status === "unknown") {
+              skippedUnknownTurnCount += 1;
+            }
+          }
           setStoppingRoomId(roomAtStart);
           if (targetsToCancel.length > 0) {
             setStoppingMemberIds((prev) => {
@@ -462,7 +467,6 @@ export function GroupChatPage({
           }
           // Wait for `codexhost/groups/stop` to settle before cancelling active turns so queued
           // wakes cannot launch on `threadIdle` before the host pauses relays and clears wakes.
-          // Simultaneously probe turn identity for targets not yet retained by liveObserver.
           const stopRoomResultPromise = groupStore
             .stopRoom(roomAtStart)
             .then(() => ({ ok: true as const }))
@@ -473,112 +477,77 @@ export function GroupChatPage({
                   ? error.message.trim()
                   : String(error),
             }));
-          const allProbesPromise = Promise.all(
-            targetsToCancel.map((target) => target.probedTurnPromise),
-          );
-          void Promise.all([stopRoomResultPromise, allProbesPromise]).then(
-            ([stopOutcome, probeResults]) => {
-              if (stopRoomAttemptSeqRef.current === attemptSeq) {
-                setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
-              }
-              if (!stopOutcome.ok && mountedRoomIdRef.current !== roomAtStart) {
-                groupStore.showNotice(
-                  t("stopRoom.failedNotice", {
-                    title: roomTitleAtStart,
-                    message: stopOutcome.message,
-                  }),
+          void stopRoomResultPromise.then((stopOutcome) => {
+            if (stopRoomAttemptSeqRef.current === attemptSeq) {
+              setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
+            }
+            for (const target of targetsToCancel) {
+              if (mountedRoomIdRef.current === roomAtStart) {
+                const currentTarget = latestLiveTargetsRef.current.find(
+                  (item) => item.member.memberId === target.memberId,
                 );
-              }
-              let skippedUnknownTurnCount = 0;
-              targetsToCancel.forEach((target, index) => {
-                const probed = probeResults[index] ?? null;
-                const probedClosedAtClick =
-                  target.stopToken?.turnKey == null && probed?.closed === true;
-                const capturedTurnKey =
-                  target.stopToken?.turnKey ??
-                  (probed !== null && !probed.closed ? probed.turnKey : null);
-
-                // Never issue an unguarded cancel after an async stopRoom wait when the target's
-                // click-time Turn identity could not be confirmed: a newer Turn may have started.
-                if (capturedTurnKey === null) {
-                  if (!probedClosedAtClick) skippedUnknownTurnCount += 1;
-                  if (mountedRoomIdRef.current === roomAtStart) {
-                    setStoppingMemberIds((prev) => {
-                      if (!prev.has(target.memberId)) return prev;
-                      const next = new Set(prev);
-                      next.delete(target.memberId);
-                      return next;
-                    });
-                  }
-                  return;
+                const sameBinding =
+                  currentTarget !== undefined && currentTarget.member.threadId === target.threadId;
+                // Check Turn identity directly (not slotGeneration) so switching away and back
+                // to the same room while the original Turn is still open still cancels it.
+                const currentToken = sameBinding
+                  ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
+                  : null;
+                const turnReplaced =
+                  currentToken !== null &&
+                  currentToken.turnKey !== null &&
+                  currentToken.turnKey !== target.capturedTurnKey;
+                if (!sameBinding || turnReplaced) {
+                  setStoppingMemberIds((prev) => {
+                    if (!prev.has(target.memberId)) return prev;
+                    const next = new Set(prev);
+                    next.delete(target.memberId);
+                    return next;
+                  });
+                  continue;
                 }
-
-                if (mountedRoomIdRef.current === roomAtStart) {
-                  const currentTarget = latestLiveTargetsRef.current.find(
-                    (item) => item.member.memberId === target.memberId,
-                  );
-                  const stillSameTarget =
-                    !probedClosedAtClick &&
-                    currentTarget !== undefined &&
-                    currentTarget.member.threadId === target.threadId &&
-                    (target.stopToken === null ||
-                      liveObserver.isMemberStopTokenCurrent(target.stopToken));
-                  let effectiveToken = target.stopToken;
-                  let turnReplacedSinceProbe = false;
-                  if (
-                    stillSameTarget &&
-                    (target.stopToken === null || target.stopToken.turnKey === null)
-                  ) {
-                    const refreshedToken = liveObserver.getMemberStopToken(
-                      target.memberId,
-                      target.threadId,
-                    );
+                const graceGuard =
+                  currentToken !== null && currentToken.turnKey === target.capturedTurnKey
+                    ? currentToken
+                    : null;
+                handleStopMember(
+                  target.memberId,
+                  target.threadId,
+                  graceGuard,
+                  target.capturedTurnKey,
+                );
+              } else {
+                void sessions
+                  .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
+                    const latestTurn = inspectSessionLatestTurn(ref);
                     if (
-                      refreshedToken !== null &&
-                      refreshedToken.turnKey !== null &&
-                      refreshedToken.turnKey !== capturedTurnKey
+                      latestTurn === null ||
+                      latestTurn.closed ||
+                      latestTurn.turnKey !== target.capturedTurnKey
                     ) {
-                      turnReplacedSinceProbe = true;
-                    } else if (refreshedToken !== null) {
-                      effectiveToken = refreshedToken;
+                      return { ok: false as const };
                     }
-                  }
-                  if (!stillSameTarget || turnReplacedSinceProbe) {
-                    setStoppingMemberIds((prev) => {
-                      if (!prev.has(target.memberId)) return prev;
-                      const next = new Set(prev);
-                      next.delete(target.memberId);
-                      return next;
-                    });
-                    return;
-                  }
-                  handleStopMember(
-                    target.memberId,
-                    target.threadId,
-                    effectiveToken,
-                    capturedTurnKey,
-                  );
-                } else {
-                  void sessions
-                    .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
-                      const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== capturedTurnKey
-                      ) {
-                        return { ok: false as const };
-                      }
-                      return ref.binding.session.cancel();
-                    })
-                    .catch(() => undefined);
-                }
-              });
-              if (skippedUnknownTurnCount > 0) {
-                groupStore.showNotice(t("stopRoom.unknownTurnSkipped"));
+                    return ref.binding.session.cancel();
+                  })
+                  .catch(() => undefined);
               }
-            },
-          );
+            }
+            const notices: string[] = [];
+            if (!stopOutcome.ok && mountedRoomIdRef.current !== roomAtStart) {
+              notices.push(
+                t("stopRoom.failedNotice", {
+                  title: roomTitleAtStart,
+                  message: stopOutcome.message,
+                }),
+              );
+            }
+            if (skippedUnknownTurnCount > 0) {
+              notices.push(t("stopRoom.unknownTurnSkipped"));
+            }
+            if (notices.length > 0) {
+              groupStore.showNotice(notices.join(" "));
+            }
+          });
         };
 
   const stopRoomError = state.stopErrorByRoom[room.roomId] ?? null;

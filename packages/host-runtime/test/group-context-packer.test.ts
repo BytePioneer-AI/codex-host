@@ -39,7 +39,9 @@ it("packs only unread public messages from other Threads and includes rules and 
   expect(context).toContain('room="Room &quot;&lt;&amp;&gt;"');
   expect(context).not.toContain("room_id=");
   expect(context).toContain("Public group chat: reply directly to the group.");
-  expect(context).toContain("Everyone you @mention in one message starts immediately in parallel.");
+  expect(context).toContain(
+    "Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget).",
+  );
   expect(context).toContain("<roster>\n");
   expect(context).toContain('<member name="pi"/>');
   expect(context).toContain(

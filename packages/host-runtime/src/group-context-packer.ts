@@ -58,7 +58,7 @@ function rulesBlock(room: GroupRoom): string {
   return (
     `Public group chat: reply directly to the group. Write @Name ONLY when you need that teammate to act next. ` +
     `Do NOT put @ before names when quoting, thanking, reporting status, or naming later teammates—use plain names without @. ` +
-    `Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now. ` +
+    `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps (such as fix then review), only @mention the person who should act now. ` +
     `Avoid @mentioning teammates marked working, blocked, or queued in <activity>; refer to them without @ instead. ` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +

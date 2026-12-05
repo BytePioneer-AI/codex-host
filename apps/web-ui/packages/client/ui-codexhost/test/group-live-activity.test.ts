@@ -1229,4 +1229,64 @@ describe("GroupLiveObserver", () => {
 
     observer.dispose();
   });
+
+  it("synchronously classifies click-time member turns as open, closed, or unknown without async probing", () => {
+    const fake = createFakeSessions();
+    const observer = new GroupLiveObserver(fake.sessions, {
+      maxRetains: 1,
+      graceMs: 2_500,
+      throttleMs: 0,
+      now: () => 98_000,
+    });
+    const alice = makeMember("m-alice", "t-alice", "Alice");
+    const bob = makeMember("m-bob", "t-bob", "Bob");
+
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [
+        { member: alice, status: "running" },
+        { member: bob, status: "running" },
+      ],
+      messages: [],
+    });
+
+    // Before history arrives (Alice) and when unretained past maxRetains (Bob), both report unknown.
+    expect(observer.inspectMemberClickTurn("m-alice", "t-alice")).toEqual({ status: "unknown" });
+    expect(observer.inspectMemberClickTurn("m-bob", "t-bob")).toEqual({ status: "unknown" });
+
+    // Once Alice's open turn is observed, inspectMemberClickTurn returns open with its turnKey.
+    const aliceSource = fake.sources.get("t-alice")!;
+    aliceSource.append(durable("turn/start", { turn: 1 }, 98_100));
+    const open = observer.inspectMemberClickTurn("m-alice", "t-alice");
+    expect(open).toEqual({ status: "open", turnKey: expect.stringMatching(/^\d+:1$/) });
+
+    // When Alice's turn closes, inspectMemberClickTurn reports closed (not unknown).
+    aliceSource.append(durable("turn/end", { turn: 1, reason: "completed" }, 98_200));
+    expect(observer.inspectMemberClickTurn("m-alice", "t-alice")).toEqual({ status: "closed" });
+
+    // Switching away and back rebuilds the slot generation, but suppressGrace guarded by turnKey still works.
+    aliceSource.append(durable("turn/start", { turn: 2 }, 98_300));
+    aliceSource.append(liveChunk({ type: "text-delta", index: 0, text: "Turn 2 streaming" }));
+    const openTurn2 = observer.inspectMemberClickTurn("m-alice", "t-alice");
+    expect(openTurn2.status).toBe("open");
+    observer.sync({ active: true, roomId: "room-2", targets: [], messages: [] });
+    observer.sync({
+      active: true,
+      roomId: "room-1",
+      targets: [{ member: alice, status: "running" }],
+      messages: [],
+    });
+    if (openTurn2.status === "open") {
+      expect(
+        observer.suppressGrace("m-alice", {
+          roomId: "room-1",
+          threadId: "t-alice",
+          turnKey: openTurn2.turnKey,
+        }),
+      ).toBe(true);
+    }
+
+    observer.dispose();
+  });
 });

@@ -172,6 +172,7 @@ export class GroupRoomHost {
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
+  readonly #roomCurrentEpochs = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
@@ -198,6 +199,7 @@ export class GroupRoomHost {
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
     this.#stopGenerations.clear();
+    this.#roomCurrentEpochs.clear();
     this.#relayBudgets.clear();
     this.#memberBindingGenerations.clear();
     this.#roomIndexRevisions.clear();
@@ -229,6 +231,10 @@ export class GroupRoomHost {
 
   #syncRoomMembershipIndex(room: GroupRoom): void {
     if (this.#closed) return;
+    const prevEpoch = this.#roomCurrentEpochs.get(room.roomId) ?? -1;
+    if (room.humanEpoch > prevEpoch) {
+      this.#roomCurrentEpochs.set(room.roomId, room.humanEpoch);
+    }
     const prevThreads = this.#roomMemberThreads.get(room.roomId);
     const nextThreads = new Set<string>();
     for (const member of room.members) {
@@ -386,6 +392,9 @@ export class GroupRoomHost {
 
   #activeRelayBudgetKeys(): Set<string> {
     const active = new Set<string>();
+    for (const [roomId, epoch] of this.#roomCurrentEpochs) {
+      active.add(relayBudgetKey(roomId, this.#relayGeneration(roomId), epoch));
+    }
     for (const flight of this.#flights.values()) {
       active.add(
         relayBudgetKey(flight.wake.roomId, flight.wake.relayGeneration, flight.wake.epoch),
@@ -877,6 +886,7 @@ export class GroupRoomHost {
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
       this.#stopGenerations.delete(roomId);
+      this.#roomCurrentEpochs.delete(roomId);
       this.#purgeRoomRelayBudgets(roomId);
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);

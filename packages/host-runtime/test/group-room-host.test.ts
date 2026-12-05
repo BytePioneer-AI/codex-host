@@ -4749,6 +4749,7 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
   let seqTurn = 0;
   let beforeClaimWake: ((threadId: string) => void | Promise<void>) | undefined;
+  let onClaimAttempt: ((threadId: string, claimed: boolean) => void) | undefined;
   let onDelivered: (() => void) | undefined;
   let failNextSave: string | null = null;
   let holdNextCliSave: (() => void) | undefined;
@@ -4846,7 +4847,9 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
     }),
     startTurn: async (threadId, context, claimWake) => {
       await beforeClaimWake?.(threadId);
-      if (!claimWake()) return null;
+      const claimed = claimWake();
+      onClaimAttempt?.(threadId, claimed);
+      if (!claimed) return null;
       const turnId = `turn-guard-${++seqTurn}`;
       activeTurns.set(threadId, turnId);
       delivered.push({ threadId, context, turnId });
@@ -4972,23 +4975,41 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
     const afterFailedStopRoom = (await host.get({ roomId: saveFailRoom.roomId })).room!;
     expect(afterFailedStopRoom.relayPaused).toBe(false);
 
-    // Also test failed update({ relayPaused: true }) with a queued relay wake.
+    // Releasing s1 must still deliver the preserved hop-0 human wake because stop() did not persist.
+    const beforeReleaseS1 = delivered.length;
+    activeTurns.delete(s1!.threadId);
+    host.threadIdle(s1!.threadId);
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeReleaseS1 + 1));
+    expect(delivered.at(-1)!.threadId).toBe(s1!.threadId);
+    expect(delivered.at(-1)!.context).toContain("queued task");
+    const s1Turn = delivered.at(-1)!.turnId;
+
+    // Now actually enqueue a hop > 0 automatic relay to busy S2, then fail update({ relayPaused: true }).
     activeTurns.set(s2!.threadId, "busy-s2");
+    activeTurns.delete(s1!.threadId);
+    host.turnCompleted(
+      s1!.threadId,
+      s1Turn,
+      () => `${formatGroupMemberMentionLink("S2", s2!.memberId)} relay handoff for s2`,
+    );
+    await vi.waitFor(async () => {
+      const msgs = (await host.read({ roomId: saveFailRoom.roomId })).messages;
+      expect(msgs.some((m) => m.content.includes("relay handoff for s2"))).toBe(true);
+    });
     failNextSave = "disk full on update";
     await expect(host.update({ roomId: saveFailRoom.roomId, relayPaused: true })).rejects.toThrow(
       "disk full on update",
     );
 
-    // Releasing s1 must still deliver the preserved queued wake because stop() did not persist.
-    const beforeRelease = delivered.length;
-    activeTurns.delete(s1!.threadId);
-    host.threadIdle(s1!.threadId);
-    await vi.waitFor(() => expect(delivered).toHaveLength(beforeRelease + 1));
-    expect(delivered.at(-1)!.threadId).toBe(s1!.threadId);
-    expect(delivered.at(-1)!.context).toContain("queued task");
-    activeTurns.delete(s1!.threadId);
-    host.turnCompleted(s1!.threadId, delivered.at(-1)!.turnId, () => GROUP_NO_REPLY_MARKER);
+    // Releasing s2 must still deliver the preserved hop-1 relay wake because update() did not persist.
+    const beforeReleaseS2 = delivered.length;
     activeTurns.delete(s2!.threadId);
+    host.threadIdle(s2!.threadId);
+    await vi.waitFor(() => expect(delivered).toHaveLength(beforeReleaseS2 + 1));
+    expect(delivered.at(-1)!.threadId).toBe(s2!.threadId);
+    expect(delivered.at(-1)!.context).toContain("relay handoff for s2");
+    activeTurns.delete(s2!.threadId);
+    host.turnCompleted(s2!.threadId, delivered.at(-1)!.turnId, () => GROUP_NO_REPLY_MARKER);
 
     // 4. claimWake() rechecks isBlocked for hop > 0 relays right at the send boundary.
     const { room: claimBlockRoom } = await host.create({
@@ -5006,6 +5027,21 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
     });
     await vi.waitFor(() => expect(delivered).toHaveLength(beforeCb + 1));
     const cb1Turn = delivered.at(-1)!.turnId;
+    let cb2ClaimResult: boolean | undefined;
+    const cb2ClaimAttempted = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("Timed out waiting for CB2 claimWake attempt")),
+        5_000,
+      );
+      onClaimAttempt = (tid, claimed) => {
+        if (tid === cb2!.threadId) {
+          clearTimeout(timer);
+          cb2ClaimResult = claimed;
+          onClaimAttempt = undefined;
+          resolve();
+        }
+      };
+    });
     beforeClaimWake = (tid) => {
       if (tid === cb2!.threadId) blockedThreads.add(tid);
     };
@@ -5015,12 +5051,14 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
       cb1Turn,
       () => `${formatGroupMemberMentionLink("CB2", cb2!.memberId)} handoff`,
     );
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await cb2ClaimAttempted;
+    expect(cb2ClaimResult).toBe(false);
     expect(delivered.some((d) => d.threadId === cb2!.threadId)).toBe(false);
     beforeClaimWake = undefined;
     blockedThreads.delete(cb2!.threadId);
 
-    // 5. >512 relay budget rounds must never evict a budget key still referenced by an active flight.
+    // 5. >512 relay budget rounds must never evict a budget key referenced by an active flight
+    // OR by a room's current (relayGeneration, humanEpoch) round still usable via CLI posts.
     const { room: budgetRoom } = await host.create({
       defaultCwd: "/synthetic",
       maxAgentHops: 2,
@@ -5047,6 +5085,38 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
     );
     await vi.waitFor(() => expect(delivered).toHaveLength(beforeBudget + 2));
     const b2Turn = delivered.at(-1)!.turnId;
+
+    // Also create a room whose current epoch budget (2/2) was consumed via CLI from a native
+    // non-group Turn, leaving NO active group flights or pending wakes.
+    const { room: cliBudgetRoom } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 2,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "n1", displayName: "N1" },
+        { kind: "harness", harnessId: "pi", handle: "n2", displayName: "N2" },
+      ],
+    });
+    const [n1, n2] = cliBudgetRoom.members;
+    activeTurns.set(n1!.threadId, "native-private-turn");
+    for (let wakeIdx = 1; wakeIdx <= 2; wakeIdx++) {
+      const beforeCliWake = delivered.length;
+      await host.postFromCli(
+        {
+          roomId: cliBudgetRoom.roomId,
+          content: `${formatGroupMemberMentionLink("N2", n2!.memberId)} cli wake ${wakeIdx}`,
+        },
+        [],
+        n1!.threadId,
+      );
+      await vi.waitFor(() => expect(delivered).toHaveLength(beforeCliWake + 1));
+      const n2Turn = delivered.at(-1)!.turnId;
+      activeTurns.delete(n2!.threadId);
+      host.turnCompleted(n2!.threadId, n2Turn, () => GROUP_NO_REPLY_MARKER);
+      await vi.waitFor(async () => {
+        const currentRoom = (await host.get({ roomId: cliBudgetRoom.roomId })).room!;
+        expect(currentRoom.lastSeq).toBe(wakeIdx);
+      });
+    }
 
     // Generate >512 distinct budget keys in another room (backed in memory for fast LRU churn).
     const { room: churnRoom } = await host.create({
@@ -5104,13 +5174,30 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
       ).toBe(true);
     });
     expect(delivered.some((d) => d.threadId === b3!.threadId)).toBe(false);
+
+    // And in cliBudgetRoom (no active flights or pending wakes), N1's 3rd CLI mention in the
+    // same current epoch MUST still trip the 2-wake breaker because current-epoch keys are kept.
+    const cliThird = await host.postFromCli(
+      {
+        roomId: cliBudgetRoom.roomId,
+        content: `${formatGroupMemberMentionLink("N2", n2!.memberId)} cli wake 3 must trip`,
+      },
+      [],
+      n1!.threadId,
+    );
+    expect(cliThird.awakenedMemberIds).toEqual([]);
+    expect(cliThird.room.relayPaused).toBe(true);
+    const cliBudgetMsgs = (await host.read({ roomId: cliBudgetRoom.roomId })).messages;
+    expect(
+      cliBudgetMsgs.some((m) => m.senderType === "system" && m.content.includes("2-wake limit")),
+    ).toBe(true);
   } finally {
     host.close();
   }
 }, 30_000);
 
 it("treats pending official Codex approval requests as blocked in standard Desktop mode and clears after resolution", async () => {
-  const { fixture, create, post, read, started, answer, nativeReply, nativeInitialize } =
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
     await setup();
   await nativeInitialize();
 
@@ -5162,8 +5249,9 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
     const msgs = await read(room.roomId);
     expect(msgs.some((m) => m.content.includes("please run"))).toBe(true);
   });
-  // Verify no native turn/start was dispatched to Codex while blocked.
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  // Acquire the room lock via a no-op room update to guarantee Pi's #complete/#publish
+  // critical section has fully finished before resolving the approval.
+  await call(GROUPS_UPDATE_METHOD, { roomId: room.roomId, pinned: false });
   expect(fixture.official.stdin.readableLength).toBe(0);
 
   // Desktop replies to the official approval request -> Codex is no longer blocked.
@@ -5185,7 +5273,23 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
   const piSnap2 = await fixture.adapter.sessions[0]!.readSnapshot();
   if (!piSnap2.ok) throw new Error(piSnap2.error.message);
   expect(piSnap2.value.turns.at(-1)?.input[0]?.text ?? "").not.toContain("Codex (blocked)");
-  // Codex's native thread should now receive thread/resume (first step of starting an official group turn).
-  const nextOfficialReq = await readJsonLine(fixture.official.stdin);
-  expect(["thread/resume", "turn/start"]).toContain(nextOfficialReq.method);
+
+  // Answer thread/resume if sent first, then verify turn/start is actually dispatched for the
+  // second ("now unblocked") mention rather than a stale wake from the first mention.
+  let nextOfficialReq = await readJsonLine(fixture.official.stdin);
+  if (nextOfficialReq.method === "thread/resume") {
+    expect(messageParams(nextOfficialReq)).toMatchObject({ threadId: codexMember!.threadId });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(nextOfficialReq),
+      result: { thread: { id: codexMember!.threadId, status: { type: "idle" } } },
+    });
+    nextOfficialReq = await readJsonLine(fixture.official.stdin);
+  }
+  expect(nextOfficialReq).toMatchObject({
+    method: "turn/start",
+    params: {
+      threadId: codexMember!.threadId,
+      input: [{ type: "text", text: expect.stringContaining("now unblocked") }],
+    },
+  });
 });

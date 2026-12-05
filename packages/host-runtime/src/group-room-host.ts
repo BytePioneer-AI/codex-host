@@ -8,6 +8,7 @@ import {
   groupUtf8ByteLength,
   isGroupNoReply,
   resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
@@ -458,8 +459,9 @@ export class GroupRoomHost {
     room: GroupRoom,
     input: Pick<GroupsUpdateMemoryParams, "content" | "expectedVersion">,
   ): Promise<GroupsUpdateMemoryResult> {
-    if (groupUtf8ByteLength(input.content) > GROUP_MEMORY_MAX_BYTES) {
-      throw invalid(`Shared room memory must be at most ${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+    const maxBytes = resolveGroupMemoryMaxBytes(room);
+    if (groupUtf8ByteLength(input.content) > maxBytes) {
+      throw invalid(`Shared room memory must be at most ${maxBytes} UTF-8 bytes`);
     }
     const { room: reconciled, content: previousContent } = await this.#reconcileMemoryLocked(room);
     if (input.expectedVersion !== undefined && reconciled.memoryVersion !== input.expectedVersion) {
@@ -568,6 +570,9 @@ export class GroupRoomHost {
       lastSeq: 0,
       rosterVersion: 1,
       memoryVersion: 0,
+      ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
+        ? { memoryMaxBytes: input.memoryMaxBytes }
+        : {}),
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -658,6 +663,10 @@ export class GroupRoomHost {
         room.maxAgentHops = encoded.maxAgentHops;
         if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
         else room.relayHopLimit = encoded.relayHopLimit;
+      }
+      if (patch.memoryMaxBytes !== undefined) {
+        if (patch.memoryMaxBytes === GROUP_MEMORY_MAX_BYTES) delete room.memoryMaxBytes;
+        else room.memoryMaxBytes = patch.memoryMaxBytes;
       }
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;

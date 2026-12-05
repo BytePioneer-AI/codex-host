@@ -27,13 +27,19 @@ class FakeWindow implements RendererMessageTarget {
   }
 }
 
-function transcriptNode(document: Document, ids: string[]): HTMLElement {
+function transcriptNode(
+  document: Document,
+  ids: string[],
+  options: { headerText?: string } = {},
+): HTMLElement {
   const item = document.createElement("div");
   item.setAttribute("data-local-conversation-item-target-ids", ids.join(" "));
   const body = document.createElement("div");
   body.setAttribute("data-testid", "exec-shell-body");
   const shell = document.createElement("div");
   shell.setAttribute("aria-label", "$ thinking");
+  // Real Desktop renders visible text inside the command header element.
+  shell.textContent = options.headerText ?? "$ thinking";
   body.append(shell);
   item.append(body);
   document.body.append(item);
@@ -160,6 +166,83 @@ describe("Reasoning transcript live output", () => {
     await flush();
 
     expect(document.querySelector("pre[data-codexhost-reasoning-live-output='true']")).toBeNull();
+    dispose();
+  });
+
+  it("flushes pending output once a collapsed card mounts later", async () => {
+    const document = window.document;
+    const messages = new FakeWindow();
+    const dispose = installReasoningTranscriptLiveOutput(messages, document);
+
+    messages.notify("item/commandExecution/outputDelta", { itemId, delta: "late mount" });
+    await flush();
+    expect(document.querySelector("pre[data-codexhost-reasoning-live-output='true']")).toBeNull();
+
+    transcriptNode(document, [itemId]);
+    await flush();
+
+    const pre = document.querySelector("pre[data-codexhost-reasoning-live-output='true']");
+    expect(pre?.textContent).toBe("late mount");
+    dispose();
+  });
+
+  it("does not guess between multiple thinking cards in one group", async () => {
+    const document = window.document;
+    const messages = new FakeWindow();
+    const item = transcriptNode(document, [itemId]);
+    const secondBody = document.createElement("div");
+    secondBody.setAttribute("data-testid", "exec-shell-body");
+    const secondShell = document.createElement("div");
+    secondShell.setAttribute("aria-label", "$ thinking");
+    secondShell.textContent = "$ thinking";
+    secondBody.append(secondShell);
+    item.append(secondBody);
+    const dispose = installReasoningTranscriptLiveOutput(messages, document);
+
+    messages.notify("item/commandExecution/outputDelta", { itemId, delta: "ambiguous" });
+    await flush();
+
+    expect(document.querySelector("pre[data-codexhost-reasoning-live-output='true']")).toBeNull();
+    dispose();
+  });
+
+  it("finds the thinking card behind an ordinary command in the same group", async () => {
+    const document = window.document;
+    const messages = new FakeWindow();
+    const item = transcriptNode(document, [itemId]);
+    const ordinary = document.createElement("div");
+    ordinary.setAttribute("data-testid", "exec-shell-body");
+    const ordinaryShell = document.createElement("div");
+    ordinaryShell.setAttribute("aria-label", "$ ls");
+    ordinaryShell.textContent = "$ ls";
+    ordinary.append(ordinaryShell);
+    item.prepend(ordinary);
+    const dispose = installReasoningTranscriptLiveOutput(messages, document);
+
+    messages.notify("item/commandExecution/outputDelta", { itemId, delta: "after ordinary" });
+    await flush();
+
+    const pre = document.querySelector("pre[data-codexhost-reasoning-live-output='true']");
+    expect(pre?.textContent).toBe("after ordinary");
+    expect(
+      pre?.closest('[data-testid="exec-shell-body"]')?.querySelector("[aria-label='$ ls']"),
+    ).toBeNull();
+    dispose();
+  });
+
+  it("keeps a still-streaming item tracked while unrelated items stream past it", async () => {
+    const document = window.document;
+    const messages = new FakeWindow();
+    transcriptNode(document, [itemId]);
+    const dispose = installReasoningTranscriptLiveOutput(messages, document);
+
+    messages.notify("item/commandExecution/outputDelta", { itemId, delta: "active" });
+    for (let i = 0; i < 80; i += 1)
+      messages.notify("item/commandExecution/outputDelta", { itemId: `noise-${i}`, delta: "n" });
+    await flush();
+
+    const pre = document.querySelector("pre[data-codexhost-reasoning-live-output='true']");
+    expect(pre?.textContent).toBe("active");
     dispose();
   });
 });

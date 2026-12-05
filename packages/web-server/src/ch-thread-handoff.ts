@@ -3,7 +3,10 @@ import {
   THREAD_HANDOFF_METHOD,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChThreadView } from "./ch-thread-view.ts";
@@ -14,6 +17,8 @@ export interface HandoffChThreadInput {
   targetHarnessId: string;
   targetModel?: string;
   targetThinkingOptionId?: string;
+  rebindGroupMembers?: boolean;
+  expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
 export function handoffUnavailable(sessionId: string, message: string): never {
@@ -24,7 +29,12 @@ export async function handoffChThread(
   host: ChHostClient,
   view: ChThreadView,
   input: HandoffChThreadInput,
-): Promise<{ sessionId: string; handoff: ThreadHandoffMetadata }> {
+): Promise<{
+  sessionId: string;
+  handoff: ThreadHandoffMetadata;
+  reboundGroups?: ThreadHandoffReboundGroup[];
+  groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+}> {
   const threadId = view.thread.id;
   // Resolve boundary from the current view so a retired window cannot hand off a stale cut.
   const lastTurnId = view.forkTurnId(input.atSeq);
@@ -42,6 +52,12 @@ export async function handoffChThread(
     ...(input.targetThinkingOptionId !== undefined
       ? { targetThinkingOptionId: input.targetThinkingOptionId }
       : {}),
+    ...(input.rebindGroupMembers !== undefined
+      ? { rebindGroupMembers: input.rebindGroupMembers }
+      : {}),
+    ...(input.expectedGroupMember !== undefined
+      ? { expectedGroupMember: input.expectedGroupMember }
+      : {}),
   });
   if (!params.success) {
     throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
@@ -55,5 +71,12 @@ export async function handoffChThread(
       { sessionId: threadId },
     );
   }
-  return { sessionId: result.threadId, handoff: result.handoff };
+  return {
+    sessionId: result.threadId,
+    handoff: result.handoff,
+    ...(result.reboundGroups?.length ? { reboundGroups: result.reboundGroups } : {}),
+    ...(result.groupRebindFailures?.length
+      ? { groupRebindFailures: result.groupRebindFailures }
+      : {}),
+  };
 }

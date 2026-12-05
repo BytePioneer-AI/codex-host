@@ -538,4 +538,41 @@ describe("Group Chat contracts", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("keeps thread handoff group-rebind response sub-schemas forward-compatible while keeping params strict", () => {
+    expect(
+      contracts.threadHandoffReboundGroupSchema.parse({
+        roomId,
+        roomTitle: "Review",
+        memberId,
+        displayName: "Reviewer",
+        futureField: "ignored",
+      }),
+    ).toEqual({
+      roomId,
+      roomTitle: "Review",
+      memberId,
+      displayName: "Reviewer",
+    });
+    expect(
+      contracts.threadHandoffGroupRebindFailureSchema.parse({
+        roomId,
+        memberId,
+        message: "save failed",
+        retryAfterMs: 1_000,
+      }),
+    ).toEqual({
+      roomId,
+      memberId,
+      message: "save failed",
+    });
+    expect(
+      contracts.threadHandoffParamsSchema.safeParse({
+        sourceThreadId: "thread-1",
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        unexpectedFlag: true,
+      }).success,
+    ).toBe(false);
+  });
 });

@@ -15,6 +15,7 @@ import {
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
@@ -93,6 +94,7 @@ const ALL_GROUP_METHODS = [
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -121,6 +123,12 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
     [GROUPS_UPDATE_MEMBER_METHOD]: { room: ROOM, member: { ...MEMBER, status: "muted" } },
     [GROUPS_REMOVE_MEMBER_METHOD]: { room: ROOM },
+    [GROUPS_REBIND_MEMBER_METHOD]: {
+      room: { ...ROOM, members: [{ ...MEMBER, threadId: "thread-2" }] },
+      member: { ...MEMBER, threadId: "thread-2" },
+      previousThreadId: "thread-1",
+      awakened: false,
+    },
     [GROUPS_POST_MESSAGE_METHOD]: {
       room: ROOM,
       message: MESSAGE,
@@ -200,6 +208,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     {
       method: GROUPS_REMOVE_MEMBER_METHOD,
       args: { roomId: ROOM_ID, memberId: MEMBER_ID },
+      writes: true,
+    },
+    {
+      method: GROUPS_REBIND_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "thread-2" },
       writes: true,
     },
     {
@@ -291,6 +304,10 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
       args: { roomId: ROOM_ID, memberId: MEMBER_ID, status: "unknown" },
     },
     { method: GROUPS_REMOVE_MEMBER_METHOD, args: { roomId: ROOM_ID, memberId: "bad-id" } },
+    {
+      method: GROUPS_REBIND_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "   " },
+    },
     { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
     { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
     { method: GROUPS_READ_MEMORY_METHOD, args: { roomId: "bad-room" } },

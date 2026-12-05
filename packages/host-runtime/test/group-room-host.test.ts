@@ -32,6 +32,7 @@ import {
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
+  THREAD_HANDOFF_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
@@ -52,12 +53,14 @@ import {
   hostTurnIdSchema,
   resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
+  threadHandoffResultSchema,
   type ClientChannelEvent,
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { findEnclosingDotGit, startWithDelegationWorktree } from "../src/delegation-worktree.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   createFixture,
   messageParams,
@@ -2742,6 +2745,762 @@ it("retries full memory reconciliation and never injects unreconciled content un
   } finally {
     host.close();
   }
+});
+
+it("auto-rebinds group members on cross-harness handoff, delivers role + handoff context on next group wake, and isolates private 1:1 injections", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const answered = new Set<string>();
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "worker",
+      name: "Worker",
+      description: "Handles tasks",
+      instructions: "Always verify workspace outputs.",
+      harnessId: "pi",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    }),
+  ).role;
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Handoff Squad",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "role", roleSlug: role.slug, displayName: "WorkerW" },
+        { kind: "harness", harnessId: "pi", displayName: "LeadA" },
+      ],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+  const lead = room.members[1]!;
+  expect(worker.showInSidebar).toBe(false);
+
+  // seq 1 -> WorkerW replies in seq 2 (completed turn).
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} probe MCP`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("No MCP available in pi");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // seq 3 -> LeadA replies in seq 4 while WorkerW is idle (unread for WorkerW).
+  await post(room.roomId, `${formatGroupMemberMentionLink("LeadA", lead.memberId)} summarize plan`);
+  const leadTurn = await started(lead.threadId);
+  piAdapter.sessions[1]!.appendText("LeadA summary for everyone");
+  piAdapter.sessions[1]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", leadTurn));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(4));
+
+  // Hand off with rebindGroupMembers: false leaves the group seat untouched.
+  const detached = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: false,
+    }),
+  );
+  expect(detached.reboundGroups).toBeUndefined();
+  const afterDetached = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(afterDetached.members[0]?.threadId).toBe(worker.threadId);
+  expect(afterDetached.members[0]?.harnessId).toBe("pi");
+
+  // Hand off with rebindGroupMembers: true auto-rebinds WorkerW's group seat to the new claude-code Thread.
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+    }),
+  );
+  expect(handedOff.threadId).not.toBe(worker.threadId);
+  expect(handedOff.reboundGroups).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: "Handoff Squad",
+      memberId: worker.memberId,
+      displayName: "WorkerW",
+    },
+  ]);
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "groups-changed", roomId: room.roomId }),
+  );
+
+  const reboundRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(reboundRoom.members[0]).toMatchObject({
+    memberId: worker.memberId,
+    handle: worker.handle,
+    displayName: "WorkerW",
+    roleSlug: role.slug,
+    roleSnapshot: { slug: role.slug, name: role.name },
+    showInSidebar: false,
+    threadId: handedOff.threadId,
+    harnessId: "claude-code",
+    lastRosterVersion: 0,
+    lastMemoryVersion: 0,
+    lastDeliveredSeq: 2,
+  });
+
+  // Add a private 1:1 injection after handoff: group wake must deliver role + handoff context only.
+  await fixture.mappingStore.appendPendingInjectedText(handedOff.threadId, ["PRIVATE 1:1 SECRET"]);
+
+  // seq 5 -> wake WorkerW in the group; the new claude-code session must handle it.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} retry now`);
+  const handoffTurn = await started(handedOff.threadId);
+  const targetSession = claudeAdapter.sessions.at(-1)!;
+  targetSession.appendText("Claude Code picked up seamlessly");
+  targetSession.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", handoffTurn));
+
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderMemberId: worker.memberId,
+      senderHandle: worker.handle,
+      senderName: "WorkerW",
+      senderThreadId: handedOff.threadId,
+      content: "Claude Code picked up seamlessly",
+    });
+  });
+
+  // Old pi session never received another turn.
+  const oldSnapshot = await piAdapter.sessions[0]!.readSnapshot();
+  if (!oldSnapshot.ok) throw new Error(oldSnapshot.error.message);
+  expect(oldSnapshot.value.turns).toHaveLength(1);
+
+  // New claude-code session received role instructions, handoff context, unread seq 3..5,
+  // skipped its own seq 2, and did NOT leak the private 1:1 injection.
+  const newSnapshot = await targetSession.readSnapshot();
+  if (!newSnapshot.ok) throw new Error(newSnapshot.error.message);
+  const firstInput = newSnapshot.value.turns[0]?.input[0]?.text ?? "";
+  expect(firstInput).toContain('<codexhost_role slug="worker"');
+  expect(firstInput).toContain("Always verify workspace outputs.");
+  expect(firstInput).toContain("<handoff_context>");
+  expect(firstInput).toContain("No MCP available in pi");
+  expect(firstInput).toContain("LeadA summary for everyone");
+  expect(firstInput).toContain("retry now");
+  expect(firstInput).not.toContain('seq="2"');
+  expect(firstInput).not.toContain("PRIVATE 1:1 SECRET");
+  expect((await fixture.mappingStore.getThread(handedOff.threadId))?.pendingInjectedText).toEqual([
+    "PRIVATE 1:1 SECRET",
+  ]);
+});
+
+it("auto-rebinds a group member handed off to official Codex and lets the Codex seat reply in the group", async () => {
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "architect",
+      name: "Architect",
+      description: "Designs systems",
+      instructions: "Keep interfaces strict.",
+      harnessId: "pi",
+      avatar: "builtin:pm-otter",
+      accentColor: "mist",
+    }),
+  ).role;
+  const room = await create([{ kind: "role", roleSlug: role.slug, displayName: "Arch" }]);
+  const arch = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("Arch", arch.memberId)} draft API`);
+  const piTurn = await started(arch.threadId);
+  await answer(piTurn, 0, "Drafted v1 API");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  const handoffPending = call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: arch.threadId,
+    targetHarnessId: "codex",
+    rebindGroupMembers: true,
+  });
+  const startParams = await nativeReply("thread/start", {
+    thread: { id: "codex-handoff-seat", cwd: "/synthetic", name: "Arch" },
+    model: "gpt-5.4",
+  });
+  expect(startParams.developerInstructions).toContain('<codexhost_role slug="architect"');
+  const injectParams = await nativeReply("thread/inject_items", {});
+  expect(JSON.stringify(injectParams.items)).toContain("<handoff_context>");
+  await nativeReply("thread/name/set", {});
+
+  const handedOff = threadHandoffResultSchema.parse(await handoffPending);
+  expect(handedOff.threadId).toBe("codex-handoff-seat");
+  expect(handedOff.reboundGroups).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: room.title,
+      memberId: arch.memberId,
+      displayName: "Arch",
+    },
+  ]);
+  expect(await fixture.mappingStore.getOfficialRoleSnapshot("codex-handoff-seat")).toMatchObject({
+    slug: "architect",
+    name: "Architect",
+  });
+
+  // Wake the rebound Codex member in the group: starts natively without needing thread/resume.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Arch", arch.memberId)} refine API`);
+  const turnStart = await nativeReply("turn/start", {
+    turn: { id: "codex-turn-1", status: "inProgress", items: [] },
+  });
+  expect(turnStart.threadId).toBe("codex-handoff-seat");
+  expect(JSON.stringify(turnStart.input)).toContain("refine API");
+
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: "codex-handoff-seat",
+      turn: {
+        id: "codex-turn-1",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "Refined API from Codex" }],
+      },
+    },
+  });
+
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderMemberId: arch.memberId,
+      senderName: "Arch",
+      senderThreadId: "codex-handoff-seat",
+      content: "Refined API from Codex",
+    });
+  });
+});
+
+it("rejects group-synced handoff while a group Turn is in flight or expected seat moved, without creating an orphan Thread", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const answered = new Set<string>();
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+  const answer = async (turnId: string, session: number, text: string) => {
+    const native = piAdapter.sessions[session]!;
+    native.appendText(text);
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Busy Guard Squad",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  // Turn 1 completes so a handoff boundary exists.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} turn 1`);
+  const turn1 = await started(worker.threadId);
+  await answer(turn1, 0, "done 1");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // Turn 2 starts and stays in flight.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} turn 2`);
+  const turn2 = await started(worker.threadId);
+
+  // Group-synced handoff must fail BEFORE creating a target thread while Turn 2 is running.
+  const busyResponse = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+    rebindGroupMembers: true,
+    expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+  });
+  expect("error" in busyResponse ? busyResponse.error.message : "").toMatch(
+    /Turn is still running/i,
+  );
+  expect(claudeAdapter.sessions).toHaveLength(0);
+
+  // Opting out of group seat sync still permits standalone handoff.
+  const standalone = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: false,
+    }),
+  );
+  expect(standalone.reboundGroups).toBeUndefined();
+
+  // Finish Turn 2 normally — its reply must NOT be lost.
+  await answer(turn2, 0, "done 2");
+  await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe("done 2"));
+
+  // Rebind seat to a different thread, then submit stale expectedGroupMember pointing at old thread.
+  const alternateThread = await startExternalThread(fixture, "codexhost/pi-native", 27);
+  await call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: worker.memberId,
+    threadId: alternateThread,
+  });
+  const countBeforeStale = claudeAdapter.sessions.length;
+  const staleResponse = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+    rebindGroupMembers: true,
+    expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+  });
+  expect("error" in staleResponse ? staleResponse.error.message : "").toMatch(/session changed/i);
+  expect(claudeAdapter.sessions).toHaveLength(countBeforeStale);
+});
+
+it("migrates queued pending wakes to the target Thread and excludes prior-thread self replies from unread context", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const room = await create([
+    { kind: "harness", harnessId: "pi", handle: "a", displayName: "MemberA" },
+    { kind: "harness", harnessId: "pi", handle: "b", displayName: "MemberB" },
+  ]);
+  const memberA = room.members[0]!;
+  const memberB = room.members[1]!;
+
+  // seq 1 & 2: MemberA replies once.
+  await post(room.roomId, `${formatGroupMemberMentionLink("MemberA", memberA.memberId)} init A`);
+  const turnA = await started(memberA.threadId);
+  await answer(turnA, 0, "MemberA old-thread reply");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // seq 3 & 4: MemberB replies (unread for MemberA, whose lastDeliveredSeq is still 1).
+  await post(room.roomId, `${formatGroupMemberMentionLink("MemberB", memberB.memberId)} update B`);
+  const turnB = await started(memberB.threadId);
+  await answer(turnB, 1, "MemberB broadcast");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(4));
+
+  // Directly exercise GroupRoomHost with a pending wake queued while old thread is busy.
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  let blockOldThread = true;
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `migrated-turn-${++seq}`;
+      delivered.push({ threadId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: (threadId) => (blockOldThread && threadId === memberA.threadId ? "busy" : null),
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // Queue a wake for MemberA while its old thread reports an activeTurn (remains in #pending).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("MemberA", memberA.memberId)} queued before handoff`,
+    });
+    expect(delivered).toHaveLength(0);
+
+    // Rebind for handoff: the pending wake must migrate to the new target thread immediately.
+    blockOldThread = false;
+    const outcome = await host.rebindThreadsForHandoff({
+      sourceThreadId: memberA.threadId,
+      targetThread: { threadId: "target-thread-migrated", harnessId: "claude-code" },
+    });
+    expect(outcome.failures).toEqual([]);
+    expect(outcome.reboundGroups).toHaveLength(1);
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.threadId).toBe("target-thread-migrated");
+    expect(delivered[0]?.context).toContain("MemberB broadcast");
+    expect(delivered[0]?.context).toContain("queued before handoff");
+    // MemberA's own reply from its old thread (seq 2) must NOT be redelivered as unread.
+    expect(delivered[0]?.context).not.toContain("MemberA old-thread reply");
+  } finally {
+    host.close();
+  }
+});
+
+it("reports explicit groupRebindFailures while preserving the created target Thread when saving a room fails", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      return message.method === "turn/started" && params.threadId === threadId;
+    });
+    return String((messageParams(event).turn as JsonObject).id);
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "A".repeat(300),
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} hello`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("reply 1");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error("simulated disk write failure"));
+
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  saveSpy.mockRestore();
+
+  expect(handedOff.threadId).not.toBe(worker.threadId);
+  expect(handedOff.reboundGroups).toBeUndefined();
+  expect(handedOff.groupRebindFailures).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: "A".repeat(300),
+      memberId: worker.memberId,
+      displayName: "WorkerW",
+      message: "simulated disk write failure",
+    },
+  ]);
+  expect(await fixture.mappingStore.getThread(handedOff.threadId)).not.toBeNull();
+
+  // Also ensure an empty Error() still yields a non-blank fallback failure message so result schema parsing succeeds.
+  const blankSaveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error());
+  const blankHandedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  blankSaveSpy.mockRestore();
+  expect(blankHandedOff.threadId).not.toBe(worker.threadId);
+  expect(blankHandedOff.groupRebindFailures).toHaveLength(1);
+  expect(blankHandedOff.groupRebindFailures?.[0]?.message.trim().length).toBeGreaterThan(0);
+});
+
+it("does not rebind a replacement seat in expectedGroupMember's room and pauses source wakes during handoff guard", async () => {
+  const { fixture, create } = await setup();
+  const roomA = await create(
+    [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "A1" }],
+    {
+      title: "Room A",
+    },
+  );
+  const seatA1 = roomA.members[0]!;
+  const sharedThreadId = seatA1.threadId;
+  const roomB = await create(
+    [{ kind: "existing", threadId: sharedThreadId, handle: "b", displayName: "B1" }],
+    { title: "Room B" },
+  );
+  const seatB1 = roomB.members[0]!;
+
+  // Remove seatA1 and re-add the same thread as a replacement seatA2 in Room A.
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) =>
+      threadId === sharedThreadId ? { threadId, harnessId: "pi", cwd: "/synthetic" } : null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `guard-turn-${++seq}`;
+      delivered.push({ threadId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => null,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // 1) Hold handoff guard on sharedThreadId: a concurrent group-synced guard on the same
+    // source thread is rejected immediately, and a message posted during extraction stays queued.
+    const releaseGuard = await host.beginGroupHandoffGuard({
+      sourceThreadId: sharedThreadId,
+      rebindGroupMembers: true,
+    });
+    await expect(
+      host.beginGroupHandoffGuard({
+        sourceThreadId: sharedThreadId,
+        rebindGroupMembers: true,
+      }),
+    ).rejects.toThrow(/already in progress/i);
+    await host.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("B1", seatB1.memberId)} arrived during handoff`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(delivered).toHaveLength(0);
+
+    // 2) Capture a real room-list snapshot while seatA1 is still bound, pause it so
+    // rebindThreadsForHandoff receives a list containing A1, then swap A1 -> A2 before releasing
+    // the snapshot so rebind must enter Room A's lock and re-verify expected.memberId inside the lock.
+    const preSwapRooms = await fixture.mappingStore.listGroupRooms();
+    let releaseListSnapshot!: () => void;
+    const listSnapshotPaused = new Promise<void>((resolve) => {
+      releaseListSnapshot = resolve;
+    });
+    const listSpy = vi
+      .spyOn(fixture.mappingStore, "listGroupRooms")
+      .mockImplementationOnce(async () => {
+        await listSnapshotPaused;
+        return preSwapRooms;
+      });
+
+    const outcomePromise = host.rebindThreadsForHandoff({
+      sourceThreadId: sharedThreadId,
+      targetThread: { threadId: "target-thread-guarded", harnessId: "claude-code" },
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA1.memberId },
+    });
+
+    await host.removeMember({ roomId: roomA.roomId, memberId: seatA1.memberId });
+    const updatedRoomA = (
+      await host.addMember({
+        roomId: roomA.roomId,
+        member: { kind: "existing", threadId: sharedThreadId, handle: "a2", displayName: "A2" },
+      })
+    ).room;
+    const seatA2 = updatedRoomA.members.find((m) => m.status !== "removed")!;
+
+    releaseListSnapshot();
+    const outcome = await outcomePromise;
+    listSpy.mockRestore();
+    releaseGuard();
+
+    expect(outcome.reboundGroups).toEqual([
+      {
+        roomId: roomB.roomId,
+        roomTitle: "Room B",
+        memberId: seatB1.memberId,
+        displayName: "B1",
+      },
+    ]);
+    expect(outcome.failures).toHaveLength(1);
+    expect(outcome.failures[0]).toMatchObject({
+      roomId: roomA.roomId,
+      memberId: seatA1.memberId,
+    });
+
+    const latestRoomA = (await host.get({ roomId: roomA.roomId })).room!;
+    expect(latestRoomA.members.find((m) => m.memberId === seatA2.memberId)?.threadId).toBe(
+      sharedThreadId,
+    );
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.threadId).toBe("target-thread-guarded");
+    expect(delivered[0]?.context).toContain("arrived during handoff");
+  } finally {
+    host.close();
+  }
+});
+
+it("keeps v0.35.1 strict result compatibility when legacy handoff callers omit group rebind params", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      return message.method === "turn/started" && params.threadId === threadId;
+    });
+    return String((messageParams(event).turn as JsonObject).id);
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Legacy Compat Squad",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} init`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("ready");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // 1) Failure path: legacy caller omits both rebindGroupMembers and expectedGroupMember.
+  //    Host must not leak `groupRebindFailures` into the response.
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error("simulated disk failure"));
+  const legacyFailedRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+  saveSpy.mockRestore();
+
+  expect(Object.keys(legacyFailedRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyFailed = threadHandoffResultSchema.parse(legacyFailedRaw);
+  expect(legacyFailed.reboundGroups).toBeUndefined();
+  expect(legacyFailed.groupRebindFailures).toBeUndefined();
+  expect(await fixture.mappingStore.getThread(legacyFailed.threadId)).not.toBeNull();
+
+  // Seat remained on worker.threadId because save failed; now test normal legacy auto-rebind.
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const legacyOkRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+
+  // Response strictly contains only { threadId, handoff } for v0.35.1 `.strict()` parsers,
+  // while the server still rebinds the group seat and emits GROUPS_CHANGED_EVENT.
+  expect(Object.keys(legacyOkRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyOk = threadHandoffResultSchema.parse(legacyOkRaw);
+  expect(legacyOk.threadId).not.toBe(worker.threadId);
+  expect(legacyOk.reboundGroups).toBeUndefined();
+  expect(legacyOk.groupRebindFailures).toBeUndefined();
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "groups-changed", roomId: room.roomId }),
+  );
+  const updatedRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(updatedRoom.members[0]?.threadId).toBe(legacyOk.threadId);
+  expect(updatedRoom.members[0]?.harnessId).toBe("claude-code");
 });
 
 it("auto-initializes Git with an empty root commit for non-Git and unborn group worktrees while preserving existing files and repositories", async () => {

@@ -3343,7 +3343,7 @@ export class RemoteSessions {
       }>(args);
       const id = request.sessionId ?? request.address?.sessionId ?? request.agentId ?? args.agentId;
       if (typeof id !== "string" || !id.startsWith(PREFIX)) return next();
-      if (method === "fileReferences/list") return next();
+      if (method === "fileReferences/list" || method.startsWith("codexhost/git/")) return next();
       const draft = this.drafts.get(id);
       if (method === "commands/list") {
         const threadId = draft?.canonicalId ?? id;

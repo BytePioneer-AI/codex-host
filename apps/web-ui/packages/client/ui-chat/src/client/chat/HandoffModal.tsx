@@ -267,7 +267,7 @@ export function HandoffModal({
       targetHarnessId: selectedHarnessId,
       ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
       ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
-      ...(showGroupRebindToggle ? { rebindGroupMembers } : {}),
+      ...(showGroupRebindToggle || !rebindGroupMembers ? { rebindGroupMembers } : {}),
     }).then(
       () => {
         setSubmitting(false);

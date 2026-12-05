@@ -3140,11 +3140,13 @@ it("guards stale cross-epoch catalog pages, preserves supplemented parents acros
     async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
       const input = body as Record<string, unknown>;
       if (route === "snapshot") {
-        if (input.truncateToolOutput !== true) {
+        const isViewSnapshot = Array.isArray(input.knownTurns);
+        if (isViewSnapshot) {
+          assert.equal(input.truncateToolOutput, true);
           snapshotCalls++;
           onSnapshotStart?.(String(input.threadId));
         }
-        if (holdSnapshot && input.truncateToolOutput !== true) {
+        if (holdSnapshot && isViewSnapshot) {
           const gate = holdSnapshot;
           holdSnapshot = undefined;
           await gate.promise;
@@ -4607,12 +4609,14 @@ it("does not revive zombie peer interaction cards when peer disconnects or reset
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
           return {
             cursor: { epoch, sequence: 10 },
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -4791,12 +4795,14 @@ it("recovers pending peer interactions on reconnect/reset even when a pre-discon
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
+          const isBackgroundProbe =
+            input.truncateToolOutput === true && !Array.isArray(input.knownTurns);
           return {
             cursor: { epoch, sequence: 10 },
             thread: { ...row, turns: [] },
             turnsPage: { data: row.turns, nextCursor: null },
             configuration: { native: {} },
-            interactions: input.truncateToolOutput === true ? [] : pendingInteractions,
+            interactions: isBackgroundProbe ? [] : pendingInteractions,
           } as T;
         }
         const method = String(input.method);
@@ -5019,7 +5025,7 @@ it("does not reuse a pre-disconnect ChThreadHistory snapshot refresh across same
         const input = body as Record<string, unknown>;
         if (route === "respond") return { resolved: true } as T;
         if (route === "snapshot") {
-          if (input.truncateToolOutput === true) {
+          if (input.truncateToolOutput === true && !Array.isArray(input.knownTurns)) {
             return {
               cursor: { epoch, sequence: 10 },
               thread: { ...row, turns: [] },

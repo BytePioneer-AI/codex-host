@@ -69,6 +69,7 @@ import {
 import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
+import { chatFileMentions } from "./file-mentions.ts";
 import {
   DocumentDownload,
   DocumentDownloadAction,
@@ -380,6 +381,7 @@ export function apply(ctx: ClientContext): void {
     });
   }
   ctx.provide("chatMessageEditing", sentMessageEditApi);
+  ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   ctx.provide("chatHandoff", handoffApi);

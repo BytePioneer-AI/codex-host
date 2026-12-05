@@ -145,9 +145,19 @@ export type MessageImageSource =
       };
     };
 
-/** Durable image loader with an optional synchronous cache read. */
+/** Scoped lease over an on-demand full-resolution original image URL. */
+export interface OriginalImageLease {
+  readonly url: string;
+  readonly release: () => void;
+}
+
+/** Durable image loader with an optional synchronous cache read and on-demand original lease. */
 export type MessageImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  dimensions?: (
+    attachment: ImageAttachmentRef,
+  ) => { readonly width: number; readonly height: number } | undefined;
+  loadOriginal?: (attachment: ImageAttachmentRef) => Promise<OriginalImageLease>;
 };
 
 /** Message image group handed to the optional attachment presentation plugin. */

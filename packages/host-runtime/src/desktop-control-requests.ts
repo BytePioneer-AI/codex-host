@@ -298,7 +298,9 @@ export class DesktopControlRequests {
             operations: [{ kind: "idleRelease", value: parsed.data }],
           });
           this.#host.applyHarnessPreferences(saved);
-          await this.#host.writeJson(rpcEnvelope(request, { result: parsed.data }));
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(parsed.data) }),
+          );
         } catch (error) {
           await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
         }

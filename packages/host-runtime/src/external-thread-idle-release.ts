@@ -1,5 +1,6 @@
 import {
   DEFAULT_IDLE_RELEASE_SETTINGS,
+  IDLE_RELEASE_MAX_IDLE_SESSIONS_DEFAULT,
   idleReleaseSettingsSchema,
   type IdleReleaseSettings,
   type LoadedSession,
@@ -171,6 +172,7 @@ export class ExternalThreadIdleRelease {
   /** Read only: never resolve a Session or touch its activity clock. */
   list(): LoadedSession[] {
     const now = Date.now();
+    const overCapIds = this.#collectOverCapThreadIds();
     return this.options.threads().map((thread) => {
       const activity = this.#activity.get(thread);
       const inactiveMs = Math.max(0, now - (activity?.lastActivity ?? now));
@@ -202,7 +204,10 @@ export class ExternalThreadIdleRelease {
         reason = "background";
       } else if (!this.#settings.enabled) {
         reason = "disabled";
-      } else if (inactiveMs < this.#settings.timeoutMinutes * 60_000) {
+      } else if (
+        inactiveMs < this.#settings.timeoutMinutes * 60_000 &&
+        !overCapIds.has(thread.id)
+      ) {
         reason = "timeout";
       }
       return {
@@ -216,32 +221,85 @@ export class ExternalThreadIdleRelease {
     });
   }
 
-  #eligible(thread: ExternalThread): boolean {
+  #maxIdleSessions(): number {
+    return this.#settings.maxIdleSessions ?? IDLE_RELEASE_MAX_IDLE_SESSIONS_DEFAULT;
+  }
+
+  /**
+   * Safety gate for both timeout expiration and per-Harness LRU soft-cap eviction.
+   * Explicit `enabled: false` disables all automatic release.
+   */
+  #canEvictWhenIdle(thread: ExternalThread): Activity | undefined {
     const state = this.#activity.get(thread);
-    return (
-      !this.#stopped &&
-      this.#settings.enabled &&
-      !!state &&
-      !state.outputFailed &&
-      !state.closeFailed &&
-      this.options.get(thread.id) === thread &&
-      !this.#closing.has(thread.id) &&
-      !this.#operations.has(thread.id) &&
-      !thread.record.subagent &&
-      thread.record.state === "ready" &&
-      !!thread.record.nativeSessionRef &&
-      !thread.persistenceError &&
-      !thread.running &&
-      !thread.activeTurnId &&
-      !thread.admittingTurnId &&
-      this.options.canRelease(thread) &&
-      Date.now() - state.lastActivity >= this.#settings.timeoutMinutes * 60_000
-    );
+    if (
+      this.#stopped ||
+      !this.#settings.enabled ||
+      !state ||
+      state.outputFailed ||
+      state.closeFailed ||
+      this.options.get(thread.id) !== thread ||
+      this.#closing.has(thread.id) ||
+      this.#operations.has(thread.id) ||
+      thread.record.subagent ||
+      thread.record.state !== "ready" ||
+      !thread.record.nativeSessionRef ||
+      thread.persistenceError ||
+      thread.running ||
+      thread.activeTurnId ||
+      thread.admittingTurnId ||
+      !this.options.canRelease(thread)
+    ) {
+      return undefined;
+    }
+    return state;
+  }
+
+  #collectOverCapThreadIds(selfId?: string): Set<string> {
+    const overCap = new Set<string>();
+    if (this.#stopped || !this.#settings.enabled) return overCap;
+    const maxIdle = this.#maxIdleSessions();
+    const byHarness = new Map<string, Array<{ thread: ExternalThread; lastActivity: number }>>();
+    for (const thread of this.options.threads()) {
+      if (thread.id !== selfId && this.#scheduled.has(thread.id)) continue;
+      const state = this.#canEvictWhenIdle(thread);
+      if (!state) continue;
+      let group = byHarness.get(thread.harnessId);
+      if (!group) {
+        group = [];
+        byHarness.set(thread.harnessId, group);
+      }
+      group.push({ thread, lastActivity: state.lastActivity });
+    }
+    for (const group of byHarness.values()) {
+      if (group.length <= maxIdle) continue;
+      group.sort((a, b) => a.lastActivity - b.lastActivity);
+      const excess = group.length - maxIdle;
+      for (let index = 0; index < excess; index += 1) {
+        const candidate = group[index];
+        if (candidate) overCap.add(candidate.thread.id);
+      }
+    }
+    return overCap;
+  }
+
+  #eligible(thread: ExternalThread, overCapIds?: ReadonlySet<string>): boolean {
+    const state = this.#canEvictWhenIdle(thread);
+    if (!state) return false;
+    if (Date.now() - state.lastActivity >= this.#settings.timeoutMinutes * 60_000) return true;
+    return (overCapIds ?? this.#collectOverCapThreadIds(thread.id)).has(thread.id);
   }
 
   check(): void {
+    const overCapIds = this.#collectOverCapThreadIds();
+    const candidates: Array<{ thread: ExternalThread; lastActivity: number }> = [];
     for (const thread of this.options.threads()) {
-      if (this.#scheduled.has(thread.id) || !this.#eligible(thread)) continue;
+      if (this.#scheduled.has(thread.id)) continue;
+      const state = this.#canEvictWhenIdle(thread);
+      if (!state || !this.#eligible(thread, overCapIds)) continue;
+      candidates.push({ thread, lastActivity: state.lastActivity });
+    }
+    candidates.sort((a, b) => a.lastActivity - b.lastActivity);
+    for (const { thread } of candidates) {
       this.#scheduled.add(thread.id);
       const task = this.options.queue
         .run(thread.id, async () => {

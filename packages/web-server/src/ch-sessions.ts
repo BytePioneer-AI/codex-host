@@ -2108,7 +2108,11 @@ export class ChSessions {
       const id = this.id(sessionId);
       await this.owner(id);
       const view = this.threads.view(id) ?? (await this.view(id, true));
-      return { diffs: view.turnDiffs(turn, path) };
+      return {
+        diffs: await this.threads.trackPageRead(view.thread.id, view, () =>
+          view.turnDiffsAsync(turn, path),
+        ),
+      };
     });
     rpc.register("codexhost/editMessage", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);

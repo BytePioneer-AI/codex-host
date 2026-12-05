@@ -99,6 +99,11 @@ describe("external Thread idle release", () => {
     for (const timeoutMinutes of [0, 4, 1441, 10.5, NaN, Infinity]) {
       expect(() => f.idle.configure({ enabled: true, timeoutMinutes })).toThrow();
     }
+    for (const maxIdleSessions of [0, -1, 2.5, NaN, Infinity]) {
+      expect(() =>
+        f.idle.configure({ enabled: true, timeoutMinutes: 10, maxIdleSessions }),
+      ).toThrow();
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -590,6 +595,132 @@ describe("external Thread idle release", () => {
     await vi.advanceTimersByTimeAsync(10 * MINUTE);
     expect(runtime.get(parentId)).toBeUndefined();
     expect(runtime.get(childId)).toBeUndefined();
+    runtime.idleRelease.stop();
+  });
+
+  it("evicts oldest idle sessions per Harness via LRU when exceeding maxIdleSessions while protecting busy or disabled sessions", async () => {
+    const agyAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const records = new Map<string, StoredThreadRecordV1>();
+    const canReleaseMap = new Map<string, boolean>();
+    const queue = new DesktopRequestQueue();
+    const repository = {
+      find: async (id: string) => records.get(id) ?? null,
+      alignSnapshot: async (record: StoredThreadRecordV1) => ({ record, turns: [] }),
+      sessionTreeId: async (id: string) => id,
+    } as unknown as ExternalThreadRepository;
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([
+        ["antigravity", agyAdapter],
+        ["pi", piAdapter],
+      ]),
+      repository,
+      consumeOutputs: async (thread) => {
+        for await (const output of thread.session.outputs) void output;
+      },
+      diagnose: vi.fn(),
+      idleRelease: {
+        queue,
+        canRelease: (thread) => canReleaseMap.get(thread.id) ?? true,
+      },
+    });
+
+    const addSession = async (adapter: FakeHarnessAdapter, rawId: string) => {
+      const opened = await adapter.open({ kind: "create", cwd: "/synthetic" });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = opened.value;
+      const id = hostThreadIdSchema.parse(rawId);
+      const record: StoredThreadRecordV1 = {
+        formatVersion: 1,
+        revision: 1,
+        hostThreadId: id,
+        createRequestId: `create-${rawId}`,
+        harnessId: adapter.harnessId,
+        state: "ready",
+        nativeSessionRef: session.initialState.nativeRef!,
+        cwd: "/synthetic",
+        title: rawId,
+        archived: false,
+        transportModelId: `codexhost/${adapter.harnessId}-native`,
+        ephemeral: false,
+        historyMode: "legacy",
+        turnMappings: [],
+        createdAt: "2026-09-15T00:00:00.000Z",
+        updatedAt: "2026-09-15T00:00:00.000Z",
+      } as StoredThreadRecordV1;
+      records.set(id, record);
+      const thread = runtime.register({
+        record,
+        session,
+        sessionId: id,
+        thread: { id },
+        turns: [],
+      });
+      const close = vi.spyOn(session, "close");
+      return { id, thread, close };
+    };
+
+    // Register 10 antigravity sessions and 4 pi sessions staggered 1 second apart (well below 30 min timeout).
+    const agySessions = [];
+    for (let index = 0; index < 10; index += 1) {
+      agySessions.push(await addSession(agyAdapter, `agy-${index}`));
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    const piSessions = [];
+    for (let index = 0; index < 4; index += 1) {
+      piSessions.push(await addSession(piAdapter, `pi-${index}`));
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
+    // Mark the 2 oldest antigravity sessions as busy (one running, one awaiting interaction/background work).
+    agySessions[0]!.thread.running = true;
+    canReleaseMap.set(agySessions[1]!.id, false);
+
+    // Explicit enabled: false never evicts even when idle count exceeds maxIdleSessions.
+    runtime.idleRelease.configure({ enabled: false, timeoutMinutes: 30, maxIdleSessions: 3 });
+    runtime.idleRelease.check();
+    await queue.drain();
+    expect(agySessions.every((entry) => runtime.get(entry.id) !== undefined)).toBe(true);
+
+    // Default maxIdleSessions (6) with 8 idle-evictable antigravity sessions (agy-2..agy-9)
+    // evicts the 2 oldest evictable ones (agy-2, agy-3) and keeps agy-0 (running), agy-1 (background),
+    // agy-4..agy-9 (6 newest idle), and all 4 pi sessions (separate Harness bucket).
+    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 30 });
+    expect(
+      runtime.idleRelease
+        .list()
+        .filter((row) => row.harnessId === "antigravity" && row.reason === "none")
+        .map((row) => row.threadId),
+    ).toEqual(["agy-2", "agy-3"]);
+
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await queue.drain();
+    expect(agySessions[0]!.close).not.toHaveBeenCalled();
+    expect(agySessions[1]!.close).not.toHaveBeenCalled();
+    expect(agySessions[2]!.close).toHaveBeenCalledTimes(1);
+    expect(agySessions[3]!.close).toHaveBeenCalledTimes(1);
+    for (let index = 4; index < 10; index += 1) {
+      expect(agySessions[index]!.close).not.toHaveBeenCalled();
+      expect(runtime.get(agySessions[index]!.id)).toBeDefined();
+    }
+    for (const pi of piSessions) {
+      expect(pi.close).not.toHaveBeenCalled();
+      expect(runtime.get(pi.id)).toBeDefined();
+    }
+
+    // Touch agy-4 so it becomes the MRU idle session, then tighten maxIdleSessions to 4:
+    // agy-5 and agy-6 (now the oldest idle) are evicted while agy-4, agy-7, agy-8, agy-9 survive.
+    runtime.idleRelease.touch(agySessions[4]!.thread);
+    runtime.idleRelease.configure({ enabled: true, timeoutMinutes: 30, maxIdleSessions: 4 });
+    runtime.idleRelease.check();
+    await queue.drain();
+    expect(agySessions[4]!.close).not.toHaveBeenCalled();
+    expect(agySessions[5]!.close).toHaveBeenCalledTimes(1);
+    expect(agySessions[6]!.close).toHaveBeenCalledTimes(1);
+    expect(agySessions[7]!.close).not.toHaveBeenCalled();
+    expect(agySessions[8]!.close).not.toHaveBeenCalled();
+    expect(agySessions[9]!.close).not.toHaveBeenCalled();
+
     runtime.idleRelease.stop();
   });
 });

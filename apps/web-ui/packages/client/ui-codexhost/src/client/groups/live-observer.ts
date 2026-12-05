@@ -498,22 +498,45 @@ export class GroupLiveObserver {
 
   /**
    * Synchronously inspect the member's click-time Turn identity from the currently retained
-   * event source without performing any async session load (preventing a later Turn from being
+   * event source (or any already-live Session mounted elsewhere in the client) without creating
+   * a new scope or performing async session loads (preventing a later Turn from being
    * misattributed to the click).
    */
   inspectMemberClickTurn(memberId: string, threadId: string): GroupLiveClickTurnStatus {
     if (this.disposed || this.roomId === null) return { status: "unknown" };
     const slot = this.slots.get(memberId);
-    if (slot === undefined || slot.threadId !== threadId) return { status: "unknown" };
-    const latestTurn = inspectSessionLatestTurn(slot.ref);
-    if (latestTurn !== null) {
-      return latestTurn.closed
-        ? { status: "closed" }
-        : { status: "open", turnKey: latestTurn.turnKey };
+    if (slot !== undefined && slot.threadId === threadId) {
+      const latestTurn = inspectSessionLatestTurn(slot.ref);
+      if (latestTurn !== null) {
+        return latestTurn.closed
+          ? { status: "closed" }
+          : { status: "open", turnKey: latestTurn.turnKey };
+      }
+      if (slot.activity.turnClosed) return { status: "closed" };
+      if (slot.lastObservedTurnKey !== null) {
+        return { status: "open", turnKey: slot.lastObservedTurnKey };
+      }
     }
-    if (slot.activity.turnClosed) return { status: "closed" };
-    if (slot.lastObservedTurnKey !== null) {
-      return { status: "open", turnKey: slot.lastObservedTurnKey };
+    const sessions = this.sessions;
+    if (sessions !== undefined && typeof sessions.retainInfo === "function") {
+      const retainedCount = sessions.retainInfo(threadId as SessionId).getSnapshot().referenceCount;
+      if (retainedCount > 0) {
+        let tempRef: SessionReference | null = null;
+        try {
+          tempRef = sessions.retain(threadId as SessionId, { source: "groupLivePreview" });
+          void tempRef.ready.catch(() => undefined);
+          const latestTurn = inspectSessionLatestTurn(tempRef);
+          if (latestTurn !== null) {
+            return latestTurn.closed
+              ? { status: "closed" }
+              : { status: "open", turnKey: latestTurn.turnKey };
+          }
+        } catch {
+          /* fall through to unknown */
+        } finally {
+          tempRef?.release();
+        }
+      }
     }
     return { status: "unknown" };
   }

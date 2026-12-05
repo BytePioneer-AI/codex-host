@@ -481,6 +481,13 @@ describe("GroupLiveObserver", () => {
           [Symbol.dispose]: () => {},
         };
       },
+      retainInfo: (id: SessionId) => ({
+        getSnapshot: () => ({
+          referenceCount: retained.get(String(id)) ?? 0,
+          retainedBy: {},
+        }),
+        subscribe: () => () => {},
+      }),
     } as unknown as ISessions;
 
     return { sessions, sources, retained, retainCalls, releaseCalls };
@@ -1251,9 +1258,30 @@ describe("GroupLiveObserver", () => {
       messages: [],
     });
 
-    // Before history arrives (Alice) and when unretained past maxRetains (Bob), both report unknown.
+    // Before history arrives (Alice) and when unretained past maxRetains (Bob), both report unknown,
+    // and checking unmounted Bob must NOT create a new retain.
     expect(observer.inspectMemberClickTurn("m-alice", "t-alice")).toEqual({ status: "unknown" });
+    const retainsBeforeBob = fake.retainCalls.filter((c) => c.threadId === "t-bob").length;
     expect(observer.inspectMemberClickTurn("m-bob", "t-bob")).toEqual({ status: "unknown" });
+    expect(fake.retainCalls.filter((c) => c.threadId === "t-bob").length).toBe(retainsBeforeBob);
+
+    // If Bob is already retained elsewhere in the client (referenceCount > 0) despite exceeding
+    // maxRetains, inspectMemberClickTurn synchronously borrows and releases without leaking refs.
+    const externalBobRef = fake.sessions.retain("t-bob" as SessionId, {
+      source: "groupLivePreview",
+    });
+    const bobSource = fake.sources.get("t-bob")!;
+    bobSource.append(durable("turn/start", { turn: 7 }, 98_050));
+    expect(observer.inspectMemberClickTurn("m-bob", "t-bob")).toEqual({
+      status: "open",
+      turnKey: expect.stringMatching(/^\d+:7$/),
+    });
+    expect(fake.retained.get("t-bob")).toBe(1);
+    bobSource.append(durable("turn/end", { turn: 7, reason: "completed" }, 98_060));
+    expect(observer.inspectMemberClickTurn("m-bob", "t-bob")).toEqual({ status: "closed" });
+    expect(fake.retained.get("t-bob")).toBe(1);
+    externalBobRef.release();
+    expect(fake.retained.get("t-bob")).toBeUndefined();
 
     // Once Alice's open turn is observed, inspectMemberClickTurn returns open with its turnKey.
     const aliceSource = fake.sources.get("t-alice")!;

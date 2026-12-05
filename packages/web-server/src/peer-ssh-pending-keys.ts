@@ -34,7 +34,9 @@ export class PendingSshPeerKeys {
     if (this.entries.size >= MAX_PENDING)
       throw new PeerEndpointError(429, "Too many pending SSH introductions");
     const operation = signal ? AbortSignal.any([signal, this.signal]) : this.signal;
-    operation.throwIfAborted();
+    if (operation.aborted) {
+      throw new PeerEndpointError(503, "Could not prepare a dedicated SSH key");
+    }
     const keyId = randomUUID();
     const entry: PendingKey = { binding: JSON.stringify([credential, input]) };
     this.entries.set(keyId, entry);

@@ -2509,6 +2509,33 @@ it("enables official Relay over the existing SSH tunnel and uses the refreshed a
   );
 });
 
+it("refuses enableRelay without mutating a legacy peer that omits shareOrigins", async (t) => {
+  let relaySetCalls = 0;
+  const legacy = await pairingNode(t, "Legacy", {
+    nodeId: "node-legacy",
+    relaySet() {
+      relaySetCalls += 1;
+    },
+  });
+  const hub = await pairingNode(t, "Hub", {
+    nodeId: "node-hub",
+    relayPoll: { intervalMs: 5, timeoutMs: 200 },
+  });
+  const { peer } = await hub.add(legacy.connection);
+  await hub.manager.waitForInitialConnection(peer.hostId);
+  assert.equal(peer.shareOrigins, undefined);
+  const reply = await hub.rpc.dispatch(
+    methods.enableRelay,
+    { args: { peerId: peer.peerId } },
+    pairingAuth,
+  );
+  assert.ok(reply.ok, JSON.stringify(reply));
+  const result = remotePeerEnableRelayResultSchema.parse(reply.value);
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /needs an update/u);
+  assert.equal(relaySetCalls, 0);
+});
+
 it("uses only advertised or configured addresses for HTTP peer overrides", async (t) => {
   const advertised = () => `http://alternate.example.test:${new URL(b.connection.origin).port}`;
   const b = await pairingNode(t, "B", {

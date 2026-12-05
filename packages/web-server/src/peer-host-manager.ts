@@ -815,6 +815,8 @@ export class PeerHostManager {
     try {
       if (!client.record.enabled || client.state !== "connected")
         throw new Error("Remote peer is not connected");
+      if (client.manifest?.shareOrigins === undefined)
+        throw new Error("Remote peer needs an update to advertise Relay addresses automatically.");
       await client.enableRemoteRelay(operation);
       for (;;) {
         operation.throwIfAborted();

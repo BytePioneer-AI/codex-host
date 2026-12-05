@@ -529,15 +529,18 @@ export function SyncMeshModal({
   onOpenShareTab: () => void;
   t: Translate;
 }): ReactNode {
-  const [peerOverrides, setPeerOverrides] = useState<ReadonlyMap<string, RemotePeerSummaryWithSsh>>(
-    () => new Map(),
-  );
+  const [peerOverrides, setPeerOverrides] = useState<
+    ReadonlyMap<string, { peer: RemotePeerSummaryWithSsh; replaced: RemotePeerSummaryWithSsh }>
+  >(() => new Map());
 
   const effectivePeers = useMemo(
     () =>
       peerOverrides.size === 0
         ? peers
-        : peers.map((peer) => peerOverrides.get(peer.peerId) ?? peer),
+        : peers.map((peer) => {
+            const override = peerOverrides.get(peer.peerId);
+            return override !== undefined && override.replaced === peer ? override.peer : peer;
+          }),
     [peerOverrides, peers],
   );
   const enabledPeers = useMemo(
@@ -672,7 +675,7 @@ export function SyncMeshModal({
   };
 
   const handleReset = (): void => {
-    if (syncing) return;
+    if (syncing || isRelayBusy) return;
     clearStaleReport();
     setIncludeSelf(hasSelfShare);
     setSelectedSelfOrigin(undefined);
@@ -686,7 +689,12 @@ export function SyncMeshModal({
   const handlePeerModeChange = (peerId: string, mode: RemotePeerBroadcastMode): void => {
     if (syncing) return;
     clearStaleReport();
-    setSelectedPeerModes((current) => new Map(current).set(peerId, mode));
+    setSelectedPeerModes((current) => {
+      const next = new Map(current);
+      if (mode === "address") next.delete(peerId);
+      else next.set(peerId, mode);
+      return next;
+    });
   };
 
   const handlePeerOriginChange = (peerId: string, origin: string): void => {
@@ -715,7 +723,10 @@ export function SyncMeshModal({
         );
         return;
       }
-      setPeerOverrides((current) => new Map(current).set(peer.peerId, result.peer));
+      const rawPeer = peers.find((item) => item.peerId === peer.peerId) ?? peer;
+      setPeerOverrides((current) =>
+        new Map(current).set(peer.peerId, { peer: result.peer, replaced: rawPeer }),
+      );
       onPeerUpdated?.(result.peer);
       const nextOrigin = result.relayOrigin ?? result.peer.shareOrigins?.[0]?.origin;
       if (nextOrigin !== undefined) {
@@ -770,6 +781,7 @@ export function SyncMeshModal({
       });
       setReport(result);
       setDetailsExpanded(summarizePairingReport(result).tone === "error");
+      setPeerOverrides(new Map());
       await onSynced(result);
     } catch (cause) {
       setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
@@ -848,7 +860,7 @@ export function SyncMeshModal({
             onSelectAll={handleSelectAll}
             onReset={handleReset}
             canSelectAll={!allReadySelected && readyPeers.length > 0}
-            canReset={isCustomized && readyPeers.length > 0}
+            canReset={!isRelayBusy && isCustomized && readyPeers.length > 0}
             disabled={syncing}
             t={t}
           />

@@ -2809,6 +2809,21 @@
   height: 10px;
 }
 
+.syncOverflowStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  border-top: 1px dashed var(--dsw-alias-border-l2);
+}
+
+.syncOverflowPill {
+  position: static;
+  transform: none;
+  max-width: 168px;
+}
+
 /* Compact post-sync result bar & expandable drawer */
 .syncResultCard {
   display: flex;
@@ -3225,6 +3240,10 @@
 
   .syncTopologyFooter {
     padding: 0 10px 7px;
+  }
+
+  .syncOverflowStrip {
+    padding: 6px 10px 4px;
   }
 
   .syncTopologyStatus {

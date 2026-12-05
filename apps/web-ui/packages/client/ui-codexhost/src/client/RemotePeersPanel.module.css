@@ -1419,7 +1419,6 @@
 }
 
 .inlineLinkButton:focus-visible,
-.selfOriginSelect:focus-visible,
 .reportDismissButton:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
@@ -1484,74 +1483,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-}
-
-.selfOriginSelect {
-  -webkit-appearance: none;
-  appearance: none;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  height: 32px;
-  padding: 0 30px 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background-color: var(--dsw-alias-bg-layer-1);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 9px center;
-  background-size: 14px 14px;
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 12%),
-    0 1px 2px 0 rgb(0 0 0 / 5%);
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.selfOriginSelect:hover:not(:disabled) {
-  background-color: color-mix(
-    in srgb,
-    var(--dsw-alias-label-primary) 2.5%,
-    var(--dsw-alias-bg-layer-1)
-  );
-  box-shadow:
-    0 0 0 0.5px rgb(0 0 0 / 20%),
-    0 1px 3px 0 rgb(0 0 0 / 7%);
-}
-
-:global(body[data-ds-dark-theme]) .selfOriginSelect {
-  background-color: color-mix(
-    in srgb,
-    var(--dsw-alias-label-primary) 4.5%,
-    var(--dsw-alias-bg-base)
-  );
-  box-shadow:
-    0 0 0 0.5px rgb(255 255 255 / 14%),
-    0 1px 2px 0 rgb(0 0 0 / 32%);
-}
-
-:global(body[data-ds-dark-theme]) .selfOriginSelect:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--dsw-alias-bg-base));
-  box-shadow:
-    0 0 0 0.5px rgb(255 255 255 / 22%),
-    0 1px 3px 0 rgb(0 0 0 / 38%);
-}
-
-.selfOriginSelect option {
-  background-color: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-}
-
-.selfOriginSelect:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .meshInlineBlock {
@@ -1623,10 +1554,6 @@
 .meshHostAddress {
   margin: 0 6px 0 28px;
   min-width: 0;
-}
-
-.meshHostAddress .selfOriginSelect {
-  height: 28px;
 }
 
 .meshHostAddress .selfOriginHost {
@@ -3029,11 +2956,6 @@
   gap: 5px;
   padding-left: 15px;
   min-width: 0;
-}
-
-.syncConfigDetail .selfOriginSelect {
-  height: 29px;
-  font-size: 12px;
 }
 
 .syncConfigMuted {

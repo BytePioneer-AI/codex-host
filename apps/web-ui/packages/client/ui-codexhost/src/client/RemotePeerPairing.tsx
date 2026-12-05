@@ -1,6 +1,11 @@
 /** Mutual pairing helpers, result feedback banner, and one-click mesh sync modal. */
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, IconLoadingOutlineRegular, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  IconLoadingOutlineRegular,
+  Modal,
+  SelectField,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   resolveRemotePeerColor,
@@ -239,21 +244,19 @@ function ShareOriginPicker({
           {label}
         </label>
       )}
-      <select
+      <SelectField
         id={selectId}
-        aria-label={label === undefined ? t("remotePeers.syncMesh.broadcastAddress") : undefined}
-        title={active.origin}
-        className={css.selfOriginSelect}
+        size="sm"
+        ariaLabel={label === undefined ? t("remotePeers.syncMesh.broadcastAddress") : undefined}
         value={active.origin}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {origins.map((item) => (
-          <option key={item.origin} value={item.origin}>
-            {`${t(shareOriginKindLabel(item))} · ${item.hostLabel}`}
-          </option>
-        ))}
-      </select>
+        options={origins.map((item) => ({
+          value: item.origin,
+          label: t(shareOriginKindLabel(item)),
+          description: item.hostLabel,
+        }))}
+        onChange={onChange}
+      />
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   IconSearchOutlineRegular,
   IconWarningOutlineRegular,
   RemotePluginIcon,
+  SelectField,
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { importApi, type ImportCandidate, type ImportSource } from "./api.ts";
@@ -295,25 +296,27 @@ export function ImportPage({ openSession, t }: ImportPageProps): ReactNode {
         )}
         {active !== null && (
           <div className={css.footer}>
-            <label className={css.pageSize}>
-              {t("pageSize")}
-              <select
-                className={css.select}
-                aria-label={t("pageSize")}
-                value={pageSize}
+            <div className={css.pageSize}>
+              <span>{t("pageSize")}</span>
+              <SelectField
+                size="sm"
+                side="top"
+                align="start"
+                className={css.pageSizeSelect}
+                menuClassName={css.pageSizeMenu}
+                ariaLabel={t("pageSize")}
+                value={String(pageSize)}
                 disabled={busy !== null}
-                onChange={(event) => {
+                options={[20, 50, 100].map((size) => ({
+                  value: String(size),
+                  label: String(size),
+                }))}
+                onChange={(next) => {
                   resetList();
-                  setPageSize(Number(event.target.value));
+                  setPageSize(Number(next));
                 }}
-              >
-                {[20, 50, 100].map((size) => (
-                  <option key={size} value={size}>
-                    {size}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </div>
             <div className={css.pager}>
               {items !== null && (
                 <span className={css.range}>

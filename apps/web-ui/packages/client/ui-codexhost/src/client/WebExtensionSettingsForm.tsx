@@ -6,7 +6,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@codexhost/shared-contracts";
-import { Button, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, SelectField, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   hostExtensionsApi,
   isHostExtensionRevisionConflictError,
@@ -411,18 +411,18 @@ export function WebExtensionSettingsForm({
                   )}
 
                   {field.type === "select" && (
-                    <select
+                    <SelectField
                       id={controlId}
                       className={css.settingSelect}
+                      size="sm"
+                      align="end"
                       value={String(values[field.key] ?? "")}
-                      onChange={(event) => updateField(field.key, event.currentTarget.value)}
-                    >
-                      {field.options.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {resolveLocalizedExtensionText(option.label, locale)}
-                        </option>
-                      ))}
-                    </select>
+                      options={field.options.map((option) => ({
+                        value: option.value,
+                        label: resolveLocalizedExtensionText(option.label, locale),
+                      }))}
+                      onChange={(next) => updateField(field.key, next)}
+                    />
                   )}
                 </div>
               </div>

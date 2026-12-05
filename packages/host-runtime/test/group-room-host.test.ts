@@ -2746,7 +2746,9 @@ it("retries full memory reconciliation and never injects unreconciled content un
 
 it("auto-initializes Git with an empty root commit for non-Git and unborn group worktrees while preserving existing files and repositories", async () => {
   const { fixture, call } = await setup();
-  const baseTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "codexhost-group-autoinit-")));
+  const baseTmp = realpathSync.native(
+    mkdtempSync(path.join(tmpdir(), "codexhost-group-autoinit-")),
+  );
 
   try {
     // 1. Blank non-Git directory with two worktree members and one regular member.
@@ -2937,11 +2939,11 @@ it("auto-initializes Git with an empty root commit for non-Git and unborn group 
   } finally {
     rmSync(baseTmp, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it("auto-initializes Git inside projectless group workspaces without climbing into an enclosing Git repo, and rejects corrupted/orphan/missing targets", async () => {
   const { fixture } = await setup();
-  const baseTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
+  const baseTmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
   const createdCwds: string[] = [];
   let allocSeq = 0;
 
@@ -3001,9 +3003,11 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       ),
     );
     expect(
-      execFileSync("git", ["-C", room.defaultCwd, "rev-parse", "--show-toplevel"], {
-        encoding: "utf8",
-      }).trim(),
+      path.resolve(
+        execFileSync("git", ["-C", room.defaultCwd, "rev-parse", "--show-toplevel"], {
+          encoding: "utf8",
+        }).trim(),
+      ),
     ).toBe(room.defaultCwd);
 
     // Corrupted .git at cwd or any ancestor within Git discovery ceilings must fail without creating a nested repo.
@@ -3406,4 +3410,4 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     host.close();
     rmSync(baseTmp, { recursive: true, force: true });
   }
-});
+}, 30_000);

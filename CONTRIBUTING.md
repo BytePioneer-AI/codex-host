@@ -19,7 +19,7 @@ Bug 尽可能包含：
 
 - 目标分支使用 `main`。标题建议采用 `fix(scope): ...`、`feat(scope): ...`、`docs: ...` 等格式。
 - 描述目的、关联 Issue（没有可写 `N/A`）、实现范围和实际执行的验证。不要仅写“测试通过”。
-- 遵循 [AGENTS.md](AGENTS.md) 和[领域术语表](docs/project/领域术语表.md)：保留 Harness 原生语义，遵守 Rust / TypeScript 所有权和包边界。
+- 遵循 [AGENTS.md](AGENTS.md)、[DESIGN.md](DESIGN.md)（涉及界面改动时）和[领域术语表](docs/project/领域术语表.md)：保留 Harness 原生语义，遵守 Rust / TypeScript 所有权和包边界。
 - 根据风险选择定向测试。行为变更应有相关验证，低风险文档、注释修改不要求机械地新增测试。
 - 涉及 Desktop、Renderer 或真实 Harness 的变化，分别记录自动测试和实机结果，并说明版本、平台和未验证部分。
 - 涉及可见 UI 变化的 PR，必须在 PR 描述的 `UI Demo` 区块附带脱敏演示图（截图、GIF 或短录屏），展示关键界面状态或改动前后对比；仅修改 UI 目录下的纯逻辑重构且无视觉变化时，注明 `No visual changes: <原因>` 即可。

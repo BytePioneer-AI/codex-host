@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
 import { classifyCreateRequestRoute } from "./app-server-host.js";
 import {
+  clientThreadTreeSchema,
   threadOwnershipListResultSchema,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
@@ -136,8 +137,10 @@ export class SharedThreadBridge {
   start(publish: (message: JsonObject) => void): void {
     this.#publish = publish;
     const discover = (): void => {
-      if (this.#peer) this.#watchSections(this.#peer);
-      else void this.#connect().catch(this.options.diagnose);
+      if (this.#peer) {
+        this.#watchSections(this.#peer);
+        this.#startTree(this.#peer);
+      } else void this.#connect().catch(this.options.diagnose);
     };
     discover();
     this.#timer = setInterval(discover, 3_000);
@@ -287,7 +290,7 @@ export class SharedThreadBridge {
   }
 
   #startTree(peer: SharedThreadPeer): void {
-    if (!this.#treeListener || this.#treeAttempt?.peer === peer) return;
+    if (this.#peer !== peer || !this.#treeListener || this.#treeAttempt?.peer === peer) return;
     const attempt: { peer: SharedThreadPeer; id?: string; revision?: number } = { peer };
     this.#treeAttempt = attempt;
     void peer
@@ -303,6 +306,7 @@ export class SharedThreadBridge {
         return response;
       })
       .then((response) => {
+        if (object(response.error) && response.error.code === -32601) return;
         const result = threadTreeWatchResultSchema.parse(response.result);
         if (this.#treeAttempt !== attempt) {
           return peer.request(THREAD_TREE_UNWATCH_METHOD, {
@@ -313,7 +317,9 @@ export class SharedThreadBridge {
         this.#acceptTree(attempt, result.snapshot);
       })
       .catch((error: unknown) => {
-        if (this.#treeAttempt === attempt) this.#diagnoseTree(error);
+        if (this.#treeAttempt !== attempt) return;
+        this.#treeAttempt = undefined;
+        this.#diagnoseTree(error);
       });
   }
 
@@ -548,6 +554,25 @@ export class SharedThreadBridge {
       this.options.diagnose(error);
       return [];
     }
+  }
+
+  async treeParents(): Promise<Record<string, string> | undefined> {
+    const peer = await this.#connect();
+    if (!peer) {
+      if (!this.#peerMayExist && !this.options.delegateCreates) return undefined;
+      throw new Error("Shared Thread Host is disconnected");
+    }
+    const reply = await peer.request("codexhost/thread/tree/read", {});
+    if (reply.error !== undefined) {
+      throw new Error(
+        object(reply.error)
+          ? String(reply.error.message ?? "Shared Thread tree read failed")
+          : "Shared Thread tree read failed",
+      );
+    }
+    const parsed = clientThreadTreeSchema.safeParse(reply.result);
+    if (!parsed.success) throw new Error("Invalid shared Thread tree reply");
+    return parsed.data.parents;
   }
 
   async placements(requireComplete = false): Promise<StoredSectionPlacementV1[]> {

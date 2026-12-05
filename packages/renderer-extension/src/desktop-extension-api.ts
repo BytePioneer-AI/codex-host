@@ -4,7 +4,11 @@ import type {
   DesktopThreadUnreadSnapshot,
   ThreadTreeSnapshot,
 } from "@codexhost/shared-contracts";
-import { hostThreadIdSchema, THREAD_TREE_MAX_NODES } from "@codexhost/shared-contracts";
+import {
+  isDesktopSshHostId,
+  hostThreadIdSchema,
+  THREAD_TREE_MAX_NODES,
+} from "@codexhost/shared-contracts";
 import type { SidebarAgentIconRow } from "./renderer-sidebar-agent-icons.js";
 import type { RendererSettingsIconName } from "./settings/icons.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
@@ -66,12 +70,15 @@ export interface DesktopExtensionBridge {
   ready(): boolean;
   sidebar: { rows(): readonly ObservableSidebarRow[]; observe(onChange: () => void): () => void };
   watchTree: WatchTree;
+  watchHostTree?: NonNullable<DesktopExtensionApiV1["threads"]["watchHostTree"]>;
   watchUnread?(
     threadIds: readonly string[],
     receive: (snapshot: DesktopThreadUnreadSnapshot) => void,
+    hostId?: string,
   ): () => void;
-  describe(harnessId: string): { name: string; icon?: string } | undefined;
-  openThread(id: string, signal: AbortSignal): Promise<void>;
+  onHarnessChange?(listener: (hostId: string) => void): () => void;
+  describe(harnessId: string, hostId?: string): { name: string; icon?: string } | undefined;
+  openThread(id: string, signal: AbortSignal, hostId?: string): Promise<void>;
   readAsset?(id: string, relativePath: string): Promise<{ mimeType: string; dataUrl: string }>;
   getSettings?(id: string): Promise<Record<string, unknown>>;
   setSettings?(id: string, values: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -95,6 +102,7 @@ export function cloneStorageValues(values: Record<string, unknown>): Record<stri
 /** Renderer-page relay: there is one Host subscription for all enabled extensions. */
 export function createDesktopTreeRelay(watch: WatchTree) {
   const subscribers = new Set<ReceiveTree>();
+  const invalidate = new Set<() => void>();
   let close: (() => void) | undefined;
   let latest: ThreadTreeSnapshot | undefined;
   let generation = 0;
@@ -127,8 +135,19 @@ export function createDesktopTreeRelay(watch: WatchTree) {
         if (!subscribers.size) disconnect();
       };
     },
+    subscribeScoped(receive: (value: ThreadTreeSnapshot | null) => void) {
+      const stop = this.subscribe((snapshot) => receive(snapshot));
+      const clear = () => receive(null);
+      invalidate.add(clear);
+      return () => {
+        invalidate.delete(clear);
+        stop();
+      };
+    },
     reconnect() {
+      const stale = latest !== undefined;
       disconnect();
+      if (stale) for (const clear of [...invalidate]) clear();
       if (subscribers.size) connect();
     },
   };
@@ -153,6 +172,34 @@ export async function openLocalExtensionThread(
   await navigate(id, signal);
 }
 
+function checkedHost(host: string | undefined) {
+  if (host !== undefined && host !== "local" && !isDesktopSshHostId(host))
+    throw new Error("Unknown Desktop Host");
+  return host;
+}
+
+export async function openSshExtensionThread<
+  T extends { hasDesktopThread?(id: string): Promise<boolean> },
+>(
+  id: string,
+  host: string,
+  signal: AbortSignal,
+  resolve: (host: string) => T | null,
+  navigate: (
+    id: string,
+    host: string,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<void>,
+) {
+  signal.throwIfAborted();
+  const client = resolve(host);
+  if (!id.trim() || !client || !(await client.hasDesktopThread?.(id)) || resolve(host) !== client)
+    throw new Error("Unknown or disconnected SSH Thread");
+  signal.throwIfAborted();
+  await navigate(id, host, signal, () => resolve(host) === client);
+}
+
 export function createDesktopExtensionApi(
   id: string,
   bridge: DesktopExtensionBridge,
@@ -160,7 +207,7 @@ export function createDesktopExtensionApi(
   hooks: DesktopExtensionApiHostHooks = {},
 ) {
   const abort = new AbortController();
-  const navigation = new AbortController();
+  let navigation = new AbortController();
   const teardowns = new Set<() => void>();
   const nodes = new Set<Element>();
   const marked = new Map<Element, Map<string, string | null>>();
@@ -206,9 +253,18 @@ export function createDesktopExtensionApi(
       throw new Error("Invalid Desktop extension marker name");
     return `data-cx-${id}-${name}`;
   };
+  const scopedHost = (host: string | undefined) => {
+    const checked = checkedHost(host);
+    if (checked && checked !== "local" && !bridge.watchHostTree)
+      throw new Error("Host-scoped Desktop operations are unavailable");
+    return checked;
+  };
   const api: DesktopExtensionRuntimeApiV1 = {
     id,
     apiVersion: 1,
+    ...(bridge.watchHostTree
+      ? { capabilities: Object.freeze({ hostScopedThreads: true as const }) }
+      : {}),
     signal: abort.signal,
     sidebar: {
       observeRows(callback) {
@@ -253,11 +309,22 @@ export function createDesktopExtensionApi(
         guard();
         return track(bridge.watchTree((snapshot) => delivery(callback, snapshot)));
       },
+      ...(bridge.watchHostTree
+        ? {
+            watchHostTree(host: string, cb: (value: ThreadTreeSnapshot | null) => void) {
+              guard();
+              if (typeof host !== "string") throw new Error("Expected a Desktop Host");
+              scopedHost(host);
+              return track(bridge.watchHostTree!(host, (tree) => delivery(cb, tree)));
+            },
+          }
+        : {}),
       ...(bridge.watchUnread
         ? {
             watchUnread(
               threadIds: readonly string[],
               callback: (snapshot: DesktopThreadUnreadSnapshot) => void,
+              options?: { hostId?: string },
             ) {
               guard();
               if (
@@ -267,8 +334,10 @@ export function createDesktopExtensionApi(
               )
                 throw new Error("Invalid Desktop unread Thread ids");
               return track(
-                bridge.watchUnread!([...new Set(threadIds)], (snapshot) =>
-                  delivery(callback, Object.freeze({ ...snapshot })),
+                bridge.watchUnread!(
+                  [...new Set(threadIds)],
+                  (snapshot) => delivery(callback, Object.freeze({ ...snapshot })),
+                  scopedHost(options?.hostId),
                 ),
               );
             },
@@ -276,15 +345,26 @@ export function createDesktopExtensionApi(
         : {}),
     },
     navigate: {
-      async openThread(threadId) {
+      async openThread(threadId, options) {
         guard();
-        await bridge.openThread(threadId, navigation.signal);
+        const host = scopedHost(options?.hostId);
+        navigation.abort();
+        navigation = new AbortController();
+        await bridge.openThread(threadId, navigation.signal, host);
       },
     },
     harnesses: {
-      describe(harnessId) {
+      ...(bridge.onHarnessChange
+        ? {
+            onChange(listener: (host: string) => void) {
+              guard();
+              return track(bridge.onHarnessChange!((host) => delivery(listener, host)));
+            },
+          }
+        : {}),
+      describe(harnessId, options) {
         guard();
-        return bridge.describe(harnessId);
+        return bridge.describe(harnessId, scopedHost(options?.hostId));
       },
     },
     dom: {

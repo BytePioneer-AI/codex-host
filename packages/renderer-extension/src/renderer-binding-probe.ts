@@ -155,7 +155,12 @@ import {
   observeRemoteSidebarClosures,
 } from "./remote-sidebar-history.js";
 import { openCodexSchedules, openCodexThread } from "./codex-schedule-navigation.js";
-import { createDesktopTreeRelay, openLocalExtensionThread } from "./desktop-extension-api.js";
+import { createSshTreeWatches } from "./ssh-tree-watches.js";
+import {
+  createDesktopTreeRelay,
+  openLocalExtensionThread,
+  openSshExtensionThread,
+} from "./desktop-extension-api.js";
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 import { createDesktopExtensionWidgetHost } from "./desktop-extension-widget-host.js";
 import { openRendererThread } from "./renderer-fork-control.js";
@@ -983,22 +988,7 @@ export function installRendererBindingProbe(
       );
     },
     getClient: (hostId) => modelClientForHost(hostId),
-    getPlugins: (hostId) => {
-      if (hostId === "durable") return undefined;
-      const state = hostHarnessAvailabilityState(hostId);
-      const client = modelClientForHost(hostId);
-      // Sidebar ownership is enough to discover this Host's artwork; opening a Composer
-      // must not be required. Keep directory requests deduplicated and client-scoped.
-      if (
-        client &&
-        (state.directoryClient !== client || (!state.plugins && !state.directoryError))
-      ) {
-        void refreshHarnessAvailabilityForHost(hostId);
-      }
-      return state.directoryClient === client
-        ? state.plugins?.map((plugin) => pluginForHost(hostId, plugin.id) ?? plugin)
-        : undefined;
-    },
+    getPlugins: sidebarPluginsForHost,
     getLocalAgent: localAgentForSidebarThread,
   });
   const stopSidebarClosures = observeRemoteSidebarClosures(
@@ -1130,6 +1120,10 @@ export function installRendererBindingProbe(
     retryTimer: null,
     retryAttempt: 0,
   });
+  const harnessChangeListeners = new Set<(host: string) => void>();
+  function presentationChanged(host: string) {
+    for (const fn of harnessChangeListeners) fn(host);
+  }
   const harnessAvailabilityByHost = new Map<string, HostHarnessAvailabilityState>();
   const codexAccountLoads = new WeakMap<RendererCodexAccountState, Promise<void>>();
   const hostHarnessAvailabilityState = (hostId: string): HostHarnessAvailabilityState => {
@@ -1140,6 +1134,19 @@ export function installRendererBindingProbe(
     }
     return state;
   };
+  function sidebarPluginsForHost(hostId: string) {
+    if (hostId === "durable") return undefined;
+    const state = hostHarnessAvailabilityState(hostId);
+    const client = modelClientForHost(hostId);
+    // Sidebar ownership is enough to discover this Host's artwork; opening a Composer
+    // must not be required. Keep directory requests deduplicated and client-scoped.
+    if (client && (state.directoryClient !== client || (!state.plugins && !state.directoryError))) {
+      void refreshHarnessAvailabilityForHost(hostId);
+    }
+    return state.directoryClient === client
+      ? state.plugins?.map((plugin) => pluginForHost(hostId, plugin.id) ?? plugin)
+      : undefined;
+  }
   function pluginForHost(hostId: string, agent: string): HarnessPluginDescriptor | undefined {
     const plugin = hostHarnessAvailabilityState(hostId).plugins?.find(({ id }) => id === agent);
     const reference =
@@ -3133,11 +3140,13 @@ export function installRendererBindingProbe(
       return state.request.promise;
     }
     if (state.directoryClient !== client) {
+      const previouslyLoaded = !!state.plugins;
       state.plugins = null;
       state.availability = {};
       state.errors = {};
       state.webUi = {};
       state.directoryClient = client;
+      if (previouslyLoaded) presentationChanged(hostId);
       if (state.directoryError) {
         delete state.directoryError;
         publishConnectionStatus();
@@ -3156,10 +3165,22 @@ export function installRendererBindingProbe(
             modelClientForHost(hostId) !== client
           )
             return;
+          const previous = state.plugins;
           state.plugins = plugins.filter(
             ({ id, kind }) =>
               kind !== "usage" && (!options.enabledAgents || options.enabledAgents.includes(id)),
           );
+          if (
+            !previous ||
+            previous.length !== state.plugins.length ||
+            state.plugins.some(
+              (v, i) =>
+                v.id !== previous[i]?.id ||
+                v.icon !== previous[i]?.icon ||
+                v.name !== previous[i]?.name,
+            )
+          )
+            presentationChanged(hostId);
           delete state.directoryError;
           state.availability = Object.fromEntries(
             state.plugins.map(({ id }) => [id, state.availability[id] ?? "checking"]),
@@ -4291,6 +4312,7 @@ export function installRendererBindingProbe(
       : null;
   });
 
+  const sshTreeWatches = createSshTreeWatches(modelClientForHost);
   const treeRelay = createDesktopTreeRelay(
     (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
   );
@@ -4299,24 +4321,54 @@ export function installRendererBindingProbe(
       !disposed && window.__codexhostRendererBindingProbeV1?.status().adapter.state === "ready",
     sidebar: sidebarDom,
     watchTree: treeRelay.subscribe,
-    watchUnread: createDesktopThreadUnreadWatcher(window),
-    describe: (id) => {
-      const plugin = pluginForHost("local", id);
+    watchHostTree: (host, receive) =>
+      host === "local"
+        ? treeRelay.subscribeScoped(receive)
+        : sshTreeWatches.subscribe(host, receive),
+    watchUnread: createDesktopThreadUnreadWatcher(
+      window,
+      undefined,
+      modelClientForHost,
+      sshTreeWatches.nodesFor,
+    ),
+    onHarnessChange(listener) {
+      harnessChangeListeners.add(listener);
+      return () => {
+        harnessChangeListeners.delete(listener);
+      };
+    },
+    describe: (id, host = "local") => {
+      if (host !== "local" && !modelClientForHost(host)) return undefined;
+      const plugin =
+        host === "local"
+          ? pluginForHost(host, id)
+          : sidebarPluginsForHost(host)?.find((p) => p.id === id);
       return plugin
         ? { name: plugin.name, ...(plugin.icon ? { icon: plugin.icon } : {}) }
         : id === "codex"
           ? { name: "Codex" }
           : undefined;
     },
-    openThread: (id, signal) =>
-      openLocalExtensionThread(
+    openThread: (id, signal, host = "local") => {
+      if (host !== "local") {
+        return openSshExtensionThread(
+          id,
+          host,
+          signal,
+          modelClientForHost,
+          (target, hostId, abort, isCurrent) =>
+            openCodexThread(target, abort, window, { hostId, isCurrent }),
+        );
+      }
+      return openLocalExtensionThread(
         id,
         signal,
         sidebarDom.rows(),
         async (threadId) =>
           (await modelClientForHost("local")?.hasDesktopThread?.(threadId)) === true,
         openCodexThread,
-      ),
+      );
+    },
     readAsset: async (id, path) => {
       const client = modelClientForHost("local");
       if (!client?.readHostExtensionAsset)
@@ -4490,6 +4542,7 @@ export function installRendererBindingProbe(
       disposed = true;
       widgets.dispose();
       unbindDesktopExtensions();
+      sshTreeWatches.dispose();
       pendingDefaultPreferences.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions.dispose();

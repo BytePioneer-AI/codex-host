@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
 import {
   createDesktopThreadUnreadWatcher,
@@ -7,14 +7,20 @@ import {
 } from "../src/codex-thread-unread.js";
 
 const cleanups: Array<() => void> = [];
+const sshHost = "remote-ssh:fixture";
 afterEach(() => {
+  vi.useRealTimers();
   for (const stop of cleanups.splice(0)) stop();
   document.body.replaceChildren();
 });
 
-function fixture() {
+function fixture(catalogShape: "map" | "query" = "map") {
   let ready = true;
   let identity = "first-account";
+  let executionHost = "ssh-config-one";
+  let configuredHost = executionHost;
+  let markerAccount = identity;
+  let markerHost = executionHost;
   let snapshot: Record<string, string[]> = {
     local: ["absent-child", "internal"],
     remote: ["read"],
@@ -23,6 +29,23 @@ function fixture() {
   const scopeListeners = new Set<() => void>();
   const state = {
     identityKey: () => identity,
+    isHostBacked: () => true,
+    executionHostKey: () => executionHost,
+    forHost(host: string) {
+      const account = identity;
+      const key = executionHost;
+      const current = () =>
+        ready &&
+        identity === account &&
+        markerAccount === account &&
+        executionHost === key &&
+        markerHost === key &&
+        Array.isArray(snapshot[host]);
+      return {
+        isReady: current,
+        has: (id: string) => (current() ? snapshot[host]?.includes(id) : undefined),
+      };
+    },
     isReady: () => ready,
     read: () => (ready ? snapshot : undefined),
     isUnread: (host: string, id: string) => snapshot[host]?.includes(id),
@@ -41,12 +64,27 @@ function fixture() {
     ],
     ["local:read", { summary: { conversationId: "read", hostId: "local", hasUnreadTurn: false } }],
   ]);
+  function projectCatalog() {
+    return {
+      keys: () => entries.keys(),
+      has: (key: string) => entries.has(key),
+      reference: (key: string) => {
+        const entry = entries.get(key);
+        return entry && { ...entry.summary };
+      },
+      get: (key: string) => {
+        const entry = entries.get(key);
+        return entry && { summary: { ...entry.summary } };
+      },
+    };
+  }
+  let byKey = catalogShape === "map" ? entries : projectCatalog();
   let liveUnread = new Map([
     ["local:internal", false],
     ["local:side-parent", true],
   ]);
   const get = (key: unknown, arg?: string) => {
-    if (key === catalog) return { byKey: entries };
+    if (key === catalog) return { byKey };
     if (key === markers)
       return new Map(Object.entries(snapshot).map(([host, ids]) => [host, new Set(ids)]));
     if (key === live) return liveUnread.get(arg ?? "") ?? false;
@@ -54,7 +92,7 @@ function fixture() {
   };
   // External native module boundary: mirrors Desktop's catalog/live-selector dispatch contract.
   interface NativeGet {
-    (key: typeof catalog): { byKey: typeof entries };
+    (key: typeof catalog): { byKey: typeof byKey };
     (key: typeof markers): Map<string, Set<string>>;
     (key: typeof live, id: string): boolean;
   }
@@ -101,7 +139,20 @@ function fixture() {
       urls: ["app://-/assets/loaded.js"],
     },
   } as unknown as Window;
-  const imported = async () => ({ state, arbitraryUnreadAlias: nativeUnread, nativeSummary });
+  const getExecutionHostKeys = vi.fn<() => Promise<Record<string, string>>>(async () => ({
+    [sshHost]: configuredHost,
+  }));
+  const appServices = {
+    executionHosts: () => {},
+    remoteConnections: () => {},
+    threadReadState: Object.assign(() => {}, { getExecutionHostKeys }),
+  };
+  const imported = async () => ({
+    state,
+    appServices,
+    arbitraryUnreadAlias: nativeUnread,
+    nativeSummary,
+  });
   const watch = createDesktopThreadUnreadWatcher(owner, imported);
   const received: DesktopThreadUnreadSnapshot[] = [];
   const stop = watch(["absent-child", "read", "internal", "side-parent"], (value) =>
@@ -109,19 +160,36 @@ function fixture() {
   );
   cleanups.push(stop);
   return {
+    reprojectCatalog() {
+      byKey = projectCatalog();
+      for (const refresh of [...scopeListeners]) refresh();
+    },
+    changeConfiguredHost(key: string) {
+      configuredHost = key;
+      for (const receive of [...stateListeners]) receive();
+    },
+    switchAccount() {
+      identity = "second-account";
+      for (const receive of [...stateListeners]) receive();
+    },
     received,
+    entries,
     owner,
     state,
     nativeUnread,
     nativeSummary,
     imported,
+    getExecutionHostKeys,
     watch,
     stop,
     stateListeners,
     scopeListeners,
-    change(saved: typeof snapshot, nextIdentity = identity) {
+    change(saved: typeof snapshot, nextIdentity = identity, nextExecutionHost = executionHost) {
       snapshot = saved;
       identity = nextIdentity;
+      executionHost = nextExecutionHost;
+      markerAccount = nextIdentity;
+      markerHost = nextExecutionHost;
       for (const receive of [...stateListeners]) receive();
       for (const refresh of [...scopeListeners]) refresh();
     },
@@ -190,4 +258,171 @@ it("does not attach native listeners after unloading during discovery or guess w
   await new Promise((resolve) => setTimeout(resolve));
   expect(f.stateListeners.size).toBe(0);
   expect(f.scopeListeners.size).toBe(0);
+});
+
+function sidebarEntry(hostId: string, hasUnreadTurn: boolean) {
+  return { summary: { conversationId: "read", hostId, hasUnreadTurn } };
+}
+
+it.each(["map", "query"] as const)(
+  "requires scoped markers and directory ownership (%s)",
+  async (shape) => {
+    vi.useFakeTimers();
+    const f = fixture(shape);
+    const connection = {};
+    const nodes = { read: {} };
+    const watch = createDesktopThreadUnreadWatcher(
+      f.owner,
+      f.imported,
+      () => connection,
+      () => nodes,
+    );
+    const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+    cleanups.push(watch(["read"], receive, sshHost));
+    f.change({ local: [], [sshHost]: ["read"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    expect(f.received.at(-1)?.read).toBe(false);
+
+    f.entries.set("local:read", sidebarEntry(sshHost, true));
+    f.change({ local: [] });
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    f.change({ local: [], [sshHost]: ["read"] });
+    expect(receive).toHaveBeenLastCalledWith({ read: true });
+    expect(f.received.at(-1)?.read).toBe(false);
+
+    f.switchAccount();
+    expect(receive).toHaveBeenLastCalledWith({ read: null });
+    // A replacement entry in the very same legacy Map is valid with new native markers.
+    f.entries.set("local:read", sidebarEntry(sshHost, false));
+    f.change({ local: [], [sshHost]: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receive).toHaveBeenLastCalledWith({ read: false });
+  },
+);
+
+it("rejects an unseen old-account snapshot across an inactive unread subscription", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  const stop = watch(["read"], receive, sshHost);
+  cleanups.push(stop);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+  stop();
+
+  f.change({ [sshHost]: ["read", "another"] });
+  f.switchAccount();
+  f.entries.set("local:read", sidebarEntry(sshHost, false));
+  f.reprojectCatalog();
+  receive.mockClear();
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive.mock.calls).toEqual([[{ read: null }]]);
+  f.change({ [sshHost]: [] });
+  expect(receive).toHaveBeenLastCalledWith({ read: false });
+});
+
+it("invalidates a retired native host before its key and markers are replaced", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  f.changeConfiguredHost("ssh-config-two");
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  await vi.advanceTimersByTimeAsync(0);
+  // The connection and thread ID can stay the same while the app's config has changed.
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  f.change({ [sshHost]: [] }, "first-account", "ssh-config-two");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: false });
+});
+
+it("discards late route verification and restores same-config markers when the new tree arrives", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  let connection: object | null = {};
+  let nodeConnection = connection;
+  let nodes: Record<string, unknown> = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    (_host, current) => (current === nodeConnection ? nodes : undefined),
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  connection = {};
+  let complete!: (keys: Record<string, string>) => void;
+  f.getExecutionHostKeys.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+
+  connection = {};
+  nodeConnection = connection;
+  nodes = { sibling: {} };
+  complete({ [sshHost]: "ssh-config-one" });
+  await vi.advanceTimersByTimeAsync(1000);
+  f.reprojectCatalog();
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  nodes = { read: {} };
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+
+  connection = null;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+});
+
+it("does not use unscoped native markers for SSH", async () => {
+  const f = fixture();
+  f.state.isHostBacked = () => false;
+  const connection = {};
+  const nodes = { read: {} };
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    () => nodes,
+  );
+  const receive = vi.fn<(value: DesktopThreadUnreadSnapshot) => void>();
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ local: [], [sshHost]: ["read"] });
+  cleanups.push(watch(["read"], receive, sshHost));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(receive.mock.calls).toEqual([[{ read: null }]]);
+  expect(f.getExecutionHostKeys).not.toHaveBeenCalled();
 });

@@ -1,9 +1,18 @@
 import { committedReactAncestors } from "@codexhost/desktop-control/renderer-bindings";
 import { loadCodexNativeServices } from "./codex-native-services.js";
+import {
+  SIDEBAR_THREAD_HOST_ID_ATTRIBUTE,
+  SIDEBAR_THREAD_ID_ATTRIBUTE,
+  SIDEBAR_THREAD_ROW_SELECTOR,
+} from "./renderer-sidebar-agent-icons.js";
 
 interface NativeNavigationBus {
   handlers: Map<string, unknown>;
-  dispatchHostMessage(message: { type: "navigate-to-route"; path: string }): void;
+  dispatchHostMessage(message: {
+    type: "navigate-to-route";
+    path: string;
+    state?: { preserveSidebarScroll: true };
+  }): void;
 }
 
 function isNavigationBus(value: unknown): value is NativeNavigationBus {
@@ -16,19 +25,37 @@ function isNavigationBus(value: unknown): value is NativeNavigationBus {
   );
 }
 
-/** Opens a local Thread through the same native route as the Desktop sidebar. */
+function localThreadNeedsScrollPreservation(ownerWindow: Window, threadId: string): boolean {
+  const sidebar = ownerWindow.document?.querySelector("[data-app-action-sidebar-scroll]");
+  if (!sidebar) return false;
+  return ![...sidebar.querySelectorAll<HTMLElement>(SIDEBAR_THREAD_ROW_SELECTOR)].some(
+    (row) =>
+      (row.getAttribute(SIDEBAR_THREAD_HOST_ID_ATTRIBUTE) || "local") === "local" &&
+      row.getAttribute(SIDEBAR_THREAD_ID_ATTRIBUTE)?.replace(/^local:/u, "") === threadId &&
+      row.getClientRects().length > 0,
+  );
+}
+
+/** Opens a Thread through the same native route as the Desktop sidebar. */
 export async function openCodexThread(
   threadId: string,
   signal: AbortSignal,
   ownerWindow: Window = window,
+  remote?: { hostId: string; isCurrent(): boolean },
 ): Promise<void> {
   signal.throwIfAborted();
   const bus = await loadCodexNativeServices(ownerWindow, isNavigationBus);
   signal.throwIfAborted();
   if (!bus) throw new Error("Codex navigation is unavailable");
+  if (remote && !remote.isCurrent()) throw new Error("SSH Host disconnected");
   bus.dispatchHostMessage({
     type: "navigate-to-route",
-    path: `/local/${encodeURIComponent(threadId)}`,
+    path:
+      `/local/${encodeURIComponent(threadId)}` +
+      (remote ? "?hostId=" + encodeURIComponent(remote.hostId) : ""),
+    ...(remote || localThreadNeedsScrollPreservation(ownerWindow, threadId)
+      ? { state: { preserveSidebarScroll: true } }
+      : {}),
   });
 }
 

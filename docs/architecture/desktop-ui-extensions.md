@@ -132,6 +132,10 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 - `packages/desktop-control` 的 `RendererDesktopExtensions` 扫描 `$CODEXHOST_DATA_DIR/host-extensions/`，仅注入已启用、声明了 `manifest.desktop` 且未发生槽位冲突的扩展；按 `(activationId, digest)` 做无重载热更新与回收，并将状态写入诊断文件。
 - 槽位：`sidebar.thread-badge`、`sidebar.thread-layout`、`appearance.theme` 同一时间只分配给一个扩展；冲突按 `enabled` 顺序判定，不影响该扩展的 `page`、`widget`、`web` 或 `backend` 能力。
 - 原语包括 `api.sidebar.observeRows`、`api.threads.watchTree`、`api.navigate.openThread`、`api.harnesses.describe`、`api.dom.mount`、`api.dom.mark` / `unmark`、`api.assets.readDataUrl`、`api.storage`、`api.backend.invoke`、`api.settings.registerPage`、`api.signal` 与 `api.track`。
+- `api.capabilities?.hostScopedThreads === true` 表示支持按 Host 操作。使用 SSH 树、远程跳转、Harness 查询或未读订阅前检查该能力，避免旧版 v1 宿主忽略 `hostId`。
+- Desktop 扩展可用可选接口 `api.threads.watchHostTree(hostId, callback)` 订阅已连接 SSH 主机的实时委派树。同一主机共享订阅。连接失效时回调收到 `null`，重连后以新快照替换旧关系。取消最后一个订阅会释放监听。SSH 监听器合并共享 Host 的父子关系和委派时间，并按当前置顶状态过滤。
+- Desktop 的 `navigate.openThread(id, {hostId})` 先在目标连接只读确认会话，再按原生路由打开。SSH 跳转及本机原生行隐藏或未挂载时保留侧栏滚动位置。校验失败或原连接换代会取消跳转。同一扩展连续选中多个会话时以最后一次导航为准。`harnesses.describe(id, {hostId})` 使用该连接的 Harness 目录，可选 `harnesses.onChange(cb)` 按主机通知名称或图标更新。
+- SSH 未读订阅 `threads.watchUnread(ids, cb, {hostId})` 使用当前账户已绑定的原生未读标记，并核对主机配置键和 `watchHostTree` 的当前会话树。主机归属、标记来源或原生接口无法确认时返回 `null`。同账户同配置重连后，在新连接的树确认会话时恢复标记。
 - `api.threads.watchTree(callback)` 订阅只读 `ThreadTreeSnapshot`。可选的 `delegations` 以 `parents` 中的子会话 ID 为键，提供委派记录中固定的毫秒时间戳 `createdAtMs`。时间戳不可用时，父子关系仍保留在 `parents`。超过 5,000 个节点的委派边按创建时间降序优先保留，同时间戳按子会话 ID 字典序排列，缺少时间戳的委派排在最后。共享 Host 只向显式请求该字段的订阅发送 `delegations`，以兼容严格校验快照的旧版前端 Host。
 - `api.threads.watchUnread?.(threadIds, callback)` 只读订阅当前 Desktop 身份下本地会话的原生未读标记，返回以会话 id 为键、值为 `true` / `false` / `null` 的完整快照。订阅后先推送 `null`，原生状态就绪后推送布尔值；`null` 不等于已读。无侧栏行的会话同样可订阅；原生内部子 Agent 返回 `false`。接口不写已读、不打开会话、不另存计数，不将状态加入共享 Host 会话树。返回函数或停用扩展会释放订阅；身份或 Host 变化后重新读取。旧宿主可能没有此方法，扩展应检查可用性。
 

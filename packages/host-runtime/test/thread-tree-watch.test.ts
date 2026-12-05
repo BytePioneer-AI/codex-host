@@ -12,6 +12,8 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
+import type { SharedThreadBridge } from "../src/shared-thread-bridge.js";
+import { ThreadTree } from "../src/thread-tree.js";
 import { ThreadTreeWatch, limitTreeEdges } from "../src/thread-tree-watch.js";
 
 it("detects native archives on a cold watch even when status arrived first", async () => {
@@ -821,6 +823,138 @@ it("keeps the cooldown when the official backend stops right after a failed requ
     watch.officialReady();
     await watch.readSnapshot();
     expect(requests.length).toBeGreaterThan(failedRequests);
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+const pinModes = ["ready", "retry", "unsubscribe"] as const;
+it.each(pinModes)("pushes shared edges after pin reads (%s)", async (mode) => {
+  vi.useFakeTimers();
+  const parentId = hostThreadIdSchema.parse("parent-thread");
+  const sharedChild = hostThreadIdSchema.parse("shared-child");
+  const pinnedChild = hostThreadIdSchema.parse("pinned-shared-child");
+  const claude = harnessIdSchema.parse("claude");
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  let ownerListener:
+    ((snapshot: ReturnType<typeof threadTreeSnapshotSchema.parse> | null) => void) | undefined;
+  const shared = {
+    options: { delegateCreates: true },
+    knowsTreeOwner: (id: string) => id === sharedChild || id === pinnedChild,
+    watchTree: (listener: typeof ownerListener) => {
+      ownerListener = listener;
+      return () => {
+        ownerListener = undefined;
+      };
+    },
+  } as unknown as SharedThreadBridge;
+  const readPins = vi.fn(async () => [pinnedChild]);
+  const transientError = new Error("native pin list temporarily unavailable");
+  if (mode !== "ready") readPins.mockRejectedValueOnce(transientError);
+  const tree = new ThreadTree({ listDelegations: async () => [] }, readPins);
+  const diagnose = vi.fn();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree,
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    shared,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => ({
+      result: { thread: { id, name: "Parent thread", status: { type: "idle" } } },
+    }),
+    send,
+    diagnose,
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const initial = threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].result);
+    expect(initial.snapshot.parents).toEqual({});
+
+    ownerListener?.(
+      threadTreeSnapshotSchema.parse({
+        revision: 1,
+        parents: { [sharedChild]: parentId, [pinnedChild]: parentId },
+        handoffs: {},
+        nodes: {
+          [sharedChild]: {
+            harnessId: claude,
+            title: "Shared subagent",
+            status: "running",
+            archived: false,
+          },
+          [pinnedChild]: {
+            harnessId: claude,
+            title: "Pinned child",
+            status: "idle",
+            archived: false,
+          },
+          [parentId]: {
+            harnessId: harnessIdSchema.parse("codex"),
+            status: "idle",
+            archived: false,
+          },
+        },
+        truncated: false,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    if (mode !== "ready") {
+      expect(diagnose).toHaveBeenCalledExactlyOnceWith(transientError);
+      expect(readPins).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      if (mode === "unsubscribe") watch.release(initial.subscriptionId);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(readPins).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (mode === "unsubscribe") {
+        expect(readPins).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledTimes(1);
+        return;
+      }
+    }
+    const update = send.mock.lastCall?.[0];
+    expect(update?.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
+    const snapshot = threadTreeWatchResultSchema.parse(update?.params).snapshot;
+    expect(snapshot.parents).toEqual({ [sharedChild]: parentId });
+    expect(snapshot.nodes[sharedChild]).toMatchObject({
+      harnessId: claude,
+      title: "Shared subagent",
+      status: "running",
+    });
+    expect(snapshot.nodes[pinnedChild]).toBeUndefined();
+    expect(snapshot.truncated).toBe(false);
+
+    // A truncated owner snapshot must keep truncated=true and refuse cache reuse for full tree reads.
+    ownerListener?.(
+      threadTreeSnapshotSchema.parse({
+        revision: 2,
+        parents: { [sharedChild]: parentId },
+        handoffs: {},
+        nodes: {
+          [sharedChild]: {
+            harnessId: claude,
+            title: "Shared subagent",
+            status: "running",
+            archived: false,
+          },
+          [parentId]: {
+            harnessId: harnessIdSchema.parse("codex"),
+            status: "idle",
+            archived: false,
+          },
+        },
+        truncated: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    const truncatedUpdate = send.mock.lastCall?.[0];
+    expect(truncatedUpdate?.method).toBe(THREAD_TREE_SNAPSHOT_METHOD);
+    expect(threadTreeWatchResultSchema.parse(truncatedUpdate?.params).snapshot.truncated).toBe(
+      true,
+    );
   } finally {
     watch.close();
     vi.useRealTimers();

@@ -294,7 +294,10 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
-  watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
+  watchThreadTree?(
+    receive: (snapshot: ThreadTreeSnapshot) => void,
+    failed?: (reason?: unknown) => void,
+  ): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
@@ -504,7 +507,10 @@ export function createRendererModelClient(
     return result;
   };
 
-  const watchThreadTree = (receive: (snapshot: ThreadTreeSnapshot) => void) => {
+  const watchThreadTree = (
+    receive: (snapshot: ThreadTreeSnapshot) => void,
+    failed?: (reason?: unknown) => void,
+  ) => {
     let closed = false;
     let subscriptionId: string | undefined;
     let revision = -1;
@@ -542,7 +548,13 @@ export function createRendererModelClient(
           revision = result.snapshot.revision;
           receive(result.snapshot);
         })
-        .catch(() => remove());
+        .catch((error: unknown) => {
+          if (!closed) {
+            if (failed) failed(error);
+            else remove();
+          }
+        });
+    else failed?.();
     return () => {
       if (closed) return;
       closed = true;

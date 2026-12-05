@@ -23,6 +23,8 @@ import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { ThreadTree } from "./thread-tree.js";
 
 const COALESCE_MS = 250;
+const PUSH_RETRY_BASE_MS = 1_000;
+const PUSH_RETRY_MAX_MS = 30_000;
 const INITIAL_READ_LIMIT = 32;
 const INITIAL_READ_CONCURRENCY = 4;
 const INITIAL_REPLY_BUDGET_MS = 200;
@@ -169,6 +171,8 @@ export class ThreadTreeWatch {
   #last: string | undefined;
   #pushInFlight = false;
   #dirty = false;
+  #pushRetryDelay = 0;
+  #watchGeneration = 0;
 
   constructor(
     private readonly options: {
@@ -338,6 +342,9 @@ export class ThreadTreeWatch {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#last = undefined;
+    this.#watchGeneration++;
+    this.#pushRetryDelay = 0;
+    this.#dirty = false;
   }
 
   close(): void {
@@ -369,8 +376,23 @@ export class ThreadTreeWatch {
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#pushInFlight = true;
-      void this.#push()
-        .catch(this.options.diagnose)
+      const generation = this.#watchGeneration;
+      void this.#push(generation)
+        .then(
+          () => {
+            if (generation === this.#watchGeneration) this.#pushRetryDelay = 0;
+          },
+          (error: unknown) => {
+            if (generation !== this.#watchGeneration) return;
+            const previousDelay = this.#pushRetryDelay;
+            this.#pushRetryDelay = previousDelay
+              ? Math.min(previousDelay * 2, PUSH_RETRY_MAX_MS)
+              : PUSH_RETRY_BASE_MS;
+            // An owner may emit the new tree only once.
+            this.#dirty = true;
+            if (!previousDelay) this.options.diagnose(error);
+          },
+        )
         .finally(() => {
           this.#pushInFlight = false;
           if (this.#dirty) {
@@ -378,17 +400,17 @@ export class ThreadTreeWatch {
             this.changed();
           }
         });
-    }, COALESCE_MS);
+    }, this.#pushRetryDelay || COALESCE_MS);
     this.#timer.unref();
   }
 
-  async #push(): Promise<void> {
+  async #push(generation: number): Promise<void> {
     const subscribers = [...this.#ready];
     if (!subscribers.length) return;
     const snapshot = await this.#snapshot(false);
+    if (generation !== this.#watchGeneration) return;
     const fingerprint = JSON.stringify({ ...snapshot, revision: 0 });
     if (fingerprint === this.#last) return;
-    this.#last = fingerprint;
     await Promise.all(
       subscribers
         .filter((id) => this.#subscriptions.has(id))
@@ -399,11 +421,13 @@ export class ThreadTreeWatch {
           }),
         ),
     );
+    if (generation === this.#watchGeneration) this.#last = fingerprint;
   }
 
   async #snapshot(initial: boolean, onDemand = false) {
+    const ownerTree = this.#owner;
     const [{ parents, delegations }, records, storedHandoffs] = await Promise.all([
-      this.options.tree.readWithDelegations(),
+      this.options.tree.readWithDelegations(ownerTree),
       this.options.repository.listSummaries(),
       this.options.repository.listThreadHandoffs?.() ?? Promise.resolve([]),
     ]);
@@ -413,7 +437,7 @@ export class ThreadTreeWatch {
       harnessId !== "codex" &&
       !external.has(id) &&
       !this.options.shared?.knowsTreeOwner(id) &&
-      !(this.#owner && Object.hasOwn(this.#owner.nodes, id));
+      !(ownerTree && Object.hasOwn(ownerTree.nodes, id));
     const handoffRecords: ThreadTreeHandoffEdgeInput[] = storedHandoffs.filter((entry) => {
       const target = String(entry.targetThreadId);
       const source = String(entry.handoff.sourceThreadId);
@@ -422,9 +446,9 @@ export class ThreadTreeWatch {
         !isDeletedExternalEndpoint(target, entry.handoff.targetHarnessId)
       );
     });
-    if (this.#owner?.handoffs) {
+    if (ownerTree?.handoffs) {
       const seen = new Set(handoffRecords.map((entry) => String(entry.targetThreadId)));
-      for (const [target, info] of Object.entries(this.#owner.handoffs)) {
+      for (const [target, info] of Object.entries(ownerTree.handoffs)) {
         if (seen.has(target)) continue;
         handoffRecords.push({
           targetThreadId: target,
@@ -476,20 +500,27 @@ export class ThreadTreeWatch {
         const record = external.get(id);
         const local = this.options.localStatus(id);
         const owner =
-          this.#owner && Object.hasOwn(this.#owner.nodes, id)
-            ? this.#owner.nodes[id as HostThreadId]
+          ownerTree && Object.hasOwn(ownerTree.nodes, id)
+            ? ownerTree.nodes[id as HostThreadId]
             : undefined;
         const shared =
           this.options.shared?.knowsTreeOwner(id) ||
           (record && this.options.shared?.options.delegateCreates && local === undefined);
         const observed = this.#official.get(id);
-        const title = record?.title || owner?.title || observed?.title;
+        const title =
+          record?.title ||
+          (shared ? owner?.title || observed?.title : observed?.title || owner?.title);
         const harnessId = record?.harnessId ?? owner?.harnessId ?? "codex";
+        const viewerStatus = local ?? (record ? "idle" : observed?.status);
         const status = shared
           ? (owner?.status ?? "unknown")
-          : waiting.has(id) || this.options.waiting(id)
+          : waiting.has(id) || this.options.waiting(id) || owner?.status === "waiting"
             ? "waiting"
-            : (local ?? (record ? "idle" : (observed?.status ?? "unknown")));
+            : owner?.status === "running"
+              ? "running"
+              : viewerStatus && viewerStatus !== "unknown"
+                ? viewerStatus
+                : (owner?.status ?? "unknown");
         const updatedAtMs =
           normalizeTimestampMs(record?.updatedAt) ?? owner?.updatedAtMs ?? observed?.updatedAtMs;
         return [
@@ -498,7 +529,10 @@ export class ThreadTreeWatch {
             harnessId,
             ...(title ? { title } : {}),
             status,
-            archived: record?.archived ?? (shared ? owner?.archived : observed?.archived) ?? false,
+            archived:
+              record?.archived ??
+              (shared ? owner?.archived : (observed?.archived ?? owner?.archived)) ??
+              false,
             ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
           },
         ];
@@ -510,7 +544,7 @@ export class ThreadTreeWatch {
       ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
       handoffs: bounded.handoffs,
       nodes,
-      truncated: bounded.truncated,
+      truncated: bounded.truncated || ownerTree?.truncated === true,
     };
   }
 

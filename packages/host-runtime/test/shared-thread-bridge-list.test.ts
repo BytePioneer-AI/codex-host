@@ -357,3 +357,32 @@ it("falls back to the legacy tree watch when an older owner rejects subscription
     bridge.close();
   }
 });
+
+it("retries a failed shared tree watch on the same peer and stops after unsubscribe", async () => {
+  vi.useFakeTimers();
+  const { peer } = fakePeer(0);
+  const snapshot = { revision: 1, parents: {}, nodes: {}, truncated: false };
+  const watch = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("owner temporarily unavailable"))
+    .mockResolvedValueOnce({ error: { code: -32603 } })
+    .mockResolvedValue({ result: { subscriptionId: "recovered", snapshot } });
+  const original = peer.request.bind(peer);
+  peer.request = async (method, params) =>
+    method === THREAD_TREE_WATCH_METHOD ? watch() : original(method, params);
+  const bridge = bridgeFor(peer);
+  try {
+    bridge.start(() => {});
+    const listener = vi.fn();
+    const stop = bridge.watchTree(listener);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(watch).toHaveBeenCalledTimes(3);
+    expect(listener).toHaveBeenLastCalledWith(snapshot);
+    stop();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(watch).toHaveBeenCalledTimes(3);
+  } finally {
+    bridge.close();
+    vi.useRealTimers();
+  }
+});

@@ -3027,7 +3027,9 @@ export class AppServerHost {
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
-        await this.#writer.json(await this.#threadTree.handle(request));
+        await this.#writer.json(
+          await this.#threadTree.handle(request, () => this.#sharedTreeParents()),
+        );
       });
       return;
     }
@@ -7816,6 +7818,17 @@ export class AppServerHost {
     unsubmittedPrewarm?: boolean;
   }): ExternalThread {
     return this.#externalRuntime.register(input);
+  }
+
+  async #sharedTreeParents(): Promise<Readonly<Record<string, string>> | undefined> {
+    const shared = this.#options.sharedThreads;
+    if (!shared) return undefined;
+    try {
+      return await shared.treeParents();
+    } catch (error) {
+      this.#diagnose(error);
+      throw error;
+    }
   }
 
   async #locateExternalThread(threadId: string): Promise<ExternalThreadLocation> {

@@ -409,19 +409,31 @@ export type DesktopThreadUnreadSnapshot = Readonly<Record<string, boolean | null
 export interface DesktopExtensionApiV1 {
   readonly id: string;
   readonly apiVersion: 1;
+  /** Explicit opt-in for the hostId options that older version-1 implementations ignore. */
+  readonly capabilities?: Readonly<{ hostScopedThreads: true }>;
   readonly signal: AbortSignal;
   sidebar: { observeRows(cb: (rows: readonly DesktopSidebarRow[]) => void): () => void };
   threads: {
     watchTree(cb: (tree: ThreadTreeSnapshot) => void): () => void;
+    /** Snapshot for a connected SSH Host; null invalidates the previous connection. */
+    watchHostTree?(hostId: string, cb: (tree: ThreadTreeSnapshot | null) => void): () => void;
     /** Read-only, client-scoped native unread markers, including Threads without a sidebar row.
      * Internal native subagent Threads are excluded. Older hosts may omit this method. */
     watchUnread?(
       threadIds: readonly string[],
       cb: (snapshot: DesktopThreadUnreadSnapshot) => void,
+      options?: { hostId?: string },
     ): () => void;
   };
-  navigate: { openThread(threadId: string): Promise<void> };
-  harnesses: { describe(harnessId: string): { name: string; icon?: string } | undefined };
+  navigate: { openThread(threadId: string, options?: { hostId?: string }): Promise<void> };
+  harnesses: {
+    /** Presentation metadata changed for this Host. */
+    onChange?(listener: (hostId: string) => void): () => void;
+    describe(
+      harnessId: string,
+      options?: { hostId?: string },
+    ): { name: string; icon?: string } | undefined;
+  };
   dom: {
     mount(
       node: Element,

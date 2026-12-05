@@ -1161,8 +1161,16 @@ export function GroupEditorModal({
               <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
             </div>
           ) : (
-            <div className={css.rosterList}>
+            <div
+              className={css.rosterList}
+              role={mode === "create" && leaderModeEnabled ? "radiogroup" : undefined}
+              aria-label={
+                mode === "create" && leaderModeEnabled ? t("editor.leaderMode") : undefined
+              }
+            >
               {selected.map((item) => {
+                const isLeader =
+                  mode === "create" && leaderModeEnabled && effectiveLeaderKey === item.key;
                 const accent = resolveAccentHex(item.roleAccent);
                 const harnessGroup =
                   item.kind === "harness" && item.harnessId
@@ -1186,7 +1194,11 @@ export function GroupEditorModal({
                 return (
                   <div
                     key={item.key}
-                    className={clsx(css.selectedCard, isCompactCard && css.selectedCardCompact)}
+                    className={clsx(
+                      css.selectedCard,
+                      isCompactCard && css.selectedCardCompact,
+                      isLeader && css.selectedCardLeader,
+                    )}
                     style={{ ["--member-accent" as string]: accent } as CSSProperties}
                   >
                     <div
@@ -1255,17 +1267,22 @@ export function GroupEditorModal({
                       {mode === "create" && leaderModeEnabled && (
                         <button
                           type="button"
-                          className={clsx(
-                            css.leaderPickBtn,
-                            effectiveLeaderKey === item.key && css.leaderPickBtnActive,
-                          )}
-                          aria-pressed={effectiveLeaderKey === item.key}
+                          role="radio"
+                          aria-checked={isLeader}
+                          className={clsx(css.leaderPickBtn, isLeader && css.leaderPickBtnActive)}
                           data-group-leader-pick={item.key}
                           onClick={() => setLeaderDraftKey(item.key)}
                         >
-                          {effectiveLeaderKey === item.key
-                            ? t("editor.leaderBadge")
-                            : t("editor.setAsLeader")}
+                          <span
+                            className={clsx(
+                              css.leaderRadioDot,
+                              isLeader && css.leaderRadioDotChecked,
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isLeader ? t("editor.leaderBadge") : t("editor.setAsLeader")}
+                          </span>
                         </button>
                       )}
 

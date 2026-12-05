@@ -769,6 +769,14 @@
   padding: 6px 8px 6px 10px;
 }
 
+.selectedCardLeader {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 28%,
+    var(--ge-card-hairline)
+  );
+}
+
 .selectedHead {
   display: flex;
   align-items: center;
@@ -846,8 +854,11 @@
 
 .leaderPickBtn {
   flex: none;
-  height: 22px;
-  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
   border-radius: 999px;
   border: 1px solid var(--ge-hairline);
   background: var(--ge-surface-control);
@@ -870,14 +881,41 @@
 }
 
 .leaderPickBtnActive {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
   color: var(--dsw-alias-state-business-primary);
 }
 
 .leaderPickBtnActive:hover {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
   color: var(--dsw-alias-state-business-primary);
+}
+
+.leaderRadioDot {
+  position: relative;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, currentColor 55%, transparent);
+  transition: border-color 130ms ease;
+}
+
+.leaderPickBtn:hover .leaderRadioDot {
+  border-color: currentColor;
+}
+
+.leaderRadioDotChecked {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.leaderRadioDotChecked::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary);
 }
 
 .removeBtn {

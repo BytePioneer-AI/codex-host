@@ -1175,6 +1175,12 @@ describe("GroupLiveObserver", () => {
     source.append(durable("turn/start", { turn: 1 }, 96_100));
     expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(true);
 
+    // Re-acquiring the consistent observer token captures the matching turnEpoch (1) so suppressGrace succeeds.
+    const refreshedToken = observer.getMemberStopToken("m-alice", "t-alice");
+    expect(refreshedToken?.turnKey).toMatch(/^\d+:1$/);
+    expect(refreshedToken?.turnEpoch).toBe(1);
+    expect(observer.suppressGrace("m-alice", refreshedToken!)).toBe(true);
+
     // Once that turn ends (or a second turn starts), preHistoryToken is no longer current.
     source.append(durable("turn/end", { turn: 1, reason: "completed" }, 96_200));
     expect(observer.isMemberStopTokenCurrent(preHistoryToken)).toBe(false);

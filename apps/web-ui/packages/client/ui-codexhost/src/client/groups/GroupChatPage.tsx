@@ -303,12 +303,14 @@ export function GroupChatPage({
           memberId: string,
           threadId: string,
           preCapturedToken?: GroupLiveStopToken | null,
+          expectedTurnKeyOverride?: string | null,
         ): void => {
           const roomAtStart = room.roomId;
           const stopGuard =
             preCapturedToken !== undefined
               ? preCapturedToken
               : liveObserver.getMemberStopToken(memberId, threadId);
+          const expectedTurnKey = stopGuard?.turnKey ?? expectedTurnKeyOverride ?? null;
           const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
           stoppingRequestSeqRef.current.set(memberId, reqSeq);
           stoppingThreadsRef.current.set(memberId, threadId);
@@ -326,11 +328,11 @@ export function GroupChatPage({
                 threadId as SessionId,
                 { source: "groupLivePreview" },
                 (ref) => {
-                  if (stopGuard?.turnKey) {
+                  if (expectedTurnKey !== null) {
                     const latestTurn = inspectSessionLatestTurn(ref);
                     if (
                       latestTurn !== null &&
-                      (latestTurn.closed || latestTurn.turnKey !== stopGuard.turnKey)
+                      (latestTurn.closed || latestTurn.turnKey !== expectedTurnKey)
                     ) {
                       return { ok: false as const };
                     }
@@ -460,12 +462,6 @@ export function GroupChatPage({
                 const capturedTurnKey =
                   target.stopToken?.turnKey ??
                   (probed !== null && !probed.closed ? probed.turnKey : null);
-                const effectiveToken: GroupLiveStopToken | null =
-                  target.stopToken !== null
-                    ? capturedTurnKey !== null && target.stopToken.turnKey === null
-                      ? { ...target.stopToken, turnKey: capturedTurnKey }
-                      : target.stopToken
-                    : null;
 
                 if (mountedRoomIdRef.current === roomAtStart) {
                   const currentTarget = latestLiveTargetsRef.current.find(
@@ -477,7 +473,28 @@ export function GroupChatPage({
                     currentTarget.member.threadId === target.threadId &&
                     (target.stopToken === null ||
                       liveObserver.isMemberStopTokenCurrent(target.stopToken));
-                  if (!stillSameTarget) {
+                  let effectiveToken = target.stopToken;
+                  let turnReplacedSinceProbe = false;
+                  if (
+                    stillSameTarget &&
+                    (target.stopToken === null || target.stopToken.turnKey === null)
+                  ) {
+                    const refreshedToken = liveObserver.getMemberStopToken(
+                      target.memberId,
+                      target.threadId,
+                    );
+                    if (
+                      capturedTurnKey !== null &&
+                      refreshedToken !== null &&
+                      refreshedToken.turnKey !== null &&
+                      refreshedToken.turnKey !== capturedTurnKey
+                    ) {
+                      turnReplacedSinceProbe = true;
+                    } else if (refreshedToken !== null) {
+                      effectiveToken = refreshedToken;
+                    }
+                  }
+                  if (!stillSameTarget || turnReplacedSinceProbe) {
                     setStoppingMemberIds((prev) => {
                       if (!prev.has(target.memberId)) return prev;
                       const next = new Set(prev);
@@ -486,7 +503,12 @@ export function GroupChatPage({
                     });
                     continue;
                   }
-                  handleStopMember(target.memberId, target.threadId, effectiveToken);
+                  handleStopMember(
+                    target.memberId,
+                    target.threadId,
+                    effectiveToken,
+                    capturedTurnKey,
+                  );
                 } else {
                   if (probedClosedAtClick) continue;
                   void sessions

@@ -74,6 +74,7 @@ export interface GitDiffViewLabels {
   readonly forceLoad?: string;
   readonly expandContext?: string;
   readonly addComment?: string;
+  readonly commentRangeHint?: string;
   readonly commentPlaceholder?: string;
   readonly sendToChat?: string;
   readonly cancel?: string;
@@ -101,6 +102,16 @@ export interface GitCommitGraphLabels {
   readonly loadingMore?: string;
   readonly loadingFiles?: string;
   readonly noFiles?: string;
+  readonly filesChanged?: (count: number) => string;
+  readonly mergeCommit?: string;
+  readonly copySha?: string;
+  readonly copiedSha?: string;
+  readonly relativeNow?: string;
+  readonly relativeMinutes?: (n: number) => string;
+  readonly relativeHours?: (n: number) => string;
+  readonly relativeDays?: (n: number) => string;
+  readonly relativeMonths?: (n: number) => string;
+  readonly relativeYears?: (n: number) => string;
 }
 
 export interface GitCommitGraphProps {

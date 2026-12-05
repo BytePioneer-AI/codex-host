@@ -23,7 +23,7 @@ import type {
 } from "./git-types.ts";
 import css from "./GitCommitGraph.module.css";
 
-const ROW_HEIGHT = 34;
+const ROW_HEIGHT = 48;
 const MID_Y = ROW_HEIGHT / 2;
 const LANE_SPACING = 15;
 const PAD_X = 13;
@@ -417,33 +417,50 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
       </span>
 
       <span className={css.commitContent}>
-        <span className={css.commitMain}>
-          {commit.refs.length > 0 && (
-            <span className={css.refs}>
-              {commit.refs.map((ref) => (
-                <span
-                  key={`${ref.kind}:${ref.name}`}
-                  className={css.refPill}
-                  data-kind={ref.kind}
-                  title={ref.name}
-                >
-                  {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
-                </span>
-              ))}
-            </span>
-          )}
+        <span className={css.commitTopLine}>
           <span className={css.subject} title={commit.subject}>
             {commit.subject}
           </span>
         </span>
 
-        <span className={css.commitMeta}>
-          <span className={css.shortSha}>{commit.shortSha}</span>
-          <span className={css.author} title={commit.authorName}>
-            {commit.authorName}
-          </span>
-          <span className={css.time} title={formatFullDate(commit.authoredAt)}>
-            {timeText}
+        <span className={css.commitBottomLine}>
+          {commit.refs.length > 0 && (
+            <span className={css.refs}>
+              {(() => {
+                const hasHead = commit.refs.some((r) => r.kind === "head");
+                const firstBranch = commit.refs.find((r) => r.kind === "branch");
+                const mergedHeadBranch = hasHead && firstBranch ? firstBranch.name : undefined;
+                const displayRefs = mergedHeadBranch
+                  ? [
+                      { kind: "head" as const, name: `HEAD → ${mergedHeadBranch}` },
+                      ...commit.refs.filter(
+                        (r) =>
+                          r.kind !== "head" &&
+                          !(r.kind === "branch" && r.name === mergedHeadBranch),
+                      ),
+                    ]
+                  : commit.refs;
+                return displayRefs.map((ref) => (
+                  <span
+                    key={`${ref.kind}:${ref.name}`}
+                    className={css.refPill}
+                    data-kind={ref.kind}
+                    title={ref.name}
+                  >
+                    {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
+                  </span>
+                ));
+              })()}
+            </span>
+          )}
+          <span className={css.commitMeta}>
+            <span className={css.shortSha}>{commit.shortSha}</span>
+            <span className={css.author} title={commit.authorName}>
+              {commit.authorName}
+            </span>
+            <span className={css.time} title={formatFullDate(commit.authoredAt)}>
+              {timeText}
+            </span>
           </span>
         </span>
       </span>

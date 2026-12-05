@@ -246,7 +246,7 @@ export function GitSourceControl({
     );
   }
 
-  if (statusErrorCode === "git/remote-unsupported") {
+  if (statusErrorCode === "git/remote-unsupported" || status?.reason === "remote-unsupported") {
     return (
       <div className={css.stateBox}>
         <p className={css.stateTitle}>{t("state.remoteUnsupportedTitle")}</p>
@@ -255,11 +255,20 @@ export function GitSourceControl({
     );
   }
 
+  if (status?.reason === "no-workspace") {
+    return (
+      <div className={css.stateBox}>
+        <p className={css.stateTitle}>{t("state.noWorkspaceTitle")}</p>
+        <p className={css.stateDescription}>{t("state.noWorkspaceDescription")}</p>
+      </div>
+    );
+  }
+
   if (statusErrorCode === "git/not-repo" || (status !== undefined && !status.isGitRepo)) {
     return (
       <div className={css.stateBox}>
         <p className={css.stateTitle}>{t("state.notRepoTitle")}</p>
-        <p className={css.stateDescription}>{status?.reason || t("state.notRepoDescription")}</p>
+        <p className={css.stateDescription}>{t("state.notRepoDescription")}</p>
       </div>
     );
   }

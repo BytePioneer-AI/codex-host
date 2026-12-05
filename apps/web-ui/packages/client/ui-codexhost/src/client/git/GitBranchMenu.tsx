@@ -2,10 +2,38 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
-import { GitBranchIcon } from "./GitIcon.tsx";
 import type { GitBusyAction } from "./git-store.ts";
 import type { WebGitBranchesResult, WebGitStatusResult } from "./git-workbench-types.ts";
 import css from "./GitBranchMenu.module.css";
+
+function GitBranchIcon({
+  size = 14,
+  className,
+}: {
+  readonly size?: number;
+  readonly className?: string;
+}): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <circle cx="4.5" cy="3.5" r="1.75" />
+      <circle cx="4.5" cy="12.5" r="1.75" />
+      <circle cx="11.5" cy="5.5" r="1.75" />
+      <path d="M4.5 5.25V10.75" />
+      <path d="M11.5 7.25C11.5 9.25 9.8 10 6.25 10.25" />
+    </svg>
+  );
+}
 
 export interface GitBranchMenuProps {
   readonly status: WebGitStatusResult | undefined;
@@ -46,14 +74,17 @@ export function GitBranchMenu({
   const canWrite = isRepo && status.canWrite;
   const isBusy = busyAction !== undefined;
 
+  const onOpenBranchesRef = useRef(onOpenBranches);
+  onOpenBranchesRef.current = onOpenBranches;
+
   useEffect(() => {
     if (!open) return;
-    onOpenBranches();
+    onOpenBranchesRef.current();
     const timer = window.setTimeout(() => {
       searchRef.current?.focus();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [open, onOpenBranches]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

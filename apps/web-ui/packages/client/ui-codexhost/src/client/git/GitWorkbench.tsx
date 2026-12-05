@@ -16,17 +16,78 @@ import {
   type ReactNode,
 } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
-import { buildGitCommitGraphLabels, buildGitDiffViewLabels } from "./git-locales.ts";
-import {
-  findFirstWorkingTarget,
-  totalGitChangesCount,
-  type GitWorkbenchStore,
-} from "./git-store.ts";
-import type { GitDiffLineComment, GitFileEntry } from "./git-workbench-types.ts";
+import type { GitWorkbenchStore } from "./git-store.ts";
+import type {
+  GitCommitGraphLabels,
+  GitDiffLineComment,
+  GitDiffTarget,
+  GitDiffViewLabels,
+  GitFileEntry,
+  WebGitStatusResult,
+} from "./git-workbench-types.ts";
 import css from "./GitWorkbench.module.css";
+
+function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
+  if (!status || !status.isGitRepo) return 0;
+  return status.staged.length + status.unstaged.length + status.conflicted.length;
+}
+
+function findFirstWorkingTarget(status: WebGitStatusResult | undefined): GitDiffTarget | undefined {
+  if (!status || !status.isGitRepo) return undefined;
+  const firstUnstaged = status.unstaged[0];
+  if (firstUnstaged) return { scope: "unstaged", path: firstUnstaged.path };
+  const firstStaged = status.staged[0];
+  if (firstStaged) return { scope: "staged", path: firstStaged.path };
+  return undefined;
+}
+
+function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffViewLabels {
+  return {
+    back: t("diff.back"),
+    unified: t("diff.unified"),
+    split: t("diff.split"),
+    loading: t("diff.loading"),
+    empty: t("diff.empty"),
+    binaryFile: t("diff.binaryFile"),
+    tooLargeTitle: t("diff.tooLargeTitle", { lines: "{lines}" }),
+    tooLargeDescription: t("diff.tooLargeDescription"),
+    forceLoad: t("diff.forceLoad"),
+    expandContext: t("diff.expandContext"),
+    addComment: t("diff.addComment"),
+    commentRangeHint: t("diff.commentRangeHint"),
+    commentPlaceholder: t("diff.commentPlaceholder"),
+    sendToChat: t("diff.sendToChat"),
+    cancel: t("diff.cancel"),
+    stagedBadge: t("diff.stagedBadge"),
+    unstagedBadge: t("diff.unstagedBadge"),
+    commitBadge: t("diff.commitBadge"),
+  };
+}
+
+function buildGitCommitGraphLabels(t: TranslateNS<"codexhostGit">): GitCommitGraphLabels {
+  return {
+    loading: t("commits.loading"),
+    empty: t("commits.empty"),
+    loadMore: t("commits.loadMore"),
+    loadingMore: t("commits.loadingMore"),
+    loadingFiles: t("commits.loadingFiles"),
+    noFiles: t("commits.noFiles"),
+    filesChanged: (count: number) => t("commits.filesChanged", { count: String(count) }),
+    mergeCommit: t("commits.mergeCommit"),
+    copySha: t("commits.copySha"),
+    copiedSha: t("commits.copiedSha"),
+    relativeNow: t("commits.relativeNow"),
+    relativeMinutes: (n: number) => t("commits.relativeMinutes", { n: String(n) }),
+    relativeHours: (n: number) => t("commits.relativeHours", { n: String(n) }),
+    relativeDays: (n: number) => t("commits.relativeDays", { n: String(n) }),
+    relativeMonths: (n: number) => t("commits.relativeMonths", { n: String(n) }),
+    relativeYears: (n: number) => t("commits.relativeYears", { n: String(n) }),
+  };
+}
 
 const WIDE_LAYOUT_BREAKPOINT = 680;
 const DEFAULT_SIDEBAR_WIDTH = 300;
@@ -360,6 +421,14 @@ export function GitWorkbench({
       ? { sha: state.selectedTarget.sha, path: state.selectedTarget.path }
       : undefined;
 
+  const handleOpenBranches = useCallback(() => {
+    void store.loadBranches(sessionId);
+  }, [store, sessionId]);
+
+  const handleRefresh = useCallback(() => {
+    void store.refreshAll(sessionId);
+  }, [store, sessionId]);
+
   const isRepo = state.status?.isGitRepo === true;
   const clampedSidebarWidth = isWide
     ? Math.max(
@@ -381,11 +450,11 @@ export function GitWorkbench({
         statusLoading={state.statusLoading}
         busyAction={state.busyAction}
         t={t}
-        onOpenBranches={() => void store.loadBranches(sessionId)}
+        onOpenBranches={handleOpenBranches}
         onCheckout={handleCheckout}
         onPull={handlePull}
         onPush={handlePush}
-        onRefresh={() => void store.refreshAll(sessionId)}
+        onRefresh={handleRefresh}
       />
 
       {isRepo && (

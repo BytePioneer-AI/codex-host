@@ -91,13 +91,18 @@
   flex: 0 0 24px;
   height: 28px;
   padding: 0;
-  color: var(--dsw-alias-label-primary-foreground);
+  color: var(--dsw-alias-label-secondary);
   font-size: 11px;
-  background: var(--dsw-alias-button-primary-fill);
-  border: none;
-  border-left: 0.5px solid rgba(255, 255, 255, 0.24);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-left: none;
   border-radius: 0 var(--dsw-radius-sm) var(--dsw-radius-sm) 0;
   cursor: pointer;
+}
+
+.commitChevron:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .commitMenu {

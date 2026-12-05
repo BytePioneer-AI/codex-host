@@ -33,6 +33,7 @@ function mapDiffLabels(labels?: Partial<GitDiffViewLabels>): Partial<RichDiffLab
       : {}),
     ...(labels.forceLoad ? { forceLoad: labels.forceLoad } : {}),
     ...(labels.addComment ? { addCommentAria: labels.addComment } : {}),
+    ...(labels.commentRangeHint ? { commentRangeHint: labels.commentRangeHint } : {}),
     ...(labels.commentPlaceholder ? { commentPlaceholder: labels.commentPlaceholder } : {}),
     ...(labels.sendToChat ? { sendToChat: labels.sendToChat } : {}),
     ...(labels.cancel ? { cancel: labels.cancel } : {}),
@@ -53,6 +54,16 @@ function mapGraphLabels(
     ...(labels.loadingMore ? { loadingMore: labels.loadingMore } : {}),
     ...(labels.loadingFiles ? { loadingFiles: labels.loadingFiles } : {}),
     ...(labels.noFiles ? { noChangedFiles: labels.noFiles } : {}),
+    ...(labels.filesChanged ? { filesChanged: labels.filesChanged } : {}),
+    ...(labels.mergeCommit ? { mergeCommit: labels.mergeCommit } : {}),
+    ...(labels.copySha ? { copySha: labels.copySha } : {}),
+    ...(labels.copiedSha ? { copiedSha: labels.copiedSha } : {}),
+    ...(labels.relativeNow ? { relativeNow: labels.relativeNow } : {}),
+    ...(labels.relativeMinutes ? { relativeMinutes: labels.relativeMinutes } : {}),
+    ...(labels.relativeHours ? { relativeHours: labels.relativeHours } : {}),
+    ...(labels.relativeDays ? { relativeDays: labels.relativeDays } : {}),
+    ...(labels.relativeMonths ? { relativeMonths: labels.relativeMonths } : {}),
+    ...(labels.relativeYears ? { relativeYears: labels.relativeYears } : {}),
   };
 }
 

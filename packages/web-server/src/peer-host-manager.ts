@@ -40,6 +40,8 @@ export interface PeerHostManagerOptions {
   localNodeId?: string;
   /** Override NDJSON event stream idle timeout in milliseconds. */
   streamIdleTimeoutMs?: number;
+  /** Override periodic background manifest refresh interval in milliseconds. */
+  manifestRefreshIntervalMs?: number;
   /** Optional placeholder attachment/image projector for Peer thread views. */
   projector?: (threadId: string) => PeerThreadProjector;
   resolveSelfShare?: ResolvePeerSelfShare;
@@ -115,6 +117,7 @@ export class PeerHostManager {
   private readonly allowLoopback: boolean;
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
+  private readonly manifestRefreshIntervalMs: number | undefined;
   private readonly projector: ((threadId: string) => PeerThreadProjector) | undefined;
   private readonly resolveSelfShare: ResolvePeerSelfShare | undefined;
   private readonly dnsLookup: PeerDnsLookup | undefined;
@@ -142,6 +145,7 @@ export class PeerHostManager {
     this.allowLoopback = options.allowLoopback === true;
     this.localNodeId = options.localNodeId;
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs;
+    this.manifestRefreshIntervalMs = options.manifestRefreshIntervalMs;
     this.projector = options.projector;
     this.resolveSelfShare = options.resolveSelfShare;
     this.dnsLookup = options.dnsLookup;
@@ -231,6 +235,9 @@ export class PeerHostManager {
       ...(this.streamIdleTimeoutMs === undefined
         ? {}
         : { streamIdleTimeoutMs: this.streamIdleTimeoutMs }),
+      ...(this.manifestRefreshIntervalMs === undefined
+        ? {}
+        : { manifestRefreshIntervalMs: this.manifestRefreshIntervalMs }),
       ...(initialManifest === undefined ? {} : { initialManifest }),
       ...(this.localNodeId === undefined ? {} : { rejectNodeId: this.localNodeId }),
     });

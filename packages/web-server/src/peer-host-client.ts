@@ -27,6 +27,7 @@ import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
+export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
@@ -383,6 +384,7 @@ export class PeerHostClient {
   private manifestVerified = false;
   private readonly listeners = new Set<(update: HostClientUpdate) => void>();
   private readonly streamIdleTimeoutMs: number;
+  private readonly manifestRefreshIntervalMs: number;
   private readonly rejectNodeId: string | undefined;
   private readonly allowLoopback: boolean;
   private readonly managedLoopbackPort: (() => number | undefined) | undefined;
@@ -415,6 +417,7 @@ export class PeerHostClient {
     private changed: (hostId?: string) => void,
     options: {
       streamIdleTimeoutMs?: number;
+      manifestRefreshIntervalMs?: number;
       initialManifest?: c.RemotePeerManifest;
       rejectNodeId?: string;
       allowLoopback?: boolean;
@@ -426,6 +429,8 @@ export class PeerHostClient {
   ) {
     this.state = record.enabled ? "connecting" : "disabled";
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
+    this.manifestRefreshIntervalMs =
+      options.manifestRefreshIntervalMs ?? DEFAULT_MANIFEST_REFRESH_INTERVAL_MS;
     this.rejectNodeId = options.rejectNodeId;
     this.allowLoopback = options.allowLoopback === true;
     this.managedLoopbackPort = options.managedLoopbackPort;
@@ -663,28 +668,33 @@ export class PeerHostClient {
     }
   }
 
-  async probe() {
+  private async fetchManifest(signal: AbortSignal) {
     const start = Date.now();
+    let resolvedAddresses: typeof this.probedAddresses;
+    const manifest = c.remotePeerManifestSchema.parse(
+      await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
+        allowLoopback: this.allowLoopback,
+        managedLoopbackPort: this.managedLoopbackPort,
+        dnsLookup: this.dnsLookup,
+        signal,
+        onResolved: (addresses) => {
+          resolvedAddresses = addresses;
+        },
+      }),
+    );
+    if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
+      throw Error(SELF_PAIR_ERROR);
+    }
+    return { manifest, resolvedAddresses, latencyMs: Date.now() - start };
+  }
+
+  async probe() {
     try {
-      let resolvedAddresses: typeof this.probedAddresses;
-      const manifest = c.remotePeerManifestSchema.parse(
-        await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
-          allowLoopback: this.allowLoopback,
-          managedLoopbackPort: this.managedLoopbackPort,
-          dnsLookup: this.dnsLookup,
-          signal: this.life.signal,
-          onResolved: (addresses) => {
-            resolvedAddresses = addresses;
-          },
-        }),
-      );
-      if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
-        throw Error(SELF_PAIR_ERROR);
-      }
+      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(this.life.signal);
       this.probedAddresses = resolvedAddresses;
       this.manifest = manifest;
       this.manifestVerified = true;
-      this.latencyMs = Date.now() - start;
+      this.latencyMs = latencyMs;
       delete this.lastError;
       this.state = this.streamOnline ? "connected" : "connecting";
     } catch (e) {
@@ -712,6 +722,41 @@ export class PeerHostClient {
       this.setStreamOffline();
       this.initialConnection.resolve(undefined);
       throw Error(message);
+    }
+  }
+
+  private async refreshManifest(streamAbort: AbortController): Promise<void> {
+    const signal = AbortSignal.any([streamAbort.signal, this.life.signal]);
+    try {
+      const before = JSON.stringify(this.manifest);
+      const { manifest, resolvedAddresses, latencyMs } = await this.fetchManifest(signal);
+      if (signal.aborted) return;
+      this.probedAddresses = resolvedAddresses;
+      this.manifest = manifest;
+      this.manifestVerified = true;
+      this.latencyMs = latencyMs;
+      delete this.lastError;
+      if (before !== JSON.stringify(manifest)) this.changed(this.hostId);
+    } catch (e) {
+      if (signal.aborted) return;
+      if (
+        e instanceof PeerHostPolicyError ||
+        e instanceof PeerProxyConfigError ||
+        (e instanceof Error && e.message === SELF_PAIR_ERROR)
+      ) {
+        delete this.manifest;
+        this.state = "offline";
+        this.lastError = e.message;
+        streamAbort.abort(e);
+        return;
+      }
+      if (e instanceof RpcError && e.code === "remote/auth-error") {
+        this.state = "auth-error";
+        this.lastError = "Remote peer rejected the access token";
+        streamAbort.abort(e);
+      }
+      // Transient network/timeout failures during background manifest refresh must not tear down
+      // an active event stream; stream disconnects and streamIdleTimeoutMs handle dead links.
     }
   }
 
@@ -755,6 +800,7 @@ export class PeerHostClient {
         );
         if (!response.body) throw new RpcError("remote/offline", "Remote peer stream unavailable");
         let checked = Date.now();
+        let manifestRefreshInFlight = false;
         let pending = "";
         const decoder = new TextDecoder();
         let receivedHello = false;
@@ -762,11 +808,15 @@ export class PeerHostClient {
         for await (const chunk of response.body) {
           if (receivedHello) {
             resetIdleTimer();
-            if (Date.now() - checked >= 30000) {
-              const before = JSON.stringify(this.manifest);
-              await this.probe();
+            if (
+              !manifestRefreshInFlight &&
+              Date.now() - checked >= this.manifestRefreshIntervalMs
+            ) {
               checked = Date.now();
-              if (before !== JSON.stringify(this.manifest)) this.changed(this.hostId);
+              manifestRefreshInFlight = true;
+              void this.refreshManifest(streamAbort).finally(() => {
+                manifestRefreshInFlight = false;
+              });
             }
           }
           pending += decoder.decode(chunk, { stream: true });
@@ -816,8 +866,17 @@ export class PeerHostClient {
           if (pending.length > 4194304) throw Error("Invalid stream");
         }
       } catch (e) {
-        if (e instanceof RpcError && e.code === "remote/auth-error") this.state = "auth-error";
-        this.lastError = e instanceof Error ? e.message : "Remote peer stream disconnected";
+        const failure =
+          e instanceof RpcError
+            ? e
+            : streamAbort.signal.aborted && streamAbort.signal.reason instanceof Error
+              ? streamAbort.signal.reason
+              : e;
+        if (failure instanceof RpcError && failure.code === "remote/auth-error") {
+          this.state = "auth-error";
+        }
+        this.lastError =
+          failure instanceof Error ? failure.message : "Remote peer stream disconnected";
       } finally {
         if (idleTimer) clearTimeout(idleTimer);
         streamAbort.abort();

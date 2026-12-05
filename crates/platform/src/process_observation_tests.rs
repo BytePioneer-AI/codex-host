@@ -1052,7 +1052,6 @@ fn grandchild_with_lost_parent_edge_needs_prior_transfer_evidence() {
 #[test]
 fn legacy_registration_disappearing_at_handoff_guards_adopted_child_until_expiry() {
     use crate::independent_service::{ProcessInstance, RecordState, ServiceRecord};
-    use std::time::{Duration, Instant};
     let launcher = snapshot(9, 1, 9, 99);
     let root = snapshot(10, 9, 9, 100);
     let leader = snapshot(11, 9, 11, 101);
@@ -1081,10 +1080,9 @@ fn legacy_registration_disappearing_at_handoff_guards_adopted_child_until_expiry
         leader_verified: true,
     });
     scan.evidence.v1_ambiguity_present = true;
-    let observed_at = Instant::now();
     assert_eq!(
         launch_tree
-            .observe_linux_scan_at(scan, observed_at)
+            .observe_linux_scan_at(scan, 0)
             .unwrap()
             .as_slice(),
         std::slice::from_ref(&launcher)
@@ -1096,9 +1094,7 @@ fn legacy_registration_disappearing_at_handoff_guards_adopted_child_until_expiry
     let mut scan = fixture_scan(&tree, &frame, &frame, image).unwrap();
     scan.set_ownership_markers(worker.id, Some("desktop"), None);
     assert_eq!(
-        tree.observe_linux_scan_at(scan, observed_at + Duration::from_secs(1))
-            .unwrap()
-            .as_slice(),
+        tree.observe_linux_scan_at(scan, 1_000).unwrap().as_slice(),
         std::slice::from_ref(&root)
     );
     assert_eq!(
@@ -1112,17 +1108,19 @@ fn legacy_registration_disappearing_at_handoff_guards_adopted_child_until_expiry
     let mut scan = fixture_scan(&tree, &frame, &frame, image).unwrap();
     scan.set_ownership_markers(worker.id, Some("desktop"), None);
     assert_eq!(
-        tree.observe_linux_scan_at(scan, observed_at + Duration::from_secs(31))
-            .unwrap(),
+        tree.observe_linux_scan_at(scan, 31_000).unwrap(),
         [root, worker]
     );
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn test_stale_legacy_ownership(evidence: crate::independent_service::CollectedEvidence) {
-    use std::time::{Duration, Instant};
-    let root = snapshot(10, 1, 10, 100);
-    let worker = snapshot(12, 10, 12, 102);
+pub(crate) fn test_legacy_ownership_at(
+    evidence: crate::independent_service::CollectedEvidence,
+    now: u64,
+    pending: bool,
+) {
+    let root = snapshot(u32::MAX - 1, 1, u32::MAX - 1, 100);
+    let worker = snapshot(u32::MAX - 2, root.id, u32::MAX - 2, 102);
     let frame = [root.clone(), worker.clone()];
     let mut tree = ObservedProcessTree::new(root.clone());
     tree.set_desktop_instance_id("desktop".into());
@@ -1132,27 +1130,129 @@ pub(crate) fn test_stale_legacy_ownership(evidence: crate::independent_service::
     .unwrap();
     scan.set_ownership_markers(worker.id, Some("desktop"), None);
     scan.evidence = evidence;
-    let observed_at = Instant::now();
+    let owned = tree.observe_linux_scan_at(scan, now).unwrap();
+    if pending {
+        assert_eq!(owned.as_slice(), std::slice::from_ref(&root));
+        assert_eq!(
+            tree.last_pending,
+            [super::PendingCandidate {
+                pid: worker.id,
+                reason: super::PendingReason::V1AmbiguityWindow,
+            }]
+        );
+    } else {
+        assert_eq!(owned, frame);
+        assert!(tree.last_pending.is_empty());
+    }
+    assert!(!tree.test_is_transferred(worker.id));
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn test_paused_legacy_sequence<R>(
+    before: crate::independent_service::CollectedEvidence,
+    now: u64,
+    resume: impl FnOnce() -> R,
+) where
+    R: IntoIterator<Item = (u64, crate::independent_service::CollectedEvidence, bool)>,
+{
+    let key = before.registrations[0].legacy_key();
+    let root = snapshot(u32::MAX - 1, 1, u32::MAX - 1, 100);
+    let worker = snapshot(u32::MAX - 2, root.id, u32::MAX - 2, 101);
+    let frame = [root.clone(), worker.clone()];
+    let mut tree = ObservedProcessTree::new(root.clone());
+    tree.set_desktop_instance_id("desktop".into());
+    let sample = |tree: &ObservedProcessTree, evidence| {
+        let mut scan = fixture_scan(tree, &frame, &frame, |p, ()| {
+            Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
+        })
+        .unwrap();
+        scan.set_ownership_markers(worker.id, Some("desktop"), None);
+        scan.evidence = evidence;
+        scan
+    };
+    let scan = sample(&tree, before);
     assert_eq!(
-        tree.observe_linux_scan_at(scan, observed_at)
-            .unwrap()
-            .as_slice(),
+        tree.observe_linux_scan_at(scan, now).unwrap().as_slice(),
         std::slice::from_ref(&root)
     );
-    assert_eq!(
-        tree.last_pending[0].reason,
-        super::PendingReason::V1AmbiguityWindow
+    assert_eq!(tree.observed_v1_services.get(&key), Some(&None));
+    for (time, evidence, pending) in resume() {
+        let scan = sample(&tree, evidence);
+        let owned = tree.observe_linux_scan_at(scan, time).unwrap();
+        if pending {
+            assert_eq!(owned.as_slice(), std::slice::from_ref(&root), "at {time}");
+            assert_eq!(
+                tree.last_pending,
+                [super::PendingCandidate {
+                    pid: worker.id,
+                    reason: super::PendingReason::V1AmbiguityWindow,
+                }],
+                "at {time}"
+            );
+        } else {
+            assert_eq!(owned, frame, "at {time}");
+            assert!(!tree.observed_v1_services.contains_key(&key));
+            assert!(tree.last_pending.is_empty());
+        }
+        assert!(!tree.test_is_transferred(worker.id));
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn test_paused_scan_keeps_service_transfer_and_authorizes_desktop(
+    evidence: crate::independent_service::CollectedEvidence,
+    now: u64,
+) {
+    let leader = evidence.registrations[0].supervisor;
+    assert!(evidence.registrations[0].is_legacy_v1);
+    assert!(
+        evidence
+            .expired_legacy_services
+            .contains(&evidence.registrations[0].legacy_key())
     );
-    let mut scan = fixture_scan(&tree, &frame, &frame, |p, ()| {
-        Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into()))
-    })
+    let root = snapshot(u32::MAX - 1, 1, u32::MAX - 1, 100);
+    let service_worker = snapshot(u32::MAX - 2, leader.pid, leader.pid, leader.start_time + 1);
+    let desktop_worker = snapshot(u32::MAX - 3, root.id, u32::MAX - 3, 102);
+    let frame = [&root, &service_worker, &desktop_worker];
+    let mut tree = ObservedProcessTree::new(root.clone());
+    tree.set_desktop_instance_id("desktop".into());
+    // Model a child whose registered parent vanished before its PID was sampled.
+    // Its sampled parent inode still gives positive service lineage evidence.
+    let samples = frame
+        .into_iter()
+        .zip([None, Some(leader.stat_inode), Some(fixture_inode(&root))])
+        .map(|(p, parent)| {
+            Ok((
+                identity(p),
+                ProcInodes {
+                    own: fixture_inode(p),
+                    parent,
+                    parent_confirmed: true,
+                    session: None,
+                },
+                (),
+            ))
+        });
+    let mut scan = linux::resolve_tree_candidates(
+        samples,
+        &root,
+        frame.map(|p| p.id),
+        None,
+        |_| Ok(None),
+        |p, (), _| Ok(ProcessImage::Live(format!("/fixture/{}", p.id).into())),
+    )
     .unwrap();
-    scan.set_ownership_markers(worker.id, Some("desktop"), None);
+    // The fixture consumes already collected registry evidence; no HOME reread.
+    scan.locked_registry = true;
+    scan.evidence = evidence;
+    scan.set_ownership_markers(desktop_worker.id, Some("desktop"), None);
     assert_eq!(
-        tree.observe_linux_scan_at(scan, observed_at + Duration::from_secs(31))
-            .unwrap(),
-        [root, worker]
+        tree.observe_linux_scan_at(scan, now).unwrap(),
+        [root, desktop_worker.clone()]
     );
+    assert!(tree.last_pending.is_empty());
+    assert!(tree.test_is_transferred(service_worker.id));
+    assert!(!tree.test_is_transferred(desktop_worker.id));
 }
 
 #[cfg(target_os = "linux")]
@@ -1289,6 +1389,87 @@ fn late_lockless_legacy_transfer_requires_matching_leader_and_parent_instances()
 
 #[cfg(target_os = "linux")]
 #[test]
+fn rediscovered_same_tick_session_leader_replaces_its_old_pin() {
+    let root = snapshot(10, 1, 10, 100);
+    let leader = snapshot(u32::MAX, root.id, u32::MAX, 101);
+    let worker = snapshot(12, leader.id, leader.id, 102);
+    let mut tree = ObservedProcessTree::new(root.clone());
+    tree.set_desktop_instance_id("desktop".into());
+    let frame = |inode, exited| {
+        let samples = [&root, &leader, &worker]
+            .into_iter()
+            .filter(|p| exited || p.id != worker.id)
+            .map(|p| {
+                Ok((
+                    identity(p),
+                    ProcInodes {
+                        own: if p.id == leader.id {
+                            inode
+                        } else {
+                            fixture_inode(p)
+                        },
+                        parent: if p.id == leader.id {
+                            Some(fixture_inode(&root))
+                        } else if p.id == worker.id {
+                            Some(inode)
+                        } else {
+                            None
+                        },
+                        parent_confirmed: true,
+                        session: Some(if p.id == root.id { root.id } else { leader.id }),
+                    },
+                    (),
+                ))
+            });
+        let mut scan = linux::resolve_tree_candidates(
+            samples,
+            &root,
+            [root.id, leader.id],
+            Some((root.id, 100)),
+            |_| Ok(None),
+            |p, (), _| {
+                Ok(if p.id == leader.id && exited {
+                    ProcessImage::Exited
+                } else {
+                    ProcessImage::Live(format!("/fixture/{}", p.id).into())
+                })
+            },
+        )
+        .unwrap();
+        scan.set_ownership_markers(leader.id, Some("desktop"), None);
+        scan
+    };
+    assert!(
+        tree.observe_linux_scan(frame(1100, false))
+            .unwrap()
+            .contains(&leader)
+    );
+    tree.known_instances.get_mut(&leader.id).unwrap().pin =
+        Some(std::fs::File::open("/proc/self/stat").unwrap());
+    assert!(
+        tree.observe_linux_scan(frame(1101, false))
+            .unwrap()
+            .contains(&leader)
+    );
+    let replacement = &tree.known_instances[&leader.id];
+    assert_eq!(replacement.inode, 1101);
+    assert!(
+        replacement.pin.is_none(),
+        "synthetic replacement cannot keep the old open file"
+    );
+    let mut stable = frame(1101, false);
+    // No marker rescue: the replacement must still be known in the next scan.
+    stable.set_ownership_markers(leader.id, None, None);
+    assert!(tree.observe_linux_scan(stable).unwrap().contains(&leader));
+    assert!(
+        tree.observe_linux_scan(frame(1101, true))
+            .unwrap()
+            .contains(&worker)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn rediscovered_helper_does_not_authorize_service_only_child() {
     let root = snapshot(10, 1, 10, 100);
     let helper = snapshot(11, 1, 11, 101);
@@ -1375,7 +1556,6 @@ fn late_v1_ownership_fixture(test: &str, conflict: bool) {
         process::CommandExt,
     };
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
     const CHILD: &str = "CODEXHOST_TEST_LATE_V1_RESIDUAL";
     if std::env::var_os(CHILD).is_none() {
         linux::tests::run_with_writable_home("codexhost-late-v1-residual-XXXXXX", |home| {
@@ -1464,7 +1644,6 @@ fn late_v1_ownership_fixture(test: &str, conflict: bool) {
     let check = |live_leader, primary| {
         let mut tree = ObservedProcessTree::new(root.clone());
         tree.set_desktop_instance_id("desktop".into());
-        let observed_at = Instant::now();
         let mut scan = frame(live_leader);
         publish();
         if primary {
@@ -1476,7 +1655,7 @@ fn late_v1_ownership_fixture(test: &str, conflict: bool) {
             scan.evidence = registry.collect_evidence().unwrap().0;
             assert_eq!(scan.evidence.registrations.len(), 1);
         }
-        let owned = tree.observe_linux_scan_at(scan, observed_at).unwrap();
+        let owned = tree.observe_linux_scan(scan).unwrap();
         assert_eq!(owned.as_slice(), std::slice::from_ref(&root));
         assert!(!tree.known.iter().any(|p| p.id == worker.id));
         assert!(!tree.known_instances.contains_key(&worker.id));
@@ -1499,12 +1678,11 @@ fn late_v1_ownership_fixture(test: &str, conflict: bool) {
         assert_eq!(tree.last_pending, expected);
         fs::remove_file(&record).unwrap();
         if leader_conflict {
-            let paused = tree
-                .observe_linux_scan_at(frame(true), observed_at)
-                .unwrap();
+            let now = crate::independent_service::now_unix_ms();
+            let paused = tree.observe_linux_scan_at(frame(true), now).unwrap();
             assert_eq!(paused.as_slice(), std::slice::from_ref(&root));
             let owned = tree
-                .observe_linux_scan_at(frame(true), observed_at + Duration::from_secs(31))
+                .observe_linux_scan_at(frame(true), now + 31_000)
                 .unwrap();
             assert!(owned.iter().any(|p| p.id == adopted_leader.id));
             assert!(!tree.test_is_transferred(adopted_leader.id));

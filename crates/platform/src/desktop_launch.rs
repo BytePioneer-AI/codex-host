@@ -663,6 +663,7 @@ thread_local! {
 #[cfg(target_os = "linux")]
 fn rollback_desktop_launch(
     launch_process: &mut Child,
+    last_confirmed: &[(ProcessSnapshot, u64)],
     tree: &mut ObservedProcessTree,
     conflict: PlatformError,
 ) -> PlatformError {
@@ -676,6 +677,29 @@ fn rollback_desktop_launch(
         }
         Err(error) => error,
     };
+    use super::process_termination::signal_verified_linux_instance;
+    use nix::sys::signal::Signal;
+    let mut failure = None;
+    for (member, inode) in last_confirmed {
+        if member.id == launch_process.id()
+            || tree.is_transferred(member.id)
+            || tree.is_last_pending(member.id)
+        {
+            continue;
+        }
+        let expected_group = (member.process_group_id == tree.process_group_id()
+            && member.started_at_micros >= tree.root.started_at_micros)
+            .then(|| tree.process_group_id());
+        if let Err(error) = signal_verified_linux_instance(
+            member,
+            *inode,
+            expected_group,
+            tree.desktop_instance_id(),
+            Signal::SIGKILL,
+        ) {
+            failure.get_or_insert(error);
+        }
+    }
     // An unreaped direct child cannot have its PID reused. Keep the handle
     // until the kernel confirms exit, even when the tree cannot be classified.
     let cleanup = launch_process.try_wait().and_then(|status| match status {
@@ -685,8 +709,12 @@ fn rollback_desktop_launch(
             .and_then(|()| launch_process.wait().map(drop)),
     });
     let detail = match cleanup {
-        Ok(()) => "only the launcher was reaped".to_owned(),
+        Ok(()) => "launcher reaped".to_owned(),
         Err(error) => format!("launcher cleanup failed: {error}"),
+    };
+    let detail = match failure {
+        Some(error) => format!("{detail}; helper cleanup failed: {error}"),
+        None => detail,
     };
     PlatformError::Invalid(format!(
         "{conflict}; incomplete Desktop rollback ({detail}): {observation}"
@@ -1045,6 +1073,7 @@ pub fn launch_desktop_session_with_removed_environment(
             )));
         }
 
+        let mut last_confirmed = Vec::new();
         let mut launch_tree =
             ObservedProcessTree::new_following_root_exec(launcher_instance.clone());
         launch_tree.set_desktop_instance_id(desktop_instance_id.clone());
@@ -1057,6 +1086,7 @@ pub fn launch_desktop_session_with_removed_environment(
                 if Instant::now() >= deadline {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
+                        &last_confirmed,
                         &mut launch_tree,
                         PlatformError::NotFound("rollback fixture did not become ready".into()),
                     ));
@@ -1077,11 +1107,20 @@ pub fn launch_desktop_session_with_removed_environment(
                 Ok((Err(error), _)) | Err(error) => {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
+                        &last_confirmed,
                         &mut launch_tree,
                         error,
                     ));
                 }
             };
+            last_confirmed = owned
+                .iter()
+                .filter_map(|p| {
+                    launch_tree
+                        .known_instance_inode(p.id, p.started_at_micros)
+                        .map(|inode| (p.clone(), inode))
+                })
+                .collect();
             let launcher_live = snapshots
                 .iter()
                 .find(|process| process.id == launcher_instance.id);
@@ -1089,6 +1128,7 @@ pub fn launch_desktop_session_with_removed_environment(
                 if !same_process_instance(&launcher_instance, current) {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
+                        &last_confirmed,
                         &mut launch_tree,
                         PlatformError::Invalid(format!(
                             "Desktop launcher PID {} was reused before ownership was established",
@@ -1103,6 +1143,7 @@ pub fn launch_desktop_session_with_removed_environment(
             } else if observed_descendants.is_empty() {
                 return Err(rollback_desktop_launch(
                     &mut launch_process,
+                    &last_confirmed,
                     &mut launch_tree,
                     PlatformError::NotFound(format!(
                         "Desktop launcher PID {} exited before creating an identifiable App process",
@@ -1127,6 +1168,7 @@ pub fn launch_desktop_session_with_removed_environment(
                     if !owned.iter().any(|p| same_process_instance(p, &root)) {
                         return Err(rollback_desktop_launch(
                             &mut launch_process,
+                            &last_confirmed,
                             &mut launch_tree,
                             PlatformError::Invalid(format!(
                                 "could not confirm ownership of Desktop root PID {}",
@@ -1152,6 +1194,7 @@ pub fn launch_desktop_session_with_removed_environment(
                         launch_tree.take_service_observations_from(&mut tree);
                         return Err(rollback_desktop_launch(
                             &mut launch_process,
+                            &last_confirmed,
                             &mut launch_tree,
                             error,
                         ));
@@ -1168,6 +1211,7 @@ pub fn launch_desktop_session_with_removed_environment(
                 Ok(None) => {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
+                        &last_confirmed,
                         &mut launch_tree,
                         PlatformError::NotFound(
                             "Desktop launch did not create an identifiable App process before timeout"
@@ -1178,6 +1222,7 @@ pub fn launch_desktop_session_with_removed_environment(
                 Err(error) => {
                     return Err(rollback_desktop_launch(
                         &mut launch_process,
+                        &last_confirmed,
                         &mut launch_tree,
                         error,
                     ));
@@ -1278,7 +1323,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     use super::{
         STARTUP_POLLS, desktop_launch_command, is_managed_desktop_root, launch_desktop_session,
-        select_managed_desktop_root, stock_desktop_command,
+        rollback_desktop_launch, select_managed_desktop_root, stock_desktop_command,
     };
     use crate::process::{
         ObservedProcessTree, ProcessSnapshot, process_snapshot, same_process_instance,
@@ -1389,7 +1434,20 @@ mod tests {
                         .any(|p| p.id == worker as u32)
                 );
             }
-            assert!(!record.exists());
+            assert!(
+                path.join(format!(
+                    ".v1-exit.{}-{}",
+                    leader.id, leader.started_at_micros
+                ))
+                .is_file()
+            );
+            // Fixed legacy records may still be within birth grace; ensure the
+            // file is absent so cleanup_escaped exercises the ledger-only path.
+            match fs::remove_file(&record) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("unexpected error removing stale legacy record: {error}"),
+            }
             assert!(
                 session
                     .cleanup_escaped(Duration::from_secs(1))
@@ -1543,6 +1601,7 @@ mod tests {
         let mut tree = ObservedProcessTree::new(root);
         let error = super::rollback_desktop_launch(
             &mut launcher,
+            &[],
             &mut tree,
             PlatformError::Invalid("launch conflict".into()),
         );
@@ -1558,6 +1617,188 @@ mod tests {
             ),
             Err(Errno::ECHILD)
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_desktop_launch_rollback_re_verifies_prior_confirmed_helper_when_final_observe_fails()
+    {
+        use nix::sys::signal::Signal;
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        use nix::unistd::Pid;
+        use std::os::unix::process::CommandExt;
+        const TEST: &str = "desktop_launch::tests::failed_desktop_launch_rollback_re_verifies_prior_confirmed_helper_when_final_observe_fails";
+        const ROLE: &str = "CODEXHOST_TEST_ROLLBACK_OBSERVE_ERROR";
+        const DESKTOP: &str = "desktop-rollback";
+        match std::env::var(ROLE).as_deref() {
+            Ok("service") => {
+                let _registration = crate::register_independent_service().unwrap();
+                println!("ready");
+                std::thread::park_timeout(Duration::from_secs(10));
+            }
+            Ok("launcher") => {
+                let worker = |service: bool| {
+                    let mut cmd = Command::new("/bin/sleep");
+                    cmd.arg("10").process_group(0).stdout(Stdio::null());
+                    if service {
+                        cmd.env(crate::CODEX_SERVICE_OWNER_ENV, "unbound");
+                    }
+                    cmd.spawn().unwrap()
+                };
+                let helper = worker(false);
+                let pending = worker(true);
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", TEST, "--nocapture"])
+                    .env(ROLE, "service");
+                crate::configure_detached_service_command(&mut cmd).unwrap();
+                let mut service = cmd
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                assert!(
+                    BufReader::new(service.stdout.take().unwrap())
+                        .lines()
+                        .any(|line| line.unwrap() == "ready")
+                );
+                println!("children {} {} {}", helper.id(), pending.id(), service.id());
+                let _ = std::io::stdin().read_line(&mut String::new());
+                drop((helper, pending, service));
+            }
+            Ok("observer") => {
+                use nix::sys::signal::kill;
+                nix::sys::prctl::set_child_subreaper(true).unwrap();
+                let mut launcher = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(ROLE, "launcher")
+                    .env(crate::CODEX_DESKTOP_MANAGED_ENV, DESKTOP)
+                    .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                    .process_group(0)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let ids = BufReader::new(launcher.stdout.take().unwrap())
+                    .lines()
+                    .find_map(|line| line.unwrap().strip_prefix("children ").map(str::to_owned))
+                    .unwrap();
+                let ids: Vec<u32> = ids
+                    .split_whitespace()
+                    .map(|id| id.parse().unwrap())
+                    .collect();
+                let [helper, pending, service] = ids[..] else {
+                    panic!("missing rollback workers");
+                };
+                let mut unrelated = Command::new("/bin/sleep")
+                    .arg("10")
+                    .process_group(0)
+                    .env(crate::CODEX_DESKTOP_MANAGED_ENV, DESKTOP)
+                    .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                    .spawn()
+                    .unwrap();
+                let mut moved_group = Command::new("/bin/sleep")
+                    .arg("10")
+                    .process_group(0)
+                    .env_remove(crate::CODEX_DESKTOP_MANAGED_ENV)
+                    .env_remove(crate::CODEX_SERVICE_OWNER_ENV)
+                    .spawn()
+                    .unwrap();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let root = process_snapshot(launcher.id()).unwrap();
+                    let mut tree = ObservedProcessTree::new(root.clone());
+                    tree.set_desktop_instance_id(DESKTOP.into());
+                    let prior = tree.observe().unwrap();
+                    assert!(prior.iter().any(|p| p.id == helper));
+                    assert!(tree.is_transferred(service));
+                    assert!(tree.is_last_pending(pending));
+                    let mut last_confirmed: Vec<_> = prior
+                        .into_iter()
+                        .filter(|p| p.id != unrelated.id())
+                        .map(|p| {
+                            let inode = tree
+                                .known_instance_inode(p.id, p.started_at_micros)
+                                .unwrap();
+                            (p, inode)
+                        })
+                        .collect();
+                    let stat_inode = |pid| {
+                        use std::os::unix::fs::MetadataExt;
+                        std::fs::metadata(format!("/proc/{pid}/stat"))
+                            .unwrap()
+                            .ino()
+                    };
+                    let reused = process_snapshot(unrelated.id()).unwrap();
+                    let wrong_inode = stat_inode(reused.id) ^ 1;
+                    last_confirmed.push((reused, wrong_inode));
+                    tree.root.executable = "/fixture/force-observe-error".into();
+                    let observation = tree.observe().unwrap_err();
+                    let stale_group_snapshot = |pid| {
+                        let mut p = process_snapshot(pid).unwrap();
+                        assert_ne!(p.process_group_id, root.process_group_id);
+                        p.process_group_id = root.process_group_id;
+                        p
+                    };
+                    let moved = stale_group_snapshot(moved_group.id());
+                    let inode = stat_inode(moved.id);
+                    last_confirmed.push((moved, inode));
+                    for pid in [pending, service] {
+                        last_confirmed.push((process_snapshot(pid).unwrap(), stat_inode(pid)));
+                    }
+                    let error = rollback_desktop_launch(
+                        &mut launcher,
+                        &last_confirmed,
+                        &mut tree,
+                        PlatformError::NotFound("test rollback".into()),
+                    );
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("test rollback; incomplete Desktop rollback")
+                    );
+                    assert!(error.to_string().contains(&observation.to_string()));
+                    assert!(!launcher.wait().unwrap().success());
+                    let helper = Pid::from_raw(helper as i32);
+                    assert_eq!(
+                        waitpid(helper, None).unwrap(),
+                        WaitStatus::Signaled(helper, Signal::SIGKILL, false)
+                    );
+                    assert!(process_snapshot(pending).is_ok());
+                    assert!(process_snapshot(service).is_ok());
+                    assert!(unrelated.try_wait().unwrap().is_none());
+                    assert!(moved_group.try_wait().unwrap().is_none());
+                }));
+                for child in [&mut unrelated, &mut moved_group] {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = launcher.kill();
+                let _ = launcher.wait();
+                for id in ids {
+                    let pid = Pid::from_raw(id as i32);
+                    if matches!(
+                        waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+                        Ok(WaitStatus::StillAlive)
+                    ) {
+                        let _ = kill(pid, Signal::SIGKILL);
+                        let _ = waitpid(pid, None);
+                    }
+                }
+                result.unwrap();
+            }
+            _ => {
+                crate::linux_process_observation::tests::run_with_writable_home(
+                    "codexhost-rollback-observe-error-XXXXXX",
+                    |home| {
+                        Command::new(std::env::current_exe().unwrap())
+                            .args(["--exact", TEST, "--nocapture"])
+                            .env("HOME", home)
+                            .env(ROLE, "observer")
+                            .output()
+                            .unwrap()
+                    },
+                );
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]

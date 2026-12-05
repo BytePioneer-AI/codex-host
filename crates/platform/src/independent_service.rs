@@ -30,6 +30,8 @@ pub use linux_service_registry::UnregisterOutcome;
 pub(crate) use linux_service_registry::{
     CollectedEvidence, LinuxRegistrationScan, PendingRegistryGc,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use linux_service_registry::{V1_EXIT_GRACE_MS, now_unix_ms};
 #[cfg(not(target_os = "linux"))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum UnregisterOutcome {

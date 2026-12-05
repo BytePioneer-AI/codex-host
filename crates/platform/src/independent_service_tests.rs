@@ -76,8 +76,23 @@ fn stale_registrations_do_not_hide_a_live_service() {
             assert_eq!(super::transferred_processes(&root, &[owned]), [live.id]);
             assert!(super::transferred_processes(&root, &[]).is_empty());
         }
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
-        assert!(directory.join("live.json").exists());
+        let entries: std::collections::BTreeSet<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        #[cfg(target_os = "linux")]
+        let expected = [
+            "live.json".to_owned(),
+            format!(".v1-exit.{dead_pid}-1"),
+            format!(".v1-exit.{}-{}", live.id, live.started_at_micros + 1),
+            format!(".v1-exit.{}-{}", live.id, live.started_at_micros),
+        ];
+        #[cfg(target_os = "macos")]
+        let expected = ["live.json"];
+        assert_eq!(
+            entries,
+            expected.into_iter().map(std::ffi::OsString::from).collect()
+        );
         return;
     }
     #[cfg(target_os = "linux")]
@@ -242,14 +257,28 @@ fn registration_survives_exit_and_overlapping_scans() {
             );
 
             let scan = LinuxRegistrationScan::begin().unwrap();
+            let mirror = directory.join(format!(
+                "v1-svc-{pid}-{}-0123456789abcdef0123456789abcdef-0.json",
+                live.started_at_micros
+            ));
             fs::write(&path, &data).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&mirror, &data).unwrap();
+            fs::set_permissions(&mirror, fs::Permissions::from_mode(0o600)).unwrap();
             assert!(
                 scan.finish(|_, _, _| panic!("unwitnessed stale legacy registration"))
                     .unwrap()
                     .is_empty()
             );
-            assert!(!path.exists());
+            // Unique v2 mirrors are removed immediately once stale; fixed legacy
+            // files publish their exit witness immediately and are collected once
+            // boot birth grace elapses (covered deterministically in registry tests).
+            assert!(!mirror.exists());
+            assert!(
+                directory
+                    .join(format!(".v1-exit.{pid}-{}", live.started_at_micros))
+                    .is_file()
+            );
         }
         _ => run_linux_registry_test(TEST, ROLE, Some("scan")),
     }

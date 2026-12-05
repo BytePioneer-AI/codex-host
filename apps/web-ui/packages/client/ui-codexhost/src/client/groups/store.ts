@@ -250,6 +250,8 @@ export class GroupStore {
   private taskEntityVersionByRoom = new Map<string, Map<string, number>>();
   /** Per-room deleted task boardVersions so stale create/update responses cannot resurrect removed tasks. */
   private deletedTaskVersionByRoom = new Map<string, Map<string, number>>();
+  /** Highest boardVersion observed from an authoritative full `listTasks` snapshot per room. */
+  private lastFullSnapshotVersionByRoom = new Map<string, number>();
   private messageWindowGen = new Map<string, number>();
   private hideToastCounter = 0;
   private noticeToastCounter = 0;
@@ -600,6 +602,10 @@ export class GroupStore {
               }
             }
           }
+          const prevFullSnapshotVer = this.lastFullSnapshotVersionByRoom.get(roomId) ?? -1;
+          if (boardVersion > prevFullSnapshotVer) {
+            this.lastFullSnapshotVersionByRoom.set(roomId, boardVersion);
+          }
           const nextTasks = [...mergedById.values()].sort((a, b) => a.shortId - b.shortId);
           draft.tasksByRoom = { ...draft.tasksByRoom, [roomId]: nextTasks };
           draft.boardVersionByRoom = {
@@ -647,6 +653,16 @@ export class GroupStore {
       return;
     }
     const existingEntityVer = entityVersions.get(task.taskId);
+    const lastFullSnapshotVer = this.lastFullSnapshotVersionByRoom.get(roomId);
+    if (
+      lastFullSnapshotVer !== undefined &&
+      boardVersion <= lastFullSnapshotVer &&
+      existingEntityVer === undefined
+    ) {
+      // An authoritative full snapshot at >= boardVersion already omitted this task
+      // (e.g. it was created and deleted before this delayed create/update response arrived).
+      return;
+    }
     if (existingEntityVer !== undefined && existingEntityVer > boardVersion) {
       // Stale response for the same task; keep newer task state without dropping unrelated tasks.
       this.store.update((draft) => {
@@ -1100,6 +1116,7 @@ export class GroupStore {
     this.scrollStateByRoom.delete(roomId);
     this.taskEntityVersionByRoom.delete(roomId);
     this.deletedTaskVersionByRoom.delete(roomId);
+    this.lastFullSnapshotVersionByRoom.delete(roomId);
     this.tasksStale.delete(roomId);
     this.syncSidebarRooms(next);
   }

@@ -530,7 +530,7 @@ export function GroupTaskDetailModal({
                 className={css.taskInlineInput}
                 value={titleDraft}
                 maxLength={GROUP_TASK_TITLE_MAX_LENGTH}
-                disabled={busy}
+                readOnly={busy}
                 autoFocus
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onCompositionStart={ime.onCompositionStart}
@@ -691,7 +691,7 @@ export function GroupTaskDetailModal({
                 maxLength={GROUP_TASK_NOTE_MAX_LENGTH}
                 placeholder={t("board.notePlaceholder")}
                 value={noteDraft}
-                disabled={busy}
+                readOnly={busy}
                 autoFocus
                 onChange={(e) => setNoteDraft(e.target.value)}
                 onCompositionStart={ime.onCompositionStart}
@@ -780,7 +780,7 @@ export function GroupTaskDetailModal({
                 placeholder={t("board.detail.summaryPlaceholder")}
                 aria-label={t("board.detail.summaryTitle")}
                 value={detailDraft}
-                disabled={busy}
+                readOnly={busy}
                 autoFocus
                 onChange={(e) => setDetailDraft(e.target.value)}
                 onCompositionStart={ime.onCompositionStart}
@@ -903,7 +903,7 @@ export function GroupTaskDetailModal({
                 aria-label={t("board.detail.artifactPathPlaceholder")}
                 maxLength={GROUP_TASK_ARTIFACT_PATH_MAX_LENGTH}
                 value={artifactPathDraft}
-                disabled={busy}
+                readOnly={busy}
                 autoFocus
                 onChange={(e) => {
                   setArtifactPathDraft(e.target.value);
@@ -931,7 +931,7 @@ export function GroupTaskDetailModal({
                   aria-label={t("board.detail.artifactLabelPlaceholder")}
                   maxLength={GROUP_TASK_ARTIFACT_LABEL_MAX_LENGTH}
                   value={artifactLabelDraft}
-                  disabled={busy}
+                  readOnly={busy}
                   onChange={(e) => setArtifactLabelDraft(e.target.value)}
                   onCompositionStart={ime.onCompositionStart}
                   onCompositionEnd={ime.onCompositionEnd}

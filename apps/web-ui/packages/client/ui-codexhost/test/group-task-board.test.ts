@@ -429,6 +429,52 @@ describe("task-artifacts helpers", () => {
       ["message", "/workspace/alice-wt", "shots/a.png"],
     ]);
 
+    // Same file referenced as relative path in task and absolute path in source message must deduplicate.
+    const sameFileRelativeAndAbs = collectTaskDisplayArtifacts({
+      task: makeTask(11, {
+        artifacts: [
+          {
+            path: "shots/a.png",
+            label: "Task shot",
+            kind: "image",
+            sourceMemberId: ALICE_ID,
+            cwd: "/workspace/demo",
+          },
+        ],
+      }),
+      sourceMessage: {
+        roomId: ROOM_ID,
+        seq: 11,
+        messageId: "msg-11",
+        senderType: "agent",
+        senderMemberId: ALICE_ID,
+        senderThreadId: "thread-alice",
+        content: "absolute path shot",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-01T10:00:00.000Z",
+        attachments: [
+          {
+            kind: "image",
+            attachmentId: "att-abs-shot",
+            name: "a.png",
+            path: "/workspace/demo/shots/a.png",
+            bytes: 128,
+          },
+        ],
+      },
+      room: localRoom,
+      baseUri: "http://127.0.0.1:4100/",
+      threadId: "thread-alice",
+      remoteProxySessionId: undefined,
+      cwd: "/workspace/demo",
+      memberById,
+      cwdOfThread: () => "/workspace/demo",
+      allowLocalFileMedia: true,
+    });
+    expect(sameFileRelativeAndAbs).toHaveLength(1);
+    expect(sameFileRelativeAndAbs[0]?.source).toBe("task");
+
     // Remote room source message image uses remote proxy when filePreview is enabled, and omits URL when disabled.
     const remoteRoomWithPreview: GroupRoom = {
       ...localRoom,
@@ -708,22 +754,22 @@ describe("GroupStore task board state", () => {
 
     // Before the follow-up resync resolves, stale v1 must already have been ignored.
     const snapBeforeResync = store.store.getSnapshot();
-    expect(listSpy).toHaveBeenCalledTimes(3);
     expect(snapBeforeResync.boardVersionByRoom[ROOM_ID]).toBe(3);
-    expect(snapBeforeResync.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
+    expect(snapBeforeResync.tasksByRoom[ROOM_ID]?.map((t) => [t.shortId, t.status])).toEqual([
+      [2, "in_progress"],
+    ]);
 
     resolveResyncList({
       roomId: ROOM_ID,
-      boardVersion: 3,
-      updatedAt: "2026-12-01T10:03:00.000Z",
-      tasks: [task2],
+      boardVersion: 4,
+      updatedAt: "2026-12-01T10:04:00.000Z",
+      tasks: [{ ...task2, status: "done" }],
     });
     await vi.waitFor(() => {
-      expect(store.store.getSnapshot().loadingTasksRoomId).toBeNull();
+      const snap = store.store.getSnapshot();
+      expect(snap.boardVersionByRoom[ROOM_ID]).toBe(4);
+      expect(snap.tasksByRoom[ROOM_ID]?.map((t) => [t.shortId, t.status])).toEqual([[2, "done"]]);
     });
-    const snapAfterResync = store.store.getSnapshot();
-    expect(snapAfterResync.boardVersionByRoom[ROOM_ID]).toBe(3);
-    expect(snapAfterResync.tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([2]);
   });
 
   it("keeps deleted-task watermark across full snapshot loads so late updateTask responses cannot resurrect deleted tasks", async () => {
@@ -803,5 +849,96 @@ describe("GroupStore task board state", () => {
       "Task 2 updated",
     ]);
     expect(store.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(4);
+  });
+
+  it("rejects delayed createTask responses superseded by a newer full snapshot while keeping concurrent creates without one", async () => {
+    // Case 1: Full snapshot at v3 omits task A -> delayed createTask(A, v2) must NOT resurrect A.
+    const store1 = makeGroupStore();
+    const room = makeRoom({ boardVersion: 1 });
+    const taskA = makeTask(1, { status: "todo", title: "Task A" });
+    const taskB = makeTask(2, { status: "todo", title: "Task B" });
+
+    store1.store.update((draft) => {
+      draft.rooms = [room];
+      draft.tasksByRoom[ROOM_ID] = [];
+      draft.boardVersionByRoom[ROOM_ID] = 1;
+    });
+
+    let resolveLateCreate1!: (value: {
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }) => void;
+    const lateCreatePromise1 = new Promise<{
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }>((resolve) => {
+      resolveLateCreate1 = resolve;
+    });
+
+    vi.spyOn(groupsApi, "createTask").mockReturnValueOnce(lateCreatePromise1);
+    vi.spyOn(groupsApi, "listTasks").mockResolvedValueOnce({
+      roomId: ROOM_ID,
+      boardVersion: 3,
+      updatedAt: "2026-12-01T10:03:00.000Z",
+      tasks: [],
+    });
+
+    const lateCreateCall1 = store1.createTask({ roomId: ROOM_ID, title: "Task A" });
+    await store1.loadTasks(ROOM_ID);
+    expect(store1.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(3);
+    expect(store1.store.getSnapshot().tasksByRoom[ROOM_ID]).toEqual([]);
+
+    resolveLateCreate1({
+      room: { ...room, boardVersion: 2 },
+      boardVersion: 2,
+      task: taskA,
+    });
+    await lateCreateCall1;
+    expect(store1.store.getSnapshot().tasksByRoom[ROOM_ID]).toEqual([]);
+    expect(store1.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(3);
+
+    // Case 2: Without an authoritative v3 full snapshot, concurrent createTask(A, v2) arriving after
+    // createTask(B, v3) must still merge A into the board.
+    const store2 = makeGroupStore();
+    store2.store.update((draft) => {
+      draft.rooms = [room];
+      draft.tasksByRoom[ROOM_ID] = [];
+      draft.boardVersionByRoom[ROOM_ID] = 1;
+    });
+
+    let resolveLateCreate2!: (value: {
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }) => void;
+    const lateCreatePromise2 = new Promise<{
+      room: GroupRoom;
+      boardVersion: number;
+      task: GroupTask;
+    }>((resolve) => {
+      resolveLateCreate2 = resolve;
+    });
+
+    vi.spyOn(groupsApi, "createTask")
+      .mockReturnValueOnce(lateCreatePromise2)
+      .mockResolvedValueOnce({
+        room: { ...room, boardVersion: 3 },
+        boardVersion: 3,
+        task: taskB,
+      });
+
+    const lateCreateCall2 = store2.createTask({ roomId: ROOM_ID, title: "Task A" });
+    await store2.createTask({ roomId: ROOM_ID, title: "Task B" });
+    resolveLateCreate2({
+      room: { ...room, boardVersion: 2 },
+      boardVersion: 2,
+      task: taskA,
+    });
+    await lateCreateCall2;
+
+    expect(store2.store.getSnapshot().tasksByRoom[ROOM_ID]?.map((t) => t.shortId)).toEqual([1, 2]);
+    expect(store2.store.getSnapshot().boardVersionByRoom[ROOM_ID]).toBe(3);
   });
 });

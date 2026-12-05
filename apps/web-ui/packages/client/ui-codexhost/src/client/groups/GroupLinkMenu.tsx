@@ -116,6 +116,7 @@ export function GroupLinkMenu({
   remoteProxySessionId,
   canOpenFiles,
   hideLocalFileActions,
+  blockFileResolution,
   onOpenFile,
   onClose,
   onPreviewImage,
@@ -129,6 +130,7 @@ export function GroupLinkMenu({
   readonly remoteProxySessionId: string | undefined;
   readonly canOpenFiles: boolean;
   readonly hideLocalFileActions: boolean;
+  readonly blockFileResolution?: boolean | undefined;
   readonly onOpenFile: GroupOpenFileHandler | undefined;
   readonly onClose: () => void;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
@@ -139,10 +141,15 @@ export function GroupLinkMenu({
 }): ReactNode {
   const getLinkMenuAnchorRect = useCallback(() => linkMenu?.target.position ?? null, [linkMenu]);
 
+  const fileResolutionBlocked = blockFileResolution === true;
   const fileTargetSafe =
-    linkMenu?.target.kind === "file" && isSafeGroupFilePath(linkMenu.target.path);
+    !fileResolutionBlocked &&
+    linkMenu?.target.kind === "file" &&
+    isSafeGroupFilePath(linkMenu.target.path);
   const menuImagePreviewUrl =
-    linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
+    !fileResolutionBlocked &&
+    linkMenu?.target.kind === "file" &&
+    isInlinePreviewableImagePath(linkMenu.target.path)
       ? resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
           room,
@@ -152,7 +159,8 @@ export function GroupLinkMenu({
           rawPath: linkMenu.target.path,
         })
       : undefined;
-  const allowOpenFileInApp = canOpenFiles && onOpenFile !== undefined && fileTargetSafe;
+  const allowOpenFileInApp =
+    !fileResolutionBlocked && canOpenFiles && onOpenFile !== undefined && fileTargetSafe;
   const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
 
   return (

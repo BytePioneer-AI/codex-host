@@ -1527,7 +1527,8 @@ export function GroupTaskBoard({
         room={room}
         remoteProxySessionId={remoteProxySessionId}
         canOpenFiles={canOpenFiles}
-        hideLocalFileActions={effectiveHideLocalFileActions || linkMenu?.unresolvedOrigin === true}
+        hideLocalFileActions={effectiveHideLocalFileActions}
+        blockFileResolution={linkMenu?.unresolvedOrigin === true}
         onOpenFile={onOpenFile}
         onClose={() => setLinkMenu(null)}
         onPreviewImage={setPreviewImage}

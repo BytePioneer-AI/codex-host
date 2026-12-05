@@ -27,13 +27,19 @@ function isAbsoluteFilePath(rawPath: string): boolean {
   return /^(?:\/|[a-zA-Z]:[/\\])/u.test(rawPath.trim());
 }
 
+function normalizeDedupeResolvedPath(rawPath: string): string {
+  return rawPath.replace(/\\/gu, "/").replace(/\/(?:\.\/)+/gu, "/");
+}
+
 function artifactDedupeKey(
   filePath: string,
   cwd: string | undefined,
   threadId: string | undefined,
 ): string {
-  if (isAbsoluteFilePath(filePath)) return `abs:${filePath}`;
-  if (cwd !== undefined) return `resolved:${resolveWorkspacePath(cwd, filePath)}`;
+  if (isAbsoluteFilePath(filePath)) return `path:${normalizeDedupeResolvedPath(filePath)}`;
+  if (cwd !== undefined) {
+    return `path:${normalizeDedupeResolvedPath(resolveWorkspacePath(cwd, filePath))}`;
+  }
   return `rel:${threadId ?? ""}:${filePath}`;
 }
 

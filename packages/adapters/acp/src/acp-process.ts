@@ -420,27 +420,24 @@ export class AcpProcess {
       if (detail || !pipesClosed)
         throw failure("unavailable", detail ?? "ACP process pipes did not close", this.stderrTail);
     };
-    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    const beginExit = (message: string) => {
+      const alreadyExiting = this.#exiting;
       this.#exiting = true;
       if (this.isClosedOrFaulted) return;
       this.#cancelPendingCallbacks();
-      const fault = () =>
-        this.#fault(
-          failure(
-            "processExited",
-            `ACP process exited (${code ?? signal ?? "unknown"})`,
-            this.stderrTail,
-          ),
-        );
+      const fault = () => this.#fault(failure("processExited", message, this.stderrTail));
       const drainMs = options.exitDrainMs ?? 0;
-      if (drainMs > 0) this.#exitTimer = setTimeout(fault, drainMs);
-      else fault();
+      if (drainMs > 0) {
+        if (!alreadyExiting) this.#exitTimer = setTimeout(fault, drainMs);
+      } else fault();
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      beginExit(`ACP process exited (${code ?? signal ?? "unknown"})`);
     };
     child.once("exit", onExit);
     child.on("error", () => this.#fault(failure("processExited", "ACP process could not start")));
     child.stdin.on("error", () => {
-      if (!this.#exiting)
-        this.#fault(failure("processExited", "ACP stdin closed", this.stderrTail));
+      if (!this.#exiting) beginExit("ACP stdin closed");
     });
     const stderr = options.stderr ?? "discard";
     if (stderr === "discard") {

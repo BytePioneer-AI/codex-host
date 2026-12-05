@@ -87,12 +87,14 @@ type PanelRowProps = Pick<SidebarPanelMetadata, "id" | "label"> &
   PropsRenderSlots<"sidebar.panellist">;
 
 function PanelNavigationRow({
+  entryId,
   label,
   wide,
   active,
   icon,
   onClick,
 }: {
+  entryId: string;
   label: string;
   wide: boolean;
   active?: boolean;
@@ -104,6 +106,7 @@ function PanelNavigationRow({
       <button
         type="button"
         className={clsx(css.panelRow, active && css.panelActive)}
+        data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
         onClick={onClick}
@@ -122,6 +125,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
   const active = usePanelInfo((info) => info.activePanelId === id);
   return (
     <PanelNavigationRow
+      entryId={id}
       label={label}
       wide={wide}
       active={active}
@@ -487,6 +491,7 @@ export function SidebarRoot({
                   size: wide ? 16 : 18,
                   renderAction: ({ label, icon, onClick, active }) => (
                     <PanelNavigationRow
+                      entryId={id}
                       label={label}
                       icon={icon}
                       onClick={onClick}

@@ -39,9 +39,8 @@
 .entryLabel {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
   line-height: 20px;

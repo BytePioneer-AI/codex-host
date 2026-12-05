@@ -4,10 +4,11 @@
  * registrations, so their pages stay reachable from other entry points (the
  * plugin center, Settings); only the sidebar row is dropped.
  */
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import { Menu } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SidebarNavigationEntry } from "./contract/slots.ts";
+import sidebarCss from "./SidebarRoot.module.css";
 
 /** localStorage key holding the JSON array of hidden entry ids. */
 export const HIDDEN_ENTRIES_STORAGE_KEY = "codexhost.sidebar.hiddenEntries";
@@ -36,6 +37,28 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
     if (!b.has(item)) return false;
   }
   return true;
+}
+
+/**
+ * New Session stays mounted when every other global row is hidden, so a menu
+ * opened from a row that then disappears still has a control to return to.
+ */
+function sidebarNewSessionButton(): HTMLElement | undefined {
+  const className = sidebarCss.newSession;
+  if (className === undefined || className === "") return undefined;
+  const button = document.querySelector<HTMLButtonElement>(
+    `[data-cx-region="sidebar"] button.${CSS.escape(className)}`,
+  );
+  if (button === null || button.matches(":disabled")) return undefined;
+  return button;
+}
+
+function focusTargetBeforeMenu(): HTMLElement | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return null;
+  if (active === document.body || active === document.documentElement) return null;
+  if (active.closest('[role="menu"]') !== null) return null;
+  return active;
 }
 
 /** Shared reactive store backing sidebar filtering, Settings rows, and desktop context menu. */
@@ -103,6 +126,12 @@ export function NavigationVisibilityContextMenu({
 }) {
   const open = point !== null && entries.length > 0;
   const getAnchorRect = useCallback(() => point, [point]);
+  /**
+   * Captured once per open. `null` means "not captured yet"; an object with
+   * `element: null` means the page had no control focused when the menu opened.
+   */
+  const focusBeforeOpenRef = useRef<{ element: HTMLElement | null } | null>(null);
+  const [focusReturnTarget, setFocusReturnTarget] = useState<HTMLElement | undefined>(undefined);
 
   useEffect(() => {
     if (!open) return;
@@ -118,6 +147,29 @@ export function NavigationVisibilityContextMenu({
     };
   }, [open, onClose]);
 
+  // This menu is a portaled list with no anchor, so Menu never mounts rootRef
+  // and its triggerRef stays empty. Remember the control that had focus, and
+  // if hiding that entry unmounts it, return to New Session instead.
+  useLayoutEffect(() => {
+    if (!open) {
+      focusBeforeOpenRef.current = null;
+      setFocusReturnTarget(undefined);
+      return;
+    }
+    if (focusBeforeOpenRef.current === null) {
+      focusBeforeOpenRef.current = { element: focusTargetBeforeMenu() };
+    }
+    const captured = focusBeforeOpenRef.current.element;
+    const capturedEntryId = captured
+      ?.closest("[data-sidebar-entry]")
+      ?.getAttribute("data-sidebar-entry");
+    const hiddenEntry =
+      capturedEntryId !== undefined && capturedEntryId !== null && hidden.has(capturedEntryId);
+    const usable =
+      captured !== null && !hiddenEntry && captured.isConnected && !captured.matches(":disabled");
+    setFocusReturnTarget(usable ? captured : sidebarNewSessionButton());
+  }, [open, entries, hidden]);
+
   if (!open) return null;
 
   return (
@@ -128,6 +180,7 @@ export function NavigationVisibilityContextMenu({
       align="start"
       autoFocus
       getAnchorRect={getAnchorRect}
+      focusReturnTarget={focusReturnTarget}
       items={[
         { type: "label", id: "heading", text: heading },
         ...entries.map(({ id, label }) => ({ id, label })),

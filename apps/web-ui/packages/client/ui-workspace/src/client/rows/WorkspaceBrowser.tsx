@@ -72,7 +72,11 @@ import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
-import type { SidebarGroupRoomItem, WorkspaceBrowserProps } from "../contract/slots.ts";
+import type {
+  SessionOpenOptions,
+  SidebarGroupRoomItem,
+  WorkspaceBrowserProps,
+} from "../contract/slots.ts";
 import {
   ThreadSectionActions,
   type ThreadSectionManageRequest,
@@ -2387,13 +2391,13 @@ function WorkspaceBrowserContent({
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = useCallback(
-    (sessionId: SessionId): void => {
+    (sessionId: SessionId, options?: SessionOpenOptions): void => {
       if (archivedSessionIds.includes(sessionId)) {
         notifyArchivedNotOpenable();
         return;
       }
       threadView.selectSidebarRow(sessionId);
-      open(sessionId);
+      open(sessionId, options);
     },
     [archivedSessionIds, notifyArchivedNotOpenable, open, threadView],
   );
@@ -2931,7 +2935,7 @@ function WorkspaceBrowserContent({
   };
   const composingRef = useRef(false);
 
-  const openSearchResult = (sessionId: SessionId): void => {
+  const openSearchResult = (sessionId: SessionId, options?: SessionOpenOptions): void => {
     if (archivedSessionIds.includes(sessionId)) {
       notifyArchivedNotOpenable();
       return;
@@ -2961,7 +2965,7 @@ function WorkspaceBrowserContent({
     setQuery("");
     setSearchExpanded(false);
     threadView.reveal(sessionId);
-    open(sessionId);
+    open(sessionId, options);
   };
   const acknowledgeSessionReveal = (sessionId: SessionId): void => {
     const node = scrollRef.current;

@@ -46,6 +46,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   getRoomMemoryMaxBytesCoordinator,
@@ -122,6 +123,8 @@ export function GroupChatHeader({
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
   const effectiveMemoryMaxKb = groupMemoryMaxBytesToKb(effectiveMemoryMaxBytes);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
   const [nameDraft, setNameDraft] = useState(room.title);
   const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
   const [hopsError, setHopsError] = useState<string | null>(null);
@@ -193,9 +196,13 @@ export function GroupChatHeader({
     const observer: MemoryMaxBytesQueueObserver = {
       onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
       onRollback: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
         memoryMaxKbDirtyRef.current = false;
         setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
-        setMemoryMaxKbError(err instanceof Error ? err.message : String(err));
+        setMemoryMaxKbError(msg);
+        if (!settingsOpenRef.current) {
+          groupStore.showNotice(msg);
+        }
       },
     };
     const activePending = memoryCoordinator.attach(room.roomId, observer);
@@ -212,7 +219,7 @@ export function GroupChatHeader({
     return () => {
       memoryCoordinator.detach(room.roomId, observer);
     };
-  }, [memoryCoordinator, room.roomId]);
+  }, [groupStore, memoryCoordinator, room.roomId]);
 
   useEffect(() => {
     if (memoryCoordinator.getPendingBytes(room.roomId) !== null || memoryMaxKbDirtyRef.current) {
@@ -240,6 +247,7 @@ export function GroupChatHeader({
   useEffect(() => () => policyQueueRef.current?.reset(), []);
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -357,13 +365,14 @@ export function GroupChatHeader({
   };
 
   const commitMemoryMaxKb = (explicit = false): void => {
+    if (!sharedMemoryMaxBytesSupported) return;
     const wasDirty = memoryMaxKbDirtyRef.current;
     if (!wasDirty && !explicit) return;
     const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
     memoryMaxKbDirtyRef.current = false;
     if (parsedKb === null) {
       const fallbackBytes =
-        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes;
+        memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes;
       setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
       setMemoryMaxKbError(null);
       return;
@@ -513,6 +522,7 @@ export function GroupChatHeader({
           <Menu
             open={settingsOpen}
             onClose={() => {
+              settingsOpenRef.current = false;
               setSettingsOpen(false);
               setMemberNamesOpen(false);
               setMemberNameError(null);
@@ -521,7 +531,7 @@ export function GroupChatHeader({
               setMemoryMaxKbDraft(
                 String(
                   groupMemoryMaxBytesToKb(
-                    memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
+                    memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes,
                   ),
                 ),
               );
@@ -673,7 +683,7 @@ export function GroupChatHeader({
                 </>
               )}
 
-              {sharedMemorySupported && (
+              {sharedMemorySupported && sharedMemoryMaxBytesSupported && (
                 <>
                   <div className={css.settingsHopsRow}>
                     <div>

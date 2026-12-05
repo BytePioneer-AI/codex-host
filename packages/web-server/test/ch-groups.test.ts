@@ -459,12 +459,23 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     filePreview: true,
     memberSidebarVisibility: true,
     sharedMemory: true,
+    sharedMemoryMaxBytes: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
         if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
         if (method === GROUPS_GET_METHOD) {
           return { room: remoteRoom, messages: [remoteMessage], hasMore: false } as T;
+        }
+        if (method === GROUPS_UPDATE_METHOD) {
+          return {
+            room: {
+              ...remoteRoom,
+              ...(typeof params.memoryMaxBytes === "number"
+                ? { memoryMaxBytes: params.memoryMaxBytes }
+                : {}),
+            },
+          } as T;
         }
         if (method === GROUPS_UPDATE_MEMBER_METHOD) {
           const updatedMember: GroupMember = {
@@ -554,9 +565,20 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     filePreview: true,
     memberSidebarVisibility: true,
     sharedMemory: true,
+    sharedMemoryMaxBytes: true,
   });
   assert.equal(listed[1]?.roomId, ROOM_ID);
   assert.equal(listed[1]?.remote, undefined);
+
+  const updateMemoryMaxResult = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memoryMaxBytes: 16_384 },
+  });
+  assert.ok(updateMemoryMaxResult.ok);
+  assert.equal((updateMemoryMaxResult.value as { room: GroupRoom }).room.memoryMaxBytes, 16_384);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, memoryMaxBytes: 16_384 },
+  });
 
   const getResult = await rpc.dispatch(GROUPS_GET_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, limit: 20 },
@@ -756,6 +778,7 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
   const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listed[0]?.remote?.memberSidebarVisibility, undefined);
   assert.equal(listed[0]?.remote?.sharedMemory, undefined);
+  assert.equal(listed[0]?.remote?.sharedMemoryMaxBytes, undefined);
 
   const blockedMemoryRead = await rpc.dispatch(GROUPS_READ_MEMORY_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID },
@@ -800,6 +823,93 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
     params: { roomId: REMOTE_ROOM_ID, memberId: MEMBER_ID, displayName: "Renamed" },
   });
   assert.equal((renameAllowed.value as { member: GroupMember }).member.displayName, "Renamed");
+
+  groups.close();
+});
+
+it("blocks memoryMaxBytes updates to v0.35.0/v0.35.1 remote peers advertising sharedMemory without groupSharedMemoryMaxBytes", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-v35";
+  const REMOTE_ROOM_ID = "77777777-7777-4777-8777-777777777777";
+  const REMOTE_THREAD_ID = "88888888-8888-4888-8888-888888888888";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+
+  const remoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID }],
+  };
+  const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const v35Peer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "peer-v35",
+    state: "connected",
+    online: true,
+    sharedMemory: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        remoteCalls.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_UPDATE_METHOD) {
+          assert.equal(
+            Object.hasOwn(params, "memoryMaxBytes"),
+            false,
+            "v0.35.x peer strict schema must never receive memoryMaxBytes",
+          );
+          return {
+            room: {
+              ...remoteRoom,
+              ...(typeof params.title === "string" ? { title: params.title } : {}),
+            },
+          } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [v35Peer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? v35Peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  assert.equal(listed[0]?.remote?.sharedMemory, true);
+  assert.equal(listed[0]?.remote?.sharedMemoryMaxBytes, undefined);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, memoryMaxBytes: 16_384 },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    remoteCalls.some((call) => call.method === GROUPS_UPDATE_METHOD),
+    false,
+  );
+
+  const titleAllowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID, title: "Renamed on v0.35" },
+  });
+  assert.ok(titleAllowed.ok);
+  assert.deepEqual(remoteCalls.at(-1), {
+    method: GROUPS_UPDATE_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, title: "Renamed on v0.35" },
+  });
+  assert.equal((titleAllowed.value as { room: GroupRoom }).room.title, "Renamed on v0.35");
 
   groups.close();
 });

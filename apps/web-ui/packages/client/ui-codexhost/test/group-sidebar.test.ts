@@ -5,6 +5,7 @@ import type { GroupRoom } from "@codexhost/shared-contracts";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   createRoomMemoryMaxBytesCoordinator,
   deriveSidebarGroupRooms,
@@ -234,6 +235,29 @@ describe("deriveSidebarGroupRooms", () => {
       }),
     ).toBe(false);
   });
+
+  it("gates configurable memoryMaxBytes on dedicated remote capability so v0.35.x peers hide the setting", () => {
+    expect(canConfigureGroupSharedMemoryMaxBytes({})).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:new",
+          displayName: "New Peer",
+          sharedMemory: true,
+          sharedMemoryMaxBytes: true,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureGroupSharedMemoryMaxBytes({
+        remote: {
+          hostId: "remote-peer:v35",
+          displayName: "v0.35.1 Peer",
+          sharedMemory: true,
+        },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("parseGroupMaxAgentHopsInput", () => {
@@ -446,6 +470,28 @@ describe("createRoomMemoryMaxBytesCoordinator", () => {
     rejectAfterReattachEdit(new Error("edited after reattach"));
     await flush();
     expect(rollbacks).toEqual(["resubmitted failure", "reattached save failed"]);
+
+    // 8. Discarding an invalid/unsubmitted draft via reassociatePending restores rollback ownership,
+    //    while another markEdited afterwards suppresses rollback again.
+    let rejectAfterRestore!: (err: Error) => void;
+    expect(
+      coordinator.submit(
+        roomId,
+        16_384,
+        4_096,
+        () => new Promise<void>((_, reject) => (rejectAfterRestore = reject)),
+      ),
+    ).toBe(true);
+    coordinator.markEdited(roomId);
+    expect(coordinator.reassociatePending(roomId)).toBe(16_384);
+    rejectAfterRestore(new Error("failed after draft discarded"));
+    await flush();
+    expect(rollbacks).toEqual([
+      "resubmitted failure",
+      "reattached save failed",
+      "failed after draft discarded",
+    ]);
+    expect(coordinator.reassociatePending(roomId)).toBeNull();
   });
 });
 

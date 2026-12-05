@@ -141,6 +141,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
   return room.remote === undefined || room.remote.sharedMemory === true;
 }
 
+/** Whether per-room shared memory max size configuration is supported for this room. */
+export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {
@@ -265,6 +270,11 @@ export interface RoomMemoryMaxBytesCoordinator {
   ): boolean;
   /** Advance the edit generation so an in-flight failure never overwrites newer unsubmitted input. */
   markEdited(roomId: string): void;
+  /**
+   * Re-associate failure rollback ownership with the current pending target (if any)
+   * after the UI discards an unsubmitted draft and restores the pending value.
+   */
+  reassociatePending(roomId: string): number | null;
 }
 
 interface PendingMemoryMaxBytesItem {
@@ -406,6 +416,12 @@ export function createRoomMemoryMaxBytesCoordinator(): RoomMemoryMaxBytesCoordin
       if (entry !== undefined) {
         entry.editSeq += 1;
       }
+    },
+    reassociatePending(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry?.pending === null || entry?.pending === undefined) return null;
+      entry.pending.seq = ++entry.editSeq;
+      return entry.pending.targetBytes;
     },
   };
 }

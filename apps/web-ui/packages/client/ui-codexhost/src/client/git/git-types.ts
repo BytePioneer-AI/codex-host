@@ -1,66 +1,24 @@
 /**
- * Shared Git workbench types mirrored from `@codexhost/shared-contracts` (`web-git.ts`)
- * and component prop contracts for `GitDiffView` and `GitCommitGraph`.
+ * Shared Git workbench types re-exported from `@codexhost/shared-contracts`
+ * plus UI component prop contracts for `GitDiffView` and `GitCommitGraph`.
  */
+import type {
+  GitCommitNode,
+  GitFileEntry,
+  GitFileStatus,
+  WebGitCommitFilesResult,
+  WebGitDiffResult,
+} from "@codexhost/shared-contracts";
 
-export type GitFileStatus =
-  "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted";
-
-export interface GitFileEntry {
-  readonly path: string; // repo-relative POSIX path
-  readonly originalPath?: string; // for renamed/copied
-  readonly status: GitFileStatus;
-  readonly additions?: number;
-  readonly deletions?: number;
-  readonly binary?: boolean;
-}
-
-export type GitDiffScope = "staged" | "unstaged" | "commit";
-
-export interface WebGitDiffResult {
-  readonly path: string;
-  readonly originalPath?: string;
-  readonly status: GitFileStatus;
-  readonly scope: GitDiffScope;
-  readonly commitSha?: string;
-  readonly binary: boolean;
-  readonly tooLarge: boolean;
-  readonly totalLines: number;
-  readonly additions: number;
-  readonly deletions: number;
-  readonly patch: string;
-  /** Optional bounded full contents (<= 256 KiB / 3000 lines) for expanding collapsed context. */
-  readonly oldContent?: string;
-  readonly newContent?: string;
-  readonly truncatedReason?: string;
-}
-
-export interface GitCommitRef {
-  readonly kind: "head" | "branch" | "remote" | "tag";
-  readonly name: string;
-}
-
-export interface GitCommitNode {
-  readonly sha: string;
-  readonly shortSha: string;
-  readonly parents: readonly string[];
-  readonly subject: string;
-  readonly body?: string;
-  readonly authorName: string;
-  readonly authorEmail?: string;
-  readonly authoredAt: string; // ISO 8601
-  readonly refs: readonly GitCommitRef[];
-}
-
-export interface WebGitCommitFilesResult {
-  readonly sha: string;
-  readonly shortSha: string;
-  readonly subject: string;
-  readonly body?: string;
-  readonly authorName: string;
-  readonly authoredAt: string;
-  readonly files: readonly GitFileEntry[];
-}
+export type {
+  GitCommitNode,
+  GitCommitRef,
+  GitDiffScope,
+  GitFileEntry,
+  GitFileStatus,
+  WebGitCommitFilesResult,
+  WebGitDiffResult,
+} from "@codexhost/shared-contracts";
 
 export interface GitDiffCommentPayload {
   readonly path: string;
@@ -110,7 +68,7 @@ export interface GitDiffViewProps {
   readonly onModeChange: (mode: "unified" | "split") => void;
   readonly onForceLoad?: () => void;
   readonly onSendCommentToChat?: (comment: GitDiffCommentPayload) => void;
-  readonly onBack?: () => void; // shown in narrow/mobile layout
+  readonly onBack?: () => void;
   readonly labels?: Partial<GitDiffViewLabels>;
 }
 

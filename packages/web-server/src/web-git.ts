@@ -957,6 +957,12 @@ export class WebGit {
       if (!target || !isInsideRoot(repoRoot, target)) {
         throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Symlink escapes repository root.");
       }
+      const targetStat = await lstat(target).catch(() => undefined);
+      if (!targetStat?.isFile()) {
+        throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
+      }
+    } else if (!stat.isFile()) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Path is not a file.");
     }
 
     if (stat.size > this.maxForceDiffBytes) {

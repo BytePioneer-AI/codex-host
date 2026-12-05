@@ -256,6 +256,8 @@ export type WorkspaceDeleteThreadSectionValue = WorkspaceThreadSectionMutationVa
 export interface WorkspaceThreadSection {
   readonly id: string;
   readonly name: string;
+  /** Paired Host that owns this read-only section. Omitted for local sections. */
+  readonly hostId?: string;
   readonly appearance?: WorkspaceThreadSectionAppearance | null;
   readonly threadIds: readonly SessionId[];
   /** Workspaces of the Desktop projects placed in this section, in Desktop order. */

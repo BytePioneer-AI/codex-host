@@ -1,0 +1,85 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, vi } from "vitest";
+import { AcpTransport } from "../src/acp-transport.js";
+
+const handler = {
+  sessionUpdate: () => {},
+  requestPermission: () => ({ outcome: { outcome: "cancelled" as const } }),
+};
+
+function launch(code: string) {
+  return new AcpTransport(
+    { executable: process.execPath, args: ["-e", code] },
+    process.cwd(),
+    process.env,
+    handler,
+    () => {},
+  );
+}
+
+test.each([{ result: {} }, { error: { code: -32603, message: "broken" } }])(
+  "rejects a response without an ID",
+  async (response) => {
+    const frame = JSON.stringify({ jsonrpc: "2.0", ...response });
+    const transport = launch(
+      `process.stdin.once("data", () => console.log(${JSON.stringify(frame)})); process.stdin.resume();`,
+    );
+    try {
+      await expect(transport.initialize("0.7.10")).rejects.toMatchObject({ code: "protocolError" });
+    } finally {
+      await transport.close();
+    }
+  },
+);
+
+test("closes promptly when the process cannot spawn", async () => {
+  const transport = new AcpTransport(
+    { executable: process.execPath, args: [] },
+    join(tmpdir(), "codexhost-no-workspace-" + crypto.randomUUID()),
+    process.env,
+    handler,
+    () => {},
+  );
+  await expect(transport.initialize("0.7.10")).rejects.toMatchObject({ code: "unavailable" });
+  const started = performance.now();
+  await transport.close();
+  expect(performance.now() - started).toBeLessThan(650);
+});
+
+test("closes the ACP launcher and its running descendant", async () => {
+  const transport = launch(`
+    const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+    process.on("SIGTERM", () => child.once("exit", () => process.exit(0)));
+    const readline = require("node:readline");
+    readline.createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id } = JSON.parse(line);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {
+        protocolVersion: 1, agentInfo: { name: "minimax-code", version: "0.7.10" },
+        _meta: { child: child.pid, launcher: process.pid },
+      } }));
+    });
+  `);
+  let descendant: number | undefined;
+  try {
+    const response = await transport.initialize("0.7.10");
+    const { child, launcher } = response._meta as { child: number; launcher: number };
+    descendant = child;
+    expect(() => process.kill(child, 0)).not.toThrow();
+    await transport.close();
+    await vi.waitFor(() => {
+      expect(() => process.kill(launcher, 0)).toThrow();
+      expect(() => process.kill(child, 0)).toThrow();
+    });
+    descendant = undefined;
+  } finally {
+    await transport.close();
+    if (descendant !== undefined) {
+      try {
+        process.kill(descendant);
+      } catch {
+        /* The descendant already exited. */
+      }
+    }
+  }
+});

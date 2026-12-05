@@ -74,10 +74,10 @@ function resolveCandidate(
 ): Invocation | undefined {
   if (!isExecutableFile(candidate)) return;
   if (process.platform !== "win32" || path.extname(candidate).toLowerCase() === ".exe") {
-    return { executable: candidate, args: [] };
+    return { executable: path.resolve(candidate), args: [] };
   }
   if (path.basename(candidate).toLowerCase() !== "mcode.cmd") return;
-  const root = path.dirname(candidate);
+  const root = path.dirname(path.resolve(candidate));
   try {
     return officialWindows(root);
   } catch {
@@ -92,7 +92,7 @@ function resolveCandidate(
           ({ candidate: file }) =>
             path.extname(file).toLowerCase() === ".exe" && isExecutableFile(file),
         )?.candidate;
-    if (node) return { executable: node, args: [packageEntry(pkg)] };
+    if (node) return { executable: path.resolve(node), args: [packageEntry(pkg)] };
   } catch {
     /* An arbitrary shell wrapper is not a supported invocation. */
   }
@@ -143,11 +143,16 @@ export function dataRoot(environment: NodeJS.ProcessEnv, cwd: string): string {
       environmentValue(environment, "MAVIS_DATA_DIR") ||
       path.join(nativeHome(environment), ".minimax"),
   );
+  return realPathWithMissingTail(dir);
+}
+
+function realPathWithMissingTail(dir: string): string {
   try {
     return realpathSync(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return dir;
-    throw error;
+    const parent = path.dirname(dir);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === dir) throw error;
+    return path.join(realPathWithMissingTail(parent), path.basename(dir));
   }
 }
 

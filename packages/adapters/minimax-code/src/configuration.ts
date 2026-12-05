@@ -7,9 +7,10 @@ import {
   type HarnessModel,
   type HarnessModelCatalog,
   type HarnessModelRef,
+  type HarnessPermissionModeCatalog,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
-import { MiniMaxError, nativeId, record } from "./native.js";
+import { MiniMaxError, nativeId } from "./native.js";
 
 const permissionIds = new Set(["default", "auto", "bypassPermissions"]);
 type ConfigId = "model" | "thinkingEffort" | "permissionMode";
@@ -49,40 +50,14 @@ function modelChoices(choices: Choice[]): Map<string, { model: HarnessModel; wir
   return models;
 }
 
-export function providerCatalog(raw: unknown): HarnessModelCatalog {
-  const providers = record(raw)?.providers;
-  if (!Array.isArray(providers))
-    throw new MiniMaxError("protocolError", "Invalid MiniMax Code provider list");
-  const models = new Map<string, HarnessModel>();
-  for (const value of providers) {
-    const provider = record(value);
-    if (
-      !provider ||
-      provider.active !== true ||
-      provider.enabled === false ||
-      !Array.isArray(provider.models)
-    )
-      continue;
-    for (const value of provider.models) {
-      const model = record(value);
-      const ref = modelRef(provider.providerId, model?.modelId);
-      if (!ref) continue;
-      const label =
-        typeof model?.displayName === "string" && model.displayName.trim()
-          ? model.displayName
-          : (model?.modelId as string);
-      models.set(ref.id, { ref, label: label.slice(0, 256) });
-    }
-  }
-  return { models: [...models.values()], thinkingOptions: [], thinkingOptionsScope: "activeModel" };
-}
-
 export function capabilities(configuration?: Configuration): HarnessSessionCapabilities {
   return {
     configuration: {
       selectModel: Boolean(configuration?.has("model")),
       selectThinkingOption: Boolean(configuration?.has("thinkingEffort")),
-      selectPermissionMode: Boolean(configuration?.has("permissionMode")),
+      selectPermissionMode: Boolean(
+        configuration?.permissionModes && configuration.has("permissionMode"),
+      ),
       permissionModeScope: "live",
     },
     history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
@@ -99,6 +74,7 @@ export class Configuration {
   readonly #disabled = new Set<ConfigId>();
   readonly state: HarnessSessionState;
   readonly catalog: HarnessModelCatalog;
+  readonly permissionModes?: HarnessPermissionModeCatalog;
 
   constructor(options: SessionConfigOption[] | null | undefined) {
     if (options != null && !Array.isArray(options))
@@ -157,6 +133,14 @@ export class Configuration {
         id: effectivePermission.value,
         label: effectivePermission.name,
       });
+    if (permissionMode) {
+      this.permissionModes = {
+        defaultModeId: permissionMode.id,
+        modes: permission!.choices.map(({ value, name }) =>
+          harnessPermissionModeSchema.parse({ id: value, label: name }),
+        ),
+      };
+    }
     this.state = {
       ...(effectiveModel ? { effectiveModel } : {}),
       ...(effectiveLabel ? { resolvedModelLabel: effectiveLabel } : {}),

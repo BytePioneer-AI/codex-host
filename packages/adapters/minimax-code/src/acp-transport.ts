@@ -15,7 +15,7 @@ import {
   type LiveHarnessCommand,
 } from "@codexhost/harness-adapter";
 import type { Invocation } from "./installation.js";
-import { HARNESS_ID, MiniMaxError, VERIFIED_VERSION, nativeId, record } from "./native.js";
+import { HARNESS_ID, MiniMaxError, nativeId, record } from "./native.js";
 
 const MAX_FRAME = 8 * 1024 * 1024;
 
@@ -99,7 +99,9 @@ function acpStream(
         const message = record(JSON.parse(line));
         if (
           message?.jsonrpc !== "2.0" ||
-          !("method" in message || "result" in message || "error" in message)
+          ("result" in message || "error" in message
+            ? !("id" in message)
+            : typeof message.method !== "string")
         ) {
           throw new Error("invalid ACP message");
         }
@@ -167,15 +169,14 @@ export class AcpTransport {
     };
     const exited = () =>
       this.#reportFault(new MiniMaxError("processExited", "MiniMax Code ACP process exited"));
-    this.#exit = new Promise((resolve) =>
-      child.once("close", () => {
-        exited();
+    this.#exit = new Promise((resolve) => {
+      child.once("exit", resolve);
+      child.on("error", () => {
         resolve();
-      }),
-    );
-    child.on("error", () =>
-      this.#reportFault(new MiniMaxError("unavailable", "Could not start MiniMax Code ACP")),
-    );
+        this.#reportFault(new MiniMaxError("unavailable", "Could not start MiniMax Code ACP"));
+      });
+    });
+    child.once("close", exited);
     child.stdin.on("error", exited);
     child.stderr.resume();
     this.connection = new ClientSideConnection(() => handler, acpStream(child, this.#reportFault));
@@ -227,7 +228,7 @@ export class AcpTransport {
     if (result?.agentInfo?.name !== HARNESS_ID || result.agentInfo.version !== expectedVersion) {
       throw new MiniMaxError("protocolError", "MiniMax Code ACP identity does not match the CLI");
     }
-    if (result.protocolVersion !== PROTOCOL_VERSION || expectedVersion !== VERIFIED_VERSION) {
+    if (result.protocolVersion !== PROTOCOL_VERSION) {
       throw new MiniMaxError(
         "unsupported",
         "MiniMax Code ACP version is outside the supported range",
@@ -245,36 +246,43 @@ export class AcpTransport {
     if (sessionId && !this.#failure) {
       await this.rpc(this.connection.closeSession({ sessionId }), 1_000).catch(() => {});
     }
-    this.#child.stdin.end();
-    if (await this.#waitForExit(750)) return;
-    const pid = this.#child.pid;
+    const child = this.#child;
+    const pid = child.pid;
     if (pid && process.platform === "win32") {
-      const windows = process.env.SystemRoot ?? "C:\\Windows";
-      await new Promise<void>((resolve) =>
-        execFile(
-          `${windows}\\System32\\taskkill.exe`,
-          ["/PID", String(pid), "/T", "/F"],
-          { windowsHide: true, timeout: 2_000 },
-          () => resolve(),
-        ),
-      );
-      if (!(await this.#waitForExit(750))) this.#child.kill();
-    } else if (pid) {
-      try {
-        process.kill(-pid, "SIGTERM");
-      } catch {
-        /* Already exited. */
+      // taskkill needs the root alive to enumerate its descendants.
+      if (child.exitCode === null && child.signalCode === null) {
+        const windows = process.env.SystemRoot ?? "C:\\Windows";
+        await new Promise<void>((resolve) =>
+          execFile(
+            `${windows}\\System32\\taskkill.exe`,
+            ["/PID", String(pid), "/T", "/F"],
+            { windowsHide: true, timeout: 5_000 },
+            () => resolve(),
+          ),
+        );
+        if (!(await this.#waitForExit(750))) child.kill();
       }
-      if (await this.#waitForExit(750)) return;
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        /* Already exited. */
+      child.stdin.end();
+    } else {
+      child.stdin.end();
+      await this.#waitForExit(750);
+      if (pid && this.#signalGroup(pid, "SIGTERM")) {
+        await delay(750);
+        this.#signalGroup(pid, "SIGKILL");
       }
     }
     await this.#waitForExit(750);
-    this.#child.stdout.destroy();
-    this.#child.stderr.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }
+
+  #signalGroup(pid: number, signal: NodeJS.Signals): boolean {
+    try {
+      return process.kill(-pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      return false;
+    }
   }
 
   #waitForExit(ms: number): Promise<boolean> {

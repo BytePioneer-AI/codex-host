@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -35,6 +36,15 @@ const configOptions = () => [
     ],
   },
   {
+    id: "thinkingEffort",
+    type: "select",
+    currentValue: "low",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+    ],
+  },
+  {
     id: "permissionMode",
     type: "select",
     currentValue: mode,
@@ -46,13 +56,7 @@ const configOptions = () => [
 ];
 
 if (process.argv.includes("--version")) {
-  console.log("0.7.1");
-} else if (process.argv.includes("provider")) {
-  console.log(
-    JSON.stringify({
-      providers: [{ providerId: "fixture", active: true, models: [{ modelId: "local" }] }],
-    }),
-  );
+  console.log(existsSync("old-version") ? "0.7.0" : "0.7.10");
 } else {
   let prompt;
   let questionInput;
@@ -338,8 +342,11 @@ if (process.argv.includes("--version")) {
         delegationExtensions =
           params.clientCapabilities?._meta?.["minimax-code/extensions"] === true;
         result(id, {
-          protocolVersion: 1,
-          agentInfo: { name: "minimax-code", version: "0.7.1" },
+          protocolVersion: existsSync("wrong-protocol") ? 2 : 1,
+          agentInfo: {
+            name: "minimax-code",
+            version: existsSync("wrong-identity") ? "0.7.1" : "0.7.10",
+          },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
         break;
@@ -354,7 +361,7 @@ if (process.argv.includes("--version")) {
         ]);
         commands([{ name: "foreign" }], "foreign-session");
         usage({ used: 20, size: 200, cost: { amount: 0, currency: "USD" } });
-        result(id, { sessionId, configOptions: configOptions() });
+        result(id, { sessionId, configOptions: existsSync("no-model") ? [] : configOptions() });
         break;
       case "session/load":
         text("own-output", "unexpected replay");
@@ -446,6 +453,13 @@ if (process.argv.includes("--version")) {
           break;
         }
         if (input === "cancel") break;
+        if (input === "sealing") {
+          journal("sealing", "sealing-output", input, undefined, "running");
+          text("sealing-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          usage({ used: 42, size: 200 });
+          break;
+        }
         if (input === "fail") {
           send({ id, error: { code: -32603, message: "sensitive native error" } });
           break;

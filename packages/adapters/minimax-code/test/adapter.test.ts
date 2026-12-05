@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
@@ -26,6 +26,7 @@ const fixture = fileURLToPath(new URL("./fixtures/mcode-acp.mjs", import.meta.ur
 let root: string;
 let cwd: string;
 let data: string;
+let launcher: string;
 let adapter: Awaited<ReturnType<typeof createHarnessAdapter>>;
 
 const value = <T>(result: HarnessResult<T>): T => {
@@ -39,7 +40,7 @@ beforeEach(async () => {
   data = join(root, "data");
   const install = join(root, "cli");
   const windows = process.platform === "win32";
-  const launcher = join(install, windows ? "mcode.cmd" : "mcode");
+  launcher = join(install, windows ? "mcode.cmd" : "mcode");
   const relative = `2026/01/01/12-00-00-000-session_${Buffer.from(nativeSessionId).toString("base64url")}`;
   const history = join(data, "v2", "sessions", relative);
   const messages = join(history, "messages.jsonl");
@@ -144,6 +145,14 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
   const foreground = `mvs_${"3".repeat(32)}`;
   const otherTurnId = hostTurnIdSchema.parse("10000000-1111-4222-8333-444444444444");
   const lastTurnId = hostTurnIdSchema.parse("20000000-1111-4222-8333-444444444444");
+  await adapter.close();
+  adapter = await createHarnessAdapter({
+    environment: { ...process.env, MINIMAX_DATA_DIR: join(root, "unused-default") },
+    platform: process.platform,
+    managedRemoteHost: false,
+    launchCommand: launcher,
+  });
+  const environment = { MINIMAX_DATA_DIR: data };
   const sqlite = join(data, "v2", "sqlite");
   const dbPath = join(sqlite, "runtime-state.sqlite");
   const history = join(
@@ -153,7 +162,7 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
     `2026/01/01/12-00-01-002-session_${Buffer.from(child).toString("base64url")}`,
   );
   const messages = join(history, "messages.jsonl");
-  const session = value(await adapter.open({ kind: "create", cwd }));
+  const session = value(await adapter.open({ kind: "create", cwd, environment }));
   expect(session.capabilities.subagents).toEqual({ observe: true, readTranscript: true });
   const outputs = session.outputs[Symbol.asyncIterator]();
   value(await session.execute(start("spawn children")));
@@ -193,7 +202,7 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
   const parent = session.initialState.nativeRef!;
   const readChild = (nativeSubagentId = child) =>
     adapter.subagents!.readSnapshot({ parent, nativeSubagentId, cwd });
-  const parentSnapshot = () => adapter.readSnapshot!({ nativeRef: parent, cwd });
+  const parentSnapshot = () => adapter.readSnapshot!({ nativeRef: parent, cwd, environment });
   expect(await readChild()).toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
   const uri = pathToFileURL(dbPath);
   uri.search = "mode=ro&immutable=1";
@@ -306,6 +315,7 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
       (turn) => turn.items.filter(({ item }) => item.type === "subagentDelegation").length,
     ),
   ).toEqual([1, 0, 0]);
+  expect(value(await readChild()).turns[0]?.outcome).toEqual({ status: "cancelled" });
   await session.close();
 
   const dbBefore = await readFile(dbPath);
@@ -338,12 +348,73 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
   );
 });
 
-test("uses exact journal identity across a competing writer, Approval, compacted read and native resume", async () => {
-  const inspection = await adapter.inspect({ cwd });
-  expect(inspection).toMatchObject({
-    status: "ready",
-    catalog: { models: [{ ref: { id: "fixture/local" } }] },
+test("inspects 0.7.10 through ACP and projects advertised configuration", async () => {
+  await adapter.close();
+  adapter = await createHarnessAdapter({
+    environment: { ...process.env, MINIMAX_DATA_DIR: data },
+    platform: process.platform,
+    managedRemoteHost: false,
+    launchCommand: relative(process.cwd(), launcher),
   });
+  expect(await adapter.inspect({ cwd })).toMatchObject({
+    status: "ready",
+    catalog: {
+      defaultModel: { id: "fixture/local" },
+      defaultThinkingOptionId: "low",
+      models: expect.arrayContaining([
+        {
+          ref: { id: "fixture/local" },
+          label: "Fixture",
+          supportedThinkingOptionIds: ["low", "high"],
+        },
+      ]),
+    },
+    permissionModes: {
+      defaultModeId: "default",
+      modes: [
+        { id: "default", label: "Ask" },
+        { id: "auto", label: "Auto" },
+      ],
+    },
+    capabilities: {
+      configuration: { selectModel: true, selectThinkingOption: true, selectPermissionMode: true },
+    },
+  });
+  await writeFile(join(cwd, "no-model"), "");
+  expect(await adapter.inspect({ cwd })).toMatchObject({
+    status: "unavailable",
+    error: { code: "unavailable", message: expect.stringContaining("no ready Model") },
+  });
+});
+
+test.each([
+  ["wrong-identity", "protocolError"],
+  ["wrong-protocol", "unsupported"],
+])("rejects %s even on a compatible CLI", async (marker, code) => {
+  await writeFile(join(cwd, marker), "");
+  expect(await adapter.inspect({ cwd })).toMatchObject({ status: "unavailable", error: { code } });
+});
+
+test("checks availability without ACP and caches successful checks by workspace until refresh", async () => {
+  const availability = { cwd, purpose: "availability" } as const;
+  await writeFile(join(cwd, "wrong-protocol"), "");
+  expect(await adapter.inspect(availability)).toMatchObject({ status: "ready" });
+  await writeFile(join(cwd, "old-version"), "");
+  expect(await adapter.inspect(availability)).toMatchObject({ status: "ready" });
+  const other = join(root, "other-project");
+  await mkdir(other);
+  await writeFile(join(other, "old-version"), "");
+  expect(await adapter.inspect({ ...availability, cwd: other })).toMatchObject({
+    status: "unavailable",
+    error: { code: "unsupported" },
+  });
+  expect(await adapter.inspect({ ...availability, refresh: true })).toMatchObject({
+    status: "unavailable",
+    error: { code: "unsupported" },
+  });
+});
+
+test("uses exact journal identity across a competing writer, Approval, compacted read and native resume", async () => {
   const session = value(await adapter.open({ kind: "create", cwd }));
   const outputs = session.outputs[Symbol.asyncIterator]();
   const auto = session.initialState.effectivePermissionModeId;
@@ -683,6 +754,27 @@ test("publishes observed ACP Session usage and omits invalid and request-level f
     { type: "session.usage.changed", usage: { contextUsedTokens: 0, contextWindowTokens: 200 } },
     { type: "session.usage.changed", usage: { totalCostUsd: 0.25 } },
   ]);
+});
+
+test("rejects cancellation once the native reply is settled while the journal is still sealing", async () => {
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("sealing")));
+  await nextMatching(
+    outputs,
+    (output) => output.kind === "event" && output.event.type === "session.usage.changed",
+  );
+  expect(await session.execute({ type: "turn.cancel", turnId })).toMatchObject({
+    ok: false,
+    error: { code: "invalidState" },
+  });
+  const db = new DatabaseSync(join(data, "v2", "sqlite", "runtime-state.sqlite"));
+  try {
+    db.exec("UPDATE local_runtime_turn_ingress SET status = 'completed' WHERE turn_id = 'sealing'");
+  } finally {
+    db.close();
+  }
+  expect(await completed(outputs)).toMatchObject({ outcome: { status: "succeeded" } });
 });
 
 test.each([

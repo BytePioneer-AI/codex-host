@@ -293,7 +293,7 @@ export class MiniMaxSession implements HarnessSession {
           throw new MiniMaxError("unsupported", "MiniMax Code does not support Turn steering");
         case "turn.cancel": {
           const active = this.#active;
-          if (active?.id !== command.turnId)
+          if (active?.id !== command.turnId || active.settled)
             throw new MiniMaxError("invalidState", "MiniMax Code Turn is not active");
           await this.#cancel(active);
           return { ok: true, value: { cancellationRequested: true } };

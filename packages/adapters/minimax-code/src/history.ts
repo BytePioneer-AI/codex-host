@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import type {
   HostSubagentState,
   HostThreadSnapshot,
@@ -22,14 +21,13 @@ import {
 } from "./history-projection.js";
 import {
   exactPath,
-  historyDatabasePath,
   historyError,
   historyLedger,
-  journalSidecars,
   ledgerRows,
   missing,
   readJson,
   validateColumns,
+  withHistoryDatabase,
 } from "./history-storage.js";
 import { HARNESS_ID, isSessionId, MiniMaxError, nativeId, record } from "./native.js";
 import { questionnaireRequestId } from "./questionnaire.js";
@@ -98,14 +96,7 @@ function withHistory<T>(
 ): T {
   if (!isSessionId(id)) throw historyError("Invalid MiniMax Code Session ID");
   try {
-    const dbPath = historyDatabasePath(root);
-    const sidecars = journalSidecars(root, dbPath);
-    if (sidecars === 1) throw historyError("MiniMax Code SQLite sidecars are in transition");
-    const coldUri = pathToFileURL(dbPath);
-    // A normal read-only open of a cold WAL database can create sidecars.
-    coldUri.searchParams.set("immutable", "1");
-    const db = new DatabaseSync(sidecars === 0 ? coldUri : dbPath, { readOnly: true });
-    try {
+    return withHistoryDatabase(root, (db) => {
       validateColumns(db, "local_runtime_sessions", {
         session_id: "TEXT",
         workspace_dir: "TEXT",
@@ -127,7 +118,6 @@ function withHistory<T>(
         accepted_at_ms: "INTEGER",
         completed_at_ms: "INTEGER",
       });
-      db.exec("BEGIN");
       const session = db
         .prepare(
           "SELECT workspace_dir, history_relative_dir FROM local_runtime_sessions WHERE session_id = ?",
@@ -146,14 +136,8 @@ function withHistory<T>(
           "MiniMax Code Session belongs to another workspace",
         );
       }
-      const valueRead = read(db, historyLedger(root, id, session.history_relative_dir));
-      if (sidecars === 0 && journalSidecars(root, dbPath) !== 0) {
-        throw historyError("MiniMax Code SQLite sidecars appeared during a cold read");
-      }
-      return valueRead;
-    } finally {
-      db.close();
-    }
+      return read(db, historyLedger(root, id, session.history_relative_dir));
+    });
   } catch (error) {
     if (error instanceof MiniMaxError) throw error;
     if (missing(error))

@@ -3,7 +3,10 @@ import { harnessIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessError, HarnessErrorCode, HarnessResult } from "@codexhost/harness-adapter";
 
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
-export const VERIFIED_VERSION = "0.7.1";
+export function supportsCliVersion(version: string): boolean {
+  const patch = /^0[.]7[.]([1-9][0-9]*)(?:[+][A-Za-z0-9.-]+)?$/u.exec(version)?.[1];
+  return patch !== undefined;
+}
 
 export function isSessionId(value: unknown): value is string {
   return typeof value === "string" && /^mvs_[0-9a-f]{32}$/u.test(value);

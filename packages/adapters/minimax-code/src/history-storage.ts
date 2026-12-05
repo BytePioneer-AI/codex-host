@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { containedPath } from "./installation.js";
 import { MiniMaxError, record } from "./native.js";
 
@@ -44,11 +45,11 @@ export function validateColumns(
   }
 }
 
-export function historyDatabasePath(root: string): string {
+function historyDatabasePath(root: string): string {
   return exactPath(root, path.join(root, "v2", "sqlite", "runtime-state.sqlite"));
 }
 
-export function journalSidecars(root: string, dbPath: string): number {
+function journalSidecars(root: string, dbPath: string): number {
   return ["-wal", "-shm"].reduce((count, suffix) => {
     const file = `${dbPath}${suffix}`;
     try {
@@ -60,6 +61,24 @@ export function journalSidecars(root: string, dbPath: string): number {
       return count;
     }
   }, 0);
+}
+
+export function withHistoryDatabase<T>(root: string, read: (db: DatabaseSync) => T): T {
+  const dbPath = historyDatabasePath(root);
+  const cold = journalSidecars(root, dbPath) === 0;
+  const uri = pathToFileURL(dbPath);
+  // A normal read-only open of a cold WAL database can create sidecars.
+  if (cold) uri.searchParams.set("immutable", "1");
+  const db = new DatabaseSync(uri, { readOnly: true });
+  try {
+    db.exec("BEGIN");
+    const value = read(db);
+    if (cold && journalSidecars(root, dbPath) !== 0)
+      throw historyError("MiniMax Code SQLite sidecars appeared during a cold read");
+    return value;
+  } finally {
+    db.close();
+  }
 }
 
 export function historyLedger(

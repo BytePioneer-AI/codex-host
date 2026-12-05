@@ -1,7 +1,6 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+import type { DatabaseSync } from "node:sqlite";
 import type {
   HostSubagentState,
   HostThreadSnapshot,
@@ -15,13 +14,13 @@ import {
   type SqlRow,
 } from "./history-projection.js";
 import {
-  historyDatabasePath,
   historyError,
   historyLedger,
   ledgerRows,
   missing,
   readJson,
   validateColumns,
+  withHistoryDatabase,
 } from "./history-storage.js";
 import { isSessionId, MiniMaxError, nativeId, record } from "./native.js";
 import { delegationItem, subagentState } from "./subagents.js";
@@ -138,11 +137,7 @@ export function readSubagentHistory(
     throw new MiniMaxError("invalidRequest", "Invalid MiniMax Code Subagent Session ID");
   }
   try {
-    const uri = pathToFileURL(historyDatabasePath(root));
-    uri.searchParams.set("mode", "ro");
-    uri.searchParams.set("immutable", "1");
-    const db = new DatabaseSync(uri, { readOnly: true });
-    try {
+    return withHistoryDatabase(root, (db) => {
       validateColumns(db, "local_runtime_sessions", {
         session_id: "TEXT",
         parent_session_id: "TEXT",
@@ -172,10 +167,9 @@ export function readSubagentHistory(
           );
         }
         verifyWorkspace(cwd, child.workspace_dir);
-        ledger = historyLedger(root, id, child.history_relative_dir);
+        ledger = historyLedger(root, id, child.history_relative_dir, liveCreatedAtMs);
       } else if (liveCreatedAtMs !== undefined) {
-        // An immutable reader cannot see uncheckpointed WAL rows. The live direct child
-        // association provides the exact dated path, never a directory search.
+        // The live direct child association supplies an exact path before the session row exists.
         ledger = historyLedger(
           root,
           id,
@@ -185,7 +179,7 @@ export function readSubagentHistory(
       } else {
         throw new MiniMaxError(
           "sessionNotFound",
-          "MiniMax Code Subagent is not in checkpointed history and has no live transcript location",
+          "MiniMax Code Subagent is not in native history and has no live transcript location",
         );
       }
       const ingress = db
@@ -196,9 +190,7 @@ export function readSubagentHistory(
       const metadata = new Map(ingress.map((row) => [row.turn_id, row]));
       if (metadata.size !== ingress.length) throw historyError();
       return readChildLedger(ledger, id, cwd, metadata);
-    } finally {
-      db.close();
-    }
+    });
   } catch (error) {
     if (error instanceof MiniMaxError) throw error;
     if (missing(error)) {

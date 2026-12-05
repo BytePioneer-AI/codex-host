@@ -1,35 +1,36 @@
 .root {
-  --git-diff-word-add-bg: color-mix(
-    in srgb,
-    var(--dsw-alias-file-diff-added-marker) 26%,
-    var(--dsw-alias-file-diff-added-bg)
-  );
-  --git-diff-word-del-bg: color-mix(
-    in srgb,
-    var(--dsw-alias-file-diff-deleted-marker) 24%,
-    var(--dsw-alias-file-diff-deleted-bg)
-  );
+  --git-diff-add-bg: rgba(34, 197, 94, 0.095);
+  --git-diff-add-gutter: rgba(34, 197, 94, 0.16);
+  --git-diff-word-add-bg: rgba(22, 163, 74, 0.24);
+
+  --git-diff-del-bg: rgba(239, 68, 68, 0.085);
+  --git-diff-del-gutter: rgba(239, 68, 68, 0.14);
+  --git-diff-word-del-bg: rgba(220, 38, 38, 0.21);
+
+  --git-diff-gutter-border: rgba(15, 23, 42, 0.065);
+  --git-diff-split-divider: rgba(15, 23, 42, 0.085);
+
   --git-diff-hunk-bg: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 6%,
-    var(--dsw-alias-markdown-code-block-banner)
+    var(--dsw-alias-state-business-primary) 5%,
+    var(--dsw-alias-bg-layer-1)
   );
   --git-diff-hunk-hover: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 12%,
-    var(--dsw-alias-markdown-code-block-banner)
+    var(--dsw-alias-state-business-primary) 11%,
+    var(--dsw-alias-bg-layer-1)
   );
   --git-diff-selected-bg: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 12%,
+    var(--dsw-alias-state-business-primary) 11%,
     transparent
   );
   --git-diff-empty-hatch: repeating-linear-gradient(
     -45deg,
     transparent,
     transparent 5px,
-    var(--dsw-alias-border-l1) 5px,
-    var(--dsw-alias-border-l1) 6px
+    rgba(15, 23, 42, 0.045) 5px,
+    rgba(15, 23, 42, 0.045) 6px
   );
 
   display: flex;
@@ -44,34 +45,43 @@
 }
 
 :global(body[data-ds-dark-theme]) .root {
-  --git-diff-word-add-bg: color-mix(
-    in srgb,
-    var(--dsw-alias-file-diff-added-marker) 30%,
-    var(--dsw-alias-file-diff-added-bg)
-  );
-  --git-diff-word-del-bg: color-mix(
-    in srgb,
-    var(--dsw-alias-file-diff-deleted-marker) 30%,
-    var(--dsw-alias-file-diff-deleted-bg)
-  );
+  --git-diff-add-bg: rgba(46, 160, 67, 0.135);
+  --git-diff-add-gutter: rgba(46, 160, 67, 0.2);
+  --git-diff-word-add-bg: rgba(63, 185, 80, 0.33);
+
+  /* Crisp translucent crimson-rose wash: clear contrast against Shiki dark tokens without brown muddiness. */
+  --git-diff-del-bg: rgba(248, 81, 73, 0.135);
+  --git-diff-del-gutter: rgba(248, 81, 73, 0.21);
+  --git-diff-word-del-bg: rgba(248, 81, 73, 0.34);
+
+  --git-diff-gutter-border: rgba(255, 255, 255, 0.065);
+  --git-diff-split-divider: rgba(255, 255, 255, 0.085);
+
   --git-diff-hunk-bg: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 9%,
+    var(--dsw-alias-state-business-primary) 8%,
     var(--dsw-alias-bg-layer-1)
   );
   --git-diff-hunk-hover: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 16%,
+    var(--dsw-alias-state-business-primary) 15%,
     var(--dsw-alias-bg-layer-1)
   );
   --git-diff-selected-bg: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 18%,
+    var(--dsw-alias-state-business-primary) 17%,
     transparent
+  );
+  --git-diff-empty-hatch: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 5px,
+    rgba(255, 255, 255, 0.045) 5px,
+    rgba(255, 255, 255, 0.045) 6px
   );
 }
 
-/* ── Header Toolbar ──────────────────────────────────────────────────────── */
+/* ── Header Breadcrumb & Toolbar ─────────────────────────────────────────── */
 
 .header {
   flex: none;
@@ -79,16 +89,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 40px;
-  padding: 6px 12px;
-  background: var(--dsw-alias-markdown-code-block-banner);
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  min-height: 36px;
+  padding: 5px 12px;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .headerLeft {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1;
 }
@@ -98,10 +108,10 @@
   align-items: center;
   gap: 3px;
   flex: none;
-  height: 26px;
-  padding: 0 8px 0 5px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-xs);
+  height: 25px;
+  padding: 0 8px 0 4px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -129,7 +139,7 @@
 .pathWrap {
   display: flex;
   align-items: baseline;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
   overflow: hidden;
   font-size: 12.5px;
@@ -162,10 +172,10 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--dsw-radius-xs);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 4px;
   font-family: var(--ds-font-family-code);
   font-size: 10.5px;
   font-weight: 600;
@@ -200,10 +210,9 @@
   align-items: center;
   flex: none;
   height: 18px;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 999px;
-  corner-shape: round;
-  border: 1px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
   font-weight: 500;
@@ -213,14 +222,14 @@
 .headerRight {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: none;
 }
 
 .stats {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-family: var(--ds-font-family-code);
   font-size: 11.5px;
   font-weight: 600;
@@ -235,25 +244,77 @@
   color: var(--dsw-alias-file-diff-deleted-marker);
 }
 
+/* ── Hunk Jump Navigator (↑ 1/3 ↓) ───────────────────────────────────────── */
+
+.hunkNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 24px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.hunkNavBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.hunkNavBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.hunkNavBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.hunkCounter {
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  white-space: nowrap;
+}
+
+/* ── Unified / Split Switch ──────────────────────────────────────────────── */
+
 .modeSwitch {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 7px;
   background: var(--dsw-alias-markdown-code-segment-unselected);
-  border: 1px solid var(--dsw-alias-border-l1);
+  border: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .modeButton {
-  height: 22px;
-  padding: 0 9px;
+  height: 20px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 11.5px;
   font-weight: 500;
-  line-height: 22px;
+  line-height: 20px;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -309,11 +370,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 28px;
+  min-height: 27px;
   padding: 2px 12px;
   background: var(--git-diff-hunk-bg);
-  border-top: 1px solid var(--dsw-alias-border-l1);
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  border-top: 0.5px solid var(--git-diff-gutter-border);
+  border-bottom: 0.5px solid var(--git-diff-gutter-border);
   font-family: var(--dsw-font-family);
   font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);
@@ -336,9 +397,9 @@
   align-items: center;
   gap: 4px;
   height: 22px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: 0;
-  border-radius: var(--dsw-radius-xs);
+  border-radius: 5px;
   background: transparent;
   color: var(--dsw-alias-state-business-primary);
   font-family: var(--dsw-font-family);
@@ -391,19 +452,34 @@
 .splitCell:hover .gutterCommentBtn,
 .gutterCommentBtn:focus-visible {
   opacity: 1;
+  transform: scale(1);
 }
 
 .unifiedRow[data-kind="add"] {
-  background: var(--dsw-alias-file-diff-added-bg);
+  background: var(--git-diff-add-bg);
 }
 
 .unifiedRow[data-kind="del"] {
-  background: var(--dsw-alias-file-diff-deleted-bg);
+  background: var(--git-diff-del-bg);
 }
 
 .unifiedRow[data-selected="true"] {
   background: var(--git-diff-selected-bg);
   box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary);
+}
+
+.unifiedRow[data-nav-focus="true"],
+.splitRow[data-nav-focus="true"] {
+  animation: gitHunkFlash 900ms ease-out;
+}
+
+@keyframes gitHunkFlash {
+  0% {
+    box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary);
+  }
+  100% {
+    box-shadow: inset 3px 0 0 transparent;
+  }
 }
 
 .actionCell {
@@ -415,12 +491,12 @@
 
 .unifiedRow[data-kind="add"] .actionCell,
 .unifiedRow[data-kind="add"] .lineNumCell {
-  background: var(--dsw-alias-file-diff-added-gutter);
+  background: var(--git-diff-add-gutter);
 }
 
 .unifiedRow[data-kind="del"] .actionCell,
 .unifiedRow[data-kind="del"] .lineNumCell {
-  background: var(--dsw-alias-file-diff-deleted-gutter);
+  background: var(--git-diff-del-gutter);
 }
 
 .gutterCommentBtn {
@@ -433,16 +509,18 @@
   border: 0;
   border-radius: 4px;
   background: var(--dsw-alias-state-business-primary);
-  color: var(--dsw-static-neutral-00);
+  color: #ffffff;
   opacity: 0;
+  transform: scale(0.86);
   cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
   transition:
-    opacity 110ms ease,
-    transform 110ms ease;
+    opacity 120ms ease,
+    transform 120ms ease;
 }
 
 .gutterCommentBtn:hover {
-  transform: scale(1.08);
+  transform: scale(1.08) !important;
 }
 
 .gutterCommentBtn:focus-visible {
@@ -459,11 +537,15 @@
   background: transparent;
   color: var(--dsw-alias-label-caption);
   font-family: var(--ds-font-family-code);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 20px;
   font-variant-numeric: tabular-nums;
   user-select: none;
   text-align: right;
+}
+
+.lineNumGutterEnd {
+  border-right: 1px solid var(--git-diff-gutter-border);
 }
 
 .lineNumClickable {
@@ -515,25 +597,25 @@
 }
 
 .splitCell:first-child {
-  border-right: 1px solid var(--dsw-alias-border-l1);
+  border-right: 1px solid var(--git-diff-split-divider);
 }
 
 .splitCell[data-kind="add"] {
-  background: var(--dsw-alias-file-diff-added-bg);
+  background: var(--git-diff-add-bg);
 }
 
 .splitCell[data-kind="del"] {
-  background: var(--dsw-alias-file-diff-deleted-bg);
+  background: var(--git-diff-del-bg);
 }
 
 .splitCell[data-kind="add"] .actionCell,
 .splitCell[data-kind="add"] .lineNumCell {
-  background: var(--dsw-alias-file-diff-added-gutter);
+  background: var(--git-diff-add-gutter);
 }
 
 .splitCell[data-kind="del"] .actionCell,
 .splitCell[data-kind="del"] .lineNumCell {
-  background: var(--dsw-alias-file-diff-deleted-gutter);
+  background: var(--git-diff-del-gutter);
 }
 
 .splitCell[data-selected="true"] {
@@ -586,8 +668,8 @@
 .commentRow {
   padding: 8px 16px 10px;
   background: var(--dsw-alias-bg-layer-1);
-  border-top: 1px solid var(--dsw-alias-border-l2);
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
   font-family: var(--dsw-font-family);
 }
 
@@ -597,11 +679,11 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid
+  border: 0.5px solid
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, var(--dsw-alias-border-l2));
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-specific-input-major);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  border-radius: 8px;
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-base));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.07);
 }
 
 .commentHeader {
@@ -642,19 +724,20 @@
   max-height: 180px;
   padding: 8px 10px;
   box-sizing: border-box;
-  border: 1px solid var(--dsw-alias-border-l2);
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: 6px;
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
   font-size: 12.5px;
   line-height: 1.45;
-  resize: vertical;
+  resize: none;
 }
 
 .commentTextarea:focus {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
 }
 
 .commentFooter {
@@ -672,9 +755,22 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   padding: 36px 24px;
   text-align: center;
+}
+
+.emptyIconBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  margin-bottom: 4px;
+  border-radius: 13px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent);
+  border: 0.5px solid var(--dsw-alias-border-l3);
 }
 
 .stateCard {
@@ -684,23 +780,24 @@
   gap: 10px;
   max-width: 420px;
   padding: 24px 28px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1);
 }
 
 .stateTitle {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 
 .stateDesc {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--dsw-alias-label-secondary);
+  max-width: 300px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .errorCard {

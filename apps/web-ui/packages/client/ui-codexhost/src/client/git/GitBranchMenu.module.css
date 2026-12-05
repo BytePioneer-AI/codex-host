@@ -6,9 +6,8 @@
   align-items: center;
   justify-content: space-between;
   min-width: 0;
-  height: 38px;
-  padding: 0 8px 0 10px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  height: 36px;
+  padding: 4px 8px 0 8px;
 }
 
 .branchPickerWrap {
@@ -20,24 +19,25 @@
 
 .branchButton {
   display: inline-flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   max-width: 100%;
   min-width: 0;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 7px;
   color: var(--dsw-alias-label-primary);
-  font-weight: 500;
+  font-weight: 600;
   font-size: 12.5px;
   background: transparent;
-  border: 0.5px solid transparent;
-  border-radius: var(--dsw-radius-sm);
+  border: none;
+  border-radius: 6px;
   cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
-.branchButton:hover:not(:disabled) {
+.branchButton:hover:not(:disabled),
+.branchButtonOpen {
   background: var(--dsw-alias-interactive-bg-hover);
-  border-color: var(--dsw-alias-border-l3);
 }
 
 .branchButton:disabled {
@@ -69,19 +69,31 @@
   z-index: 40;
   display: flex;
   flex-direction: column;
-  width: min(300px, calc(100vw - 24px));
+  width: min(296px, calc(100vw - 24px));
   max-height: 380px;
   overflow: hidden;
   background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  box-shadow: var(--dsw-shadow-lv3, 0 8px 24px rgba(0, 0, 0, 0.16));
+  border-radius: 10px;
+  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.16));
   backdrop-filter: var(--dsw-menu-backdrop-filter, none);
 }
 
 .searchRow {
-  padding: 8px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+  padding: 8px 8px 6px;
+}
+
+.searchInputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
 }
 
 .searchInput,
@@ -94,22 +106,47 @@
   font-size: 12px;
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-base));
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   outline: none;
+  transition: border-color 120ms ease;
+}
+
+.searchInput {
+  padding: 0 24px 0 26px;
 }
 
 .searchInput:focus,
 .createInput:focus {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.searchClear {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.searchClear:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .createForm {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 8px;
+  padding: 6px 8px 8px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 60%, transparent);
 }
 
 .createLabel {
@@ -133,16 +170,17 @@
   font-weight: 500;
   background: var(--dsw-alias-button-primary-fill);
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   cursor: pointer;
+  transition: opacity 120ms ease;
 }
 
 .createButton:hover:not(:disabled) {
-  background: var(--dsw-alias-button-primary-hover);
+  opacity: 0.88;
 }
 
 .createButton:disabled {
-  opacity: 0.45;
+  opacity: 0.35;
   cursor: default;
 }
 
@@ -174,14 +212,16 @@
   align-items: center;
   width: 100%;
   min-width: 0;
-  padding: 5px 8px;
+  height: 28px;
+  padding: 0 8px;
   color: var(--dsw-alias-label-primary);
   font-size: 12.5px;
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   cursor: pointer;
+  transition: background-color 110ms ease;
 }
 
 .branchItem:hover:not(:disabled) {
@@ -199,10 +239,11 @@
 }
 
 .branchItemCheck {
+  display: inline-flex;
   flex: 0 0 14px;
-  color: var(--dsw-alias-brand-primary);
-  font-size: 12px;
-  text-align: center;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .branchItemName {
@@ -253,8 +294,11 @@
   font-size: 11.5px;
   background: transparent;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: 6px;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .iconButton {
@@ -270,7 +314,7 @@
 
 .syncButton:disabled,
 .iconButton:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: default;
 }
 

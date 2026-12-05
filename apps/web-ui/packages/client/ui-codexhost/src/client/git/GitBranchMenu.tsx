@@ -3,37 +3,18 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ClearIcon,
+  GitBranchIcon,
+  PullIcon,
+  PushIcon,
+  RefreshIcon,
+  SearchIcon,
+} from "./git-workbench-icons.tsx";
 import type { WebGitBranchesResult, WebGitStatusResult } from "./git-workbench-types.ts";
 import css from "./GitBranchMenu.module.css";
-
-function GitBranchIcon({
-  size = 14,
-  className,
-}: {
-  readonly size?: number;
-  readonly className?: string;
-}): ReactNode {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <circle cx="4.5" cy="3.5" r="1.75" />
-      <circle cx="4.5" cy="12.5" r="1.75" />
-      <circle cx="11.5" cy="5.5" r="1.75" />
-      <path d="M4.5 5.25V10.75" />
-      <path d="M11.5 7.25C11.5 9.25 9.8 10 6.25 10.25" />
-    </svg>
-  );
-}
 
 export interface GitBranchMenuProps {
   readonly status: WebGitStatusResult | undefined;
@@ -159,7 +140,7 @@ export function GitBranchMenu({
         <Tooltip portal side="bottom" label={t("branch.switchTitle")}>
           <button
             type="button"
-            className={css.branchButton}
+            className={open ? `${css.branchButton} ${css.branchButtonOpen}` : css.branchButton}
             disabled={!isRepo}
             aria-expanded={open}
             aria-haspopup="dialog"
@@ -167,21 +148,34 @@ export function GitBranchMenu({
           >
             <GitBranchIcon size={14} className={css.branchIcon} />
             <span className={css.branchName}>{branchLabel}</span>
-            <ChevronDownGlyph />
+            <ChevronDownIcon size={12} className={css.chevron} />
           </button>
         </Tooltip>
 
         {open && (
           <div className={css.popover} role="dialog" aria-label={t("branch.switchTitle")}>
             <div className={css.searchRow}>
-              <input
-                ref={searchRef}
-                type="text"
-                className={css.searchInput}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("branch.searchPlaceholder")}
-              />
+              <div className={css.searchInputWrap}>
+                <SearchIcon size={13} className={css.searchIcon} />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  className={css.searchInput}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t("branch.searchPlaceholder")}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className={css.searchClear}
+                    aria-label={t("filter.clear")}
+                    onClick={() => setQuery("")}
+                  >
+                    <ClearIcon size={12} />
+                  </button>
+                )}
+              </div>
             </div>
 
             {canWrite && (
@@ -229,13 +223,13 @@ export function GitBranchMenu({
                       onClick={() => void handleSelectBranch(branch.name)}
                     >
                       <span className={css.branchItemCheck} aria-hidden="true">
-                        {branch.current ? "✓" : ""}
+                        {branch.current ? <CheckIcon size={12} /> : null}
                       </span>
                       <span className={css.branchItemName}>{branch.name}</span>
                       {(branch.ahead ?? 0) > 0 || (branch.behind ?? 0) > 0 ? (
                         <span className={css.branchCounters}>
-                          {(branch.ahead ?? 0) > 0 ? `↑${branch.ahead}` : ""}
-                          {(branch.behind ?? 0) > 0 ? ` ↓${branch.behind}` : ""}
+                          {(branch.ahead ?? 0) > 0 ? `+${branch.ahead}` : ""}
+                          {(branch.behind ?? 0) > 0 ? ` -${branch.behind}` : ""}
                         </span>
                       ) : null}
                     </button>
@@ -281,9 +275,9 @@ export function GitBranchMenu({
             aria-label={t("branch.pull")}
             onClick={onPull}
           >
-            <PullGlyph spinning={busyAction === "pull"} />
+            <PullIcon size={14} className={busyAction === "pull" ? css.pulse : undefined} />
             {(status?.behind ?? 0) > 0 && (
-              <span className={css.counterBadge}>↓{status?.behind}</span>
+              <span className={css.counterBadge}>{status?.behind}</span>
             )}
           </button>
         </Tooltip>
@@ -296,8 +290,13 @@ export function GitBranchMenu({
             aria-label={t("branch.push")}
             onClick={onPush}
           >
-            <PushGlyph spinning={busyAction === "push" || busyAction === "commitAndPush"} />
-            {(status?.ahead ?? 0) > 0 && <span className={css.counterBadge}>↑{status?.ahead}</span>}
+            <PushIcon
+              size={14}
+              className={
+                busyAction === "push" || busyAction === "commitAndPush" ? css.pulse : undefined
+              }
+            />
+            {(status?.ahead ?? 0) > 0 && <span className={css.counterBadge}>{status?.ahead}</span>}
           </button>
         </Tooltip>
 
@@ -309,91 +308,10 @@ export function GitBranchMenu({
             aria-label={t("branch.refresh")}
             onClick={onRefresh}
           >
-            <RefreshGlyph spinning={statusLoading} />
+            <RefreshIcon size={14} className={statusLoading ? css.spin : undefined} />
           </button>
         </Tooltip>
       </div>
     </div>
-  );
-}
-
-function ChevronDownGlyph(): ReactNode {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={css.chevron}
-    >
-      <path d="M3 4.5L6 7.5L9 4.5" />
-    </svg>
-  );
-}
-
-function PullGlyph({ spinning }: { readonly spinning: boolean }): ReactNode {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={spinning ? css.pulse : undefined}
-    >
-      <path d="M8 2.5V11.5" />
-      <path d="M4.5 8.5L8 12L11.5 8.5" />
-      <path d="M3 13.5H13" />
-    </svg>
-  );
-}
-
-function PushGlyph({ spinning }: { readonly spinning: boolean }): ReactNode {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={spinning ? css.pulse : undefined}
-    >
-      <path d="M8 13.5V4.5" />
-      <path d="M4.5 7.5L8 4L11.5 7.5" />
-      <path d="M3 2.5H13" />
-    </svg>
-  );
-}
-
-function RefreshGlyph({ spinning }: { readonly spinning: boolean }): ReactNode {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={spinning ? css.spin : undefined}
-    >
-      <path d="M13 8A5 5 0 1 1 11.4 4.3" />
-      <path d="M13 2.75V5.25H10.5" />
-    </svg>
   );
 }

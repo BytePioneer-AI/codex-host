@@ -100,6 +100,9 @@ export const zh = {
   "diff.stagedBadge": "已暂存",
   "diff.unstagedBadge": "工作区",
   "diff.commitBadge": "提交",
+  "diff.prevChange": "上一处改动",
+  "diff.nextChange": "下一处改动",
+  "diff.closeTab": "关闭页签",
 
   "commits.loading": "正在加载提交记录…",
   "commits.empty": "暂无提交记录",
@@ -233,6 +236,9 @@ export const en = {
   "diff.stagedBadge": "Staged",
   "diff.unstagedBadge": "Working tree",
   "diff.commitBadge": "Commit",
+  "diff.prevChange": "Previous change",
+  "diff.nextChange": "Next change",
+  "diff.closeTab": "Close tab",
 
   "commits.loading": "Loading commits…",
   "commits.empty": "No commits yet",
@@ -290,6 +296,8 @@ export function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffV
     stagedBadge: t("diff.stagedBadge"),
     unstagedBadge: t("diff.unstagedBadge"),
     commitBadge: t("diff.commitBadge"),
+    prevChange: t("diff.prevChange"),
+    nextChange: t("diff.nextChange"),
   };
 }
 

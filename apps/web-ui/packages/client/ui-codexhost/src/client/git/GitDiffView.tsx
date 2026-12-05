@@ -14,8 +14,7 @@ import {
 import {
   Button,
   FileTypeIcon,
-  IconChevronLeftOutlineRegular,
-  IconPlusOutlineRegular,
+  Tooltip,
   languageForPath,
   useCodeHighlighter,
   type CodeHighlighter,
@@ -38,6 +37,13 @@ import {
   type SplitDiffCell,
   type SplitDiffRow,
 } from "./git-diff-parser.ts";
+import {
+  ChevronLeftIcon,
+  DiffEmptyIcon,
+  NextHunkIcon,
+  PrevHunkIcon,
+  StageIcon,
+} from "./git-workbench-icons.tsx";
 import type {
   GitDiffCommentPayload,
   GitDiffViewLabels,
@@ -62,8 +68,8 @@ const DEFAULT_LABELS: GitDiffViewLabels = {
     `This diff spans ${totalLines.toLocaleString()} lines and was paused to keep the editor responsive.`,
   forceLoad: "Load full diff",
   noChanges: "No textual changes in this file.",
-  expandUp: (count: number) => `↑ Expand ${count} lines`,
-  expandDown: (count: number) => `↓ Expand ${count} lines`,
+  expandUp: (count: number) => `Expand ${count} lines above`,
+  expandDown: (count: number) => `Expand ${count} lines below`,
   expandAll: (count: number) => `Expand all ${count} lines`,
   addCommentAria: "Add inline comment for AI",
   commentRangeHint: "Shift-click another line number to select a range",
@@ -84,6 +90,8 @@ const DEFAULT_LABELS: GitDiffViewLabels = {
   },
   oldSideLabel: "Old",
   newSideLabel: "New",
+  prevChange: "Previous change",
+  nextChange: "Next change",
 };
 
 interface CommentSelection {
@@ -406,7 +414,8 @@ const HunkSeparatorRow = memo(function HunkSeparatorRow({
                   onExpand("up");
                 }}
               >
-                {labels.expandUp(step)}
+                <PrevHunkIcon size={12} />
+                <span>{labels.expandUp(step)}</span>
               </button>
             )}
             <button
@@ -431,7 +440,8 @@ const HunkSeparatorRow = memo(function HunkSeparatorRow({
                   onExpand("down");
                 }}
               >
-                {labels.expandDown(step)}
+                <NextHunkIcon size={12} />
+                <span>{labels.expandDown(step)}</span>
               </button>
             )}
             <button
@@ -451,7 +461,8 @@ const HunkSeparatorRow = memo(function HunkSeparatorRow({
                   onExpand("up");
                 }}
               >
-                {labels.expandUp(step)}
+                <PrevHunkIcon size={12} />
+                <span>{labels.expandUp(step)}</span>
               </button>
             )}
           </>
@@ -467,7 +478,8 @@ const HunkSeparatorRow = memo(function HunkSeparatorRow({
                   onExpand("down");
                 }}
               >
-                {labels.expandDown(step)}
+                <NextHunkIcon size={12} />
+                <span>{labels.expandDown(step)}</span>
               </button>
             )}
             <button
@@ -499,6 +511,7 @@ interface UnifiedLineRowProps {
   readonly line: AnnotatedDiffLine;
   readonly spans: readonly HighlightSpan[] | undefined;
   readonly selected: boolean;
+  readonly navHighlighted: boolean;
   readonly canComment: boolean;
   readonly addCommentAria: string;
   readonly onPickLine?: (side: "old" | "new", lineNumber: number, shiftKey: boolean) => void;
@@ -508,6 +521,7 @@ const UnifiedLineRow = memo(function UnifiedLineRow({
   line,
   spans,
   selected,
+  navHighlighted,
   canComment,
   addCommentAria,
   onPickLine,
@@ -526,7 +540,12 @@ const UnifiedLineRow = memo(function UnifiedLineRow({
   };
 
   return (
-    <div className={css.unifiedRow} data-kind={line.kind} data-selected={selected || undefined}>
+    <div
+      className={css.unifiedRow}
+      data-kind={line.kind}
+      data-selected={selected || undefined}
+      data-nav-focus={navHighlighted || undefined}
+    >
       <div className={css.actionCell}>
         {canComment && primaryLine !== null && (
           <button
@@ -538,7 +557,7 @@ const UnifiedLineRow = memo(function UnifiedLineRow({
               handlePick(event, primarySide, primaryLine);
             }}
           >
-            <IconPlusOutlineRegular size={11} />
+            <StageIcon size={11} />
           </button>
         )}
       </div>
@@ -562,7 +581,7 @@ const UnifiedLineRow = memo(function UnifiedLineRow({
       {canComment && line.newLine !== null ? (
         <button
           type="button"
-          className={cx(css.lineNumCell, css.lineNumClickable)}
+          className={cx(css.lineNumCell, css.lineNumGutterEnd, css.lineNumClickable)}
           onClick={(event) => {
             handlePick(event, "new", line.newLine);
           }}
@@ -570,7 +589,7 @@ const UnifiedLineRow = memo(function UnifiedLineRow({
           {line.newLine}
         </button>
       ) : (
-        <span className={css.lineNumCell} aria-hidden="true">
+        <span className={cx(css.lineNumCell, css.lineNumGutterEnd)} aria-hidden="true">
           {line.newLine ?? ""}
         </span>
       )}
@@ -595,6 +614,7 @@ interface SplitLineRowProps {
   readonly rightSpans: readonly HighlightSpan[] | undefined;
   readonly leftSelected: boolean;
   readonly rightSelected: boolean;
+  readonly navHighlighted: boolean;
   readonly canComment: boolean;
   readonly addCommentAria: string;
   readonly onPickLine?: (side: "old" | "new", lineNumber: number, shiftKey: boolean) => void;
@@ -606,6 +626,7 @@ const SplitLineRow = memo(function SplitLineRow({
   rightSpans,
   leftSelected,
   rightSelected,
+  navHighlighted,
   canComment,
   addCommentAria,
   onPickLine,
@@ -633,7 +654,7 @@ const SplitLineRow = memo(function SplitLineRow({
                 onPickLine?.(side, cell.lineNumber, event.shiftKey);
               }}
             >
-              <IconPlusOutlineRegular size={11} />
+              <StageIcon size={11} />
             </button>
           )}
         </div>
@@ -641,7 +662,7 @@ const SplitLineRow = memo(function SplitLineRow({
         {canComment ? (
           <button
             type="button"
-            className={cx(css.lineNumCell, css.lineNumClickable)}
+            className={cx(css.lineNumCell, css.lineNumGutterEnd, css.lineNumClickable)}
             onClick={(event) => {
               onPickLine?.(side, cell.lineNumber, event.shiftKey);
             }}
@@ -649,7 +670,7 @@ const SplitLineRow = memo(function SplitLineRow({
             {cell.lineNumber}
           </button>
         ) : (
-          <span className={css.lineNumCell} aria-hidden="true">
+          <span className={cx(css.lineNumCell, css.lineNumGutterEnd)} aria-hidden="true">
             {cell.lineNumber}
           </span>
         )}
@@ -667,7 +688,7 @@ const SplitLineRow = memo(function SplitLineRow({
   };
 
   return (
-    <div className={css.splitRow}>
+    <div className={css.splitRow} data-nav-focus={navHighlighted || undefined}>
       {renderCell(row.left, "old", leftSpans, leftSelected)}
       {renderCell(row.right, "new", rightSpans, rightSelected)}
     </div>
@@ -718,6 +739,54 @@ function statusLetter(status: GitFileStatus, labels: GitDiffViewLabels): string 
   return labels.statusLabels[status] ?? status.slice(0, 1).toUpperCase();
 }
 
+function computeChangeAnchors(
+  blocks: readonly RenderableBlock[],
+  mode: "unified" | "split",
+): { readonly total: number; readonly anchors: ReadonlyMap<string, number> } {
+  const anchors = new Map<string, number>();
+  let total = 0;
+
+  for (const block of blocks) {
+    if (block.type !== "lines") continue;
+    let inCluster = false;
+
+    if (mode === "split") {
+      const rows = block.splitRows ?? [];
+      for (let idx = 0; idx < rows.length; idx++) {
+        const row = rows[idx]!;
+        const isChange =
+          (row.left !== null && row.left.kind !== "context") ||
+          (row.right !== null && row.right.kind !== "context");
+        if (isChange) {
+          if (!inCluster) {
+            anchors.set(`${block.key}:${idx}`, total);
+            total += 1;
+            inCluster = true;
+          }
+        } else {
+          inCluster = false;
+        }
+      }
+    } else {
+      const lines = block.lines ?? [];
+      for (let idx = 0; idx < lines.length; idx++) {
+        const line = lines[idx]!;
+        if (line.kind !== "context") {
+          if (!inCluster) {
+            anchors.set(`${block.key}:${idx}`, total);
+            total += 1;
+            inCluster = true;
+          }
+        } else {
+          inCluster = false;
+        }
+      }
+    }
+  }
+
+  return { total, anchors };
+}
+
 export function GitDiffView({
   diff,
   loading,
@@ -730,6 +799,9 @@ export function GitDiffView({
   labels: labelOverrides,
 }: GitDiffViewProps): ReactNode {
   const modeSwitchId = useId();
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const navFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const labels = useMemo<GitDiffViewLabels>(
     () => ({
       ...DEFAULT_LABELS,
@@ -748,12 +820,22 @@ export function GitDiffView({
 
   const [expansions, setExpansions] = useState<Readonly<Record<string, GapExpansionState>>>({});
   const [commentSelection, setCommentSelection] = useState<CommentSelection | null>(null);
+  const [activeChangeIndex, setActiveChangeIndex] = useState<number>(0);
+  const [flashedChangeIndex, setFlashedChangeIndex] = useState<number | null>(null);
 
   // Reset per-file transient state when switching diffs.
   useEffect(() => {
     setExpansions({});
     setCommentSelection(null);
+    setActiveChangeIndex(0);
+    setFlashedChangeIndex(null);
   }, [diffIdentity]);
+
+  useEffect(() => {
+    return () => {
+      if (navFlashTimerRef.current !== null) clearTimeout(navFlashTimerRef.current);
+    };
+  }, []);
 
   const language = useMemo(
     () => (diff?.path !== undefined ? languageForPath(diff.path) : undefined),
@@ -965,6 +1047,41 @@ export function GitDiffView({
     return out;
   }, [annotatedHunks, expansions, gaps, hunks, splitHunks]);
 
+  const changeNavigation = useMemo(() => computeChangeAnchors(blocks, mode), [blocks, mode]);
+  const totalChanges = changeNavigation.total;
+
+  useEffect(() => {
+    if (totalChanges === 0) {
+      setActiveChangeIndex(0);
+    } else if (activeChangeIndex >= totalChanges) {
+      setActiveChangeIndex(totalChanges - 1);
+    }
+  }, [activeChangeIndex, totalChanges]);
+
+  const navigateChange = useCallback(
+    (delta: -1 | 1) => {
+      if (totalChanges === 0) return;
+      const nextIndex = (activeChangeIndex + delta + totalChanges) % totalChanges;
+      setActiveChangeIndex(nextIndex);
+      setFlashedChangeIndex(nextIndex);
+      if (navFlashTimerRef.current !== null) clearTimeout(navFlashTimerRef.current);
+      navFlashTimerRef.current = setTimeout(() => {
+        setFlashedChangeIndex(null);
+      }, 900);
+
+      const scroller = scrollerRef.current;
+      if (!scroller) return;
+      const target = scroller.querySelector<HTMLElement>(`[data-change-index="${nextIndex}"]`);
+      if (!target) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const targetTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
+      const desiredTop = Math.max(0, targetTop - scroller.clientHeight * 0.25);
+      scroller.scrollTo({ top: desiredTop, behavior: "smooth" });
+    },
+    [activeChangeIndex, totalChanges],
+  );
+
   // Extract the exact code snippet for the currently selected line range.
   const extractSnippet = useCallback(
     (selection: CommentSelection): string => {
@@ -1029,17 +1146,18 @@ export function GitDiffView({
     if (!diff) return null;
     const isRenamed = diff.originalPath !== undefined && diff.originalPath !== diff.path;
     const pathParts = splitPathParts(diff.path);
+    const showHunkNav = !loading && !error && !diff.binary && !diff.tooLarge && totalChanges > 0;
 
     return (
       <header className={css.header}>
         <div className={css.headerLeft}>
           {onBack !== undefined && (
             <button type="button" className={css.backButton} onClick={onBack}>
-              <IconChevronLeftOutlineRegular size={14} />
+              <ChevronLeftIcon size={14} />
               <span>{labels.back}</span>
             </button>
           )}
-          <FileTypeIcon path={diff.path} size={18} className={css.fileIcon} />
+          <FileTypeIcon path={diff.path} size={16} className={css.fileIcon} />
           <div
             className={css.pathWrap}
             title={isRenamed ? `${diff.originalPath} → ${diff.path}` : diff.path}
@@ -1074,6 +1192,35 @@ export function GitDiffView({
               <span className={css.statDel}>-{diff.deletions}</span>
             </span>
           )}
+
+          {showHunkNav && (
+            <div className={css.hunkNav} role="group" aria-label={labels.nextChange}>
+              <Tooltip portal side="bottom" label={labels.prevChange}>
+                <button
+                  type="button"
+                  className={css.hunkNavBtn}
+                  aria-label={labels.prevChange}
+                  onClick={() => navigateChange(-1)}
+                >
+                  <PrevHunkIcon size={13} />
+                </button>
+              </Tooltip>
+              <span className={css.hunkCounter}>
+                {Math.min(activeChangeIndex + 1, totalChanges)} / {totalChanges}
+              </span>
+              <Tooltip portal side="bottom" label={labels.nextChange}>
+                <button
+                  type="button"
+                  className={css.hunkNavBtn}
+                  aria-label={labels.nextChange}
+                  onClick={() => navigateChange(1)}
+                >
+                  <NextHunkIcon size={13} />
+                </button>
+              </Tooltip>
+            </div>
+          )}
+
           <div role="tablist" aria-label={labels.viewModeAria} className={css.modeSwitch}>
             <button
               id={`${modeSwitchId}-unified`}
@@ -1139,6 +1286,9 @@ export function GitDiffView({
     return (
       <section className={css.root}>
         <div className={css.stateBox}>
+          <div className={css.emptyIconBadge} aria-hidden="true">
+            <DiffEmptyIcon size={22} />
+          </div>
           <h3 className={css.stateTitle}>{labels.emptyTitle}</h3>
           <p className={css.stateDesc}>{labels.emptyDescription}</p>
         </div>
@@ -1228,7 +1378,7 @@ export function GitDiffView({
   return (
     <section className={css.root}>
       {renderHeader()}
-      <div className={css.scroller}>
+      <div ref={scrollerRef} className={css.scroller}>
         <div
           className={cx(css.diffTable, mode === "split" && css.diffTableSplit)}
           style={gutterStyle}
@@ -1270,9 +1420,13 @@ export function GitDiffView({
                   row.right.lineNumber >= commentSelection.lineStart &&
                   row.right.lineNumber <= commentSelection.lineEnd;
                 const showComposer = shouldRenderCommentAfterSplit(row);
+                const changeIndex = changeNavigation.anchors.get(`${block.key}:${rowIdx}`);
 
                 return (
-                  <div key={`${block.key}-s-${rowIdx}`}>
+                  <div
+                    key={`${block.key}-s-${rowIdx}`}
+                    data-change-index={changeIndex !== undefined ? changeIndex : undefined}
+                  >
                     <SplitLineRow
                       row={row}
                       leftSpans={
@@ -1283,6 +1437,9 @@ export function GitDiffView({
                       }
                       leftSelected={leftSelected}
                       rightSelected={rightSelected}
+                      navHighlighted={
+                        changeIndex !== undefined && flashedChangeIndex === changeIndex
+                      }
                       canComment={canComment}
                       addCommentAria={labels.addCommentAria}
                       onPickLine={canComment ? handlePickLine : undefined}
@@ -1313,13 +1470,18 @@ export function GitDiffView({
                       ? syntaxMaps.oldMap.get(line.oldLine)
                       : undefined;
               const showComposer = shouldRenderCommentAfterUnified(line);
+              const changeIndex = changeNavigation.anchors.get(`${block.key}:${lineIdx}`);
 
               return (
-                <div key={`${block.key}-u-${lineIdx}`}>
+                <div
+                  key={`${block.key}-u-${lineIdx}`}
+                  data-change-index={changeIndex !== undefined ? changeIndex : undefined}
+                >
                   <UnifiedLineRow
                     line={line}
                     spans={spans}
                     selected={isUnifiedLineSelected(line)}
+                    navHighlighted={changeIndex !== undefined && flashedChangeIndex === changeIndex}
                     canComment={canComment}
                     addCommentAria={labels.addCommentAria}
                     onPickLine={canComment ? handlePickLine : undefined}

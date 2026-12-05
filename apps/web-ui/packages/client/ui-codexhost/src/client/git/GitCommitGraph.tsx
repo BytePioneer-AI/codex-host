@@ -2,8 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import {
   Button,
   FileTypeIcon,
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
   relativeTime,
   writeClipboard,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -14,19 +12,23 @@ import {
   type GraphLaneContinuation,
   type GraphSegment,
 } from "./git-graph-layout.ts";
+import { CheckIcon, CopyIcon, GitEmptyIcon } from "./git-workbench-icons.tsx";
 import type {
   GitCommitGraphLabels,
   GitCommitGraphProps,
+  GitCommitRef,
   GitFileEntry,
   GitFileStatus,
   WebGitCommitFilesResult,
 } from "./git-types.ts";
 import css from "./GitCommitGraph.module.css";
 
-const ROW_HEIGHT = 48;
+const ROW_HEIGHT = 30;
 const MID_Y = ROW_HEIGHT / 2;
-const LANE_SPACING = 15;
-const PAD_X = 13;
+const LANE_SPACING = 12;
+const PAD_X = 11;
+const STROKE_WIDTH = 1.75;
+const MAX_INLINE_REFS = 2;
 
 const LANE_COLORS: readonly string[] = Array.from(
   { length: GRAPH_COLOR_COUNT },
@@ -110,6 +112,30 @@ function splitFilePath(path: string): { name: string; dir: string } {
   return { name: path.slice(idx + 1), dir: path.slice(0, idx) };
 }
 
+function normalizeDisplayRefs(refs: readonly GitCommitRef[]): readonly GitCommitRef[] {
+  if (refs.length === 0) return refs;
+  const hasHead = refs.some((r) => r.kind === "head");
+  const firstBranch = refs.find((r) => r.kind === "branch");
+  const mergedHeadBranch = hasHead && firstBranch ? firstBranch.name : undefined;
+  const collapsed = mergedHeadBranch
+    ? [
+        { kind: "head" as const, name: `HEAD → ${mergedHeadBranch}` },
+        ...refs.filter(
+          (r) => r.kind !== "head" && !(r.kind === "branch" && r.name === mergedHeadBranch),
+        ),
+      ]
+    : [...refs];
+
+  const priority: Readonly<Record<GitCommitRef["kind"], number>> = {
+    head: 0,
+    branch: 1,
+    tag: 2,
+    remote: 3,
+  };
+  collapsed.sort((a, b) => priority[a.kind] - priority[b.kind]);
+  return collapsed;
+}
+
 function renderSegment(segment: GraphSegment, index: number): ReactNode {
   const color = laneColor(segment.colorIndex);
   const x1 = laneX(segment.fromLane);
@@ -118,10 +144,28 @@ function renderSegment(segment: GraphSegment, index: number): ReactNode {
   switch (segment.kind) {
     case "vertical":
       return (
-        <line key={index} x1={x1} y1={0} x2={x1} y2={ROW_HEIGHT} stroke={color} strokeWidth={2} />
+        <line
+          key={index}
+          x1={x1}
+          y1={0}
+          x2={x1}
+          y2={ROW_HEIGHT}
+          stroke={color}
+          strokeWidth={STROKE_WIDTH}
+        />
       );
     case "vertical-top":
-      return <line key={index} x1={x1} y1={0} x2={x1} y2={MID_Y} stroke={color} strokeWidth={2} />;
+      return (
+        <line
+          key={index}
+          x1={x1}
+          y1={0}
+          x2={x1}
+          y2={MID_Y}
+          stroke={color}
+          strokeWidth={STROKE_WIDTH}
+        />
+      );
     case "vertical-bottom":
       return (
         <line
@@ -131,7 +175,7 @@ function renderSegment(segment: GraphSegment, index: number): ReactNode {
           x2={x1}
           y2={ROW_HEIGHT}
           stroke={color}
-          strokeWidth={2}
+          strokeWidth={STROKE_WIDTH}
         />
       );
     case "merge-in": {
@@ -143,7 +187,7 @@ function renderSegment(segment: GraphSegment, index: number): ReactNode {
           d={`M ${x1} 0 C ${x1} ${cy1}, ${x2} ${cy2}, ${x2} ${MID_Y}`}
           fill="none"
           stroke={color}
-          strokeWidth={2}
+          strokeWidth={STROKE_WIDTH}
           strokeLinecap="round"
         />
       );
@@ -158,7 +202,7 @@ function renderSegment(segment: GraphSegment, index: number): ReactNode {
           d={`M ${x1} ${MID_Y} C ${x1} ${cy1}, ${x2} ${cy2}, ${x2} ${ROW_HEIGHT}`}
           fill="none"
           stroke={color}
-          strokeWidth={2}
+          strokeWidth={STROKE_WIDTH}
           strokeLinecap="round"
         />
       );
@@ -196,7 +240,7 @@ const ContinuationRail = memo(function ContinuationRail({
               x2={x}
               y2={100}
               stroke={laneColor(item.colorIndex)}
-              strokeWidth={2}
+              strokeWidth={STROKE_WIDTH}
               vectorEffect="non-scaling-stroke"
             />
           );
@@ -249,6 +293,7 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
 
   const fullBody = (details?.body ?? commit.body ?? "").trim();
   const files = details?.files ?? [];
+  const allRefs = useMemo(() => normalizeDisplayRefs(commit.refs), [commit.refs]);
 
   return (
     <div className={css.detailWrap}>
@@ -262,10 +307,27 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
             onClick={handleCopySha}
             title={copied ? labels.copiedSha : labels.copySha}
           >
-            {copied ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />}
+            {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
             <span>{copied ? labels.copiedSha : commit.shortSha}</span>
           </button>
         </div>
+
+        {allRefs.length > 0 && (
+          <div className={css.detailRefs}>
+            {allRefs.map((ref) => (
+              <span
+                key={`detail:${ref.kind}:${ref.name}`}
+                className={css.refPill}
+                data-kind={ref.kind}
+                title={ref.name}
+              >
+                <span className={css.refPillText}>
+                  {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
 
         <div className={css.detailMetaLine}>
           <span>{commit.authorName}</span>
@@ -336,7 +398,7 @@ const CommitDetailDrawer = memo(function CommitDetailDrawer({
   );
 });
 
-/* ── Single Commit Graph Row ─────────────────────────────────────────────── */
+/* ── Single Compact Commit Graph Row (30px) ──────────────────────────────── */
 
 interface CommitGraphRowItemProps {
   readonly row: GraphCommitRow;
@@ -359,6 +421,12 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
   const cx = laneX(row.lane);
   const dotColor = laneColor(row.colorIndex);
   const timeText = formatRelativeDate(commit.authoredAt, nowMs, labels);
+  const fullDate = formatFullDate(commit.authoredAt);
+  const displayRefs = useMemo(() => normalizeDisplayRefs(commit.refs), [commit.refs]);
+  const visibleRefs = displayRefs.slice(0, MAX_INLINE_REFS);
+  const overflowCount = Math.max(0, displayRefs.length - visibleRefs.length);
+
+  const rowTooltip = `${commit.shortSha} · ${commit.authorName} · ${fullDate}\n${commit.subject}`;
 
   return (
     <button
@@ -366,6 +434,7 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
       className={css.commitRow}
       aria-expanded={expanded}
       data-head={row.isHead || undefined}
+      title={rowTooltip}
       onClick={() => {
         onToggle(commit.sha);
       }}
@@ -380,88 +449,64 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
           {row.segments.map(renderSegment)}
           {row.isHead ? (
             <>
-              <circle cx={cx} cy={MID_Y} r={6.5} fill={dotColor} fillOpacity={0.22} />
+              <circle cx={cx} cy={MID_Y} r={5.8} fill={dotColor} fillOpacity={0.22} />
               <circle
                 cx={cx}
                 cy={MID_Y}
-                r={4.2}
+                r={3.7}
                 fill={dotColor}
                 stroke="var(--dsw-alias-bg-base)"
-                strokeWidth={1.5}
+                strokeWidth={1.3}
               />
-              <circle cx={cx} cy={MID_Y} r={1.6} fill="var(--dsw-alias-bg-base)" />
+              <circle cx={cx} cy={MID_Y} r={1.35} fill="var(--dsw-alias-bg-base)" />
             </>
           ) : row.isMerge ? (
             <>
               <circle
                 cx={cx}
                 cy={MID_Y}
-                r={4.6}
+                r={4.1}
                 fill="var(--dsw-alias-bg-base)"
                 stroke={dotColor}
-                strokeWidth={2}
+                strokeWidth={1.75}
               />
-              <circle cx={cx} cy={MID_Y} r={1.8} fill={dotColor} />
+              <circle cx={cx} cy={MID_Y} r={1.55} fill={dotColor} />
             </>
           ) : (
             <circle
               cx={cx}
               cy={MID_Y}
-              r={3.8}
+              r={3.2}
               fill={dotColor}
               stroke="var(--dsw-alias-bg-base)"
-              strokeWidth={1.5}
+              strokeWidth={1.25}
             />
           )}
         </svg>
       </span>
 
-      <span className={css.commitContent}>
-        <span className={css.commitTopLine}>
-          <span className={css.subject} title={commit.subject}>
-            {commit.subject}
-          </span>
-        </span>
+      <span className={css.commitLine}>
+        <span className={css.subject}>{commit.subject}</span>
 
-        <span className={css.commitBottomLine}>
-          {commit.refs.length > 0 && (
+        <span className={css.commitRight}>
+          {visibleRefs.length > 0 && (
             <span className={css.refs}>
-              {(() => {
-                const hasHead = commit.refs.some((r) => r.kind === "head");
-                const firstBranch = commit.refs.find((r) => r.kind === "branch");
-                const mergedHeadBranch = hasHead && firstBranch ? firstBranch.name : undefined;
-                const displayRefs = mergedHeadBranch
-                  ? [
-                      { kind: "head" as const, name: `HEAD → ${mergedHeadBranch}` },
-                      ...commit.refs.filter(
-                        (r) =>
-                          r.kind !== "head" &&
-                          !(r.kind === "branch" && r.name === mergedHeadBranch),
-                      ),
-                    ]
-                  : commit.refs;
-                return displayRefs.map((ref) => (
-                  <span
-                    key={`${ref.kind}:${ref.name}`}
-                    className={css.refPill}
-                    data-kind={ref.kind}
-                    title={ref.name}
-                  >
+              {visibleRefs.map((ref) => (
+                <span
+                  key={`${ref.kind}:${ref.name}`}
+                  className={css.refPill}
+                  data-kind={ref.kind}
+                  title={ref.name}
+                >
+                  <span className={css.refPillText}>
                     {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
                   </span>
-                ));
-              })()}
+                </span>
+              ))}
+              {overflowCount > 0 && <span className={css.refOverflow}>+{overflowCount}</span>}
             </span>
           )}
-          <span className={css.commitMeta}>
-            <span className={css.shortSha}>{commit.shortSha}</span>
-            <span className={css.author} title={commit.authorName}>
-              {commit.authorName}
-            </span>
-            <span className={css.time} title={formatFullDate(commit.authoredAt)}>
-              {timeText}
-            </span>
-          </span>
+          <span className={css.time}>{timeText}</span>
         </span>
       </span>
     </button>
@@ -494,14 +539,14 @@ export function GitCommitGraph({
   );
 
   const layout = useMemo(() => computeGitGraphLayout(commits), [commits]);
-  const railWidth = Math.max(32, PAD_X * 2 + Math.max(0, layout.maxLanes - 1) * LANE_SPACING);
+  const railWidth = Math.max(24, PAD_X * 2 + Math.max(0, layout.maxLanes - 1) * LANE_SPACING);
   const nowMs = useMemo(() => Date.now(), [commits]);
 
   if (loading && commits.length === 0) {
     return (
       <section className={css.root} aria-busy="true" aria-label={labels.loading}>
         <div className={css.skeletonList}>
-          {[68, 54, 76, 62, 70, 48].map((width, idx) => (
+          {[68, 54, 76, 62, 70, 48, 64, 58].map((width, idx) => (
             <div key={idx} className={css.skeletonRow}>
               <span className={css.skeletonDot} />
               <span className={css.skeletonLine} style={{ width: `${width}%` }} />
@@ -527,6 +572,9 @@ export function GitCommitGraph({
     return (
       <section className={css.root}>
         <div className={css.stateBox}>
+          <div className={css.stateIconBadge} aria-hidden="true">
+            <GitEmptyIcon size={20} />
+          </div>
           <h3 className={css.stateTitle}>{labels.emptyTitle}</h3>
           <p className={css.stateDesc}>{labels.emptyDescription}</p>
         </div>

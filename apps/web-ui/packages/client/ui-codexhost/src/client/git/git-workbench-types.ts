@@ -81,6 +81,8 @@ export interface GitDiffViewLabels {
   readonly stagedBadge?: string;
   readonly unstagedBadge?: string;
   readonly commitBadge?: string;
+  readonly prevChange?: string;
+  readonly nextChange?: string;
 }
 
 export interface GitDiffViewProps {

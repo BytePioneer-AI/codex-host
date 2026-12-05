@@ -40,6 +40,8 @@ function mapDiffLabels(labels?: Partial<GitDiffViewLabels>): Partial<RichDiffLab
     ...(labels.stagedBadge ? { scopeStaged: labels.stagedBadge } : {}),
     ...(labels.unstagedBadge ? { scopeUnstaged: labels.unstagedBadge } : {}),
     ...(labels.commitBadge ? { scopeCommit: labels.commitBadge } : {}),
+    ...(labels.prevChange ? { prevChange: labels.prevChange } : {}),
+    ...(labels.nextChange ? { nextChange: labels.nextChange } : {}),
   };
 }
 

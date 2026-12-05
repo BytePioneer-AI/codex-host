@@ -3,7 +3,7 @@
  *
  * Coordinates responsive master-detail layout, event-driven refresh triggers
  * (mount/activation, throttled focus/visibility, session turn completion),
- * Source Control actions, Commit Graph browsing, and chat composer feedback.
+ * Source Control actions, Commit Graph browsing, open diff tabs, and chat composer feedback.
  */
 import {
   useCallback,
@@ -12,14 +12,17 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
+import { FileTypeIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
+import { CloseIcon } from "./git-workbench-icons.tsx";
 import type { GitWorkbenchStore } from "./git-store.ts";
 import type {
   GitCommitGraphLabels,
@@ -27,9 +30,35 @@ import type {
   GitDiffTarget,
   GitDiffViewLabels,
   GitFileEntry,
+  GitFileStatus,
+  WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
 import css from "./GitWorkbench.module.css";
+
+const WIDE_LAYOUT_BREAKPOINT = 680;
+const DEFAULT_SIDEBAR_WIDTH = 300;
+const MIN_SIDEBAR_WIDTH = 220;
+const MAX_SIDEBAR_WIDTH = 480;
+const MIN_DIFF_PANE_WIDTH = 280;
+const MAX_OPEN_TABS = 8;
+
+interface OpenDiffTab {
+  readonly key: string;
+  readonly target: GitDiffTarget;
+  readonly status?: GitFileStatus;
+}
+
+function diffTargetKey(target: GitDiffTarget): string {
+  return target.scope === "commit"
+    ? `commit:${target.sha}:${target.path}`
+    : `${target.scope}:${target.path}`;
+}
+
+function splitBaseName(filePath: string): string {
+  const idx = filePath.lastIndexOf("/");
+  return idx === -1 ? filePath : filePath.slice(idx + 1);
+}
 
 function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
   if (!status || !status.isGitRepo) return 0;
@@ -43,6 +72,39 @@ function findFirstWorkingTarget(status: WebGitStatusResult | undefined): GitDiff
   const firstStaged = status.staged[0];
   if (firstStaged) return { scope: "staged", path: firstStaged.path };
   return undefined;
+}
+
+function lookupTargetStatus(
+  target: GitDiffTarget,
+  status: WebGitStatusResult | undefined,
+  commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
+  fallbackStatus?: GitFileStatus,
+): GitFileStatus | undefined {
+  if (target.scope === "commit") {
+    const file = commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
+    return file?.status ?? fallbackStatus;
+  }
+  if (!status?.isGitRepo) return fallbackStatus;
+  if (target.scope === "staged") {
+    return status.staged.find((item) => item.path === target.path)?.status ?? fallbackStatus;
+  }
+  return (
+    status.unstaged.find((item) => item.path === target.path)?.status ??
+    status.conflicted.find((item) => item.path === target.path)?.status ??
+    fallbackStatus
+  );
+}
+
+function workingTabExistsInStatus(target: GitDiffTarget, status: WebGitStatusResult): boolean {
+  if (target.scope === "commit") return true;
+  if (!status.isGitRepo) return false;
+  if (target.scope === "staged") {
+    return status.staged.some((item) => item.path === target.path);
+  }
+  return (
+    status.unstaged.some((item) => item.path === target.path) ||
+    status.conflicted.some((item) => item.path === target.path)
+  );
 }
 
 function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffViewLabels {
@@ -65,6 +127,8 @@ function buildGitDiffViewLabels(t: TranslateNS<"codexhostGit">): GitDiffViewLabe
     stagedBadge: t("diff.stagedBadge"),
     unstagedBadge: t("diff.unstagedBadge"),
     commitBadge: t("diff.commitBadge"),
+    prevChange: t("diff.prevChange"),
+    nextChange: t("diff.nextChange"),
   };
 }
 
@@ -88,12 +152,6 @@ function buildGitCommitGraphLabels(t: TranslateNS<"codexhostGit">): GitCommitGra
     relativeYears: (n: number) => t("commits.relativeYears", { n: String(n) }),
   };
 }
-
-const WIDE_LAYOUT_BREAKPOINT = 680;
-const DEFAULT_SIDEBAR_WIDTH = 300;
-const MIN_SIDEBAR_WIDTH = 220;
-const MAX_SIDEBAR_WIDTH = 480;
-const MIN_DIFF_PANE_WIDTH = 280;
 
 export interface GitWorkbenchInjected {
   readonly store: GitWorkbenchStore;
@@ -188,12 +246,20 @@ export function GitWorkbench({
   );
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const suppressAutoSelectRef = useRef<boolean>(false);
   const [containerWidth, setContainerWidth] = useState<number>(0);
   const [sidebarWidth, setSidebarWidth] = useState<number>(DEFAULT_SIDEBAR_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [mobileShowingDiff, setMobileShowingDiff] = useState(false);
+  const [openTabs, setOpenTabs] = useState<readonly OpenDiffTab[]>([]);
 
   const isWide = containerWidth >= WIDE_LAYOUT_BREAKPOINT;
+
+  // Reset open diff tabs when switching sessions.
+  useEffect(() => {
+    setOpenTabs([]);
+    suppressAutoSelectRef.current = false;
+  }, [sessionId]);
 
   // Measure container width for responsive master-detail vs mobile single-pane switching.
   useEffect(() => {
@@ -219,6 +285,64 @@ export function GitWorkbench({
       setMobileShowingDiff(false);
     }
   }, [state.selectedTarget]);
+
+  // Track opened diff files in a lightweight MRU-bounded tab bar (max 8).
+  useEffect(() => {
+    const target = state.selectedTarget;
+    if (!target) return;
+    suppressAutoSelectRef.current = false;
+    const key = diffTargetKey(target);
+    const resolvedStatus = lookupTargetStatus(
+      target,
+      state.status,
+      state.commitFilesBySha,
+      state.diff?.path === target.path ? state.diff.status : undefined,
+    );
+
+    setOpenTabs((prev) => {
+      const existingIdx = prev.findIndex((item) => item.key === key);
+      if (existingIdx !== -1) {
+        const existing = prev[existingIdx]!;
+        if (existing.status === resolvedStatus || resolvedStatus === undefined) return prev;
+        const copy = [...prev];
+        copy[existingIdx] = { ...existing, status: resolvedStatus };
+        return copy;
+      }
+      const next: OpenDiffTab[] = [...prev, { key, target, status: resolvedStatus }];
+      if (next.length <= MAX_OPEN_TABS) return next;
+      return next.slice(next.length - MAX_OPEN_TABS);
+    });
+  }, [state.selectedTarget, state.status, state.commitFilesBySha, state.diff]);
+
+  // Prune stale working-tree tabs after stage/unstage/commit/discard and keep statuses fresh.
+  useEffect(() => {
+    const status = state.status;
+    if (!status) return;
+    setOpenTabs((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next: OpenDiffTab[] = [];
+      for (const item of prev) {
+        if (!workingTabExistsInStatus(item.target, status)) {
+          changed = true;
+          continue;
+        }
+        const refreshedStatus = lookupTargetStatus(
+          item.target,
+          status,
+          state.commitFilesBySha,
+          item.status,
+        );
+        if (refreshedStatus !== item.status) {
+          changed = true;
+          next.push({ ...item, status: refreshedStatus });
+        } else {
+          next.push(item);
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [state.status, state.commitFilesBySha]);
 
   // Initial fetch & fetch when the Git tab becomes visible.
   useEffect(() => {
@@ -271,7 +395,7 @@ export function GitWorkbench({
   // Auto-select the first changed file in wide master-detail mode when nothing is selected yet.
   useEffect(() => {
     if (!isWide || state.activeSection !== "changes") return;
-    if (state.selectedTarget !== undefined) return;
+    if (state.selectedTarget !== undefined || suppressAutoSelectRef.current) return;
     const first = findFirstWorkingTarget(state.status);
     if (first) {
       void store.selectTarget(sessionId, first);
@@ -321,6 +445,7 @@ export function GitWorkbench({
 
   const handleSelectWorkingFile = useCallback(
     (scope: "staged" | "unstaged", entry: GitFileEntry) => {
+      suppressAutoSelectRef.current = false;
       void store.selectTarget(sessionId, { scope, path: entry.path });
       if (!isWide) setMobileShowingDiff(true);
     },
@@ -329,10 +454,40 @@ export function GitWorkbench({
 
   const handleSelectCommitFile = useCallback(
     (sha: string, file: GitFileEntry) => {
+      suppressAutoSelectRef.current = false;
       void store.selectCommitFile(sessionId, sha, file);
       if (!isWide) setMobileShowingDiff(true);
     },
     [store, sessionId, isWide],
+  );
+
+  const handleActivateOpenTab = useCallback(
+    (target: GitDiffTarget) => {
+      suppressAutoSelectRef.current = false;
+      void store.selectTarget(sessionId, target);
+    },
+    [store, sessionId],
+  );
+
+  const handleCloseOpenTab = useCallback(
+    (tabKey: string) => {
+      const activeKey = state.selectedTarget ? diffTargetKey(state.selectedTarget) : undefined;
+      const idx = openTabs.findIndex((item) => item.key === tabKey);
+      if (idx === -1) return;
+      const remaining = openTabs.filter((item) => item.key !== tabKey);
+      setOpenTabs(remaining);
+
+      if (activeKey === tabKey) {
+        if (remaining.length > 0) {
+          const fallback = remaining[Math.min(idx, remaining.length - 1)]!;
+          void store.selectTarget(sessionId, fallback.target);
+        } else {
+          suppressAutoSelectRef.current = true;
+          store.clearSelectedTarget(sessionId);
+        }
+      }
+    },
+    [openTabs, sessionId, state.selectedTarget, store],
   );
 
   const handleCheckout = useCallback(
@@ -421,6 +576,15 @@ export function GitWorkbench({
       ? { sha: state.selectedTarget.sha, path: state.selectedTarget.path }
       : undefined;
 
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of openTabs) {
+      const base = splitBaseName(item.target.path);
+      counts.set(base, (counts.get(base) ?? 0) + 1);
+    }
+    return counts;
+  }, [openTabs]);
+
   const handleOpenBranches = useCallback(() => {
     void store.loadBranches(sessionId);
   }, [store, sessionId]);
@@ -436,6 +600,34 @@ export function GitWorkbench({
         Math.min(sidebarWidth, Math.max(MIN_SIDEBAR_WIDTH, containerWidth - MIN_DIFF_PANE_WIDTH)),
       )
     : undefined;
+
+  const activeTargetKey = state.selectedTarget ? diffTargetKey(state.selectedTarget) : undefined;
+
+  const renderNoticeBar = (): ReactNode => {
+    if (!state.notice) return null;
+    return (
+      <div
+        className={`${css.noticeBar} ${
+          state.notice.tone === "error"
+            ? css.noticeError
+            : state.notice.tone === "success"
+              ? css.noticeSuccess
+              : css.noticeInfo
+        }`}
+        role={state.notice.tone === "error" ? "alert" : "status"}
+      >
+        <span className={css.noticeText}>{state.notice.text}</span>
+        <button
+          type="button"
+          className={css.noticeClose}
+          aria-label={t("notice.dismiss")}
+          onClick={() => store.clearNotice(sessionId)}
+        >
+          <CloseIcon size={12} />
+        </button>
+      </div>
+    );
+  };
 
   const listPane = (
     <div
@@ -489,28 +681,7 @@ export function GitWorkbench({
         </div>
       )}
 
-      {state.notice && (
-        <div
-          className={`${css.noticeBar} ${
-            state.notice.tone === "error"
-              ? css.noticeError
-              : state.notice.tone === "success"
-                ? css.noticeSuccess
-                : css.noticeInfo
-          }`}
-          role={state.notice.tone === "error" ? "alert" : "status"}
-        >
-          <span className={css.noticeText}>{state.notice.text}</span>
-          <button
-            type="button"
-            className={css.noticeClose}
-            aria-label={t("notice.dismiss")}
-            onClick={() => store.clearNotice(sessionId)}
-          >
-            ×
-          </button>
-        </div>
-      )}
+      {renderNoticeBar()}
 
       {!isRepo || state.activeSection === "changes" ? (
         <GitSourceControl
@@ -553,6 +724,68 @@ export function GitWorkbench({
 
   const diffPane = (
     <div className={css.diffPane}>
+      {isWide && openTabs.length > 0 && (
+        <div className={css.openTabsBar} role="tablist" aria-label={t("tabs.changes")}>
+          {openTabs.map((item) => {
+            const active = item.key === activeTargetKey;
+            const baseName = splitBaseName(item.target.path);
+            const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
+            const scopeHint =
+              item.target.scope === "commit"
+                ? item.target.sha.slice(0, 7)
+                : needsDisambiguation
+                  ? item.target.scope === "staged"
+                    ? t("diff.stagedBadge")
+                    : t("diff.unstagedBadge")
+                  : undefined;
+
+            const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+              if (event.button === 1) {
+                event.preventDefault();
+                handleCloseOpenTab(item.key);
+              }
+            };
+
+            return (
+              <div
+                key={item.key}
+                role="tab"
+                tabIndex={active ? 0 : -1}
+                aria-selected={active}
+                title={item.target.path}
+                className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
+                onClick={() => handleActivateOpenTab(item.target)}
+                onAuxClick={onAuxClick}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    handleActivateOpenTab(item.target);
+                  }
+                }}
+              >
+                <FileTypeIcon path={item.target.path} size={14} className={css.openTabIcon} />
+                <span className={css.openTabName}>{baseName}</span>
+                {scopeHint && <span className={css.openTabScope}>{scopeHint}</span>}
+                {item.status && (
+                  <span className={css.openTabDot} data-status={item.status} aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  className={css.openTabClose}
+                  aria-label={t("diff.closeTab")}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleCloseOpenTab(item.key);
+                  }}
+                >
+                  <CloseIcon size={11} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <GitDiffViewSlot
         diff={state.diff}
         loading={state.diffLoading}
@@ -590,28 +823,7 @@ export function GitWorkbench({
         )
       ) : mobileShowingDiff && state.selectedTarget ? (
         <div className={css.singleLayout}>
-          {state.notice && (
-            <div
-              className={`${css.noticeBar} ${
-                state.notice.tone === "error"
-                  ? css.noticeError
-                  : state.notice.tone === "success"
-                    ? css.noticeSuccess
-                    : css.noticeInfo
-              }`}
-              role={state.notice.tone === "error" ? "alert" : "status"}
-            >
-              <span className={css.noticeText}>{state.notice.text}</span>
-              <button
-                type="button"
-                className={css.noticeClose}
-                aria-label={t("notice.dismiss")}
-                onClick={() => store.clearNotice(sessionId)}
-              >
-                ×
-              </button>
-            </div>
-          )}
+          {renderNoticeBar()}
           {diffPane}
         </div>
       ) : (

@@ -58,6 +58,8 @@ export interface GitDiffViewLabels {
   readonly statusLabels: Readonly<Record<GitFileStatus, string>>;
   readonly oldSideLabel: string;
   readonly newSideLabel: string;
+  readonly prevChange: string;
+  readonly nextChange: string;
 }
 
 export interface GitDiffViewProps {

@@ -1,8 +1,32 @@
 /** VS Code-style Source Control panel: commit composer, filter, staged & unstaged groups. */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import { FileTypeIcon, Tooltip, classifyFileType } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ClearIcon,
+  DiscardIcon,
+  FlatViewIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  GitEmptyIcon,
+  SearchIcon,
+  SparkleIcon,
+  StageIcon,
+  TreeViewIcon,
+  UnstageIcon,
+} from "./git-workbench-icons.tsx";
 import type {
   GitDiffTarget,
   GitDiffTotals,
@@ -37,6 +61,8 @@ export interface GitSourceControlProps {
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform ?? "");
 const COMMIT_SHORTCUT_LABEL = isMac ? "⌘↵" : "Ctrl+↵";
+const MIN_COMMIT_TEXTAREA_HEIGHT = 54;
+const MAX_COMMIT_TEXTAREA_HEIGHT = 116;
 
 interface FileTreeDirNode {
   readonly kind: "dir";
@@ -178,6 +204,22 @@ type PendingDiscard =
   | { readonly kind: "all"; readonly paths: readonly string[]; readonly includeUntracked: boolean }
   | { readonly kind: "file"; readonly path: string; readonly includeUntracked: boolean };
 
+function renderIndentGuides(depth: number): ReactNode {
+  if (depth <= 0) return null;
+  const guides: ReactNode[] = [];
+  for (let level = 0; level < depth; level++) {
+    guides.push(
+      <span
+        key={level}
+        className={css.indentGuide}
+        style={{ left: `${14 + level * 14}px` }}
+        aria-hidden="true"
+      />,
+    );
+  }
+  return guides;
+}
+
 export function GitSourceControl({
   status,
   statusLoading,
@@ -204,6 +246,18 @@ export function GitSourceControl({
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
   const commitMenuRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.max(
+      MIN_COMMIT_TEXTAREA_HEIGHT,
+      Math.min(MAX_COMMIT_TEXTAREA_HEIGHT, el.scrollHeight),
+    );
+    el.style.height = `${nextHeight}px`;
+  }, [message]);
 
   useEffect(() => {
     if (!commitMenuOpen) return;
@@ -249,6 +303,9 @@ export function GitSourceControl({
   if (statusErrorCode === "git/remote-unsupported" || status?.reason === "remote-unsupported") {
     return (
       <div className={css.stateBox}>
+        <div className={css.stateIconBadge} aria-hidden="true">
+          <GitEmptyIcon size={20} />
+        </div>
         <p className={css.stateTitle}>{t("state.remoteUnsupportedTitle")}</p>
         <p className={css.stateDescription}>{t("state.remoteUnsupportedDescription")}</p>
       </div>
@@ -258,6 +315,9 @@ export function GitSourceControl({
   if (status?.reason === "no-workspace") {
     return (
       <div className={css.stateBox}>
+        <div className={css.stateIconBadge} aria-hidden="true">
+          <FolderIcon size={20} />
+        </div>
         <p className={css.stateTitle}>{t("state.noWorkspaceTitle")}</p>
         <p className={css.stateDescription}>{t("state.noWorkspaceDescription")}</p>
       </div>
@@ -267,6 +327,9 @@ export function GitSourceControl({
   if (statusErrorCode === "git/not-repo" || (status !== undefined && !status.isGitRepo)) {
     return (
       <div className={css.stateBox}>
+        <div className={css.stateIconBadge} aria-hidden="true">
+          <GitBranchIcon size={20} />
+        </div>
         <p className={css.stateTitle}>{t("state.notRepoTitle")}</p>
         <p className={css.stateDescription}>{t("state.notRepoDescription")}</p>
       </div>
@@ -344,13 +407,15 @@ export function GitSourceControl({
     const { dir, name } = splitDirAndName(entry.path);
     const selected = selectedTarget?.scope === scope && selectedTarget.path === entry.path;
     const isUntracked = entry.status === "untracked";
+    const rowPaddingLeft = depth > 0 ? 10 + depth * 14 : undefined;
     return (
       <div
         key={`${scope}:${entry.path}`}
         className={selected ? `${css.fileRow} ${css.fileRowSelected}` : css.fileRow}
-        style={depth > 0 ? { paddingLeft: `${10 + depth * 14}px` } : undefined}
+        style={rowPaddingLeft !== undefined ? { paddingLeft: `${rowPaddingLeft}px` } : undefined}
         role="button"
         tabIndex={0}
+        title={entry.path}
         onClick={() => onSelectFile(scope, entry)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -359,6 +424,7 @@ export function GitSourceControl({
           }
         }}
       >
+        {!showDirInline && renderIndentGuides(depth)}
         <FileTypeIcon kind={classifyFileType(entry.path)} size={15} className={css.fileIcon} />
         <span className={css.fileMain}>
           <span className={css.fileName}>{name}</span>
@@ -388,7 +454,7 @@ export function GitSourceControl({
                     disabled={isBusy}
                     onClick={() => onUnstageFiles([entry.path])}
                   >
-                    −
+                    <UnstageIcon size={13} />
                   </button>
                 </Tooltip>
               ) : (
@@ -396,7 +462,7 @@ export function GitSourceControl({
                   <Tooltip portal side="top" label={t("file.discard")}>
                     <button
                       type="button"
-                      className={css.rowActionButton}
+                      className={`${css.rowActionButton} ${css.rowActionDanger}`}
                       aria-label={t("file.discard")}
                       disabled={isBusy}
                       onClick={() =>
@@ -407,7 +473,7 @@ export function GitSourceControl({
                         })
                       }
                     >
-                      ↩
+                      <DiscardIcon size={13} />
                     </button>
                   </Tooltip>
                   <Tooltip portal side="top" label={t("file.stage")}>
@@ -418,7 +484,7 @@ export function GitSourceControl({
                       disabled={isBusy}
                       onClick={() => onStageFiles([entry.path])}
                     >
-                      +
+                      <StageIcon size={13} />
                     </button>
                   </Tooltip>
                 </>
@@ -448,15 +514,25 @@ export function GitSourceControl({
       const key = `${scope}:dir:${node.path}`;
       const collapsed = collapsedDirs.has(key);
       return (
-        <div key={key}>
+        <div key={key} className={css.treeBranch}>
           <button
             type="button"
             className={css.dirRow}
-            style={depth > 0 ? { paddingLeft: `${10 + depth * 14}px` } : undefined}
+            style={depth > 0 ? { paddingLeft: `${8 + depth * 14}px` } : undefined}
             aria-expanded={!collapsed}
+            title={node.path}
             onClick={() => toggleDir(key)}
           >
-            <span className={collapsed ? `${css.caret} ${css.caretCollapsed}` : css.caret}>▾</span>
+            {renderIndentGuides(depth)}
+            <ChevronDownIcon
+              size={12}
+              className={collapsed ? `${css.caret} ${css.caretCollapsed}` : css.caret}
+            />
+            {collapsed ? (
+              <FolderIcon size={13.5} className={css.folderIcon} />
+            ) : (
+              <FolderOpenIcon size={13.5} className={css.folderIcon} />
+            )}
             <span className={css.dirName}>{node.name}</span>
           </button>
           {!collapsed && renderTreeNodes(scope, node.children, depth + 1)}
@@ -473,71 +549,79 @@ export function GitSourceControl({
 
       {/* Commit composer */}
       <div className={css.commitBox}>
-        <textarea
-          className={css.commitInput}
-          rows={3}
-          value={message}
-          disabled={!canWrite || isBusy}
-          placeholder={t("commit.placeholder", { shortcut: COMMIT_SHORTCUT_LABEL })}
-          onChange={(event) => setMessage(event.target.value)}
-          onKeyDown={handleTextareaKeyDown}
-        />
-
-        <div className={css.commitControls}>
-          <div className={css.splitButton} ref={commitMenuRef}>
+        <div className={css.commitInputCard}>
+          <textarea
+            ref={textareaRef}
+            className={css.commitInput}
+            rows={2}
+            value={message}
+            disabled={!canWrite || isBusy}
+            placeholder={t("commit.placeholder", { shortcut: COMMIT_SHORTCUT_LABEL })}
+            onChange={(event) => setMessage(event.target.value)}
+            onKeyDown={handleTextareaKeyDown}
+          />
+          <Tooltip portal side="top" label={t("commit.draftWithAi")}>
             <button
               type="button"
-              className={css.commitPrimary}
-              disabled={!canCommit}
-              onClick={() => void submitCommit()}
+              className={css.aiDraftIconButton}
+              aria-label={t("commit.draftWithAi")}
+              disabled={isClean}
+              onClick={onDraftCommitMessageWithAi}
             >
-              {t("commit.button")}
+              <SparkleIcon size={14} />
             </button>
-            <button
-              type="button"
-              className={css.commitChevron}
-              aria-label={t("commit.more")}
-              aria-expanded={commitMenuOpen}
-              disabled={!canWrite || isBusy}
-              onClick={() => setCommitMenuOpen((prev) => !prev)}
-            >
-              ▾
-            </button>
+          </Tooltip>
+        </div>
 
-            {commitMenuOpen && (
-              <div className={css.commitMenu} role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={css.commitMenuItem}
-                  disabled={!canCommit}
-                  onClick={() => void submitCommit({ push: true })}
-                >
-                  {t("commit.commitAndPush")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={css.commitMenuItem}
-                  disabled={!canWrite || isBusy}
-                  onClick={() => void submitCommit({ amend: true })}
-                >
-                  <span>{t("commit.amend")}</span>
-                  <span className={css.commitMenuHint}>{t("commit.amendHint")}</span>
-                </button>
-              </div>
-            )}
-          </div>
-
+        <div
+          className={css.splitButton}
+          data-ready={canCommit ? "true" : "false"}
+          ref={commitMenuRef}
+        >
           <button
             type="button"
-            className={css.aiDraftButton}
-            disabled={isClean}
-            onClick={onDraftCommitMessageWithAi}
+            className={css.commitPrimary}
+            disabled={!canCommit}
+            onClick={() => void submitCommit()}
           >
-            <SparkleGlyph />
-            <span>{t("commit.draftWithAi")}</span>
+            <CheckIcon size={13} className={css.commitCheckIcon} />
+            <span>{t("commit.button")}</span>
           </button>
+          <span className={css.splitDivider} aria-hidden="true" />
+          <button
+            type="button"
+            className={css.commitChevron}
+            aria-label={t("commit.more")}
+            aria-expanded={commitMenuOpen}
+            disabled={!canWrite || isBusy}
+            onClick={() => setCommitMenuOpen((prev) => !prev)}
+          >
+            <ChevronDownIcon size={13} />
+          </button>
+
+          {commitMenuOpen && (
+            <div className={css.commitMenu} role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className={css.commitMenuItem}
+                disabled={!canCommit}
+                onClick={() => void submitCommit({ push: true })}
+              >
+                {t("commit.commitAndPush")}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={css.commitMenuItem}
+                disabled={!canWrite || isBusy}
+                onClick={() => void submitCommit({ amend: true })}
+              >
+                <span>{t("commit.amend")}</span>
+                <span className={css.commitMenuHint}>{t("commit.amendHint")}</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -573,6 +657,7 @@ export function GitSourceControl({
       {!isClean && (
         <div className={css.filterRow}>
           <div className={css.filterInputWrap}>
+            <SearchIcon size={13} className={css.filterSearchIcon} />
             <input
               type="text"
               className={css.filterInput}
@@ -587,7 +672,7 @@ export function GitSourceControl({
                 aria-label={t("filter.clear")}
                 onClick={() => setFilterQuery("")}
               >
-                ×
+                <ClearIcon size={12} />
               </button>
             )}
           </div>
@@ -602,7 +687,7 @@ export function GitSourceControl({
               aria-label={fileViewMode === "tree" ? t("view.flat") : t("view.tree")}
               onClick={() => onFileViewModeChange(fileViewMode === "tree" ? "flat" : "tree")}
             >
-              {fileViewMode === "tree" ? <TreeViewGlyph /> : <FlatViewGlyph />}
+              {fileViewMode === "tree" ? <TreeViewIcon size={14} /> : <FlatViewIcon size={14} />}
             </button>
           </Tooltip>
         </div>
@@ -636,8 +721,8 @@ export function GitSourceControl({
 
         {isClean ? (
           <div className={css.cleanState}>
-            <div className={css.cleanCheck} aria-hidden="true">
-              ✓
+            <div className={css.cleanIconBadge} aria-hidden="true">
+              <CheckIcon size={19} />
             </div>
             <p className={css.stateTitle}>{t("state.cleanTitle")}</p>
             <p className={css.stateDescription}>{t("state.cleanDescription")}</p>
@@ -662,7 +747,7 @@ export function GitSourceControl({
                           disabled={isBusy}
                           onClick={() => onUnstageFiles()}
                         >
-                          −
+                          <UnstageIcon size={13.5} />
                         </button>
                       </Tooltip>
                     ) : null
@@ -695,7 +780,7 @@ export function GitSourceControl({
                       <Tooltip portal side="top" label={t("group.discardAll")}>
                         <button
                           type="button"
-                          className={css.groupActionButton}
+                          className={`${css.groupActionButton} ${css.rowActionDanger}`}
                           aria-label={t("group.discardAll")}
                           disabled={isBusy}
                           onClick={() =>
@@ -708,7 +793,7 @@ export function GitSourceControl({
                             })
                           }
                         >
-                          ↩
+                          <DiscardIcon size={13.5} />
                         </button>
                       </Tooltip>
                       <Tooltip portal side="top" label={t("group.stageAll")}>
@@ -719,7 +804,7 @@ export function GitSourceControl({
                           disabled={isBusy}
                           onClick={() => onStageFiles()}
                         >
-                          +
+                          <StageIcon size={13.5} />
                         </button>
                       </Tooltip>
                     </>
@@ -765,7 +850,10 @@ function GroupHeader({
   return (
     <div className={css.groupHeader}>
       <button type="button" className={css.groupToggle} aria-expanded={expanded} onClick={onToggle}>
-        <span className={expanded ? css.caret : `${css.caret} ${css.caretCollapsed}`}>▾</span>
+        <ChevronDownIcon
+          size={12}
+          className={expanded ? css.caret : `${css.caret} ${css.caretCollapsed}`}
+        />
         <span className={css.groupTitle}>{title}</span>
         <span className={css.groupCount}>{count}</span>
         {(totals.additions > 0 || totals.deletions > 0) && (
@@ -777,62 +865,5 @@ function GroupHeader({
       </button>
       {actions && <div className={css.groupActions}>{actions}</div>}
     </div>
-  );
-}
-
-function SparkleGlyph(): ReactNode {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 2L9.4 6.2L13.6 7.6L9.4 9L8 13.2L6.6 9L2.4 7.6L6.6 6.2L8 2Z" />
-    </svg>
-  );
-}
-
-function TreeViewGlyph(): ReactNode {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M3 3.5H13" />
-      <path d="M5.5 8H13" />
-      <path d="M8 12.5H13" />
-      <path d="M4 3.5V12.5H8" />
-    </svg>
-  );
-}
-
-function FlatViewGlyph(): ReactNode {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M3 4H13" />
-      <path d="M3 8H13" />
-      <path d="M3 12H13" />
-    </svg>
   );
 }

@@ -1073,6 +1073,14 @@ export class NativeClientChannel {
     }
   }
 
+  pendingInteractionThreadIds(): string[] {
+    const prefix = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:`;
+    const ids = new Set<string>();
+    for (const pending of this.#pending.values()) ids.add(pending.threadId);
+    for (const threadId of this.#asyncQuestions.pendingThreadIds(prefix)) ids.add(threadId);
+    return [...ids];
+  }
+
   interactions(threadId: string): ClientInteraction[] {
     const prefix = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:`;
     return [...this.#pending.values()]

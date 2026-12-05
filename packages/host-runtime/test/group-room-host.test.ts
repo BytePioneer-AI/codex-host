@@ -2621,3 +2621,89 @@ it("retries full memory reconciliation and never injects unreconciled content un
     host.close();
   }
 });
+
+it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  expect(created.leaderMemberId).toBe(lead!.memberId);
+  expect(created.unmentionedMemberId).toBe(lead!.memberId);
+
+  // 1. Unmentioned human message automatically routes to the leader.
+  const kick = await post(roomId, "Implement and verify the patch");
+  expect(kick.awakenedMemberIds).toEqual([lead!.memberId]);
+  const leadTurn1 = await started(lead!.threadId);
+
+  // 2. Leader can @mention any teammate (e.g. Eng).
+  await answer(leadTurn1, 0, `${formatGroupMemberMentionLink("Eng", eng!.memberId)} please build`);
+  const engTurn1 = await started(eng!.threadId);
+
+  // 3. Non-leader mentions both peer QA and Lead -> ONLY Lead is woken, QA is NOT woken.
+  await answer(
+    engTurn1,
+    1,
+    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+  );
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, "All set, ready for review.");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const messagesAfterEng = await read(roomId);
+  expect(messagesAfterEng.some((m) => m.senderMemberId === qa!.memberId)).toBe(false);
+
+  // 4. Humans can still explicitly @mention non-leaders directly.
+  const humanToQa = await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} check`);
+  expect(humanToQa.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn1 = await started(qa!.threadId);
+  // Non-leader QA mentioning peer Eng does NOT wake Eng.
+  await answer(
+    qaTurn1,
+    2,
+    `Looks good, synced with ${formatGroupMemberMentionLink("Eng", eng!.memberId)}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect((await read(roomId)).filter((m) => m.senderMemberId === eng!.memberId)).toHaveLength(1);
+
+  // 5. Clearing leader mode restores open peer-to-peer relays and clears auto-bound default member.
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: null }),
+  );
+  expect(cleared.room.leaderMemberId).toBeUndefined();
+  expect(cleared.room.unmentionedMemberId).toBeUndefined();
+  expect(cleared.room.rosterVersion).toBeGreaterThan(created.rosterVersion);
+
+  await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} open chat test`);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    qaTurn2,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} peer relay works again`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  await answer(engTurn2, 1, "received in open mode");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe("received in open mode"),
+  );
+
+  // 6. Setting a leader later and then removing that member clears leaderMemberId cleanly.
+  const promoted = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  );
+  expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
+  expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
+
+  const afterRemove = groupsUpdateResultSchema.parse(
+    await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),
+  );
+  expect(afterRemove.room.leaderMemberId).toBeUndefined();
+  expect(afterRemove.room.unmentionedMemberId).toBeUndefined();
+});

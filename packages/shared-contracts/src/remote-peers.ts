@@ -295,6 +295,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupMemberSidebarVisibility: z.literal(1).optional(),
   /** Peer supports `codexhost/groups/memory/read` and `codexhost/groups/memory/update`. */
   groupSharedMemory: z.literal(1).optional(),
+  /** Peer supports optional leader mode (`leaderMemberId` in `codexhost/groups/update`). */
+  groupLeaderMode: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

@@ -138,6 +138,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
   return room.remote === undefined || room.remote.sharedMemory === true;
 }
 
+/** Whether configuring optional leader mode (`leaderMemberId`) is supported for this room. */
+export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.leaderMode === true;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(rooms: readonly GroupRoom[]): SidebarGroupRoomItem[] {
   return rooms.map((room) => {

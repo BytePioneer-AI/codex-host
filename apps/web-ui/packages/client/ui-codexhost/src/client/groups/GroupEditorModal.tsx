@@ -87,6 +87,7 @@ export interface GroupEditorModalProps {
         unmentionedPolicy: GroupUnmentionedPolicy;
         allowAgentMentions: boolean;
         maxAgentHops: number;
+        leaderMemberIndex?: number;
         members: GroupCreateMemberInput[];
       }) => Promise<unknown>)
     | undefined;
@@ -205,6 +206,8 @@ export function GroupEditorModal({
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
+  const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
+  const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
@@ -239,6 +242,8 @@ export function GroupEditorModal({
     setTab(roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
     setSelected([]);
+    setLeaderModeEnabled(false);
+    setLeaderDraftKey(null);
     setSubmitting(false);
     setError(null);
     setExistingVisibleLimit(60);
@@ -666,6 +671,22 @@ export function GroupEditorModal({
       };
     });
 
+  const effectiveLeaderKey = useMemo(() => {
+    if (mode !== "create" || !leaderModeEnabled || selected.length === 0) return null;
+    if (leaderDraftKey !== null && selected.some((item) => item.key === leaderDraftKey)) {
+      return leaderDraftKey;
+    }
+    return selected[0]!.key;
+  }, [mode, leaderModeEnabled, leaderDraftKey, selected]);
+
+  const effectiveLeaderDraft = useMemo(
+    () =>
+      effectiveLeaderKey === null
+        ? undefined
+        : selected.find((item) => item.key === effectiveLeaderKey),
+    [effectiveLeaderKey, selected],
+  );
+
   const handleSubmit = async (): Promise<void> => {
     if (submitting) return;
     if (selected.length === 0) {
@@ -680,12 +701,17 @@ export function GroupEditorModal({
       if (mode === "create" && onCreateRoom) {
         const trimmedTitle = title.trim();
         const trimmedCwd = defaultCwd.trim();
+        const leaderIndex =
+          effectiveLeaderKey !== null
+            ? selected.findIndex((item) => item.key === effectiveLeaderKey)
+            : -1;
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
           unmentionedPolicy: "none",
           allowAgentMentions: true,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
+          ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
@@ -811,6 +837,37 @@ export function GroupEditorModal({
                 setDefaultCwd(nextCwd);
               }}
             />
+          </div>
+
+          <div className={css.leaderModeBar}>
+            <label className={css.leaderModeToggle}>
+              <input
+                type="checkbox"
+                className={css.leaderCheckbox}
+                data-group-leader-checkbox=""
+                checked={leaderModeEnabled}
+                disabled={submitting}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setLeaderModeEnabled(checked);
+                  if (!checked) setLeaderDraftKey(null);
+                }}
+              />
+              <span className={css.leaderModeCopy}>
+                <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
+                <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
+              </span>
+            </label>
+            {leaderModeEnabled && (
+              <span className={css.leaderModeStatus} data-group-leader-current="">
+                {effectiveLeaderDraft !== undefined
+                  ? t("editor.leaderCurrent", {
+                      name:
+                        effectiveLeaderDraft.displayName.trim() || effectiveLeaderDraft.defaultName,
+                    })
+                  : t("editor.leaderPickHint")}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -1193,6 +1250,23 @@ export function GroupEditorModal({
                           onCompositionEnd={ime.onCompositionEnd}
                           onBlur={ime.onBlur}
                         />
+                      )}
+
+                      {mode === "create" && leaderModeEnabled && (
+                        <button
+                          type="button"
+                          className={clsx(
+                            css.leaderPickBtn,
+                            effectiveLeaderKey === item.key && css.leaderPickBtnActive,
+                          )}
+                          aria-pressed={effectiveLeaderKey === item.key}
+                          data-group-leader-pick={item.key}
+                          onClick={() => setLeaderDraftKey(item.key)}
+                        >
+                          {effectiveLeaderKey === item.key
+                            ? t("editor.leaderBadge")
+                            : t("editor.setAsLeader")}
+                        </button>
                       )}
 
                       <button

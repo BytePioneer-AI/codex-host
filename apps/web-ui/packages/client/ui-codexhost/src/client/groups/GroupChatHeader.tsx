@@ -42,6 +42,7 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupLeaderMode,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   isGroupMemberVisibleInSidebar,
@@ -172,6 +173,7 @@ export function GroupChatHeader({
   useEffect(() => () => policyQueueRef.current?.reset(), []);
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const leaderModeSupported = canConfigureGroupLeaderMode(room);
 
   const members = visibleRoomMembers(room);
   const displayRoom = useMemo(
@@ -502,6 +504,39 @@ export function GroupChatHeader({
                 />
               </div>
 
+              {leaderModeSupported && members.length > 0 && (
+                <div className={css.settingsField}>
+                  <span className={css.settingsLabel}>{t("settings.leaderMode")}</span>
+                  <SelectField<string>
+                    size="sm"
+                    portal={false}
+                    ariaLabel={t("settings.leaderMode")}
+                    value={room.leaderMemberId ?? ""}
+                    options={[
+                      { value: "", label: t("settings.leaderMode.off") },
+                      ...members.map((member) => ({
+                        value: member.memberId,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.leaderMode.memberMuted"
+                            : "settings.leaderMode.member",
+                          { name: member.displayName },
+                        ),
+                      })),
+                    ]}
+                    onChange={(nextLeaderId) => {
+                      void groupStore
+                        .updateRoom({
+                          roomId: room.roomId,
+                          leaderMemberId: nextLeaderId === "" ? null : nextLeaderId,
+                        })
+                        .catch(() => undefined);
+                    }}
+                  />
+                  <div className={css.settingsHopsHint}>{t("settings.leaderMode.hint")}</div>
+                </div>
+              )}
+
               <div className={css.settingsSwitchRow}>
                 <span className={css.settingsLabel}>{t("settings.allowAgentMentions")}</span>
                 <Switch
@@ -739,6 +774,7 @@ export function GroupChatHeader({
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
+          const isLeader = room.leaderMemberId === member.memberId;
 
           return (
             <div
@@ -765,6 +801,11 @@ export function GroupChatHeader({
                 >
                   <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
+                  {isLeader && (
+                    <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
+                      {t("member.leaderBadge")}
+                    </span>
+                  )}
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                 </button>
               </Tooltip>
@@ -799,6 +840,21 @@ export function GroupChatHeader({
                 >
                   {t("member.openThread")}
                 </MenuItemButton>
+                {leaderModeSupported && (
+                  <MenuItemButton
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      void groupStore
+                        .updateRoom({
+                          roomId: room.roomId,
+                          leaderMemberId: isLeader ? null : member.memberId,
+                        })
+                        .catch(() => undefined);
+                    }}
+                  >
+                    {isLeader ? t("member.clearLeader") : t("member.setLeader")}
+                  </MenuItemButton>
+                )}
                 <MenuItemButton
                   onSelect={() => {
                     setOpenMemberMenuId(null);

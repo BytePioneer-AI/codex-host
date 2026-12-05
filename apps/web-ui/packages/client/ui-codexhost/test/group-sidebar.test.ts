@@ -13,6 +13,7 @@ import {
 } from "../src/client/groups/api.ts";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupLeaderMode,
   canToggleMemberSidebarVisibility,
   deriveSidebarGroupRooms,
   isGroupMemberVisibleInSidebar,
@@ -673,5 +674,40 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     expect(cssText).toMatch(
       /:global\(\[data-phone-drawer\]\)\s*\.headingRetryButton\s*\{[\s\S]*?min-width:\s*44px;[\s\S]*?height:\s*44px;/,
     );
+  });
+
+  it("gates leader mode controls by local vs remote capability and keeps EN/ZH leader locales in sync", () => {
+    expect(canConfigureGroupLeaderMode({ remote: undefined })).toBe(true);
+    expect(
+      canConfigureGroupLeaderMode({
+        remote: { hostId: "h1", displayName: "Modern", leaderMode: true },
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureGroupLeaderMode({
+        remote: { hostId: "h2", displayName: "Legacy" },
+      }),
+    ).toBe(false);
+
+    const leaderKeys: GroupsLocaleKey[] = [
+      "editor.leaderMode",
+      "editor.leaderModeDesc",
+      "editor.leaderBadge",
+      "editor.setAsLeader",
+      "editor.leaderCurrent",
+      "editor.leaderPickHint",
+      "member.leaderBadge",
+      "member.setLeader",
+      "member.clearLeader",
+      "settings.leaderMode",
+      "settings.leaderMode.off",
+      "settings.leaderMode.member",
+      "settings.leaderMode.memberMuted",
+      "settings.leaderMode.hint",
+    ];
+    for (const key of leaderKeys) {
+      expect(groupsEn[key].trim().length).toBeGreaterThan(0);
+      expect(groupsZh[key].trim().length).toBeGreaterThan(0);
+    }
   });
 });

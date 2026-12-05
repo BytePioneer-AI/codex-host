@@ -315,3 +315,27 @@ it("gracefully omits <activity> instead of throwing when a near-full roster leav
   expect(deliveredLater.memoryDelivered).toBe(true);
   expect(deliveredLater.context).toContain('<memory version="2">\n# Durable notes\n</memory>');
 });
+
+it("marks the group leader in <roster> and injects role-specific leader-mode guidance", () => {
+  const lead = groupMember("lead", { displayName: "Architect", lastRosterVersion: 0 });
+  const worker = groupMember("worker", { displayName: "Engineer", lastRosterVersion: 0 });
+  const room = groupRoom([lead, worker], { leaderMemberId: lead.memberId });
+  const messages = [groupMessage(room.roomId, 1, "ship feature")];
+
+  const leadCtx = packGroupContext(room, lead, messages);
+  expect(leadCtx).toContain('<member name="Architect" leader="true"/>');
+  expect(leadCtx).toContain("Leader mode: you are the group leader.");
+
+  const workerCtx = packGroupContext(room, worker, messages);
+  expect(workerCtx).toContain('<member name="Architect" leader="true"/>');
+  expect(workerCtx).toContain("Leader mode: Architect is the group leader.");
+  expect(workerCtx).toContain("only @mention @Architect");
+
+  // Mid-room leader switch (rosterChanged without first-wake rules) still delivers <leader_mode>.
+  const updatedRoom = { ...room, rosterVersion: 2 };
+  const syncedWorker = { ...worker, lastRosterVersion: 1 };
+  const midSwitchCtx = packGroupContext(updatedRoom, syncedWorker, messages);
+  expect(midSwitchCtx).not.toContain("Public group chat:");
+  expect(midSwitchCtx).toContain('<member name="Architect" leader="true"/>');
+  expect(midSwitchCtx).toContain("<leader_mode>Leader mode: Architect is the group leader.");
+});

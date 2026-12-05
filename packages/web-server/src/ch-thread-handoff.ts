@@ -3,6 +3,8 @@ import {
   THREAD_HANDOFF_METHOD,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -16,6 +18,7 @@ export interface HandoffChThreadInput {
   targetModel?: string;
   targetThinkingOptionId?: string;
   rebindGroupMembers?: boolean;
+  expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
 export function handoffUnavailable(sessionId: string, message: string): never {
@@ -30,6 +33,7 @@ export async function handoffChThread(
   sessionId: string;
   handoff: ThreadHandoffMetadata;
   reboundGroups?: ThreadHandoffReboundGroup[];
+  groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
 }> {
   const threadId = view.thread.id;
   // Resolve boundary from the current view so a retired window cannot hand off a stale cut.
@@ -51,6 +55,9 @@ export async function handoffChThread(
     ...(input.rebindGroupMembers !== undefined
       ? { rebindGroupMembers: input.rebindGroupMembers }
       : {}),
+    ...(input.expectedGroupMember !== undefined
+      ? { expectedGroupMember: input.expectedGroupMember }
+      : {}),
   });
   if (!params.success) {
     throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
@@ -68,5 +75,8 @@ export async function handoffChThread(
     sessionId: result.threadId,
     handoff: result.handoff,
     ...(result.reboundGroups?.length ? { reboundGroups: result.reboundGroups } : {}),
+    ...(result.groupRebindFailures?.length
+      ? { groupRebindFailures: result.groupRebindFailures }
+      : {}),
   };
 }

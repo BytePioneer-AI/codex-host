@@ -214,3 +214,38 @@
   align-items: center;
   gap: 6px;
 }
+
+.infoBanner {
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.partialBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, #d97706) 10%, transparent);
+}
+
+.partialTitle {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.partialDesc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}

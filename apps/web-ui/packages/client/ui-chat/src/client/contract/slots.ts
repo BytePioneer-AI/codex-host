@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import type {
   ResponseAnnotation,
+  ThreadHandoffExpectedGroupMember,
+  ThreadHandoffGroupRebindFailure,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -234,6 +236,7 @@ export interface ChatHandoffInput {
   readonly targetModel?: string;
   readonly targetThinkingOptionId?: string;
   readonly rebindGroupMembers?: boolean;
+  readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
 export interface ChatHandoffRequest extends ChatHandoffInput {
@@ -244,6 +247,7 @@ export interface ChatHandoffResult {
   readonly sessionId: string;
   readonly handoff: ThreadHandoffMetadata;
   readonly reboundGroups?: readonly ThreadHandoffReboundGroup[];
+  readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
 }
 
 export interface ChatHandoffGroupBinding {
@@ -252,6 +256,11 @@ export interface ChatHandoffGroupBinding {
   readonly memberId: string;
   readonly displayName: string;
 }
+
+export type ChatHandoffGroupBindingsState =
+  | { readonly status: "ready"; readonly bindings: readonly ChatHandoffGroupBinding[] }
+  | { readonly status: "loading" }
+  | { readonly status: "error"; readonly message?: string };
 
 export interface ChatHandoffModalRequest {
   readonly seq: number;
@@ -277,7 +286,8 @@ declare module "@deepseek-ai/cordis" {
     };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
-      groupMemberships?(sessionId: string): readonly ChatHandoffGroupBinding[];
+      groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
+      loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
       onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
     };
     chatHandoffLauncher: ChatHandoffLauncher;
@@ -406,7 +416,8 @@ export interface ChatViewInjected {
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   openSession: (sessionId: string) => void;
   handoff?: ((input: ChatHandoffInput) => Promise<void>) | undefined;
-  handoffGroupBindings?: (() => readonly ChatHandoffGroupBinding[]) | undefined;
+  handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
+  loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;

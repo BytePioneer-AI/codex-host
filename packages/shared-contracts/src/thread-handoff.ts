@@ -9,6 +9,17 @@ const nonBlankTextSchema = z.string().refine((value) => value.trim().length > 0,
 export const THREAD_HANDOFF_METHOD = "codexhost/thread/handoff";
 export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 
+export const threadHandoffExpectedGroupMemberSchema = z
+  .object({
+    roomId: nonBlankTextSchema.max(128),
+    memberId: nonBlankTextSchema.max(128),
+  })
+  .strict();
+
+export type ThreadHandoffExpectedGroupMember = z.infer<
+  typeof threadHandoffExpectedGroupMemberSchema
+>;
+
 export const threadHandoffParamsSchema = z
   .object({
     sourceThreadId: hostThreadIdSchema,
@@ -20,6 +31,7 @@ export const threadHandoffParamsSchema = z
       .regex(/^[A-Za-z0-9._~-]+$/u, "Thinking option ID must use transport-safe characters")
       .optional(),
     rebindGroupMembers: z.boolean().optional(),
+    expectedGroupMember: threadHandoffExpectedGroupMemberSchema.optional(),
   })
   .strict();
 
@@ -28,13 +40,25 @@ export type ThreadHandoffParams = z.infer<typeof threadHandoffParamsSchema>;
 export const threadHandoffReboundGroupSchema = z
   .object({
     roomId: nonBlankTextSchema.max(128),
-    roomTitle: nonBlankTextSchema.max(256),
+    roomTitle: nonBlankTextSchema,
     memberId: nonBlankTextSchema.max(128),
-    displayName: nonBlankTextSchema.max(256),
+    displayName: nonBlankTextSchema,
   })
   .strict();
 
 export type ThreadHandoffReboundGroup = z.infer<typeof threadHandoffReboundGroupSchema>;
+
+export const threadHandoffGroupRebindFailureSchema = z
+  .object({
+    roomId: nonBlankTextSchema.max(128).optional(),
+    roomTitle: nonBlankTextSchema.optional(),
+    memberId: nonBlankTextSchema.max(128).optional(),
+    displayName: nonBlankTextSchema.optional(),
+    message: nonBlankTextSchema,
+  })
+  .strict();
+
+export type ThreadHandoffGroupRebindFailure = z.infer<typeof threadHandoffGroupRebindFailureSchema>;
 
 export const threadHandoffMetadataSchema = z
   .object({
@@ -60,6 +84,7 @@ export const threadHandoffResultSchema = z.object({
   threadId: hostThreadIdSchema,
   handoff: threadHandoffMetadataSchema,
   reboundGroups: z.array(threadHandoffReboundGroupSchema).optional(),
+  groupRebindFailures: z.array(threadHandoffGroupRebindFailureSchema).optional(),
 });
 
 export type ThreadHandoffResult = z.infer<typeof threadHandoffResultSchema>;

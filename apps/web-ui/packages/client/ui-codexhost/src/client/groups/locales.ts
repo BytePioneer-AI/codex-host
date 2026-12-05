@@ -102,7 +102,8 @@ export const en = {
   "member.handoff": "Hand off to another Agent",
   "member.handoffTitle": "Hand off {name}",
   "member.handoffDesc":
-    "Package {name}’s completed context into a new Agent session and automatically switch this group seat to it.",
+    "Package {name}’s completed context into a new Agent session and automatically update every Group Chat seat bound to this session.",
+  "member.handoffMultiGroupNote": "Also bound in other Group Chats: {targets}",
   "member.handoffTargetHarness": "Target Agent",
   "member.handoffTargetModel": "Model",
   "member.handoffSearchModels": "Search models…",
@@ -114,6 +115,14 @@ export const en = {
   "member.handoffConfirm": "Hand off member",
   "member.handoffSubmitting": "Handing off…",
   "member.handoffFailed": "Handoff failed: {message}",
+  "member.handoffPartialTitle": "New session created, but group seat was not switched",
+  "member.handoffPartialDesc":
+    "The target session is ready, but rebinding this group seat failed: {message}. Retry rebinding the seat below instead of creating another session.",
+  "member.handoffRetryRebind": "Retry rebinding seat",
+  "member.handoffRetryingRebind": "Rebinding seat…",
+  "member.handoffOpenTarget": "Open new session",
+  "member.handoffRebindPartialNotice":
+    "New session created, but some Group Chat seats could not be updated automatically: {message}",
   "member.handoffSucceeded": "Handed off {name} to {harness}.",
   "member.handoffDefaultBadge": "Default",
   "member.mute": "Mute in group",
@@ -407,7 +416,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.handoff": "交接至其他 Agent",
   "member.handoffTitle": "交接成员「{name}」",
   "member.handoffDesc":
-    "将「{name}」已完成的对话上下文整理交接至新的 Agent 会话，并自动更新其在当前群聊中的绑定座位。",
+    "将「{name}」已完成的对话上下文整理交接至新的 Agent 会话，并自动更新所有绑定该会话的群聊成员座位。",
+  "member.handoffMultiGroupNote": "同时受影响的其他群聊：{targets}",
   "member.handoffTargetHarness": "目标 Agent",
   "member.handoffTargetModel": "模型",
   "member.handoffSearchModels": "搜索模型…",
@@ -419,6 +429,13 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.handoffConfirm": "确认交接",
   "member.handoffSubmitting": "正在交接…",
   "member.handoffFailed": "交接失败：{message}",
+  "member.handoffPartialTitle": "新会话已创建，但群成员席位未切换",
+  "member.handoffPartialDesc":
+    "目标会话已准备就绪，但自动切换群席位失败：{message}。请直接重试绑定席位，无需重复创建新会话。",
+  "member.handoffRetryRebind": "重试绑定席位",
+  "member.handoffRetryingRebind": "正在绑定席位…",
+  "member.handoffOpenTarget": "打开新会话",
+  "member.handoffRebindPartialNotice": "新会话已创建，但部分群聊席位未能自动切换：{message}",
   "member.handoffSucceeded": "已将「{name}」交接至 {harness}。",
   "member.handoffDefaultBadge": "默认",
   "member.mute": "静音",

@@ -7932,6 +7932,26 @@ export class AppServerHost {
       return;
     }
     await this.#waitForPlugins();
+    const shouldRebindGroups =
+      parsed.data.rebindGroupMembers !== false &&
+      !this.#options.sharedThreads?.options.delegateCreates;
+    if (
+      !this.#options.sharedThreads?.options.delegateCreates &&
+      (shouldRebindGroups || parsed.data.expectedGroupMember !== undefined)
+    ) {
+      try {
+        await this.#groups.verifyHandoffGroupPreconditions({
+          sourceThreadId: parsed.data.sourceThreadId,
+          expectedGroupMember: parsed.data.expectedGroupMember,
+          rebindGroupMembers: shouldRebindGroups,
+        });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Group member handoff precondition failed";
+        await this.#writer.json(rpcError(request, -32000, message));
+        return;
+      }
+    }
     const execution = await executeThreadHandoff({
       params: parsed.data,
       adapters: this.#externalAdapters,
@@ -7953,23 +7973,43 @@ export class AppServerHost {
       return;
     }
     let result = execution.result;
-    if (
-      parsed.data.rebindGroupMembers !== false &&
-      !this.#options.sharedThreads?.options.delegateCreates
-    ) {
+    if (shouldRebindGroups) {
       try {
-        const reboundGroups = await this.#groups.rebindThreadsForHandoff({
+        const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
           sourceThreadId: parsed.data.sourceThreadId,
           targetThread: {
             threadId: execution.result.threadId,
             harnessId: execution.result.handoff.targetHarnessId,
           },
+          expectedGroupMember: parsed.data.expectedGroupMember,
         });
-        if (reboundGroups.length > 0) {
-          result = { ...execution.result, reboundGroups };
+        if (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0) {
+          result = {
+            ...execution.result,
+            ...(rebindOutcome.reboundGroups.length > 0
+              ? { reboundGroups: rebindOutcome.reboundGroups }
+              : {}),
+            ...(rebindOutcome.failures.length > 0
+              ? { groupRebindFailures: rebindOutcome.failures }
+              : {}),
+          };
         }
       } catch (error) {
         this.#diagnose(error);
+        result = {
+          ...execution.result,
+          groupRebindFailures: [
+            {
+              ...(parsed.data.expectedGroupMember
+                ? {
+                    roomId: parsed.data.expectedGroupMember.roomId,
+                    memberId: parsed.data.expectedGroupMember.memberId,
+                  }
+                : {}),
+              message: error instanceof Error ? error.message : String(error),
+            },
+          ],
+        };
       }
     }
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));

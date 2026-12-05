@@ -215,6 +215,7 @@ export function packGroupContextWithImages(
     (msg) =>
       msg.seq > member.lastDeliveredSeq &&
       msg.senderThreadId !== member.threadId &&
+      msg.senderMemberId !== member.memberId &&
       msg.senderType !== "system",
   );
   const packed: string[] = [];

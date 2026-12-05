@@ -393,8 +393,16 @@ export function apply(ctx: Context): void {
                 }
               : undefined,
             handoffGroupBindings: canHandoff
-              ? () => chatHandoff.groupMemberships?.(sessionId) ?? []
+              ? () =>
+                  chatHandoff.groupMemberships?.(sessionId) ?? {
+                    status: "ready",
+                    bindings: [],
+                  }
               : undefined,
+            loadHandoffGroupBindings:
+              canHandoff && chatHandoff.loadGroupMemberships !== undefined
+                ? () => chatHandoff.loadGroupMemberships!(sessionId)
+                : undefined,
             handoff: canHandoff
               ? async ({
                   atSeq,

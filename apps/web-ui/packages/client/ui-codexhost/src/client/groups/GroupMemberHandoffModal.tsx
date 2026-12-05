@@ -1,5 +1,5 @@
 /** In-group modal for handing off a Group Chat member's context to another Agent/Model and rebinding its seat. */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GroupMember } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -15,6 +15,7 @@ import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import css from "./GroupMemberHandoffModal.module.css";
 
 export interface GroupMemberHandoffSubmitInput {
+  readonly roomId: string;
   readonly member: GroupMember;
   readonly targetHarnessId: string;
   readonly targetHarnessLabel: string;
@@ -22,10 +23,23 @@ export interface GroupMemberHandoffSubmitInput {
   readonly targetThinkingOptionId?: string;
 }
 
+export interface GroupMemberHandoffSubmitResult {
+  readonly targetSessionId: string;
+  readonly rebound: boolean;
+  readonly rebindError?: string;
+}
+
 export interface GroupMemberHandoffModalProps {
+  readonly roomId: string;
   readonly member: GroupMember | null;
+  readonly otherGroupTargets?: readonly string[] | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
-  readonly onSubmit: (input: GroupMemberHandoffSubmitInput) => Promise<void>;
+  readonly onSubmit: (
+    input: GroupMemberHandoffSubmitInput,
+  ) => Promise<GroupMemberHandoffSubmitResult>;
+  readonly onRetryRebind?:
+    ((targetSessionId: string, targetHarnessLabel: string) => Promise<void>) | undefined;
+  readonly onOpenTargetSession?: ((targetSessionId: string) => void) | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -85,14 +99,25 @@ function orderedHarnesses(catalog: ModelCatalog | null): readonly ModelProviderG
 }
 
 export function GroupMemberHandoffModal({
+  roomId,
   member,
+  otherGroupTargets,
   loadModelCatalog,
   onSubmit,
+  onRetryRebind,
+  onOpenTargetSession,
   onClose,
   t,
 }: GroupMemberHandoffModalProps): ReactNode {
   const open = member !== null;
   const currentHarnessId = member?.harnessId;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [catalogStatus, setCatalogStatus] = useState<"idle" | "loading" | "ready" | "error">(
     "idle",
@@ -103,6 +128,12 @@ export function GroupMemberHandoffModal({
   const [modelQuery, setModelQuery] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [pendingRebind, setPendingRebind] = useState<{
+    readonly targetSessionId: string;
+    readonly targetHarnessLabel: string;
+    readonly errorMessage: string;
+  } | null>(null);
+  const [retryingRebind, setRetryingRebind] = useState(false);
 
   const loadCatalog = useCallback(() => {
     let active = true;
@@ -132,6 +163,8 @@ export function GroupMemberHandoffModal({
   useEffect(() => {
     if (!open) return;
     setSubmitError(null);
+    setPendingRebind(null);
+    setRetryingRebind(false);
     setModelQuery("");
     return loadCatalog();
   }, [open, loadCatalog]);
@@ -163,200 +196,290 @@ export function GroupMemberHandoffModal({
   };
 
   const handleConfirm = () => {
-    if (submitting || member === null || selectedHarnessId === null) return;
+    if (submitting || pendingRebind !== null || member === null || selectedHarnessId === null) {
+      return;
+    }
     const thinkingOptionId = defaultThinkingForSelection(catalog, selectedGroup, selectedModelId);
     const normalizedTargetModel =
       selectedModelId === undefined || selectedModelId === "harness" ? undefined : selectedModelId;
     setSubmitting(true);
     setSubmitError(null);
+    const targetHarnessLabel = selectedGroup?.name ?? selectedHarnessId;
     void onSubmit({
+      roomId,
       member,
       targetHarnessId: selectedHarnessId,
-      targetHarnessLabel: selectedGroup?.name ?? selectedHarnessId,
+      targetHarnessLabel,
       ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
       ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
     }).then(
-      () => {
+      (result) => {
+        if (!mountedRef.current) return;
         setSubmitting(false);
-        onClose();
+        if (result.rebound) {
+          onClose();
+          return;
+        }
+        setPendingRebind({
+          targetSessionId: result.targetSessionId,
+          targetHarnessLabel,
+          errorMessage:
+            result.rebindError ?? "Group seat was not updated after creating the target session.",
+        });
       },
       (error: unknown) => {
+        if (!mountedRef.current) return;
         setSubmitting(false);
         setSubmitError(error instanceof Error ? error.message : String(error));
       },
     );
   };
 
-  const canConfirm = !submitting && catalogStatus === "ready" && selectedHarnessId !== null;
+  const handleRetryRebind = () => {
+    if (pendingRebind === null || retryingRebind || onRetryRebind === undefined) return;
+    setRetryingRebind(true);
+    setSubmitError(null);
+    void onRetryRebind(pendingRebind.targetSessionId, pendingRebind.targetHarnessLabel).then(
+      () => {
+        if (!mountedRef.current) return;
+        setRetryingRebind(false);
+        onClose();
+      },
+      (error: unknown) => {
+        if (!mountedRef.current) return;
+        setRetryingRebind(false);
+        const message = error instanceof Error ? error.message : String(error);
+        setPendingRebind((prev) => (prev === null ? null : { ...prev, errorMessage: message }));
+      },
+    );
+  };
+
+  const busy = submitting || retryingRebind;
+  const canConfirm = !busy && catalogStatus === "ready" && selectedHarnessId !== null;
+  const otherGroupsLabel =
+    otherGroupTargets !== undefined && otherGroupTargets.length > 0
+      ? otherGroupTargets.join(", ")
+      : null;
 
   return (
     <Modal
       open={open}
-      onClose={submitting ? () => {} : onClose}
+      onClose={busy ? () => {} : onClose}
       closeLabel={t("close")}
       title={member ? t("member.handoffTitle", { name: member.displayName }) : ""}
       description={member ? t("member.handoffDesc", { name: member.displayName }) : undefined}
       className={css.dialog}
       footer={
-        <>
-          <Button
-            variant="outline"
-            className={css.modalAction}
-            disabled={submitting}
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </Button>
-          <Button
-            variant="primary"
-            className={css.modalAction}
-            disabled={!canConfirm}
-            onClick={handleConfirm}
-          >
-            {submitting ? (
-              <span className={css.submittingContent}>
-                <StateDot state="ongoing" />
-                <span>{t("member.handoffSubmitting")}</span>
-              </span>
-            ) : (
-              t("member.handoffConfirm")
+        pendingRebind !== null ? (
+          <>
+            <Button variant="outline" className={css.modalAction} disabled={busy} onClick={onClose}>
+              {t("close")}
+            </Button>
+            {onOpenTargetSession !== undefined && (
+              <Button
+                variant="outline"
+                className={css.modalAction}
+                disabled={busy}
+                onClick={() => {
+                  onOpenTargetSession(pendingRebind.targetSessionId);
+                  onClose();
+                }}
+              >
+                {t("member.handoffOpenTarget")}
+              </Button>
             )}
-          </Button>
-        </>
+            {onRetryRebind !== undefined && (
+              <Button
+                variant="primary"
+                className={css.modalAction}
+                disabled={busy}
+                onClick={handleRetryRebind}
+              >
+                {retryingRebind ? (
+                  <span className={css.submittingContent}>
+                    <StateDot state="ongoing" />
+                    <span>{t("member.handoffRetryingRebind")}</span>
+                  </span>
+                ) : (
+                  t("member.handoffRetryRebind")
+                )}
+              </Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button variant="outline" className={css.modalAction} disabled={busy} onClick={onClose}>
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              className={css.modalAction}
+              disabled={!canConfirm}
+              onClick={handleConfirm}
+            >
+              {submitting ? (
+                <span className={css.submittingContent}>
+                  <StateDot state="ongoing" />
+                  <span>{t("member.handoffSubmitting")}</span>
+                </span>
+              ) : (
+                t("member.handoffConfirm")
+              )}
+            </Button>
+          </>
+        )
       }
     >
       <div className={css.sections} data-group-member-handoff-modal="">
-        {catalogStatus === "loading" && catalog === null && (
-          <div className={css.status} role="status">
-            <StateDot state="ongoing" />
-            <span>{t("member.handoffLoadingCatalog")}</span>
-          </div>
-        )}
-
-        {catalogStatus === "error" && catalogError !== null && (
-          <div className={css.errorBox} role="alert">
-            <span className={css.errorText}>
-              {t("member.handoffCatalogError", { message: catalogError })}
+        {pendingRebind !== null ? (
+          <div className={css.partialBox} role="alert" data-handoff-partial-rebind="">
+            <span className={css.partialTitle}>{t("member.handoffPartialTitle")}</span>
+            <span className={css.partialDesc}>
+              {t("member.handoffPartialDesc", { message: pendingRebind.errorMessage })}
             </span>
-            <Button variant="outline" size="sm" onClick={() => void loadCatalog()}>
-              {t("retry")}
-            </Button>
           </div>
-        )}
-
-        {catalog !== null && harnesses.length === 0 && (
-          <div className={css.empty}>{t("member.handoffNoHarnesses")}</div>
-        )}
-
-        {harnesses.length > 0 && (
+        ) : (
           <>
-            <div className={css.section}>
-              <span className={css.sectionLabel}>{t("member.handoffTargetHarness")}</span>
-              <div
-                className={css.harnessGrid}
-                role="radiogroup"
-                aria-label={t("member.handoffTargetHarness")}
-              >
-                {harnesses.map((group) => {
-                  const selected = group.id === selectedHarnessId;
-                  return (
-                    <button
-                      key={group.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      data-selected={selected || undefined}
-                      disabled={submitting}
-                      className={css.harnessOption}
-                      onClick={() => selectHarness(group)}
-                    >
-                      <RoleHarnessIcon harnessId={group.id} size={16} />
-                      <span className={css.harnessName}>{group.name}</span>
-                      {selected && <IconCheckOutlineRegular size={14} className={css.checkIcon} />}
-                    </button>
-                  );
-                })}
+            {otherGroupsLabel !== null && (
+              <div className={css.infoBanner}>
+                {t("member.handoffMultiGroupNote", { targets: otherGroupsLabel })}
               </div>
-            </div>
+            )}
+            {catalogStatus === "loading" && catalog === null && (
+              <div className={css.status} role="status">
+                <StateDot state="ongoing" />
+                <span>{t("member.handoffLoadingCatalog")}</span>
+              </div>
+            )}
 
-            {selectedGroup !== undefined && (
-              <div className={css.section}>
-                <span className={css.sectionLabel}>{t("member.handoffTargetModel")}</span>
-                {showSearch && (
-                  <Input
-                    className={css.searchInput}
-                    type="text"
-                    role="searchbox"
-                    placeholder={t("member.handoffSearchModels")}
-                    aria-label={t("member.handoffSearchModels")}
-                    value={modelQuery}
-                    disabled={submitting}
-                    onChange={(event) => {
-                      setModelQuery(event.target.value);
-                    }}
-                  />
-                )}
-                {selectedGroup.models.length === 0 ? (
-                  <div className={css.empty}>{t("member.handoffNoModels")}</div>
-                ) : (
+            {catalogStatus === "error" && catalogError !== null && (
+              <div className={css.errorBox} role="alert">
+                <span className={css.errorText}>
+                  {t("member.handoffCatalogError", { message: catalogError })}
+                </span>
+                <Button variant="outline" size="sm" onClick={() => void loadCatalog()}>
+                  {t("retry")}
+                </Button>
+              </div>
+            )}
+
+            {catalog !== null && harnesses.length === 0 && (
+              <div className={css.empty}>{t("member.handoffNoHarnesses")}</div>
+            )}
+
+            {harnesses.length > 0 && (
+              <>
+                <div className={css.section}>
+                  <span className={css.sectionLabel}>{t("member.handoffTargetHarness")}</span>
                   <div
-                    className={css.modelList}
+                    className={css.harnessGrid}
                     role="radiogroup"
-                    aria-label={t("member.handoffTargetModel")}
+                    aria-label={t("member.handoffTargetHarness")}
                   >
-                    {visibleModels.length === 0 ? (
-                      <div className={css.empty}>{t("member.handoffNoMatchingModels")}</div>
+                    {harnesses.map((group) => {
+                      const selected = group.id === selectedHarnessId;
+                      return (
+                        <button
+                          key={group.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-selected={selected || undefined}
+                          disabled={submitting}
+                          className={css.harnessOption}
+                          onClick={() => selectHarness(group)}
+                        >
+                          <RoleHarnessIcon harnessId={group.id} size={16} />
+                          <span className={css.harnessName}>{group.name}</span>
+                          {selected && (
+                            <IconCheckOutlineRegular size={14} className={css.checkIcon} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {selectedGroup !== undefined && (
+                  <div className={css.section}>
+                    <span className={css.sectionLabel}>{t("member.handoffTargetModel")}</span>
+                    {showSearch && (
+                      <Input
+                        className={css.searchInput}
+                        type="text"
+                        role="searchbox"
+                        placeholder={t("member.handoffSearchModels")}
+                        aria-label={t("member.handoffSearchModels")}
+                        value={modelQuery}
+                        disabled={submitting}
+                        onChange={(event) => {
+                          setModelQuery(event.target.value);
+                        }}
+                      />
+                    )}
+                    {selectedGroup.models.length === 0 ? (
+                      <div className={css.empty}>{t("member.handoffNoModels")}</div>
                     ) : (
-                      visibleModels.map((model) => {
-                        const selected = model.id === selectedModelId;
-                        const isDefault = model.id === defaultModelId;
-                        return (
-                          <button
-                            key={model.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            data-selected={selected || undefined}
-                            disabled={submitting}
-                            className={css.modelOption}
-                            onClick={() => {
-                              setSelectedModelId(model.id);
-                              setSubmitError(null);
-                            }}
-                          >
-                            <span className={css.modelInfo}>
-                              <span className={css.modelTitleRow}>
-                                <span className={css.modelName}>{model.name}</span>
-                                {isDefault && (
-                                  <span className={css.defaultBadge}>
-                                    {t("member.handoffDefaultBadge")}
+                      <div
+                        className={css.modelList}
+                        role="radiogroup"
+                        aria-label={t("member.handoffTargetModel")}
+                      >
+                        {visibleModels.length === 0 ? (
+                          <div className={css.empty}>{t("member.handoffNoMatchingModels")}</div>
+                        ) : (
+                          visibleModels.map((model) => {
+                            const selected = model.id === selectedModelId;
+                            const isDefault = model.id === defaultModelId;
+                            return (
+                              <button
+                                key={model.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                data-selected={selected || undefined}
+                                disabled={submitting}
+                                className={css.modelOption}
+                                onClick={() => {
+                                  setSelectedModelId(model.id);
+                                  setSubmitError(null);
+                                }}
+                              >
+                                <span className={css.modelInfo}>
+                                  <span className={css.modelTitleRow}>
+                                    <span className={css.modelName}>{model.name}</span>
+                                    {isDefault && (
+                                      <span className={css.defaultBadge}>
+                                        {t("member.handoffDefaultBadge")}
+                                      </span>
+                                    )}
                                   </span>
+                                  {model.description !== undefined && model.description !== "" && (
+                                    <span className={css.modelDesc}>{model.description}</span>
+                                  )}
+                                </span>
+                                {selected && (
+                                  <IconCheckOutlineRegular size={14} className={css.checkIcon} />
                                 )}
-                              </span>
-                              {model.description !== undefined && model.description !== "" && (
-                                <span className={css.modelDesc}>{model.description}</span>
-                              )}
-                            </span>
-                            {selected && (
-                              <IconCheckOutlineRegular size={14} className={css.checkIcon} />
-                            )}
-                          </button>
-                        );
-                      })
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
+              </>
+            )}
+
+            {submitError !== null && (
+              <div className={css.errorBox} role="alert">
+                <span className={css.errorText}>
+                  {t("member.handoffFailed", { message: submitError })}
+                </span>
               </div>
             )}
           </>
-        )}
-
-        {submitError !== null && (
-          <div className={css.errorBox} role="alert">
-            <span className={css.errorText}>
-              {t("member.handoffFailed", { message: submitError })}
-            </span>
-          </div>
         )}
       </div>
     </Modal>

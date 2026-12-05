@@ -11,6 +11,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ChatHandoffGroupBinding,
+  ChatHandoffGroupBindingsState,
   ChatHandoffInput,
   ChatViewSlotProps,
 } from "../contract/slots.ts";
@@ -22,7 +23,8 @@ export interface HandoffModalProps {
   readonly atSeq?: number | undefined;
   readonly currentHarnessId?: string | undefined;
   readonly initialHarnessId?: string | undefined;
-  readonly groupBindings?: readonly ChatHandoffGroupBinding[] | undefined;
+  readonly groupBindingsState?: ChatHandoffGroupBindingsState | undefined;
+  readonly loadGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
   readonly onSubmit: (input: ChatHandoffInput) => Promise<void>;
   readonly onClose: () => void;
@@ -102,7 +104,8 @@ export function HandoffModal({
   atSeq,
   currentHarnessId,
   initialHarnessId,
-  groupBindings,
+  groupBindingsState,
+  loadGroupBindings,
   loadModelCatalog,
   onSubmit,
   onClose,
@@ -117,6 +120,9 @@ export function HandoffModal({
   const [selectedModelId, setSelectedModelId] = useState<string | undefined>(undefined);
   const [modelQuery, setModelQuery] = useState("");
   const [rebindGroupMembers, setRebindGroupMembers] = useState(true);
+  const [resolvedGroupState, setResolvedGroupState] = useState<ChatHandoffGroupBindingsState>(
+    () => groupBindingsState ?? { status: "ready", bindings: [] },
+  );
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -145,13 +151,45 @@ export function HandoffModal({
     };
   }, [currentHarnessId, initialHarnessId, loadModelCatalog]);
 
+  const refreshGroupBindings = useCallback(() => {
+    if (loadGroupBindings === undefined) return () => {};
+    let active = true;
+    setResolvedGroupState({ status: "loading" });
+    void loadGroupBindings().then(
+      (bindings) => {
+        if (!active) return;
+        setResolvedGroupState({ status: "ready", bindings });
+      },
+      (error: unknown) => {
+        if (!active) return;
+        setResolvedGroupState({
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [loadGroupBindings]);
+
   useEffect(() => {
     if (!open) return;
     setSubmitError(null);
     setModelQuery("");
     setRebindGroupMembers(true);
-    return loadCatalog();
-  }, [open, loadCatalog]);
+    const initial = groupBindingsState ?? { status: "ready", bindings: [] };
+    setResolvedGroupState(initial);
+    const cancelCatalog = loadCatalog();
+    const cancelGroupBindings =
+      initial.status !== "ready" && loadGroupBindings !== undefined
+        ? refreshGroupBindings()
+        : undefined;
+    return () => {
+      cancelCatalog();
+      cancelGroupBindings?.();
+    };
+  }, [open, loadCatalog, groupBindingsState, loadGroupBindings, refreshGroupBindings]);
 
   const harnesses = useMemo(() => orderedHarnesses(catalog), [catalog]);
   const selectedGroup = useMemo(
@@ -179,13 +217,16 @@ export function HandoffModal({
     setSubmitError(null);
   };
 
-  const hasGroupBindings = (groupBindings?.length ?? 0) > 0;
+  const showGroupRebindToggle =
+    resolvedGroupState.status !== "ready" || resolvedGroupState.bindings.length > 0;
   const groupBindingsLabel = useMemo(
     () =>
-      (groupBindings ?? [])
-        .map((binding) => `${binding.roomTitle} · @${binding.displayName}`)
-        .join(", "),
-    [groupBindings],
+      resolvedGroupState.status === "ready"
+        ? resolvedGroupState.bindings
+            .map((binding) => `${binding.roomTitle} · @${binding.displayName}`)
+            .join(", ")
+        : "",
+    [resolvedGroupState],
   );
 
   const handleConfirm = () => {
@@ -200,7 +241,7 @@ export function HandoffModal({
       targetHarnessId: selectedHarnessId,
       ...(normalizedTargetModel === undefined ? {} : { targetModel: normalizedTargetModel }),
       ...(thinkingOptionId === undefined ? {} : { targetThinkingOptionId: thinkingOptionId }),
-      ...(hasGroupBindings ? { rebindGroupMembers } : {}),
+      ...(showGroupRebindToggle ? { rebindGroupMembers } : {}),
     }).then(
       () => {
         setSubmitting(false);
@@ -276,15 +317,31 @@ export function HandoffModal({
 
         {harnesses.length > 0 && (
           <>
-            {hasGroupBindings && (
+            {showGroupRebindToggle && (
               <div className={css.groupRebindRow} data-handoff-group-rebind="">
                 <div className={css.groupRebindText}>
                   <span className={css.groupRebindTitle}>
                     {t("handoff.modal.rebindGroupTitle")}
                   </span>
                   <span className={css.groupRebindDesc}>
-                    {t("handoff.modal.rebindGroupDesc", { targets: groupBindingsLabel })}
+                    {resolvedGroupState.status === "ready"
+                      ? t("handoff.modal.rebindGroupDesc", { targets: groupBindingsLabel })
+                      : resolvedGroupState.status === "loading"
+                        ? t("handoff.modal.rebindGroupLoadingDesc")
+                        : t("handoff.modal.rebindGroupUnknownDesc")}
                   </span>
+                  {resolvedGroupState.status === "error" && loadGroupBindings !== undefined && (
+                    <div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={submitting}
+                        onClick={() => void refreshGroupBindings()}
+                      >
+                        {t("retry")}
+                      </Button>
+                    </div>
+                  )}
                 </div>
                 <Switch
                   checked={rebindGroupMembers}

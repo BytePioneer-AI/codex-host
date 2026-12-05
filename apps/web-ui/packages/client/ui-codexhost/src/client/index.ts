@@ -389,7 +389,15 @@ export function apply(ctx: ClientContext): void {
   let activeGroupStore: GroupStore | undefined;
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
-    groupMemberships: (sessionId) => activeGroupStore?.findMembersByThreadId(sessionId) ?? [],
+    groupMemberships: (sessionId) =>
+      activeGroupStore
+        ? activeGroupStore.getGroupBindingsState(sessionId)
+        : { status: "ready", bindings: [] },
+    loadGroupMemberships: async (sessionId) => {
+      if (!activeGroupStore) return [];
+      await activeGroupStore.refreshRooms();
+      return activeGroupStore.findMembersByThreadId(sessionId);
+    },
     onHandoffCompleted: (sourceSessionId, result) => {
       activeGroupStore?.handleThreadHandoff(
         sourceSessionId,
@@ -397,6 +405,14 @@ export function apply(ctx: ClientContext): void {
         result.reboundGroups,
         result.handoff.targetHarnessId,
       );
+      if (result.groupRebindFailures && result.groupRebindFailures.length > 0) {
+        const detail = result.groupRebindFailures.map((failure) => failure.message).join("; ");
+        const activeLocale = ctx.locale.getLocale().active;
+        const noticeText = activeLocale.startsWith("zh")
+          ? `新会话已创建，但部分群聊席位未能自动切换：${detail}`
+          : `New session created, but some Group Chat seats could not be updated automatically: ${detail}`;
+        activeGroupStore?.showNotice(noticeText);
+      }
     },
   });
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
@@ -812,6 +828,7 @@ export function apply(ctx: ClientContext): void {
       return response.value;
     };
     const handoffGroupMember: NonNullable<GroupChatPageFace["handoffMember"]> = async ({
+      roomId,
       member,
       targetHarnessId,
       targetModel,
@@ -823,6 +840,10 @@ export function apply(ctx: ClientContext): void {
         ...(targetModel === undefined ? {} : { targetModel }),
         ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
         rebindGroupMembers: true,
+        expectedGroupMember: {
+          roomId,
+          memberId: member.memberId,
+        },
       });
       groupStore.handleThreadHandoff(
         member.threadId,
@@ -834,6 +855,20 @@ export function apply(ctx: ClientContext): void {
       if (scope.sessions.list.getSnapshot().byId[targetId] === undefined) {
         await scope.sessions.loadSummary(targetId).catch(() => undefined);
       }
+      const rebound = Boolean(
+        result.reboundGroups?.some(
+          (entry) => entry.roomId === roomId && entry.memberId === member.memberId,
+        ),
+      );
+      const matchingFailure =
+        result.groupRebindFailures?.find(
+          (failure) => failure.roomId === roomId || failure.memberId === member.memberId,
+        ) ?? result.groupRebindFailures?.[0];
+      return {
+        targetSessionId: result.sessionId,
+        rebound,
+        ...(matchingFailure !== undefined ? { rebindError: matchingFailure.message } : {}),
+      };
     };
 
     scope.slots.inject("main", () =>

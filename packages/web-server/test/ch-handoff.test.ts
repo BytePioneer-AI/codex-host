@@ -9,6 +9,7 @@ import {
   harnessIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
@@ -77,21 +78,35 @@ function fixture(t: TestContext, count = 6) {
           source.turns.length,
       });
       handoffs.set(targetId, meta);
+      const longTitle = "Squad-".repeat(50);
       const reboundGroups: ThreadHandoffReboundGroup[] | undefined =
         params.rebindGroupMembers === false
           ? undefined
           : [
               {
                 roomId: "11111111-1111-4111-8111-111111111111",
-                roomTitle: "Squad",
+                roomTitle: longTitle,
                 memberId: "22222222-2222-4222-8222-222222222222",
                 displayName: "Worker",
               },
             ];
+      const groupRebindFailures: ThreadHandoffGroupRebindFailure[] | undefined =
+        params.expectedGroupMember !== undefined
+          ? [
+              {
+                roomId: "33333333-3333-4333-8333-333333333333",
+                roomTitle: "Secondary Squad",
+                memberId: "44444444-4444-4444-8444-444444444444",
+                displayName: "Worker",
+                message: "disk write error",
+              },
+            ]
+          : undefined;
       return {
         threadId: targetId,
         handoff: meta,
         ...(reboundGroups ? { reboundGroups } : {}),
+        ...(groupRebindFailures ? { groupRebindFailures } : {}),
       } as T;
     }
     const result = await baseRequest<T>(method, params);
@@ -139,12 +154,17 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     sessionId: string;
     handoff: ThreadHandoffMetadata;
     reboundGroups?: ThreadHandoffReboundGroup[];
+    groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
   }>("session/handoff", {
     sessionId: source.id,
     targetHarnessId: "codex",
     targetModel: "gpt-5.4",
     targetThinkingOptionId: "high",
     rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
+    },
   });
   assert.equal(latest.sessionId, "handoff-1");
   assert.equal(latest.handoff.targetHarnessId, "codex");
@@ -152,9 +172,18 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
   assert.deepEqual(latest.reboundGroups, [
     {
       roomId: "11111111-1111-4111-8111-111111111111",
-      roomTitle: "Squad",
+      roomTitle: "Squad-".repeat(50),
       memberId: "22222222-2222-4222-8222-222222222222",
       displayName: "Worker",
+    },
+  ]);
+  assert.deepEqual(latest.groupRebindFailures, [
+    {
+      roomId: "33333333-3333-4333-8333-333333333333",
+      roomTitle: "Secondary Squad",
+      memberId: "44444444-4444-4444-8444-444444444444",
+      displayName: "Worker",
+      message: "disk write error",
     },
   ]);
   assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
@@ -164,6 +193,10 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
     targetModel: "gpt-5.4",
     targetThinkingOptionId: "high",
     rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
+    },
   });
 
   // Load an older page and hand off at an exact earlier turn boundary.
@@ -302,6 +335,20 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
             sessionId: source.id,
             targetHarnessId: "codex",
             rebindGroupMembers: "yes",
+          },
+        },
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await rpc.dispatch("session/handoff", {
+        args: {
+          request: {
+            sessionId: source.id,
+            targetHarnessId: "codex",
+            expectedGroupMember: { roomId: "", memberId: "m1" },
           },
         },
       })

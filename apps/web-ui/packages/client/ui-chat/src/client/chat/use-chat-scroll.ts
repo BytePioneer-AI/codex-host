@@ -30,7 +30,7 @@ interface ChatScrollState extends ChatReadingState {
   readonly columnRef: RefObject<HTMLDivElement>;
   readonly busyTurn: number | null;
   readonly navigateToTurn: ChatNavigation["navigateToTurn"];
-  readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => void;
+  readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => boolean;
   readonly loadEarlier: ChatNavigation["loadEarlier"];
   readonly returnToBottom: () => void;
 }
@@ -215,12 +215,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     reading.followTail();
   }, [navigation, reading]);
   const revealResponseAnnotation = useCallback(
-    (annotation: DraftResponseAnnotation): void => {
+    (annotation: DraftResponseAnnotation): boolean => {
       navigation.cancel();
       const landing = viewport.scrollToResponseAnnotation(annotation);
-      if (landing === null) return;
+      if (landing === null) return false;
       reading.acceptNavigation(landing);
       if (content.current.input.loadingOlder) viewport.beginPreserving(landing.position);
+      return true;
     },
     [navigation, reading, viewport],
   );

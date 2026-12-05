@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -36,7 +37,7 @@ import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import { chatRenderKey } from "./render-entry.ts";
 import { processTitle } from "./step-process.ts";
-import { useSearchableHidden } from "./searchable-hidden.ts";
+import { isSearchableHiddenSupported, useSearchableHidden } from "./searchable-hidden.ts";
 import { useDisclosure } from "./use-disclosure.ts";
 import { useProcessScroll } from "./use-process-scroll.ts";
 import css from "./ChatGroupSeat.module.css";
@@ -202,6 +203,7 @@ const ChatGroupBody = memo(function ChatGroupBody({
   members,
   closed,
   grouped,
+  outerHidden,
   open,
   setOpen,
   ...props
@@ -211,9 +213,16 @@ const ChatGroupBody = memo(function ChatGroupBody({
   readonly members: readonly NodeReference[];
   readonly closed: boolean | undefined;
   readonly grouped: boolean;
+  readonly outerHidden: boolean;
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
 }) {
+  const [everOpened, setEverOpened] = useState(open);
+  if (open && !everOpened) {
+    setEverOpened(true);
+  }
+  const shouldMountMembers =
+    (!outerHidden && (!grouped || open || everOpened)) || isSearchableHiddenSupported();
   const reveal = useCallback(() => {
     setOpen(true);
   }, [setOpen]);
@@ -253,9 +262,11 @@ const ChatGroupBody = memo(function ChatGroupBody({
         data-scroll-down={edges.canScrollDown || undefined}
         {...events}
       >
-        <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-          <GroupMembers {...props} members={members} />
-        </div>
+        {shouldMountMembers ? (
+          <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
+            <GroupMembers {...props} members={members} />
+          </div>
+        ) : null}
       </div>
     </>
   );
@@ -309,6 +320,15 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   }, [props.actions, spec, alwaysOpen]);
   const rootRef = useSearchableHidden(outerHidden, revealOuter);
   useNearViewport(rootRef, members !== undefined && !outerHidden);
+  const containsRevealTarget =
+    props.revealNodeKey !== undefined &&
+    members !== undefined &&
+    members.some((member) => member.key === props.revealNodeKey);
+  useLayoutEffect(() => {
+    if (!containsRevealTarget) return;
+    if (outerHidden) revealOuter();
+    if (grouped && !open) setOpen(true);
+  }, [containsRevealTarget, grouped, open, outerHidden, revealOuter, setOpen]);
   useEffect(() => {
     if (outerHidden && rootRef.current?.hasAttribute("hidden")) setOpen(false);
   }, [outerHidden, rootRef, setOpen]);
@@ -332,6 +352,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
         members={members}
         closed={closed}
         grouped={grouped}
+        outerHidden={outerHidden}
         open={open}
         setOpen={setOpen}
       />

@@ -17,7 +17,6 @@ import {
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
-import { OfficialRuntimeClient } from "../src/codex-runtime/official-runtime-scope.js";
 
 import {
   closeFixture,
@@ -508,56 +507,15 @@ describe("External Side Chats", () => {
         }
       });
     };
-    const spyOfficial = () =>
-      vi
-        .spyOn(OfficialRuntimeClient.prototype, "request")
-        .mockImplementation(async (method, params) => {
-          if (method === "threadSection/list") {
-            return {
-              result: {
-                data: [{ id: PINNED_THREAD_SECTION_ID, name: "Pinned", appearance: null }],
-                nextCursor: null,
-              },
-            };
-          }
-          if (method === "thread/list") {
-            const data =
-              params.sectionId === PINNED_THREAD_SECTION_ID
-                ? []
-                : [
-                    {
-                      id: "codex-delegated-child",
-                      createdAt: 1_700_000_000,
-                      updatedAt: 1_700_000_000,
-                      cwd: "/synthetic",
-                    },
-                  ];
-            return {
-              result: {
-                data,
-                nextCursor: null,
-              },
-            };
-          }
-          if (method === "thread/read") {
-            const threadId = String(params.threadId);
-            officialReads.push(threadId);
-            if (threadId === "codex-delegated-child") {
-              return {
-                result: {
-                  thread: {
-                    id: threadId,
-                    status: { type: "idle" },
-                    updatedAt: 1_700_000_000,
-                  },
-                },
-              };
-            }
-          }
-          return { result: {} };
-        });
-
-    let spy = spyOfficial();
+    const initialize = async (fixture: Fixture) => {
+      await fixture.ready;
+      expect(
+        await call(fixture, 0, "initialize", {
+          clientInfo: { name: "side-chat-test", version: "1" },
+          capabilities: { experimentalApi: true },
+        }),
+      ).toHaveProperty("result");
+    };
     const first = createFixture({
       mappingStoreDirectory,
       externalAdapters: makeAdapters(),
@@ -573,6 +531,7 @@ describe("External Side Chats", () => {
     const codexChildId = "codex-delegated-child";
 
     try {
+      await initialize(first);
       agMainId = await startExternalThread(first, "codexhost/antigravity-native", 1, {
         historyMode: "paginated",
       });
@@ -630,17 +589,15 @@ describe("External Side Chats", () => {
       });
     } finally {
       await closeFixture(first);
-      spy.mockRestore();
     }
 
-    spy = spyOfficial();
     const restarted = createFixture({
       mappingStoreDirectory,
       externalAdapters: makeAdapters(new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"))),
     });
     attachOfficialResponder(restarted);
     try {
-      await restarted.ready;
+      await initialize(restarted);
       const listed = await call(restarted, 100, "thread/list", {});
       expect(listed).not.toHaveProperty("error");
       const listedIds = ((listed.result as JsonObject).data as JsonObject[]).map((item) => item.id);
@@ -680,6 +637,7 @@ describe("External Side Chats", () => {
 
       // Reading the Side Chat metadata keeps attachedToThreadId intact without re-reading the delegated Codex child.
       const readsBefore = officialReads.filter((id) => id === codexChildId).length;
+      expect(readsBefore).toBeGreaterThan(0);
       const sideChatRead = await call(restarted, 103, "thread/read", {
         threadId: sideChatId,
         includeTurns: false,
@@ -691,7 +649,6 @@ describe("External Side Chats", () => {
       expect(officialReads.filter((id) => id === codexChildId).length).toBe(readsBefore);
     } finally {
       await stopFixture(restarted);
-      spy.mockRestore();
       rmSync(mappingStoreDirectory, { recursive: true, force: true });
     }
   });

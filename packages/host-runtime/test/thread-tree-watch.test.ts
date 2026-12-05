@@ -12,6 +12,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
+import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import {
   ThreadTreeWatch,
   limitTreeEdges,
@@ -167,14 +168,11 @@ it("drops a deleted Thread from the next snapshot", async () => {
   }
 });
 
-it("detects archived_sessions created later and resolves symlinked thread paths", async () => {
+it("detects archived_sessions created later and resolves linked thread directories", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-tree-watch-"));
   const realHome = path.join(root, "real-home");
   const linkedHome = path.join(root, "linked-home");
   const altHome = path.join(root, "alt-home");
-  await mkdir(realHome, { recursive: true });
-  await symlink(realHome, linkedHome);
-  await symlink(realHome, altHome);
   const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
   let archiveCreated = false;
   const watch = new ThreadTreeWatch({
@@ -201,6 +199,11 @@ it("detects archived_sessions created later and resolves symlinked thread paths"
     },
   });
   try {
+    await mkdir(realHome, { recursive: true });
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await symlink(realHome, linkedHome, linkType);
+    await symlink(realHome, altHome, linkType);
+
     // First watch before archived_sessions exists must not permanently cache null.
     await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
     expect(
@@ -1060,6 +1063,8 @@ it("preserves deep un-remapped delegation chains while guarding remapped self-lo
   }
   parents["self-loop-target"] = "loop-side-chat";
   delegations["self-loop-target"] = { createdAtMs: 99 };
+  parents["incoming-child"] = "loop-side-chat";
+  delegations["incoming-child"] = { createdAtMs: 100 };
 
   const projected = projectDesktopTreeEdges({
     parents,
@@ -1077,8 +1082,142 @@ it("preserves deep un-remapped delegation chains while guarding remapped self-lo
   });
 
   expect(projected.parents["hop-20"]).toBe("hop-19");
-  expect(Object.keys(projected.parents)).toHaveLength(20);
+  expect(Object.keys(projected.parents)).toHaveLength(21);
   expect(projected.delegations["hop-20"]).toEqual({ createdAtMs: 20 });
   expect(projected.parents["self-loop-target"]).toBeUndefined();
   expect(projected.delegations["self-loop-target"]).toBeUndefined();
+  expect(projected.parents["incoming-child"]).toBe("self-loop-target");
+  expect(projected.delegations["incoming-child"]).toEqual({ createdAtMs: 100 });
 });
+
+it("does not confirm an official Side Chat source from a shared placeholder", async () => {
+  const owner = threadTreeSnapshotSchema.parse({
+    revision: 1,
+    parents: { unrelated: "main" },
+    nodes: {
+      main: { harnessId: "codex", status: "unknown", archived: false },
+      unrelated: { harnessId: "codex", status: "unknown", archived: false },
+    },
+    truncated: false,
+  });
+  const shared = new SharedThreadBridge({
+    connect: async () => ({
+      request: async (method) =>
+        method === THREAD_TREE_WATCH_METHOD
+          ? { result: { subscriptionId: "owner-watch", snapshot: owner } }
+          : { result: {} },
+      respond: async () => {},
+      subscribe: () => () => {},
+      closed: new Promise<void>(() => {}),
+      close: () => {},
+    }),
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: {
+      readWithDelegations: async () => ({
+        parents: { child: "side", unrelated: "main" },
+        delegations: {},
+      }),
+    },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    shared,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return id === "side"
+        ? { result: { thread: { id, attachedToThreadId: "main" } } }
+        : { error: { code: -32600, message: "Thread not found" } };
+    },
+    send,
+    diagnose: (error: unknown) => {
+      throw error;
+    },
+  });
+  try {
+    await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+    const { snapshot } = threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].result);
+    expect(snapshot.parents).toEqual({ unrelated: "main" });
+  } finally {
+    watch.close();
+    shared.close();
+  }
+});
+
+it.each(["timeout", "unwatch", "batch limit", "busy slots"])(
+  "handles unresolved Side Chat sources across Desktop watch scans (%s)",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const send = vi.fn<(message: JsonObject) => Promise<void>>(async () => {});
+    const events = new ClientChannelEvents();
+    const releaseSlots = Promise.withResolvers<void>();
+    const missing = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`missing-${i}`, "missing-root"]));
+    const side = { child: "side" };
+    let parents: Record<string, string> = {};
+    let available = false;
+    const readOfficial = vi.fn(async (id: string): Promise<JsonObject> => {
+      if (id === "side") return { result: { thread: { id, attachedToThreadId: "main" } } };
+      if (id === "main") {
+        if (!available) throw new Error("Official thread/read timed out");
+        return { result: { thread: { id, status: { type: "notLoaded" } } } };
+      }
+      if (scenario === "busy slots" && id.startsWith("missing-")) await releaseSlots.promise;
+      return { error: { code: -32600, message: "Thread not found" } };
+    });
+    const watch = new ThreadTreeWatch({
+      codexHome: path.resolve("fixture-codex-home"),
+      tree: { readWithDelegations: async () => ({ delegations: {}, parents }) },
+      repository: { listSummaries: async () => [] },
+      events,
+      localStatus: () => undefined,
+      waiting: () => false,
+      readOfficial,
+      send,
+      diagnose: (error: unknown) => {
+        throw error;
+      },
+    });
+    const treeChanged = () => events.changed("child", "codexhost/thread/tree/changed");
+    try {
+      await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
+      const { subscriptionId } = threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].result);
+      if (scenario === "busy slots") {
+        parents = missing(3);
+        treeChanged();
+        await vi.advanceTimersByTimeAsync(250);
+      }
+      parents = { ...parents, ...(scenario === "batch limit" ? missing(31) : {}), ...side };
+      treeChanged();
+      if (scenario === "timeout" || scenario === "unwatch") {
+        await vi.advanceTimersByTimeAsync(750);
+        expect(readOfficial).toHaveBeenCalledWith("main");
+        readOfficial.mockClear();
+        if (scenario === "unwatch") watch.release(subscriptionId);
+      } else if (scenario === "busy slots") {
+        await vi.advanceTimersByTimeAsync(250);
+        expect(readOfficial).not.toHaveBeenCalledWith("side");
+        releaseSlots.resolve();
+      }
+      available = true;
+      await vi.advanceTimersByTimeAsync(6_000);
+      if (scenario === "unwatch") {
+        expect(readOfficial).not.toHaveBeenCalled();
+      } else {
+        const { snapshot } = threadTreeWatchResultSchema.parse(send.mock.lastCall?.[0].params);
+        expect(snapshot.parents.child).toBe("main");
+        expect(snapshot.nodes.main?.status).toBe("unknown");
+      }
+    } finally {
+      releaseSlots.resolve();
+      watch.close();
+      vi.useRealTimers();
+    }
+  },
+);

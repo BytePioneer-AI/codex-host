@@ -157,20 +157,30 @@ function attachedThreadSource(thread: unknown): string | undefined {
   return undefined;
 }
 
-function createsParentCycle(
-  child: string,
-  parent: string,
+function cyclicParentChildren(
   parents: ReadonlyMap<string, string>,
-): boolean {
-  if (child === parent) return true;
-  const visited = new Set<string>([child]);
-  let current: string | undefined = parent;
-  while (current !== undefined) {
-    if (visited.has(current)) return true;
-    visited.add(current);
-    current = parents.get(current);
+  starts: ReadonlySet<string>,
+): Set<string> {
+  const checked = new Set<string>();
+  const cyclic = new Set<string>();
+  for (const start of starts) {
+    if (checked.has(start)) continue;
+    const chain: string[] = [];
+    const positions = new Map<string, number>();
+    let current: string | undefined = start;
+    while (current !== undefined && !checked.has(current)) {
+      const position = positions.get(current);
+      if (position !== undefined) {
+        for (const child of chain.slice(position)) cyclic.add(child);
+        break;
+      }
+      positions.set(current, chain.length);
+      chain.push(current);
+      current = parents.get(current);
+    }
+    for (const child of chain) checked.add(child);
   }
-  return false;
+  return cyclic;
 }
 
 export function projectDesktopTreeEdges(input: {
@@ -180,7 +190,6 @@ export function projectDesktopTreeEdges(input: {
   official: ReadonlyMap<string, Pick<OfficialNode, "attachedToThreadId">>;
   read: ReadonlySet<string>;
   shared?: Pick<SharedThreadBridge, "knowsTreeOwner"> | undefined;
-  owner?: ThreadTreeSnapshot | null | undefined;
 }) {
   const directSource = (id: string): string | undefined =>
     input.external.get(id)?.attachedToThreadId ?? input.official.get(id)?.attachedToThreadId;
@@ -198,11 +207,9 @@ export function projectDesktopTreeEdges(input: {
     }
     return { attached: true };
   };
+  // Shared snapshots include placeholders for native endpoints of stored edges.
   const isConfirmed = (id: string): boolean =>
-    input.external.has(id) ||
-    input.official.has(id) ||
-    Boolean(input.shared?.knowsTreeOwner(id)) ||
-    Boolean(input.owner && Object.hasOwn(input.owner.nodes, id));
+    input.external.has(id) || input.official.has(id) || Boolean(input.shared?.knowsTreeOwner(id));
 
   const extraReadCandidates = new Set<string>();
   const resolvedParents = new Map<string, string>();
@@ -218,21 +225,16 @@ export function projectDesktopTreeEdges(input: {
     if (sourceId !== undefined && isConfirmed(sourceId)) {
       resolvedParents.set(child, sourceId);
       remappedChildren.add(child);
-    } else if (
-      sourceId !== undefined &&
-      !input.external.has(sourceId) &&
-      !input.shared?.knowsTreeOwner(sourceId) &&
-      !input.read.has(sourceId)
-    ) {
+    } else if (sourceId !== undefined && !input.read.has(sourceId)) {
       extraReadCandidates.add(sourceId);
     }
   }
 
+  const cyclic = cyclicParentChildren(resolvedParents, remappedChildren);
   const finalParents: Array<[string, string]> = [];
   const finalDelegations: Array<[string, ThreadTreeDelegation]> = [];
   for (const [child, parent] of resolvedParents) {
-    // Only guard remapped edges against self-links or actual cycles; un-remapped chains stay intact.
-    if (remappedChildren.has(child) && createsParentCycle(child, parent, resolvedParents)) continue;
+    if (remappedChildren.has(child) && cyclic.has(child)) continue;
     finalParents.push([child, parent]);
     if (Object.hasOwn(input.delegations, child)) {
       const entry = input.delegations[child];
@@ -260,9 +262,11 @@ export class ThreadTreeWatch {
   #revision = 0;
   #timer: NodeJS.Timeout | undefined;
   #readsInFlight = 0;
+  #rescanOnReadSlot = false;
   #officialGeneration = 0;
   #officialFailures = 0;
   #officialRetryAt = 0;
+  #officialRetryTimer: NodeJS.Timeout | undefined;
   /** Read batches still in flight, and the official reads that have updated a node so far. */
   readonly #readBatches = new Set<Promise<void>>();
   #officialUpdates = 0;
@@ -382,6 +386,8 @@ export class ThreadTreeWatch {
   officialReady(): void {
     this.#officialFailures = 0;
     this.#officialRetryAt = 0;
+    clearTimeout(this.#officialRetryTimer);
+    this.#officialRetryTimer = undefined;
     this.changed();
   }
 
@@ -438,6 +444,9 @@ export class ThreadTreeWatch {
     this.#owner = null;
     clearTimeout(this.#timer);
     this.#timer = undefined;
+    clearTimeout(this.#officialRetryTimer);
+    this.#officialRetryTimer = undefined;
+    this.#rescanOnReadSlot = false;
     this.#last = undefined;
   }
 
@@ -520,7 +529,6 @@ export class ThreadTreeWatch {
             official: this.#official,
             read: this.#read,
             shared: this.options.shared,
-            owner: this.#owner,
           });
     const projectedInitial = projectEdges();
     const isDeletedExternalEndpoint = (id: string, harnessId: string | undefined): boolean =>
@@ -557,7 +565,9 @@ export class ThreadTreeWatch {
     );
     // The externalOnly Host also answers on-demand reads for Web extensions, which need the
     // titles and states of official Threads. After a failed request, reads wait out the cooldown.
-    if ((!this.options.externalOnly || onDemand) && Date.now() >= this.#officialRetryAt) {
+    if ((!this.options.externalOnly || onDemand) && Date.now() < this.#officialRetryAt) {
+      this.#scheduleOfficialRetry();
+    } else if (!this.options.externalOnly || onDemand) {
       const candidates = [
         ...new Set([...bounded.ids, ...projectedInitial.extraReadCandidates]),
       ].filter(
@@ -716,11 +726,27 @@ export class ThreadTreeWatch {
     if (notify && this.#subscriptions.size > 0) this.changed();
   }
 
+  #scheduleOfficialRetry(): void {
+    if (this.options.externalOnly || !this.#subscriptions.size || this.#officialRetryTimer) return;
+    this.#officialRetryTimer = setTimeout(
+      () => {
+        this.#officialRetryTimer = undefined;
+        this.changed();
+      },
+      Math.max(0, this.#officialRetryAt - Date.now()),
+    );
+    this.#officialRetryTimer.unref();
+  }
+
   async #readInitial(ids: string[], allowEmptySubscriptions = false): Promise<void> {
     const generation = this.#officialGeneration;
     const batch = ids.slice(0, INITIAL_READ_LIMIT);
     let failed = false;
     const count = Math.max(0, INITIAL_READ_CONCURRENCY - this.#readsInFlight);
+    if (count === 0 && !allowEmptySubscriptions && ids.length > 0 && this.#subscriptions.size > 0) {
+      this.#rescanOnReadSlot = true;
+      return;
+    }
     await Promise.all(
       Array.from({ length: Math.min(count, batch.length) }, async () => {
         this.#readsInFlight++;
@@ -756,6 +782,7 @@ export class ThreadTreeWatch {
                       OFFICIAL_RETRY_MAX_MS,
                       OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
                     );
+                  this.#scheduleOfficialRetry();
                 }
                 return null;
               },
@@ -765,11 +792,20 @@ export class ThreadTreeWatch {
           }
         } finally {
           this.#readsInFlight--;
-          // A scan after reconnect may have found all read slots still occupied.
-          if (generation !== this.#officialGeneration && this.#subscriptions.size > 0)
+          // A newer scan may have found all read slots still occupied.
+          if (this.#rescanOnReadSlot || generation !== this.#officialGeneration) {
+            this.#rescanOnReadSlot = false;
             this.changed();
+          }
         }
       }),
     );
+    if (
+      !allowEmptySubscriptions &&
+      !failed &&
+      generation === this.#officialGeneration &&
+      ids.slice(INITIAL_READ_LIMIT).some((id) => !this.#read.has(id))
+    )
+      this.changed();
   }
 }

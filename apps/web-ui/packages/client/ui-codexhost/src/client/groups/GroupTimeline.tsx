@@ -1,18 +1,18 @@
 /** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live process awareness. */
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
-  REMOTE_PEER_FILE_PROXY_PATH,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupAttachment,
@@ -20,15 +20,10 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
-  IconCloseOutlineRegular,
   IconWarningOutlineRegular,
-  MarkdownDelegateProvider,
-  MarkdownText,
   Tooltip,
-  usePortalContainer,
-  type MarkdownPathImages,
+  writeClipboard,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
@@ -38,11 +33,35 @@ import {
 } from "./api.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { formatMessageClock } from "./derive.ts";
+import {
+  GroupImageLightbox,
+  GroupLinkMenu,
+  type GroupPreviewImageState,
+} from "./GroupLinkMenu.tsx";
+import {
+  AgentMessageMarkdown,
+  fileNameOfPath,
+  isInlinePreviewableImagePath,
+  isSafeGroupFilePath,
+  remotePeerFileMediaUrl,
+  resolveGroupFileImageUrl,
+  type GroupLinkMenuState,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+} from "./GroupMessageMarkdown.tsx";
 import { formatLiveActivityPhrase, formatWorkDuration } from "./live-activity.ts";
 import type { GroupLiveMemberEntry } from "./live-observer.ts";
 import { groupMarkdownLabels } from "./locales.ts";
+import { GroupFileOpenTimeoutError } from "./open-file.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
+
+export {
+  isSafeGroupFilePath,
+  resolveGroupFileImageUrl,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+};
 
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
@@ -51,6 +70,7 @@ export interface GroupTimelineProps {
   readonly loadingOlder: boolean;
   readonly liveEntries: readonly GroupLiveMemberEntry[];
   readonly harnessLabelOf: (harnessId: string) => string;
+  readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
@@ -58,23 +78,25 @@ export interface GroupTimelineProps {
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
+  readonly onOpenFile?: GroupOpenFileHandler | undefined;
+  readonly hideLocalFileActions?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
 
-function remotePeerFileMediaUrl(
-  base: string,
-  sessionId: string,
-  rawPath: string,
-): string | undefined {
-  if (!/^https?:/u.test(base) || rawPath === "" || /[\u0000-\u001f\u007f]/u.test(rawPath)) {
-    return undefined;
-  }
-  return new URL(
-    `${REMOTE_PEER_FILE_PROXY_PATH}?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(rawPath)}`,
-    base,
-  ).href;
+function pointRect(x: number, y: number): DOMRect {
+  return {
+    x,
+    y,
+    top: y,
+    bottom: y,
+    left: x,
+    right: x,
+    width: 0,
+    height: 0,
+    toJSON: () => ({ x, y, top: y, bottom: y, left: x, right: x, width: 0, height: 0 }),
+  } as DOMRect;
 }
 
 function TimelineFileIcon(): ReactNode {
@@ -120,6 +142,7 @@ export function GroupTimeline({
   loadingOlder,
   liveEntries,
   harnessLabelOf,
+  cwdOfThread,
   groupStore,
   onLoadEarlier,
   onJumpThread,
@@ -127,15 +150,14 @@ export function GroupTimeline({
   stoppingMemberIds,
   onReply,
   onFollowingTailChange,
+  onOpenFile,
+  hideLocalFileActions = false,
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const portalContainer = usePortalContainer();
-  const [previewImage, setPreviewImage] = useState<{
-    readonly url: string;
-    readonly name: string;
-  } | null>(null);
+  const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const stickToBottomRef = useRef(true);
   const reportedFollowingTailRef = useRef(true);
 
@@ -154,14 +176,15 @@ export function GroupTimeline({
     return () => window.clearInterval(timer);
   }, [liveEntries.length]);
 
-  useEffect(() => {
-    if (!previewImage) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setPreviewImage(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage]);
+  const showToast = useCallback(
+    (text: string) => {
+      groupStore.showNotice(text);
+    },
+    [groupStore],
+  );
+
+  const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
+  const closePreviewImage = useCallback(() => setPreviewImage(null), []);
   const hydratedRoomRef = useRef<string | null>(null);
   const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
@@ -185,43 +208,159 @@ export function GroupTimeline({
   };
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
-  const remoteProxySessionId =
-    room.remote !== undefined ? (room.members[0]?.threadId ?? undefined) : undefined;
-  const fileImages = useMemo(
+  const imageLabels = useMemo(
     () => ({
-      resolve: (path: string) => {
-        if (typeof document === "undefined" || !isGroupAttachmentsEnabled()) return undefined;
-        if (room.remote !== undefined) {
-          if (room.remote.filePreview !== true || remoteProxySessionId === undefined) {
-            return undefined;
-          }
-          return remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, path);
-        }
-        return fileMediaUrl(document.baseURI, resolveWorkspacePath(room.defaultCwd, path));
-      },
-      labels: {
-        open: t("markdown.image.open"),
-        loading: t("markdown.image.loading"),
-        failed: t("markdown.image.failed"),
-        dialog: t("markdown.image.dialog"),
-        close: t("markdown.image.close"),
-      },
+      open: t("markdown.image.open"),
+      loading: t("markdown.image.loading"),
+      failed: t("markdown.image.failed"),
+      dialog: t("markdown.image.dialog"),
+      close: t("markdown.image.close"),
     }),
-    [room.defaultCwd, room.remote, remoteProxySessionId, t],
+    [t],
   );
-  const pathImages = useMemo<MarkdownPathImages>(
-    () => ({
-      resolve: (value: string) => {
-        let path: string;
-        try {
-          path = decodeURIComponent(value.split(/[?#]/u)[0] ?? "");
-        } catch {
-          return undefined;
+  const expandCodeLabel = useCallback(
+    (count: number) => t("markdown.codeBlock.expand", { count }),
+    [t],
+  );
+  const collapseCodeLabel = t("markdown.codeBlock.collapse");
+  const isRemoteRoom = room.remote !== undefined;
+  const canOpenFiles = !isRemoteRoom || room.remote?.filePreview === true;
+  const effectiveHideLocalFileActions = hideLocalFileActions || isRemoteRoom;
+  const defaultMemberThreadId = useMemo(
+    () => room.members.find((m) => m.status !== "removed")?.threadId ?? room.members[0]?.threadId,
+    [room.members],
+  );
+  const remoteProxySessionId = isRemoteRoom ? defaultMemberThreadId : undefined;
+  const openExternalLink = useCallback((href: string) => {
+    window.open(href, "_blank", "noopener,noreferrer");
+  }, []);
+  const copyText = useCallback(
+    (value: string, successText?: string) => {
+      void writeClipboard(value).then((copied) => {
+        if (!copied) {
+          showToast(t("markdown.linkMenu.copyFailed"));
+        } else if (successText) {
+          showToast(successText);
         }
-        return fileImages.resolve(path);
-      },
-    }),
-    [fileImages],
+      });
+    },
+    [showToast, t],
+  );
+  const reportOpenFileFailure = useCallback(
+    (error: unknown) => {
+      if (error instanceof GroupFileOpenTimeoutError) {
+        showToast(t("markdown.fileOpen.sidebarTimeout"));
+        return;
+      }
+      const message = error instanceof Error && error.message ? error.message : String(error);
+      showToast(t("markdown.fileOpen.failed", { message }));
+    },
+    [showToast, t],
+  );
+  const invokeOpenFile = useCallback(
+    (path: string, options?: GroupOpenFileOptions) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.failed", { message: t("markdown.fileOpen.invalidPath") }));
+        return;
+      }
+      const effectiveCwd = options?.cwd ?? room.defaultCwd;
+      const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
+      const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
+      if (!effectiveExternal && !effectiveReveal && isInlinePreviewableImagePath(path)) {
+        const imageUrl = resolveGroupFileImageUrl({
+          baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+          room,
+          senderThreadId: options?.threadId,
+          remoteProxySessionId,
+          cwd: effectiveCwd,
+          rawPath: path,
+        });
+        if (imageUrl !== undefined) {
+          setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
+          return;
+        }
+      }
+      if (!canOpenFiles) return;
+      if (onOpenFile === undefined) {
+        copyText(path, t("markdown.fileOpen.copiedFallback"));
+        return;
+      }
+      void Promise.resolve(
+        onOpenFile(path, {
+          ...(options?.line === undefined ? {} : { line: options.line }),
+          ...(effectiveExternal ? { external: true } : {}),
+          ...(effectiveReveal ? { reveal: true } : {}),
+          threadId: options?.threadId ?? defaultMemberThreadId,
+          cwd: effectiveCwd,
+        }),
+      ).catch(reportOpenFileFailure);
+    },
+    [
+      room,
+      effectiveHideLocalFileActions,
+      remoteProxySessionId,
+      canOpenFiles,
+      onOpenFile,
+      copyText,
+      defaultMemberThreadId,
+      reportOpenFileFailure,
+      showToast,
+      t,
+    ],
+  );
+  const invokeOpenFileBypassLightbox = useCallback(
+    (path: string, options?: GroupOpenFileOptions) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.failed", { message: t("markdown.fileOpen.invalidPath") }));
+        return;
+      }
+      if (!canOpenFiles) return;
+      if (onOpenFile === undefined) {
+        copyText(path, t("markdown.fileOpen.copiedFallback"));
+        return;
+      }
+      const effectiveCwd = options?.cwd ?? room.defaultCwd;
+      const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
+      const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
+      void Promise.resolve(
+        onOpenFile(path, {
+          ...(options?.line === undefined ? {} : { line: options.line }),
+          ...(effectiveExternal ? { external: true } : {}),
+          ...(effectiveReveal ? { reveal: true } : {}),
+          threadId: options?.threadId ?? defaultMemberThreadId,
+          cwd: effectiveCwd,
+        }),
+      ).catch(reportOpenFileFailure);
+    },
+    [
+      canOpenFiles,
+      room.defaultCwd,
+      effectiveHideLocalFileActions,
+      onOpenFile,
+      copyText,
+      defaultMemberThreadId,
+      reportOpenFileFailure,
+      showToast,
+      t,
+    ],
+  );
+  const openAttachmentContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, item: GroupAttachment) => {
+      if (isRemoteRoom) return;
+      event.preventDefault();
+      setLinkMenu({
+        target: {
+          kind: "file",
+          href: item.path,
+          path: item.path,
+          position: pointRect(event.clientX, event.clientY),
+          trigger: event.currentTarget,
+        },
+        threadId: defaultMemberThreadId,
+        cwd: room.defaultCwd,
+      });
+    },
+    [isRemoteRoom, defaultMemberThreadId, room.defaultCwd],
   );
   const memberById = useMemo(
     () => new Map(room.members.map((m) => [m.memberId, m])),
@@ -381,7 +520,7 @@ export function GroupTimeline({
   };
 
   return (
-    <MarkdownDelegateProvider fileImages={fileImages}>
+    <>
       <div
         ref={scrollRef}
         className={css.timelineScroll}
@@ -458,12 +597,8 @@ export function GroupTimeline({
                               ? groupAttachmentImageUrl(item.attachmentId)
                               : undefined;
                         if (url === undefined) {
-                          return (
-                            <div
-                              key={item.attachmentId}
-                              className={css.msgFileCard}
-                              title={item.path}
-                            >
+                          const cardContent = (
+                            <>
                               <span className={css.msgFileIcon}>
                                 <TimelineFileIcon />
                               </span>
@@ -473,7 +608,37 @@ export function GroupTimeline({
                                   {formatAttachmentBytes(item.bytes)}
                                 </span>
                               </span>
-                            </div>
+                            </>
+                          );
+                          if (isRemoteRoom || !isSafeGroupFilePath(item.path)) {
+                            return (
+                              <div
+                                key={item.attachmentId}
+                                className={css.msgFileCard}
+                                title={item.path}
+                              >
+                                {cardContent}
+                              </div>
+                            );
+                          }
+                          return (
+                            <button
+                              key={item.attachmentId}
+                              type="button"
+                              className={clsx(css.msgFileCard, css.msgFileCardBtn)}
+                              title={item.path}
+                              onClick={(event) =>
+                                invokeOpenFile(item.path, {
+                                  external:
+                                    !effectiveHideLocalFileActions &&
+                                    (event.ctrlKey || event.metaKey),
+                                  cwd: room.defaultCwd,
+                                })
+                              }
+                              onContextMenu={(event) => openAttachmentContextMenu(event, item)}
+                            >
+                              {cardContent}
+                            </button>
                           );
                         }
                         return (
@@ -503,19 +668,52 @@ export function GroupTimeline({
                   )}
                   {fileAttachments.length > 0 && (
                     <div className={css.msgFileList}>
-                      {fileAttachments.map((item) => (
-                        <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
-                          <span className={css.msgFileIcon}>
-                            <TimelineFileIcon />
-                          </span>
-                          <span className={css.msgFileMeta}>
-                            <span className={css.msgFileName}>{item.name}</span>
-                            <span className={css.msgFileSize}>
-                              {formatAttachmentBytes(item.bytes)}
+                      {fileAttachments.map((item) => {
+                        const cardContent = (
+                          <>
+                            <span className={css.msgFileIcon}>
+                              <TimelineFileIcon />
                             </span>
-                          </span>
-                        </div>
-                      ))}
+                            <span className={css.msgFileMeta}>
+                              <span className={css.msgFileName}>{item.name}</span>
+                              <span className={css.msgFileSize}>
+                                {formatAttachmentBytes(item.bytes)}
+                              </span>
+                            </span>
+                          </>
+                        );
+                        // Remote attachment cards stay read-only to match single-thread sent-file-open policy.
+                        if (isRemoteRoom || !isSafeGroupFilePath(item.path)) {
+                          return (
+                            <div
+                              key={item.attachmentId}
+                              className={css.msgFileCard}
+                              title={item.path}
+                            >
+                              {cardContent}
+                            </div>
+                          );
+                        }
+                        return (
+                          <button
+                            key={item.attachmentId}
+                            type="button"
+                            className={clsx(css.msgFileCard, css.msgFileCardBtn)}
+                            title={item.path}
+                            onClick={(event) =>
+                              invokeOpenFile(item.path, {
+                                external:
+                                  !effectiveHideLocalFileActions &&
+                                  (event.ctrlKey || event.metaKey),
+                                cwd: room.defaultCwd,
+                              })
+                            }
+                            onContextMenu={(event) => openAttachmentContextMenu(event, item)}
+                          >
+                            {cardContent}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                   {(hasText || msg.replyToSeq !== undefined) && (
@@ -553,6 +751,7 @@ export function GroupTimeline({
             const displayName = member?.displayName ?? msg.senderName ?? "Agent";
             const harnessId = member?.harnessId ?? "codex";
             const threadId = msg.senderThreadId ?? member?.threadId;
+            const messageCwd = (threadId ? cwdOfThread?.(threadId) : undefined) ?? room.defaultCwd;
             const accent = resolveMemberAccent(member);
 
             return (
@@ -610,11 +809,21 @@ export function GroupTimeline({
                   </div>
                   {renderReplyQuote(msg.replyToSeq)}
                   <div className={css.agentBody}>
-                    <MarkdownText
-                      text={msg.content}
-                      breaks
-                      labels={mdLabels}
-                      pathImages={pathImages}
+                    <AgentMessageMarkdown
+                      content={msg.content}
+                      room={room}
+                      remoteProxySessionId={remoteProxySessionId}
+                      threadId={threadId}
+                      cwd={messageCwd}
+                      canOpenFiles={canOpenFiles}
+                      hideLocalFileActions={effectiveHideLocalFileActions}
+                      mdLabels={mdLabels}
+                      imageLabels={imageLabels}
+                      expandCodeLabel={expandCodeLabel}
+                      collapseCodeLabel={collapseCodeLabel}
+                      onOpenExternalLink={openExternalLink}
+                      onOpenFileLink={invokeOpenFile}
+                      onOpenContextMenu={setLinkMenu}
                     />
                   </div>
                   <div className={css.agentFooter}>
@@ -698,11 +907,21 @@ export function GroupTimeline({
                           </div>
                         </div>
                         <div className={clsx(css.agentBody, css.streamingBody)}>
-                          <MarkdownText
-                            text={activity.streamingText}
-                            breaks
-                            labels={mdLabels}
-                            pathImages={pathImages}
+                          <AgentMessageMarkdown
+                            content={activity.streamingText}
+                            room={room}
+                            remoteProxySessionId={remoteProxySessionId}
+                            threadId={member.threadId}
+                            cwd={cwdOfThread?.(member.threadId) ?? room.defaultCwd}
+                            canOpenFiles={canOpenFiles}
+                            hideLocalFileActions={effectiveHideLocalFileActions}
+                            mdLabels={mdLabels}
+                            imageLabels={imageLabels}
+                            expandCodeLabel={expandCodeLabel}
+                            collapseCodeLabel={collapseCodeLabel}
+                            onOpenExternalLink={openExternalLink}
+                            onOpenFileLink={invokeOpenFile}
+                            onOpenContextMenu={setLinkMenu}
                           />
                           <span className={css.streamingCursor} aria-hidden="true" />
                         </div>
@@ -789,34 +1008,30 @@ export function GroupTimeline({
             </div>
           )}
         </div>
-        {previewImage !== null &&
-          typeof document !== "undefined" &&
-          createPortal(
-            <div
-              className={css.imageLightbox}
-              role="dialog"
-              aria-modal="true"
-              aria-label={previewImage.name}
-              onClick={() => setPreviewImage(null)}
-            >
-              <button
-                type="button"
-                className={css.imageLightboxClose}
-                aria-label={t("close")}
-                onClick={() => setPreviewImage(null)}
-              >
-                <IconCloseOutlineRegular size={16} />
-              </button>
-              <img
-                src={previewImage.url}
-                alt={previewImage.name}
-                className={css.imageLightboxImg}
-                onClick={(event) => event.stopPropagation()}
-              />
-            </div>,
-            portalContainer,
-          )}
+        {previewImage !== null && (
+          <GroupImageLightbox
+            image={previewImage}
+            closeLabel={t("close")}
+            onClose={closePreviewImage}
+          />
+        )}
       </div>
-    </MarkdownDelegateProvider>
+      {linkMenu !== null && (
+        <GroupLinkMenu
+          linkMenu={linkMenu}
+          room={room}
+          remoteProxySessionId={remoteProxySessionId}
+          canOpenFiles={canOpenFiles}
+          hideLocalFileActions={effectiveHideLocalFileActions}
+          onOpenFile={onOpenFile}
+          onClose={closeLinkMenu}
+          onPreviewImage={setPreviewImage}
+          onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
+          onOpenExternalLink={openExternalLink}
+          onCopyText={copyText}
+          t={t}
+        />
+      )}
+    </>
   );
 }

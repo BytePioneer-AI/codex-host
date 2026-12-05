@@ -2906,7 +2906,10 @@ export class ChSessions {
           "Opening Host files requires a local session.",
         );
       }
-      if (this.fileWorkspaceRoot(request.sessionId) === undefined) {
+      const workspaceRoot =
+        this.fileWorkspaceRoot(request.sessionId) ??
+        (await this.ensureLocalWorkspaceRoot(request.sessionId));
+      if (workspaceRoot === undefined) {
         throw new RpcError(
           "session/open-unavailable",
           "Opening Host files requires a known local session.",

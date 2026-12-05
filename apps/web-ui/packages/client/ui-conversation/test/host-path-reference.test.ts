@@ -35,6 +35,9 @@ describe("host path references", () => {
     expect(posix?.label).toBe("a\\b");
     expect(serializeHostPathReference(posix!.ref)).toBe("a\\b (`/tmp/a\\b/`)");
     expect(hostPathReferenceInsert("C:\\work\\app", "folder", undefined)?.label).toBe("app");
+    const trailing = hostPathReferenceInsert("/tmp/report\\", "folder", undefined);
+    expect(trailing?.label).toBe("report\\");
+    expect(serializeHostPathReference(trailing!.ref)).toBe("report\\ (`/tmp/report\\/`)");
     expect(hostPathReferenceInsert("C:\\work\\app\\", "folder", undefined)?.ref).toBe(
       "C:\\work\\app/",
     );

@@ -752,12 +752,16 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               const lookups: { file: File; entry: FileSystemDirectoryEntry }[] = [];
               const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
               const resolution = ctx.get("droppedFolderResolution");
+              let tooMany = false;
               for (const file of files) {
                 const directory = directories.has(file);
                 const path = bridge?.pathFor(file) ?? "";
                 if (directory && path === "") {
-                  if (lookups.length >= MAX_DROPPED_FOLDERS)
-                    return t("attachment.folderTooMany", { count: MAX_DROPPED_FOLDERS });
+                  // Extra folders are refused, but the rest of the batch still lands.
+                  if (lookups.length >= MAX_DROPPED_FOLDERS) {
+                    tooMany = true;
+                    continue;
+                  }
                   const entry = directories.get(file);
                   if (resolution === undefined || entry === undefined)
                     return t(
@@ -792,8 +796,13 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                   return error instanceof Error ? error.message : String(error);
                 }
               }
-              if (lookups.length === 0 || resolution === undefined) return null;
-              return resolveDroppedFolders(sessionId, lookups, resolution);
+              const limitNotice = tooMany
+                ? t("attachment.folderTooMany", { count: MAX_DROPPED_FOLDERS })
+                : null;
+              if (lookups.length === 0 || resolution === undefined) return limitNotice;
+              return resolveDroppedFolders(sessionId, lookups, resolution).then((problem) =>
+                problem === undefined ? undefined : (problem ?? limitNotice),
+              );
             },
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);

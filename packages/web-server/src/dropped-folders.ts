@@ -33,8 +33,21 @@ const SCAN_MAX_DIRECTORIES = 10_000;
 const MTIME_TOLERANCE_MS = 2_000;
 /** Concurrent resolutions across all browsers; each may start an index query and directory reads. */
 const MAX_CONCURRENT = 2;
-/** Home subtrees the fallback scan skips. */
-const SCAN_SKIP = new Set(["node_modules", "Library", "AppData", "$RECYCLE.BIN"]);
+/**
+ * Home subtrees the fallback scan deliberately leaves out: dependency, cache,
+ * trash, VCS and application-data trees nobody drags a folder from. Other
+ * hidden folders are scanned like any other.
+ */
+const SCAN_SKIP = new Set([
+  "node_modules",
+  "Library",
+  "AppData",
+  "$RECYCLE.BIN",
+  ".Trash",
+  ".git",
+  ".cache",
+  ".npm",
+]);
 /** Path segments that never hold a folder a user drags in. */
 const NOISE_SEGMENTS = new Set(["node_modules", ".Trash", ".git", "$RECYCLE.BIN"]);
 /** System metadata files browsers may or may not list; ignored when counting entries. */
@@ -63,6 +76,12 @@ interface Match {
 }
 
 const nfc = (value: string): string => value.normalize("NFC");
+
+/** Whether a filesystem error means the path does not exist or is not a folder. */
+function isAbsent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
 
 /**
  * Resolve one dropped folder description to a local path.
@@ -156,8 +175,9 @@ async function verify(path: string, folder: Folder): Promise<Match | "unverifiab
   let directory;
   try {
     directory = await opendir(path);
-  } catch {
-    return undefined;
+  } catch (error: unknown) {
+    // Gone or not a folder is a mismatch; permission or I/O failures leave it unknown.
+    return isAbsent(error) ? undefined : "unverifiable";
   }
   const present = new Set<string>();
   let counted = 0;
@@ -169,7 +189,7 @@ async function verify(path: string, folder: Folder): Promise<Match | "unverifiab
       if (!METADATA_ENTRIES.has(name)) counted += 1;
     }
   } catch {
-    return undefined;
+    return "unverifiable";
   }
   if (!folder.children.every((child) => present.has(child))) return undefined;
   const reported = folder.children.filter((child) => !METADATA_ENTRIES.has(child)).length;
@@ -177,8 +197,8 @@ async function verify(path: string, folder: Folder): Promise<Match | "unverifiab
   let mtimeMs: number;
   try {
     mtimeMs = (await lstat(path)).mtimeMs;
-  } catch {
-    return undefined;
+  } catch (error: unknown) {
+    return isAbsent(error) ? undefined : "unverifiable";
   }
   return {
     path,
@@ -235,6 +255,7 @@ async function scanHome(
   const deadline = Date.now() + SCAN_BUDGET_MS;
   const found: string[] = [];
   let queued = 0;
+  let complete = true;
   let level = [home];
   for (let depth = 0; depth < SCAN_MAX_DEPTH && level.length > 0; depth++) {
     const next: string[] = [];
@@ -243,7 +264,9 @@ async function scanHome(
       let entries;
       try {
         entries = await readdir(dir, { withFileTypes: true });
-      } catch {
+      } catch (error: unknown) {
+        // An unreadable subtree may hold the dropped folder; keep collecting but stay undecided.
+        if (!isAbsent(error)) complete = false;
         continue;
       }
       for (const entry of entries) {
@@ -251,7 +274,7 @@ async function scanHome(
         if (!entry.isDirectory()) continue;
         const path = join(dir, entry.name);
         if (nfc(entry.name) === name) found.push(path);
-        if (entry.name.startsWith(".") || SCAN_SKIP.has(entry.name)) continue;
+        if (SCAN_SKIP.has(entry.name)) continue;
         if (++queued > SCAN_MAX_DIRECTORIES) return { found, complete: false };
         next.push(path);
       }
@@ -259,7 +282,7 @@ async function scanHome(
     level = next;
   }
   // Folders left below the depth bound were never reached, so the scan is complete only if none remain.
-  return { found, complete: level.length === 0 };
+  return { found, complete: complete && level.length === 0 };
 }
 
 const platformSearch: DroppedFolderSearch = {

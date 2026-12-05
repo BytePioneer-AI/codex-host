@@ -477,7 +477,8 @@ export const InputBar = memo(function InputBar({
             // undefined: the draft was sent or replaced meanwhile; nothing landed.
             if (message === undefined || shownSessionRef.current !== dropSession) return;
             if (message !== null) showToast(message);
-            else setIntakeFocusSeq((seq) => seq + 1);
+            // In a split view, refocus only while this pane still holds focus.
+            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
           },
           (error: unknown) => {
             if (shownSessionRef.current !== dropSession) return;

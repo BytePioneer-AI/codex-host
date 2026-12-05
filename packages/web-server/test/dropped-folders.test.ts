@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -155,11 +155,14 @@ it("stays undecided when the search could not reach every candidate", async (t) 
   // A candidate too large to read could be the dropped one, so a sampled match elsewhere does not win.
   await tree(home, { "other/Assets": ["f0", "f1"] });
   await mkdir(join(home, "big/Assets"), { recursive: true });
-  await Promise.all(
-    Array.from({ length: 4097 }, (_, index) =>
-      writeFile(join(home, "big/Assets", `f${String(index)}`), ""),
-    ),
-  );
+  // Batches keep the fixture under low open-file limits.
+  for (let start = 0; start < 4097; start += 256) {
+    await Promise.all(
+      Array.from({ length: Math.min(256, 4097 - start) }, (_, offset) =>
+        writeFile(join(home, "big/Assets", `f${String(start + offset)}`), ""),
+      ),
+    );
+  }
   const sampled = await resolveDroppedFolder(
     { name: "Assets", children: ["f0", "f1"], complete: false },
     signal,
@@ -172,6 +175,80 @@ it("stays undecided when the search could not reach every candidate", async (t) 
     },
   );
   assert.equal(sampled.status, "ambiguous");
+});
+
+it("stays undecided when candidates past the cap or unreadable folders were not checked", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "dropped-folders-"));
+  t.after(async () => {
+    await chmod(join(home, "locked"), 0o755).catch(() => undefined);
+    await chmod(join(home, "scan/projects"), 0o755).catch(() => undefined);
+    await rm(home, { recursive: true, force: true });
+  });
+  const signal = new AbortController().signal;
+  const want = { name: "Same", children: ["x.txt"], complete: true };
+  // Index: the first 64 candidates do not match and the 65th does, but it is never checked.
+  const indexed: string[] = [];
+  for (let index = 0; index < 65; index++) {
+    await tree(home, { [`idx-${String(index)}/Same`]: [index === 64 ? "x.txt" : "y.txt"] });
+    indexed.push(join(home, `idx-${String(index)}/Same`));
+  }
+  assert.deepEqual(
+    await resolveDroppedFolder(want, signal, {
+      home: () => join(home, "none"),
+      index: async () => ({ paths: indexed, complete: true }),
+    }),
+    { status: "ambiguous", candidates: [] },
+  );
+  // No index: the home scan finds more same-named folders than can be checked.
+  const scanned = join(home, "scan");
+  for (let index = 0; index < 70; index++)
+    await tree(scanned, { [`s-${String(index)}/Same`]: [index === 69 ? "x.txt" : "y.txt"] });
+  const capped = await resolveDroppedFolder(want, signal, {
+    home: () => scanned,
+    index: async () => undefined,
+  });
+  assert.equal(capped.status, "ambiguous");
+  // Permission bits do not restrict root or Windows; the remaining checks need them.
+  const permissions = process.platform !== "win32" && process.getuid?.() !== 0;
+  // An unreadable candidate may be the dropped folder, so another match does not win.
+  if (permissions) {
+    await tree(home, { "locked/Notes": ["a.md"], "open/Notes": ["a.md"] });
+    await chmod(join(home, "locked/Notes"), 0o000);
+    const locked = await resolveDroppedFolder(
+      { name: "Notes", children: ["a.md"], complete: true },
+      signal,
+      {
+        home: () => join(home, "none"),
+        index: async () => ({
+          paths: [join(home, "locked/Notes"), join(home, "open/Notes")],
+          complete: true,
+        }),
+      },
+    );
+    await chmod(join(home, "locked/Notes"), 0o755);
+    assert.equal(locked.status, "ambiguous");
+  }
+  // Hidden folders are scanned.
+  const hidden = join(home, "hidden");
+  await tree(hidden, { "Downloads/Notes": ["a.md"], ".local/projects/Notes": ["a.md"] });
+  const dotted = await resolveDroppedFolder(
+    { name: "Notes", children: ["a.md"], complete: true },
+    signal,
+    { home: () => hidden, index: async () => undefined },
+  );
+  assert.equal(dotted.status, "ambiguous");
+  // An unreadable subtree leaves the scan undecided.
+  if (permissions) {
+    await tree(scanned, { "Downloads/Solo": ["a.md"], "projects/Solo": ["a.md"] });
+    await chmod(join(scanned, "projects"), 0o000);
+    const unreadable = await resolveDroppedFolder(
+      { name: "Solo", children: ["a.md"], complete: true },
+      signal,
+      { home: () => scanned, index: async () => undefined },
+    );
+    await chmod(join(scanned, "projects"), 0o755);
+    assert.equal(unreadable.status, "ambiguous");
+  }
 });
 
 it("answers only browsers on the Host and rejects malformed descriptions", async () => {

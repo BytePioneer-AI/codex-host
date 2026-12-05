@@ -418,3 +418,29 @@ it("XML-escapes leader display names in first-wake rules and mid-room <leader_mo
     { seq: 1, from: "user", senderType: "user", content: "real message" },
   ]);
 });
+
+it("explains in context guidance when the current group leader is muted without inflating roster budget", () => {
+  const lead = groupMember("lead", {
+    displayName: "Architect",
+    status: "muted",
+    lastRosterVersion: 0,
+  });
+  const worker = groupMember("worker", { displayName: "Worker", lastRosterVersion: 0 });
+  const room = groupRoom([lead, worker], { leaderMemberId: lead.memberId });
+  const messages = [groupMessage(room.roomId, 1, "check status")];
+
+  const firstWake = packGroupContext(room, worker, messages);
+  expect(firstWake).toContain('<member name="Architect" leader="true" muted="true"/>');
+  expect(firstWake).toContain(
+    "Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.",
+  );
+
+  const midRoom = packGroupContext(
+    { ...room, rosterVersion: 2 },
+    { ...worker, lastRosterVersion: 1 },
+    messages,
+  );
+  expect(midRoom).toContain(
+    "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.</leader_mode>",
+  );
+});

@@ -68,6 +68,7 @@ export interface RemoteGroupPeer {
   readonly memberSidebarVisibility?: boolean | undefined;
   readonly sharedMemory?: boolean | undefined;
   readonly leaderMode?: boolean | undefined;
+  readonly sharedMemoryMaxBytes?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -126,6 +127,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
       ...(peer.leaderMode === true ? { leaderMode: true } : {}),
+      ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
     },
   };
 }
@@ -284,6 +286,16 @@ export class WebGroups {
         throw new RpcError(
           "groups/unsupported",
           "Remote peer does not support leader mode; update the remote host.",
+        );
+      }
+      if (
+        peer !== undefined &&
+        parsed.memoryMaxBytes !== undefined &&
+        peer.sharedMemoryMaxBytes !== true
+      ) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support configurable shared room memory limits; update the remote host.",
         );
       }
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {

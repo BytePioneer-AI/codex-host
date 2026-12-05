@@ -17,6 +17,7 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUP_MEMORY_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
@@ -1661,6 +1662,80 @@ it("rolls back shared room memory file and version when saving room metadata fai
   expect(v2.memoryVersion).toBe(2);
 });
 
+it("enforces configurable per-room memoryMaxBytes on create, update, and memory writes", async () => {
+  const { fixture, call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    memoryMaxBytes: 8_192,
+  });
+  expect(created.memoryMaxBytes).toBe(8_192);
+
+  // Room created with 8 KiB accepts 6 KiB immediately.
+  const sixKb = "m".repeat(6_144);
+  const v1 = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId: created.roomId,
+      content: sixKb,
+      expectedVersion: 0,
+    }),
+  );
+  expect(v1.memoryVersion).toBe(1);
+  expect(v1.content).toBe(sixKb);
+
+  // A room using default limit rejects > 4 KiB until raised via GROUPS_UPDATE_METHOD.
+  const defaultRoom = await create([{ kind: "harness", harnessId: "pi", handle: "b" }]);
+  expect(defaultRoom.memoryMaxBytes).toBeUndefined();
+
+  const rejectedDefault = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: defaultRoom.roomId,
+    content: "x".repeat(GROUP_MEMORY_MAX_BYTES + 1),
+  });
+  expect("error" in rejectedDefault).toBe(true);
+  if ("error" in rejectedDefault) {
+    expect(rejectedDefault.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+  }
+
+  const raised = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: defaultRoom.roomId, memoryMaxBytes: 16_384 }),
+  );
+  expect(raised.room.memoryMaxBytes).toBe(16_384);
+
+  const tenKb = "k".repeat(10_240);
+  const savedTenKb = groupsUpdateMemoryResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMORY_METHOD, {
+      roomId: defaultRoom.roomId,
+      content: tenKb,
+      expectedVersion: 0,
+    }),
+  );
+  expect(savedTenKb.memoryVersion).toBe(1);
+  expect(savedTenKb.content).toBe(tenKb);
+
+  // Resetting back to default (4 KiB) omits redundant memoryMaxBytes on disk, keeps existing
+  // memory readable, and blocks new oversized writes.
+  const reset = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: defaultRoom.roomId,
+      memoryMaxBytes: GROUP_MEMORY_MAX_BYTES,
+    }),
+  );
+  expect(reset.room.memoryMaxBytes).toBeUndefined();
+
+  const stillReadable = groupsReadMemoryResultSchema.parse(
+    await call(GROUPS_READ_MEMORY_METHOD, { roomId: defaultRoom.roomId }),
+  );
+  expect(stillReadable.content).toBe(tenKb);
+
+  const rejectedAfterReset = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMORY_METHOD, {
+    roomId: defaultRoom.roomId,
+    content: "y".repeat(GROUP_MEMORY_MAX_BYTES + 1),
+    expectedVersion: 1,
+  });
+  expect("error" in rejectedAfterReset).toBe(true);
+  if ("error" in rejectedAfterReset) {
+    expect(rejectedAfterReset.error.message).toContain(`${GROUP_MEMORY_MAX_BYTES} UTF-8 bytes`);
+  }
+});
+
 it("isolates post-compaction memory re-injection per (roomId, threadId) across shared threads", async () => {
   const { fixture, call, create, post, read, started, answer } = await setup();
   const roomA = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
@@ -2700,13 +2775,68 @@ it("enforces optional leader mode: leader dispatches teammates, non-leaders can 
   if (!qaSnap.ok) throw new Error(qaSnap.error.message);
   expect(qaSnap.value.turns[1]?.input[0]?.text).toContain("<leader_mode>Leader mode is now off:");
 
-  // 6. Setting a leader later clears leaderClearedRosterVersion, and removing that member records it again.
+  // 6. Muted members cannot be newly assigned as leader.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "muted",
+  });
+  await expect(
+    call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  ).rejects.toThrow(/muted/i);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "active",
+  });
+
+  // 7. Setting an active leader later clears leaderClearedRosterVersion, muting the current leader
+  // prevents auto-wakes to the muted leader while preserving message posting, and removing the
+  // leader records leaderClearedRosterVersion again.
   const promoted = groupsUpdateResultSchema.parse(
     await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
   );
   expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
   expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
   expect(promoted.room.leaderClearedRosterVersion).toBeUndefined();
+
+  const afterMuteLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId,
+      memberId: eng!.memberId,
+      status: "muted",
+    }),
+  );
+  expect(afterMuteLeader.room.leaderMemberId).toBe(eng!.memberId);
+
+  const qaHumanWakeMuted = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} report while leader is muted`,
+  );
+  expect(qaHumanWakeMuted.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+  const engTurnCountBefore = (await readTurns(1)).length;
+  const leadTurnCountBefore = (await readTurns(0)).length;
+  await answer(
+    qaTurn3,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("Lead", lead!.memberId)} report posted while leader muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("report posted while leader muted"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Neither muted leader Eng nor peer Lead should be woken, and QA received the muted-leader guidance.
+  expect((await readTurns(1)).length).toBe(engTurnCountBefore);
+  expect((await readTurns(0)).length).toBe(leadTurnCountBefore);
+  expect((await readTurns(2)).at(-1)?.input[0]?.text).toContain(
+    "Leader mode: Eng is the group leader (muted).",
+  );
 
   const afterRemove = groupsUpdateResultSchema.parse(
     await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),

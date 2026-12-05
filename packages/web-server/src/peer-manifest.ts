@@ -62,6 +62,7 @@ export interface PeerEndpointOptions {
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
   groupLeaderMode?: boolean;
+  groupSharedMemoryMaxBytes?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
 }
@@ -88,6 +89,7 @@ export async function peerEndpoint(
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
+      ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,

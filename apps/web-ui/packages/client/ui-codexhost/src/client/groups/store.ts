@@ -227,6 +227,7 @@ export class GroupStore {
   private leaderErrorCounter = 0;
   private readonly leaderErrorRawByRoom = new Map<string, unknown>();
   private readonly notifiedLeaderErrorSeqByRoom = new Map<string, number>();
+  private readonly deletedRoomIds = new Set<string>();
   private readonly leaderQueue: LatestLeaderQueue = createLatestLeaderQueue({
     onStateChange: (roomId, state) => {
       this.syncRoomLeaderQueueState(roomId, state);
@@ -452,6 +453,7 @@ export class GroupStore {
 
   async createRoom(params: GroupsCreateParams): Promise<GroupRoom> {
     const { room } = await groupsApi.create(params);
+    this.deletedRoomIds.delete(room.roomId);
     this.upsertRoom(room);
     this.store.update((draft) => {
       draft.createModalOpen = false;
@@ -476,7 +478,10 @@ export class GroupStore {
     const savedLeaderId =
       this.store.getSnapshot().rooms.find((item) => item.roomId === roomId)?.leaderMemberId ?? null;
     this.leaderQueue.select(roomId, leaderMemberId, savedLeaderId, async (nextLeaderId) => {
-      await this.updateRoom({ roomId, leaderMemberId: nextLeaderId });
+      const { room } = await groupsApi.update({ roomId, leaderMemberId: nextLeaderId });
+      if (this.deletedRoomIds.has(roomId)) return;
+      if (!this.store.getSnapshot().rooms.some((item) => item.roomId === roomId)) return;
+      this.upsertRoom(room);
     });
   }
 
@@ -905,6 +910,7 @@ export class GroupStore {
   }
 
   private removeRoomLocal(roomId: string): void {
+    this.deletedRoomIds.add(roomId);
     this.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);
     this.notifiedLeaderErrorSeqByRoom.delete(roomId);

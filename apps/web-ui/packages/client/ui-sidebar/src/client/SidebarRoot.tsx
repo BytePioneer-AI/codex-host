@@ -16,7 +16,15 @@
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   FishLogo,
@@ -35,6 +43,7 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
+import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -78,12 +87,14 @@ type PanelRowProps = Pick<SidebarPanelMetadata, "id" | "label"> &
   PropsRenderSlots<"sidebar.panellist">;
 
 function PanelNavigationRow({
+  entryId,
   label,
   wide,
   active,
   icon,
   onClick,
 }: {
+  entryId: string;
   label: string;
   wide: boolean;
   active?: boolean;
@@ -95,6 +106,7 @@ function PanelNavigationRow({
       <button
         type="button"
         className={clsx(css.panelRow, active && css.panelActive)}
+        data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
         onClick={onClick}
@@ -113,6 +125,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
   const active = usePanelInfo((info) => info.activePanelId === id);
   return (
     <PanelNavigationRow
+      entryId={id}
       label={label}
       wide={wide}
       active={active}
@@ -133,14 +146,37 @@ export function SidebarRoot({
   startSession,
   toggleSidebar,
   selectPanel,
+  toggleHiddenEntry,
   usePanels,
+  usePrimaryActions,
+  useHiddenEntries,
   useShortcuts,
   usePanelInfo,
   t,
   renderSlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels((snapshot) => snapshot);
+  const primaryActions = usePrimaryActions((snapshot) => snapshot);
+  const hiddenEntries = useHiddenEntries((snapshot) => snapshot);
+  const navigationEntries = [...panels, ...primaryActions];
+  const visiblePanels = panels.filter(({ id }) => !hiddenEntries.has(id));
+  const visiblePrimaryActions = primaryActions.filter(({ id }) => !hiddenEntries.has(id));
+  const hasVisibleNavEntries = visiblePanels.length > 0 || visiblePrimaryActions.length > 0;
   const phoneSidebar = usePhoneSidebar();
+  const [contextMenuPoint, setContextMenuPoint] = useState<DOMRect | null>(null);
+  const closeContextMenu = useCallback((): void => {
+    setContextMenuPoint(null);
+  }, []);
+  const handleNavContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (phoneSidebar !== null || navigationEntries.length === 0) return;
+    event.preventDefault();
+    setContextMenuPoint(new DOMRect(event.clientX, event.clientY, 0, 0));
+  };
+  useEffect(() => {
+    if (phoneSidebar !== null && contextMenuPoint !== null) {
+      setContextMenuPoint(null);
+    }
+  }, [phoneSidebar, contextMenuPoint]);
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "sidebar.left.toggle"));
   const newShortcut = useShortcuts((rows) => rows.find((row) => row.id === "session.new"));
   const toggleLabel = collapsed ? t("toggle.open") : t("toggle.collapse");
@@ -354,7 +390,13 @@ export function SidebarRoot({
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
-      <div className={clsx(css.newSessionRow, wide && !panelsExpanded && css.newSessionRowCompact)}>
+      <div
+        className={clsx(
+          css.newSessionRow,
+          wide && (!panelsExpanded || !hasVisibleNavEntries) && css.newSessionRowCompact,
+        )}
+        onContextMenu={handleNavContextMenu}
+      >
         <Tooltip
           label={t("session.new.label")}
           shortcutKeys={newShortcut?.keys}
@@ -425,8 +467,12 @@ export function SidebarRoot({
       </div>
 
       {(!wide || panelsExpanded) && (
-        <nav className={css.panelList} aria-label={t("panels.label")}>
-          {panels.map(({ id, label }) => (
+        <nav
+          className={css.panelList}
+          aria-label={t("panels.label")}
+          onContextMenu={handleNavContextMenu}
+        >
+          {visiblePanels.map(({ id, label }) => (
             <PanelRow
               key={id}
               id={id}
@@ -437,20 +483,37 @@ export function SidebarRoot({
               renderSlot={renderSlot}
             />
           ))}
-          {renderSlot("sidebar.primary.action", {
-            size: wide ? 16 : 18,
-            renderAction: ({ label, icon, onClick, active }) => (
-              <PanelNavigationRow
-                label={label}
-                icon={icon}
-                onClick={onClick}
-                active={active}
-                wide={wide}
-              />
-            ),
-          })}
+          {visiblePrimaryActions.map(({ id }) => (
+            <Fragment key={id}>
+              {renderSlot(
+                "sidebar.primary.action",
+                {
+                  size: wide ? 16 : 18,
+                  renderAction: ({ label, icon, onClick, active }) => (
+                    <PanelNavigationRow
+                      entryId={id}
+                      label={label}
+                      icon={icon}
+                      onClick={onClick}
+                      active={active}
+                      wide={wide}
+                    />
+                  ),
+                },
+                { only: id },
+              )}
+            </Fragment>
+          ))}
         </nav>
       )}
+      <NavigationVisibilityContextMenu
+        point={phoneSidebar === null ? contextMenuPoint : null}
+        entries={navigationEntries}
+        hidden={hiddenEntries}
+        onToggle={toggleHiddenEntry}
+        onClose={closeContextMenu}
+        heading={t("panels.customizeHeading")}
+      />
 
       {/* The browsing region fills the column between the controls and the
           foot in both states; its rail icon column rides the same slot. */}

@@ -235,6 +235,8 @@ export const en = {
     "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
   "editor.worktreeAutoInitChecking":
     "Checking Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
+  "editor.worktreeAutoInitCheckFailed":
+    "Could not verify Git status: if this folder has no Git repository or commits yet, Git will be auto-initialized with an empty initial commit without touching existing files.",
   "editor.worktreeAutoInitNoGit":
     "This folder is not a Git repository yet: Git will be auto-initialized with an empty initial commit without touching existing files.",
   "editor.worktreeAutoInitNoCommits":
@@ -531,6 +533,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
     "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
   "editor.worktreeAutoInitChecking":
     "正在检测目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
+  "editor.worktreeAutoInitCheckFailed":
+    "暂未能确认目录 Git 状态：若当前目录尚无 Git 仓库或整个仓库暂无提交，开启独立 Worktree 时将自动初始化并创建空初始提交（不修改或提交已有文件）。",
   "editor.worktreeAutoInitNoGit":
     "当前文件夹尚无 Git 仓库：将自动初始化并创建空初始提交（不修改或提交已有文件）。",
   "editor.worktreeAutoInitNoCommits":

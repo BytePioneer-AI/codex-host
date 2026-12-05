@@ -210,7 +210,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     },
     {
       method: GROUPS_INSPECT_CWD_METHOD,
-      args: { cwd: "/tmp/project" },
+      args: { cwd: "/tmp/project", roomId: ROOM_ID },
       writes: false,
     },
   ];

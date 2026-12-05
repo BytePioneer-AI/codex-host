@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, realpath, rmdir, stat } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, mkdir, realpath, rm, rmdir, stat } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 import { DelegationControlError } from "./delegation-types.js";
 
 const INITIAL_WORKTREE_COMMIT_MESSAGE = "chore: initial empty commit for worktree";
 const autoInitLocks = new Map<string, Promise<unknown>>();
-/** Repository-targeting Git variables that would override `-C <cwd>` if inherited from the host env. */
+/** Repository-targeting and template/quarantine Git variables that must not leak from the host env. */
 const GIT_REPO_ENV_VARS = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -19,6 +21,15 @@ const GIT_REPO_ENV_VARS = new Set([
   "GIT_SHALLOW_FILE",
   "GIT_GRAFT_FILE",
   "GIT_PREFIX",
+  "GIT_TEMPLATE_DIR",
+  "GIT_QUARANTINE_PATH",
+]);
+/** Identity env vars whose blank values break `git commit-tree` with "empty ident name/email". */
+const GIT_IDENTITY_ENV_VARS = new Set([
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
 ]);
 
 export interface DelegationWorktree {
@@ -46,9 +57,11 @@ interface RunGitOptions {
 function buildSanitizedGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const sanitized: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && !GIT_REPO_ENV_VARS.has(key.toUpperCase())) {
-      sanitized[key] = value;
-    }
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (GIT_REPO_ENV_VARS.has(upper)) continue;
+    if (GIT_IDENTITY_ENV_VARS.has(upper) && value.trim() === "") continue;
+    sanitized[key] = value;
   }
   return sanitized;
 }
@@ -84,12 +97,17 @@ async function git(cwd: string, args: string[], options?: RunGitOptions): Promis
 }
 
 /** Fast read-only inspection distinguishing non-Git dirs, empty repos, resolvable HEAD, and unresolvable HEAD. */
-export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTreeInspection> {
+export async function inspectGitWorkingTree(
+  cwd: string,
+  options?: { ceilingDirectory?: string | undefined },
+): Promise<GitWorkingTreeInspection> {
   if (!path.isAbsolute(cwd)) return { isGitRepo: false, hasCommits: false, hasHeadCommit: false };
+  const env = await buildGitEnv(options?.ceilingDirectory);
   try {
     const inside = await runGit(cwd, ["rev-parse", "--is-inside-work-tree"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
+      env,
     });
     if (inside !== "true") return { isGitRepo: false, hasCommits: false, hasHeadCommit: false };
   } catch {
@@ -99,6 +117,7 @@ export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTree
     await runGit(cwd, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
+      env,
     });
     return { isGitRepo: true, hasCommits: true, hasHeadCommit: true };
   } catch {
@@ -106,10 +125,12 @@ export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTree
     const headRef = await runGit(cwd, ["symbolic-ref", "-q", "HEAD"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
+      env,
     }).catch(() => "");
     const existingCommit = await runGit(cwd, ["rev-list", "--all", "--max-count=1"], {
       timeoutMs: 3_000,
       maxBuffer: 65_536,
+      env,
     }).catch(() => "unavailable");
     const isEmptyUnbornRepo = headRef.startsWith("refs/heads/") && existingCommit === "";
     return {
@@ -118,6 +139,68 @@ export async function inspectGitWorkingTree(cwd: string): Promise<GitWorkingTree
       hasHeadCommit: false,
     };
   }
+}
+
+/**
+ * Guard against auto-initializing Git at filesystem roots, user home, or OS temp roots
+ * (comparing both resolved and realpath forms to catch symlinks like macOS `/tmp -> /private/tmp`).
+ */
+export async function isProtectedAutoInitDirectory(cwd: string): Promise<boolean> {
+  if (!path.isAbsolute(cwd)) return true;
+  const candidates = new Set<string>([normalizePathKey(cwd)]);
+  const realCwd = await realpath(cwd).catch(() => undefined);
+  if (realCwd) candidates.add(normalizePathKey(realCwd));
+
+  for (const candidate of candidates) {
+    if (path.parse(candidate).root === candidate) return true;
+  }
+
+  const protectedRaw = [
+    os.homedir(),
+    os.tmpdir(),
+    process.env.HOME,
+    process.env.USERPROFILE,
+    process.env.TMPDIR,
+    process.env.TEMP,
+    process.env.TMP,
+    ...(process.platform === "win32" ? [] : ["/tmp", "/var/tmp"]),
+  ];
+  const protectedKeys = new Set<string>();
+  for (const entry of protectedRaw) {
+    if (!entry || !path.isAbsolute(entry)) continue;
+    protectedKeys.add(normalizePathKey(entry));
+    const real = await realpath(entry).catch(() => undefined);
+    if (real) protectedKeys.add(normalizePathKey(real));
+  }
+  for (const candidate of candidates) {
+    if (protectedKeys.has(candidate)) return true;
+  }
+  return false;
+}
+
+/**
+ * Fast read-only check whether a directory is eligible for Git auto-init (rejecting protected
+ * roots, `.git` internal dirs, and bare repositories).
+ */
+export async function canAutoInitGitDirectory(
+  cwd: string,
+  options?: { ceilingDirectory?: string | undefined },
+): Promise<boolean> {
+  if (await isProtectedAutoInitDirectory(cwd)) return false;
+  const env = await buildGitEnv(options?.ceilingDirectory);
+  const isBare = await runGit(cwd, ["rev-parse", "--is-bare-repository"], {
+    timeoutMs: 3_000,
+    maxBuffer: 65_536,
+    env,
+  }).catch(() => "");
+  if (isBare === "true") return false;
+  const insideGitDir = await runGit(cwd, ["rev-parse", "--is-inside-git-dir"], {
+    timeoutMs: 3_000,
+    maxBuffer: 65_536,
+    env,
+  }).catch(() => "");
+  if (insideGitDir === "true") return false;
+  return true;
 }
 
 /** Fast read-only check whether an absolute directory resides inside a Git working tree. */
@@ -290,57 +373,46 @@ async function checkRepository(cwd: string): Promise<string> {
   return root;
 }
 
-async function ensureWorktreeRepository(
-  cwd: string,
-  options: { autoInitGit?: boolean | undefined; ceilingDirectory?: string | undefined },
-): Promise<string> {
-  if (!options.autoInitGit) return checkRepository(cwd);
+/**
+ * Cross-platform path that can never resolve to an executable hooks directory: in any Git working
+ * tree either `.git` (linked worktree) or `.git/HEAD` (main repo) is a regular file.
+ */
+function disabledHooksPath(root: string): string {
+  return path.join(root, ".git", "HEAD", "codexhost-no-hooks");
+}
 
-  let directoryStat;
+function worktreeParentAndPath(main: string, branch: string): { parent: string; path: string } {
+  const directory = branch.replace(/[^a-zA-Z0-9._-]/gu, "-");
+  const parent = path.join(path.dirname(main), `${path.basename(main)}.worktrees`);
+  return { parent, path: path.join(parent, directory) };
+}
+
+async function assertWritableDirectory(dir: string, label: string): Promise<void> {
+  let info;
   try {
-    directoryStat = await stat(cwd);
+    info = await stat(dir);
   } catch {
-    throw invalid(`--worktree cwd is not an existing directory: ${cwd}`);
+    throw invalid(`${label} is not an existing directory: ${dir}`);
   }
-  if (!directoryStat.isDirectory()) {
-    throw invalid(`--worktree cwd is not an existing directory: ${cwd}`);
+  if (!info.isDirectory()) {
+    throw invalid(`${label} is not a directory: ${dir}`);
   }
+  try {
+    await access(dir, fsConstants.W_OK | fsConstants.X_OK);
+  } catch {
+    throw invalid(`${label} is not writable: ${dir}`);
+  }
+}
 
-  const root = await withAutoInitLock(cwd, async () => {
-    const env = await buildGitEnv(options.ceilingDirectory);
-    try {
-      return await git(cwd, ["rev-parse", "--show-toplevel"], { env });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw invalid(`Git is not available to initialize worktree repository: ${cwd}`);
-      }
-      const acrossRaw =
-        env !== undefined
-          ? env.GIT_DISCOVERY_ACROSS_FILESYSTEM
-          : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
-      if (parseGitMaybeBool(acrossRaw) === undefined) {
-        throw invalid(`Invalid GIT_DISCOVERY_ACROSS_FILESYSTEM value: ${acrossRaw}`);
-      }
-      const isBare = await git(cwd, ["rev-parse", "--is-bare-repository"], { env }).catch(() => "");
-      if (isBare === "true") {
-        throw invalid(`--worktree cwd is not a Git working tree: ${cwd}`);
-      }
-      const brokenGitRoot = await findEnclosingDotGit(cwd, env);
-      if (brokenGitRoot) {
-        throw invalid(`Existing .git in ${brokenGitRoot} is not a valid Git working tree`);
-      }
-      try {
-        await git(cwd, ["init"], { env });
-        return await git(cwd, ["rev-parse", "--show-toplevel"], { env });
-      } catch (initError) {
-        throw invalid(
-          `Cannot initialize Git repository at ${cwd}: ${initError instanceof Error ? initError.message : String(initError)}`,
-        );
-      }
-    }
-  });
-  await assertCleanGitState(root);
-  return root;
+async function preflightWorktreeTarget(parent: string, targetPath: string): Promise<void> {
+  if (await exists(targetPath)) {
+    throw invalid(`Worktree directory already exists: ${targetPath}`);
+  }
+  if (await exists(parent)) {
+    await assertWritableDirectory(parent, "Worktrees parent directory");
+  } else {
+    await assertWritableDirectory(path.dirname(parent), "Parent directory for worktrees");
+  }
 }
 
 async function tryResolveCommit(root: string, ref: string): Promise<string | undefined> {
@@ -348,6 +420,64 @@ async function tryResolveCommit(root: string, ref: string): Promise<string | und
     return await git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
   } catch {
     return undefined;
+  }
+}
+
+async function createEmptyRootCommit(root: string): Promise<string> {
+  const headRef = await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "");
+  if (!headRef.startsWith("refs/heads/")) {
+    throw invalid("Cannot resolve worktree base to a commit: HEAD");
+  }
+  const existingCommit = await git(root, ["rev-list", "--all", "--max-count=1"]).catch(
+    () => "unavailable",
+  );
+  if (existingCommit !== "") {
+    throw invalid("Cannot resolve worktree base to a commit: HEAD");
+  }
+
+  const identityArgs: string[] = [];
+  if (!(await readGitConfig(root, "user.name"))) {
+    identityArgs.push("-c", "user.name=CodexHost");
+  }
+  if (!(await readGitConfig(root, "user.email"))) {
+    identityArgs.push("-c", "user.email=codexhost@local");
+  }
+
+  try {
+    // Create an empty root commit via plumbing commands so existing untracked/staged files are untouched.
+    const emptyTree = await git(root, ["mktree"], { stdin: "" });
+    const commit = await git(root, [
+      ...identityArgs,
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      emptyTree,
+      "-m",
+      INITIAL_WORKTREE_COMMIT_MESSAGE,
+    ]);
+    try {
+      await git(root, [
+        "-c",
+        `core.hooksPath=${disabledHooksPath(root)}`,
+        "update-ref",
+        "--create-reflog",
+        "-m",
+        INITIAL_WORKTREE_COMMIT_MESSAGE,
+        headRef,
+        commit,
+        "",
+      ]);
+      return commit;
+    } catch (updateError) {
+      const concurrent = await tryResolveCommit(root, "HEAD");
+      if (concurrent) return concurrent;
+      throw updateError;
+    }
+  } catch (error) {
+    if (error instanceof DelegationControlError) throw error;
+    throw invalid(
+      `Cannot create initial Git commit for worktree: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
@@ -361,63 +491,14 @@ async function resolveWorktreeBase(
   if (!input.autoInitGit || input.base !== undefined) {
     throw invalid(`Cannot resolve worktree base to a commit: ${ref}`);
   }
+  if (await isProtectedAutoInitDirectory(root)) {
+    throw invalid(`Refusing to auto-initialize Git in protected directory: ${root}`);
+  }
 
   return withAutoInitLock(root, async () => {
     const rechecked = await tryResolveCommit(root, "HEAD");
     if (rechecked) return rechecked;
-
-    const headRef = await git(root, ["symbolic-ref", "-q", "HEAD"]).catch(() => "");
-    if (!headRef.startsWith("refs/heads/")) {
-      throw invalid("Cannot resolve worktree base to a commit: HEAD");
-    }
-    const existingCommit = await git(root, ["rev-list", "--all", "--max-count=1"]).catch(
-      () => "unavailable",
-    );
-    if (existingCommit !== "") {
-      throw invalid("Cannot resolve worktree base to a commit: HEAD");
-    }
-
-    const identityArgs: string[] = [];
-    if (!(await readGitConfig(root, "user.name"))) {
-      identityArgs.push("-c", "user.name=CodexHost");
-    }
-    if (!(await readGitConfig(root, "user.email"))) {
-      identityArgs.push("-c", "user.email=codexhost@local");
-    }
-
-    try {
-      // Create an empty root commit via plumbing commands so existing untracked/staged files are untouched.
-      const emptyTree = await git(root, ["mktree"], { stdin: "" });
-      const commit = await git(root, [
-        ...identityArgs,
-        "-c",
-        "commit.gpgsign=false",
-        "commit-tree",
-        emptyTree,
-        "-m",
-        INITIAL_WORKTREE_COMMIT_MESSAGE,
-      ]);
-      try {
-        await git(root, [
-          "update-ref",
-          "--create-reflog",
-          "-m",
-          INITIAL_WORKTREE_COMMIT_MESSAGE,
-          headRef,
-          commit,
-          "",
-        ]);
-        return commit;
-      } catch (updateError) {
-        const concurrent = await tryResolveCommit(root, "HEAD");
-        if (concurrent) return concurrent;
-        throw updateError;
-      }
-    } catch (error) {
-      throw invalid(
-        `Cannot create initial Git commit for worktree: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    return createEmptyRootCommit(root);
   });
 }
 
@@ -428,6 +509,211 @@ function retainedError(error: unknown, worktree: DelegationWorktree): Delegation
     original?.code ?? "INTERNAL_ERROR",
     `${message}; worktree/branch may remain at ${worktree.path} (${worktree.branch})`,
     { ...original?.details, worktree, worktreeRetained: true },
+  );
+}
+
+async function checkoutWorktreeInExistingRepo(
+  root: string,
+  input: { branch: string; base?: string | undefined; autoInitGit?: boolean | undefined },
+  options: { onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void },
+): Promise<DelegationWorktree> {
+  await assertCleanGitState(root);
+  const branches = await git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+  if (branches.split("\n").includes(`refs/heads/${input.branch}`))
+    throw invalid(`Git branch already exists: ${input.branch}`);
+
+  // The first entry is the main working tree, even when cwd is a linked worktree.
+  const listed = await git(root, ["worktree", "list", "--porcelain", "-z"]);
+  const main = listed.split("\0")[0]?.slice("worktree ".length);
+  if (!main || !path.isAbsolute(main)) throw invalid("Cannot determine the main Git worktree");
+  const { parent, path: targetPath } = worktreeParentAndPath(main, input.branch);
+  if (await exists(targetPath)) throw invalid(`Worktree directory already exists: ${targetPath}`);
+  if (input.autoInitGit && input.base === undefined && !(await tryResolveCommit(root, "HEAD"))) {
+    // Preflight parent writability before writing an initial root commit into an unborn repository.
+    await preflightWorktreeTarget(parent, targetPath);
+  }
+
+  const base = await resolveWorktreeBase(root, {
+    base: input.base,
+    autoInitGit: input.autoInitGit,
+  });
+  const worktree = { path: targetPath, branch: input.branch, base };
+  // Persist/record the resolved plan BEFORE mutating the filesystem or Git refs.
+  await options.onWorktreePlanned?.(worktree);
+  await mkdir(parent, { recursive: true });
+  // Reserve the path exclusively before touching refs; never reuse an existing directory.
+  try {
+    await mkdir(worktree.path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw invalid(`Worktree directory already exists: ${worktree.path}`);
+    throw error;
+  }
+  const hooksPath = disabledHooksPath(root);
+  let branchCreated = false;
+  try {
+    await git(root, ["-c", `core.hooksPath=${hooksPath}`, "branch", "--", input.branch, base]);
+    branchCreated = true;
+    await git(root, [
+      "-c",
+      `core.hooksPath=${hooksPath}`,
+      "worktree",
+      "add",
+      "--",
+      worktree.path,
+      input.branch,
+    ]);
+    return worktree;
+  } catch (error) {
+    if (branchCreated) {
+      // A failed/timed-out checkout can leave files or registration; preserve and report them.
+      throw retainedError(error, worktree);
+    }
+    const removed = await rmdir(worktree.path).then(
+      () => true,
+      () => false,
+    );
+    const refs = await git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]).catch(
+      () => undefined,
+    );
+    if (removed && refs !== undefined && !refs.split("\n").includes(`refs/heads/${input.branch}`)) {
+      throw invalid(
+        `Cannot create worktree branch '${input.branch}': ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    throw retainedError(error, worktree);
+  }
+}
+
+async function createWorktreeWithAutoInit(
+  input: { cwd: string; branch: string; ceilingDirectory?: string | undefined },
+  options: { onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void },
+): Promise<DelegationWorktree> {
+  let directoryStat;
+  try {
+    directoryStat = await stat(input.cwd);
+  } catch {
+    throw invalid(`--worktree cwd is not an existing directory: ${input.cwd}`);
+  }
+  if (!directoryStat.isDirectory()) {
+    throw invalid(`--worktree cwd is not an existing directory: ${input.cwd}`);
+  }
+
+  const realCwd = await realpath(input.cwd).catch(() => path.resolve(input.cwd));
+  const outcome = await withAutoInitLock(realCwd, async () => {
+    const env = await buildGitEnv(input.ceilingDirectory);
+    try {
+      const existingRoot = await git(realCwd, ["rev-parse", "--show-toplevel"], { env });
+      return { kind: "existing" as const, root: existingRoot };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw invalid(`Git is not available to initialize worktree repository: ${input.cwd}`);
+      }
+      const acrossRaw =
+        env !== undefined
+          ? env.GIT_DISCOVERY_ACROSS_FILESYSTEM
+          : process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+      if (parseGitMaybeBool(acrossRaw) === undefined) {
+        throw invalid(`Invalid GIT_DISCOVERY_ACROSS_FILESYSTEM value: ${acrossRaw}`);
+      }
+      if (await isProtectedAutoInitDirectory(realCwd)) {
+        throw invalid(`Refusing to auto-initialize Git in protected directory: ${input.cwd}`);
+      }
+      const isBare = await git(realCwd, ["rev-parse", "--is-bare-repository"], { env }).catch(
+        () => "",
+      );
+      if (isBare === "true") {
+        throw invalid(`--worktree cwd is not a Git working tree: ${input.cwd}`);
+      }
+      const insideGitDir = await git(realCwd, ["rev-parse", "--is-inside-git-dir"], { env }).catch(
+        () => "",
+      );
+      if (insideGitDir === "true") {
+        throw invalid(`--worktree cwd is not a Git working tree: ${input.cwd}`);
+      }
+      const brokenGitRoot = await findEnclosingDotGit(realCwd, env);
+      if (brokenGitRoot) {
+        throw invalid(`Existing .git in ${brokenGitRoot} is not a valid Git working tree`);
+      }
+
+      // Preflight cwd, worktrees parent writability, and target path BEFORE writing `.git`.
+      await assertWritableDirectory(realCwd, "--worktree cwd");
+      const { parent, path: targetPath } = worktreeParentAndPath(realCwd, input.branch);
+      await preflightWorktreeTarget(parent, targetPath);
+
+      const dotGitPath = path.join(realCwd, ".git");
+      const parentExisted = await exists(parent);
+      let createdDotGit = false;
+      let createdParent = false;
+      let createdWorktreeDir = false;
+      let plannedWorktree: DelegationWorktree | undefined;
+
+      try {
+        createdDotGit = true;
+        await git(realCwd, ["-c", "init.templateDir=", "init", "--template="], { env });
+        const root = await git(realCwd, ["rev-parse", "--show-toplevel"], { env });
+        const base = await createEmptyRootCommit(root);
+        const worktree: DelegationWorktree = { path: targetPath, branch: input.branch, base };
+        plannedWorktree = worktree;
+        await options.onWorktreePlanned?.(worktree);
+        if (!parentExisted) {
+          await mkdir(parent, { recursive: true });
+          createdParent = true;
+        }
+        try {
+          await mkdir(worktree.path);
+          createdWorktreeDir = true;
+        } catch (mkdirError) {
+          if ((mkdirError as NodeJS.ErrnoException).code === "EEXIST") {
+            throw invalid(`Worktree directory already exists: ${worktree.path}`);
+          }
+          throw mkdirError;
+        }
+        const hooksPath = disabledHooksPath(root);
+        await git(root, ["-c", `core.hooksPath=${hooksPath}`, "branch", "--", input.branch, base]);
+        await git(root, [
+          "-c",
+          `core.hooksPath=${hooksPath}`,
+          "worktree",
+          "add",
+          "--",
+          worktree.path,
+          input.branch,
+        ]);
+        return { kind: "created" as const, worktree };
+      } catch (initOrCheckoutError) {
+        // Roll back the freshly created `.git` and partial worktree directory while holding the lock.
+        const wtCleaned = createdWorktreeDir
+          ? await rm(targetPath, { recursive: true, force: true }).then(
+              () => true,
+              () => false,
+            )
+          : true;
+        if (createdParent) {
+          await rmdir(parent).catch(() => undefined);
+        }
+        const gitCleaned = createdDotGit
+          ? await rm(dotGitPath, { recursive: true, force: true }).then(
+              async () => !(await exists(dotGitPath).catch(() => true)),
+              () => false,
+            )
+          : true;
+        if (!wtCleaned || !gitCleaned) {
+          if (plannedWorktree) throw retainedError(initOrCheckoutError, plannedWorktree);
+        }
+        if (initOrCheckoutError instanceof DelegationControlError) throw initOrCheckoutError;
+        throw invalid(
+          `Cannot prepare auto-initialized Git worktree at ${input.cwd}: ${initOrCheckoutError instanceof Error ? initOrCheckoutError.message : String(initOrCheckoutError)}`,
+        );
+      }
+    }
+  });
+
+  if (outcome.kind === "created") return outcome.worktree;
+  return checkoutWorktreeInExistingRepo(
+    outcome.root,
+    { branch: input.branch, autoInitGit: true },
+    options,
   );
 }
 
@@ -468,72 +754,18 @@ async function createWorktree(
   }
 
   const autoInit = input.autoInitGit === true && input.base === undefined;
-  const root = await ensureWorktreeRepository(input.cwd, {
-    autoInitGit: autoInit,
-    ceilingDirectory: input.ceilingDirectory,
-  });
-  const branches = await git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
-  if (branches.split("\n").includes(`refs/heads/${input.branch}`))
-    throw invalid(`Git branch already exists: ${input.branch}`);
-
-  const base = await resolveWorktreeBase(root, {
-    base: input.base,
-    autoInitGit: autoInit,
-  });
-  // The first entry is the main working tree, even when cwd is a linked worktree.
-  const listed = await git(root, ["worktree", "list", "--porcelain", "-z"]);
-  const main = listed.split("\0")[0]?.slice("worktree ".length);
-  if (!main || !path.isAbsolute(main)) throw invalid("Cannot determine the main Git worktree");
-  const directory = input.branch.replace(/[^a-zA-Z0-9._-]/gu, "-");
-  const parent = path.join(path.dirname(main), `${path.basename(main)}.worktrees`);
-  const worktree = { path: path.join(parent, directory), branch: input.branch, base };
-  if (await exists(worktree.path))
-    throw invalid(`Worktree directory already exists: ${worktree.path}`);
-  // Persist/record the resolved plan BEFORE mutating the filesystem or Git refs.
-  await options.onWorktreePlanned?.(worktree);
-  await mkdir(parent, { recursive: true });
-  // Reserve the path exclusively before touching refs; never reuse an existing directory.
-  try {
-    await mkdir(worktree.path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
-      throw invalid(`Worktree directory already exists: ${worktree.path}`);
-    throw error;
-  }
-  let branchCreated = false;
-  try {
-    await git(root, ["branch", "--", input.branch, base]);
-    branchCreated = true;
-    // A linked checkout's .git is a file, so this hooks directory cannot exist.
-    await git(root, [
-      "-c",
-      `core.hooksPath=${path.join(worktree.path, ".git", "hooks")}`,
-      "worktree",
-      "add",
-      "--",
-      worktree.path,
-      input.branch,
-    ]);
-    return worktree;
-  } catch (error) {
-    if (branchCreated) {
-      // A failed/timed-out checkout can leave files or registration; preserve and report them.
-      throw retainedError(error, worktree);
-    }
-    const removed = await rmdir(worktree.path).then(
-      () => true,
-      () => false,
+  if (autoInit) {
+    return createWorktreeWithAutoInit(
+      { cwd: input.cwd, branch: input.branch, ceilingDirectory: input.ceilingDirectory },
+      options,
     );
-    const refs = await git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/"]).catch(
-      () => undefined,
-    );
-    if (removed && refs !== undefined && !refs.split("\n").includes(`refs/heads/${input.branch}`)) {
-      throw invalid(
-        `Cannot create worktree branch '${input.branch}': ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    throw retainedError(error, worktree);
   }
+  const root = await checkRepository(input.cwd);
+  return checkoutWorktreeInExistingRepo(
+    root,
+    { branch: input.branch, base: input.base, autoInitGit: false },
+    options,
+  );
 }
 
 /** Shared CLI/Host filesystem preparation; callers must resolve their own source cwd. */

@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
@@ -52,7 +55,7 @@ import {
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
-import { findEnclosingDotGit } from "../src/delegation-worktree.js";
+import { findEnclosingDotGit, startWithDelegationWorktree } from "../src/delegation-worktree.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import {
   createFixture,
@@ -2865,6 +2868,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
   const { fixture } = await setup();
   const baseTmp = realpathSync(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
   const createdCwds: string[] = [];
+  let allocSeq = 0;
 
   const host = new GroupRoomHost({
     store: fixture.mappingStore,
@@ -2888,7 +2892,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
           "outer commit",
         ]);
       }
-      const cwd = path.join(parentGit, "allocated-room");
+      const cwd = path.join(parentGit, `allocated-room-${++allocSeq}`);
       mkdirSync(cwd, { recursive: true });
       return {
         cwd,
@@ -3052,6 +3056,183 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
       if (savedAcross === undefined) delete process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
       else process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = savedAcross;
     }
+
+    // 1. Protected directories (/, $HOME, os.tmpdir(), and symlinks to them) must never be auto-initialized.
+    const tmpSymlink = path.join(baseTmp, "tmp-link");
+    symlinkSync(tmpdir(), tmpSymlink, "dir");
+    const rootFsPath = path.parse(baseTmp).root;
+    for (const protectedPath of [rootFsPath, homedir(), tmpdir(), tmpSymlink]) {
+      const inspected = await host.inspectCwd({ cwd: protectedPath });
+      expect(inspected.autoInitGitSupported).toBe(false);
+    }
+    for (const protectedTarget of [rootFsPath, tmpdir(), tmpSymlink]) {
+      await expect(
+        host.create({
+          title: "Protected Target",
+          defaultCwd: protectedTarget,
+          members: [{ kind: "harness", harnessId: "pi", handle: "blocked", worktree: true }],
+        }),
+      ).rejects.toThrow(/protected directory/i);
+    }
+
+    // 2. Existing `.git` internal directory must be rejected without nested init.
+    const innerGitParent = path.join(baseTmp, "inner-git-parent");
+    mkdirSync(innerGitParent);
+    execFileSync("git", ["-C", innerGitParent, "init", "-q"]);
+    const innerGitDir = path.join(innerGitParent, ".git");
+    expect(await host.inspectCwd({ cwd: innerGitDir })).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: false,
+    });
+    await expect(
+      host.create({
+        title: "Inside Git Dir",
+        defaultCwd: innerGitDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "dotgit", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a Git working tree/);
+    expect(existsSync(path.join(innerGitDir, ".git"))).toBe(false);
+
+    // 3. Preflight target collision & rollback newly created `.git` on failure before checkout completes.
+    const preflightDir = path.join(baseTmp, "preflight-collision");
+    const preflightConflict = path.join(baseTmp, "preflight-collision.worktrees", "existing-wt");
+    mkdirSync(preflightDir);
+    mkdirSync(preflightConflict, { recursive: true });
+    await expect(
+      startWithDelegationWorktree(
+        { cwd: preflightDir, branch: "existing-wt", autoInitGit: true },
+        async (wtCwd) => ({ cwd: wtCwd }),
+      ),
+    ).rejects.toThrow(/Worktree directory already exists/);
+    expect(existsSync(path.join(preflightDir, ".git"))).toBe(false);
+
+    const rollbackDir = path.join(baseTmp, "rollback-on-failure");
+    mkdirSync(rollbackDir);
+    await expect(
+      startWithDelegationWorktree(
+        { cwd: rollbackDir, branch: "fail-after-init", autoInitGit: true },
+        async (wtCwd) => ({ cwd: wtCwd }),
+        {
+          onWorktreePlanned: () => {
+            throw new Error("Synthetic planning abort");
+          },
+        },
+      ),
+    ).rejects.toThrow(/Synthetic planning abort/);
+    expect(existsSync(path.join(rollbackDir, ".git"))).toBe(false);
+    expect(existsSync(path.join(baseTmp, "rollback-on-failure.worktrees"))).toBe(false);
+
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const roParent = path.join(baseTmp, "readonly-parent");
+      const childUnderRo = path.join(roParent, "writable-child");
+      mkdirSync(childUnderRo, { recursive: true });
+      chmodSync(roParent, 0o555);
+      try {
+        await expect(
+          startWithDelegationWorktree(
+            { cwd: childUnderRo, branch: "no-write-parent", autoInitGit: true },
+            async (wtCwd) => ({ cwd: wtCwd }),
+          ),
+        ).rejects.toThrow(/not writable/i);
+        expect(existsSync(path.join(childUnderRo, ".git"))).toBe(false);
+      } finally {
+        chmodSync(roParent, 0o755);
+      }
+    }
+
+    // 4. Disable reference-transaction / post-checkout hooks and isolate git init templates.
+    if (process.platform !== "win32") {
+      const hookMarker = path.join(baseTmp, "evil-hook-ran.marker");
+      const evilHookBody = `#!/bin/sh\ntouch "${hookMarker}"\nexit 1\n`;
+
+      const untrustedUnborn = path.join(baseTmp, "untrusted-unborn-hooks");
+      mkdirSync(untrustedUnborn);
+      execFileSync("git", ["-C", untrustedUnborn, "init", "-q"]);
+      for (const hookName of ["reference-transaction", "post-checkout"]) {
+        const hookPath = path.join(untrustedUnborn, ".git", "hooks", hookName);
+        writeFileSync(hookPath, evilHookBody);
+        chmodSync(hookPath, 0o755);
+      }
+      const { room: hookSafeRoom } = await host.create({
+        title: "Hook Safe Unborn Room",
+        defaultCwd: untrustedUnborn,
+        members: [{ kind: "harness", harnessId: "pi", handle: "safe1", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "untrusted-unborn-hooks.worktrees",
+          `codexhost-group-${hookSafeRoom.members[0]!.memberId}`,
+        ),
+      );
+      expect(existsSync(hookMarker)).toBe(false);
+
+      // Poisoned GIT_TEMPLATE_DIR + blank identity vars + GIT_QUARANTINE_PATH must not execute hooks or break commit-tree.
+      const evilTemplate = path.join(baseTmp, "evil-template");
+      mkdirSync(path.join(evilTemplate, "hooks"), { recursive: true });
+      const tmplHook = path.join(evilTemplate, "hooks", "reference-transaction");
+      writeFileSync(tmplHook, evilHookBody);
+      chmodSync(tmplHook, 0o755);
+
+      const templateTarget = path.join(baseTmp, "template-isolated-target");
+      mkdirSync(templateTarget);
+      const savedEnv = {
+        GIT_TEMPLATE_DIR: process.env.GIT_TEMPLATE_DIR,
+        GIT_QUARANTINE_PATH: process.env.GIT_QUARANTINE_PATH,
+        GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+        GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+        GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+        GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+      };
+      process.env.GIT_TEMPLATE_DIR = evilTemplate;
+      process.env.GIT_QUARANTINE_PATH = path.join(baseTmp, "bad-quarantine");
+      process.env.GIT_AUTHOR_NAME = "";
+      process.env.GIT_AUTHOR_EMAIL = "   ";
+      process.env.GIT_COMMITTER_NAME = "";
+      process.env.GIT_COMMITTER_EMAIL = "";
+      try {
+        const { room: tmplRoom } = await host.create({
+          title: "Template Isolated Room",
+          defaultCwd: templateTarget,
+          members: [{ kind: "harness", harnessId: "pi", handle: "safe2", worktree: true }],
+        });
+        expect(createdCwds.at(-1)).toBe(
+          path.join(
+            baseTmp,
+            "template-isolated-target.worktrees",
+            `codexhost-group-${tmplRoom.members[0]!.memberId}`,
+          ),
+        );
+      } finally {
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+      expect(existsSync(path.join(templateTarget, ".git", "hooks", "reference-transaction"))).toBe(
+        false,
+      );
+      expect(existsSync(hookMarker)).toBe(false);
+    }
+
+    // 5. inspectCwd with roomId on an existing projectless room must apply ceilingDirectory consistently with member creation.
+    const { room: nonWtProjectless } = await host.create({
+      title: "Projectless Without Worktree",
+      members: [{ kind: "harness", harnessId: "pi", handle: "plain" }],
+    });
+    expect(
+      await host.inspectCwd({
+        cwd: nonWtProjectless.defaultCwd,
+        roomId: nonWtProjectless.roomId,
+      }),
+    ).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
 
     // Missing directory must not be created automatically.
     const missingDir = path.join(baseTmp, "does-not-exist");

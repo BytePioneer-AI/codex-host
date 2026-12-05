@@ -764,6 +764,8 @@ export function GroupEditorModal({
         return { text: t("editor.worktreeAutoInitProjectless"), warning: false };
       case "checking":
         return { text: t("editor.worktreeAutoInitChecking"), warning: false };
+      case "check-failed":
+        return { text: t("editor.worktreeAutoInitCheckFailed"), warning: false };
       case "no-git":
         return { text: t("editor.worktreeAutoInitNoGit"), warning: false };
       case "no-commits":

@@ -300,8 +300,21 @@ describe("resolveGroupEditorWorktreeState", () => {
       }),
     ).toEqual({ canUseWorktree: true, noticeKind: "projectless" });
 
-    // Inspection pending or failed on local cwd still warns about potential auto-init
-    for (const status of ["loading", "error", "idle"] as const) {
+    // Inspection loading vs failed/idle on local cwd distinguish active checking from failed verification
+    expect(
+      resolveGroupEditorWorktreeState({
+        effectiveCwd: "/tmp/local-dir",
+        hasWorktreeMember: true,
+        inspection: {
+          status: "loading",
+          isGitRepo: false,
+          hasCommits: false,
+          hasHeadCommit: false,
+          autoInitGitSupported: true,
+        },
+      }),
+    ).toEqual({ canUseWorktree: true, noticeKind: "checking" });
+    for (const status of ["error", "idle"] as const) {
       expect(
         resolveGroupEditorWorktreeState({
           effectiveCwd: "/tmp/local-dir",
@@ -314,7 +327,7 @@ describe("resolveGroupEditorWorktreeState", () => {
             autoInitGitSupported: true,
           },
         }),
-      ).toEqual({ canUseWorktree: true, noticeKind: "checking" });
+      ).toEqual({ canUseWorktree: true, noticeKind: "check-failed" });
     }
 
     // Non-Git directory

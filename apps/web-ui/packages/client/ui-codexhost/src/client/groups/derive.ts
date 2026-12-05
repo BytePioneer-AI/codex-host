@@ -233,7 +233,7 @@ export interface GroupEditorCwdInspection {
 }
 
 export type GroupEditorWorktreeNoticeKind =
-  "projectless" | "checking" | "no-git" | "no-commits" | "head-unresolved" | null;
+  "projectless" | "checking" | "check-failed" | "no-git" | "no-commits" | "head-unresolved" | null;
 
 export interface GroupEditorWorktreeState {
   readonly canUseWorktree: boolean;
@@ -262,10 +262,16 @@ export function resolveGroupEditorWorktreeState(input: {
       noticeKind: inspection.autoInitGitSupported ? "projectless" : null,
     };
   }
-  if (inspection.status !== "ready") {
+  if (inspection.status === "loading") {
     return {
       canUseWorktree,
       noticeKind: inspection.autoInitGitSupported ? "checking" : null,
+    };
+  }
+  if (inspection.status !== "ready") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "check-failed" : null,
     };
   }
   if (!inspection.isGitRepo) {

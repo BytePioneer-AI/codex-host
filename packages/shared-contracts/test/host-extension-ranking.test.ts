@@ -100,7 +100,7 @@ describe("isHostExtensionCompatibleWithHost", () => {
 });
 
 describe("selectFeaturedHostExtensions", () => {
-  it("filters incompatible featured items by host without capping explicit featured entries at 3", () => {
+  it("preserves all explicit featured items across hosts without capping at 3", () => {
     const entries = [
       makeEntry({
         id: "feat-desktop-only",
@@ -123,20 +123,22 @@ describe("selectFeaturedHostExtensions", () => {
       makeEntry({ id: "feat-4", featured: true, featuredOrder: 4 }),
     ];
 
-    expect(
-      selectFeaturedHostExtensions(entries, { host: "web", nowMs: NOW_MS }).map((e) => e.id),
-    ).toEqual(["feat-1", "feat-2", "feat-3", "feat-4"]);
-
-    expect(
-      selectFeaturedHostExtensions(entries, { host: "desktop", nowMs: NOW_MS }).map((e) => e.id),
-    ).toEqual([
+    const expectedIds = [
       "feat-desktop-only",
       "feat-desktop-theme-page",
       "feat-1",
       "feat-2",
       "feat-3",
       "feat-4",
-    ]);
+    ];
+
+    expect(
+      selectFeaturedHostExtensions(entries, { host: "web", nowMs: NOW_MS }).map((e) => e.id),
+    ).toEqual(expectedIds);
+
+    expect(
+      selectFeaturedHostExtensions(entries, { host: "desktop", nowMs: NOW_MS }).map((e) => e.id),
+    ).toEqual(expectedIds);
   });
 
   it("caps fallback featured entries to limit when no explicit featured entry exists", () => {

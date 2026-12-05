@@ -50,7 +50,6 @@ import {
   hasHostCatalogUpdate,
   hostDescription,
   hostDisplayName,
-  isHostExtensionCompatibleWithHost,
   isHostToggleBlocked,
   itemCapabilities,
   itemTargets,
@@ -737,10 +736,7 @@ export function WebExtensionsSection({
       };
     }
     const hasExplicitFeatured = filteredMarket.some((entry) => entry.featured === true);
-    const webCompatibleCount = filteredMarket.filter((entry) =>
-      isHostExtensionCompatibleWithHost(entry, "web"),
-    ).length;
-    if (!hasExplicitFeatured && webCompatibleCount <= 3) {
+    if (!hasExplicitFeatured && filteredMarket.length <= 3) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
         communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {

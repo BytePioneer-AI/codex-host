@@ -689,6 +689,8 @@ export interface HarnessSession {
   readonly initialUsage: HostUsage | null;
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly commands?: HarnessCommandCapability;
+  /** True after a failed first startup has released its native resources. Reset on retry. */
+  readonly failedStartupReleased?: boolean;
 
   /**
    * Fresh capabilities for transports whose synchronous property is only an open-time snapshot.

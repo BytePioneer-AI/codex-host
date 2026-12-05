@@ -13,6 +13,7 @@ import {
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
 import { CodexTurnProjector, type ProjectableHostEvent } from "@codexhost/protocol-core";
 import {
+  LOADED_SESSIONS_METHOD,
   THREAD_QUESTION_RESPOND_METHOD,
   THREAD_QUESTIONS_LIST_METHOD,
   hostItemIdSchema,
@@ -24,6 +25,7 @@ import {
   createFixture,
   method,
   requestId,
+  startExternalThread,
   stopFixture,
   turnEvent,
   writeRequest,
@@ -67,7 +69,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
     return;
   }
   if (request.method === 'initialize') return result(request.id, {protocolVersion:1,agentCapabilities:{}});
-  if (request.method === 'session/new') return result(request.id, {sessionId,configOptions:[]});
+  if (request.method === 'session/new') {
+    if (require('node:fs').existsSync(require('node:path').join(__dirname, 'stall-create'))) return;
+    return result(request.id, {sessionId,configOptions:[]});
+  }
   if (request.method === 'session/close') return result(request.id, {});
   if (request.method === 'session/cancel') return result(request.id, {stopReason:'cancelled'});
   if (request.method === 'session/set_config_option') {
@@ -355,6 +360,69 @@ describe("real Adapter output through the real Turn projector", () => {
 });
 
 describe("real Adapter inside the real Host", () => {
+  it("omits a stopped first startup from loaded sessions and keeps its Thread retryable", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "antigravity-startup-"));
+    const command = await fakeAcp(root);
+    const stallCreate = path.join(root, "stall-create");
+    await writeFile(stallCreate, "");
+    const adapter = new AntigravityAdapter({
+      createTransport: (options) =>
+        new AntigravityAcpTransport({ ...options, command, commandTimeoutMs: 2000 }),
+    });
+    resources.push({ adapter, root });
+    const fixture = createFixture({
+      environment: { ...process.env, HOME: root, USERPROFILE: root },
+      additionalAdapters: new Map([[adapter.harnessId, adapter]]),
+    });
+    try {
+      const threadId = await startExternalThread(fixture, "codexhost/antigravity-native", 1, {
+        cwd: root,
+      });
+      let nextId = 2;
+      const request = async (method: string, params: JsonObject) => {
+        const id = nextId++;
+        writeRequest(fixture.desktopInput, { id, method, params });
+        const response = await fixture.collector.waitFor((message) => requestId(message, id));
+        expect(response).not.toHaveProperty("error");
+        return response.result;
+      };
+      const turn = async () => {
+        const result = await request("turn/start", {
+          threadId,
+          input: [{ type: "text", text: "next" }],
+        });
+        const {
+          turn: { id },
+        } = result as { turn: { id: string } };
+        return fixture.collector.waitFor(
+          (message) => turnEvent(message, "turn/completed", id),
+          8000,
+        );
+      };
+      expect(await request(LOADED_SESSIONS_METHOD, {})).toMatchObject([{ threadId }]);
+      expect(await turn()).toMatchObject({ params: { turn: { status: "failed" } } });
+      expect(await request(LOADED_SESSIONS_METHOD, {})).toEqual([]);
+      expect(await request("thread/turns/list", { threadId, itemsView: "full" })).toMatchObject({
+        data: [
+          {
+            status: "failed",
+            items: expect.arrayContaining([
+              expect.objectContaining({
+                type: "userMessage",
+                content: [expect.objectContaining({ text: "next" })],
+              }),
+            ]),
+          },
+        ],
+      });
+      await rm(stallCreate);
+      expect(await turn()).toMatchObject({ params: { turn: { status: "completed" } } });
+      expect(await request(LOADED_SESSIONS_METHOD, {})).toMatchObject([{ threadId }]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("keeps the previous Turn's question across completion and a successor Turn", async () => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), "antigravity-host-"));
     const command = await fakeAcp(workspace);

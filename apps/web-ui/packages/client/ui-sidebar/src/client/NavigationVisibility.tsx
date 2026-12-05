@@ -139,13 +139,17 @@ export function NavigationVisibilityContextMenu({
       if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) {
         return;
       }
+      const active = document.activeElement;
+      if (active instanceof Element && active.closest('[role="menu"]') !== null) {
+        focusReturnTarget?.focus({ preventScroll: true });
+      }
       onClose();
     };
     window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open, onClose]);
+  }, [open, onClose, focusReturnTarget]);
 
   // This menu is a portaled list with no anchor, so Menu never mounts rootRef
   // and its triggerRef stays empty. Remember the control that had focus, and

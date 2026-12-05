@@ -4,6 +4,7 @@ mod instance;
 mod launcher;
 mod navigation;
 mod notifications;
+mod preview_window;
 mod readiness;
 mod tray;
 mod visibility;
@@ -15,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, State, Theme, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
@@ -23,7 +24,10 @@ use url::Url;
 
 use instance::{Activation, Claim, PrimaryInstance};
 use launcher::{Launcher, Options, Surface};
-use navigation::{LOADING, Navigation, ONBOARDING, classify, embedded, open_browser};
+use navigation::{
+    LOADING, Navigation, NewWindowAction, ONBOARDING, classify, classify_new_window, embedded,
+    is_live_web_document, open_browser,
+};
 use notifications::{
     NotificationController, NotificationPermission, NotificationSendPayload,
     NotificationStatePayload,
@@ -100,6 +104,7 @@ struct Shell {
     view: Mutex<View>,
     ensure_web: Sender<()>,
     locale: String,
+    theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
@@ -115,9 +120,40 @@ fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
     match classify(url, view.last_login.as_ref()) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
-        Navigation::Web if !matches!(view.page, Page::Web) => Navigation::Block,
+        Navigation::Web | Navigation::WebPreviewResource if !matches!(view.page, Page::Web) => {
+            Navigation::Block
+        }
         decision => decision,
     }
+}
+
+/// If the main window's top-level frame ever navigates to a bare preview resource
+/// (for example via a same-frame media link or drag-drop), restore the live Web
+/// shell so the user can never be trapped on an unclosable full-window image.
+fn main_page_recovery_url(page: &Page, last_login: Option<&Url>, loaded_url: &Url) -> Option<Url> {
+    if !matches!(page, Page::Web) {
+        return None;
+    }
+    let login = last_login?;
+    if classify(loaded_url, Some(login)) == Navigation::WebPreviewResource {
+        Some(login.clone())
+    } else {
+        None
+    }
+}
+
+fn new_window_action_for(app: &AppHandle, url: &Url) -> (NewWindowAction, Option<Url>) {
+    let shell = app.state::<Shell>();
+    let view = shell.view.lock().unwrap();
+    let action = match classify_new_window(url, view.last_login.as_ref()) {
+        NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
+            if !matches!(view.page, Page::Web) =>
+        {
+            NewWindowAction::Deny
+        }
+        decision => decision,
+    };
+    (action, view.last_login.clone())
 }
 
 fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse {
@@ -433,7 +469,9 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        if !preview_window::has_open_preview_windows(app) {
+            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
     }
 }
 
@@ -676,8 +714,15 @@ fn parse_window_theme(theme: &str) -> Result<Option<Theme>, String> {
 }
 
 #[tauri::command]
-fn window_set_theme(window: tauri::WebviewWindow, theme: String) -> Result<(), String> {
+fn window_set_theme(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    theme: String,
+) -> Result<(), String> {
     let resolved = parse_window_theme(&theme)?;
+    if window.label() == MAIN {
+        *shell.theme.lock().unwrap() = resolved;
+    }
     window
         .set_theme(resolved)
         .map_err(|error| error.to_string())
@@ -787,7 +832,7 @@ fn authorize_web_command(
     let Some(login) = last_login else {
         return Err("Desktop shell commands require an authenticated Web origin".into());
     };
-    if current_url.origin() != login.origin() {
+    if !is_live_web_document(current_url, login) {
         return Err(
             "Desktop shell commands are restricted to the active CodexHost Web origin".into(),
         );
@@ -796,12 +841,18 @@ fn authorize_web_command(
 }
 
 fn require_live_web_window(window: &tauri::WebviewWindow, shell: &Shell) -> Result<(), String> {
+    if window.label() != MAIN {
+        return Err("Desktop shell commands are only available on the main window".into());
+    }
     let current_url = window.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
 }
 
 fn require_live_web_login_url(window: &tauri::WebviewWindow, shell: &Shell) -> Result<Url, String> {
+    if window.label() != MAIN {
+        return Err("Downloads are only available from the main window".into());
+    }
     let current_url = window.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
@@ -1091,6 +1142,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ensure_web,
             locale: locale.clone(),
+            theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
@@ -1129,6 +1181,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
+                #[cfg(target_os = "macos")]
+                if matches!(event, WindowEvent::Destroyed)
+                    && preview_window::is_preview_window_label(window.label())
+                {
+                    let app = window.app_handle();
+                    let main_visible = app
+                        .get_webview_window(MAIN)
+                        .is_some_and(|main| main.is_visible().unwrap_or(false));
+                    if !main_visible
+                        && !preview_window::has_other_preview_windows(app, window.label())
+                    {
+                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    }
+                }
                 return;
             }
             match event {
@@ -1180,6 +1246,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let app_handle = app.handle().clone();
             let popup_app = app_handle.clone();
             let navigation_app = app_handle.clone();
+            let page_load_app = app_handle.clone();
             let permission_app = app_handle.clone();
             let path = if onboarding { ONBOARDING } else { LOADING };
             let builder = WebviewWindowBuilder::new(
@@ -1211,27 +1278,57 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     permission_response(&view.page, kind)
                 })
                 .on_navigation(move |url| match navigation_for(&navigation_app, url) {
-                    Navigation::Embedded | Navigation::Web => true,
+                    Navigation::Embedded | Navigation::Web | Navigation::WebPreviewResource => true,
                     Navigation::Browser => {
                         open_browser(url);
                         false
                     }
                     Navigation::Block => false,
                 })
-                .on_new_window(move |url, _features| {
-                    match navigation_for(&popup_app, &url) {
-                        Navigation::Browser => open_browser(&url),
-                        Navigation::Web => {
+                .on_page_load(move |window, payload| {
+                    if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started)
+                    {
+                        return;
+                    }
+                    let recovery = {
+                        let shell = page_load_app.state::<Shell>();
+                        let view = shell.view.lock().unwrap();
+                        main_page_recovery_url(&view.page, view.last_login.as_ref(), payload.url())
+                    };
+                    if let Some(login) = recovery {
+                        let app = page_load_app.clone();
+                        let _ = page_load_app.run_on_main_thread(move || {
+                            navigate(&app, login);
+                        });
+                    }
+                })
+                .on_new_window(move |url, features| {
+                    let (action, login_url) = new_window_action_for(&popup_app, &url);
+                    match action {
+                        NewWindowAction::Browser => {
+                            open_browser(&url);
+                            NewWindowResponse::Deny
+                        }
+                        NewWindowAction::PreviewWindow => {
+                            let (locale, theme) = {
+                                let shell = popup_app.state::<Shell>();
+                                (shell.locale.clone(), *shell.theme.lock().unwrap())
+                            };
+                            preview_window::open(
+                                &popup_app, &url, features, login_url, &locale, theme,
+                            )
+                        }
+                        NewWindowAction::MainWeb => {
                             let app = popup_app.clone();
                             let _ = popup_app.run_on_main_thread(move || {
-                                if navigation_for(&app, &url) == Navigation::Web {
+                                if new_window_action_for(&app, &url).0 == NewWindowAction::MainWeb {
                                     navigate(&app, url);
                                 }
                             });
+                            NewWindowResponse::Deny
                         }
-                        Navigation::Embedded | Navigation::Block => (),
+                        NewWindowAction::Deny => NewWindowResponse::Deny,
                     }
-                    NewWindowResponse::Deny
                 })
                 .on_download(download::handler)
                 .build()?;
@@ -1346,8 +1443,8 @@ mod tests {
     use url::Url;
 
     use super::{
-        Page, Status, authorize_web_command, desktop_shell_user_agent, parse_window_theme,
-        permission_response,
+        Page, Status, authorize_web_command, desktop_shell_user_agent, main_page_recovery_url,
+        parse_window_theme, permission_response,
     };
 
     #[test]
@@ -1425,6 +1522,10 @@ mod tests {
         let localhost = Url::parse("http://localhost:4400/").unwrap();
         let embedded_page = Url::parse("tauri://localhost/loading.html").unwrap();
         let with_userinfo = Url::parse("http://user@127.0.0.1:4400/").unwrap();
+        let same_origin_blob =
+            Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        let same_origin_media =
+            Url::parse("http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fpreview.png").unwrap();
 
         assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin).is_ok());
         assert!(authorize_web_command(&Page::Onboarding, Some(&login), &same_origin).is_err());
@@ -1442,5 +1543,31 @@ mod tests {
         assert!(authorize_web_command(&Page::Web, Some(&login), &localhost).is_err());
         assert!(authorize_web_command(&Page::Web, Some(&login), &embedded_page).is_err());
         assert!(authorize_web_command(&Page::Web, Some(&login), &with_userinfo).is_err());
+        assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin_blob).is_err());
+        assert!(authorize_web_command(&Page::Web, Some(&login), &same_origin_media).is_err());
+    }
+
+    #[test]
+    fn restores_main_window_if_top_level_frame_lands_on_bare_preview_resource() {
+        let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        let spa = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
+        let blob =
+            Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
+        let api_image =
+            Url::parse("http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fdemo.png").unwrap();
+
+        assert_eq!(main_page_recovery_url(&Page::Web, Some(&login), &spa), None);
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &blob),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &api_image),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), &blob),
+            None
+        );
     }
 }

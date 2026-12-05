@@ -1188,6 +1188,26 @@ export const en = {
   "shellZoom.shortcut.zoomIn": "Zoom in",
   "shellZoom.shortcut.zoomOut": "Zoom out",
   "shellZoom.shortcut.reset": "Reset zoom",
+
+  "opsStrip.title": "Account quotas and CLI updates",
+  "opsStrip.quotasAria": "Show account quota breakdown",
+  "opsStrip.popoverTitle": "Account quotas",
+  "opsStrip.refresh": "Refresh status",
+  "opsStrip.manageAccounts": "Accounts",
+  "opsStrip.balance": "Balance",
+  "opsStrip.orbDragHint": "Drag vertically along edge",
+  "opsStrip.orbHide": "Hide orb",
+  "opsStrip.cliTooltip": "{count} CLI updates · {detail}",
+  "opsStrip.cliUpdatesAria": "{count} CLI updates available: {detail}",
+  "opsStrip.cliSectionTitle": "CLI updates ({count})",
+  "opsStrip.manageUpdates": "Update agents",
+  "opsStrip.cliMute": "Don't remind",
+  "opsStrip.pref.orbTitle": "Account quota orb",
+  "opsStrip.pref.orbDescription":
+    "Show a half-tucked floating quota orb on the right edge of the window.",
+  "opsStrip.pref.cliTitle": "CLI update reminders",
+  "opsStrip.pref.cliDescription":
+    "Show a subtle indicator next to Settings when Harness CLI updates are available.",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -2296,4 +2316,22 @@ export const zh: Record<ImportLocaleKey, string> = {
   "shellZoom.shortcut.zoomIn": "放大界面",
   "shellZoom.shortcut.zoomOut": "缩小界面",
   "shellZoom.shortcut.reset": "重置缩放",
+
+  "opsStrip.title": "账号额度与 CLI 更新",
+  "opsStrip.quotasAria": "查看账号额度详情",
+  "opsStrip.popoverTitle": "账号额度",
+  "opsStrip.refresh": "刷新状态",
+  "opsStrip.manageAccounts": "管理账号",
+  "opsStrip.balance": "余额",
+  "opsStrip.orbDragHint": "可沿右侧边缘上下拖动",
+  "opsStrip.orbHide": "隐藏悬浮球",
+  "opsStrip.cliTooltip": "{count} 个 CLI 可更新 · {detail}",
+  "opsStrip.cliUpdatesAria": "{count} 个 CLI 可更新：{detail}",
+  "opsStrip.cliSectionTitle": "CLI 更新（{count}）",
+  "opsStrip.manageUpdates": "前往更新",
+  "opsStrip.cliMute": "不再提醒",
+  "opsStrip.pref.orbTitle": "账号额度悬浮球",
+  "opsStrip.pref.orbDescription": "在窗口右侧边缘半隐藏显示账号额度微球，悬停滑出查看。",
+  "opsStrip.pref.cliTitle": "CLI 更新提醒",
+  "opsStrip.pref.cliDescription": "有可用的 Harness CLI 更新时，在侧边栏「设置」右侧显示轻量提示。",
 };

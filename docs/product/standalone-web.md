@@ -83,6 +83,13 @@ Web「设置 → 通用设置 → 应用与通知」为当前浏览器或原生�
 - **Web 浏览器与 iOS PWA**：桌面浏览器（`≤ 200 MiB`）与移动浏览器（`≤ 50 MiB`）使用 `fetch` + `ReadableStream` 汇报实时进度与速度并通过 `AbortController` 支持取消；超过安全内存阈值的大文件直接交由浏览器原生下载并展示明确接管状态，不撑爆浏览器内存。iOS 主屏幕独立窗口保持 Web Share 与一次性下载票据回退兼容，分享取消保留「保存 / 分享」入口不误标完成。
 - **Tauri 独立原生桌面壳**：在实时 Web 页注入 `window.__codexhostDownloads` 桥接并仅授权本机回环 Web 源调用 `download_start` / `download_cancel` / `download_reveal`。下载线程携带本机回环 Bearer Token 直连本机 `web-server`，先校验 HTTP `200`（`4xx/5xx` 直接返回错误且不落盘），按 RFC 5987 清洗文件名后流式写入 `.part` 临时文件并每 ~100ms 节流推送进度事件；完成后以不覆盖冲突的方式原子提交为最终文件（冲突自动递增 `name (n).ext` 后缀），取消或异常即刻断流并清理 `.part` 残留；完成后托盘提供「在访达 / 资源管理器中显示」（仅放行已登记落盘路径并调用 `codexhost_platform::reveal_file`）。WebView 原生 `on_download` 仍作为非工作区 `<a download>`（如导出图片）的兜底并回传完成/失败状态。
 
+## 账号额度悬浮球与 CLI 更新提示
+
+独立 Web 界面在视口右侧边缘提供半隐藏的「账号额度悬浮球」，并在展开态侧栏「设置」按钮旁提供轻量化「CLI 更新」提示，两者的开关与悬浮球垂直位置保存在当前浏览器的 `localStorage`（`codexhost.ops.*`），统一归入「设置 → 外观 → 侧边栏与会话」：
+
+- **账号额度悬浮球**：复用 `codexhost/account/list`、`codexhost/account/usage/inspect`、`codexhost/harness/accounts/sources` 与 `codexhost/harness/accounts/inspect` 只读接口，展示当前 Codex 与其他 Harness 的紧缺百分比窗口或预付费余额（最多堆叠 3 个微球，超出项以 `+N` 展示）。外层停靠命中区固定贴合右边缘，悬停滑出仅作用于内层轨道；垂直拖动与持久化比例使用同一套视口上下边界，松手不回弹；设置打开期间隐藏并禁用指针与键盘聚焦。弹窗按视口高度动态约束 `top` 与 `maxHeight`，固定头部与底部「隐藏悬浮球」操作、内部滚动账号列表。页面可见时每 12 分钟刷新一次，关闭设置后刷新；点击刷新按钮显式传 `refresh: true` 绕过 Host 15 秒缓存，瞬态 RPC 失败保留已有额度且不推进刷新时间戳。
+- **侧栏 CLI 更新提示**：仅汇总可在线更新的 CLI 型 Harness（`updateAvailable && canUpdate && versionKind !== "application"`，排除桌面应用与不可更新项），点击气泡可查看版本对比、跳转「设置 → 智能体」更新或关闭提醒。
+
 ## 安装版后台 Web
 
 安装包和 npm 包均包含 Web，无须源码或运行中的 Codex Desktop。npm 用户可直接运行以下命令；macOS 安装包将 `codexhost` 替换为 `/Applications/codexhost.app/Contents/MacOS/codexhost`（按实际安装位置调整），Windows PowerShell 使用 `& "$env:LOCALAPPDATA\Programs\codexhost\bin\codexhost.exe"`。

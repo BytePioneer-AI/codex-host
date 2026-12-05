@@ -151,6 +151,8 @@ import { ShellZoomRow, type ShellZoomFace } from "./ShellZoomRow.tsx";
 import { ImportPage, type ImportPageFace } from "./ImportPage.tsx";
 import { HostSettingsSection, type HostSettingsSectionFace } from "./HostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
+import { QuotaFloatingOrb, type QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
+import { OpsPreferencesRow } from "./OpsPreferencesRow.tsx";
 import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
 import {
   CodexDesktopRow,
@@ -992,6 +994,31 @@ export function apply(ctx: ClientContext): void {
           }),
         },
         SettingsLauncher,
+      ),
+    );
+    scope.slots.inject("shell.overlay", () =>
+      scope.slots.register(
+        {
+          name: "shell.overlay",
+          id: "codexhost.quota-floating-orb",
+          locale: NS,
+          inject: (): QuotaFloatingOrbFace => ({
+            connection: scope.get("connection") as ConnectionHandle,
+            openSection: (id) => scope.settingsNavigation.openSection(id),
+          }),
+        },
+        QuotaFloatingOrb,
+      ),
+    );
+    scope.slots.inject("settings.general.item", () =>
+      scope.slots.register(
+        {
+          name: "settings.general.item",
+          id: "codexhost.ops-preferences",
+          order: 28,
+          locale: NS,
+        },
+        OpsPreferencesRow,
       ),
     );
     scope.slots.inject("sidebar.primary.action", () =>

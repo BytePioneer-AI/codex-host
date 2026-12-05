@@ -103,34 +103,40 @@ export interface SidebarThreadStateRepair {
  * dependencies. No Thread state, titles, ordering or archive filters are written.
  */
 export function repairSidebarThreadState(owner: unknown): SidebarThreadStateRepair | null {
-  if (!record(owner)) return null;
+  if (!record(owner) || owner.memoizedState == null) return null;
   const key = identity(owner);
   if (!key) return null;
   const candidates: Subscription[] = [];
   try {
-    for (const hook of hooks(owner)) {
+    let hook: unknown = owner.memoizedState;
+    let count = 0;
+    while (record(hook) && count < 4096) {
+      count += 1;
       const candidate = subscription(hook);
-      if (!candidate) continue;
-      const { atom, store, subscriber, instance } = candidate;
-      if (
-        instance.value !== null ||
-        store.get(atom) !== null ||
-        subscriber.getSnapshot() !== null ||
-        instance.getSnapshot() !== null
-      )
-        continue;
-      const value = atom.read((dependency) => store.get(dependency));
-      if (
-        record(value) &&
-        record(value.summary) &&
-        value.summary.modelProvider === "codexhost" &&
-        value.summary.conversationId === key.threadId &&
-        value.summary.hostId === key.hostId &&
-        Array.isArray(value.requests) &&
-        typeof value.resumeState === "string"
-      )
-        candidates.push(candidate);
+      if (candidate) {
+        const { atom, store, subscriber, instance } = candidate;
+        if (
+          instance.value === null &&
+          store.get(atom) === null &&
+          subscriber.getSnapshot() === null &&
+          instance.getSnapshot() === null
+        ) {
+          const value = atom.read((dependency) => store.get(dependency));
+          if (
+            record(value) &&
+            record(value.summary) &&
+            value.summary.modelProvider === "codexhost" &&
+            value.summary.conversationId === key.threadId &&
+            value.summary.hostId === key.hostId &&
+            Array.isArray(value.requests) &&
+            typeof value.resumeState === "string"
+          )
+            candidates.push(candidate);
+        }
+      }
+      hook = hook.next;
     }
+    if (hook != null) return null;
   } catch {
     return null;
   }
@@ -208,16 +214,35 @@ function sidebarOwners(root: ParentNode): Set<RecordValue> {
     const first =
       key && committedReactAncestors(Object.getOwnPropertyDescriptor(element, key)?.value)[0];
     if (!first) continue;
-    const stack = [first];
+    const stack: RecordValue[] = [first];
     const seen = new Set<RecordValue>();
     while (stack.length && seen.size < 200_000) {
       const fiber = stack.pop();
       if (!fiber) break;
       if (seen.has(fiber)) return new Set();
       seen.add(fiber);
-      if (identity(fiber)) owners.add(fiber);
-      if (fiber !== first && record(fiber.sibling)) stack.push(fiber.sibling);
-      if (record(fiber.child)) stack.push(fiber.child);
+      const type = fiber.type;
+      let descend = true;
+      if (typeof type === "string") {
+        // Host DOM elements cannot hold React hooks; once a rendered row host or
+        // SVG subtree is reached, its descendants cannot contain another row owner.
+        if (type === "svg") {
+          descend = false;
+        } else {
+          const props = fiber.memoizedProps;
+          if (typeof props === "object" && props !== null && ROW in (props as RecordValue)) {
+            descend = false;
+          }
+        }
+      } else if (identity(fiber)) {
+        owners.add(fiber);
+      }
+      const sibling = fiber !== first ? fiber.sibling : null;
+      if (typeof sibling === "object" && sibling !== null) stack.push(sibling as RecordValue);
+      if (descend) {
+        const child = fiber.child;
+        if (typeof child === "object" && child !== null) stack.push(child as RecordValue);
+      }
     }
     if (stack.length) return new Set();
   }
@@ -253,34 +278,86 @@ export function createRendererSidebarThreadState(root: ParentNode) {
   };
 }
 
+const SIDEBAR_REFRESH_COALESCE_MS = 180;
+const SIDEBAR_AGENT_ICON_ATTRIBUTE = "data-codexhost-sidebar-agent-icon";
+const TRANSCRIPT_MUTATION_CONTAINERS =
+  ".thread-scroll-container, [data-turn-key], [data-content-search-turn-key], [data-local-conversation-item-target-ids]";
+
 export function installRendererSidebarThreadState(root: Document = document) {
   const control = createRendererSidebarThreadState(root);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let sidebarContainers: Element[] = [];
+  const readConnectedSidebars = (): Element[] => [...root.querySelectorAll(SIDEBAR)];
+  const sameElements = (left: readonly Element[], right: readonly Element[]): boolean =>
+    left.length === right.length && left.every((el, index) => el === right[index]);
+  const isSidebarAgentIconNode = (node: Node): boolean =>
+    node instanceof Element && node.hasAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE);
+  const nodeContainsSidebar = (node: Node): boolean =>
+    node instanceof Element && (node.matches(SIDEBAR) || node.querySelector(SIDEBAR) !== null);
   const schedule = () => {
     timer ??= setTimeout(() => {
       timer = undefined;
+      sidebarContainers = readConnectedSidebars();
       control.refresh();
-    }, 0);
+    }, SIDEBAR_REFRESH_COALESCE_MS);
   };
   const observer = new MutationObserver((mutations) => {
-    if (
-      mutations.some((mutation) => {
-        const element = mutation.target as Element;
-        if (element.closest?.(SIDEBAR)) return true;
-        return [...mutation.addedNodes, ...mutation.removedNodes].some(
-          (node) =>
-            node instanceof Element && (node.matches(SIDEBAR) || node.querySelector(SIDEBAR)),
-        );
-      })
-    )
-      schedule();
+    if (sidebarContainers.some((sidebar) => !sidebar.isConnected)) {
+      const next = readConnectedSidebars();
+      if (!sameElements(sidebarContainers, next)) {
+        sidebarContainers = next;
+        schedule();
+        return;
+      }
+    }
+    for (const mutation of mutations) {
+      const target =
+        mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+      if (!target) continue;
+      if (sidebarContainers.length > 0) {
+        if (sidebarContainers.some((sidebar) => sidebar.contains(target))) {
+          if (
+            mutation.type === "childList" &&
+            (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
+            [...mutation.addedNodes, ...mutation.removedNodes].every(isSidebarAgentIconNode)
+          ) {
+            continue;
+          }
+          schedule();
+          return;
+        }
+        // Transcript streaming never mounts a sidebar; skip subtree scanning there.
+        if (target.closest(TRANSCRIPT_MUTATION_CONTAINERS)) continue;
+        if ([...mutation.addedNodes, ...mutation.removedNodes].some(nodeContainsSidebar)) {
+          sidebarContainers = readConnectedSidebars();
+          schedule();
+          return;
+        }
+        continue;
+      }
+      if (target.closest(SIDEBAR)) {
+        sidebarContainers = readConnectedSidebars();
+        schedule();
+        return;
+      }
+      if (
+        !target.closest(TRANSCRIPT_MUTATION_CONTAINERS) &&
+        [...mutation.addedNodes, ...mutation.removedNodes].some(nodeContainsSidebar)
+      ) {
+        sidebarContainers = readConnectedSidebars();
+        schedule();
+        return;
+      }
+    }
   });
+  sidebarContainers = readConnectedSidebars();
   observer.observe(root.documentElement, { childList: true, subtree: true });
   control.refresh();
   return {
     dispose() {
       observer.disconnect();
       clearTimeout(timer);
+      sidebarContainers = [];
       control.dispose();
     },
   };

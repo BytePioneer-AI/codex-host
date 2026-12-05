@@ -1259,7 +1259,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
     #[cfg(target_os = "linux")]
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     #[cfg(target_os = "linux")]
     use std::thread;
@@ -1766,14 +1766,41 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn prelaunch_precheck_waits_for_a_terminating_desktop_to_exit() {
-        let directory = temporary_directory("codexhost-precheck-grace");
+    fn copy_fake_desktop_executable(directory: &Path) -> PathBuf {
         let desktop = directory.join("ChatGPT");
         fs::copy("/bin/sleep", &desktop).expect("copy fake Desktop");
         fs::set_permissions(&desktop, fs::Permissions::from_mode(0o755))
             .expect("make fake Desktop executable");
         let desktop = desktop.canonicalize().expect("canonical fake Desktop");
+        // Under parallel test threads on Linux, a sibling fork() during fs::copy
+        // can briefly keep the writable fd open until execve(), causing ETXTBSY.
+        // Drain that window once so subsequent spawns of this binary never race.
+        for attempt in 0..50 {
+            match Command::new(&desktop)
+                .arg("0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(status) if status.success() => return desktop,
+                Ok(status) => panic!("probe fake Desktop exited with {status}"),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 49 =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("probe fake Desktop: {error}"),
+            }
+        }
+        unreachable!("probe loop returns or panics");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prelaunch_precheck_waits_for_a_terminating_desktop_to_exit() {
+        let directory = temporary_directory("codexhost-precheck-grace");
+        let desktop = copy_fake_desktop_executable(&directory);
         let mut installation = linux_installation();
         installation.install_root = directory.clone();
         installation.desktop_launcher = desktop.clone();
@@ -1826,11 +1853,7 @@ mod tests {
     #[test]
     fn prelaunch_precheck_refuses_a_desktop_alive_past_the_grace_window() {
         let directory = temporary_directory("codexhost-precheck-refuse");
-        let desktop = directory.join("ChatGPT");
-        fs::copy("/bin/sleep", &desktop).expect("copy fake Desktop");
-        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o755))
-            .expect("make fake Desktop executable");
-        let desktop = desktop.canonicalize().expect("canonical fake Desktop");
+        let desktop = copy_fake_desktop_executable(&directory);
         let mut installation = linux_installation();
         installation.install_root = directory.clone();
         installation.desktop_launcher = desktop.clone();
@@ -1864,11 +1887,7 @@ mod tests {
     #[test]
     fn managed_launch_supervises_the_desktop_executable_directly() {
         let directory = temporary_directory("codexhost-direct-desktop");
-        let desktop = directory.join("ChatGPT");
-        fs::copy("/bin/sleep", &desktop).expect("copy fake Desktop");
-        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o755))
-            .expect("make fake Desktop executable");
-        let desktop = desktop.canonicalize().expect("canonical fake Desktop");
+        let desktop = copy_fake_desktop_executable(&directory);
         let launcher = directory.join("codex-launcher");
         fs::write(&launcher, b"#!/bin/sh\nexit 1\n").expect("write unused official launcher");
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755))

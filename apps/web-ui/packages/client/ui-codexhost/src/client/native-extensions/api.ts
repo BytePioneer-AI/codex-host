@@ -19,6 +19,7 @@ import {
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
+import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
 
@@ -141,25 +142,22 @@ function getModelDirectoriesService(ctx: ClientContext): ModelDirectoriesService
     : undefined;
 }
 
-function readActiveSessionSnapshot(ctx: ClientContext): WebExtensionActiveSession | null {
-  const layout = getLayoutService(ctx);
-  if (layout !== undefined && layout.panelInfo.getSnapshot().activePanelId !== null) {
-    return null;
-  }
+function readSessionSnapshotById(
+  ctx: ClientContext,
+  sessionId: string,
+): WebExtensionActiveSession | null {
   const sessions = getSessionsService(ctx);
   if (sessions === undefined) return null;
   const list = sessions.list.getSnapshot();
-  const active = Object.values(list.byId).find(
-    (item): item is SessionSummaryLike => item !== undefined && (item.retainedBy.mainView ?? 0) > 0,
-  );
-  if (active === undefined) return null;
+  const target = list.byId[sessionId];
+  if (target === undefined) return null;
 
   const workspaceItems = getWorkspacesService(ctx)?.list.getSnapshot().items ?? [];
   let workspace: WorkspaceItemLike | undefined;
   let inheritedCwd: string | null = null;
   let isRemote = false;
   const seen = new Set<string>();
-  let cursor: string | undefined = active.id;
+  let cursor: string | undefined = target.id;
 
   while (cursor !== undefined && !seen.has(cursor)) {
     const currentId = cursor;
@@ -185,14 +183,29 @@ function readActiveSessionSnapshot(ctx: ClientContext): WebExtensionActiveSessio
   }
 
   return {
-    id: active.id,
-    title: active.displayTitle,
+    id: target.id,
+    title: target.displayTitle,
     cwd: inheritedCwd ?? nonEmptyString(workspace?.path),
     workspaceId: workspace?.workspaceId ?? null,
-    isBlank: Boolean(active.blank),
+    isBlank: Boolean(target.blank),
     isRemote,
-    running: Boolean(active.running),
+    running: Boolean(target.running),
   };
+}
+
+function readActiveSessionSnapshot(ctx: ClientContext): WebExtensionActiveSession | null {
+  const layout = getLayoutService(ctx);
+  if (layout !== undefined && layout.panelInfo.getSnapshot().activePanelId !== null) {
+    return null;
+  }
+  const sessions = getSessionsService(ctx);
+  if (sessions === undefined) return null;
+  const list = sessions.list.getSnapshot();
+  const active = Object.values(list.byId).find(
+    (item): item is SessionSummaryLike => item !== undefined && (item.retainedBy.mainView ?? 0) > 0,
+  );
+  if (active === undefined) return null;
+  return readSessionSnapshotById(ctx, active.id);
 }
 
 function cloneActiveSession(
@@ -320,6 +333,56 @@ export function createWebExtensionApi(
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const rightSidebar = new ExtensionRightSidebarRegistry({
+    ctx,
+    document: doc,
+    extensionId: id,
+    activationId,
+    digest,
+    extensionSignal: controller.signal,
+    readSessionById: (sessionId) => cloneActiveSession(readSessionSnapshotById(ctx, sessionId)),
+    subscribeSessionById: (sessionId, listener) => {
+      let lastSnapshot = readSessionSnapshotById(ctx, sessionId);
+      let active = true;
+      const sync = (): void => {
+        if (!active || stopping || controller.signal.aborted) return;
+        const next = readSessionSnapshotById(ctx, sessionId);
+        if (activeSessionEquals(lastSnapshot, next)) return;
+        lastSnapshot = next;
+        try {
+          void Promise.resolve(listener(cloneActiveSession(next))).catch((error: unknown) => {
+            console.error(
+              `[web-native-extensions] rightSidebar session.onChange failed (${id})`,
+              error,
+            );
+          });
+        } catch (error) {
+          console.error(
+            `[web-native-extensions] rightSidebar session.onChange failed (${id})`,
+            error,
+          );
+        }
+      };
+      const unsubscribers: Array<() => void> = [];
+      const sessions = getSessionsService(ctx);
+      if (sessions !== undefined) unsubscribers.push(sessions.list.subscribe(sync));
+      const workspaces = getWorkspacesService(ctx);
+      if (workspaces !== undefined) unsubscribers.push(workspaces.list.subscribe(sync));
+      return () => {
+        active = false;
+        for (const unsubscribe of unsubscribers.splice(0)) {
+          try {
+            unsubscribe();
+          } catch (error) {
+            console.error(
+              `[web-native-extensions] rightSidebar session unsubscribe failed (${id})`,
+              error,
+            );
+          }
+        }
+      };
+    },
+  });
 
   const mounts = new Set<HTMLElement>();
   const marked = new Map<Element, Map<string, string | null>>();
@@ -722,6 +785,20 @@ export function createWebExtensionApi(
         return contributions.registerPanel(panel);
       },
     },
+    rightSidebar: {
+      registerTab(tab) {
+        guard();
+        return rightSidebar.registerTab(tab);
+      },
+      openTab(tabId, options) {
+        guard();
+        return rightSidebar.openTab(tabId, options);
+      },
+      toggleTab(tabId, options) {
+        guard();
+        return rightSidebar.toggleTab(tabId, options);
+      },
+    },
   };
 
   const reclaim = (activateDispose?: WebExtensionDispose): void => {
@@ -729,14 +806,16 @@ export function createWebExtensionApi(
     // Always abort first so listeners, async work, and contribution signals stop immediately.
     if (!controller.signal.aborted) controller.abort();
     contributions.abortAll();
+    rightSidebar.abortAll();
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
     sessionListeners.clear();
     detachSessionWatchers();
 
-    // Unregister custom settings pages and panels.
+    // Unregister custom settings pages, panels, and right-sidebar tabs.
     contributions.disposeAll();
+    rightSidebar.disposeAll();
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {

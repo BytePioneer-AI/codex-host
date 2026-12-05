@@ -185,6 +185,12 @@ async function flush(): Promise<void> {
   await Promise.resolve();
 }
 
+async function flushFrame(): Promise<void> {
+  await flush();
+  await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+  await flush();
+}
+
 describe("RendererModelClient.handoffThread", () => {
   it("validates params and response against shared-contracts and invokes THREAD_HANDOFF_METHOD", async () => {
     const expectedResult: ThreadHandoffResult = {
@@ -677,6 +683,155 @@ describe("installRendererHandoffControl", () => {
         expect(selected?.getAttribute("data-harness-id")).toBe("antigravity");
       });
     } finally {
+      control.dispose();
+    }
+  });
+
+  it("ignores transcript streaming and sidebar mutations that do not add or remove a composer", async () => {
+    const dom = createConversationDom("thread-stream-filter");
+    dom.transcript.className = "thread-scroll-container";
+    const sidebar = document.createElement("div");
+    sidebar.setAttribute("data-app-action-sidebar-scroll", "");
+    document.body.append(sidebar);
+
+    const client = createMockClient();
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId: () => "local",
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      await flushFrame();
+      computedSpy.mockClear();
+
+      // Simulate streaming tokens inside transcript and scrolling rows inside sidebar.
+      const chunk = document.createElement("span");
+      chunk.textContent = "streaming delta";
+      dom.transcript.append(chunk);
+      const sidebarRow = document.createElement("div");
+      sidebarRow.setAttribute("data-app-action-sidebar-thread-row", "");
+      sidebar.append(sidebarRow);
+
+      await flushFrame();
+      expect(computedSpy).not.toHaveBeenCalled();
+    } finally {
+      computedSpy.mockRestore();
+      control.dispose();
+      sidebar.remove();
+    }
+  });
+
+  it("relocates an empty-thread handoff divider when the first turn arrives in .thread-scroll-container and re-attaches after external removal", async () => {
+    const dom = createConversationDom("handed-off-empty", { withTurns: false });
+    dom.transcript.className = "thread-scroll-container";
+    const client = createMockClient({
+      inspectThread: vi.fn(async (): Promise<ThreadInspection> => ({
+        owner: "external",
+        harnessId: "claude-code",
+        transportModelId: "codexhost/claude-code-native",
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+        handoff: sampleHandoff,
+        locked: true,
+      })),
+    });
+
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId: () => "local",
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.nextElementSibling).toBe(dom.composer);
+      });
+
+      // Appending the first turn inside .thread-scroll-container relocates the divider automatically.
+      const firstTurn = dom.addTurn("turn-1");
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.nextElementSibling).toBe(firstTurn);
+      });
+
+      // Once placed before the first turn, ordinary streaming tokens inside .thread-scroll-container are ignored.
+      await flushFrame();
+      computedSpy.mockClear();
+      const delta = document.createElement("span");
+      delta.textContent = "stream token";
+      firstTurn.append(delta);
+      await flushFrame();
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // External removal of the divider by React/Desktop triggers automatic re-attachment.
+      document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`)?.remove();
+      await vi.waitFor(() => {
+        const divider = document.querySelector(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`);
+        expect(divider?.isConnected).toBe(true);
+        expect(divider?.nextElementSibling).toBe(firstTurn);
+      });
+    } finally {
+      computedSpy.mockRestore();
+      control.dispose();
+    }
+  });
+
+  it("avoids getComputedStyle in canOpenForComposer when idle while preserving hidden/Stop/openForComposer semantics", () => {
+    const draft = createConversationDom(null);
+    const hiddenAttr = createConversationDom("thread-hidden-attr");
+    hiddenAttr.shell.hidden = true;
+    const inertAttr = createConversationDom("thread-inert-attr");
+    inertAttr.shell.setAttribute("inert", "");
+    const ariaHidden = createConversationDom("thread-aria-hidden");
+    ariaHidden.shell.setAttribute("aria-hidden", "true");
+    const cssHidden = createConversationDom("thread-css-hidden");
+    cssHidden.composer.style.display = "none";
+    const idle = createConversationDom("thread-idle");
+
+    const getHostId = vi.fn(() => "local");
+    const client = createMockClient();
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getHostId,
+      mountTrigger: false,
+    });
+    const computedSpy = vi.spyOn(window, "getComputedStyle");
+    try {
+      computedSpy.mockClear();
+      getHostId.mockClear();
+
+      expect(control.canOpenForComposer(draft.composer)).toBe(false);
+      expect(control.canOpenForComposer(hiddenAttr.composer)).toBe(false);
+      expect(control.canOpenForComposer(inertAttr.composer)).toBe(false);
+      expect(control.canOpenForComposer(ariaHidden.composer)).toBe(false);
+      expect(control.canOpenForComposer(cssHidden.composer)).toBe(true);
+      expect(control.canOpenForComposer(idle.composer)).toBe(true);
+      expect(computedSpy).not.toHaveBeenCalled();
+
+      // Explicit pre-resolved hostId skips redundant getHostId discovery.
+      getHostId.mockClear();
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(true);
+      expect(getHostId).not.toHaveBeenCalled();
+
+      // openForComposer still fails closed on a CSS-hidden composer.
+      const anchor = document.createElement("button");
+      document.body.append(anchor);
+      expect(control.openForComposer(cssHidden.composer, { anchor })).toBe(false);
+      expect(document.querySelector(`[${HANDOFF_POPOVER_ATTRIBUTE}]`)).toBeNull();
+
+      // A hidden Stop button does not disable handoff; a visible Stop button does.
+      const stopButton = document.createElement("button");
+      stopButton.type = "button";
+      stopButton.setAttribute("aria-label", "Stop generating");
+      stopButton.style.display = "none";
+      idle.composer.querySelector(".composer-toolbar")?.append(stopButton);
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(true);
+
+      stopButton.style.display = "";
+      expect(control.canOpenForComposer(idle.composer, "local")).toBe(false);
+    } finally {
+      computedSpy.mockRestore();
       control.dispose();
     }
   });

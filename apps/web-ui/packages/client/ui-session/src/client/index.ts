@@ -521,11 +521,13 @@ export class UiSession extends Service {
 
   private observeRunning(sessionId: SessionId, running: boolean): void {
     const previous = this.running.get(sessionId);
-    const beforeBaseline = this.sessions.list.getSnapshot().phase === "pending";
+    const list = this.sessions.list.getSnapshot();
+    const beforeBaseline = list.phase === "pending";
     this.running.set(sessionId, running);
     if (running) {
       if (previous !== true) this.completionUnread.delete(sessionId);
     } else if (
+      list.byId[sessionId]?.agentAvailable !== false &&
       (previous === true || (previous === undefined && beforeBaseline)) &&
       !this.isMain(sessionId)
     )

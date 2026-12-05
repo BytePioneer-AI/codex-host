@@ -9,7 +9,7 @@
 ## 模型
 
 - 只有两个 Thread：被观察的 Thread 和被通知的 Thread。与委派的父子关系无关，任意两个不同的 Thread 都可以。
-- 一次性。被观察 Thread 停下、出现待回答的问题，或 watch 到期，哪个先到就通知一次，随后 watch 消失。换了一个仍在运行的 Turn 不会通知。没有独立退订命令；主动 `thread cancel` 成功接受取消请求时，会删除被取消 Thread 上的全部 watch（含内存和存盘记录），不再投递其通知。取消失败或返回 `cancelled=false` 时保留 watch；想继续等就再注册一次。
+- 一次性。被观察 Thread 停下、出现待回答的问题，或 watch 到期，哪个先到就通知一次，随后 watch 消失。换了一个仍在运行的 Turn 不会通知。`thread unwatch` 在不停下被观察 Thread 的情况下删除 watch（见[摘除](#摘除thread-unwatch)）；主动 `thread cancel` 成功接受取消请求时，会删除被取消 Thread 上的全部 watch（含内存和存盘记录），不再投递其通知。取消失败或返回 `cancelled=false` 时保留 watch；想继续等就再注册一次。
 - 每次注册各自兑现。同一对 Thread 仍在观察中时重复注册，返回已有的 watch；该 watch 已停下、通知仍在待送达时再次注册（例如 Thread 又开始了新一轮），会新建一个 watch 观察下一次停下，旧通知照常送达，不会被替换或丢弃。
 - 通知只报告执行状态：Thread 链接和结果，不注明 Turn；同一 Thread 不同轮次的结果以 `thread read` 读到的为准。通知不包含会话正文或摘要，也不代表工作被验收。接收方应自行 `thread read`。
 
@@ -37,6 +37,7 @@
 | `delegate start ... [--host <hostId>] --watch true` | 创建委派（本机或配对 Peer）后顺手观察，通知本机解析出的发起方或外部客户端 |
 | `thread send <thread> ... [--host <hostId>] --watch true` | 成功发送新消息（本机或配对 Peer）后观察，通知本机解析出的调用方或外部客户端 |
 | `thread watches` | 列出尚未送达的 watch（远端条目带 `hostId` 与 `thread://<id>?hostId=...` 链接） |
+| `thread unwatch --notify <thread> [<thread>]` | 删除通知某个 Thread 的 watch，被观察 Thread 继续运行 |
 
 `thread watches`、HTTP `/v1/thread/watches` 和 MCP `thread_watches` 共用 Host 查询方法，不做字段裁剪。JSON / compact 条目在原有字段外提供 `taskName`（当前标题；无法读取时使用登记或观察时保存的标题）、`threadStatus`（查询时读取的 Thread 当前状态，读取失败时省略）、`watchedForMs`（自登记以来的毫秒数，包含 Host 停机时间，不因重复登记重置）。Thread 当前状态与 watch 的 `state` / 已观察到的 `outcome` 不同：通知待送达时 Thread 可能已启动新 Turn。查询只读取信息，不推进观察或投递；同一被观察 Thread 在一次查询中只读一次。无法读取某个 Thread 不会让其 watch 从列表消失。`--format text` 每个 watch 一行，保留 compact 信息。
 
@@ -108,6 +109,18 @@ EOF
 - 单个收件 Thread 的待送达信箱最多保留 50 条消息、正文 UTF-8 总大小不超过 256 KiB；超限时返回 `MAILBOX_FULL` 且不写入新消息。
 - 主动 `thread cancel` 收件 Thread 不会删除别人发给它的信箱消息。用户在跟进队列为空时 Stop 收件 Thread，它空闲后信箱照常送达。
 - `--mailbox true` 不能与 `--steer`、`--interrupt` 同时给出。信箱仅用于本机 Host：带 `--host` 时 CLI 拒绝，控制接口拒绝远端目标；观察请求只能由本机控制接口给出，通知目标按 `thread send --watch true` 的规则确定，配对 Peer 无法替接收 Host 上的 Thread 指定通知目标。
+
+## 摘除（thread unwatch）
+
+换主控或主控退役时，前任派出的子会话常常要继续运行、改由接任者跟进；只要通知前任的 watch 还在，子会话一停就会给前任启动一轮。`thread unwatch --notify <前任>` 删除所有通知前任的 watch，不影响被观察 Thread 本身：
+
+- 状态为 `watching`、`pendingDelivery`（已观察到结果、等前任空闲）和 `undeliverable` 的都删除。再给出被观察 Thread 时只删这一对。
+- 别人发给前任的信箱消息保留，与 `thread cancel` 的规则相同。前任自己用 `--mailbox --watch true` 发出、尚未送达的消息（包括正在发送的）照常送达，只去掉送达后通知前任的那项登记，结果中记为 `afterDelivery`。
+- 已开始发送的通知撤不回，列在 `inFlight` 中，按原规则送达后清理。
+- 摘除在落盘前先从内存去掉该 watch（信箱消息则先去掉送达后登记），等待落盘期间的观察、投递和重复摘除都不会再保存或发送它；落盘失败时恢复原状并报错。
+- `--notify` 必须写明，CLI 不用调用方补全，防止接任者误删自己的 watch。外部客户端通过 HTTP 省略 `notifyThreadId` 时删除通知自己的 watch，MCP `thread_unwatch` 只删除通知调用客户端的 watch。
+
+交接时先 `thread unwatch --notify <前任>`，再按需取消前任，最后对接手的每个子会话 `thread watch <子会话> --notify <接任者>` 并检查每次返回值：`alreadyTerminal` 先读取并处理结果，`alreadyNeedsInput` 先处理待回答问题（这两种情况都不会注册 watch，也不会再发通知）。
 
 ## 被通知 Thread 的确定
 

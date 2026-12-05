@@ -173,6 +173,13 @@ describe("mapping-store package", () => {
 
     summary.title = "Changed by caller";
     await expect(store.getThread(threadId)).resolves.toMatchObject({ title: "External Thread" });
+
+    const [readonlyBefore] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyBefore).toEqual(expected);
+    expect(Object.isFrozen(readonlyBefore)).toBe(true);
+    await store.setTitle(threadId, "Updated title");
+    const [readonlyAfter] = await store.listThreadSummaries({ readonly: true });
+    expect(readonlyAfter?.title).toBe("Updated title");
     await store.close();
   });
 
@@ -465,6 +472,18 @@ describe("mapping-store package", () => {
       updatedAt: reordered.updatedAt,
     });
 
+    now = new Date("2026-03-04T00:00:00.000Z");
+    const coldRepaired = await second.reconcileTurnMappings(
+      threadId,
+      [nativeCheckpoint, mapping(4), mapping(2), mapping(3)],
+      { preserveUpdatedAt: true },
+    );
+    expect(coldRepaired).toMatchObject({
+      revision: adopted.revision + 1,
+      updatedAt: adopted.updatedAt,
+      turnMappings: [nativeCheckpoint, mapping(4), mapping(2), mapping(3)],
+    });
+
     await expect(
       second.reconcileTurnMappings(threadId, [
         { ...mapping(1), nativeTurnRef: mapping(4).nativeTurnRef },
@@ -472,7 +491,7 @@ describe("mapping-store package", () => {
         mapping(2),
       ]),
     ).rejects.toMatchObject({ code: "MAPPING_CONFLICT" });
-    await expect(second.getThread(threadId)).resolves.toEqual(adopted);
+    await expect(second.getThread(threadId)).resolves.toEqual(coldRepaired);
     await second.close();
   });
 
@@ -706,11 +725,14 @@ describe("mapping-store package", () => {
     await store.close();
   });
 
-  it("persists the current transport configuration", async () => {
+  it("persists the current transport configuration without changing recency", async () => {
     const directory = await temporaryStoreDirectory();
-    const first = new MappingStore({ directory });
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const first = new MappingStore({ directory, now: () => now });
     await first.initialize();
     await createReady(first);
+    const before = await first.getThread(threadId);
+    if (!before) throw new Error("expected stored Thread");
     const route = harnessPluginRouteSchema.parse({
       harnessId,
       model: { id: "模".repeat(HARNESS_MODEL_REF_MAX_LENGTH), serviceTier: "priority" },
@@ -718,13 +740,20 @@ describe("mapping-store package", () => {
       permissionModeId: "acceptEdits",
     });
     const transportModelId = encodeHarnessPluginRoute(route);
-    await first.setTransportModelId(threadId, transportModelId);
+    now = new Date("2026-06-01T00:00:00.000Z");
+    const updated = await first.setTransportModelId(threadId, transportModelId);
+    expect(updated).toMatchObject({
+      revision: before.revision + 1,
+      transportModelId,
+      updatedAt: before.updatedAt,
+    });
     await first.close();
 
     const second = new MappingStore({ directory });
     await second.initialize();
     const stored = await second.getThread(threadId);
     expect(decodeHarnessPluginRoute(stored?.transportModelId)).toEqual(route);
+    expect(stored?.updatedAt).toBe(before.updatedAt);
     await second.close();
   });
 

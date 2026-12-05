@@ -72,6 +72,42 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
+  it("confirms a requested Model that the native Session has not reported", async () => {
+    const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const open = adapter.open.bind(adapter);
+    adapter.open = async (input) => {
+      const opened = await open(input);
+      if (opened.ok) {
+        const { effectiveModel: _model, ...state } = opened.value.initialState;
+        Object.defineProperty(opened.value, "initialState", { value: state });
+      }
+      return opened;
+    };
+    const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+    try {
+      const model = adapter.catalog.defaultModel;
+      if (!model) {
+        throw new Error("Missing native Model");
+      }
+      const threadId = await startExternalThread(
+        fixture,
+        encodeExternalTransportSelection("pi", { model }),
+      );
+      adapter.sessions[0]?.rejectNextModelSelection({
+        code: "nativeFailure",
+        message: "Native Model selection rejected",
+        retryable: false,
+      });
+      await expect(
+        fixture.host.handleClientRequest("codexhost/thread/model/select", { threadId, model }),
+      ).resolves.toMatchObject({
+        error: { code: -32078, message: "Native Model selection rejected" },
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("updates or clears persisted Thinking when selecting a Model and fails if saving rejects", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "codexhost-host-model-thinking-"));
     let failSave = false;
@@ -186,6 +222,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
       model: { id: "no-thinking-model" },
     });
 
+    antigravity.sessions[0]?.rejectNextModelSelection({
+      code: "nativeFailure",
+      message: "Reapplying the same Model resets native settings",
+      retryable: false,
+    });
     failSave = false;
     writeRequest(fixture.desktopInput, {
       id: 74,

@@ -93,6 +93,8 @@ export type DraftFileUpload =
       readonly status: "ready";
       readonly receiptId: FileUploadReceiptId;
       readonly file: FileAttachmentRef;
+      /** Stored path from the upload response. Not part of the receipt identity. */
+      readonly nativePath?: string;
     }
   | { readonly status: "error"; readonly message: string; readonly transport: boolean };
 
@@ -668,7 +670,8 @@ export type ConversationHeaderProps = PropsRuntime<"conversation.header"> &
     | "conversation.header.shortcuts"
     | "conversation.header.trailing"
     | "conversation.session.header"
-  >;
+  > &
+  PropsLocale<"conversation">;
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps = PropsRuntime<"conversation.session.header"> &

@@ -182,6 +182,24 @@ it("parses SSH handshake JSON through .bashrc banner noise and classifies missin
   });
   assert.equal(outdatedLauncher.codexhostInstalled, true);
   assert.equal(outdatedLauncher.errorCode, "remote/ssh-codexhost-outdated");
+
+  for (const brokenStderr of [
+    "codexhost: missing optional platform package '@codexhost/cli-linux-x64'. Reinstall @codexhost/cli without --omit=optional.\n",
+    "codexhost: cannot read platform package metadata for '@codexhost/cli-linux-x64'.\n",
+    "codexhost: platform package version mismatch (expected 0.33.0, got 0.32.0).\n",
+    "codexhost: missing launcher: /usr/local/lib/node_modules/@codexhost/cli-linux-x64/bin/codexhost\n",
+  ]) {
+    const broken = classifySshExecFailure({
+      stdout: "",
+      stderr: brokenStderr,
+      code: 1,
+      signal: null,
+      timedOut: false,
+    });
+    assert.equal(broken.codexhostInstalled, true);
+    assert.equal(broken.errorCode, "remote/ssh-codexhost-outdated");
+    assert.match(broken.error, /reinstall/iu);
+  }
 });
 
 it("keeps AccessAuth local=false when a remote Access Token arrives over 127.0.0.1 loopback", async (t) => {
@@ -1030,8 +1048,8 @@ it(
       [
         "#!/bin/sh",
         'if [ "$1" = "prefix" ] && [ "$2" = "-g" ]; then echo "' + v24Prefix + '"; exit 0; fi',
-        'if [ "$1" = "install" ] && [ "$2" = "-g" ]; then',
-        '  printf "#!/usr/bin/env node\\n// installed %s\\n" "$3" > "' +
+        'if [ "$1" = "install" ] && [ "$2" = "-g" ] && [ "$3" = "--include=optional" ]; then',
+        '  printf "#!/usr/bin/env node\\n// installed %s\\n" "$4" > "' +
           join(v24Prefix, "bin/codexhost") +
           '"',
         '  chmod +x "' + join(v24Prefix, "bin/codexhost") + '"',
@@ -1049,16 +1067,24 @@ it(
     assert.equal(installRun.status, 0, installRun.stderr);
     assert.match(installRun.stdout, /__CODEXHOST_SSH_INSTALLED_VERSION__=0\.33\.0-24/u);
 
-    // 3. Do not swallow post-install `--version` failure.
+    // 3. Do not swallow post-install native launcher failure even if `--version` exits 0.
     writeExecutable(
       join(v24Prefix, "bin/node"),
-      '#!/bin/sh\nif [ "$1" = "-v" ]; then echo "v24.2.0"; exit 0; fi\necho "broken cli" >&2\nexit 1\n',
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "-v" ]; then echo "v24.2.0"; exit 0; fi',
+        "shift",
+        'if [ "$1" = "--version" ]; then echo "0.33.0-24"; exit 0; fi',
+        "echo \"codexhost: missing optional platform package '@codexhost/cli-linux-x64'.\" >&2",
+        "exit 1",
+      ].join("\n") + "\n",
     );
     const brokenInstallRun = spawnSync("/bin/sh", ["-c", installCmd], {
       env: { HOME: home, PATH: basePath },
       encoding: "utf8",
     });
     assert.notEqual(brokenInstallRun.status, 0);
+    assert.match(brokenInstallRun.stderr, /missing optional platform package/u);
     assert.doesNotMatch(brokenInstallRun.stdout, /__CODEXHOST_SSH_INSTALLED_VERSION__/u);
   },
 );

@@ -275,6 +275,7 @@ export class ModernSessionImportAdapter extends FakeHarnessAdapter {
 export function createFixture(
   options: {
     sharedThreads?: SharedThreadBridge;
+    sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     sharedDelegation?: DelegationControlRegistration;
     externalOnly?: boolean;
     environment?: NodeJS.ProcessEnv;
@@ -342,6 +343,9 @@ export function createFixture(
   if (options.officialRuntimeScope) startup.resolve(undefined);
   const host = new AppServerHost({
     ...(options.sharedThreads ? { sharedThreads: options.sharedThreads } : {}),
+    ...(options.sharedExternalStoreOwner
+      ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }
+      : {}),
     ...(options.sharedDelegation ? { sharedDelegation: options.sharedDelegation } : {}),
     stockCodexPath: "/synthetic/codex",
     arguments: ["app-server"],

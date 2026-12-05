@@ -136,7 +136,11 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       this.#inspections.add(client);
       await client.initialize();
       const opened = await client.open(cwd);
-      const config = configuration(opened.configOptions, this.#profile);
+      const config = configuration(
+        opened.configOptions,
+        this.#profile,
+        record(opened.models).availableModels,
+      );
       return harnessInspectionSchema.parse({
         status: "ready",
         catalog: config.catalog,

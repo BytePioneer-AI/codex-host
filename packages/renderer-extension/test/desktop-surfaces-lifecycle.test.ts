@@ -7,6 +7,7 @@ import {
   ROLES_TRIGGER_ATTRIBUTE,
   SIDEBAR_GROUPS_HOST_ATTRIBUTE,
 } from "../src/desktop-surfaces-lifecycle.js";
+import { installRendererSidebarProjectPagination } from "../src/renderer-sidebar-project-pagination.js";
 
 function rect(l: number, t: number, w: number, h: number): DOMRect {
   return {
@@ -132,10 +133,45 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(rolesHost?.style.width).toBe("1122px");
     expect(rolesHost?.style.height).toBe("903px");
 
+    const project = document.createElement("div");
+    project.setAttribute("role", "button");
+    project.setAttribute("data-app-action-sidebar-project-id", "project");
+    project.setAttribute("data-app-action-sidebar-project-collapsed", "false");
+    const list = document.createElement("div");
+    list.setAttribute("data-app-action-sidebar-project-list-id", "project");
+    list.setAttribute("data-app-action-sidebar-project-show-all", "true");
+    const projectThread = document.createElement("div");
+    projectThread.setAttribute("data-app-action-sidebar-thread-row", "");
+    projectThread.setAttribute("data-app-action-sidebar-thread-host-id", "local");
+    const more = document.createElement("button");
+    more.textContent = "Show more";
+    more.onclick = () => list.setAttribute("data-app-action-sidebar-project-show-all", "true");
+    list.append(projectThread, more);
+    sidebarScroll.append(project, list);
+    project.onclick = () => {
+      const folded = project.getAttribute("data-app-action-sidebar-project-collapsed") === "true";
+      project.setAttribute("data-app-action-sidebar-project-collapsed", String(!folded));
+      list.setAttribute("data-app-action-sidebar-project-show-all", "false");
+    };
+    const stopPagination = installRendererSidebarProjectPagination();
+    try {
+      project.click();
+      project.click();
+      await vi.waitFor(() =>
+        expect(list.getAttribute("data-app-action-sidebar-project-show-all")).toBe("true"),
+      );
+      expect(lifecycle.activeKind).toBe("roles");
+      more.click();
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      stopPagination();
+    }
+    rolesTrigger?.querySelector("button")?.click();
+
     // Clicking a native Thread row in the visible sidebar dismisses the Main-pane overlay immediately.
     nativeThread.click();
     expect(lifecycle.activeKind).toBeNull();
-    expect(unmountSpy).toHaveBeenCalledTimes(1);
+    expect(unmountSpy).toHaveBeenCalledTimes(2);
 
     // Opening a group room from the sidebar opens GroupChat strictly in Main pane.
     capturedAdapter!.onOpenGroup?.("room-7");

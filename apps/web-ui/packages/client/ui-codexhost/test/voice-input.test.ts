@@ -675,4 +675,39 @@ describe("VoiceInput per-session isolation", () => {
     unbindB();
     voice.dispose();
   });
+
+  it("converts recorded audio to 16kHz WAV before upload only when audioFormat is wav", async () => {
+    const uploaded: Blob[] = [];
+    const wavBlob = new Blob(["RIFFwav"], { type: "audio/wav" });
+    const prepareWavAudio = vi.fn(async () => wavBlob);
+    const voice = new VoiceInput(
+      async (audio) => {
+        uploaded.push(audio);
+        return { ok: true, text: "ok" };
+      },
+      { prepareWavAudio },
+    );
+    const composer = createFakeComposer("");
+    const unbind = voice.bind("session-wav", composer.actions, false, true);
+
+    // Native mode skips WAV conversion.
+    voice.setAudioFormat("native");
+    await voice.start("session-wav");
+    voice.stop("session-wav");
+    await flushMicrotasks();
+    expect(prepareWavAudio).not.toHaveBeenCalled();
+    expect(uploaded[0]?.type).toBe("audio/webm;codecs=opus");
+
+    // WAV mode invokes 16kHz WAV conversion before calling transcribe.
+    voice.setAudioFormat("wav");
+    await voice.start("session-wav");
+    voice.stop("session-wav");
+    await flushMicrotasks();
+    expect(prepareWavAudio).toHaveBeenCalledOnce();
+    expect(prepareWavAudio.mock.calls[0]?.[1]).toBe(16000);
+    expect(uploaded[1]).toBe(wavBlob);
+
+    unbind();
+    voice.dispose();
+  });
 });

@@ -39,6 +39,7 @@ import {
   type ThreadMailInput,
   type ThreadSendResult,
   type ThreadWaitInput,
+  type ThreadUnwatchInput,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import {
@@ -982,6 +983,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   async watches() {
     return this.#watchService.watches();
+  }
+
+  async unwatch(input: ThreadUnwatchInput) {
+    return this.#watchService.unwatch(input);
   }
 
   async mail(input: ThreadMailInput) {

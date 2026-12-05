@@ -10,6 +10,7 @@ import type {
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
+import { useSplitPaneContext } from "../split/context.ts";
 import css from "./ConversationRoot.module.css";
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
@@ -58,6 +59,7 @@ export function ConversationContent(props: ConversationContentProps) {
     useFactorySlot,
   } = props;
   const session = useSession((snapshot) => snapshot);
+  const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
@@ -316,6 +318,7 @@ export function ConversationContent(props: ConversationContentProps) {
         editor={referenceEditor}
         useSessions={useSessions}
         t={t}
+        composerOnly={props.variant === "main" && splitContext.splitCapable}
       />
     </div>
   );

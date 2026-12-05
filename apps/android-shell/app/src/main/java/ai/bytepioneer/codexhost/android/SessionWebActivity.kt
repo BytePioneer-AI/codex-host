@@ -1,8 +1,10 @@
 package ai.bytepioneer.codexhost.android
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.ConnectivityManager
 import android.net.Network
@@ -13,6 +15,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
@@ -28,6 +31,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
@@ -76,6 +80,32 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private val uploads = AttachmentPicker(this) { tell(R.string.picker_error) }
+    private val pendingAudioPermissionRequests = mutableListOf<PermissionRequest>()
+    private var pendingAudioPermissionWebView: WebView? = null
+    private var audioPermissionInFlight = false
+    private val audioPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        audioPermissionInFlight = false
+        val requests = pendingAudioPermissionRequests.toList()
+        val owner = pendingAudioPermissionWebView
+        pendingAudioPermissionRequests.clear()
+        pendingAudioPermissionWebView = null
+        if (requests.isEmpty()) return@registerForActivityResult
+        val canGrant =
+            granted &&
+            !isFinishing &&
+            !isDestroyed &&
+            !failed &&
+            !cover.isVisible &&
+            web === owner &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        for (request in requests) {
+            if (canGrant) {
+                runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
+            } else {
+                runCatching { request.deny() }
+            }
+        }
+    }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
@@ -386,6 +416,53 @@ internal class SessionWebActivity : NativeActivity() {
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean =
                 isUserGesture && !failed && openPopup(selected, resultMsg)
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val resources = request.resources.orEmpty()
+                    val onlyAudio = resources.isNotEmpty() && resources.all { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }
+                    val requestOrigin = request.origin?.toString()?.let(Origin::parse)
+                    if (
+                        !onlyAudio ||
+                        requestOrigin != selected ||
+                        web !== view ||
+                        failed ||
+                        cover.isVisible ||
+                        isFinishing ||
+                        isDestroyed
+                    ) {
+                        runCatching { request.deny() }
+                        return@runOnUiThread
+                    }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
+                        return@runOnUiThread
+                    }
+                    if (pendingAudioPermissionWebView != null && pendingAudioPermissionWebView !== view) {
+                        clearPendingAudioPermissionRequests()
+                    }
+                    if (pendingAudioPermissionRequests.none { it === request }) {
+                        pendingAudioPermissionRequests.add(request)
+                    }
+                    pendingAudioPermissionWebView = view
+                    if (!audioPermissionInFlight) {
+                        audioPermissionInFlight = true
+                        if (runCatching { audioPermission.launch(Manifest.permission.RECORD_AUDIO) }.isFailure) {
+                            audioPermissionInFlight = false
+                            clearPendingAudioPermissionRequests()
+                        }
+                    }
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                runOnUiThread {
+                    pendingAudioPermissionRequests.removeAll { it === request }
+                    if (pendingAudioPermissionRequests.isEmpty()) {
+                        pendingAudioPermissionWebView = null
+                    }
+                }
+            }
         }
         pane.addView(view, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         view.isVisible = false
@@ -569,6 +646,7 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackJob?.cancel()
         fallbackJob = null
         fallbackPillBar.isVisible = false
+        clearPendingAudioPermissionRequests()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -666,9 +744,23 @@ internal class SessionWebActivity : NativeActivity() {
         child.destroy()
     }
 
+    private fun clearPendingAudioPermissionRequests() {
+        if (pendingAudioPermissionRequests.isEmpty()) {
+            pendingAudioPermissionWebView = null
+            return
+        }
+        val requests = pendingAudioPermissionRequests.toList()
+        pendingAudioPermissionRequests.clear()
+        pendingAudioPermissionWebView = null
+        for (request in requests) {
+            runCatching { request.deny() }
+        }
+    }
+
     private fun closeWebView() {
         opened = false
         pageFinishedAtMillis = null
+        clearPendingAudioPermissionRequests()
         closePopup()
         uploads.close()
         val browser = web ?: return

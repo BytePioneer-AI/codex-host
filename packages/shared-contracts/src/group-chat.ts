@@ -3,8 +3,9 @@ import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./age
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
-export const DEFAULT_GROUP_MAX_AGENT_HOPS = 5;
-export const MAX_GROUP_AGENT_HOPS = 20;
+export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
+export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
+export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -16,7 +17,7 @@ export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
-const maxAgentHopsSchema = positiveInteger.max(MAX_GROUP_AGENT_HOPS);
+const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
 const timestamp = z.iso.datetime();
 const optionalMemberEdits = {
@@ -36,6 +37,7 @@ export const groupMemberSchema = z.object({
   harnessId: harnessIdSchema,
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
+  showInSidebar: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
@@ -53,17 +55,20 @@ export const groupRoomRemoteHostSchema = z.object({
   state: nonblankString.optional(),
   color: z.string().optional(),
   filePreview: z.boolean().optional(),
+  memberSidebarVisibility: z.boolean().optional(),
 });
 
-export const groupRoomSchema = z
+const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
+    unmentionedMemberId: groupMemberIdSchema.optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
+    relayHopLimit: maxAgentHopsSchema.optional(),
     lastSeq: nonnegativeInteger,
     lastSpeakerMemberId: groupMemberIdSchema.optional(),
     rosterVersion: nonnegativeInteger,
@@ -75,7 +80,14 @@ export const groupRoomSchema = z
     members: z.array(groupMemberSchema),
     remote: groupRoomRemoteHostSchema.optional(),
   })
-  .superRefine(({ members }, context) => {
+  .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
+    if (unmentionedMemberId !== undefined && unmentionedPolicy !== "none") {
+      context.addIssue({
+        code: "custom",
+        path: ["unmentionedMemberId"],
+        message: 'A default member can only be set when unmentionedPolicy is "none"',
+      });
+    }
     const handles = new Set<string>();
     for (const [index, { handle, status }] of members.entries()) {
       if (status === "removed") continue;
@@ -89,6 +101,16 @@ export const groupRoomSchema = z
       handles.add(handle);
     }
   });
+
+export const groupRoomSchema = z.preprocess((value) => {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    if (record.unmentionedPolicy === "member" && record.unmentionedMemberId !== undefined) {
+      return { ...record, unmentionedPolicy: "none" };
+    }
+  }
+  return value;
+}, groupRoomObjectSchema);
 
 export const groupRoomSummarySchema = groupRoomSchema;
 
@@ -119,6 +141,7 @@ export const groupMessageSchema = z.object({
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
   hopCount: nonnegativeInteger,
+  durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
 });
 
@@ -181,12 +204,28 @@ export const groupsCreateParamsSchema = z.strictObject({
   members: z.array(groupCreateMemberInputSchema),
 });
 export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
-export const groupsUpdateParamsSchema = z.strictObject({
-  ...roomIdentity,
-  ...roomEdits,
-  pinned: z.boolean().optional(),
-  relayPaused: z.boolean().optional(),
-});
+export const groupsUpdateParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    ...roomEdits,
+    unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
+    pinned: z.boolean().optional(),
+    relayPaused: z.boolean().optional(),
+  })
+  .superRefine(({ unmentionedPolicy, unmentionedMemberId }, context) => {
+    if (
+      unmentionedMemberId !== undefined &&
+      unmentionedMemberId !== null &&
+      unmentionedPolicy !== undefined &&
+      unmentionedPolicy !== "none"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["unmentionedMemberId"],
+        message: 'A default member can only be set when unmentionedPolicy is "none"',
+      });
+    }
+  });
 export const groupsUpdateResultSchema = groupsCreateResultSchema;
 export const groupsDeleteParamsSchema = z.strictObject(roomIdentity);
 export const groupsDeleteResultSchema = z.object({ deleted: z.boolean() });
@@ -202,6 +241,7 @@ export const groupsUpdateMemberParamsSchema = z.strictObject({
   ...memberIdentity,
   ...optionalMemberEdits,
   status: groupMemberStatusSchema.optional(),
+  showInSidebar: z.boolean().optional(),
 });
 export const groupsUpdateMemberResultSchema = groupsAddMemberResultSchema;
 export const groupsRemoveMemberParamsSchema = z.strictObject(memberIdentity);
@@ -335,6 +375,39 @@ export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspace
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+
+/** Resolve a room's effective relay hop limit (`0` = unlimited, `1..200` = finite cap). */
+export function resolveGroupMaxAgentHops(
+  room: Pick<GroupRoom, "maxAgentHops" | "relayHopLimit">,
+): number {
+  return room.relayHopLimit ?? room.maxAgentHops;
+}
+
+/**
+ * Encode a relay hop limit into forward-compatible room fields: `maxAgentHops` stays in `1..20`
+ * for readers constrained to that range, while `relayHopLimit` carries `0` or `21..200`.
+ */
+export function encodeGroupMaxAgentHops(
+  hops: number,
+): Pick<GroupRoom, "maxAgentHops" | "relayHopLimit"> {
+  const validated = maxAgentHopsSchema.parse(hops);
+  if (validated >= 1 && validated <= LEGACY_MAX_GROUP_AGENT_HOPS) {
+    return { maxAgentHops: validated };
+  }
+  return {
+    maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+    relayHopLimit: validated,
+  };
+}
+
+/** Normalize a room's hop fields so `maxAgentHops` always remains within `1..20`. */
+export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
+  const { relayHopLimit: _ignored, ...rest } = room;
+  return {
+    ...rest,
+    ...encodeGroupMaxAgentHops(resolveGroupMaxAgentHops(room)),
+  };
+}
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
@@ -432,6 +505,93 @@ export function splitGroupMentionSegments(text: string): GroupMentionSegment[] {
   }
   if (cursor < text.length) segments.push({ kind: "text", text: text.slice(cursor) });
   return segments;
+}
+
+function isIndentedCodeLine(line: string): boolean {
+  return /^(?: {4}| {0,3}\t)/u.test(line);
+}
+
+/** Mask CommonMark fenced, indented, and inline code while preserving exact character offsets. */
+export function maskGroupMentionCode(content: string): string {
+  const lines = content.split("\n");
+  let fence: { run: string; quotes: number } | undefined;
+  let inParagraph = false;
+  let prevQuotes = 0;
+  const proseLines: string[] = [];
+
+  for (const line of lines) {
+    let body = line;
+    let quotes = 0;
+    while (/^ {0,3}>[ \t]?/u.test(body)) {
+      body = body.replace(/^ {0,3}>[ \t]?/u, "");
+      quotes++;
+    }
+    const blank = body.trim().length === 0;
+    if (fence && quotes < fence.quotes && !blank) fence = undefined;
+    if (quotes !== prevQuotes && isIndentedCodeLine(body)) inParagraph = false;
+    prevQuotes = quotes;
+
+    const marker = /^ *(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})([^\r]*)\r?$/u.exec(body);
+    const run = marker?.[1];
+    const rest = marker?.[2] ?? "";
+    if (fence) {
+      if (run && run[0] === fence.run[0] && run.length >= fence.run.length && !rest.trim()) {
+        fence = undefined;
+        inParagraph = false;
+      }
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (blank) {
+      inParagraph = false;
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (!inParagraph && isIndentedCodeLine(body)) {
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+    if (run && (run[0] === "~" || !rest.includes("`"))) {
+      fence = { run, quotes };
+      inParagraph = false;
+      proseLines.push(" ".repeat(line.length));
+      continue;
+    }
+
+    inParagraph = true;
+    proseLines.push(body.padStart(line.length, " "));
+  }
+
+  return proseLines
+    .join("\n")
+    .split(/(\n\s*\n)/u)
+    .map((paragraph) => {
+      const runs = [...paragraph.matchAll(/`+/gu)];
+      const nextByLength = new Map<number, number>();
+      const closing: (number | undefined)[] = [];
+      for (let i = runs.length - 1; i >= 0; i--) {
+        const length = runs[i]![0].length;
+        closing[i] = nextByLength.get(length);
+        nextByLength.set(length, i);
+      }
+      let output = "";
+      let cursor = 0;
+      for (let i = 0; i < runs.length; i++) {
+        const start = runs[i]!.index;
+        const end = closing[i];
+        if (end === undefined) continue;
+        let escapes = 0;
+        while (paragraph[start - escapes - 1] === "\\") escapes++;
+        if (escapes % 2) continue;
+        const endOffset = runs[end]!.index + runs[end]![0].length;
+        // A non-whitespace gap prevents multi-word mentions from matching across inline code.
+        output += paragraph.slice(cursor, start) + "\0".repeat(endOffset - start);
+        cursor = endOffset;
+        i = end;
+      }
+      return output + paragraph.slice(cursor);
+    })
+    .join("");
 }
 
 /** Replace internal `group-member://` carriers with readable `@label` text for excerpts/previews. */

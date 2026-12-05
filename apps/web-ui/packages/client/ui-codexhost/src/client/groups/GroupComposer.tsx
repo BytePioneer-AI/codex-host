@@ -14,12 +14,11 @@ import {
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
-  formatGroupMemberMentionLink,
   type GroupAttachment,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
+  type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -28,12 +27,23 @@ import {
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
-  MenuItemButton,
   Tooltip,
+  type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment } from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  deriveGroupComposerReplyTarget,
+  resolveReplyPolicySelectionId,
+  serializeMentionDraft,
+  type ComposerMentionSpan,
+  type LatestPolicyQueue,
+  type MentionDraft,
+  type PendingReplyPolicy,
+} from "./reply-target.ts";
 import css from "./GroupChatPage.module.css";
 
 const MAX_ATTACHMENTS = 12;
@@ -53,16 +63,19 @@ export interface GroupComposerSendPayload {
   readonly content: string;
   readonly attachments?: readonly GroupAttachment[];
   readonly replyToSeq?: number;
-  readonly targetMemberIds?: string[];
-  readonly mentionAll?: boolean;
 }
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly replyTarget: GroupMessage | null;
+  readonly runningCount?: number | undefined;
+  readonly stoppingAll?: boolean | undefined;
+  readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onSend: (payload: GroupComposerSendPayload) => Promise<void>;
-  readonly onChangePolicy: (policy: GroupUnmentionedPolicy) => Promise<void>;
+  readonly onChangePolicy: (
+    patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">,
+  ) => Promise<void>;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -70,19 +83,6 @@ interface MentionMatch {
   readonly start: number;
   readonly end: number;
   readonly query: string;
-}
-
-interface ComposerMentionSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly token: string;
-  readonly label: string;
-  readonly target: string;
-}
-
-interface MentionDraft {
-  readonly text: string;
-  readonly spans: readonly ComposerMentionSpan[];
 }
 
 function reconcileMentionSpans(
@@ -154,20 +154,6 @@ function insertMentionInDraft(
     draft: { text: nextText, spans: nextSpans },
     nextCursor: replaceStart + inserted.length,
   };
-}
-
-function serializeMentionDraft(draft: MentionDraft): string {
-  const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  let output = "";
-  let cursor = 0;
-  for (const span of sorted) {
-    if (span.start < cursor || draft.text.slice(span.start, span.end) !== span.token) continue;
-    output += draft.text.slice(cursor, span.start);
-    output += formatGroupMemberMentionLink(span.label, span.target);
-    cursor = span.end;
-  }
-  output += draft.text.slice(cursor);
-  return output.trim();
 }
 
 /** Match active `@name` query at cursor (supports CJK prose without spaces, letters, digits, hyphens). */
@@ -254,6 +240,9 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 export function GroupComposer({
   room,
   replyTarget,
+  runningCount = 0,
+  stoppingAll = false,
+  onStopAll,
   onClearReply,
   onSend,
   onChangePolicy,
@@ -265,7 +254,8 @@ export function GroupComposer({
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [policyMenuOpen, setPolicyMenuOpen] = useState(false);
+  const [replyMenuOpen, setReplyMenuOpen] = useState(false);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -276,6 +266,16 @@ export function GroupComposer({
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef(room.roomId);
   activeRoomRef.current = room.roomId;
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
 
   const revokeAllPreviews = (): void => {
     for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
@@ -288,10 +288,18 @@ export function GroupComposer({
     revokeAllPreviews();
     setDragging(false);
     setMentionMatch(null);
+    setReplyMenuOpen(false);
+    policyQueueRef.current?.reset();
     setError(null);
   }, [room.roomId]);
 
-  useEffect(() => () => revokeAllPreviews(), []);
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+      revokeAllPreviews();
+    },
+    [],
+  );
 
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
@@ -301,8 +309,18 @@ export function GroupComposer({
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
+  const effectiveReply = useMemo(
+    () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
+    [displayRoom, content],
+  );
+  const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
   // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
   useEffect(() => {
@@ -333,7 +351,7 @@ export function GroupComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(26, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
   }, [text]);
 
   const mentionCandidates = useMemo(() => {
@@ -557,10 +575,23 @@ export function GroupComposer({
         item.status === "ready" && item.uploaded !== undefined,
     )
     .map((item) => item.uploaded);
+  const hasDraft = text.trim().length > 0 || attachments.length > 0;
   const canSend =
     !sending &&
     readyAttachments.length === attachments.length &&
     (text.trim().length > 0 || readyAttachments.length > 0);
+  const showStopAll = onStopAll !== undefined && runningCount > 0 && !hasDraft && !sending;
+  const stopAllLabel = stoppingAll
+    ? t("composer.stopping")
+    : runningCount > 1
+      ? t("composer.stopAll", { count: String(runningCount) })
+      : t("composer.stop");
+  const primaryLabel = showStopAll
+    ? stopAllLabel
+    : sending
+      ? t("composer.sending")
+      : t("composer.send");
+  const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
   const handleSend = async (): Promise<void> => {
     if (!canSend) return;
@@ -568,7 +599,7 @@ export function GroupComposer({
     setError(null);
     try {
       await onSend({
-        content: serializeMentionDraft(draft),
+        content,
         ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(replyTarget ? { replyToSeq: replyTarget.seq } : {}),
       });
@@ -652,6 +683,87 @@ export function GroupComposer({
           : undefined) ??
         replyTarget.senderName ??
         t("timeline.you"));
+
+  const replyTriggerLabel =
+    effectiveReply.kind === "all"
+      ? t("composer.replyAll")
+      : effectiveReply.kind === "members"
+        ? effectiveReply.members.length === 1
+          ? effectiveReply.members[0]!.displayName
+          : t("composer.replyMultiple", {
+              name: effectiveReply.members[0]!.displayName,
+              count: String(effectiveReply.members.length),
+              others: String(effectiveReply.members.length - 1),
+            })
+        : t("composer.replyNone");
+  const replyTriggerTooltip =
+    effectiveReply.kind === "all"
+      ? t("composer.replyTooltipAll", { count: String(effectiveReply.members.length) })
+      : effectiveReply.kind === "members"
+        ? t("composer.replyTooltipMembers", {
+            names: effectiveReply.members
+              .map((member) => member.displayName)
+              .join(t("timeline.nameSeparator")),
+          })
+        : effectiveReply.reason === "no_last_speaker"
+          ? t("composer.replyTooltipNoLastSpeaker")
+          : effectiveReply.reason === "removed_mention"
+            ? t("composer.replyTooltipRemovedMention")
+            : effectiveReply.reason === "muted_mention"
+              ? t("composer.replyTooltipMutedMention")
+              : effectiveReply.reason === "muted_default_member"
+                ? t("composer.replyTooltipMutedDefaultMember")
+                : t("composer.replyTooltipNone");
+
+  const replyPolicies = ["none", "last_speaker", "all"] as const;
+  const pinnedMember =
+    displayRoom.unmentionedMemberId !== undefined
+      ? memberById.get(displayRoom.unmentionedMemberId)
+      : undefined;
+  const replyMenuMembers =
+    pinnedMember?.status === "muted" ? [...activeMembers, pinnedMember] : activeMembers;
+  const replyMenuItems: MenuEntry[] = [
+    ...(replyMenuMembers.length > 0
+      ? [
+          {
+            type: "label" as const,
+            id: "member-label",
+            text: t("composer.replyMenuMemberSection"),
+          },
+          ...replyMenuMembers.map((member) => ({
+            id: `member:${member.memberId}`,
+            label: (
+              <span className={css.replyMenuRow}>
+                <MemberAvatar member={member} size={16} />
+                <span className={css.replyMenuText}>
+                  {member.status === "muted"
+                    ? `${member.displayName} · ${t("member.status.muted")}`
+                    : member.displayName}
+                </span>
+              </span>
+            ),
+          })),
+          { type: "separator" as const, id: "sep:policy" },
+        ]
+      : []),
+    { type: "label", id: "policy-label", text: t("composer.replyMenuDefaultSection") },
+    ...replyPolicies.map((policy) => ({
+      id: `policy:${policy}`,
+      label:
+        policy === "last_speaker" && lastSpeaker !== undefined
+          ? t("composer.replyMenuLastSpeaker", { name: lastSpeaker.displayName })
+          : t(`settings.unmentioned.${policy}`),
+    })),
+  ];
+
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const replyMenuSelectedId = pendingPolicy?.id ?? savedPolicyId;
+
+  const handleReplyMenuSelect = (id: string): void => {
+    setReplyMenuOpen(false);
+    setError(null);
+    policyQueueRef.current?.select(id, savedPolicyId, onChangePolicy);
+  };
 
   return (
     <div className={css.composerDock}>
@@ -907,60 +1019,84 @@ export function GroupComposer({
               )}
 
               <Menu
-                open={policyMenuOpen}
-                onClose={() => setPolicyMenuOpen(false)}
+                open={replyMenuOpen}
+                onClose={() => setReplyMenuOpen(false)}
                 align="start"
+                side="top"
                 dense
                 portal
+                className={css.replyMenuAnchor}
+                listClassName={css.replyMenu}
+                items={replyMenuItems}
+                selectedId={replyMenuSelectedId}
+                onSelect={handleReplyMenuSelect}
                 anchor={
                   <button
                     type="button"
-                    className={css.policyTrigger}
-                    aria-expanded={policyMenuOpen}
-                    onClick={() => setPolicyMenuOpen((v) => !v)}
+                    className={clsx(
+                      css.replyTrigger,
+                      effectiveReply.kind === "members" && css.replyTriggerTargeted,
+                      effectiveReply.kind === "all" && css.replyTriggerAll,
+                    )}
+                    title={replyTriggerTooltip}
+                    aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
+                    aria-expanded={replyMenuOpen}
+                    onClick={() => setReplyMenuOpen((v) => !v)}
                   >
-                    <span>{t("composer.unmentionedPrefix")}</span>
-                    <span className={css.policyTriggerValue}>
-                      {t(`settings.unmentioned.${room.unmentionedPolicy}`)}
-                    </span>
-                    <IconChevronDownOutlineRegular size={11} />
+                    {effectiveReply.kind === "members" &&
+                      effectiveReply.members[0] !== undefined && (
+                        <MemberAvatar
+                          member={effectiveReply.members[0]}
+                          size={16}
+                          className={css.replyTriggerAvatar}
+                        />
+                      )}
+                    {effectiveReply.kind === "all" && (
+                      <span className={css.replyTriggerAllBadge} aria-hidden="true">
+                        <AtSignIcon size={10} />
+                      </span>
+                    )}
+                    <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                    <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
+                    <IconChevronDownOutlineRegular size={11} className={css.replyTriggerChevron} />
                   </button>
                 }
-              >
-                {(["none", "last_speaker", "all"] as const).map((policy) => (
-                  <MenuItemButton
-                    key={policy}
-                    onSelect={() => {
-                      setPolicyMenuOpen(false);
-                      if (policy !== room.unmentionedPolicy) {
-                        void onChangePolicy(policy).catch(() => undefined);
-                      }
-                    }}
-                  >
-                    {t(`settings.unmentioned.${policy}`)}
-                  </MenuItemButton>
-                ))}
-              </Menu>
+              />
             </div>
 
-            <button
-              type="button"
-              className={css.sendBtn}
-              aria-label={sending ? t("composer.sending") : t("composer.send")}
-              title={sending ? t("composer.sending") : t("composer.send")}
-              disabled={!canSend}
-              onClick={() => void handleSend()}
-            >
-              <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
+            <Tooltip label={primaryLabel} side="top" disabled={primaryDisabled}>
+              <button
+                type="button"
+                className={css.sendBtn}
+                aria-label={primaryLabel}
+                title={primaryLabel}
+                disabled={primaryDisabled}
+                data-group-composer-action={showStopAll ? "stop" : "send"}
+                onClick={() => {
+                  if (showStopAll) {
+                    onStopAll?.();
+                  } else {
+                    void handleSend();
+                  }
+                }}
+              >
+                {showStopAll ? (
+                  <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                  </svg>
+                ) : (
+                  <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+              </button>
+            </Tooltip>
           </div>
         </div>
 

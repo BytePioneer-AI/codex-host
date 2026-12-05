@@ -66,11 +66,18 @@ export function connectRelay(options: {
     let proxyRequest: ClientRequest | undefined;
     let tunnel: Socket | undefined;
     let heartbeat: NodeJS.Timeout | undefined;
+    let probe: NodeJS.Timeout | undefined;
+    let probeTimeout: NodeJS.Timeout | undefined;
+    const heartbeatTimeout = options.heartbeatTimeout ?? 60_000;
+    const probeDelay = Math.min(30_000, Math.max(1, Math.floor(heartbeatTimeout / 2)));
+    const probeWindow = Math.min(5_000, Math.max(1, Math.floor(heartbeatTimeout / 4)));
     const http2 = createServer({ settings: { initialWindowSize: streamWindowSize } });
     const deadline = setTimeout(() => finish(), 30_000);
     const cleanup = () => {
       clearTimeout(deadline);
       clearTimeout(heartbeat);
+      clearTimeout(probe);
+      clearTimeout(probeTimeout);
       proxyRequest?.destroy();
       ws?.terminate();
       session?.destroy();
@@ -96,9 +103,24 @@ export function connectRelay(options: {
       finished = true;
       cleanup();
     };
+    const resetProbe = () => {
+      clearTimeout(probe);
+      clearTimeout(probeTimeout);
+      probeTimeout = undefined;
+      probe = setTimeout(() => {
+        if (finished || ws?.readyState !== WebSocket.OPEN) return;
+        probeTimeout = setTimeout(() => finish(), probeWindow);
+        try {
+          ws.ping();
+        } catch {
+          finish();
+        }
+      }, probeDelay);
+    };
     const resetHeartbeat = () => {
       clearTimeout(heartbeat);
-      heartbeat = setTimeout(() => finish(), options.heartbeatTimeout ?? 60_000);
+      heartbeat = setTimeout(() => finish(), heartbeatTimeout);
+      resetProbe();
     };
     http2.on("session", (value) => {
       session = value;
@@ -209,6 +231,8 @@ export function connectRelay(options: {
         finish(reasons[code]);
       });
       ws.on("ping", resetHeartbeat);
+      ws.on("pong", resetProbe);
+      ws.on("message", resetProbe);
       ws.once("open", () => {
         resetHeartbeat();
         duplex = createWebSocketStream(ws as WebSocket);

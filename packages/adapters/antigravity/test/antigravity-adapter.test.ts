@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AntigravityAdapter,
   AntigravitySession,
+  DETACHED_TOOL_CALL_IDLE_TTL_MS,
   normalizeAntigravityError,
 } from "../src/antigravity-adapter.js";
 import {
@@ -2632,6 +2633,57 @@ describe("ACP interaction round trips", () => {
       ),
     );
     expect(session.hasBackgroundWork?.()).toBe(false);
+  });
+
+  it("expires silent detached tool calls after 60 minutes while refreshing TTL on incremental updates", async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports);
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "stalled-command",
+      name: "run_command",
+      kind: "execute",
+      args: { command: "tail -f app.log" },
+      status: "in_progress",
+    });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // 40 minutes of silence (< 60 min TTL) still blocks idle release.
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Incremental tool update refreshes lastUpdatedAtMs so another 40 minutes (80 min total) stays active.
+    transport.eventHandler?.({
+      type: "tool.update",
+      toolCallId: "stalled-command",
+      status: "in_progress",
+      rawOutput: "still streaming\n",
+    });
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // 60 full minutes without any update expires background-work protection so idle close can settle it.
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(false);
+
+    await session.close();
+    expect(events(outputs)).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        turnId: "t1",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({ type: "commandExecution" }),
+          outcome: { status: "cancelled", reason: "Session closed" },
+        }),
+      }),
+    );
   });
 
   it("keeps a prior Turn's detached question open and answerable when steering a later Turn", async () => {

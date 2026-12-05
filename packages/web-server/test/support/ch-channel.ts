@@ -76,10 +76,49 @@ export class FakeChChannel extends FakeChHost {
   }
   /** Same contract as the Host: settled Turns carry an epoch-bound fingerprint and
    * become placeholders when the client already holds identical content. */
-  private compact(turn: ChTurn, known: NonNullable<ClientSnapshotOptions["knownTurns"]>) {
+  private truncateItem(item: ChTurn["items"][number]): ChTurn["items"][number] {
+    const outputFields: Readonly<Record<string, readonly string[]>> = {
+      commandExecution: ["aggregatedOutput"],
+      fileChange: ["changes"],
+      mcpToolCall: ["result", "error"],
+      dynamicToolCall: ["contentItems"],
+    };
+    const keys = outputFields[item.type];
+    if (!keys || item.status === "inProgress") return item;
+    const fields: Array<{ path: Array<string | number>; originalLength: number }> = [];
+    const shorten = (text: string): string => {
+      let end = 8 * 1024;
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+      return text.slice(0, end);
+    };
+    const truncateValue = (value: unknown, path: Array<string | number>): unknown => {
+      if (typeof value === "string") {
+        if (value.length <= 64 * 1024) return value;
+        fields.push({ path, originalLength: value.length });
+        return shorten(value);
+      }
+      if (Array.isArray(value))
+        return value.map((entry, index) => truncateValue(entry, [...path, index]));
+      if (value && typeof value === "object")
+        return Object.fromEntries(
+          Object.entries(value).map(([key, entry]) => [key, truncateValue(entry, [...path, key])]),
+        );
+      return value;
+    };
+    const next = { ...item };
+    for (const key of keys) if (key in next) next[key] = truncateValue(next[key], [key]);
+    return fields.length ? { ...next, codexhostTruncated: { fields } } : item;
+  }
+  private compact(turn: ChTurn, options: ClientSnapshotOptions) {
     if (turn.status === "inProgress") return turn;
+    const served = options.truncateToolOutput
+      ? { ...turn, items: turn.items.map((item) => this.truncateItem(item)) }
+      : turn;
+    const known = this.supportsKnownTurns ? options.knownTurns : undefined;
+    if (!known) return served;
     const fingerprint = createHash("sha256")
-      .update(this.epoch + JSON.stringify(turn))
+      .update(this.epoch + JSON.stringify(served))
       .digest("base64url");
     if (this.forgeUnchanged && known.length)
       return {
@@ -91,7 +130,7 @@ export class FakeChChannel extends FakeChHost {
       };
     return known.some((entry) => entry.id === turn.id && entry.fingerprint === fingerprint)
       ? { id: turn.id, status: turn.status, items: [], fingerprint, unchanged: true }
-      : { ...turn, fingerprint };
+      : { ...served, fingerprint };
   }
   async snapshot(id: string, options: ClientSnapshotOptions = {}): Promise<ClientThreadSnapshot> {
     this.snapshots++;
@@ -105,9 +144,7 @@ export class FakeChChannel extends FakeChHost {
       thread: { ...structuredClone(row), turns: [] },
       turnsPage: {
         data: structuredClone(row.turns.slice(-5).reverse()).map((turn) =>
-          this.supportsKnownTurns && options.knownTurns
-            ? this.compact(turn, options.knownTurns)
-            : turn,
+          this.compact(turn, options),
         ),
         nextCursor: row.turns.length > 5 ? row.turns.at(-5)?.id : null,
       },

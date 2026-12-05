@@ -3617,7 +3617,11 @@ export class RemoteSessions {
       const parsed = webTurnDiffsRequestSchema.safeParse(request);
       if (!parsed.success) throw new RpcError("session/diff-invalid", "Invalid Turn diff request.");
       const view = this.entries.get(id)?.view ?? (await this.read(id));
-      return { diffs: view.turnDiffs(parsed.data.turn, parsed.data.path) };
+      return {
+        diffs: await this.trackPageRead(id, view, () =>
+          view.turnDiffsAsync(parsed.data.turn, parsed.data.path),
+        ),
+      };
     }
     if (method === "codexhost/skills/list") {
       return this.listThreadSkills(id);

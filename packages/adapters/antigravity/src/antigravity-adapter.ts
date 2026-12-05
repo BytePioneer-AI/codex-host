@@ -139,6 +139,7 @@ const harnessId = harnessIdSchema.parse("antigravity");
 const SKIP = "dangerously-skip-permissions";
 export const QUOTA_REFRESH_COOLDOWN_MS = 300_000;
 export const QUOTA_REFRESH_MAX_BACKOFF_MS = 3_600_000;
+export const DETACHED_TOOL_CALL_IDLE_TTL_MS = 60 * 60_000;
 const QUOTA_BACKOFF_MAX_EXPONENT = 4;
 const QUOTA_SEVERE_ERROR_PATTERN = /\b(?:429|403)\b|RESOURCE_EXHAUSTED|PERMISSION_DENIED/iu;
 const COMPACTION_SYNC_DEBOUNCE_MS = 120;
@@ -163,6 +164,7 @@ export interface AntigravityAdapterOptions {
   printTimeout?: string;
   toolOutputLimit?: number;
   subagentObservationTimeoutMs?: number;
+  detachedToolCallIdleTtlMs?: number;
   turnCleanupWaitMs?: number;
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
@@ -319,6 +321,10 @@ interface SessionQuota {
   read(modelId: string | undefined): AntigravityQuotaSnapshot | null;
   refresh(options?: { activeTurn?: boolean }): void;
 }
+interface DetachedToolCallActivity {
+  detachedAtMs: number;
+  lastUpdatedAtMs: number;
+}
 interface ActiveTurn {
   turnId: HostTurnId;
   cancelled: boolean;
@@ -343,7 +349,7 @@ interface ActiveTurn {
   compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
   tracker?: AntigravityToolTracker;
-  detachedToolCallIds: Set<string>;
+  detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   textItem?:
     | {
         type: "agentMessage" | "reasoning";
@@ -451,6 +457,15 @@ export class AntigravitySession implements HarnessSession {
   get nativeRef(): NativeSessionRef | undefined {
     return this.#state.nativeRef;
   }
+  #hasActiveDetachedWork(now = Date.now()): boolean {
+    const ttlMs = this.#options.adapter.detachedToolCallIdleTtlMs ?? DETACHED_TOOL_CALL_IDLE_TTL_MS;
+    for (const turn of new Set(this.#toolOwners.values())) {
+      for (const entry of turn.detachedToolCallIds.values()) {
+        if (now - entry.lastUpdatedAtMs < ttlMs) return true;
+      }
+    }
+    return false;
+  }
   get isActive(): boolean {
     return (
       !!this.#active ||
@@ -458,7 +473,7 @@ export class AntigravitySession implements HarnessSession {
       !!this.#configurationQueue ||
       this.#subagents.running ||
       this.#pending.size > 0 ||
-      [...this.#toolOwners.values()].some((turn) => turn.detachedToolCallIds.size > 0)
+      this.#hasActiveDetachedWork()
     );
   }
   hasBackgroundWork(): boolean {
@@ -466,7 +481,7 @@ export class AntigravitySession implements HarnessSession {
       this.#subagents.running ||
       !!this.#wakes?.observing ||
       this.#pending.size > 0 ||
-      [...this.#toolOwners.values()].some((turn) => turn.detachedToolCallIds.size > 0)
+      this.#hasActiveDetachedWork()
     );
   }
   currentPromptWindows(): AntigravityPromptWindow[] {
@@ -1293,7 +1308,7 @@ export class AntigravitySession implements HarnessSession {
         ended: false,
         promptPhase: "notSubmitted",
         accounting: new AbortController(),
-        detachedToolCallIds: new Set(),
+        detachedToolCallIds: new Map(),
         emittedCompactions: new Set(),
       };
       this.#active = turn;
@@ -1750,6 +1765,9 @@ export class AntigravitySession implements HarnessSession {
       turn.detachedToolCallIds.delete(event.toolCallId);
       this.#toolOwners.delete(event.toolCallId);
       this.#markToolSettled(event.toolCallId);
+    } else {
+      const detached = turn.detachedToolCallIds.get(event.toolCallId);
+      if (detached) detached.lastUpdatedAtMs = Date.now();
     }
   }
   #appendText(turn: ActiveTurn, type: "agentMessage" | "reasoning", text: string): void {
@@ -1877,10 +1895,17 @@ export class AntigravitySession implements HarnessSession {
         )
         .map((pending) => pending.toolCallId as string),
     );
-    turn.detachedToolCallIds =
+    const detachedIds =
       outcome.status === "succeeded"
         ? (turn.tracker?.detachPending(pendingToolCallIds) ?? new Set())
-        : new Set();
+        : new Set<string>();
+    const detachedAtMs = Date.now();
+    turn.detachedToolCallIds = new Map(
+      [...detachedIds].map((toolCallId) => [
+        toolCallId,
+        { detachedAtMs, lastUpdatedAtMs: detachedAtMs },
+      ]),
+    );
     this.#closeInteractions("cancelled", turn, outcome.status === "succeeded");
     turn.tracker?.finishPending(outcome);
     for (const [toolCallId, owner] of this.#toolOwners) {
@@ -1928,6 +1953,10 @@ export class AntigravitySession implements HarnessSession {
       !this.#isCurrent(turn)
     )
       return Promise.resolve({ outcome: { outcome: "cancelled" } });
+    if (toolCallId !== undefined) {
+      const detached = turn.detachedToolCallIds.get(toolCallId);
+      if (detached) detached.lastUpdatedAtMs = Date.now();
+    }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
     const projected = projectAcpApprovalInteraction({
       interactionId,
@@ -1979,6 +2008,10 @@ export class AntigravitySession implements HarnessSession {
         (toolCallId === undefined || !turn.detachedToolCallIds.has(toolCallId)))
     )
       return Promise.resolve({ action: "cancel" });
+    if (toolCallId !== undefined) {
+      const detached = turn.detachedToolCallIds.get(toolCallId);
+      if (detached) detached.lastUpdatedAtMs = Date.now();
+    }
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
     const itemId = toolCallId ? turn.tracker?.activeToolItemId(toolCallId) : undefined;
     const rawInput = toolCallId ? turn.tracker?.rawToolInput(toolCallId) : undefined;
@@ -2075,7 +2108,10 @@ export class AntigravitySession implements HarnessSession {
     for (const owner of owners) {
       if (owner.detachedToolCallIds.size === 0) continue;
       owner.tracker?.finishDetached(outcome);
-      for (const toolCallId of owner.detachedToolCallIds) this.#toolOwners.delete(toolCallId);
+      for (const toolCallId of owner.detachedToolCallIds.keys()) {
+        this.#toolOwners.delete(toolCallId);
+        this.#markToolSettled(toolCallId);
+      }
       owner.detachedToolCallIds.clear();
     }
   }

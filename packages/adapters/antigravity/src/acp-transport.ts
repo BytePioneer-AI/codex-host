@@ -41,6 +41,55 @@ interface PromptChain {
   responded: boolean;
 }
 
+function signalProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === "win32") {
+    child.kill(signal);
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return;
+    // macOS can reject a negative-PID signal with EPERM while the group leader is exiting.
+    try {
+      child.kill(signal);
+    } catch (fallback) {
+      if ((fallback as NodeJS.ErrnoException)?.code !== "ESRCH") throw fallback;
+    }
+  }
+}
+
+function hasProcessGroupMembers(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+async function sweepPosixProcessGroup(pid: number, timeoutMs: number): Promise<void> {
+  if (process.platform === "win32" || !hasProcessGroupMembers(pid)) return;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return;
+  }
+  const deadline = Date.now() + Math.max(10, Math.min(200, Math.floor(timeoutMs / 2)));
+  while (hasProcessGroupMembers(pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  if (!hasProcessGroupMembers(pid)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== "ESRCH" && code !== "EPERM") throw error;
+  }
+}
+
 export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
   readonly skipPermissions: boolean;
   #child: ChildProcessWithoutNullStreams | null = null;
@@ -103,6 +152,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const child = spawn(invocation.command, invocation.arguments, {
         cwd: this.options.cwd,
         env: this.options.environment ?? process.env,
+        detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -456,11 +506,12 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
     this.#opening = null;
     this.#sessionHandler = null;
     const child = this.#child;
-    if (child && child.exitCode === null && child.signalCode === null && child.pid) {
+    const pid = child?.pid;
+    const timeout = this.options.closeTimeoutMs ?? 2000;
+    if (child && child.exitCode === null && child.signalCode === null && pid) {
       const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-      const timeout = this.options.closeTimeoutMs ?? 2000;
-      const term = setTimeout(() => child.kill("SIGTERM"), Math.max(1, timeout / 2));
-      const kill = setTimeout(() => child.kill("SIGKILL"), Math.max(2, timeout));
+      const term = setTimeout(() => signalProcessGroup(child, "SIGTERM"), Math.max(1, timeout / 2));
+      const kill = setTimeout(() => signalProcessGroup(child, "SIGKILL"), Math.max(2, timeout));
       child.stdin.end();
       try {
         await exited;
@@ -468,6 +519,7 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
         clearTimeout(term);
         clearTimeout(kill);
       }
+      await sweepPosixProcessGroup(pid, timeout);
     }
     this.#connection = null;
     this.#child = null;

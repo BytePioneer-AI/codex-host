@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type {
   HarnessOutput,
   HostThreadSnapshot,
@@ -5,8 +8,15 @@ import type {
 } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  THREAD_TREE_WATCH_METHOD,
+  clientThreadTreeSchema,
+  harnessIdSchema,
+  hostThreadIdSchema,
+  threadTreeWatchResultSchema,
+} from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
+import { PINNED_THREAD_SECTION_ID } from "../src/external-thread-pins.js";
 
 import {
   closeFixture,
@@ -405,6 +415,241 @@ describe("External Side Chats", () => {
     } finally {
       await stopFixture(fixture);
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps true attachment and delegation across Host restart while projecting Desktop watch children under confirmed sources", async () => {
+    const mappingStoreDirectory = mkdtempSync(path.join(tmpdir(), "codexhost-sidechat-restart-"));
+    const agAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"));
+    const makeAdapters = (antigravityAdapter = agAdapter) =>
+      new Map([
+        [harnessIdSchema.parse("antigravity"), antigravityAdapter],
+        [
+          harnessIdSchema.parse("deepseek-harness"),
+          new FakeHarnessAdapter(harnessIdSchema.parse("deepseek-harness")),
+        ],
+      ]);
+    const officialReads: string[] = [];
+    const attachOfficialResponder = (fixture: Fixture) => {
+      let buffer = "";
+      fixture.official.stdin.on("data", (chunk: Buffer | string) => {
+        buffer += String(chunk);
+        while (buffer.includes("\n")) {
+          const newline = buffer.indexOf("\n");
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (!line) continue;
+          const request = JSON.parse(line) as {
+            id?: unknown;
+            method?: string;
+            params?: JsonObject;
+          };
+          if (request.id === undefined || !request.method) continue;
+          if (request.method === "initialize") {
+            fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
+            continue;
+          }
+          if (request.method === "threadSection/list") {
+            fixture.official.stdout.write(
+              `${JSON.stringify({
+                id: request.id,
+                result: {
+                  data: [{ id: PINNED_THREAD_SECTION_ID, name: "Pinned", appearance: null }],
+                  nextCursor: null,
+                },
+              })}\n`,
+            );
+            continue;
+          }
+          if (request.method === "thread/list") {
+            const data =
+              request.params?.sectionId === PINNED_THREAD_SECTION_ID
+                ? []
+                : [
+                    {
+                      id: "codex-delegated-child",
+                      createdAt: 1_700_000_000,
+                      updatedAt: 1_700_000_000,
+                      cwd: "/synthetic",
+                    },
+                  ];
+            fixture.official.stdout.write(
+              `${JSON.stringify({
+                id: request.id,
+                result: {
+                  data,
+                  nextCursor: null,
+                },
+              })}\n`,
+            );
+            continue;
+          }
+          if (request.method === "thread/read") {
+            const threadId = String(request.params?.threadId ?? "");
+            officialReads.push(threadId);
+            const reply =
+              threadId === "codex-delegated-child"
+                ? {
+                    id: request.id,
+                    result: {
+                      thread: {
+                        id: threadId,
+                        status: { type: "idle" },
+                        updatedAt: 1_700_000_000,
+                      },
+                    },
+                  }
+                : { id: request.id, error: { code: -32600, message: "Thread not found" } };
+            fixture.official.stdout.write(`${JSON.stringify(reply)}\n`);
+            continue;
+          }
+          fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
+        }
+      });
+    };
+    const initialize = async (fixture: Fixture) => {
+      await fixture.ready;
+      expect(
+        await call(fixture, 0, "initialize", {
+          clientInfo: { name: "side-chat-test", version: "1" },
+          capabilities: { experimentalApi: true },
+        }),
+      ).toHaveProperty("result");
+    };
+    const first = createFixture({
+      mappingStoreDirectory,
+      externalAdapters: makeAdapters(),
+    });
+    attachOfficialResponder(first);
+    let agMainId: string;
+    let agSecondId: string;
+    let sideChatId: string;
+    let emptySideChatId: string;
+    let normalForkId: string;
+    let dsChildId: string;
+    let dsForkChildId: string;
+    const codexChildId = "codex-delegated-child";
+
+    try {
+      await initialize(first);
+      agMainId = await startExternalThread(first, "codexhost/antigravity-native", 1, {
+        historyMode: "paginated",
+      });
+      const turnId = await startPiTurn(first, agMainId, 3);
+      await first.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      const agSession = agAdapter.sessions[0];
+      if (!agSession) throw new Error("Missing Antigravity session");
+      agSession.appendText("main answer");
+      agSession.succeedTurn();
+      await first.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      agSecondId = await startExternalThread(first, "codexhost/antigravity-native", 4, {
+        historyMode: "paginated",
+      });
+      sideChatId = await openSideChat(first, agMainId, 10);
+      emptySideChatId = await openSideChat(first, agSecondId, 20);
+
+      const normalFork = await call(first, 30, "thread/fork", { threadId: agMainId });
+      const normalForkThread = (normalFork.result as JsonObject | undefined)?.thread as
+        JsonObject | undefined;
+      if (typeof normalForkThread?.id !== "string") throw new Error("Missing normal fork ID");
+      normalForkId = normalForkThread.id;
+      expect(normalForkThread.attachedToThreadId).toBeUndefined();
+
+      dsChildId = await startExternalThread(first, "codexhost/deepseek-harness-native", 40, {
+        historyMode: "paginated",
+      });
+      dsForkChildId = await startExternalThread(first, "codexhost/deepseek-harness-native", 50, {
+        historyMode: "paginated",
+      });
+
+      await first.mappingStore.createDelegation({
+        delegationId: hostThreadIdSchema.parse("deleg-sidechat-codex"),
+        parentHostThreadId: hostThreadIdSchema.parse(sideChatId),
+        childHostThreadId: hostThreadIdSchema.parse(codexChildId),
+        sourceHarnessId: harnessIdSchema.parse("antigravity"),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        taskDigest: "a".repeat(64),
+      });
+      await first.mappingStore.createDelegation({
+        delegationId: hostThreadIdSchema.parse("deleg-sidechat-deepseek"),
+        parentHostThreadId: hostThreadIdSchema.parse(sideChatId),
+        childHostThreadId: hostThreadIdSchema.parse(dsChildId),
+        sourceHarnessId: harnessIdSchema.parse("antigravity"),
+        targetHarnessId: harnessIdSchema.parse("deepseek-harness"),
+        taskDigest: "b".repeat(64),
+      });
+      await first.mappingStore.createDelegation({
+        delegationId: hostThreadIdSchema.parse("deleg-fork-deepseek"),
+        parentHostThreadId: hostThreadIdSchema.parse(normalForkId),
+        childHostThreadId: hostThreadIdSchema.parse(dsForkChildId),
+        sourceHarnessId: harnessIdSchema.parse("antigravity"),
+        targetHarnessId: harnessIdSchema.parse("deepseek-harness"),
+        taskDigest: "c".repeat(64),
+      });
+    } finally {
+      await closeFixture(first);
+    }
+
+    const restarted = createFixture({
+      mappingStoreDirectory,
+      externalAdapters: makeAdapters(new FakeHarnessAdapter(harnessIdSchema.parse("antigravity"))),
+    });
+    attachOfficialResponder(restarted);
+    try {
+      await initialize(restarted);
+      const listed = await call(restarted, 100, "thread/list", {});
+      expect(listed).not.toHaveProperty("error");
+      const listedIds = ((listed.result as JsonObject).data as JsonObject[]).map((item) => item.id);
+      expect(listedIds).toEqual(
+        expect.arrayContaining([
+          agMainId,
+          agSecondId,
+          normalForkId,
+          codexChildId,
+          dsChildId,
+          dsForkChildId,
+        ]),
+      );
+      expect(listedIds).not.toContain(sideChatId);
+      expect(listedIds).not.toContain(emptySideChatId);
+
+      // Web/CLI read preserves raw delegation parent (sideChatId) while keeping attachment accurate.
+      const webTree = await call(restarted, 101, "codexhost/thread/tree/read", {});
+      expect(webTree).not.toHaveProperty("error");
+      const clientTree = clientThreadTreeSchema.parse(webTree.result);
+      expect(clientTree.parents[codexChildId]).toBe(sideChatId);
+      expect(clientTree.parents[dsChildId]).toBe(sideChatId);
+      expect(clientTree.parents[dsForkChildId]).toBe(normalForkId);
+
+      // Desktop watch projects Side Chat children directly onto their confirmed main source and hides empty Side Chats.
+      const watchReply = await call(restarted, 102, THREAD_TREE_WATCH_METHOD, {});
+      const { snapshot: desktopSnapshot } = threadTreeWatchResultSchema.parse(watchReply.result);
+      expect(desktopSnapshot.parents[codexChildId]).toBe(agMainId);
+      expect(desktopSnapshot.parents[dsChildId]).toBe(agMainId);
+      expect(desktopSnapshot.parents[dsForkChildId]).toBe(normalForkId);
+      expect(desktopSnapshot.delegations[codexChildId]).toBeDefined();
+      expect(desktopSnapshot.delegations[dsChildId]).toBeDefined();
+      expect(desktopSnapshot.delegations[dsForkChildId]).toBeDefined();
+      expect(Object.keys(desktopSnapshot.nodes)).not.toContain(sideChatId);
+      expect(Object.keys(desktopSnapshot.nodes)).not.toContain(emptySideChatId);
+      expect(Object.keys(desktopSnapshot.parents)).not.toContain(sideChatId);
+
+      // Reading the Side Chat metadata keeps attachedToThreadId intact without re-reading the delegated Codex child.
+      const readsBefore = officialReads.filter((id) => id === codexChildId).length;
+      expect(readsBefore).toBeGreaterThan(0);
+      const sideChatRead = await call(restarted, 103, "thread/read", {
+        threadId: sideChatId,
+        includeTurns: false,
+      });
+      expect((sideChatRead.result as JsonObject).thread).toMatchObject({
+        id: sideChatId,
+        attachedToThreadId: agMainId,
+      });
+      expect(officialReads.filter((id) => id === codexChildId).length).toBe(readsBefore);
+    } finally {
+      await stopFixture(restarted);
+      rmSync(mappingStoreDirectory, { recursive: true, force: true });
     }
   });
 });

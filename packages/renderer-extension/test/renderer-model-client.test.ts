@@ -612,6 +612,7 @@ describe("Renderer fixed Model request client", () => {
       "openWeb",
       "patchHarnessPreferences",
       "readDelegationThread",
+      "readDesktopThreadRoute",
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
@@ -1260,5 +1261,49 @@ describe("Renderer fixed Model request client", () => {
     capturedHandler?.({ method: "codexhost/groups/changed", params: {} });
     expect(received).toEqual([{ roomId: "room-7" }, {}]);
     unsubscribe?.();
+  });
+
+  it("reads Desktop thread route presence and attached Side Chat source without conflating plain forks", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: { id: "plain-thread", cwd: "/repo" } })
+      .mockResolvedValueOnce({
+        thread: { id: "ext-side-chat", attachedToThreadId: "ext-main", forkedFromId: "ext-main" },
+      })
+      .mockResolvedValueOnce({
+        thread: {
+          id: "codex-side-chat",
+          attachedToThreadId: "codex-main",
+          forkedFromId: "codex-main",
+        },
+      })
+      .mockResolvedValueOnce({
+        thread: { id: "normal-fork", forkedFromId: "codex-main" },
+      })
+      .mockResolvedValueOnce({ thread: null });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic route client was not created");
+
+    await expect(client.readDesktopThreadRoute?.("plain-thread")).resolves.toEqual({
+      exists: true,
+    });
+    await expect(client.readDesktopThreadRoute?.("ext-side-chat")).resolves.toEqual({
+      exists: true,
+      attachedToThreadId: "ext-main",
+    });
+    await expect(client.readDesktopThreadRoute?.("codex-side-chat")).resolves.toEqual({
+      exists: true,
+      attachedToThreadId: "codex-main",
+    });
+    await expect(client.readDesktopThreadRoute?.("normal-fork")).resolves.toEqual({
+      exists: true,
+    });
+    await expect(client.readDesktopThreadRoute?.("missing-thread")).resolves.toEqual({
+      exists: false,
+    });
+    expect(sendRequest).toHaveBeenCalledWith("thread/read", {
+      threadId: "ext-side-chat",
+      includeTurns: false,
+    });
   });
 });

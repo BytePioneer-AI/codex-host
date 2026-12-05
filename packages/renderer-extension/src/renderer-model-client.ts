@@ -296,6 +296,9 @@ export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
+  readDesktopThreadRoute?(
+    id: string,
+  ): Promise<{ exists: boolean; attachedToThreadId?: string | null }>;
   getHarnessPreferences?(scope?: string): Promise<HarnessPreferenceSnapshot>;
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
@@ -665,6 +668,21 @@ export function createRendererModelClient(
     async hasDesktopThread(threadId: string) {
       const result = await manager.sendRequest("thread/read", { threadId, includeTurns: false });
       return isRecord(result) && isRecord(result.thread) && result.thread.id === threadId;
+    },
+    async readDesktopThreadRoute(threadId: string) {
+      const result = await manager.sendRequest("thread/read", { threadId, includeTurns: false });
+      if (!isRecord(result) || !isRecord(result.thread) || result.thread.id !== threadId) {
+        return { exists: false };
+      }
+      const { thread } = result;
+      const attachedToThreadId =
+        typeof thread.attachedToThreadId === "string" && thread.attachedToThreadId.trim().length > 0
+          ? thread.attachedToThreadId
+          : null;
+      return {
+        exists: true,
+        ...(attachedToThreadId ? { attachedToThreadId } : {}),
+      };
     },
     subscribeHarnessPreferences(listener: () => void) {
       return (

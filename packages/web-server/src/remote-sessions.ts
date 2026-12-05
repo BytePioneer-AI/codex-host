@@ -1223,6 +1223,15 @@ export class RemoteSessions {
     const entries: Array<[string, unknown]> = [
       ["title", nextSummary.projections.values.title],
       ["remoteHost", nextSummary.projections.values.remoteHost],
+      [
+        "nativeConnection",
+        entry.online
+          ? nextSummary.projections.values.nativeConnection
+          : {
+              state: "reconnecting",
+              message: "Remote peer offline; check its connection.",
+            },
+      ],
       ["nativeDiscovery", nextSummary.projections.values.nativeDiscovery],
       ["attachmentInput", nextSummary.projections.values.attachmentInput],
     ];
@@ -1245,6 +1254,7 @@ export class RemoteSessions {
       "title",
       "roleSnapshot",
       "remoteHost",
+      "nativeConnection",
       "nativeDiscovery",
       "attachmentInput",
       "imageLimits",
@@ -1520,7 +1530,9 @@ export class RemoteSessions {
           if (listed.unarchivedIds?.has(entry.identity.threadId)) {
             if (restoredMissingEntries.has(id) || !entry.online) {
               entry.online = true;
-              this.events.emit("api-session/added", this.summary(id, entry));
+              const nextSummary = this.summary(id, entry);
+              this.syncPeerCatalogProjections(id, entry, nextSummary);
+              this.events.emit("api-session/added", nextSummary);
             }
             continue;
           }
@@ -1531,7 +1543,9 @@ export class RemoteSessions {
           ) {
             if (!entry.online && entry.createdEpoch === host.epoch) {
               entry.online = true;
-              this.events.emit("api-session/added", this.summary(id, entry));
+              const nextSummary = this.summary(id, entry);
+              this.syncPeerCatalogProjections(id, entry, nextSummary);
+              this.events.emit("api-session/added", nextSummary);
             }
             continue;
           }

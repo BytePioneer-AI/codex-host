@@ -83,7 +83,7 @@ export async function peerEndpoint(
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
-      ...(options?.peerPairing ? { peerPairing: 1 } : {}),
+      ...(options?.peerPairing ? { peerPairing: 1, sshPeerPairing: 1 } : {}),
       ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),

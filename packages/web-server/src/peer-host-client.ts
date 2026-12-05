@@ -1,6 +1,9 @@
 import * as c from "@codexhost/shared-contracts";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { setTimeout as sleep } from "node:timers/promises";
+import { aborted } from "node:util";
 import type { PeerChTransport } from "./peer-ch-host-client.ts";
 import {
   classifyPeerTransport,
@@ -29,7 +32,7 @@ import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
-export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}`;
+export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
 export interface PeerFetchInit {
@@ -536,7 +539,12 @@ export class PeerHostClient {
       hostId: this.hostId,
       ...(nodeId !== undefined ? { nodeId } : {}),
       state: this.state,
-      ...(this.manifest ? { supportsPeerPairing: capabilities?.peerPairing === 1 } : {}),
+      ...(this.manifest
+        ? {
+            supportsPeerPairing: capabilities?.peerPairing === 1,
+            supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
+          }
+        : {}),
       ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       ...(pairedBack === undefined ? {} : { pairedBack }),
       encrypted,
@@ -673,21 +681,30 @@ export class PeerHostClient {
     }
   }
 
-  async probe() {
+  async probe(signal?: AbortSignal) {
+    const operation = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
     const start = Date.now();
     try {
+      if (signal) operation.throwIfAborted();
       let resolvedAddresses: typeof this.probedAddresses;
+      const pendingManifest = pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
+        allowLoopback: this.allowLoopback,
+        managedLoopbackPort: this.managedLoopbackPort,
+        dnsLookup: this.dnsLookup,
+        signal: operation,
+        onResolved: (addresses) => {
+          resolvedAddresses = addresses;
+        },
+      });
       const manifest = c.remotePeerManifestSchema.parse(
-        await pinnedPeerGetJson(this.record, "/api/peer/v1/manifest", {
-          allowLoopback: this.allowLoopback,
-          managedLoopbackPort: this.managedLoopbackPort,
-          dnsLookup: this.dnsLookup,
-          signal: this.life.signal,
-          onResolved: (addresses) => {
-            resolvedAddresses = addresses;
-          },
-        }),
+        await (signal
+          ? Promise.race([
+              pendingManifest,
+              aborted(operation, pendingManifest).then(() => operation.throwIfAborted()),
+            ])
+          : pendingManifest),
       );
+      if (signal) operation.throwIfAborted();
       if (this.rejectNodeId !== undefined && manifest.nodeId === this.rejectNodeId) {
         throw Error(SELF_PAIR_ERROR);
       }
@@ -708,6 +725,7 @@ export class PeerHostClient {
       delete this.lastError;
       this.state = this.streamOnline ? "connected" : "connecting";
     } catch (e) {
+      if (signal) operation.throwIfAborted();
       this.manifestVerified = false;
       this.probedAddresses = undefined;
       if (
@@ -869,7 +887,69 @@ export class PeerHostClient {
     this.knownTurnsEpoch = undefined;
   }
 
-  async introduce(params: c.RemotePeerIntroduceParams): Promise<c.RemotePeerIntroduceResult> {
+  async prepareSshIntroduce(
+    params: c.RemotePeerSshPrepareParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerSshPrepareResult> {
+    if (!this.isHttpReady || this.manifest?.capabilities?.sshPeerPairing !== 1) {
+      throw new RpcError("remote/unsupported", "Remote peer does not support SSH auto-pairing");
+    }
+    const response = await peerFetch(this.record, "/api/peer/v1/peers/ssh-prepare", {
+      method: "POST",
+      body: params,
+      timeoutMs: 20_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const result = c.remotePeerSshPrepareResultSchema.safeParse(
+      await response.json().catch(() => undefined),
+    );
+    if (
+      !result.success ||
+      (result.data.status === "prepared" && (!result.data.keyId || !result.data.publicKey))
+    ) {
+      throw new RpcError(
+        "remote/read-failed",
+        "Remote peer returned an invalid SSH preparation result",
+      );
+    }
+    return result.data;
+  }
+
+  async enableRemoteRelay(signal?: AbortSignal): Promise<void> {
+    const method = "codexhost/relaySet";
+    const rpcId = randomUUID();
+    const response = await peerFetch(this.record, "/api/codexhost/relaySet", {
+      method: "POST",
+      body: {
+        type: "client-request",
+        rpcId,
+        method,
+        payload: { args: { enabled: true, kind: "official" } },
+      },
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const envelope = z
+      .object({
+        type: z.literal("server-response"),
+        rpcId: z.literal(rpcId),
+        result: z.discriminatedUnion("ok", [
+          z.object({ ok: z.literal(true) }),
+          z.object({ ok: z.literal(false), error: z.object({ message: z.string() }) }),
+        ]),
+      })
+      .safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success)
+      throw new RpcError("remote/read-failed", "Remote peer returned an invalid Relay response");
+    if (!envelope.data.result.ok)
+      throw new RpcError("remote/request-failed", envelope.data.result.error.message);
+  }
+
+  async introduce(
+    params: c.RemotePeerIntroduceParams,
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerIntroduceResult> {
     if (!this.isHttpReady) {
       throw new RpcError("remote/offline", "Remote peer is not connected");
     }
@@ -879,8 +959,8 @@ export class PeerHostClient {
     const response = await peerFetch(this.record, "/api/peer/v1/peers", {
       method: "POST",
       body: params,
-      timeoutMs: 15_000,
-      signal: this.life.signal,
+      timeoutMs: "transportKind" in params ? 65_000 : 15_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
       ...this.outboundFetchOptions(),
     });
     const result = c.remotePeerIntroduceResultSchema.safeParse(

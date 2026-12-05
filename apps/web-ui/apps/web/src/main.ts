@@ -1,4 +1,5 @@
 /** Browser entry for the Web client. */
+import "./compat-polyfills.ts";
 import "@deepseek-ai/dsh-client-ui-theme/brand-font.css";
 import {
   AppWebEntry,

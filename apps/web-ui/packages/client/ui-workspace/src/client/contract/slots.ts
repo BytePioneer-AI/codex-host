@@ -154,6 +154,12 @@ export interface SidebarGroupRoomItem {
     | undefined;
 }
 
+/** Loading / remote-failure status for the Group Chats sidebar section. */
+export interface SidebarGroupListStatus {
+  readonly listError: boolean;
+  readonly failedHostIds: readonly string[];
+}
+
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
   readonly expanded: boolean;
@@ -162,6 +168,8 @@ export interface SidebarGroupSectionOwnerProps {
   readonly roomIds?: readonly string[] | undefined;
   readonly showHost?: boolean | undefined;
   readonly allowCreate?: boolean | undefined;
+  /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
+  readonly scopedRemoteHostIds?: readonly string[] | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
@@ -346,6 +354,8 @@ export type WorkspaceBrowserInjected = {
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
     /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
+    /** Loading / remote-failure status for Group Chat listing. */
+    groupListStatus: HostObservable<SidebarGroupListStatus>;
   };
   /** Open the browser search and focus its input. */
   requestSearch: () => void;

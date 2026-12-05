@@ -525,7 +525,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
 
   const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
   assert.ok(listResult.ok);
-  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  const listValue = listResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  const listed = listValue.rooms;
+  assert.deepEqual(listValue.failedHostIds, ["remote-peer:peer-legacy"]);
   assert.equal(listed.length, 2);
   assert.equal(listed[0]?.roomId, PROJECTED_ROOM_ID);
   assert.equal(listed[0]?.members[0]?.threadId, PROJECTED_THREAD_ID);
@@ -662,6 +664,7 @@ it("keeps pinned default member rooms compatible with v0.34.0 remote listing and
 
   const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
   assert.ok(listResult.ok);
+  assert.equal(Object.hasOwn(listResult.value as object, "failedHostIds"), false);
   const [listedRoom] = (listResult.value as { rooms: GroupRoom[] }).rooms;
   assert.equal(listedRoom?.unmentionedPolicy, "none");
   assert.equal(listedRoom?.unmentionedMemberId, MEMBER_ID);

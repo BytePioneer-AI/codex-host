@@ -47,6 +47,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 const METHOD_PREFIX = "codexhost/groups/";
+export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export type GroupRpcTransport = <TResult>(
   method: string,
@@ -86,27 +87,47 @@ async function groupCall<TResult>(method: string, args: Record<string, unknown>)
     return customTransport<TResult>(method, args);
   }
   const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
-  const response = await fetch(`api/codexhost/groups/${subpath}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: randomUUID(),
-      method,
-      payload: { args },
-    }),
-  });
-  if (!response.ok) {
-    throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+  let timedOut = false;
+  const timer =
+    controller === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, GROUP_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`api/codexhost/groups/${subpath}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      ...(controller === undefined ? {} : { signal: controller.signal }),
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method,
+        payload: { args },
+      }),
+    });
+    if (!response.ok) {
+      throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+    }
+    const envelope = (await response.json()) as {
+      result:
+        { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
+    };
+    if (!envelope.result.ok) {
+      throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
+    }
+    return envelope.result.value;
+  } catch (error: unknown) {
+    if (timedOut) {
+      throw new GroupRequestError("Group Chat request timed out.", "timeout");
+    }
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  const envelope = (await response.json()) as {
-    result: { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
-  };
-  if (!envelope.result.ok) {
-    throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
-  }
-  return envelope.result.value;
 }
 
 const UPLOAD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);

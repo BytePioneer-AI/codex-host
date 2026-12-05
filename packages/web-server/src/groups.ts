@@ -203,6 +203,7 @@ export class WebGroups {
       );
       const onlinePeers = (this.remotePeers?.peers() ?? []).filter((peer) => peer.online);
       if (onlinePeers.length === 0) return localResult;
+      const failedHostIds: string[] = [];
       const remoteBatches = await Promise.all(
         onlinePeers.map(async (peer) => {
           try {
@@ -211,6 +212,7 @@ export class WebGroups {
             );
             return parsed.rooms.map((room) => projectRemoteRoom(peer, room));
           } catch {
+            failedHostIds.push(peer.hostId);
             return [] as GroupRoom[];
           }
         }),
@@ -218,7 +220,7 @@ export class WebGroups {
       const rooms = [...localResult.rooms, ...remoteBatches.flat()].sort(
         (a, b) => roomUpdatedAtMs(b) - roomUpdatedAtMs(a),
       );
-      return { rooms };
+      return failedHostIds.length > 0 ? { rooms, failedHostIds } : { rooms };
     });
 
     rpc.register(GROUPS_GET_METHOD, async (args) => {

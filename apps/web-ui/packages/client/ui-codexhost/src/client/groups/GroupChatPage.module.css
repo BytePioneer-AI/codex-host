@@ -979,6 +979,10 @@
   padding: 20px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 24px;
 }
 
+.timelineScroll[data-group-following-tail] {
+  overflow-anchor: none;
+}
+
 .timelineInner {
   max-width: var(--dsh-chat-content-width, 748px);
   width: 100%;
@@ -1040,6 +1044,7 @@
 .systemRow {
   display: flex;
   justify-content: center;
+  contain: layout style;
 }
 
 .systemPill {
@@ -1057,6 +1062,7 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 5px;
+  contain: layout style;
 }
 
 .userBubble {
@@ -1100,6 +1106,7 @@
   align-items: flex-start;
   gap: 11px;
   min-width: 0;
+  contain: layout style;
 }
 
 .agentAvatarCol {

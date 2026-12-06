@@ -72,7 +72,12 @@ export interface GroupMemoryModalProps {
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-export function GroupMemoryModal({
+export function GroupMemoryModal(props: GroupMemoryModalProps): ReactNode {
+  if (!props.open) return null;
+  return <GroupMemoryModalContent {...props} />;
+}
+
+function GroupMemoryModalContent({
   open,
   roomId,
   roomMemoryVersion,

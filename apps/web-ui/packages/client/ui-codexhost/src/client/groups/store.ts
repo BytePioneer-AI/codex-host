@@ -262,6 +262,8 @@ export function mergeRoomSnapshot(existing: GroupRoom | undefined, incoming: Gro
 export interface GroupScrollState {
   readonly scrollTop: number;
   readonly followingTail: boolean;
+  readonly anchorSeq?: number | undefined;
+  readonly anchorOffsetTop?: number | undefined;
 }
 
 export interface GroupStoreCallbacks {
@@ -326,6 +328,7 @@ export class GroupStore {
   private listEpoch = 0;
   private roomInflight = new Map<string, Promise<void>>();
   private roomStale = new Set<string>();
+  private roomLoadedAt = new Map<string, number>();
   private roomEpoch = new Map<string, number>();
   private messageWindowGen = new Map<string, number>();
   private changedFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -437,6 +440,7 @@ export class GroupStore {
   openRoom(roomId: string): void {
     const prevActiveRoomId = this.store.getSnapshot().activeRoomId;
     const existingRoom = this.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
+    const panelActive = this.callbacks.isGroupPanelActive();
     this.touchMessageRoom(roomId);
     this.store.update((draft) => {
       draft.activeRoomId = roomId;
@@ -445,6 +449,8 @@ export class GroupStore {
       draft.returnToGroupThreadId = null;
       if (prevActiveRoomId !== null && prevActiveRoomId !== roomId) {
         this.shrinkInactiveRoomMessages(draft, prevActiveRoomId);
+      } else if (prevActiveRoomId === roomId && !panelActive) {
+        this.shrinkInactiveRoomMessages(draft, roomId);
       }
       this.evictExcessInactiveRoomMessages(draft, roomId);
     });
@@ -452,18 +458,39 @@ export class GroupStore {
     if (existingRoom !== undefined) {
       this.markRoomRead(roomId, existingRoom.lastSeq);
     }
-    this.callbacks.selectGroupPanel();
     void this.loadRoom(roomId).catch(() => undefined);
+    this.callbacks.selectGroupPanel();
   }
 
-  /** Sync read cursor when the user switches back into the Group Chat panel. */
+  /** Sync read cursor and trim tail cache when switching into or out of the Group Chat panel. */
   handleGroupPanelActive(active: boolean): void {
-    if (!active) return;
     const state = this.store.getSnapshot();
     if (state.activeRoomId === null) return;
+    if (!active) {
+      const activeRoomId = state.activeRoomId;
+      const existing = state.messagesByRoom[activeRoomId];
+      if (
+        existing !== undefined &&
+        existing.length > MESSAGE_PAGE_LIMIT &&
+        this.canTrimRoomTail(activeRoomId)
+      ) {
+        this.store.update((draft) => {
+          this.shrinkInactiveRoomMessages(draft, activeRoomId);
+        });
+      }
+      return;
+    }
     const room = state.rooms.find((item) => item.roomId === state.activeRoomId);
     if (room !== undefined) {
       this.markRoomRead(room.roomId, room.lastSeq);
+      const cached = state.messagesByRoom[room.roomId];
+      const cachedLastSeq =
+        cached !== undefined && cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
+      if (cached === undefined || cachedLastSeq < room.lastSeq) {
+        void this.loadRoom(room.roomId, { reuseInflight: true, freshWithinMs: 1_500 }).catch(
+          () => undefined,
+        );
+      }
     }
   }
 
@@ -490,11 +517,30 @@ export class GroupStore {
     }
   }
 
-  loadRoom(roomId: string): Promise<void> {
+  loadRoom(
+    roomId: string,
+    options?: { readonly reuseInflight?: boolean; readonly freshWithinMs?: number },
+  ): Promise<void> {
     const existing = this.roomInflight.get(roomId);
     if (existing !== undefined) {
-      this.roomStale.add(roomId);
+      if (options?.reuseInflight !== true) {
+        this.roomStale.add(roomId);
+      }
       return existing;
+    }
+    if (options?.freshWithinMs !== undefined && !this.roomStale.has(roomId)) {
+      const loadedAt = this.roomLoadedAt.get(roomId);
+      if (loadedAt !== undefined && Date.now() - loadedAt < options.freshWithinMs) {
+        const snap = this.store.getSnapshot();
+        const cached = snap.messagesByRoom[roomId];
+        if (cached !== undefined) {
+          const room = snap.rooms.find((item) => item.roomId === roomId);
+          const cachedLastSeq = cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
+          if (room === undefined || cachedLastSeq >= room.lastSeq) {
+            return Promise.resolve();
+          }
+        }
+      }
     }
     this.roomStale.delete(roomId);
     const reqRoomEpoch = this.roomEpoch.get(roomId) ?? 0;
@@ -511,6 +557,7 @@ export class GroupStore {
           this.roomStale.add(roomId);
         }
         if (room !== null) this.upsertRoom(room);
+        this.roomLoadedAt.set(roomId, Date.now());
         this.touchMessageRoom(roomId);
         const allowTailTrim = this.canTrimRoomTail(roomId);
         this.store.update((draft) => {
@@ -1304,8 +1351,13 @@ export class GroupStore {
 
   /** Realtime push handler for `codexhost/groups/changed` (coalesces bursts within a short window). */
   handleGroupsChanged(roomId?: string): void {
-    if (roomId === undefined) this.pendingChangedAll = true;
-    else this.pendingChangedRoomIds.add(roomId);
+    if (roomId === undefined) {
+      this.pendingChangedAll = true;
+      this.roomLoadedAt.clear();
+    } else {
+      this.pendingChangedRoomIds.add(roomId);
+      this.roomLoadedAt.delete(roomId);
+    }
     if (this.changedFlushTimer !== null) return;
     this.changedFlushTimer = setTimeout(() => {
       this.changedFlushTimer = null;
@@ -1315,7 +1367,11 @@ export class GroupStore {
       this.pendingChangedRoomIds.clear();
       void this.refreshRooms().catch(() => undefined);
       const activeRoomId = this.store.getSnapshot().activeRoomId;
-      if (activeRoomId !== null && (hadAll || roomIds.has(activeRoomId))) {
+      if (
+        activeRoomId !== null &&
+        this.callbacks.isGroupPanelActive() &&
+        (hadAll || roomIds.has(activeRoomId))
+      ) {
         void this.loadRoom(activeRoomId).catch(() => undefined);
       }
     }, GROUPS_CHANGED_COALESCE_MS);

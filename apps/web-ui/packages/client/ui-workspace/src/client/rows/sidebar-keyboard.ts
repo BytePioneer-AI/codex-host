@@ -1,9 +1,9 @@
 import type { KeyboardEvent } from "react";
 
-/** Only real, visible navigation rows; exit-animation clones are outside this tree. */
+/** Only real, visible navigation rows; exit-animation clones and collapsed subtrees are skipped without forcing layout. */
 function rowsIn(tree: HTMLElement): HTMLElement[] {
   return [...tree.querySelectorAll<HTMLElement>("[data-row-key]")].filter(
-    (row) => row.offsetHeight > 0 && !row.closest("[inert]"),
+    (row) => !row.closest("[hidden], [inert]"),
   );
 }
 

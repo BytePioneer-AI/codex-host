@@ -44,7 +44,7 @@ import {
   type GroupLiveObserverTarget,
   type GroupLiveStopToken,
 } from "./live-observer.ts";
-import { GroupWidthControls } from "./GroupWidthControls.tsx";
+import { applyInitialGroupPageWidths, GroupWidthControls } from "./GroupWidthControls.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -232,9 +232,13 @@ export function GroupChatPage({
   const stoppingThreadsRef = useRef<Map<string, string>>(new Map());
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
-  const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const pageRef = useCallback((el: HTMLDivElement | null): void => {
+    applyInitialGroupPageWidths(el);
+  }, []);
 
   const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+  const prevLoadedRoomIdRef = useRef<string | null>(activeRoomId);
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
@@ -351,13 +355,18 @@ export function GroupChatPage({
   );
 
   useEffect(() => {
-    setReplyTarget(null);
-    setAddMemberOpen(false);
-    setFollowingTail(true);
-    clearAllStoppingTimers();
-    setStoppingMemberIds(new Set());
+    if (prevLoadedRoomIdRef.current !== activeRoomId) {
+      prevLoadedRoomIdRef.current = activeRoomId;
+      setReplyTarget(null);
+      setAddMemberOpen(false);
+      setFollowingTail(true);
+      clearAllStoppingTimers();
+      setStoppingMemberIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
     if (activeRoomId !== null) {
-      void groupStore.loadRoom(activeRoomId).catch(() => undefined);
+      void groupStore
+        .loadRoom(activeRoomId, { reuseInflight: true, freshWithinMs: 1_500 })
+        .catch(() => undefined);
     }
   }, [activeRoomId, groupStore, clearAllStoppingTimers]);
 
@@ -775,7 +784,7 @@ export function GroupChatPage({
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   return (
-    <div className={css.page} data-group-chat-page={room.roomId}>
+    <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
       <GroupChatHeader
         room={room}
         sessionList={sessionList}
@@ -845,8 +854,8 @@ export function GroupChatPage({
         </div>
       )}
 
-      <div ref={setBodyEl} className={css.pageBody}>
-        <GroupWidthControls container={bodyEl} />
+      <div ref={bodyRef} className={css.pageBody}>
+        <GroupWidthControls containerRef={bodyRef} />
         {state.roomError !== null && messages.length === 0 ? (
           <div className={css.centerState} role="alert">
             <IconWarningOutlineRegular size={18} />

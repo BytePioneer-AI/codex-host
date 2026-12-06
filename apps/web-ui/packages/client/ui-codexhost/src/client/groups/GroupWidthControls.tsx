@@ -3,7 +3,14 @@
  * sharing the exact `dsh.conversation.contentWidth` preference and geometry
  * used by the main Conversation page (`ConversationWidthControls`).
  */
-import { useCallback, useLayoutEffect, useRef, type PointerEvent, type WheelEvent } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type PointerEvent,
+  type RefObject,
+  type WheelEvent,
+} from "react";
 import css from "./GroupChatPage.module.css";
 
 /** Shared localStorage key with main Conversation width controls (px). */
@@ -13,6 +20,34 @@ const CONTENT_EDGE_BUDGET = 176;
 const WHEEL_DELTA_LINE = 1;
 const WHEEL_DELTA_PAGE = 2;
 const FALLBACK_WHEEL_LINE_PX = 16;
+
+let lastObservedColumnWidth: number | null = null;
+
+function applyGroupPageWidths(target: HTMLElement, column: number): void {
+  if (column <= 0) return;
+  lastObservedColumnWidth = column;
+  const nextColumn = `${column}px`;
+  if (target.style.getPropertyValue("--dsh-conversation-column-width") !== nextColumn) {
+    target.style.setProperty("--dsh-conversation-column-width", nextColumn);
+  }
+  const preference = readWidthPreference();
+  if (preference === null) {
+    if (target.style.getPropertyValue("--dsh-chat-user-width") !== "") {
+      target.style.removeProperty("--dsh-chat-user-width");
+    }
+  } else {
+    const nextUser = `${resolveGroupContentWidth(column, preference)}px`;
+    if (target.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
+      target.style.setProperty("--dsh-chat-user-width", nextUser);
+    }
+  }
+}
+
+/** Seed cached width CSS variables on mount so remounted Group Chat avoids a second layout pass. */
+export function applyInitialGroupPageWidths(page: HTMLElement | null): void {
+  if (page === null || lastObservedColumnWidth === null) return;
+  applyGroupPageWidths(page, lastObservedColumnWidth);
+}
 
 function readWidthPreference(): number | null {
   try {
@@ -142,81 +177,102 @@ function WidthHandle(props: {
 }
 
 export interface GroupWidthControlsProps {
-  readonly container: HTMLDivElement | null;
+  readonly container?: HTMLDivElement | null | undefined;
+  readonly containerRef?: RefObject<HTMLDivElement | null> | undefined;
 }
 
-export function GroupWidthControls({ container }: GroupWidthControlsProps) {
-  const publishWidths = useCallback((el: HTMLDivElement): void => {
-    const column = el.offsetWidth;
+export function GroupWidthControls({ container, containerRef }: GroupWidthControlsProps) {
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  const resolveContainer = useCallback((): HTMLDivElement | null => {
+    if (container !== null && container !== undefined) return container;
+    if (containerRef?.current !== null && containerRef?.current !== undefined) {
+      return containerRef.current;
+    }
+    const parent = probeRef.current?.parentElement;
+    return parent instanceof HTMLDivElement ? parent : null;
+  }, [container, containerRef]);
+
+  const publishWidths = useCallback((el: HTMLDivElement, column = el.offsetWidth): void => {
     if (column <= 0) return;
-    const target = el.parentElement ?? el;
-    target.style.setProperty("--dsh-conversation-column-width", `${column}px`);
-    const preference = readWidthPreference();
-    if (preference === null) target.style.removeProperty("--dsh-chat-user-width");
-    else
-      target.style.setProperty(
-        "--dsh-chat-user-width",
-        `${resolveGroupContentWidth(column, preference)}px`,
-      );
+    applyGroupPageWidths(el.parentElement ?? el, column);
   }, []);
 
   useLayoutEffect(() => {
-    if (container === null) return;
-    const observer = new ResizeObserver(() => {
-      publishWidths(container);
+    const el = resolveContainer();
+    if (el === null) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const sizes = entry.borderBoxSize;
+        if (sizes !== undefined && sizes.length > 0) {
+          for (const size of sizes) publishWidths(el, Math.round(size.inlineSize));
+        } else {
+          publishWidths(el, el.offsetWidth);
+        }
+      }
     });
     const onStorage = (event: StorageEvent): void => {
       if (event.key === null || event.key === GROUP_WIDTH_PREF_KEY) {
-        publishWidths(container);
+        publishWidths(el, el.offsetWidth);
       }
     };
-    observer.observe(container);
+    observer.observe(el, { box: "border-box" });
     window.addEventListener("storage", onStorage);
-    publishWidths(container);
+    publishWidths(el, el.offsetWidth);
     return () => {
       observer.disconnect();
       window.removeEventListener("storage", onStorage);
     };
-  }, [container, publishWidths]);
+  }, [resolveContainer, publishWidths]);
 
   const onStart = useCallback((): number => {
-    if (container === null) return 680;
-    return resolveGroupContentWidth(container.offsetWidth, readWidthPreference());
-  }, [container]);
+    const el = resolveContainer();
+    if (el === null) return 680;
+    return resolveGroupContentWidth(el.offsetWidth, readWidthPreference());
+  }, [resolveContainer]);
 
   const onDrag = useCallback(
     (width: number): void => {
-      if (container === null) return;
-      const target = container.parentElement ?? container;
-      target.style.setProperty(
-        "--dsh-chat-user-width",
-        `${resolveGroupContentWidth(container.offsetWidth, width)}px`,
-      );
+      const el = resolveContainer();
+      if (el === null) return;
+      const target = el.parentElement ?? el;
+      const nextUser = `${resolveGroupContentWidth(el.offsetWidth, width)}px`;
+      if (target.style.getPropertyValue("--dsh-chat-user-width") !== nextUser) {
+        target.style.setProperty("--dsh-chat-user-width", nextUser);
+      }
     },
-    [container],
+    [resolveContainer],
   );
 
   const onCommit = useCallback(
     (width: number): void => {
-      if (container === null) return;
-      writeWidthPreference(resolveGroupContentWidth(container.offsetWidth, width));
+      const el = resolveContainer();
+      if (el === null) return;
+      writeWidthPreference(resolveGroupContentWidth(el.offsetWidth, width));
     },
-    [container],
+    [resolveContainer],
   );
 
   const onEnd = useCallback((): void => {
-    if (container !== null) publishWidths(container);
-  }, [container, publishWidths]);
+    const el = resolveContainer();
+    if (el !== null) publishWidths(el, el.offsetWidth);
+  }, [resolveContainer, publishWidths]);
 
-  if (container === null) return null;
-  return (["left", "right"] as const).map((side) => (
-    <WidthHandle
-      key={side}
-      side={side}
-      onStart={onStart}
-      onDrag={onDrag}
-      onCommit={onCommit}
-      onEnd={onEnd}
-    />
-  ));
+  const probe =
+    container === null || container === undefined ? <span ref={probeRef} hidden /> : null;
+  if ((container === null || container === undefined) && containerRef === undefined) return probe;
+  return (
+    <>
+      {probe}
+      {(["left", "right"] as const).map((side) => (
+        <WidthHandle
+          key={side}
+          side={side}
+          onStart={onStart}
+          onDrag={onDrag}
+          onCommit={onCommit}
+          onEnd={onEnd}
+        />
+      ))}
+    </>
+  );
 }

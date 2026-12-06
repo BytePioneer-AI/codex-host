@@ -193,6 +193,65 @@ fn finalize_startup_error(error: Box<dyn Error>, windows_direct: bool) -> Box<dy
     }
 }
 
+#[cfg(target_os = "windows")]
+fn host_chain_startup_error(retryable_appx: bool, message: String) -> Box<dyn Error> {
+    if retryable_appx {
+        Box::new(TransientAppxStartupError(message))
+    } else {
+        message.into()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WindowsLaunchAttemptState {
+    spawn_windows_direct: bool,
+    appx_retries_remaining: u8,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppxFailureAction {
+    RetryAppx,
+    FallbackWindowsDirect,
+    Fail,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsLaunchAttemptState {
+    fn new(windows_direct: bool, installation: &DesktopInstallation) -> Self {
+        Self {
+            spawn_windows_direct: windows_direct || installation.prefers_windows_direct(),
+            appx_retries_remaining: 1,
+        }
+    }
+
+    fn on_appx_failure(
+        &mut self,
+        installation: &DesktopInstallation,
+        is_transient_appx: bool,
+    ) -> AppxFailureAction {
+        if self.spawn_windows_direct || !is_transient_appx {
+            return AppxFailureAction::Fail;
+        }
+        if self.appx_retries_remaining > 0 {
+            self.appx_retries_remaining -= 1;
+            return AppxFailureAction::RetryAppx;
+        }
+        if matches!(
+            installation.identity,
+            DesktopIdentity::WindowsPackage {
+                appx_activation: Some(_),
+                ..
+            }
+        ) {
+            self.spawn_windows_direct = true;
+            return AppxFailureAction::FallbackWindowsDirect;
+        }
+        AppxFailureAction::Fail
+    }
+}
+
 const USAGE: &str = "usage:
   codexhost
   codexhost --help
@@ -1167,23 +1226,17 @@ fn supervise_desktop(
                     if let Some(status) = desktop_exit_status.as_ref() {
                         message.push_str(&format!(" (exit status: {status})"));
                     }
-                    if retryable_appx {
-                        Err(Box::new(TransientAppxStartupError(message)))
-                    } else {
-                        Err(message.into())
-                    }
+                    Err(host_chain_startup_error(retryable_appx, message))
                 }
-                Ok(HostChainWaitOutcome::DirectStockCliWithoutShim) => {
-                    let message = "Codex Desktop started the official Codex CLI without the codexhost Shim (AppX environment was not applied)".to_owned();
-                    if retryable_appx {
-                        Err(Box::new(TransientAppxStartupError(message)))
-                    } else {
-                        Err(message.into())
-                    }
-                }
-                Ok(_) => Err(
-                    "Codex Desktop did not start the codexhost Host chain before timeout".into(),
-                ),
+                Ok(HostChainWaitOutcome::DirectStockCliWithoutShim) => Err(host_chain_startup_error(
+                    retryable_appx,
+                    "Codex Desktop started the official Codex CLI without the codexhost Shim (AppX environment was not applied)".to_owned(),
+                )),
+                Ok(_) => Err(host_chain_startup_error(
+                    retryable_appx,
+                    "Codex Desktop did not start the codexhost Host chain before timeout"
+                        .to_owned(),
+                )),
             };
         }
     }
@@ -1588,7 +1641,10 @@ fn launch_gui(
         }
     };
 
-    let mut appx_retries_remaining = 1_u8;
+    let mut launch_state = WindowsLaunchAttemptState::new(windows_direct, &installation);
+    if !windows_direct && launch_state.spawn_windows_direct {
+        startup_trace("Codex Desktop owl runtime detected; using WindowsDirect spawn");
+    }
     loop {
         let descriptor_path = default_descriptor_path()?;
         let descriptor = if windows_direct {
@@ -1657,8 +1713,7 @@ fn launch_gui(
             &environment,
             &control,
             &descriptor_path,
-            #[cfg(target_os = "windows")]
-            windows_direct,
+            launch_state.spawn_windows_direct,
         );
         match result {
             Err(error)
@@ -1669,23 +1724,34 @@ fn launch_gui(
             {
                 continue;
             }
-            Err(error)
-                if !windows_direct
-                    && appx_retries_remaining > 0
-                    && error.downcast_ref::<TransientAppxStartupError>().is_some() =>
-            {
-                appx_retries_remaining -= 1;
-                startup_trace(&format!(
-                    "retrying Codex Desktop AppX launch after transient startup failure: {error}"
-                ));
-                thread::sleep(Duration::from_secs(1));
-                continue;
-            }
             Ok(()) => {
                 console::stop_for_launch();
                 return Ok(());
             }
-            Err(error) => return Err(finalize_startup_error(error, windows_direct)),
+            Err(error) => {
+                let is_transient_appx = error.downcast_ref::<TransientAppxStartupError>().is_some();
+                match launch_state.on_appx_failure(&installation, is_transient_appx) {
+                    AppxFailureAction::RetryAppx => {
+                        startup_trace(&format!(
+                            "retrying Codex Desktop AppX launch after transient startup failure: {error}"
+                        ));
+                        thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+                    AppxFailureAction::FallbackWindowsDirect => {
+                        startup_trace(&format!(
+                            "Codex Desktop AppX launch failed after retry; falling back to WindowsDirect: {error}"
+                        ));
+                        continue;
+                    }
+                    AppxFailureAction::Fail => {
+                        return Err(finalize_startup_error(
+                            error,
+                            launch_state.spawn_windows_direct,
+                        ));
+                    }
+                }
+            }
         }
     }
 }
@@ -2634,6 +2700,88 @@ mod tests {
             mixed.unwrap_err(),
             "--windows-direct cannot be combined with --custom-install"
         );
+    }
+
+    #[test]
+    fn windows_launch_attempt_state_selects_owl_direct_and_falls_back_after_appx_retry() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-launch-state-{}-{unique}",
+            std::process::id()
+        ));
+        let resources = root.join("app/resources");
+        fs::create_dir_all(&resources).expect("create app resources");
+
+        let make_installation = |appx: bool| codexhost_platform::DesktopInstallation {
+            identity: codexhost_platform::DesktopIdentity::WindowsPackage {
+                package_name: "OpenAI.Codex".to_owned(),
+                package_family_name: "OpenAI.Codex_2p2n".to_owned(),
+                appx_activation: appx.then(|| codexhost_platform::WindowsAppxActivationIdentity {
+                    package_full_name: "OpenAI.Codex_26.1123.12889.0_x64__2p2n".to_owned(),
+                    app_user_model_id: "OpenAI.Codex_2p2n!App".to_owned(),
+                }),
+            },
+            version: "26.1123.12889.0".to_owned(),
+            build: "26.1123.12889.0".to_owned(),
+            asar_integrity: "sha256:test".to_owned(),
+            install_root: root.clone(),
+            desktop_launcher: root.join("app/ChatGPT.exe"),
+            desktop_executable: root.join("app/ChatGPT.exe"),
+            packaged_codex_cli: root.join("app/resources/codex.exe"),
+            executable_codex_cli: root.join("app/resources/codex.exe"),
+        };
+
+        let store_electron = make_installation(true);
+        let mut state = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert!(!state.spawn_windows_direct);
+        assert_eq!(
+            state.on_appx_failure(&store_electron, true),
+            super::AppxFailureAction::RetryAppx
+        );
+        assert!(!state.spawn_windows_direct);
+        assert_eq!(
+            state.on_appx_failure(&store_electron, true),
+            super::AppxFailureAction::FallbackWindowsDirect
+        );
+        assert!(state.spawn_windows_direct);
+        assert_eq!(
+            state.on_appx_failure(&store_electron, true),
+            super::AppxFailureAction::Fail
+        );
+
+        let mut non_transient = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert_eq!(
+            non_transient.on_appx_failure(&store_electron, false),
+            super::AppxFailureAction::Fail
+        );
+
+        let portable = make_installation(false);
+        let mut portable_state = super::WindowsLaunchAttemptState::new(false, &portable);
+        assert!(!portable_state.spawn_windows_direct);
+        assert_eq!(
+            portable_state.on_appx_failure(&portable, true),
+            super::AppxFailureAction::RetryAppx
+        );
+        assert_eq!(
+            portable_state.on_appx_failure(&portable, true),
+            super::AppxFailureAction::Fail
+        );
+
+        fs::write(resources.join("owl-electron-app.json"), b"{}")
+            .expect("write owl-electron-app.json");
+        let owl_state = super::WindowsLaunchAttemptState::new(false, &store_electron);
+        assert!(owl_state.spawn_windows_direct);
+
+        let explicit_direct = super::WindowsLaunchAttemptState::new(true, &store_electron);
+        assert!(explicit_direct.spawn_windows_direct);
+
+        fs::remove_dir_all(root).expect("remove launch state fixture");
     }
 
     #[test]

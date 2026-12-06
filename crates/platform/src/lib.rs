@@ -243,6 +243,28 @@ pub struct DesktopInstallation {
     pub executable_codex_cli: PathBuf,
 }
 
+impl DesktopInstallation {
+    /// Returns whether this Windows Store installation ships the Chromium `owl`
+    /// runtime shell and should bypass AppX `IPackageDebugSettings` activation.
+    #[must_use]
+    pub fn prefers_windows_direct(&self) -> bool {
+        matches!(
+            self.identity,
+            DesktopIdentity::WindowsPackage {
+                appx_activation: Some(_),
+                ..
+            }
+        ) && (self
+            .install_root
+            .join("app/resources/owl-electron-app.json")
+            .is_file()
+            || self
+                .install_root
+                .join("app/owl-shell-runtime.json")
+                .is_file())
+    }
+}
+
 #[derive(Debug)]
 pub enum PlatformError {
     Unsupported(&'static str),

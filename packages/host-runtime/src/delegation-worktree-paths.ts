@@ -1,23 +1,56 @@
-import { createHash } from "node:crypto";
-import type { Dir } from "node:fs";
-import { lstat, opendir, readFile, realpath, stat } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { constants as fsConstants, type Dir } from "node:fs";
+import { access, lstat, mkdir, opendir, readFile, realpath, rmdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
+/** Explicit environment override for a unified worktree root across all repositories/volumes. */
+export const CODEXHOST_WORKTREES_DIR_ENV = "CODEXHOST_WORKTREES_DIR";
+
 const MANAGED_WORKTREES_DIR_NAME = "worktrees";
+const VOLUME_MANAGED_DIR_NAME = ".codexhost";
+const FALLBACK_MANAGED_WORKTREES_DIR_NAME = ".codexhost-worktrees";
 const REPO_BUCKET_HASH_LENGTH = 12;
 const MAX_REPO_SLUG_LENGTH = 48;
 const MAX_GITFILE_BYTES = 4096;
+const POSIX_STICKY_BIT = 0o1000;
 
 export interface DelegationWorktreeTarget {
-  /** Managed root directory (e.g. `~/.codexhost/worktrees`). */
+  /** Managed root directory (e.g. `~/.codexhost/worktrees`, `D:\.codexhost\worktrees`, or `<parent>/.codexhost-worktrees`). */
   root: string;
-  /** Per-repository bucket directory under `root` (e.g. `~/.codexhost/worktrees/app-a1b2c3d4e5f6`). */
+  /** Per-repository bucket directory under `root` (e.g. `<root>/app-a1b2c3d4e5f6`). */
   parent: string;
   /** Final checkout directory for the new branch. */
   path: string;
+  /** Ancestor directory that should be marked hidden on Windows when freshly created. */
+  hiddenRoot?: string | undefined;
+}
+
+export interface VolumeStatInfo {
+  dev: number | bigint;
+  mode?: number | undefined;
+}
+
+export interface WorktreeTargetResolutionOptions {
+  /** Probe real directory creation on Windows to detect NTFS ACL denial missed by `fs.access`. */
+  verifyWrite?: boolean | undefined;
+  /** Platform override for cross-platform unit tests. */
+  platform?: NodeJS.Platform | undefined;
+  /** Optional `stat` override for deterministic cross-volume tests. */
+  statDir?: ((dir: string) => Promise<VolumeStatInfo | undefined>) | undefined;
+  /** Optional writability probe override for deterministic fallback tests. */
+  isWritable?: ((dir: string) => Promise<boolean>) | undefined;
+}
+
+type StatDirFn = (dir: string) => Promise<VolumeStatInfo | undefined>;
+
+async function defaultStatDir(dir: string): Promise<VolumeStatInfo | undefined> {
+  return stat(dir).then(
+    (info) => ({ dev: info.dev, mode: info.mode }),
+    () => undefined,
+  );
 }
 
 export function normalizePathKey(p: string): string {
@@ -54,9 +87,30 @@ async function pathKeyVariants(target: string): Promise<Set<string>> {
   return keys;
 }
 
-/** Root directory for CodexHost-managed Git worktrees (`<codexhost-data-dir>/worktrees`). */
-export function managedWorktreesRoot(environment: NodeJS.ProcessEnv = process.env): string {
+function explicitWorktreesRoot(environment: NodeJS.ProcessEnv = process.env): string | undefined {
+  const override = environment[CODEXHOST_WORKTREES_DIR_ENV];
+  return override ? path.resolve(override) : undefined;
+}
+
+function defaultManagedWorktreesRoot(environment: NodeJS.ProcessEnv = process.env): string {
   return path.join(codexhostDataDirectory(environment), MANAGED_WORKTREES_DIR_NAME);
+}
+
+function configuredManagedWorktreesRoots(environment: NodeJS.ProcessEnv = process.env): string[] {
+  const roots = [defaultManagedWorktreesRoot(environment)];
+  const explicit = explicitWorktreesRoot(environment);
+  if (explicit && normalizePathKey(explicit) !== normalizePathKey(roots[0]!)) {
+    roots.push(explicit);
+  }
+  return roots;
+}
+
+/**
+ * Primary managed root directory for CodexHost Git worktrees:
+ * `CODEXHOST_WORKTREES_DIR` when set, otherwise `<codexhost-data-dir>/worktrees`.
+ */
+export function managedWorktreesRoot(environment: NodeJS.ProcessEnv = process.env): string {
+  return explicitWorktreesRoot(environment) ?? defaultManagedWorktreesRoot(environment);
 }
 
 function sanitizeRepoSlug(rawName: string): string {
@@ -77,20 +131,223 @@ function repoWorktreeBucketName(canonicalMain: string): string {
   return `${slug}-${hash}`;
 }
 
+function normalizeWindowsVolumeRoot(p: string): string {
+  let normalized = p;
+  if (normalized.startsWith("\\\\?\\UNC\\") || normalized.startsWith("\\\\?\\unc\\")) {
+    normalized = `\\\\${normalized.slice(8)}`;
+  } else if (normalized.startsWith("\\\\?\\")) {
+    normalized = normalized.slice(4);
+  }
+  return path.win32.parse(normalized).root.toLowerCase();
+}
+
+function isSameVolume(
+  left: { path: string; dev: number | bigint },
+  right: { path: string; dev: number | bigint },
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform === "win32") {
+    const leftRoot = normalizeWindowsVolumeRoot(left.path);
+    const rightRoot = normalizeWindowsVolumeRoot(right.path);
+    if (leftRoot && rightRoot && leftRoot !== rightRoot) return false;
+  }
+  return left.dev === right.dev;
+}
+
+async function statNearestExisting(
+  target: string,
+  statDir: StatDirFn,
+): Promise<{ path: string; dev: number | bigint; mode?: number | undefined } | undefined> {
+  let current = await resolveRealPathBestEffort(target);
+  for (;;) {
+    const info = await statDir(current);
+    if (info) return { path: current, dev: info.dev, mode: info.mode };
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+async function findVolumeMountRoot(
+  existingCanonicalPath: string,
+  statDir: StatDirFn,
+): Promise<string> {
+  const initial = await statDir(existingCanonicalPath);
+  if (!initial) return path.parse(existingCanonicalPath).root;
+  let current = existingCanonicalPath;
+  for (;;) {
+    const parent = path.dirname(current);
+    if (parent === current) return current;
+    const parentInfo = await statDir(parent);
+    if (!parentInfo || parentInfo.dev !== initial.dev) {
+      return current;
+    }
+    current = parent;
+  }
+}
+
+async function isVolumeMountRoot(
+  dir: string,
+  statDir: StatDirFn = defaultStatDir,
+): Promise<boolean> {
+  const parent = path.dirname(dir);
+  if (parent === dir) return true;
+  const [dirInfo, parentInfo] = await Promise.all([statDir(dir), statDir(parent)]);
+  if (!dirInfo || !parentInfo) return false;
+  return dirInfo.dev !== parentInfo.dev;
+}
+
+async function isSharedTempDirectory(
+  dir: string,
+  info: VolumeStatInfo | undefined,
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
+  if (platform === "win32") return false;
+  if (info?.mode !== undefined && (info.mode & POSIX_STICKY_BIT) !== 0) return true;
+  const dirKeys = await pathKeyVariants(dir);
+  const sharedTemps = [
+    os.tmpdir(),
+    "/tmp",
+    "/var/tmp",
+    environment.TMPDIR,
+    environment.TEMP,
+    environment.TMP,
+    process.env.TMPDIR,
+    process.env.TEMP,
+    process.env.TMP,
+  ];
+  for (const entry of sharedTemps) {
+    if (!entry || !path.isAbsolute(entry)) continue;
+    for (const key of await pathKeyVariants(entry)) {
+      if (dirKeys.has(key)) return true;
+    }
+  }
+  return false;
+}
+
+async function probeWindowsDirectoryWrite(dir: string): Promise<boolean> {
+  const probe = path.join(dir, `.codexhost-probe-${randomBytes(6).toString("hex")}`);
+  try {
+    await mkdir(probe);
+    await rmdir(probe).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function isCandidatePathWritable(
+  targetPath: string,
+  options?: WorktreeTargetResolutionOptions,
+): Promise<boolean> {
+  if (options?.isWritable) {
+    return options.isWritable(targetPath);
+  }
+  let current = path.resolve(targetPath);
+  for (;;) {
+    const lstatInfo = await lstat(current).catch(() => undefined);
+    if (lstatInfo) {
+      const statInfo = await stat(current).catch(() => undefined);
+      if (!statInfo?.isDirectory()) return false;
+      try {
+        await access(current, fsConstants.W_OK | fsConstants.X_OK);
+      } catch {
+        return false;
+      }
+      if (options?.verifyWrite && (options.platform ?? process.platform) === "win32") {
+        return probeWindowsDirectoryWrite(current);
+      }
+      return true;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 /**
  * Compute the deterministic managed worktree path for `(main, branch)`:
- * `<codexhost-data-dir>/worktrees/<repoSlug>-<12-char-sha256>/<sanitized-branch>`.
+ * 1. Explicit `CODEXHOST_WORKTREES_DIR` override (always wins, no fallback).
+ * 2. Same volume as `<codexhost-data-dir>`: `<codexhost-data-dir>/worktrees/<repoSlug>-<hash>/<sanitized-branch>`.
+ * 3. Different volume (e.g. Windows `D:\...`, macOS `/Volumes/...`, Linux mounted disks):
+ *    - `<volumeRoot>/.codexhost/worktrees/<repoSlug>-<hash>/<sanitized-branch>`
+ *    - fallback to `<dirname(main)>/.codexhost-worktrees/<repoSlug>-<hash>/<sanitized-branch>`
+ *    - final fallback to `<codexhost-data-dir>/worktrees/<repoSlug>-<hash>/<sanitized-branch>`.
  */
 export async function delegationWorktreeTarget(
   main: string,
   branch: string,
   environment: NodeJS.ProcessEnv = process.env,
+  options?: WorktreeTargetResolutionOptions,
 ): Promise<DelegationWorktreeTarget> {
   const canonicalMain = await resolveRealPathBestEffort(main);
-  const root = managedWorktreesRoot(environment);
-  const parent = path.join(root, repoWorktreeBucketName(canonicalMain));
+  const bucket = repoWorktreeBucketName(canonicalMain);
   const directory = branch.replace(/[^a-zA-Z0-9._-]/gu, "-");
-  return { root, parent, path: path.join(parent, directory) };
+  const makeTarget = (root: string, hiddenRoot?: string): DelegationWorktreeTarget => {
+    const parent = path.join(root, bucket);
+    return {
+      root,
+      parent,
+      path: path.join(parent, directory),
+      ...(hiddenRoot !== undefined ? { hiddenRoot } : {}),
+    };
+  };
+
+  const explicitRoot = explicitWorktreesRoot(environment);
+  if (explicitRoot) return makeTarget(explicitRoot);
+
+  const defaultRoot = defaultManagedWorktreesRoot(environment);
+  const platform = options?.platform ?? process.platform;
+  const statDir = options?.statDir ?? defaultStatDir;
+
+  const [mainStat, defaultStat] = await Promise.all([
+    statNearestExisting(canonicalMain, statDir),
+    statNearestExisting(defaultRoot, statDir),
+  ]);
+  if (!mainStat || !defaultStat || isSameVolume(mainStat, defaultStat, platform)) {
+    return makeTarget(defaultRoot);
+  }
+
+  const mainKey = normalizePathKey(canonicalMain);
+  const candidates: DelegationWorktreeTarget[] = [];
+  const seenRoots = new Set<string>([normalizePathKey(defaultRoot)]);
+
+  const pushCandidate = (root: string, hiddenRoot: string): void => {
+    const rootKey = normalizePathKey(root);
+    if (seenRoots.has(rootKey)) return;
+    // Never place a managed worktree root inside the source repository itself.
+    if (isSameOrWithin(rootKey, mainKey)) return;
+    seenRoots.add(rootKey);
+    candidates.push(makeTarget(root, hiddenRoot));
+  };
+
+  const volumeRoot = await findVolumeMountRoot(mainStat.path, statDir);
+  const volumeRootStat = await statDir(volumeRoot);
+  if (!(await isSharedTempDirectory(volumeRoot, volumeRootStat, environment, platform))) {
+    const volumeHiddenRoot = path.join(volumeRoot, VOLUME_MANAGED_DIR_NAME);
+    pushCandidate(path.join(volumeHiddenRoot, MANAGED_WORKTREES_DIR_NAME), volumeHiddenRoot);
+  }
+
+  const projectParent = path.dirname(canonicalMain);
+  if (projectParent !== canonicalMain) {
+    const parentStat = await statDir(projectParent);
+    if (
+      parentStat &&
+      isSameVolume({ path: projectParent, dev: parentStat.dev }, mainStat, platform) &&
+      !(await isSharedTempDirectory(projectParent, parentStat, environment, platform))
+    ) {
+      const fallbackRoot = path.join(projectParent, FALLBACK_MANAGED_WORKTREES_DIR_NAME);
+      pushCandidate(fallbackRoot, fallbackRoot);
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (await isCandidatePathWritable(candidate.parent, options)) {
+      return candidate;
+    }
+  }
+  return makeTarget(defaultRoot);
 }
 
 function isSameOrWithin(candidateKey: string, baseKey: string): boolean {
@@ -108,19 +365,76 @@ function relativeDepthWithin(candidateKey: string, baseKey: string): number {
   return rel.split(path.sep).filter(Boolean).length;
 }
 
+function pathSegments(resolvedPath: string): string[] {
+  const root = path.parse(resolvedPath).root;
+  const remainder = resolvedPath.slice(root.length);
+  if (!remainder) return [];
+  return remainder.split(/[\\/]+/u).filter(Boolean);
+}
+
 function isWorktreesNamedSegment(segment: string): boolean {
   const lower = segment.toLowerCase();
-  return lower === ".worktrees" || lower.endsWith(".worktrees");
+  return (
+    lower === ".worktrees" ||
+    lower.endsWith(".worktrees") ||
+    lower === FALLBACK_MANAGED_WORKTREES_DIR_NAME
+  );
 }
 
 function hasWorktreesNamedSegment(resolvedPath: string): boolean {
-  const root = path.parse(resolvedPath).root;
-  const remainder = resolvedPath.slice(root.length);
-  if (!remainder) return false;
-  for (const segment of remainder.split(/[\\/]+/u)) {
-    if (segment && isWorktreesNamedSegment(segment)) return true;
+  for (const segment of pathSegments(resolvedPath)) {
+    if (isWorktreesNamedSegment(segment)) return true;
   }
   return false;
+}
+
+/**
+ * Detect depth 0 (root) or depth 1 (per-repo bucket) inside any CodexHost managed pool:
+ * - `.../.codexhost/worktrees` and `.../.codexhost/worktrees/<bucket>`
+ * - `.../.codexhost-worktrees` and `.../.codexhost-worktrees/<bucket>`
+ */
+function isConventionalManagedPoolContainer(resolvedPath: string): boolean {
+  const segments = pathSegments(resolvedPath).map((s) => s.toLowerCase());
+  const len = segments.length;
+  if (len === 0) return false;
+  if (segments[len - 1] === FALLBACK_MANAGED_WORKTREES_DIR_NAME) return true;
+  if (len >= 2 && segments[len - 2] === FALLBACK_MANAGED_WORKTREES_DIR_NAME) return true;
+  if (
+    len >= 2 &&
+    segments[len - 2] === VOLUME_MANAGED_DIR_NAME &&
+    segments[len - 1] === MANAGED_WORKTREES_DIR_NAME
+  ) {
+    return true;
+  }
+  if (
+    len >= 3 &&
+    segments[len - 3] === VOLUME_MANAGED_DIR_NAME &&
+    segments[len - 2] === MANAGED_WORKTREES_DIR_NAME
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isWithinConventionalManagedPool(resolvedPath: string): boolean {
+  const segments = pathSegments(resolvedPath).map((s) => s.toLowerCase());
+  for (let index = 0; index < segments.length; index += 1) {
+    if (segments[index] === FALLBACK_MANAGED_WORKTREES_DIR_NAME) return true;
+    if (
+      segments[index] === VOLUME_MANAGED_DIR_NAME &&
+      segments[index + 1] === MANAGED_WORKTREES_DIR_NAME
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isVolumeRootManagedParent(resolvedPath: string): Promise<boolean> {
+  if (path.basename(resolvedPath).toLowerCase() !== VOLUME_MANAGED_DIR_NAME) return false;
+  const parent = path.dirname(resolvedPath);
+  if (parent === resolvedPath) return false;
+  return isVolumeMountRoot(parent);
 }
 
 /** Read a `.git` gitfile (`gitdir: <target>`) and return its resolved target path. */
@@ -246,7 +560,9 @@ async function hasExternalChildLinkedWorktree(dir: string): Promise<boolean> {
 /**
  * Detect worktree container directories that must never be auto-initialized or used as the
  * main repository for nested worktrees:
- * - `<codexhost-data-dir>/worktrees` and its per-repo `<repo>-<hash>` buckets (depth 0 or 1)
+ * - configured managed roots (`CODEXHOST_WORKTREES_DIR`, `<codexhost-data-dir>/worktrees`) and their buckets (depth 0 or 1)
+ * - per-volume hidden pools (`<volumeRoot>/.codexhost`, `<volumeRoot>/.codexhost/worktrees`, and their buckets)
+ * - fallback parent pools (`<parent>/.codexhost-worktrees` and their buckets)
  * - legacy/conventional `.worktrees` and `*.worktrees` directories (excluding valid linked checkouts)
  * - any directory directly holding linked worktrees of another repository
  *
@@ -260,12 +576,18 @@ export async function isWorktreeContainerDirectory(
 ): Promise<boolean> {
   if (!path.isAbsolute(cwd)) return false;
   const candidates = await pathKeyVariants(cwd);
-  const managedRootKeys = await pathKeyVariants(managedWorktreesRoot(environment));
+  const managedRootKeySets = await Promise.all(
+    configuredManagedWorktreesRoots(environment).map((root) => pathKeyVariants(root)),
+  );
 
   for (const candidate of candidates) {
-    for (const rootKey of managedRootKeys) {
-      const depth = relativeDepthWithin(candidate, rootKey);
-      if (depth === 0 || depth === 1) return true;
+    if (isConventionalManagedPoolContainer(candidate)) return true;
+    if (await isVolumeRootManagedParent(candidate)) return true;
+    for (const rootKeys of managedRootKeySets) {
+      for (const rootKey of rootKeys) {
+        const depth = relativeDepthWithin(candidate, rootKey);
+        if (depth === 0 || depth === 1) return true;
+      }
     }
   }
 
@@ -280,7 +602,7 @@ export async function isWorktreeContainerDirectory(
 
 /**
  * Guard against auto-initializing Git at filesystem roots, user home, OS temp roots,
- * CodexHost's data directory, anywhere inside the managed worktrees root, or worktree containers
+ * CodexHost's data directory, anywhere inside managed worktree roots/pools, or worktree containers
  * (comparing both resolved and realpath forms to catch symlinks like macOS `/tmp -> /private/tmp`).
  */
 export async function isProtectedAutoInitDirectory(
@@ -293,14 +615,20 @@ export async function isProtectedAutoInitDirectory(
   for (const candidate of candidates) {
     if (path.parse(candidate).root === candidate) return true;
     if (hasWorktreesNamedSegment(candidate)) return true;
+    if (isWithinConventionalManagedPool(candidate)) return true;
+    if (await isVolumeRootManagedParent(candidate)) return true;
   }
 
   const dataDir = codexhostDataDirectory(environment);
-  const managedRoot = path.join(dataDir, MANAGED_WORKTREES_DIR_NAME);
-  const managedRootKeys = await pathKeyVariants(managedRoot);
+  const explicitRoot = explicitWorktreesRoot(environment);
+  const managedRootKeySets = await Promise.all(
+    configuredManagedWorktreesRoots(environment).map((root) => pathKeyVariants(root)),
+  );
   for (const candidate of candidates) {
-    for (const rootKey of managedRootKeys) {
-      if (isSameOrWithin(candidate, rootKey)) return true;
+    for (const rootKeys of managedRootKeySets) {
+      for (const rootKey of rootKeys) {
+        if (isSameOrWithin(candidate, rootKey)) return true;
+      }
     }
   }
 
@@ -308,6 +636,7 @@ export async function isProtectedAutoInitDirectory(
     os.homedir(),
     os.tmpdir(),
     dataDir,
+    explicitRoot,
     environment.HOME,
     environment.USERPROFILE,
     environment.TMPDIR,

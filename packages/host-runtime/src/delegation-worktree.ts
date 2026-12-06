@@ -5,20 +5,26 @@ import path from "node:path";
 
 import { DelegationControlError } from "./delegation-types.js";
 import {
+  CODEXHOST_WORKTREES_DIR_ENV,
   delegationWorktreeTarget,
   isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
   normalizePathKey,
   type DelegationWorktreeTarget,
+  type VolumeStatInfo,
+  type WorktreeTargetResolutionOptions,
 } from "./delegation-worktree-paths.js";
 
 export {
+  CODEXHOST_WORKTREES_DIR_ENV,
   delegationWorktreeTarget,
   isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
   type DelegationWorktreeTarget,
+  type VolumeStatInfo,
+  type WorktreeTargetResolutionOptions,
 };
 
 const INITIAL_WORKTREE_COMMIT_MESSAGE = "chore: initial empty commit for worktree";
@@ -374,6 +380,15 @@ async function assertWritableDirectory(dir: string, label: string): Promise<void
   }
 }
 
+async function markDirectoryHiddenOnWindows(dir: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  await new Promise<void>((resolve) => {
+    execFile("attrib", ["+h", dir], { timeout: 5_000, windowsHide: true }, () => {
+      resolve();
+    });
+  });
+}
+
 async function preflightWorktreeTarget(parent: string, targetPath: string): Promise<void> {
   if (await exists(targetPath)) {
     throw invalid(`Worktree directory already exists: ${targetPath}`);
@@ -524,11 +539,13 @@ async function checkoutWorktreeInExistingRepo(
       `Refusing to create a nested worktree from worktree container directory: ${root}`,
     );
   }
-  const { parent, path: targetPath } = await delegationWorktreeTarget(
-    main,
-    input.branch,
-    input.environment,
-  );
+  const {
+    parent,
+    path: targetPath,
+    hiddenRoot,
+  } = await delegationWorktreeTarget(main, input.branch, input.environment, {
+    verifyWrite: true,
+  });
   if (await exists(targetPath)) throw invalid(`Worktree directory already exists: ${targetPath}`);
   if (input.autoInitGit && input.base === undefined && !(await tryResolveCommit(root, "HEAD"))) {
     // Preflight parent writability before writing an initial root commit into an unborn repository.
@@ -543,7 +560,11 @@ async function checkoutWorktreeInExistingRepo(
   const worktree = { path: targetPath, branch: input.branch, base };
   // Persist/record the resolved plan BEFORE mutating the filesystem or Git refs.
   await options.onWorktreePlanned?.(worktree);
+  const hiddenRootExisted = hiddenRoot ? await exists(hiddenRoot) : true;
   await mkdir(parent, { recursive: true });
+  if (hiddenRoot && !hiddenRootExisted) {
+    await markDirectoryHiddenOnWindows(hiddenRoot);
+  }
   // Reserve the path exclusively before touching refs; never reuse an existing directory.
   try {
     await mkdir(worktree.path);
@@ -655,10 +676,14 @@ async function createWorktreeWithAutoInit(
         root: worktreesRoot,
         parent,
         path: targetPath,
-      } = await delegationWorktreeTarget(realCwd, input.branch, input.environment);
+        hiddenRoot,
+      } = await delegationWorktreeTarget(realCwd, input.branch, input.environment, {
+        verifyWrite: true,
+      });
       await preflightWorktreeTarget(parent, targetPath);
 
       const dotGitPath = path.join(realCwd, ".git");
+      const hiddenRootExisted = hiddenRoot ? await exists(hiddenRoot) : true;
       const rootExisted = await exists(worktreesRoot);
       const parentExisted = await exists(parent);
       let createdDotGit = false;
@@ -677,6 +702,9 @@ async function createWorktreeWithAutoInit(
         if (!parentExisted) {
           await mkdir(parent, { recursive: true });
           createdParent = true;
+          if (hiddenRoot && !hiddenRootExisted) {
+            await markDirectoryHiddenOnWindows(hiddenRoot);
+          }
         }
         try {
           await mkdir(worktree.path);
@@ -711,6 +739,9 @@ async function createWorktreeWithAutoInit(
           await rmdir(parent).catch(() => undefined);
           if (!rootExisted) {
             await rmdir(worktreesRoot).catch(() => undefined);
+          }
+          if (hiddenRoot && hiddenRoot !== worktreesRoot && !hiddenRootExisted) {
+            await rmdir(hiddenRoot).catch(() => undefined);
           }
         }
         const gitCleaned = createdDotGit

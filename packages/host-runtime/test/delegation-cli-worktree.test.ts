@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -12,7 +12,14 @@ import {
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
 } from "../src/delegation-types.js";
-import { delegationWorktreeTarget, managedWorktreesRoot } from "../src/delegation-worktree.js";
+import {
+  CODEXHOST_WORKTREES_DIR_ENV,
+  delegationWorktreeTarget,
+  isProtectedAutoInitDirectory,
+  isWorktreeContainerDirectory,
+  managedWorktreesRoot,
+  type VolumeStatInfo,
+} from "../src/delegation-worktree.js";
 
 const execFileAsync = promisify(execFile);
 let temporary: string;
@@ -24,7 +31,7 @@ async function git(...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
-async function invoke(options: string[], responseStatus = 200) {
+async function invoke(options: string[], responseStatus = 200, extraEnv: NodeJS.ProcessEnv = {}) {
   const output = new PassThrough();
   const diagnosticOutput = new PassThrough();
   const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
@@ -49,6 +56,7 @@ async function invoke(options: string[], responseStatus = 200) {
     arguments: ["delegate", "start", "--harness", "pi", "--task", "test", ...options],
     environment: {
       ...worktreeEnv,
+      ...extraEnv,
       [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
       [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
     },
@@ -192,6 +200,174 @@ describe("delegate start --worktree", () => {
     expect(resA.result.worktree.path).toBe(await worktreePath("shared-branch", repoA));
     expect(resB.result.worktree.path).toBe(await worktreePath("shared-branch", repoB));
     expect(resA.result.worktree.path).not.toBe(resB.result.worktree.path);
+  });
+
+  it("honors CODEXHOST_WORKTREES_DIR as an explicit unified override and guards its root/buckets", async () => {
+    const customRoot = path.join(temporary, "custom-worktrees-root");
+    const overrideEnv: NodeJS.ProcessEnv = {
+      ...worktreeEnv,
+      [CODEXHOST_WORKTREES_DIR_ENV]: customRoot,
+    };
+    expect(managedWorktreesRoot(overrideEnv)).toBe(customRoot);
+
+    const first = await invoke(
+      ["--cwd", repository, "--worktree", "override-branch"],
+      200,
+      overrideEnv,
+    );
+    expect(first.code).toBe(0);
+    const target = await delegationWorktreeTarget(repository, "override-branch", overrideEnv);
+    expect(target.root).toBe(customRoot);
+    expect(target.hiddenRoot).toBeUndefined();
+    expect(first.result.worktree.path).toBe(target.path);
+
+    // Override root (depth 0) and repo bucket (depth 1) are guarded as containers,
+    // while depth-2 linked checkout remains valid for creating sibling worktrees.
+    expect(await isWorktreeContainerDirectory(customRoot, overrideEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(target.parent, overrideEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(customRoot, overrideEnv)).toBe(true);
+    expect(await isProtectedAutoInitDirectory(target.parent, overrideEnv)).toBe(true);
+    expect(await isWorktreeContainerDirectory(target.path, overrideEnv)).toBe(false);
+
+    const sibling = await invoke(
+      ["--cwd", target.path, "--worktree", "override-sibling"],
+      200,
+      overrideEnv,
+    );
+    expect(sibling.code).toBe(0);
+    expect(path.dirname(sibling.result.worktree.path as string)).toBe(target.parent);
+  });
+
+  it("routes cross-volume repos to a per-volume hidden pool with parent and data-dir fallbacks, reusing container guards", async () => {
+    const extVol = path.join(temporary, "ext-vol");
+    const extProjects = path.join(extVol, "projects");
+    const extRepo = path.join(extProjects, "app");
+    await mkdir(extRepo, { recursive: true });
+    await execFileAsync("git", ["-C", extRepo, "init", "-b", "main"]);
+    await execFileAsync("git", ["-C", extRepo, "config", "user.name", "Worktree Test"]);
+    await execFileAsync("git", ["-C", extRepo, "config", "user.email", "worktree@example.invalid"]);
+    await execFileAsync("git", ["-C", extRepo, "config", "commit.gpgsign", "false"]);
+    await writeFile(path.join(extRepo, "tracked.txt"), "ext\n");
+    await execFileAsync("git", ["-C", extRepo, "add", "."]);
+    await execFileAsync("git", ["-C", extRepo, "commit", "-m", "init"]);
+
+    const isOnExtVol = (dir: string): boolean =>
+      dir === extVol || dir.startsWith(`${extVol}${path.sep}`);
+    const crossVolStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
+      const info = await lstat(dir).catch(() => undefined);
+      if (!info) return undefined;
+      return { dev: isOnExtVol(dir) ? 202n : 101n, mode: 0o040755 };
+    };
+
+    // 1. Cross-volume with writable volume root -> <extVol>/.codexhost/worktrees/<bucket>/<branch>.
+    const volTarget = await delegationWorktreeTarget(extRepo, "feat-vol", worktreeEnv, {
+      statDir: crossVolStat,
+      isWritable: async () => true,
+    });
+    expect(volTarget.root).toBe(path.join(extVol, ".codexhost", "worktrees"));
+    expect(volTarget.hiddenRoot).toBe(path.join(extVol, ".codexhost"));
+
+    // 2. Explicit CODEXHOST_WORKTREES_DIR overrides cross-volume routing without fallback.
+    const explicitRoot = path.join(temporary, "explicit-wt");
+    const explicitTarget = await delegationWorktreeTarget(
+      extRepo,
+      "feat-vol",
+      { ...worktreeEnv, [CODEXHOST_WORKTREES_DIR_ENV]: explicitRoot },
+      { statDir: crossVolStat, isWritable: async () => true },
+    );
+    expect(explicitTarget.root).toBe(explicitRoot);
+    expect(explicitTarget.hiddenRoot).toBeUndefined();
+
+    // 3. Volume root unwritable, project parent writable -> <extProjects>/.codexhost-worktrees/<bucket>/<branch>.
+    const parentFallback = await delegationWorktreeTarget(extRepo, "feat-parent", worktreeEnv, {
+      statDir: crossVolStat,
+      isWritable: async (candidate) =>
+        !candidate.startsWith(path.join(extVol, ".codexhost", "worktrees")),
+    });
+    expect(parentFallback.root).toBe(path.join(extProjects, ".codexhost-worktrees"));
+    expect(parentFallback.hiddenRoot).toBe(path.join(extProjects, ".codexhost-worktrees"));
+
+    // 4. Both volume root and project parent unwritable -> final fallback to <codexhost-data-dir>/worktrees.
+    const dataFallback = await delegationWorktreeTarget(extRepo, "feat-data", worktreeEnv, {
+      statDir: crossVolStat,
+      isWritable: async () => false,
+    });
+    expect(dataFallback.root).toBe(managedWorktreesRoot(worktreeEnv));
+    expect(dataFallback.hiddenRoot).toBeUndefined();
+
+    // 5. Source repo located directly at volume mount root -> never place worktree inside the repo itself.
+    const atMountTarget = await delegationWorktreeTarget(extVol, "feat-mount", worktreeEnv, {
+      statDir: crossVolStat,
+      isWritable: async () => true,
+    });
+    expect(atMountTarget.root).toBe(managedWorktreesRoot(worktreeEnv));
+
+    // 6. Sticky shared temp mount (e.g. Linux /tmp tmpfs) -> skips volume-root pool.
+    if (process.platform !== "win32") {
+      const stickyStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
+        const info = await lstat(dir).catch(() => undefined);
+        if (!info) return undefined;
+        return {
+          dev: isOnExtVol(dir) ? 202n : 101n,
+          mode: dir === extVol ? 0o041777 : 0o040755,
+        };
+      };
+      const stickyTarget = await delegationWorktreeTarget(extRepo, "feat-sticky", worktreeEnv, {
+        statDir: stickyStat,
+        isWritable: async () => true,
+      });
+      expect(stickyTarget.root).toBe(path.join(extProjects, ".codexhost-worktrees"));
+    }
+
+    // 6b. Real OS permission fallback without mocking isWritable (POSIX non-root).
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      await chmod(extVol, 0o555);
+      try {
+        const roVolTarget = await delegationWorktreeTarget(extRepo, "feat-ro-vol", worktreeEnv, {
+          statDir: crossVolStat,
+        });
+        expect(roVolTarget.root).toBe(path.join(extProjects, ".codexhost-worktrees"));
+
+        await chmod(extProjects, 0o555);
+        try {
+          const roBothTarget = await delegationWorktreeTarget(
+            extRepo,
+            "feat-ro-both",
+            worktreeEnv,
+            { statDir: crossVolStat },
+          );
+          expect(roBothTarget.root).toBe(managedWorktreesRoot(worktreeEnv));
+        } finally {
+          await chmod(extProjects, 0o755);
+        }
+      } finally {
+        await chmod(extVol, 0o755);
+      }
+    }
+
+    // 7. Container and auto-init guards cover both cross-volume pool layouts while allowing depth-2 linked checkouts.
+    for (const poolTarget of [volTarget, parentFallback]) {
+      await mkdir(poolTarget.parent, { recursive: true });
+      await execFileAsync("git", [
+        "-C",
+        extRepo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        path.basename(poolTarget.path),
+        poolTarget.path,
+      ]);
+      const stray = path.join(poolTarget.parent, "stray-empty");
+      await mkdir(stray, { recursive: true });
+
+      expect(await isWorktreeContainerDirectory(poolTarget.root, worktreeEnv)).toBe(true);
+      expect(await isWorktreeContainerDirectory(poolTarget.parent, worktreeEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(poolTarget.root, worktreeEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(poolTarget.parent, worktreeEnv)).toBe(true);
+      expect(await isProtectedAutoInitDirectory(stray, worktreeEnv)).toBe(true);
+      expect(await isWorktreeContainerDirectory(poolTarget.path, worktreeEnv)).toBe(false);
+    }
   });
 
   it("allows creating a sibling worktree from a valid linked checkout whose branch ends with .worktrees", async () => {

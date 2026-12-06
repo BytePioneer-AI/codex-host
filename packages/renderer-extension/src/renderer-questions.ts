@@ -41,6 +41,7 @@ export function installRendererQuestions(
   let pendingRefresh = false;
   let revision = 0;
   let runningProbeSeq = 0;
+  let runningProbeInFlight = false;
   let threadRunning = false;
   let context: QuestionContext | null = null;
   let card: ReturnType<typeof createQuestionCard> | null = null;
@@ -109,19 +110,29 @@ export function installRendererQuestions(
     if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
   };
   const probeThreadRunning = (owner: QuestionContext, expectedRevision: number): void => {
-    const probeSeq = ++runningProbeSeq;
     if (!owner.isThreadRunning) {
-      applyThreadRunning(false, probeSeq, expectedRevision, owner);
+      runningProbeSeq++;
+      runningProbeInFlight = false;
+      applyThreadRunning(false, runningProbeSeq, expectedRevision, owner);
       return;
     }
+    if (runningProbeInFlight) return;
+    const probeSeq = ++runningProbeSeq;
     try {
       const result = owner.isThreadRunning();
       if (typeof result === "boolean") {
         applyThreadRunning(result, probeSeq, expectedRevision, owner);
       } else {
+        runningProbeInFlight = true;
         void Promise.resolve(result).then(
-          (running) => applyThreadRunning(running === true, probeSeq, expectedRevision, owner),
-          () => applyThreadRunning(false, probeSeq, expectedRevision, owner),
+          (running) => {
+            if (probeSeq === runningProbeSeq) runningProbeInFlight = false;
+            applyThreadRunning(running === true, probeSeq, expectedRevision, owner);
+          },
+          () => {
+            if (probeSeq === runningProbeSeq) runningProbeInFlight = false;
+            applyThreadRunning(false, probeSeq, expectedRevision, owner);
+          },
         );
       }
     } catch {
@@ -134,6 +145,7 @@ export function installRendererQuestions(
       context = next;
       threadRunning = false;
       runningProbeSeq++;
+      runningProbeInFlight = false;
       revision++;
       markActive();
       return true;
@@ -201,6 +213,8 @@ export function installRendererQuestions(
           if (same(current, context)) {
             // An older in-flight list must not resurrect an already answered card.
             revision++;
+            runningProbeSeq++;
+            runningProbeInFlight = false;
             if (cardKey === key) clear(false);
             markActive();
             schedulePoll();
@@ -290,6 +304,7 @@ export function installRendererQuestions(
       pendingRefresh = false;
       threadRunning = false;
       runningProbeSeq++;
+      runningProbeInFlight = false;
       clearPollTimer();
       if (typeof doc?.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityOrFocus);

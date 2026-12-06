@@ -311,6 +311,56 @@ describe("installRendererQuestions", () => {
     control.dispose();
   });
 
+  it("reuses an in-flight running probe across 750ms polls so a delayed false still backs off to 10000ms", async () => {
+    vi.useFakeTimers();
+    const { win, composer } = createTestEnvironment("visible");
+    let slowFalse = false;
+    const isThreadRunning = vi.fn(() => {
+      if (!slowFalse) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
+        win.setTimeout(() => resolve(false), 1_000);
+      });
+    });
+    const sendRequest = vi.fn(async () => ({ questions: [] }));
+    const current = makeContext(composer, "thread-slow-probe", sendRequest, {
+      isThreadRunning,
+    });
+
+    const control = installRendererQuestions(win, () => current);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    // Expire the 15_000ms activity window while the turn is running at 750ms cadence.
+    await vi.advanceTimersByTimeAsync(15_000);
+    const callsAt15s = sendRequest.mock.calls.length;
+    expect(callsAt15s).toBe(21);
+
+    // List polls finish within 750ms while the running-state probe resolves to false after 1_000ms.
+    slowFalse = true;
+    const probesBeforeSlow = isThreadRunning.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAt15s + 1);
+    expect(isThreadRunning).toHaveBeenCalledTimes(probesBeforeSlow + 1);
+
+    // Next 750ms poll must reuse the in-flight probe rather than superseding it.
+    await vi.advanceTimersByTimeAsync(750);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAt15s + 2);
+    expect(isThreadRunning).toHaveBeenCalledTimes(probesBeforeSlow + 1);
+
+    // At +1_000ms the reused probe resolves to false and switches polling to 10_000ms.
+    await vi.advanceTimersByTimeAsync(250);
+    const callsWhenFalseSettled = sendRequest.mock.calls.length;
+    expect(callsWhenFalseSettled).toBe(callsAt15s + 2);
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sendRequest).toHaveBeenCalledTimes(callsWhenFalseSettled);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendRequest).toHaveBeenCalledTimes(callsWhenFalseSettled + 1);
+    expect(isThreadRunning).toHaveBeenCalledTimes(probesBeforeSlow + 2);
+
+    control.dispose();
+  });
+
   it("detects in-progress turns on legacy native managers via submissionHost", () => {
     let activeTurnId: string | null = "turn-1";
     let pendingStart = false;

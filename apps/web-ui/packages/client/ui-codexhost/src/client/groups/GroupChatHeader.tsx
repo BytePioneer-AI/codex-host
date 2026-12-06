@@ -303,13 +303,14 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   useEffect(() => {
     const roomChanged = prevRoomIdRef.current !== room.roomId;
     prevRoomIdRef.current = room.roomId;
+    if (!roomChanged) return;
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
-    setTogglingVisibilityIds(new Set());
+    setTogglingVisibilityIds((prev) => (prev.size === 0 ? prev : new Set()));
     setMemberNameError(null);
     policyQueueRef.current?.reset();
     setHopsError(null);
-    if (roomChanged) setJumpHint(null);
+    setJumpHint(null);
     setMemoryOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;

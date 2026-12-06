@@ -47,7 +47,7 @@ function observeMermaidNearViewport(element: Element, onVisible: () => void): ()
     onVisible();
     return () => {};
   }
-  const root = element.closest("[data-conversation-scroll]");
+  const root = element.closest("[data-conversation-scroll], [data-group-timeline-scroll]");
   let shared = root !== null ? mermaidObserversByRoot.get(root) : viewportMermaidObserver;
   if (shared === undefined || shared === null) {
     const callbacks = new Map<Element, () => void>();

@@ -1,5 +1,6 @@
 /** Create Group Chat & Add Members modal with flat metadata strip and two-column member picker. */
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -168,7 +169,12 @@ function nextUniqueDisplayName(
 
 let draftSeq = 0;
 
-export function GroupEditorModal({
+export function GroupEditorModal(props: GroupEditorModalProps): ReactNode {
+  if (!props.open) return null;
+  return <GroupEditorModalContent {...props} />;
+}
+
+function GroupEditorModalContent({
   open,
   mode,
   existingRoom,
@@ -185,21 +191,39 @@ export function GroupEditorModal({
   onClose,
   t,
 }: GroupEditorModalProps): ReactNode {
-  const roleState = useSyncExternalStore(
-    (fn) => rolesStore.subscribe(fn),
-    () => rolesStore.getSnapshot(),
+  const subscribeRoles = useCallback((fn: () => void) => rolesStore.subscribe(fn), [rolesStore]);
+  const getRolesSnapshot = useCallback(() => rolesStore.getSnapshot(), [rolesStore]);
+  const subscribeCatalog = useCallback(
+    (fn: () => void) => harnessCatalog.subscribe(fn),
+    [harnessCatalog],
   );
+  const getCatalogSnapshot = useCallback(() => harnessCatalog.getSnapshot(), [harnessCatalog]);
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => workspacesList.subscribe(fn),
+    [workspacesList],
+  );
+  const getWorkspacesSnapshot = useCallback(() => workspacesList.getSnapshot(), [workspacesList]);
+  const subscribeSessions = useCallback(
+    (fn: () => void) => sessionsList.subscribe(fn),
+    [sessionsList],
+  );
+  const getSessionsSnapshot = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
+
+  const roleState = useSyncExternalStore(subscribeRoles, getRolesSnapshot, getRolesSnapshot);
   const catalogState = useSyncExternalStore(
-    (fn) => harnessCatalog.subscribe(fn),
-    () => harnessCatalog.getSnapshot(),
+    subscribeCatalog,
+    getCatalogSnapshot,
+    getCatalogSnapshot,
   );
   const workspacesSnapshot = useSyncExternalStore(
-    (fn) => workspacesList.subscribe(fn),
-    () => workspacesList.getSnapshot(),
+    subscribeWorkspaces,
+    getWorkspacesSnapshot,
+    getWorkspacesSnapshot,
   );
   const sessionsSnapshot = useSyncExternalStore(
-    (fn) => sessionsList.subscribe(fn),
-    () => sessionsList.getSnapshot(),
+    subscribeSessions,
+    getSessionsSnapshot,
+    getSessionsSnapshot,
   );
 
   const isRemoteRoom = mode === "add-member" && existingRoom?.remote !== undefined;

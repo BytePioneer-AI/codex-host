@@ -1,6 +1,13 @@
 /** Shell overlay hosting Create Group, Rename Group, and Dissolve Group confirmation modals. */
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { AgentRole } from "@codexhost/shared-contracts";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import type { AgentRole, GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -8,7 +15,15 @@ import { Button, Modal, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
-import type { GroupStore } from "./store.ts";
+import type { GroupStore, GroupStoreState } from "./store.ts";
+
+interface GroupOverlaySnapshot {
+  readonly createModalOpen: boolean;
+  readonly renameRoom: GroupRoom | undefined;
+  readonly deleteRoom: GroupRoom | undefined;
+  readonly hideToastSeq: number | null;
+  readonly noticeToast: GroupStoreState["noticeToast"];
+}
 
 export interface GroupOverlaysFace {
   readonly groupStore: GroupStore;
@@ -39,19 +54,41 @@ export function GroupOverlays({
   loadMoreSessions,
   t,
 }: GroupOverlaysFace & PropsLocale<"codexhostGroups">): ReactNode {
-  const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
+  const subscribeGroupStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
   );
+  const overlaySnapshotRef = useRef<GroupOverlaySnapshot | null>(null);
+  const getOverlaySnapshot = useCallback((): GroupOverlaySnapshot => {
+    const raw = groupStore.store.getSnapshot();
+    const renameRoom =
+      raw.renameRoomId === null ? undefined : raw.rooms.find((r) => r.roomId === raw.renameRoomId);
+    const deleteRoom =
+      raw.deleteRoomId === null ? undefined : raw.rooms.find((r) => r.roomId === raw.deleteRoomId);
+    const prev = overlaySnapshotRef.current;
+    if (
+      prev !== null &&
+      prev.createModalOpen === raw.createModalOpen &&
+      prev.renameRoom === renameRoom &&
+      prev.deleteRoom === deleteRoom &&
+      prev.hideToastSeq === raw.hideToastSeq &&
+      prev.noticeToast === raw.noticeToast
+    ) {
+      return prev;
+    }
+    const next: GroupOverlaySnapshot = {
+      createModalOpen: raw.createModalOpen,
+      renameRoom,
+      deleteRoom,
+      hideToastSeq: raw.hideToastSeq,
+      noticeToast: raw.noticeToast,
+    };
+    overlaySnapshotRef.current = next;
+    return next;
+  }, [groupStore]);
 
-  const renameRoom =
-    state.renameRoomId === null
-      ? undefined
-      : state.rooms.find((r) => r.roomId === state.renameRoomId);
-  const deleteRoom =
-    state.deleteRoomId === null
-      ? undefined
-      : state.rooms.find((r) => r.roomId === state.deleteRoomId);
+  const state = useSyncExternalStore(subscribeGroupStore, getOverlaySnapshot, getOverlaySnapshot);
+  const { renameRoom, deleteRoom } = state;
 
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);

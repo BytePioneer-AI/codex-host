@@ -85,12 +85,16 @@ function makeRoom(
   };
 }
 
-function makeGroupStore(rooms: readonly GroupRoom[], showInSidebar = true): GroupStore {
+function makeGroupStore(
+  rooms: readonly GroupRoom[],
+  showInSidebar = true,
+  options?: { readonly isGroupPanelActive?: () => boolean },
+): GroupStore {
   const groupStore = new GroupStore({
     selectGroupPanel: () => {},
     closeGroupPanelIfActive: () => {},
     openNativeThread: () => {},
-    isGroupPanelActive: () => false,
+    isGroupPanelActive: options?.isGroupPanelActive ?? (() => false),
     markMemberSessionsRead: () => {},
   });
   groupStore.store.update((draft) => {
@@ -1560,11 +1564,12 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
   });
 
-  it("coalesces burst handleGroupsChanged pushes, preserves room references on unchanged refreshes, and trims long tail windows only while following tail", async () => {
+  it("coalesces burst handleGroupsChanged pushes, preserves room references on unchanged refreshes, trims tail on panel hide, and deduplicates reuseInflight loads", async () => {
     vi.useFakeTimers();
     try {
+      let panelActive = true;
       const room1 = makeRoom("room-1", "Room 1", [{ memberId: "m-a", threadId: "t-a" }]);
-      const store = makeGroupStore([room1]);
+      const store = makeGroupStore([room1], true, { isGroupPanelActive: () => panelActive });
       store.store.update((draft) => {
         draft.activeRoomId = "room-1";
       });
@@ -1583,17 +1588,28 @@ describe("GroupStore leader selection queue", () => {
         hopCount: 0,
         createdAt: "2026-06-01T10:00:00.000Z",
       });
+      let serverRoom = structuredClone(room1);
       let serverMessages = Array.from({ length: 80 }, (_, i) => makeMsg(i + 1));
+      let holdGetResolve: (() => void) | null = null;
 
       setGroupRpcTransport(async (method) => {
         if (method === "codexhost/groups/list") {
           listCalls += 1;
-          return { rooms: [structuredClone(room1)] } as never;
+          return { rooms: [structuredClone(serverRoom)] } as never;
         }
         if (method === "codexhost/groups/get") {
           getCalls += 1;
+          if (holdGetResolve !== null) {
+            await new Promise<void>((resolve) => {
+              const prev = holdGetResolve;
+              holdGetResolve = () => {
+                prev?.();
+                resolve();
+              };
+            });
+          }
           return {
-            room: structuredClone(room1),
+            room: structuredClone(serverRoom),
             messages: serverMessages,
             hasMore: false,
           } as never;
@@ -1607,7 +1623,7 @@ describe("GroupStore leader selection queue", () => {
       store.sidebarMeta.subscribe(sidebarMetaListener);
       store.memberPrefixes.subscribe(prefixListener);
 
-      // Five rapid groups-changed notifications coalesce into a single list + get refresh.
+      // Five rapid groups-changed notifications while viewing the panel coalesce into 1 list + 1 get.
       for (let i = 0; i < 5; i += 1) {
         store.handleGroupsChanged("room-1");
       }
@@ -1632,13 +1648,60 @@ describe("GroupStore leader selection queue", () => {
       expect(trimmed.at(-1)?.seq).toBe(280);
       expect(store.store.getSnapshot().hasMoreByRoom["room-1"]).toBe(true);
 
-      // When reading older history (followingTail = false), incoming tail updates never trim the top.
+      // Switching away from the Group panel shrinks a tail-following room back to 80 messages.
+      panelActive = false;
+      store.handleGroupPanelActive(false);
+      const shrunk = store.store.getSnapshot().messagesByRoom["room-1"] ?? [];
+      expect(shrunk.length).toBe(80);
+      expect(shrunk[0]?.seq).toBe(201);
+      expect(shrunk.at(-1)?.seq).toBe(280);
+      expect(store.store.getSnapshot().hasMoreByRoom["room-1"]).toBe(true);
+
+      // Background groups-changed pushes while the panel is hidden refresh rooms only (no groups/get).
+      const getCallsBeforeHiddenPush = getCalls;
+      serverRoom = { ...serverRoom, lastSeq: 285 };
+      serverMessages = Array.from({ length: 80 }, (_, i) => makeMsg(206 + i));
+      store.handleGroupsChanged("room-1");
+      await vi.advanceTimersByTimeAsync(60);
+      expect(listCalls).toBe(2);
+      expect(getCalls).toBe(getCallsBeforeHiddenPush);
+
+      // Returning to the panel catches up when cached messages trail room.lastSeq.
+      panelActive = true;
+      store.handleGroupPanelActive(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(getCallsBeforeHiddenPush + 1);
+      expect(store.store.getSnapshot().messagesByRoom["room-1"]?.at(-1)?.seq).toBe(285);
+
+      // Concurrent loadRoom with reuseInflight shares the in-flight request instead of re-fetching,
+      // and freshWithinMs skips a redundant follow-up immediately after completion.
+      const getCallsBeforeReuse = getCalls;
+      holdGetResolve = () => {};
+      const firstLoad = store.loadRoom("room-1");
+      const reusedLoad = store.loadRoom("room-1", { reuseInflight: true, freshWithinMs: 1_500 });
+      expect(reusedLoad).toBe(firstLoad);
+      holdGetResolve();
+      holdGetResolve = null;
+      await firstLoad;
+      await store.loadRoom("room-1", { reuseInflight: true, freshWithinMs: 1_500 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(getCallsBeforeReuse + 1);
+
+      // A groups-changed event invalidates the freshness window so the next load fetches immediately.
+      store.handleGroupsChanged("room-1");
+      await store.loadRoom("room-1", { reuseInflight: true, freshWithinMs: 1_500 });
+      await vi.advanceTimersByTimeAsync(60);
+      expect(getCalls).toBeGreaterThanOrEqual(getCallsBeforeReuse + 2);
+
+      // When reading older history (followingTail = false), incoming tail updates and panel hide never trim.
       store.saveScrollState("room-1", { scrollTop: 120, followingTail: false });
-      serverMessages = Array.from({ length: 60 }, (_, i) => makeMsg(281 + i));
+      serverMessages = Array.from({ length: 60 }, (_, i) => makeMsg(286 + i));
       await store.loadRoom("room-1");
+      panelActive = false;
+      store.handleGroupPanelActive(false);
       const untrimmed = store.store.getSnapshot().messagesByRoom["room-1"] ?? [];
-      expect(untrimmed.length).toBe(260);
-      expect(untrimmed[0]?.seq).toBe(81);
+      expect(untrimmed.length).toBe(145);
+      expect(untrimmed[0]?.seq).toBe(201);
 
       store.dispose();
     } finally {

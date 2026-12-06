@@ -135,12 +135,15 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     const OriginalIO = globalThis.IntersectionObserver;
     const observed = new Set<Element>();
     let ioCallback: IntersectionObserverCallback | undefined;
+    let observedRoot: Element | Document | null | undefined;
     class MockIO implements IntersectionObserver {
-      readonly root = null;
+      readonly root: Element | Document | null;
       readonly rootMargin = "600px 0px";
       readonly thresholds = [0];
-      constructor(cb: IntersectionObserverCallback) {
+      constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
         ioCallback = cb;
+        this.root = options?.root ?? null;
+        observedRoot = this.root;
       }
       observe(el: Element): void {
         observed.add(el);
@@ -157,6 +160,7 @@ describe("highlight budget guard and bounded HTML LRU", () => {
     }
     globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
     const mermaidHost = document.createElement("div");
+    mermaidHost.setAttribute("data-group-timeline-scroll", "");
     document.body.appendChild(mermaidHost);
     const mermaidRoot = createRoot(mermaidHost);
     try {
@@ -175,6 +179,7 @@ describe("highlight budget guard and bounded HTML LRU", () => {
       expect(mermaidHost.querySelector("[data-mermaid-pending]")).not.toBeNull();
       expect(mermaidHost.querySelector('[role="status"]')).toBeNull();
       expect(observed.size).toBe(1);
+      expect(observedRoot).toBe(mermaidHost);
 
       const target = [...observed][0]!;
       await act(async () => {

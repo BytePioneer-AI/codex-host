@@ -272,6 +272,8 @@ export const GroupComposer = memo(function GroupComposer({
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const activeRoomRef = useRef(room.roomId);
   activeRoomRef.current = room.roomId;
+  const prevRoomIdRef = useRef(room.roomId);
+  const textareaHeightDirtyRef = useRef(false);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -289,6 +291,8 @@ export const GroupComposer = memo(function GroupComposer({
   };
 
   useEffect(() => {
+    if (prevRoomIdRef.current === room.roomId) return;
+    prevRoomIdRef.current = room.roomId;
     setDraft({ text: "", spans: [] });
     setAttachments([]);
     revokeAllPreviews();
@@ -352,10 +356,17 @@ export const GroupComposer = memo(function GroupComposer({
     });
   }, [replyTarget, memberById]);
 
-  // Auto-resize textarea height cleanly.
+  // Auto-resize textarea height cleanly without forcing layout on an empty mount.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (text === "" && !textareaHeightDirtyRef.current) return;
+    if (text === "") {
+      textareaHeightDirtyRef.current = false;
+      el.style.height = "";
+      return;
+    }
+    textareaHeightDirtyRef.current = true;
     el.style.height = "auto";
     el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
   }, [text]);

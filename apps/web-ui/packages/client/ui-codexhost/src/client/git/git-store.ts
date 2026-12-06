@@ -1,5 +1,5 @@
 /**
- * Lightweight per-session Git workbench store.
+ * Lightweight per-session multi-repository Git workbench store.
  *
  * Strictly event-driven (zero `setInterval` polling): refreshes happen only on
  * mount/activation, throttled visibility/focus recovery, session turn completion,
@@ -12,11 +12,13 @@ import type {
   GitDiffTarget,
   GitFileEntry,
   GitFileViewMode,
+  GitRepoDescriptor,
   GitWorkbenchSection,
   WebGitBranchesResult,
   WebGitCommitFilesResult,
   WebGitCommitResult,
   WebGitDiffResult,
+  WebGitReposResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
 
@@ -29,7 +31,41 @@ export interface GitNotice {
   readonly text: string;
 }
 
+export interface GitRepoCommitsState {
+  readonly commits: readonly GitCommitNode[];
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly loadingMore: boolean;
+  readonly loaded: boolean;
+  readonly error: string | undefined;
+  readonly expandedCommitSha: string | undefined;
+  readonly loadingCommitSha: string | undefined;
+  readonly commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
+}
+
+export const EMPTY_REPO_COMMITS_STATE: GitRepoCommitsState = Object.freeze({
+  commits: [],
+  hasMore: false,
+  loading: false,
+  loadingMore: false,
+  loaded: false,
+  error: undefined,
+  expandedCommitSha: undefined,
+  loadingCommitSha: undefined,
+  commitFilesBySha: {},
+});
+
 export interface GitSessionState {
+  readonly repos: readonly GitRepoDescriptor[];
+  readonly reposLoading: boolean;
+  readonly reposLoaded: boolean;
+  readonly workspaceRoot: string | undefined;
+  readonly activeRepoRoot: string | undefined;
+  readonly statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>;
+  readonly statusLoadingByRepo: Readonly<Record<string, boolean>>;
+  readonly expandedRepos: readonly string[];
+  readonly branchesByRepo: Readonly<Record<string, WebGitBranchesResult | undefined>>;
+  readonly commitsByRepo: Readonly<Record<string, GitRepoCommitsState | undefined>>;
   readonly status: WebGitStatusResult | undefined;
   readonly statusLoading: boolean;
   readonly statusError: string | undefined;
@@ -52,6 +88,7 @@ export interface GitSessionState {
   readonly commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>;
   readonly activeSection: GitWorkbenchSection;
   readonly busyAction: GitBusyAction | undefined;
+  readonly busyRepoRoot: string | undefined;
   readonly notice: GitNotice | undefined;
 }
 
@@ -68,12 +105,28 @@ export interface GitStoreOptions {
   readonly storage?: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
+export type AddRepoOutcome =
+  | { readonly ok: true; readonly repo: GitRepoDescriptor }
+  | { readonly ok: false; readonly message: string; readonly code?: string };
+
 const DIFF_MODE_STORAGE_KEY = "codexhost.git.diffMode";
 const FILE_VIEW_MODE_STORAGE_KEY = "codexhost.git.fileViewMode";
 const DEFAULT_THROTTLE_MS = 1500;
 const DEFAULT_COMMIT_PAGE_SIZE = 60;
+const AUTO_EXPAND_ALL_LIMIT = 4;
+const AUTO_EXPAND_CHANGED_LIMIT = 3;
 
 export const INITIAL_GIT_SESSION_STATE: GitSessionState = Object.freeze({
+  repos: [],
+  reposLoading: false,
+  reposLoaded: false,
+  workspaceRoot: undefined,
+  activeRepoRoot: undefined,
+  statusByRepo: {},
+  statusLoadingByRepo: {},
+  expandedRepos: [],
+  branchesByRepo: {},
+  commitsByRepo: {},
   status: undefined,
   statusLoading: false,
   statusError: undefined,
@@ -96,6 +149,7 @@ export const INITIAL_GIT_SESSION_STATE: GitSessionState = Object.freeze({
   commitFilesBySha: {},
   activeSection: "changes",
   busyAction: undefined,
+  busyRepoRoot: undefined,
   notice: undefined,
 });
 
@@ -108,6 +162,7 @@ interface SessionInternalRecord {
   branchesSeq: number;
   commitsSeq: number;
   commitFilesSeq: number;
+  userTouchedExpanded: boolean;
 }
 
 function defaultStorage(): Pick<Storage, "getItem" | "setItem"> | null {
@@ -148,6 +203,21 @@ function formatErrorMessage(error: unknown): { message: string; code?: string } 
   return { message: String(error || "Request failed") };
 }
 
+function emptyNonRepoStatus(reason?: string): WebGitStatusResult {
+  return {
+    isGitRepo: false,
+    ahead: 0,
+    behind: 0,
+    staged: [],
+    unstaged: [],
+    conflicted: [],
+    stagedTotals: { additions: 0, deletions: 0 },
+    unstagedTotals: { additions: 0, deletions: 0 },
+    canWrite: false,
+    ...(reason === undefined ? {} : { reason }),
+  };
+}
+
 export function isSameDiffTarget(
   a: GitDiffTarget | undefined,
   b: GitDiffTarget | undefined,
@@ -155,6 +225,7 @@ export function isSameDiffTarget(
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.scope !== b.scope || a.path !== b.path) return false;
+  if ((a.repoRoot ?? "") !== (b.repoRoot ?? "")) return false;
   if (a.scope === "commit" && b.scope === "commit") {
     return a.sha === b.sha;
   }
@@ -168,16 +239,30 @@ export function totalGitChangesCount(status: WebGitStatusResult | undefined): nu
 
 export function findFirstWorkingTarget(
   status: WebGitStatusResult | undefined,
+  repoRoot?: string,
 ): GitDiffTarget | undefined {
   if (!status || !status.isGitRepo) return undefined;
+  const resolvedRoot = repoRoot ?? status.repoRoot;
   if (status.staged.length > 0) {
-    return { scope: "staged", path: status.staged[0].path };
+    return {
+      scope: "staged",
+      path: status.staged[0].path,
+      ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
+    };
   }
   if (status.unstaged.length > 0) {
-    return { scope: "unstaged", path: status.unstaged[0].path };
+    return {
+      scope: "unstaged",
+      path: status.unstaged[0].path,
+      ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
+    };
   }
   if (status.conflicted.length > 0) {
-    return { scope: "unstaged", path: status.conflicted[0].path };
+    return {
+      scope: "unstaged",
+      path: status.conflicted[0].path,
+      ...(resolvedRoot ? { repoRoot: resolvedRoot } : {}),
+    };
   }
   return undefined;
 }
@@ -192,6 +277,64 @@ function workingTargetExistsInStatus(target: GitDiffTarget, status: WebGitStatus
     status.unstaged.some((entry) => entry.path === target.path) ||
     status.conflicted.some((entry) => entry.path === target.path)
   );
+}
+
+function computeDefaultExpandedRepos(
+  repos: readonly GitRepoDescriptor[],
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+): string[] {
+  if (repos.length === 0) return [];
+  if (repos.length <= AUTO_EXPAND_ALL_LIMIT) {
+    return repos.map((repo) => repo.repoRoot);
+  }
+  const expanded: string[] = [];
+  const add = (root: string): void => {
+    if (!expanded.includes(root)) expanded.push(root);
+  };
+  for (const repo of repos) {
+    if (repo.kind === "current") add(repo.repoRoot);
+  }
+  let changedAdded = 0;
+  for (const repo of repos) {
+    if (expanded.includes(repo.repoRoot)) continue;
+    if (totalGitChangesCount(statusByRepo[repo.repoRoot]) > 0) {
+      add(repo.repoRoot);
+      changedAdded += 1;
+      if (changedAdded >= AUTO_EXPAND_CHANGED_LIMIT) break;
+    }
+  }
+  if (expanded.length === 0 && repos[0]) {
+    expanded.push(repos[0].repoRoot);
+  }
+  return expanded;
+}
+
+function commitsProjectionFields(
+  cache: GitRepoCommitsState | undefined,
+): Pick<
+  GitSessionState,
+  | "commits"
+  | "commitsHasMore"
+  | "commitsLoading"
+  | "commitsLoadingMore"
+  | "commitsLoaded"
+  | "commitsError"
+  | "expandedCommitSha"
+  | "loadingCommitSha"
+  | "commitFilesBySha"
+> {
+  const c = cache ?? EMPTY_REPO_COMMITS_STATE;
+  return {
+    commits: c.commits,
+    commitsHasMore: c.hasMore,
+    commitsLoading: c.loading,
+    commitsLoadingMore: c.loadingMore,
+    commitsLoaded: c.loaded,
+    commitsError: c.error,
+    expandedCommitSha: c.expandedCommitSha,
+    loadingCommitSha: c.loadingCommitSha,
+    commitFilesBySha: c.commitFilesBySha,
+  };
 }
 
 export class GitWorkbenchStore {
@@ -255,7 +398,17 @@ export class GitWorkbenchStore {
   }
 
   getChangeCount(sessionId: string): number {
-    return totalGitChangesCount(this.records.get(sessionId)?.state.status);
+    const state = this.records.get(sessionId)?.state;
+    if (!state) return 0;
+    const entries = Object.values(state.statusByRepo);
+    if (entries.length > 0) {
+      let total = 0;
+      for (const item of entries) {
+        total += totalGitChangesCount(item);
+      }
+      return total;
+    }
+    return totalGitChangesCount(state.status);
   }
 
   subscribe(sessionId: string, listener: () => void): () => void {
@@ -280,6 +433,33 @@ export class GitWorkbenchStore {
     if (section === "commits" && !record.state.commitsLoaded && !record.state.commitsLoading) {
       void this.loadCommits(sessionId);
     }
+  }
+
+  setActiveRepo(sessionId: string, repoRoot: string): void {
+    const record = this.ensureRecord(sessionId);
+    if (record.state.activeRepoRoot === repoRoot) return;
+    const nextStatus = record.state.statusByRepo[repoRoot];
+    const nextBranches = record.state.branchesByRepo[repoRoot];
+    const nextCommits = record.state.commitsByRepo[repoRoot];
+    this.patch(sessionId, {
+      activeRepoRoot: repoRoot,
+      ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+      branches: nextBranches,
+      branchesError: undefined,
+      ...commitsProjectionFields(nextCommits),
+    });
+    if (record.state.activeSection === "commits" && !nextCommits?.loaded && !nextCommits?.loading) {
+      void this.loadCommits(sessionId, { repoRoot });
+    }
+  }
+
+  toggleRepoExpanded(sessionId: string, repoRoot: string): void {
+    const record = this.ensureRecord(sessionId);
+    record.userTouchedExpanded = true;
+    const current = record.state.expandedRepos;
+    const exists = current.includes(repoRoot);
+    const next = exists ? current.filter((item) => item !== repoRoot) : [...current, repoRoot];
+    this.patch(sessionId, { expandedRepos: next });
   }
 
   showNotice(sessionId: string, tone: GitNotice["tone"], text: string): void {
@@ -315,10 +495,81 @@ export class GitWorkbenchStore {
     });
   }
 
-  async refreshStatus(
+  private resolveRepoRootForAction(
     sessionId: string,
+    explicitRepoRoot?: string,
+  ): string | undefined {
+    if (explicitRepoRoot) return explicitRepoRoot;
+    const state = this.getSnapshot(sessionId);
+    return state.activeRepoRoot ?? state.status?.repoRoot;
+  }
+
+  async refreshRepoStatus(
+    sessionId: string,
+    repoRoot: string,
     options: { readonly silent?: boolean; readonly refreshDiff?: boolean } = {},
   ): Promise<WebGitStatusResult | undefined> {
+    const record = this.ensureRecord(sessionId);
+    if (!options.silent) {
+      this.patch(sessionId, {
+        statusLoadingByRepo: { ...record.state.statusLoadingByRepo, [repoRoot]: true },
+      });
+    }
+    try {
+      const status = await this.api.status({ sessionId, repoPath: repoRoot });
+      const latest = this.ensureRecord(sessionId).state;
+      const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {
+        ...latest.statusByRepo,
+        [repoRoot]: status,
+      };
+      const nextLoadingByRepo: Record<string, boolean> = {
+        ...latest.statusLoadingByRepo,
+        [repoRoot]: false,
+      };
+      const nextRepos = latest.repos.map((repo) =>
+        repo.repoRoot === repoRoot
+          ? {
+              ...repo,
+              ...(status.branch !== undefined ? { branch: status.branch } : {}),
+              ...(status.detached !== undefined ? { detached: status.detached } : {}),
+              ...(status.headSha !== undefined ? { headSha: status.headSha } : {}),
+            }
+          : repo,
+      );
+      this.patch(sessionId, {
+        repos: nextRepos,
+        statusByRepo: nextStatusByRepo,
+        statusLoadingByRepo: nextLoadingByRepo,
+        ...(latest.activeRepoRoot === repoRoot ? { status } : {}),
+      });
+      await this.reconcileSelectedTargetWithStatuses(
+        sessionId,
+        nextStatusByRepo,
+        status,
+        options.refreshDiff === true,
+      );
+      return status;
+    } catch (error) {
+      if (isAbortError(error)) return undefined;
+      const latest = this.ensureRecord(sessionId).state;
+      this.patch(sessionId, {
+        statusLoadingByRepo: { ...latest.statusLoadingByRepo, [repoRoot]: false },
+      });
+      return undefined;
+    }
+  }
+
+  async refreshStatus(
+    sessionId: string,
+    options: {
+      readonly silent?: boolean;
+      readonly refreshDiff?: boolean;
+      readonly repoRoot?: string;
+    } = {},
+  ): Promise<WebGitStatusResult | undefined> {
+    if (options.repoRoot) {
+      return this.refreshRepoStatus(sessionId, options.repoRoot, options);
+    }
     const record = this.ensureRecord(sessionId);
     if (record.inFlightStatus) {
       return record.inFlightStatus;
@@ -326,31 +577,156 @@ export class GitWorkbenchStore {
     const silent = options.silent === true && record.state.status !== undefined;
     if (!silent) {
       this.patch(sessionId, {
+        reposLoading: true,
         statusLoading: true,
         statusError: undefined,
         statusErrorCode: undefined,
       });
     }
+
     const request = (async (): Promise<WebGitStatusResult | undefined> => {
       try {
-        const status = await this.api.status({ sessionId });
+        // Discover local repositories (current, worktrees, shallow subrepos, manual repos).
+        let discovered: WebGitReposResult | undefined;
+        if (typeof this.api.repos === "function") {
+          discovered = await this.api.repos({ sessionId });
+        }
+
+        if (discovered === undefined) {
+          // Legacy single-repo fallback when api.repos is unavailable.
+          const status = await this.api.status({ sessionId });
+          record.lastStatusFetchAt = this.now();
+          const rootKey = status.repoRoot;
+          const statusByRepo = rootKey ? { [rootKey]: status } : {};
+          this.patch(sessionId, {
+            reposLoading: false,
+            reposLoaded: true,
+            activeRepoRoot: rootKey,
+            statusByRepo,
+            status,
+            statusLoading: false,
+            statusError: undefined,
+            statusErrorCode: undefined,
+          });
+          await this.reconcileSelectedTargetWithStatuses(
+            sessionId,
+            statusByRepo,
+            status,
+            options.refreshDiff === true,
+          );
+          return status;
+        }
+
+        if (discovered.repos.length === 0) {
+          record.lastStatusFetchAt = this.now();
+          const nonRepo = emptyNonRepoStatus(discovered.reason);
+          this.patch(sessionId, {
+            repos: [],
+            reposLoading: false,
+            reposLoaded: true,
+            workspaceRoot: discovered.workspaceRoot,
+            activeRepoRoot: undefined,
+            statusByRepo: {},
+            statusLoadingByRepo: {},
+            expandedRepos: [],
+            status: nonRepo,
+            statusLoading: false,
+            statusError: undefined,
+            statusErrorCode: undefined,
+          });
+          this.clearSelectedTarget(sessionId);
+          return nonRepo;
+        }
+
+        const repos = discovered.repos;
+        const statusResults = await Promise.all(
+          repos.map(async (repo) => {
+            try {
+              const st = await this.api.status({ sessionId, repoPath: repo.repoRoot });
+              return { repoRoot: repo.repoRoot, status: st };
+            } catch {
+              return { repoRoot: repo.repoRoot, status: undefined };
+            }
+          }),
+        );
+
         record.lastStatusFetchAt = this.now();
+        const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
+        const nextLoadingByRepo: Record<string, boolean> = {};
+        for (const item of statusResults) {
+          if (item.status) nextStatusByRepo[item.repoRoot] = item.status;
+          nextLoadingByRepo[item.repoRoot] = false;
+        }
+
+        const latest = this.ensureRecord(sessionId);
+        const repoRoots = new Set(repos.map((r) => r.repoRoot));
+        const prevActive = latest.state.activeRepoRoot;
+        const activeRepoRoot =
+          prevActive && repoRoots.has(prevActive)
+            ? prevActive
+            : (discovered.defaultRepoRoot ?? repos[0]?.repoRoot);
+
+        const nextExpanded = latest.userTouchedExpanded
+          ? latest.state.expandedRepos.filter((root) => repoRoots.has(root))
+          : computeDefaultExpandedRepos(repos, nextStatusByRepo);
+
+        const activeStatus =
+          (activeRepoRoot ? nextStatusByRepo[activeRepoRoot] : undefined) ?? emptyNonRepoStatus();
+
+        const enrichedRepos = repos.map((repo) => {
+          const st = nextStatusByRepo[repo.repoRoot];
+          if (!st || !st.isGitRepo) return repo;
+          return {
+            ...repo,
+            ...(st.branch !== undefined ? { branch: st.branch } : {}),
+            ...(st.detached !== undefined ? { detached: st.detached } : {}),
+            ...(st.headSha !== undefined ? { headSha: st.headSha } : {}),
+          };
+        });
+
+        const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
+        const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+        for (const repo of repos) {
+          if (latest.state.branchesByRepo[repo.repoRoot]) {
+            nextBranchesByRepo[repo.repoRoot] = latest.state.branchesByRepo[repo.repoRoot];
+          }
+          if (latest.state.commitsByRepo[repo.repoRoot]) {
+            nextCommitsByRepo[repo.repoRoot] = latest.state.commitsByRepo[repo.repoRoot];
+          }
+        }
+
+        const activeCommits = activeRepoRoot ? nextCommitsByRepo[activeRepoRoot] : undefined;
         this.patch(sessionId, {
-          status,
+          repos: enrichedRepos,
+          reposLoading: false,
+          reposLoaded: true,
+          workspaceRoot: discovered.workspaceRoot,
+          activeRepoRoot,
+          statusByRepo: nextStatusByRepo,
+          statusLoadingByRepo: nextLoadingByRepo,
+          expandedRepos: nextExpanded,
+          branchesByRepo: nextBranchesByRepo,
+          commitsByRepo: nextCommitsByRepo,
+          status: activeStatus,
           statusLoading: false,
           statusError: undefined,
           statusErrorCode: undefined,
+          branches: activeRepoRoot ? nextBranchesByRepo[activeRepoRoot] : undefined,
+          ...commitsProjectionFields(activeCommits),
         });
-        await this.reconcileSelectedTargetWithStatus(
+
+        await this.reconcileSelectedTargetWithStatuses(
           sessionId,
-          status,
+          nextStatusByRepo,
+          activeStatus,
           options.refreshDiff === true,
         );
-        return status;
+        return activeStatus;
       } catch (error) {
         if (isAbortError(error)) return undefined;
         const { message, code } = formatErrorMessage(error);
         this.patch(sessionId, {
+          reposLoading: false,
           statusLoading: false,
           statusError: message,
           statusErrorCode: code,
@@ -395,21 +771,114 @@ export class GitWorkbenchStore {
     }
   }
 
+  async addRepo(sessionId: string, rawPath: string): Promise<AddRepoOutcome> {
+    try {
+      const prevRoots = new Set(this.getSnapshot(sessionId).repos.map((r) => r.repoRoot));
+      const result = await this.api.addRepo({ sessionId, path: rawPath });
+      const added =
+        result.repos.find((r) => !prevRoots.has(r.repoRoot)) ??
+        result.repos.find((r) => r.repoRoot === rawPath.trim()) ??
+        result.repos[result.repos.length - 1];
+      if (!added) {
+        return { ok: false, message: "Repository could not be registered." };
+      }
+
+      const record = this.ensureRecord(sessionId);
+      const nextExpanded = record.state.expandedRepos.includes(added.repoRoot)
+        ? record.state.expandedRepos
+        : [...record.state.expandedRepos, added.repoRoot];
+
+      this.patch(sessionId, {
+        repos: result.repos,
+        reposLoaded: true,
+        workspaceRoot: result.workspaceRoot,
+        activeRepoRoot: added.repoRoot,
+        expandedRepos: nextExpanded,
+      });
+
+      await this.refreshRepoStatus(sessionId, added.repoRoot, { silent: false });
+      return { ok: true, repo: added };
+    } catch (error) {
+      const { message, code } = formatErrorMessage(error);
+      return { ok: false, message, ...(code ? { code } : {}) };
+    }
+  }
+
+  async removeRepo(sessionId: string, repoPath: string): Promise<boolean> {
+    try {
+      const result = await this.api.removeRepo({ sessionId, repoPath });
+      const latest = this.ensureRecord(sessionId).state;
+      const validRoots = new Set(result.repos.map((r) => r.repoRoot));
+
+      const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
+      const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
+      const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+      for (const repo of result.repos) {
+        if (latest.statusByRepo[repo.repoRoot]) {
+          nextStatusByRepo[repo.repoRoot] = latest.statusByRepo[repo.repoRoot];
+        }
+        if (latest.branchesByRepo[repo.repoRoot]) {
+          nextBranchesByRepo[repo.repoRoot] = latest.branchesByRepo[repo.repoRoot];
+        }
+        if (latest.commitsByRepo[repo.repoRoot]) {
+          nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
+        }
+      }
+
+      const nextExpanded = latest.expandedRepos.filter((root) => validRoots.has(root));
+      const nextActive =
+        latest.activeRepoRoot && validRoots.has(latest.activeRepoRoot)
+          ? latest.activeRepoRoot
+          : (result.defaultRepoRoot ?? result.repos[0]?.repoRoot);
+      const nextStatus =
+        nextActive !== undefined ? nextStatusByRepo[nextActive] : emptyNonRepoStatus(result.reason);
+      const nextCommits = nextActive ? nextCommitsByRepo[nextActive] : undefined;
+
+      if (latest.selectedTarget?.repoRoot === repoPath) {
+        this.clearSelectedTarget(sessionId);
+      }
+
+      this.patch(sessionId, {
+        repos: result.repos,
+        workspaceRoot: result.workspaceRoot,
+        activeRepoRoot: nextActive,
+        statusByRepo: nextStatusByRepo,
+        branchesByRepo: nextBranchesByRepo,
+        commitsByRepo: nextCommitsByRepo,
+        expandedRepos: nextExpanded,
+        status: nextStatus,
+        branches: nextActive ? nextBranchesByRepo[nextActive] : undefined,
+        ...commitsProjectionFields(nextCommits),
+      });
+      return true;
+    } catch (error) {
+      if (!isAbortError(error)) {
+        const { message } = formatErrorMessage(error);
+        this.showNotice(sessionId, "error", message);
+      }
+      return false;
+    }
+  }
+
   async selectTarget(
     sessionId: string,
     target: GitDiffTarget,
     options: { readonly force?: boolean; readonly silent?: boolean } = {},
   ): Promise<void> {
     const record = this.ensureRecord(sessionId);
+    const resolvedRepoRoot = target.repoRoot ?? record.state.activeRepoRoot;
+    const normalizedTarget: GitDiffTarget =
+      resolvedRepoRoot !== undefined ? { ...target, repoRoot: resolvedRepoRoot } : target;
+
     record.diffAbort?.abort();
     const controller = new AbortController();
     record.diffAbort = controller;
     const seq = ++record.diffSeq;
-    const sameTarget = isSameDiffTarget(record.state.selectedTarget, target);
+    const sameTarget = isSameDiffTarget(record.state.selectedTarget, normalizedTarget);
     const keepDiff = options.silent === true && sameTarget;
 
     this.patch(sessionId, {
-      selectedTarget: target,
+      selectedTarget: normalizedTarget,
       diff: keepDiff ? record.state.diff : undefined,
       diffLoading: !keepDiff,
       diffError: undefined,
@@ -419,9 +888,10 @@ export class GitWorkbenchStore {
       const diff = await this.api.diff(
         {
           sessionId,
-          path: target.path,
-          scope: target.scope,
-          ...(target.scope === "commit" ? { commitSha: target.sha } : {}),
+          ...(resolvedRepoRoot ? { repoPath: resolvedRepoRoot } : {}),
+          path: normalizedTarget.path,
+          scope: normalizedTarget.scope,
+          ...(normalizedTarget.scope === "commit" ? { commitSha: normalizedTarget.sha } : {}),
           ...(options.force ? { force: true } : {}),
         },
         { signal: controller.signal },
@@ -452,15 +922,27 @@ export class GitWorkbenchStore {
     await this.selectTarget(sessionId, target, { force: true });
   }
 
-  async loadBranches(sessionId: string): Promise<WebGitBranchesResult | undefined> {
+  async loadBranches(
+    sessionId: string,
+    repoRoot?: string,
+  ): Promise<WebGitBranchesResult | undefined> {
     const record = this.ensureRecord(sessionId);
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     const seq = ++record.branchesSeq;
     this.patch(sessionId, { branchesLoading: true, branchesError: undefined });
     try {
-      const branches = await this.api.branches({ sessionId });
+      const branches = await this.api.branches({
+        sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
+      });
       if (record.branchesSeq !== seq) return undefined;
+      const latest = this.ensureRecord(sessionId).state;
+      const nextByRepo = targetRepo
+        ? { ...latest.branchesByRepo, [targetRepo]: branches }
+        : latest.branchesByRepo;
       this.patch(sessionId, {
-        branches,
+        branchesByRepo: nextByRepo,
+        ...(targetRepo === undefined || latest.activeRepoRoot === targetRepo ? { branches } : {}),
         branchesLoading: false,
         branchesError: undefined,
       });
@@ -476,105 +958,183 @@ export class GitWorkbenchStore {
     }
   }
 
+  private patchRepoCommits(
+    sessionId: string,
+    repoKey: string,
+    updater: (prev: GitRepoCommitsState) => GitRepoCommitsState,
+  ): void {
+    const latest = this.ensureRecord(sessionId).state;
+    const prev = latest.commitsByRepo[repoKey] ?? EMPTY_REPO_COMMITS_STATE;
+    const nextCache = Object.freeze(updater(prev));
+    const nextCommitsByRepo = {
+      ...latest.commitsByRepo,
+      [repoKey]: nextCache,
+    };
+    const isActive =
+      (latest.activeRepoRoot ?? "") === repoKey || latest.activeRepoRoot === undefined;
+    this.patch(sessionId, {
+      commitsByRepo: nextCommitsByRepo,
+      ...(isActive ? commitsProjectionFields(nextCache) : {}),
+    });
+  }
+
   async loadCommits(
     sessionId: string,
-    options: { readonly reset?: boolean; readonly silent?: boolean } = {},
+    options: {
+      readonly reset?: boolean;
+      readonly silent?: boolean;
+      readonly repoRoot?: string;
+    } = {},
   ): Promise<void> {
     const record = this.ensureRecord(sessionId);
-    const reset = options.reset === true || !record.state.commitsLoaded;
-    if (!reset && (record.state.commitsLoadingMore || !record.state.commitsHasMore)) {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
+    const repoKey = targetRepo ?? "";
+    const currentCache = record.state.commitsByRepo[repoKey] ?? EMPTY_REPO_COMMITS_STATE;
+    const reset = options.reset === true || !currentCache.loaded;
+    if (!reset && (currentCache.loadingMore || !currentCache.hasMore)) {
       return;
     }
     const seq = ++record.commitsSeq;
-    const skip = reset ? 0 : record.state.commits.length;
+    const skip = reset ? 0 : currentCache.commits.length;
     if (reset) {
       if (!options.silent) {
-        this.patch(sessionId, { commitsLoading: true, commitsError: undefined });
+        this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+          ...prev,
+          loading: true,
+          error: undefined,
+        }));
       }
     } else {
-      this.patch(sessionId, { commitsLoadingMore: true, commitsError: undefined });
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loadingMore: true,
+        error: undefined,
+      }));
     }
     try {
       const result = await this.api.log({
         sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
         limit: this.commitPageSize,
         skip,
         all: true,
       });
       if (record.commitsSeq !== seq) return;
-      const commits = reset
-        ? result.commits
-        : mergeCommitsBySha(record.state.commits, result.commits);
-      this.patch(sessionId, {
-        commits,
-        commitsHasMore: result.hasMore,
-        commitsLoading: false,
-        commitsLoadingMore: false,
-        commitsLoaded: true,
-        commitsError: undefined,
-      });
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        commits: reset ? result.commits : mergeCommitsBySha(prev.commits, result.commits),
+        hasMore: result.hasMore,
+        loading: false,
+        loadingMore: false,
+        loaded: true,
+        error: undefined,
+      }));
     } catch (error) {
       if (record.commitsSeq !== seq || isAbortError(error)) return;
       const { message } = formatErrorMessage(error);
-      this.patch(sessionId, {
-        commitsLoading: false,
-        commitsLoadingMore: false,
-        commitsError: message,
-      });
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loading: false,
+        loadingMore: false,
+        error: message,
+      }));
     }
   }
 
-  async toggleCommit(sessionId: string, sha: string): Promise<void> {
+  async toggleCommit(sessionId: string, sha: string, repoRoot?: string): Promise<void> {
     const record = this.ensureRecord(sessionId);
-    if (record.state.expandedCommitSha === sha) {
-      this.patch(sessionId, { expandedCommitSha: undefined });
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    const repoKey = targetRepo ?? "";
+    const currentCache = record.state.commitsByRepo[repoKey] ?? EMPTY_REPO_COMMITS_STATE;
+
+    if (currentCache.expandedCommitSha === sha) {
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        expandedCommitSha: undefined,
+      }));
       return;
     }
-    this.patch(sessionId, { expandedCommitSha: sha });
-    if (record.state.commitFilesBySha[sha] !== undefined) {
+
+    this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+      ...prev,
+      expandedCommitSha: sha,
+    }));
+    if (currentCache.commitFilesBySha[sha] !== undefined) {
       return;
     }
     const seq = ++record.commitFilesSeq;
-    this.patch(sessionId, { loadingCommitSha: sha });
+    this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+      ...prev,
+      loadingCommitSha: sha,
+    }));
     try {
-      const details = await this.api.commitFiles({ sessionId, sha });
+      const details = await this.api.commitFiles({
+        sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
+        sha,
+      });
       if (record.commitFilesSeq !== seq) return;
-      this.patch(sessionId, {
-        loadingCommitSha:
-          record.state.loadingCommitSha === sha ? undefined : record.state.loadingCommitSha,
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loadingCommitSha: prev.loadingCommitSha === sha ? undefined : prev.loadingCommitSha,
         commitFilesBySha: {
-          ...record.state.commitFilesBySha,
+          ...prev.commitFilesBySha,
           [sha]: details,
         },
-      });
+      }));
     } catch (error) {
       if (record.commitFilesSeq !== seq || isAbortError(error)) return;
       const { message } = formatErrorMessage(error);
-      this.patch(sessionId, {
-        loadingCommitSha:
-          record.state.loadingCommitSha === sha ? undefined : record.state.loadingCommitSha,
-      });
+      this.patchRepoCommits(sessionId, repoKey, (prev) => ({
+        ...prev,
+        loadingCommitSha: prev.loadingCommitSha === sha ? undefined : prev.loadingCommitSha,
+      }));
       this.showNotice(sessionId, "error", message);
     }
   }
 
-  async selectCommitFile(sessionId: string, sha: string, file: GitFileEntry): Promise<void> {
-    await this.selectTarget(sessionId, { scope: "commit", sha, path: file.path });
+  async selectCommitFile(
+    sessionId: string,
+    sha: string,
+    file: GitFileEntry,
+    repoRoot?: string,
+  ): Promise<void> {
+    const resolvedRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
+    await this.selectTarget(sessionId, {
+      scope: "commit",
+      sha,
+      path: file.path,
+      ...(resolvedRepo ? { repoRoot: resolvedRepo } : {}),
+    });
   }
 
-  async stage(sessionId: string, paths?: readonly string[]): Promise<boolean> {
+  async stage(sessionId: string, paths?: readonly string[], repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     return (
-      (await this.runBusyAction(sessionId, "stage", async () => {
-        await this.api.stage(
-          paths && paths.length > 0 ? { sessionId, paths } : { sessionId, all: true },
-        );
+      (await this.runBusyAction(sessionId, "stage", targetRepo, async () => {
+        await this.api.stage({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(paths && paths.length > 0 ? { paths } : { all: true }),
+        });
         const prev = this.getSnapshot(sessionId).selectedTarget;
-        const status = await this.refreshStatus(sessionId, { silent: true });
-        if (prev && prev.scope === "unstaged" && status?.isGitRepo) {
+        const status = targetRepo
+          ? await this.refreshRepoStatus(sessionId, targetRepo, { silent: true })
+          : await this.refreshStatus(sessionId, { silent: true });
+        if (
+          prev &&
+          prev.scope === "unstaged" &&
+          (prev.repoRoot ?? targetRepo) === targetRepo &&
+          status?.isGitRepo
+        ) {
           if (!workingTargetExistsInStatus(prev, status)) {
             const moved = status.staged.some((entry) => entry.path === prev.path);
             if (moved) {
-              await this.selectTarget(sessionId, { scope: "staged", path: prev.path });
+              await this.selectTarget(sessionId, {
+                scope: "staged",
+                path: prev.path,
+                ...(targetRepo ? { repoRoot: targetRepo } : {}),
+              });
             } else {
               this.clearSelectedTarget(sessionId);
             }
@@ -587,19 +1147,33 @@ export class GitWorkbenchStore {
     );
   }
 
-  async unstage(sessionId: string, paths?: readonly string[]): Promise<boolean> {
+  async unstage(sessionId: string, paths?: readonly string[], repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     return (
-      (await this.runBusyAction(sessionId, "unstage", async () => {
-        await this.api.unstage(
-          paths && paths.length > 0 ? { sessionId, paths } : { sessionId, all: true },
-        );
+      (await this.runBusyAction(sessionId, "unstage", targetRepo, async () => {
+        await this.api.unstage({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(paths && paths.length > 0 ? { paths } : { all: true }),
+        });
         const prev = this.getSnapshot(sessionId).selectedTarget;
-        const status = await this.refreshStatus(sessionId, { silent: true });
-        if (prev && prev.scope === "staged" && status?.isGitRepo) {
+        const status = targetRepo
+          ? await this.refreshRepoStatus(sessionId, targetRepo, { silent: true })
+          : await this.refreshStatus(sessionId, { silent: true });
+        if (
+          prev &&
+          prev.scope === "staged" &&
+          (prev.repoRoot ?? targetRepo) === targetRepo &&
+          status?.isGitRepo
+        ) {
           if (!workingTargetExistsInStatus(prev, status)) {
             const moved = status.unstaged.some((entry) => entry.path === prev.path);
             if (moved) {
-              await this.selectTarget(sessionId, { scope: "unstaged", path: prev.path });
+              await this.selectTarget(sessionId, {
+                scope: "unstaged",
+                path: prev.path,
+                ...(targetRepo ? { repoRoot: targetRepo } : {}),
+              });
             } else {
               this.clearSelectedTarget(sessionId);
             }
@@ -615,72 +1189,132 @@ export class GitWorkbenchStore {
   async discard(
     sessionId: string,
     paths: readonly string[],
-    options: { readonly includeUntracked?: boolean } = {},
+    options: { readonly includeUntracked?: boolean; readonly repoRoot?: string } = {},
   ): Promise<boolean> {
     if (paths.length === 0) return false;
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
     return (
-      (await this.runBusyAction(sessionId, "discard", async () => {
+      (await this.runBusyAction(sessionId, "discard", targetRepo, async () => {
         await this.api.discard({
           sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
           paths,
           ...(options.includeUntracked ? { includeUntracked: true } : {}),
         });
-        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
         return true;
       })) === true
+    );
+  }
+
+  private async refreshSiblingWorktreesQuietly(
+    sessionId: string,
+    originRepoRoot: string | undefined,
+  ): Promise<void> {
+    const repos = this.getSnapshot(sessionId).repos;
+    if (repos.length <= 1) return;
+    const hasWorktree = repos.some((r) => r.kind === "worktree");
+    if (!hasWorktree) return;
+    await Promise.all(
+      repos
+        .filter(
+          (r) => r.repoRoot !== originRepoRoot && (r.kind === "worktree" || r.kind === "current"),
+        )
+        .map((r) => this.refreshRepoStatus(sessionId, r.repoRoot, { silent: true })),
     );
   }
 
   async commit(
     sessionId: string,
     message: string,
-    options: { readonly amend?: boolean; readonly push?: boolean } = {},
+    options: {
+      readonly amend?: boolean;
+      readonly push?: boolean;
+      readonly repoRoot?: string;
+    } = {},
   ): Promise<WebGitCommitResult | undefined> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
     const action: GitBusyAction = options.push ? "commitAndPush" : "commit";
-    return this.runBusyAction(sessionId, action, async () => {
+    return this.runBusyAction(sessionId, action, targetRepo, async () => {
       const result = await this.api.commit({
         sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
         message,
         ...(options.amend ? { amend: true } : {}),
       });
       if (options.push) {
-        const currentStatus = this.getSnapshot(sessionId).status;
+        const snapshot = this.getSnapshot(sessionId);
+        const repoStatus = targetRepo ? snapshot.statusByRepo[targetRepo] : snapshot.status;
         await this.api.push({
           sessionId,
-          ...(currentStatus && !currentStatus.upstream ? { setUpstream: true } : {}),
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(repoStatus && !repoStatus.upstream ? { setUpstream: true } : {}),
         });
       }
-      const record = this.ensureRecord(sessionId);
-      await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-      if (record.state.commitsLoaded) {
-        await this.loadCommits(sessionId, { reset: true, silent: true });
+      if (targetRepo) {
+        await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
+      } else {
+        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+      }
+      const repoKey = targetRepo ?? "";
+      if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
+        await this.loadCommits(sessionId, {
+          reset: true,
+          silent: true,
+          ...(targetRepo ? { repoRoot: targetRepo } : {}),
+        });
       }
       return result;
     });
   }
 
-  async push(sessionId: string): Promise<boolean> {
+  async push(sessionId: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     return (
-      (await this.runBusyAction(sessionId, "push", async () => {
-        const currentStatus = this.getSnapshot(sessionId).status;
+      (await this.runBusyAction(sessionId, "push", targetRepo, async () => {
+        const snapshot = this.getSnapshot(sessionId);
+        const repoStatus = targetRepo ? snapshot.statusByRepo[targetRepo] : snapshot.status;
         await this.api.push({
           sessionId,
-          ...(currentStatus && !currentStatus.upstream ? { setUpstream: true } : {}),
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(repoStatus && !repoStatus.upstream ? { setUpstream: true } : {}),
         });
-        await this.refreshStatus(sessionId, { silent: true });
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true });
+        } else {
+          await this.refreshStatus(sessionId, { silent: true });
+        }
         return true;
       })) === true
     );
   }
 
-  async pull(sessionId: string): Promise<boolean> {
+  async pull(sessionId: string, repoRoot?: string): Promise<boolean> {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, repoRoot);
     return (
-      (await this.runBusyAction(sessionId, "pull", async () => {
-        await this.api.pull({ sessionId });
-        const record = this.ensureRecord(sessionId);
-        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-        if (record.state.commitsLoaded) {
-          await this.loadCommits(sessionId, { reset: true, silent: true });
+      (await this.runBusyAction(sessionId, "pull", targetRepo, async () => {
+        await this.api.pull({
+          sessionId,
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+        });
+        if (targetRepo) {
+          await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+          void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
+        } else {
+          await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+        }
+        const repoKey = targetRepo ?? "";
+        if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
+          await this.loadCommits(sessionId, {
+            reset: true,
+            silent: true,
+            ...(targetRepo ? { repoRoot: targetRepo } : {}),
+          });
         }
         return true;
       })) === true
@@ -690,19 +1324,38 @@ export class GitWorkbenchStore {
   async checkout(
     sessionId: string,
     branch: string,
-    options: { readonly create?: boolean } = {},
+    options: { readonly create?: boolean; readonly repoRoot?: string } = {},
   ): Promise<string | undefined> {
-    return this.runBusyAction(sessionId, "checkout", async () => {
+    const targetRepo = this.resolveRepoRootForAction(sessionId, options.repoRoot);
+    return this.runBusyAction(sessionId, "checkout", targetRepo, async () => {
       const result = await this.api.checkout({
         sessionId,
+        ...(targetRepo ? { repoPath: targetRepo } : {}),
         branch,
         ...(options.create ? { create: true } : {}),
       });
-      const record = this.ensureRecord(sessionId);
-      this.patch(sessionId, { branches: undefined });
-      await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
-      if (record.state.commitsLoaded) {
-        await this.loadCommits(sessionId, { reset: true, silent: true });
+      const latest = this.ensureRecord(sessionId).state;
+      const nextBranchesByRepo = { ...latest.branchesByRepo };
+      if (targetRepo) delete nextBranchesByRepo[targetRepo];
+      this.patch(sessionId, {
+        branchesByRepo: nextBranchesByRepo,
+        ...(targetRepo === undefined || latest.activeRepoRoot === targetRepo
+          ? { branches: undefined }
+          : {}),
+      });
+      if (targetRepo) {
+        await this.refreshRepoStatus(sessionId, targetRepo, { silent: true, refreshDiff: true });
+        void this.refreshSiblingWorktreesQuietly(sessionId, targetRepo);
+      } else {
+        await this.refreshStatus(sessionId, { silent: true, refreshDiff: true });
+      }
+      const repoKey = targetRepo ?? "";
+      if (this.getSnapshot(sessionId).commitsByRepo[repoKey]?.loaded) {
+        await this.loadCommits(sessionId, {
+          reset: true,
+          silent: true,
+          ...(targetRepo ? { repoRoot: targetRepo } : {}),
+        });
       }
       return result.branch;
     });
@@ -726,14 +1379,16 @@ export class GitWorkbenchStore {
     this.preferenceListeners.clear();
   }
 
-  private async reconcileSelectedTargetWithStatus(
+  private async reconcileSelectedTargetWithStatuses(
     sessionId: string,
-    status: WebGitStatusResult,
+    statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+    fallbackStatus: WebGitStatusResult,
     refreshDiff: boolean,
   ): Promise<void> {
     const target = this.getSnapshot(sessionId).selectedTarget;
     if (!target || target.scope === "commit") return;
-    if (!workingTargetExistsInStatus(target, status)) {
+    const ownerStatus = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
+    if (!ownerStatus || !workingTargetExistsInStatus(target, ownerStatus)) {
       this.clearSelectedTarget(sessionId);
       return;
     }
@@ -745,13 +1400,14 @@ export class GitWorkbenchStore {
   private async runBusyAction<T>(
     sessionId: string,
     action: GitBusyAction,
+    repoRoot: string | undefined,
     fn: () => Promise<T>,
   ): Promise<T | undefined> {
     const record = this.ensureRecord(sessionId);
     if (record.state.busyAction !== undefined) {
       return undefined;
     }
-    this.patch(sessionId, { busyAction: action });
+    this.patch(sessionId, { busyAction: action, busyRepoRoot: repoRoot });
     try {
       return await fn();
     } catch (error) {
@@ -762,7 +1418,7 @@ export class GitWorkbenchStore {
       return undefined;
     } finally {
       if (this.records.get(sessionId) === record) {
-        this.patch(sessionId, { busyAction: undefined });
+        this.patch(sessionId, { busyAction: undefined, busyRepoRoot: undefined });
       }
     }
   }
@@ -779,6 +1435,7 @@ export class GitWorkbenchStore {
         branchesSeq: 0,
         commitsSeq: 0,
         commitFilesSeq: 0,
+        userTouchedExpanded: false,
       };
       this.records.set(sessionId, record);
     }
@@ -810,12 +1467,12 @@ function mergeCommitsBySha(
   existing: readonly GitCommitNode[],
   incoming: readonly GitCommitNode[],
 ): readonly GitCommitNode[] {
-  const seen = new Set(existing.map((node) => node.sha));
+  const seen = new Set(existing.map((item) => item.sha));
   const merged = [...existing];
-  for (const node of incoming) {
-    if (!seen.has(node.sha)) {
-      seen.add(node.sha);
-      merged.push(node);
+  for (const item of incoming) {
+    if (!seen.has(item.sha)) {
+      seen.add(item.sha);
+      merged.push(item);
     }
   }
   return merged;

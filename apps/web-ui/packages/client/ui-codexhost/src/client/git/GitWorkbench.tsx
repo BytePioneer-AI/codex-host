@@ -3,7 +3,8 @@
  *
  * Coordinates responsive master-detail layout, event-driven refresh triggers
  * (mount/activation, throttled focus/visibility, session turn completion),
- * Source Control actions, Commit Graph browsing, open diff tabs, and chat composer feedback.
+ * single- & multi-repo Source Control, Commit Graph browsing, open diff tabs,
+ * manual repository addition, and chat composer feedback.
  */
 import {
   useCallback,
@@ -18,19 +19,26 @@ import {
 } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { FileTypeIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  FileTypeIcon,
+  SelectField,
+  type SelectFieldOption,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { GitAddRepoModal } from "./GitAddRepoModal.tsx";
 import { GitBranchMenu } from "./GitBranchMenu.tsx";
 import { GitSourceControl } from "./GitSourceControl.tsx";
 import { GitCommitGraphSlot, GitDiffViewSlot } from "./git-view-slots.tsx";
-import { CloseIcon } from "./git-workbench-icons.tsx";
-import type { GitWorkbenchStore } from "./git-store.ts";
+import { CloseIcon, RepoIcon } from "./git-workbench-icons.tsx";
+import type { AddRepoOutcome, GitWorkbenchStore } from "./git-store.ts";
 import type {
   GitCommitGraphLabels,
   GitDiffLineComment,
   GitDiffTarget,
   GitDiffViewLabels,
+  GitDirectoryListing,
   GitFileEntry,
   GitFileStatus,
+  GitRepoDescriptor,
   WebGitCommitFilesResult,
   WebGitStatusResult,
 } from "./git-workbench-types.ts";
@@ -50,9 +58,10 @@ interface OpenDiffTab {
 }
 
 function diffTargetKey(target: GitDiffTarget): string {
+  const repoPrefix = target.repoRoot ? `${target.repoRoot}\0` : "";
   return target.scope === "commit"
-    ? `commit:${target.sha}:${target.path}`
-    : `${target.scope}:${target.path}`;
+    ? `${repoPrefix}commit:${target.sha}:${target.path}`
+    : `${repoPrefix}${target.scope}:${target.path}`;
 }
 
 function splitBaseName(filePath: string): string {
@@ -60,44 +69,90 @@ function splitBaseName(filePath: string): string {
   return idx === -1 ? filePath : filePath.slice(idx + 1);
 }
 
-function totalGitChangesCount(status: WebGitStatusResult | undefined): number {
-  if (!status || !status.isGitRepo) return 0;
-  return status.staged.length + status.unstaged.length + status.conflicted.length;
+function totalChangesAcrossRepos(
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+  fallbackStatus: WebGitStatusResult | undefined,
+): number {
+  const entries = Object.values(statusByRepo);
+  if (entries.length > 0) {
+    let total = 0;
+    for (const st of entries) {
+      if (!st || !st.isGitRepo) continue;
+      total += st.staged.length + st.unstaged.length + st.conflicted.length;
+    }
+    return total;
+  }
+  if (!fallbackStatus || !fallbackStatus.isGitRepo) return 0;
+  return (
+    fallbackStatus.staged.length + fallbackStatus.unstaged.length + fallbackStatus.conflicted.length
+  );
 }
 
-function findFirstWorkingTarget(status: WebGitStatusResult | undefined): GitDiffTarget | undefined {
-  if (!status || !status.isGitRepo) return undefined;
-  const firstUnstaged = status.unstaged[0];
-  if (firstUnstaged) return { scope: "unstaged", path: firstUnstaged.path };
-  const firstStaged = status.staged[0];
-  if (firstStaged) return { scope: "staged", path: firstStaged.path };
+function findFirstWorkingTargetAcrossRepos(
+  repos: readonly GitRepoDescriptor[],
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+  fallbackStatus: WebGitStatusResult | undefined,
+): GitDiffTarget | undefined {
+  for (const repo of repos) {
+    const st = statusByRepo[repo.repoRoot];
+    if (!st || !st.isGitRepo) continue;
+    const firstUnstaged = st.unstaged[0];
+    if (firstUnstaged)
+      return { scope: "unstaged", path: firstUnstaged.path, repoRoot: repo.repoRoot };
+    const firstStaged = st.staged[0];
+    if (firstStaged) return { scope: "staged", path: firstStaged.path, repoRoot: repo.repoRoot };
+  }
+  if (!fallbackStatus || !fallbackStatus.isGitRepo) return undefined;
+  const firstUnstaged = fallbackStatus.unstaged[0];
+  if (firstUnstaged) {
+    return {
+      scope: "unstaged",
+      path: firstUnstaged.path,
+      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
+    };
+  }
+  const firstStaged = fallbackStatus.staged[0];
+  if (firstStaged) {
+    return {
+      scope: "staged",
+      path: firstStaged.path,
+      ...(fallbackStatus.repoRoot ? { repoRoot: fallbackStatus.repoRoot } : {}),
+    };
+  }
   return undefined;
 }
 
 function lookupTargetStatus(
   target: GitDiffTarget,
-  status: WebGitStatusResult | undefined,
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+  fallbackStatus: WebGitStatusResult | undefined,
   commitFilesBySha: Readonly<Record<string, WebGitCommitFilesResult | undefined>>,
-  fallbackStatus?: GitFileStatus,
+  fallbackEntryStatus?: GitFileStatus,
 ): GitFileStatus | undefined {
   if (target.scope === "commit") {
     const file = commitFilesBySha[target.sha]?.files.find((item) => item.path === target.path);
-    return file?.status ?? fallbackStatus;
+    return file?.status ?? fallbackEntryStatus;
   }
-  if (!status?.isGitRepo) return fallbackStatus;
+  const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
+  if (!status?.isGitRepo) return fallbackEntryStatus;
   if (target.scope === "staged") {
-    return status.staged.find((item) => item.path === target.path)?.status ?? fallbackStatus;
+    return status.staged.find((item) => item.path === target.path)?.status ?? fallbackEntryStatus;
   }
   return (
     status.unstaged.find((item) => item.path === target.path)?.status ??
     status.conflicted.find((item) => item.path === target.path)?.status ??
-    fallbackStatus
+    fallbackEntryStatus
   );
 }
 
-function workingTabExistsInStatus(target: GitDiffTarget, status: WebGitStatusResult): boolean {
+function workingTabExists(
+  target: GitDiffTarget,
+  statusByRepo: Readonly<Record<string, WebGitStatusResult | undefined>>,
+  fallbackStatus: WebGitStatusResult | undefined,
+): boolean {
   if (target.scope === "commit") return true;
-  if (!status.isGitRepo) return false;
+  const status = target.repoRoot ? statusByRepo[target.repoRoot] : fallbackStatus;
+  if (!status || !status.isGitRepo) return false;
   if (target.scope === "staged") {
     return status.staged.some((item) => item.path === target.path);
   }
@@ -157,6 +212,10 @@ export interface GitWorkbenchInjected {
   readonly store: GitWorkbenchStore;
   readonly insertTextToChat: (sessionId: string, text: string) => boolean;
   readonly getLocale: () => string;
+  readonly listDirectory?: (path?: string, signal?: AbortSignal) => Promise<GitDirectoryListing>;
+  readonly pickDirectory?: () => Promise<string | null>;
+  readonly canBrowseDirectories?: () => boolean;
+  readonly canPickNativeDirectory?: () => boolean;
 }
 
 export type GitWorkbenchProps = PropsRuntime<"sidebar.right.pane.tab"> &
@@ -198,7 +257,11 @@ function inferCodeFenceLang(filePath: string): string {
   return known[ext] ?? "";
 }
 
-export function formatDiffCommentForChat(comment: GitDiffLineComment, locale: string): string {
+export function formatDiffCommentForChat(
+  comment: GitDiffLineComment,
+  locale: string,
+  repoName?: string,
+): string {
   const isZh = locale.toLowerCase().startsWith("zh");
   const rangeText =
     comment.lineStart === comment.lineEnd
@@ -208,9 +271,13 @@ export function formatDiffCommentForChat(comment: GitDiffLineComment, locale: st
       : isZh
         ? `第 ${comment.lineStart}-${comment.lineEnd} 行`
         : `lines ${comment.lineStart}-${comment.lineEnd}`;
-  const header = isZh
-    ? `关于 \`${comment.path}\` ${rangeText}：`
-    : `About \`${comment.path}\` ${rangeText}:`;
+  const header = repoName
+    ? isZh
+      ? `关于 \`${repoName}\` 的 \`${comment.path}\` ${rangeText}：`
+      : `About \`${comment.path}\` in \`${repoName}\` ${rangeText}:`
+    : isZh
+      ? `关于 \`${comment.path}\` ${rangeText}：`
+      : `About \`${comment.path}\` ${rangeText}:`;
   const trimmedSnippet = comment.codeSnippet.trimEnd();
   const trimmedNote = comment.note.trim();
   if (!trimmedSnippet) {
@@ -228,6 +295,10 @@ export function GitWorkbench({
   store,
   insertTextToChat,
   getLocale,
+  listDirectory,
+  pickDirectory,
+  canBrowseDirectories,
+  canPickNativeDirectory,
 }: GitWorkbenchProps): ReactNode {
   const { tab } = useTabInfo();
   const isVisible = tab.visible;
@@ -252,12 +323,28 @@ export function GitWorkbench({
   const [resizing, setResizing] = useState(false);
   const [mobileShowingDiff, setMobileShowingDiff] = useState(false);
   const [openTabs, setOpenTabs] = useState<readonly OpenDiffTab[]>([]);
+  const [addRepoOpen, setAddRepoOpen] = useState(false);
 
   const isWide = containerWidth >= WIDE_LAYOUT_BREAKPOINT;
+  const isMultiRepo = state.repos.length >= 2;
+  const hasAnyRepo = state.repos.length > 0 || state.status?.isGitRepo === true;
+  const isRemote =
+    state.statusErrorCode === "git/remote-unsupported" ||
+    state.status?.reason === "remote-unsupported";
+  const canAddRepo = !isRemote && state.status?.reason !== "no-workspace";
 
-  // Reset open diff tabs when switching sessions.
+  const repoByRoot = useMemo(() => {
+    const map = new Map<string, GitRepoDescriptor>();
+    for (const repo of state.repos) {
+      map.set(repo.repoRoot, repo);
+    }
+    return map;
+  }, [state.repos]);
+
+  // Reset open diff tabs & modal when switching sessions.
   useEffect(() => {
     setOpenTabs([]);
+    setAddRepoOpen(false);
     suppressAutoSelectRef.current = false;
   }, [sessionId]);
 
@@ -279,7 +366,7 @@ export function GitWorkbench({
     return () => observer.disconnect();
   }, []);
 
-  // Reset mobile diff view if selection is cleared (e.g. after commit or discard).
+  // Reset mobile diff view if selection is cleared.
   useEffect(() => {
     if (!state.selectedTarget) {
       setMobileShowingDiff(false);
@@ -294,6 +381,7 @@ export function GitWorkbench({
     const key = diffTargetKey(target);
     const resolvedStatus = lookupTargetStatus(
       target,
+      state.statusByRepo,
       state.status,
       state.commitFilesBySha,
       state.diff?.path === target.path ? state.diff.status : undefined,
@@ -312,24 +400,32 @@ export function GitWorkbench({
       if (next.length <= MAX_OPEN_TABS) return next;
       return next.slice(next.length - MAX_OPEN_TABS);
     });
-  }, [state.selectedTarget, state.status, state.commitFilesBySha, state.diff]);
+  }, [state.selectedTarget, state.statusByRepo, state.status, state.commitFilesBySha, state.diff]);
 
-  // Prune stale working-tree tabs after stage/unstage/commit/discard and keep statuses fresh.
+  // Prune stale working-tree tabs after stage/unstage/commit/discard/removeRepo.
   useEffect(() => {
-    const status = state.status;
-    if (!status) return;
+    if (!state.status && Object.keys(state.statusByRepo).length === 0) return;
     setOpenTabs((prev) => {
       if (prev.length === 0) return prev;
       let changed = false;
       const next: OpenDiffTab[] = [];
       for (const item of prev) {
-        if (!workingTabExistsInStatus(item.target, status)) {
+        if (
+          item.target.repoRoot &&
+          state.repos.length > 0 &&
+          !repoByRoot.has(item.target.repoRoot)
+        ) {
+          changed = true;
+          continue;
+        }
+        if (!workingTabExists(item.target, state.statusByRepo, state.status)) {
           changed = true;
           continue;
         }
         const refreshedStatus = lookupTargetStatus(
           item.target,
-          status,
+          state.statusByRepo,
+          state.status,
           state.commitFilesBySha,
           item.status,
         );
@@ -342,7 +438,7 @@ export function GitWorkbench({
       }
       return changed ? next : prev;
     });
-  }, [state.status, state.commitFilesBySha]);
+  }, [state.status, state.statusByRepo, state.repos, state.commitFilesBySha, repoByRoot]);
 
   // Initial fetch & fetch when the Git tab becomes visible.
   useEffect(() => {
@@ -396,11 +492,20 @@ export function GitWorkbench({
   useEffect(() => {
     if (!isWide || state.activeSection !== "changes") return;
     if (state.selectedTarget !== undefined || suppressAutoSelectRef.current) return;
-    const first = findFirstWorkingTarget(state.status);
+    const first = findFirstWorkingTargetAcrossRepos(state.repos, state.statusByRepo, state.status);
     if (first) {
       void store.selectTarget(sessionId, first);
     }
-  }, [isWide, state.activeSection, state.selectedTarget, state.status, sessionId, store]);
+  }, [
+    isWide,
+    state.activeSection,
+    state.selectedTarget,
+    state.repos,
+    state.statusByRepo,
+    state.status,
+    sessionId,
+    store,
+  ]);
 
   // Auto-dismiss non-error notices after 4 seconds.
   useEffect(() => {
@@ -444,9 +549,14 @@ export function GitWorkbench({
   );
 
   const handleSelectWorkingFile = useCallback(
-    (scope: "staged" | "unstaged", entry: GitFileEntry) => {
+    (scope: "staged" | "unstaged", entry: GitFileEntry, repoRoot?: string) => {
       suppressAutoSelectRef.current = false;
-      void store.selectTarget(sessionId, { scope, path: entry.path });
+      if (repoRoot) store.setActiveRepo(sessionId, repoRoot);
+      void store.selectTarget(sessionId, {
+        scope,
+        path: entry.path,
+        ...(repoRoot ? { repoRoot } : {}),
+      });
       if (!isWide) setMobileShowingDiff(true);
     },
     [store, sessionId, isWide],
@@ -455,15 +565,16 @@ export function GitWorkbench({
   const handleSelectCommitFile = useCallback(
     (sha: string, file: GitFileEntry) => {
       suppressAutoSelectRef.current = false;
-      void store.selectCommitFile(sessionId, sha, file);
+      void store.selectCommitFile(sessionId, sha, file, state.activeRepoRoot);
       if (!isWide) setMobileShowingDiff(true);
     },
-    [store, sessionId, isWide],
+    [store, sessionId, isWide, state.activeRepoRoot],
   );
 
   const handleActivateOpenTab = useCallback(
     (target: GitDiffTarget) => {
       suppressAutoSelectRef.current = false;
+      if (target.repoRoot) store.setActiveRepo(sessionId, target.repoRoot);
       void store.selectTarget(sessionId, target);
     },
     [store, sessionId],
@@ -506,22 +617,28 @@ export function GitWorkbench({
     [store, sessionId, t],
   );
 
-  const handlePull = useCallback(() => {
-    void store.pull(sessionId).then((ok) => {
-      if (ok) store.showNotice(sessionId, "success", t("notice.pulled"));
-    });
-  }, [store, sessionId, t]);
+  const handlePull = useCallback(
+    (repoRoot?: string) => {
+      void store.pull(sessionId, repoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("notice.pulled"));
+      });
+    },
+    [store, sessionId, t],
+  );
 
-  const handlePush = useCallback(() => {
-    void store.push(sessionId).then((ok) => {
-      if (ok) store.showNotice(sessionId, "success", t("notice.pushed"));
-    });
-  }, [store, sessionId, t]);
+  const handlePush = useCallback(
+    (repoRoot?: string) => {
+      void store.push(sessionId, repoRoot).then((ok) => {
+        if (ok) store.showNotice(sessionId, "success", t("notice.pushed"));
+      });
+    },
+    [store, sessionId, t],
+  );
 
   const handleCommit = useCallback(
     async (
       message: string,
-      options?: { readonly amend?: boolean; readonly push?: boolean },
+      options?: { readonly amend?: boolean; readonly push?: boolean; readonly repoRoot?: string },
     ): Promise<boolean> => {
       const result = await store.commit(sessionId, message, options);
       if (!result) return false;
@@ -538,26 +655,57 @@ export function GitWorkbench({
   );
 
   const handleDiscard = useCallback(
-    (paths: readonly string[], includeUntracked: boolean) => {
-      void store.discard(sessionId, paths, { includeUntracked }).then((ok) => {
+    (paths: readonly string[], includeUntracked: boolean, repoRoot?: string) => {
+      void store.discard(sessionId, paths, { includeUntracked, repoRoot }).then((ok) => {
         if (ok) store.showNotice(sessionId, "info", t("notice.discarded"));
       });
     },
     [store, sessionId, t],
   );
 
-  const handleDraftCommitMessageWithAi = useCallback(() => {
-    const ok = insertTextToChat(sessionId, t("commit.draftPrompt"));
-    store.showNotice(
-      sessionId,
-      ok ? "info" : "error",
-      t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
-    );
-  }, [insertTextToChat, sessionId, store, t]);
+  const handleAddRepo = useCallback(
+    async (rawPath: string): Promise<AddRepoOutcome> => {
+      const outcome = await store.addRepo(sessionId, rawPath);
+      if (outcome.ok) {
+        store.showNotice(sessionId, "success", t("repos.addedNotice", { name: outcome.repo.name }));
+      }
+      return outcome;
+    },
+    [store, sessionId, t],
+  );
+
+  const handleRemoveRepo = useCallback(
+    (repo: GitRepoDescriptor) => {
+      void store.removeRepo(sessionId, repo.repoRoot).then((ok) => {
+        if (ok) {
+          store.showNotice(sessionId, "info", t("repos.removedNotice", { name: repo.name }));
+        }
+      });
+    },
+    [store, sessionId, t],
+  );
+
+  const handleDraftCommitMessageWithAi = useCallback(
+    (repo?: GitRepoDescriptor) => {
+      const prompt =
+        isMultiRepo && repo
+          ? t("commit.draftPromptRepo", { repo: repo.name, path: repo.displayPath })
+          : t("commit.draftPrompt");
+      const ok = insertTextToChat(sessionId, prompt);
+      store.showNotice(
+        sessionId,
+        ok ? "info" : "error",
+        t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
+      );
+    },
+    [insertTextToChat, isMultiRepo, sessionId, store, t],
+  );
 
   const handleSendCommentToChat = useCallback(
     (comment: GitDiffLineComment) => {
-      const formatted = formatDiffCommentForChat(comment, getLocale());
+      const targetRoot = state.selectedTarget?.repoRoot;
+      const repoName = isMultiRepo && targetRoot ? repoByRoot.get(targetRoot)?.name : undefined;
+      const formatted = formatDiffCommentForChat(comment, getLocale(), repoName);
       const ok = insertTextToChat(sessionId, formatted);
       store.showNotice(
         sessionId,
@@ -565,16 +713,42 @@ export function GitWorkbench({
         t(ok ? "notice.addedToChat" : "notice.chatUnavailable"),
       );
     },
-    [getLocale, insertTextToChat, sessionId, store, t],
+    [
+      getLocale,
+      insertTextToChat,
+      isMultiRepo,
+      repoByRoot,
+      sessionId,
+      state.selectedTarget,
+      store,
+      t,
+    ],
   );
 
   const diffLabels = useMemo(() => buildGitDiffViewLabels(t), [t]);
   const commitLabels = useMemo(() => buildGitCommitGraphLabels(t), [t]);
-  const changeCount = totalGitChangesCount(state.status);
+  const changeCount = totalChangesAcrossRepos(state.statusByRepo, state.status);
   const selectedCommitFile =
-    state.selectedTarget?.scope === "commit"
+    state.selectedTarget?.scope === "commit" &&
+    (state.selectedTarget.repoRoot === undefined ||
+      state.selectedTarget.repoRoot === state.activeRepoRoot)
       ? { sha: state.selectedTarget.sha, path: state.selectedTarget.path }
       : undefined;
+
+  const commitRepoOptions = useMemo<readonly SelectFieldOption<string>[]>(
+    () =>
+      state.repos.map((repo) => {
+        const branchDesc = repo.detached
+          ? (repo.headSha ?? "").slice(0, 7) || "HEAD"
+          : repo.branch || "";
+        return {
+          value: repo.repoRoot,
+          label: repo.name,
+          ...(branchDesc ? { description: branchDesc } : {}),
+        };
+      }),
+    [state.repos],
+  );
 
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
@@ -593,7 +767,6 @@ export function GitWorkbench({
     void store.refreshAll(sessionId);
   }, [store, sessionId]);
 
-  const isRepo = state.status?.isGitRepo === true;
   const clampedSidebarWidth = isWide
     ? Math.max(
         MIN_SIDEBAR_WIDTH,
@@ -641,15 +814,17 @@ export function GitWorkbench({
         branchesError={state.branchesError}
         statusLoading={state.statusLoading}
         busyAction={state.busyAction}
+        showAddRepo={canAddRepo}
         t={t}
         onOpenBranches={handleOpenBranches}
+        onOpenAddRepo={() => setAddRepoOpen(true)}
         onCheckout={handleCheckout}
-        onPull={handlePull}
-        onPush={handlePush}
+        onPull={() => handlePull()}
+        onPush={() => handlePush()}
         onRefresh={handleRefresh}
       />
 
-      {isRepo && (
+      {hasAnyRepo && (
         <div className={css.sectionTabs} role="tablist">
           <button
             type="button"
@@ -683,8 +858,12 @@ export function GitWorkbench({
 
       {renderNoticeBar()}
 
-      {!isRepo || state.activeSection === "changes" ? (
+      {!hasAnyRepo || state.activeSection === "changes" ? (
         <GitSourceControl
+          repos={state.repos}
+          activeRepoRoot={state.activeRepoRoot}
+          expandedRepos={state.expandedRepos}
+          statusByRepo={state.statusByRepo}
           status={state.status}
           statusLoading={state.statusLoading}
           statusError={state.statusError}
@@ -692,32 +871,56 @@ export function GitWorkbench({
           selectedTarget={state.selectedTarget}
           fileViewMode={prefs.fileViewMode}
           busyAction={state.busyAction}
+          busyRepoRoot={state.busyRepoRoot}
+          canAddRepo={canAddRepo}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
+          onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
+          onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
+          onOpenAddRepo={() => setAddRepoOpen(true)}
+          onRemoveRepo={handleRemoveRepo}
+          onPullRepo={(repoRoot) => handlePull(repoRoot)}
+          onPushRepo={(repoRoot) => handlePush(repoRoot)}
           onSelectFile={handleSelectWorkingFile}
-          onStageFiles={(paths) => void store.stage(sessionId, paths)}
-          onUnstageFiles={(paths) => void store.unstage(sessionId, paths)}
+          onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}
+          onUnstageFiles={(paths, repoRoot) => void store.unstage(sessionId, paths, repoRoot)}
           onDiscardFiles={handleDiscard}
           onCommit={handleCommit}
           onDraftCommitMessageWithAi={handleDraftCommitMessageWithAi}
           onRetry={() => void store.refreshStatus(sessionId)}
         />
       ) : (
-        <GitCommitGraphSlot
-          commits={state.commits}
-          loading={state.commitsLoading}
-          hasMore={state.commitsHasMore}
-          loadingMore={state.commitsLoadingMore}
-          error={state.commitsError}
-          expandedCommitSha={state.expandedCommitSha}
-          commitFilesBySha={state.commitFilesBySha}
-          loadingCommitSha={state.loadingCommitSha}
-          selectedCommitFile={selectedCommitFile}
-          onToggleCommit={(sha) => void store.toggleCommit(sessionId, sha)}
-          onSelectCommitFile={handleSelectCommitFile}
-          onLoadMore={() => void store.loadCommits(sessionId)}
-          labels={commitLabels}
-        />
+        <div className={css.commitsPane}>
+          {isMultiRepo && (
+            <div className={css.commitsRepoBar}>
+              <SelectField
+                value={state.activeRepoRoot ?? state.repos[0]?.repoRoot ?? ""}
+                options={commitRepoOptions}
+                onChange={(nextRepoRoot) => store.setActiveRepo(sessionId, nextRepoRoot)}
+                placeholder={t("repos.selectPlaceholder")}
+                ariaLabel={t("repos.selectPlaceholder")}
+                leadingIcon={<RepoIcon size={13} />}
+                size="sm"
+                className={css.commitsRepoSelect}
+              />
+            </div>
+          )}
+          <GitCommitGraphSlot
+            commits={state.commits}
+            loading={state.commitsLoading}
+            hasMore={state.commitsHasMore}
+            loadingMore={state.commitsLoadingMore}
+            error={state.commitsError}
+            expandedCommitSha={state.expandedCommitSha}
+            commitFilesBySha={state.commitFilesBySha}
+            loadingCommitSha={state.loadingCommitSha}
+            selectedCommitFile={selectedCommitFile}
+            onToggleCommit={(sha) => void store.toggleCommit(sessionId, sha)}
+            onSelectCommitFile={handleSelectCommitFile}
+            onLoadMore={() => void store.loadCommits(sessionId)}
+            labels={commitLabels}
+          />
+        </div>
       )}
     </div>
   );
@@ -730,14 +933,29 @@ export function GitWorkbench({
             const active = item.key === activeTargetKey;
             const baseName = splitBaseName(item.target.path);
             const needsDisambiguation = (duplicateNames.get(baseName) ?? 0) > 1;
+            const repoName =
+              isMultiRepo && item.target.repoRoot
+                ? repoByRoot.get(item.target.repoRoot)?.name
+                : undefined;
+
             const scopeHint =
               item.target.scope === "commit"
-                ? item.target.sha.slice(0, 7)
-                : needsDisambiguation
-                  ? item.target.scope === "staged"
-                    ? t("diff.stagedBadge")
-                    : t("diff.unstagedBadge")
-                  : undefined;
+                ? repoName
+                  ? `${repoName} · ${item.target.sha.slice(0, 7)}`
+                  : item.target.sha.slice(0, 7)
+                : repoName
+                  ? needsDisambiguation
+                    ? `${repoName} · ${
+                        item.target.scope === "staged"
+                          ? t("diff.stagedBadge")
+                          : t("diff.unstagedBadge")
+                      }`
+                    : repoName
+                  : needsDisambiguation
+                    ? item.target.scope === "staged"
+                      ? t("diff.stagedBadge")
+                      : t("diff.unstagedBadge")
+                    : undefined;
 
             const onAuxClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
               if (event.button === 1) {
@@ -746,13 +964,15 @@ export function GitWorkbench({
               }
             };
 
+            const fullTitle = repoName ? `${repoName} — ${item.target.path}` : item.target.path;
+
             return (
               <div
                 key={item.key}
                 role="tab"
                 tabIndex={active ? 0 : -1}
                 aria-selected={active}
-                title={item.target.path}
+                title={fullTitle}
                 className={active ? `${css.openTab} ${css.openTabActive}` : css.openTab}
                 onClick={() => handleActivateOpenTab(item.target)}
                 onAuxClick={onAuxClick}
@@ -808,7 +1028,7 @@ export function GitWorkbench({
       data-git-layout={isWide ? "wide" : "narrow"}
     >
       {isWide ? (
-        isRepo ? (
+        hasAnyRepo ? (
           <div className={css.splitLayout}>
             {listPane}
             <div
@@ -830,6 +1050,18 @@ export function GitWorkbench({
       ) : (
         <div className={css.singleLayout}>{listPane}</div>
       )}
+
+      <GitAddRepoModal
+        open={addRepoOpen}
+        workspaceRoot={state.workspaceRoot}
+        canBrowse={canBrowseDirectories?.() ?? false}
+        canPickNative={canPickNativeDirectory?.() ?? false}
+        listDirectory={listDirectory}
+        pickDirectory={pickDirectory}
+        t={t}
+        onAdd={handleAddRepo}
+        onClose={() => setAddRepoOpen(false)}
+      />
     </div>
   );
 }

@@ -2,10 +2,28 @@ import { describe, expect, it, vi } from "vitest";
 import type { GitApi } from "../src/client/git/git-api.ts";
 import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
 import type {
+  GitRepoDescriptor,
   WebGitDiffResult,
   WebGitLogResult,
+  WebGitReposResult,
   WebGitStatusResult,
 } from "../src/client/git/git-workbench-types.ts";
+
+function makeRepo(overrides: Partial<GitRepoDescriptor> = {}): GitRepoDescriptor {
+  return {
+    repoRoot: "/repo",
+    name: "repo",
+    displayPath: "/repo",
+    kind: "current",
+    branch: "main",
+    detached: false,
+    headSha: "1234567890abcdef",
+    isMainWorktree: true,
+    canWrite: true,
+    removable: false,
+    ...overrides,
+  };
+}
 
 function makeStatus(overrides: Partial<WebGitStatusResult> = {}): WebGitStatusResult {
   return {
@@ -43,7 +61,33 @@ function makeDiff(path: string, scope: "staged" | "unstaged" | "commit"): WebGit
 
 function createFakeApi(overrides: Partial<GitApi> = {}): GitApi {
   return {
-    status: vi.fn(async () => makeStatus()),
+    repos: vi.fn(async (): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [makeRepo()],
+      defaultRepoRoot: "/repo",
+    })),
+    addRepo: vi.fn(async (params): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [
+        makeRepo(),
+        makeRepo({
+          repoRoot: params.path,
+          name: params.path.split("/").pop() || params.path,
+          displayPath: params.path,
+          kind: "manual",
+          removable: true,
+        }),
+      ],
+      defaultRepoRoot: "/repo",
+    })),
+    removeRepo: vi.fn(async (): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [makeRepo()],
+      defaultRepoRoot: "/repo",
+    })),
+    status: vi.fn(async (params) =>
+      makeStatus(params.repoPath ? { repoRoot: params.repoPath } : {}),
+    ),
     diff: vi.fn(async (params) => makeDiff(params.path, params.scope)),
     log: vi.fn(async (): Promise<WebGitLogResult> => ({ commits: [], hasMore: false })),
     commitFiles: vi.fn(async (params) => ({
@@ -94,6 +138,7 @@ describe("GitWorkbenchStore", () => {
 
     const first = store.refreshStatus("s1");
     const second = store.refreshStatus("s1");
+    await Promise.resolve();
     expect(statusSpy).toHaveBeenCalledTimes(1);
 
     resolveStatus(makeStatus());
@@ -106,6 +151,7 @@ describe("GitWorkbenchStore", () => {
 
     clock += 800;
     const third = store.refreshStatusThrottled("s1");
+    await Promise.resolve();
     expect(statusSpy).toHaveBeenCalledTimes(2);
     resolveStatus(makeStatus({ unstaged: [] }));
     await third;
@@ -166,14 +212,15 @@ describe("GitWorkbenchStore", () => {
     const store = new GitWorkbenchStore({ api, storage: null });
 
     await store.refreshStatus("s1");
-    await store.selectTarget("s1", { scope: "unstaged", path: "src/app.ts" });
+    await store.selectTarget("s1", { scope: "unstaged", path: "src/app.ts", repoRoot: "/repo" });
     expect(store.getSnapshot("s1").selectedTarget?.scope).toBe("unstaged");
 
-    const ok = await store.stage("s1", ["src/app.ts"]);
+    const ok = await store.stage("s1", ["src/app.ts"], "/repo");
     expect(ok).toBe(true);
     expect(store.getSnapshot("s1").selectedTarget).toEqual({
       scope: "staged",
       path: "src/app.ts",
+      repoRoot: "/repo",
     });
   });
 
@@ -207,5 +254,150 @@ describe("GitWorkbenchStore", () => {
 
     const store2 = new GitWorkbenchStore({ api: createFakeApi(), storage });
     expect(store2.getPreferences().fileViewMode).toBe("tree");
+  });
+
+  it("discovers multiple repositories, aggregates change counts, and routes stage/commit by repoRoot", async () => {
+    const repoA = makeRepo({ repoRoot: "/ws/a", name: "a", kind: "subrepo" });
+    const repoB = makeRepo({ repoRoot: "/ws/b", name: "b", kind: "subrepo", branch: "feat/b" });
+    const stageSpy = vi.fn(async () => ({ ok: true as const }));
+    const commitSpy = vi.fn(async () => ({
+      sha: "bbbb1111",
+      shortSha: "bbbb111",
+      subject: "feat: b",
+    }));
+
+    const api = createFakeApi({
+      repos: vi.fn(async () => ({
+        workspaceRoot: "/ws",
+        repos: [repoA, repoB],
+        defaultRepoRoot: "/ws/a",
+      })),
+      status: vi.fn(async (params) =>
+        params.repoPath === "/ws/b"
+          ? makeStatus({
+              repoRoot: "/ws/b",
+              branch: "feat/b",
+              staged: [{ path: "b.ts", status: "added", additions: 2, deletions: 0 }],
+              unstaged: [{ path: "b2.ts", status: "modified", additions: 1, deletions: 0 }],
+            })
+          : makeStatus({
+              repoRoot: "/ws/a",
+              unstaged: [{ path: "a.ts", status: "modified", additions: 3, deletions: 1 }],
+            }),
+      ),
+      stage: stageSpy,
+      commit: commitSpy,
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+
+    const snap = store.getSnapshot("s1");
+    expect(snap.repos.map((r) => r.repoRoot)).toEqual(["/ws/a", "/ws/b"]);
+    expect(snap.expandedRepos).toEqual(["/ws/a", "/ws/b"]);
+    // 1 change in repo A + 2 changes in repo B = 3 total changes across session
+    expect(store.getChangeCount("s1")).toBe(3);
+
+    await store.stage("s1", ["b2.ts"], "/ws/b");
+    expect(stageSpy).toHaveBeenCalledWith({
+      sessionId: "s1",
+      repoPath: "/ws/b",
+      paths: ["b2.ts"],
+    });
+
+    await store.commit("s1", "feat: b", { repoRoot: "/ws/b" });
+    expect(commitSpy).toHaveBeenCalledWith({
+      sessionId: "s1",
+      repoPath: "/ws/b",
+      message: "feat: b",
+    });
+  });
+
+  it("isolates commit graph caches per repository when switching activeRepoRoot", async () => {
+    const repoA = makeRepo({ repoRoot: "/ws/a", name: "a", kind: "current" });
+    const repoB = makeRepo({ repoRoot: "/ws/b", name: "b", kind: "worktree", branch: "feat/b" });
+    const logSpy = vi.fn(async (params) => ({
+      commits: [
+        {
+          sha: params.repoPath === "/ws/b" ? "bbbb2222" : "aaaa1111",
+          shortSha: params.repoPath === "/ws/b" ? "bbbb222" : "aaaa111",
+          parents: [],
+          subject: params.repoPath === "/ws/b" ? "commit in B" : "commit in A",
+          authorName: "Dev",
+          authoredAt: "2026-01-01T00:00:00Z",
+          refs: [],
+        },
+      ],
+      hasMore: false,
+    }));
+
+    const api = createFakeApi({
+      repos: vi.fn(async () => ({
+        workspaceRoot: "/ws/a",
+        repos: [repoA, repoB],
+        defaultRepoRoot: "/ws/a",
+      })),
+      log: logSpy,
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    store.setActiveSection("s1", "commits");
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("s1").commits[0]?.subject).toBe("commit in A");
+    });
+
+    store.setActiveRepo("s1", "/ws/b");
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("s1").commits[0]?.subject).toBe("commit in B");
+    });
+
+    // Switching back restores repo A's cached commits immediately without losing isolation
+    store.setActiveRepo("s1", "/ws/a");
+    expect(store.getSnapshot("s1").commits[0]?.subject).toBe("commit in A");
+  });
+
+  it("adds and removes manual repositories cleanly while keeping state consistent", async () => {
+    const manualRepo = makeRepo({
+      repoRoot: "/external/tool",
+      name: "tool",
+      displayPath: "/external/tool",
+      kind: "manual",
+      removable: true,
+    });
+    const api = createFakeApi({
+      addRepo: vi.fn(async () => ({
+        workspaceRoot: "/repo",
+        repos: [makeRepo(), manualRepo],
+        defaultRepoRoot: "/repo",
+      })),
+      removeRepo: vi.fn(async () => ({
+        workspaceRoot: "/repo",
+        repos: [makeRepo()],
+        defaultRepoRoot: "/repo",
+      })),
+    });
+
+    const store = new GitWorkbenchStore({ api, storage: null });
+    await store.refreshStatus("s1");
+    expect(store.getSnapshot("s1").repos.length).toBe(1);
+
+    const added = await store.addRepo("s1", "/external/tool");
+    expect(added.ok).toBe(true);
+    expect(store.getSnapshot("s1").repos.length).toBe(2);
+    expect(store.getSnapshot("s1").activeRepoRoot).toBe("/external/tool");
+    expect(store.getSnapshot("s1").expandedRepos).toContain("/external/tool");
+
+    await store.selectTarget("s1", {
+      scope: "unstaged",
+      path: "src/app.ts",
+      repoRoot: "/external/tool",
+    });
+
+    const removed = await store.removeRepo("s1", "/external/tool");
+    expect(removed).toBe(true);
+    expect(store.getSnapshot("s1").repos.length).toBe(1);
+    expect(store.getSnapshot("s1").activeRepoRoot).toBe("/repo");
+    expect(store.getSnapshot("s1").selectedTarget).toBeUndefined();
   });
 });

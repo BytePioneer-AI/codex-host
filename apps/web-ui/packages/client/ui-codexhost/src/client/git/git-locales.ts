@@ -45,8 +45,30 @@ export const zh = {
   "commit.draftWithAi": "让 AI 起草说明",
   "commit.draftPrompt":
     "请查看当前工作区的 git 改动（优先看已暂存内容，如未暂存则看未暂存改动），帮我起草一条简明规范的 commit message。",
+  "commit.draftPromptRepo":
+    "请查看仓库「{repo}」（`{path}`）中的 git 改动（优先看已暂存内容，如未暂存则看未暂存改动），帮我起草一条简明规范的 commit message。",
   "commit.emptyMessage": "请先填写提交说明",
   "commit.nothingStaged": "没有已暂存的更改可提交",
+
+  "repos.add": "添加本地仓库",
+  "repos.remove": "从列表移除",
+  "repos.kindWorktree": "Worktree",
+  "repos.kindSubrepo": "子仓",
+  "repos.kindManual": "手动",
+  "repos.selectPlaceholder": "选择仓库",
+  "repos.cleanInline": "无未提交更改",
+  "repos.addModalTitle": "添加本地 Git 仓库",
+  "repos.addModalDescription":
+    "输入或浏览选择本机 Git 仓库目录；后续移除时仅从列表移出，不会删除磁盘文件。",
+  "repos.pathPlaceholder": "输入目录路径，例如 /path/to/repo 或 ./subrepo",
+  "repos.browseNative": "选择文件夹",
+  "repos.parentDir": "上一级",
+  "repos.loadingDirs": "正在读取目录…",
+  "repos.emptyDirs": "此目录下没有子文件夹",
+  "repos.addAction": "添加仓库",
+  "repos.addingAction": "添加中…",
+  "repos.addedNotice": "已添加仓库 {name}",
+  "repos.removedNotice": "已从列表移除仓库 {name}",
 
   "filter.placeholder": "按文件名过滤…",
   "filter.clear": "清除过滤",
@@ -176,8 +198,30 @@ export const en = {
   "commit.draftWithAi": "Draft with AI",
   "commit.draftPrompt":
     "Please inspect the current git changes in this workspace (preferring staged changes, or unstaged changes if nothing is staged) and draft a concise, clear commit message.",
+  "commit.draftPromptRepo":
+    "Please inspect the current git changes in repository `{repo}` (`{path}`) (preferring staged changes, or unstaged changes if nothing is staged) and draft a concise, clear commit message.",
   "commit.emptyMessage": "Enter a commit message first",
   "commit.nothingStaged": "No staged changes to commit",
+
+  "repos.add": "Add local repository",
+  "repos.remove": "Remove from list",
+  "repos.kindWorktree": "Worktree",
+  "repos.kindSubrepo": "Sub-repo",
+  "repos.kindManual": "Manual",
+  "repos.selectPlaceholder": "Select repository",
+  "repos.cleanInline": "No uncommitted changes",
+  "repos.addModalTitle": "Add local Git repository",
+  "repos.addModalDescription":
+    "Enter or browse a local Git repository folder. Removing it later only removes it from this list.",
+  "repos.pathPlaceholder": "Folder path, e.g. /path/to/repo or ./subrepo",
+  "repos.browseNative": "Choose folder",
+  "repos.parentDir": "Parent folder",
+  "repos.loadingDirs": "Loading folders…",
+  "repos.emptyDirs": "No subfolders here",
+  "repos.addAction": "Add repository",
+  "repos.addingAction": "Adding…",
+  "repos.addedNotice": "Added repository {name}",
+  "repos.removedNotice": "Removed repository {name}",
 
   "filter.placeholder": "Filter by file name…",
   "filter.clear": "Clear filter",

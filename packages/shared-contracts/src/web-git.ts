@@ -1,6 +1,9 @@
 import { z } from "zod";
 
 export const WEB_GIT_METHODS = {
+  repos: "codexhost/git/repos",
+  addRepo: "codexhost/git/addRepo",
+  removeRepo: "codexhost/git/removeRepo",
   status: "codexhost/git/status",
   diff: "codexhost/git/diff",
   log: "codexhost/git/log",
@@ -27,6 +30,48 @@ export const WEB_GIT_ERROR_CODES = {
 } as const;
 
 export type WebGitErrorCode = (typeof WEB_GIT_ERROR_CODES)[keyof typeof WEB_GIT_ERROR_CODES];
+
+export const gitRepoKindSchema = z.enum(["current", "worktree", "subrepo", "manual"]);
+export type GitRepoKind = z.infer<typeof gitRepoKindSchema>;
+
+export const gitRepoDescriptorSchema = z.object({
+  repoRoot: z.string(),
+  name: z.string(),
+  displayPath: z.string(),
+  kind: gitRepoKindSchema,
+  branch: z.string().optional(),
+  detached: z.boolean().optional(),
+  headSha: z.string().optional(),
+  isMainWorktree: z.boolean().optional(),
+  canWrite: z.boolean(),
+  removable: z.boolean(),
+});
+export type GitRepoDescriptor = z.infer<typeof gitRepoDescriptorSchema>;
+
+export const webGitReposParamsSchema = z.object({
+  sessionId: z.string().min(1),
+});
+export type WebGitReposParams = z.infer<typeof webGitReposParamsSchema>;
+
+export const webGitReposResultSchema = z.object({
+  workspaceRoot: z.string().optional(),
+  repos: z.array(gitRepoDescriptorSchema),
+  defaultRepoRoot: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type WebGitReposResult = z.infer<typeof webGitReposResultSchema>;
+
+export const webGitAddRepoParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  path: z.string().min(1),
+});
+export type WebGitAddRepoParams = z.infer<typeof webGitAddRepoParamsSchema>;
+
+export const webGitRemoveRepoParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1),
+});
+export type WebGitRemoveRepoParams = z.infer<typeof webGitRemoveRepoParamsSchema>;
 
 export const gitFileStatusSchema = z.enum([
   "added",
@@ -57,6 +102,7 @@ export type GitDiffTotals = z.infer<typeof gitDiffTotalsSchema>;
 
 export const webGitStatusParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
 });
 export type WebGitStatusParams = z.infer<typeof webGitStatusParamsSchema>;
 
@@ -84,6 +130,7 @@ export type GitDiffScope = z.infer<typeof gitDiffScopeSchema>;
 
 export const webGitDiffParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   path: z.string(),
   scope: gitDiffScopeSchema,
   commitSha: z.string().min(1).optional(),
@@ -133,6 +180,7 @@ export type GitCommitNode = z.infer<typeof gitCommitNodeSchema>;
 
 export const webGitLogParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   skip: z.number().int().min(0).optional(),
   all: z.boolean().optional(),
@@ -147,6 +195,7 @@ export type WebGitLogResult = z.infer<typeof webGitLogResultSchema>;
 
 export const webGitCommitFilesParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   sha: z.string().min(1),
 });
 export type WebGitCommitFilesParams = z.infer<typeof webGitCommitFilesParamsSchema>;
@@ -174,6 +223,7 @@ export type GitBranchInfo = z.infer<typeof gitBranchInfoSchema>;
 
 export const webGitBranchesParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
 });
 export type WebGitBranchesParams = z.infer<typeof webGitBranchesParamsSchema>;
 
@@ -187,6 +237,7 @@ export type WebGitBranchesResult = z.infer<typeof webGitBranchesResultSchema>;
 
 export const webGitStageParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   paths: z.array(z.string()).optional(),
   all: z.boolean().optional(),
 });
@@ -194,6 +245,7 @@ export type WebGitStageParams = z.infer<typeof webGitStageParamsSchema>;
 
 export const webGitUnstageParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   paths: z.array(z.string()).optional(),
   all: z.boolean().optional(),
 });
@@ -201,6 +253,7 @@ export type WebGitUnstageParams = z.infer<typeof webGitUnstageParamsSchema>;
 
 export const webGitDiscardParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   paths: z.array(z.string()).min(1),
   includeUntracked: z.boolean().optional(),
 });
@@ -208,6 +261,7 @@ export type WebGitDiscardParams = z.infer<typeof webGitDiscardParamsSchema>;
 
 export const webGitCommitParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   message: z.string(),
   amend: z.boolean().optional(),
 });
@@ -222,12 +276,14 @@ export type WebGitCommitResult = z.infer<typeof webGitCommitResultSchema>;
 
 export const webGitPushParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   setUpstream: z.boolean().optional(),
 });
 export type WebGitPushParams = z.infer<typeof webGitPushParamsSchema>;
 
 export const webGitPullParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
 });
 export type WebGitPullParams = z.infer<typeof webGitPullParamsSchema>;
 
@@ -238,6 +294,7 @@ export type WebGitSyncResult = z.infer<typeof webGitSyncResultSchema>;
 
 export const webGitCheckoutParamsSchema = z.object({
   sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
   branch: z.string().min(1),
   create: z.boolean().optional(),
 });

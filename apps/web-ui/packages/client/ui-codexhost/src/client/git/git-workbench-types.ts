@@ -18,6 +18,9 @@ export {
   type GitDiffTotals,
   type GitFileEntry,
   type GitFileStatus,
+  type GitRepoDescriptor,
+  type GitRepoKind,
+  type WebGitAddRepoParams,
   type WebGitBranchesParams,
   type WebGitBranchesResult,
   type WebGitCheckoutParams,
@@ -32,10 +35,13 @@ export {
   type WebGitErrorCode as GitErrorCode,
   type WebGitLogParams,
   type WebGitLogResult,
-  type WebGitMethodName,
+  type WebGitMethod as WebGitMethodName,
   type WebGitOkResult,
   type WebGitPullParams,
   type WebGitPushParams,
+  type WebGitRemoveRepoParams,
+  type WebGitReposParams,
+  type WebGitReposResult,
   type WebGitStageParams,
   type WebGitStatusParams,
   type WebGitStatusResult,
@@ -50,8 +56,26 @@ export type GitFileViewMode = "tree" | "flat";
 export type GitWorkbenchSection = "changes" | "commits";
 
 export type GitDiffTarget =
-  | { readonly scope: "staged" | "unstaged"; readonly path: string }
-  | { readonly scope: "commit"; readonly sha: string; readonly path: string };
+  | { readonly scope: "staged" | "unstaged"; readonly path: string; readonly repoRoot?: string }
+  | {
+      readonly scope: "commit";
+      readonly sha: string;
+      readonly path: string;
+      readonly repoRoot?: string;
+    };
+
+export interface GitDirectoryEntry {
+  readonly name: string;
+  readonly path: string;
+  readonly hidden?: boolean;
+}
+
+export interface GitDirectoryListing {
+  readonly path: string;
+  readonly home?: string;
+  readonly crumbs: readonly GitDirectoryEntry[];
+  readonly entries: readonly GitDirectoryEntry[];
+}
 
 export interface GitDiffLineComment {
   readonly path: string;

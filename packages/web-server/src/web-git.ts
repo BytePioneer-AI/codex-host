@@ -6,11 +6,13 @@
  */
 
 import { execFile } from "node:child_process";
-import { lstat, open, readFile, realpath, rm } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { lstat, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   WEB_GIT_ERROR_CODES,
   WEB_GIT_METHODS,
+  webGitAddRepoParamsSchema,
   webGitBranchesParamsSchema,
   webGitCheckoutParamsSchema,
   webGitCommitFilesParamsSchema,
@@ -20,6 +22,8 @@ import {
   webGitLogParamsSchema,
   webGitPullParamsSchema,
   webGitPushParamsSchema,
+  webGitRemoveRepoParamsSchema,
+  webGitReposParamsSchema,
   webGitStageParamsSchema,
   webGitStatusParamsSchema,
   webGitUnstageParamsSchema,
@@ -29,6 +33,8 @@ import {
   type GitDiffTotals,
   type GitFileEntry,
   type GitFileStatus,
+  type GitRepoDescriptor,
+  type GitRepoKind,
   type WebGitBranchesResult,
   type WebGitCheckoutResult,
   type WebGitCommitFilesResult,
@@ -36,12 +42,13 @@ import {
   type WebGitDiffResult,
   type WebGitLogResult,
   type WebGitOkResult,
+  type WebGitReposResult,
   type WebGitStatusResult,
   type WebGitSyncResult,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
-import { requestOf } from "./store.ts";
+import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 
 export interface WebGitWorkspaceResolver {
@@ -50,6 +57,7 @@ export interface WebGitWorkspaceResolver {
 }
 
 export interface WebGitOptions {
+  readonly dataDir?: DataDir | undefined;
   readonly readTimeoutMs?: number | undefined;
   readonly networkTimeoutMs?: number | undefined;
   readonly maxDiffLines?: number | undefined;
@@ -68,6 +76,59 @@ const DEFAULT_MAX_CONTENT_BYTES = 256 * 1024;
 const DEFAULT_MAX_CONTENT_LINES = 3_000;
 const DEFAULT_METADATA_MAX_BUFFER = 8 * 1024 * 1024;
 const BINARY_SNIFF_BYTES = 8_192;
+
+const MANUAL_REPOS_FILE = "web-git-repos.json";
+const MAX_SCAN_DEPTH = 2;
+const MAX_SCAN_DIRS = 200;
+const MAX_DISCOVERED_REPOS = 32;
+const IGNORED_SCAN_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  "vendor",
+  "coverage",
+  "__pycache__",
+  ".venv",
+]);
+
+const REPO_KIND_PRIORITY: Readonly<Record<GitRepoKind, number>> = {
+  current: 0,
+  subrepo: 1,
+  worktree: 2,
+  manual: 3,
+};
+
+interface PersistedManualReposFile {
+  readonly version: 1;
+  readonly workspaces: Record<string, string[]>;
+}
+
+interface ParsedWorktreeEntry {
+  readonly path: string;
+  readonly headSha?: string;
+  readonly branch?: string;
+  readonly detached: boolean;
+  readonly bare: boolean;
+  readonly prunable: boolean;
+  readonly isMainWorktree: boolean;
+}
+
+interface DiscoveredRepoCandidate {
+  repoRoot: string;
+  kind: GitRepoKind;
+  branch?: string;
+  detached?: boolean;
+  headSha?: string;
+  isMainWorktree?: boolean;
+  removable: boolean;
+}
 
 const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/u;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
@@ -457,7 +518,91 @@ function isBinaryBuffer(buffer: Buffer): boolean {
   return false;
 }
 
+function parseWorktreeListPorcelain(output: string): ParsedWorktreeEntry[] {
+  const blocks = output
+    .split(/\r?\n\r?\n/u)
+    .map((block) => block.trim())
+    .filter(Boolean);
+  const results: ParsedWorktreeEntry[] = [];
+  let sawFirstNonBare = false;
+
+  for (const block of blocks) {
+    let wtPath = "";
+    let headSha: string | undefined;
+    let branch: string | undefined;
+    let detached = false;
+    let bare = false;
+    let prunable = false;
+
+    for (const line of block.split(/\r?\n/u)) {
+      if (line.startsWith("worktree ")) {
+        wtPath = line.slice("worktree ".length).trim();
+      } else if (line.startsWith("HEAD ")) {
+        const sha = line.slice("HEAD ".length).trim();
+        if (sha && !/^0+$/u.test(sha)) headSha = sha;
+      } else if (line.startsWith("branch ")) {
+        const rawRef = line.slice("branch ".length).trim();
+        branch = rawRef.startsWith("refs/heads/") ? rawRef.slice("refs/heads/".length) : rawRef;
+      } else if (line === "detached") {
+        detached = true;
+      } else if (line === "bare") {
+        bare = true;
+      } else if (line === "prunable" || line.startsWith("prunable ")) {
+        prunable = true;
+      }
+    }
+
+    if (!wtPath) continue;
+    const isMainWorktree = !bare && !sawFirstNonBare;
+    if (!bare) sawFirstNonBare = true;
+
+    results.push({
+      path: wtPath,
+      ...(headSha ? { headSha } : {}),
+      ...(branch ? { branch } : {}),
+      detached,
+      bare,
+      prunable,
+      isMainWorktree,
+    });
+  }
+
+  return results;
+}
+
+function expandUserPath(rawPath: string, baseDir: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return isAbsolute(trimmed) ? resolve(trimmed) : resolve(baseDir, trimmed);
+}
+
+function formatDisplayPath(
+  targetPath: string,
+  workspaceRoot: string,
+): {
+  readonly name: string;
+  readonly displayPath: string;
+} {
+  if (isInsideRoot(workspaceRoot, targetPath) && targetPath !== workspaceRoot) {
+    const rel = relative(workspaceRoot, targetPath).split(sep).join("/");
+    return { name: rel, displayPath: rel };
+  }
+  const home = homedir();
+  const displayPath =
+    home && isInsideRoot(home, targetPath)
+      ? targetPath === home
+        ? "~"
+        : `~/${relative(home, targetPath).split(sep).join("/")}`
+      : targetPath;
+  const name = basename(targetPath) || targetPath;
+  return { name, displayPath };
+}
+
 export class WebGit {
+  private readonly dataDir: DataDir | undefined;
   private readonly readTimeoutMs: number;
   private readonly networkTimeoutMs: number;
   private readonly maxDiffLines: number;
@@ -466,11 +611,18 @@ export class WebGit {
   private readonly maxContentBytes: number;
   private readonly maxContentLines: number;
   private readonly statusInFlight = new Map<string, Promise<WebGitStatusResult>>();
+  private readonly discoverInFlight = new Map<string, Promise<WebGitReposResult>>();
+  private readonly allowedReposCache = new Map<
+    string,
+    { readonly expiresAt: number; readonly roots: ReadonlySet<string> }
+  >();
+  private readonly manualReposMemory = new Map<string, string[]>();
 
   constructor(
     private readonly workspaces: WebGitWorkspaceResolver,
     options: WebGitOptions = {},
   ) {
+    this.dataDir = options.dataDir;
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.networkTimeoutMs = options.networkTimeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS;
     this.maxDiffLines = options.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
@@ -495,16 +647,25 @@ export class WebGit {
       });
     };
 
+    bind(WEB_GIT_METHODS.repos, webGitReposParamsSchema, (p, ctx) =>
+      this.discoverRepos(p.sessionId, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.addRepo, webGitAddRepoParamsSchema, (p, ctx) =>
+      this.addRepo(p.sessionId, p.path, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.removeRepo, webGitRemoveRepoParamsSchema, (p, ctx) =>
+      this.removeRepo(p.sessionId, p.repoPath, ctx.signal),
+    );
     bind(WEB_GIT_METHODS.status, webGitStatusParamsSchema, (p, ctx) =>
-      this.status(p.sessionId, ctx.signal),
+      this.status(p.sessionId, ctx.signal, p.repoPath),
     );
     bind(WEB_GIT_METHODS.diff, webGitDiffParamsSchema, (p, ctx) => this.diff(p, ctx.signal));
     bind(WEB_GIT_METHODS.log, webGitLogParamsSchema, (p, ctx) => this.log(p, ctx.signal));
     bind(WEB_GIT_METHODS.commitFiles, webGitCommitFilesParamsSchema, (p, ctx) =>
-      this.commitFiles(p.sessionId, p.sha, ctx.signal),
+      this.commitFiles(p.sessionId, p.sha, ctx.signal, p.repoPath),
     );
     bind(WEB_GIT_METHODS.branches, webGitBranchesParamsSchema, (p, ctx) =>
-      this.branches(p.sessionId, ctx.signal),
+      this.branches(p.sessionId, ctx.signal, p.repoPath),
     );
     bind(WEB_GIT_METHODS.stage, webGitStageParamsSchema, (p, ctx) => this.stage(p, ctx.signal));
     bind(WEB_GIT_METHODS.unstage, webGitUnstageParamsSchema, (p, ctx) =>
@@ -516,7 +677,7 @@ export class WebGit {
     bind(WEB_GIT_METHODS.commit, webGitCommitParamsSchema, (p, ctx) => this.commit(p, ctx.signal));
     bind(WEB_GIT_METHODS.push, webGitPushParamsSchema, (p, ctx) => this.push(p, ctx.signal));
     bind(WEB_GIT_METHODS.pull, webGitPullParamsSchema, (p, ctx) =>
-      this.pull(p.sessionId, ctx.signal),
+      this.pull(p.sessionId, ctx.signal, p.repoPath),
     );
     bind(WEB_GIT_METHODS.checkout, webGitCheckoutParamsSchema, (p, ctx) =>
       this.checkout(p, ctx.signal),
@@ -636,13 +797,60 @@ export class WebGit {
     }
   }
 
-  private async resolveRepoRoot(
+  private readManualReposMap(): Record<string, string[]> {
+    if (this.dataDir) {
+      const parsed = this.dataDir.readJson<Partial<PersistedManualReposFile>>(MANUAL_REPOS_FILE, {
+        version: 1,
+        workspaces: {},
+      });
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        parsed.workspaces &&
+        typeof parsed.workspaces === "object"
+      ) {
+        const out: Record<string, string[]> = {};
+        for (const [key, list] of Object.entries(parsed.workspaces)) {
+          if (Array.isArray(list)) {
+            out[key] = list.filter(
+              (item): item is string => typeof item === "string" && item.length > 0,
+            );
+          }
+        }
+        return out;
+      }
+      return {};
+    }
+    const out: Record<string, string[]> = {};
+    for (const [key, list] of this.manualReposMemory.entries()) {
+      out[key] = [...list];
+    }
+    return out;
+  }
+
+  private writeManualReposMap(workspaces: Record<string, string[]>): void {
+    if (this.dataDir) {
+      const payload: PersistedManualReposFile = { version: 1, workspaces };
+      this.dataDir.writeJson(MANUAL_REPOS_FILE, payload);
+      return;
+    }
+    this.manualReposMemory.clear();
+    for (const [key, list] of Object.entries(workspaces)) {
+      if (list.length > 0) this.manualReposMemory.set(key, [...list]);
+    }
+  }
+
+  private getManualReposForWorkspace(canonicalWorkspace: string): string[] {
+    return this.readManualReposMap()[canonicalWorkspace] ?? [];
+  }
+
+  private async resolveCanonicalWorkspace(
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<
-    | { readonly kind: "repo"; readonly repoRoot: string }
+    | { readonly kind: "workspace"; readonly workspaceRoot: string }
     | { readonly kind: "remote" }
-    | { readonly kind: "not-repo"; readonly reason?: string }
+    | { readonly kind: "no-workspace" }
   > {
     if (isRemoteWorkspaceScopeId(sessionId)) {
       return { kind: "remote" };
@@ -651,37 +859,496 @@ export class WebGit {
       this.workspaces.fileWorkspaceRoot(sessionId) ??
       (await this.workspaces.ensureLocalWorkspaceRoot(sessionId, signal));
     if (!workspaceRoot) {
-      return { kind: "not-repo", reason: "no-workspace" };
+      return { kind: "no-workspace" };
     }
-    let canonicalCwd: string;
     try {
-      canonicalCwd = await realpath(workspaceRoot);
+      const canonical = await realpath(workspaceRoot);
+      const info = await stat(canonical);
+      if (!info.isDirectory()) return { kind: "no-workspace" };
+      return { kind: "workspace", workspaceRoot: canonical };
     } catch {
-      return { kind: "not-repo", reason: "no-workspace" };
+      return { kind: "no-workspace" };
     }
-    const check = await this.execGit(canonicalCwd, ["rev-parse", "--show-toplevel"], {
+  }
+
+  private async resolveTopLevel(dir: string, signal?: AbortSignal): Promise<string | undefined> {
+    const check = await this.execGit(dir, ["rev-parse", "--show-toplevel"], {
       mode: "read",
       signal,
       allowNonZero: true,
     });
-    if (check.exitCode !== 0) {
-      return { kind: "not-repo" };
-    }
+    if (check.exitCode !== 0) return undefined;
     const rawTop = check.stdout.toString("utf8").trim();
-    if (!rawTop) return { kind: "not-repo" };
+    if (!rawTop) return undefined;
     try {
-      return { kind: "repo", repoRoot: await realpath(rawTop) };
+      return await realpath(rawTop);
     } catch {
-      return { kind: "repo", repoRoot: resolve(rawTop) };
+      return resolve(rawTop);
     }
   }
 
-  private async requireRepoRoot(sessionId: string, signal?: AbortSignal): Promise<string> {
-    const resolved = await this.resolveRepoRoot(sessionId, signal);
+  private async readRepoHeadMeta(
+    repoRoot: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly branch?: string; readonly detached: boolean; readonly headSha?: string }> {
+    const [symref, head] = await Promise.all([
+      this.execGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+        mode: "read",
+        signal,
+        allowNonZero: true,
+      }),
+      this.execGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+        mode: "read",
+        signal,
+        allowNonZero: true,
+      }),
+    ]);
+    const branch =
+      symref.exitCode === 0 ? symref.stdout.toString("utf8").trim() || undefined : undefined;
+    const headSha =
+      head.exitCode === 0 ? head.stdout.toString("utf8").trim() || undefined : undefined;
+    const detached = branch === undefined && headSha !== undefined;
+    return {
+      ...(branch ? { branch } : {}),
+      detached,
+      ...(headSha ? { headSha } : {}),
+    };
+  }
+
+  private async collectWorktreesForRepo(
+    repoRoot: string,
+    currentRoot: string | undefined,
+    candidates: Map<string, DiscoveredRepoCandidate>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const res = await this.execGit(repoRoot, ["worktree", "list", "--porcelain"], {
+      mode: "read",
+      signal,
+      allowNonZero: true,
+    });
+    if (res.exitCode !== 0) return;
+
+    const entries = parseWorktreeListPorcelain(res.stdout.toString("utf8"));
+    for (const entry of entries) {
+      if (entry.bare || entry.prunable) continue;
+      if (candidates.size >= MAX_DISCOVERED_REPOS) break;
+      let canonicalPath: string;
+      try {
+        const info = await stat(entry.path);
+        if (!info.isDirectory()) continue;
+        canonicalPath = await realpath(entry.path);
+      } catch {
+        continue;
+      }
+
+      const existing = candidates.get(canonicalPath);
+      if (existing) {
+        if (entry.branch && !existing.branch) existing.branch = entry.branch;
+        if (entry.headSha && !existing.headSha) existing.headSha = entry.headSha;
+        if (existing.detached === undefined) existing.detached = entry.detached;
+        if (existing.isMainWorktree === undefined) existing.isMainWorktree = entry.isMainWorktree;
+        continue;
+      }
+
+      candidates.set(canonicalPath, {
+        repoRoot: canonicalPath,
+        kind: canonicalPath === currentRoot ? "current" : "worktree",
+        ...(entry.branch ? { branch: entry.branch } : {}),
+        detached: entry.detached,
+        ...(entry.headSha ? { headSha: entry.headSha } : {}),
+        isMainWorktree: entry.isMainWorktree,
+        removable: false,
+      });
+    }
+  }
+
+  private async scanShallowSubrepos(
+    canonicalWorkspace: string,
+    candidates: Map<string, DiscoveredRepoCandidate>,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    const foundSubrepos: string[] = [];
+    const queue: Array<{ readonly dir: string; readonly depth: number }> = [
+      { dir: canonicalWorkspace, depth: 0 },
+    ];
+    let visitedDirs = 0;
+
+    while (
+      queue.length > 0 &&
+      visitedDirs < MAX_SCAN_DIRS &&
+      candidates.size < MAX_DISCOVERED_REPOS
+    ) {
+      if (signal?.aborted) break;
+      const item = queue.shift()!;
+      if (item.depth >= MAX_SCAN_DEPTH) continue;
+
+      let dirEntries;
+      try {
+        dirEntries = await readdir(item.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of dirEntries) {
+        if (visitedDirs >= MAX_SCAN_DIRS || candidates.size >= MAX_DISCOVERED_REPOS) break;
+        if (!entry.isDirectory()) continue;
+        const name = entry.name;
+        if (name.startsWith(".") || IGNORED_SCAN_DIRS.has(name)) continue;
+
+        visitedDirs += 1;
+        const childDir = join(item.dir, name);
+        let hasGitMarker = false;
+        try {
+          await lstat(join(childDir, ".git"));
+          hasGitMarker = true;
+        } catch {
+          hasGitMarker = false;
+        }
+
+        if (hasGitMarker) {
+          const topLevel = await this.resolveTopLevel(childDir, signal);
+          if (topLevel && !candidates.has(topLevel)) {
+            candidates.set(topLevel, {
+              repoRoot: topLevel,
+              kind: "subrepo",
+              removable: false,
+            });
+            foundSubrepos.push(topLevel);
+          }
+        }
+
+        if (item.depth + 1 < MAX_SCAN_DEPTH) {
+          queue.push({ dir: childDir, depth: item.depth + 1 });
+        }
+      }
+    }
+
+    return foundSubrepos;
+  }
+
+  async discoverRepos(sessionId: string, _signal?: AbortSignal): Promise<WebGitReposResult> {
+    const existing = this.discoverInFlight.get(sessionId);
+    if (existing) return existing;
+
+    const task = this.computeDiscoverRepos(sessionId)
+      .then((result) => {
+        if (result.workspaceRoot && result.repos.length > 0) {
+          this.allowedReposCache.set(`${sessionId}\0${result.workspaceRoot}`, {
+            expiresAt: Date.now() + 3_000,
+            roots: new Set(result.repos.map((entry) => entry.repoRoot)),
+          });
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.discoverInFlight.get(sessionId) === task) {
+          this.discoverInFlight.delete(sessionId);
+        }
+      });
+    this.discoverInFlight.set(sessionId, task);
+    return task;
+  }
+
+  private async computeDiscoverRepos(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
+    if (ws.kind === "remote") {
+      return { repos: [], reason: "remote-unsupported" };
+    }
+    if (ws.kind === "no-workspace") {
+      return { repos: [], reason: "no-workspace" };
+    }
+
+    const { workspaceRoot } = ws;
+    const candidates = new Map<string, DiscoveredRepoCandidate>();
+
+    // 1. Current repo + its linked worktrees.
+    const currentRoot = await this.resolveTopLevel(workspaceRoot, signal);
+    if (currentRoot) {
+      candidates.set(currentRoot, {
+        repoRoot: currentRoot,
+        kind: "current",
+        removable: false,
+      });
+      await this.collectWorktreesForRepo(currentRoot, currentRoot, candidates, signal);
+    }
+
+    // 2. Bounded shallow scan for sub-repositories / submodules.
+    const subrepos = await this.scanShallowSubrepos(workspaceRoot, candidates, signal);
+
+    // When the workspace itself is a non-Git parent directory, also discover linked worktrees
+    // of discovered subrepos (bounded by MAX_DISCOVERED_REPOS).
+    if (!currentRoot && subrepos.length > 0) {
+      for (const subRoot of subrepos) {
+        if (candidates.size >= MAX_DISCOVERED_REPOS) break;
+        await this.collectWorktreesForRepo(subRoot, undefined, candidates, signal);
+      }
+    }
+
+    // 3. Manually registered local repositories persisted for this workspace.
+    const manualPaths = this.getManualReposForWorkspace(workspaceRoot);
+    for (const storedPath of manualPaths) {
+      if (candidates.size >= MAX_DISCOVERED_REPOS) break;
+      try {
+        const info = await stat(storedPath);
+        if (!info.isDirectory()) continue;
+        const canonicalDir = await realpath(storedPath);
+        const topLevel = await this.resolveTopLevel(canonicalDir, signal);
+        if (!topLevel) continue;
+        if (!candidates.has(topLevel)) {
+          candidates.set(topLevel, {
+            repoRoot: topLevel,
+            kind: "manual",
+            removable: true,
+          });
+        }
+      } catch {
+        // Stale or inaccessible manual repo paths are skipped silently.
+      }
+    }
+
+    // 4. Concurrently fill lightweight branch/HEAD metadata for repos missing it.
+    const list = [...candidates.values()];
+    await Promise.all(
+      list.map(async (item) => {
+        if (
+          item.branch !== undefined ||
+          item.headSha !== undefined ||
+          item.detached !== undefined
+        ) {
+          return;
+        }
+        try {
+          const meta = await this.readRepoHeadMeta(item.repoRoot, signal);
+          if (meta.branch) item.branch = meta.branch;
+          item.detached = meta.detached;
+          if (meta.headSha) item.headSha = meta.headSha;
+        } catch {
+          // Leave metadata absent if git fails for this repo.
+        }
+      }),
+    );
+
+    // 5. Assign friendly names & disambiguate colliding base names.
+    const preliminary = list.map((item) => {
+      const formatted = formatDisplayPath(item.repoRoot, workspaceRoot);
+      return { item, name: formatted.name, displayPath: formatted.displayPath };
+    });
+
+    const nameCounts = new Map<string, number>();
+    for (const entry of preliminary) {
+      nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
+    }
+
+    const repos: GitRepoDescriptor[] = preliminary.map(({ item, name, displayPath }) => {
+      let finalName = name;
+      if ((nameCounts.get(name) ?? 0) > 1 && !name.includes("/")) {
+        const parentName = basename(dirname(item.repoRoot));
+        if (parentName) finalName = `${parentName}/${name}`;
+      }
+      return {
+        repoRoot: item.repoRoot,
+        name: finalName,
+        displayPath,
+        kind: item.kind,
+        ...(item.branch ? { branch: item.branch } : {}),
+        ...(item.detached === undefined ? {} : { detached: item.detached }),
+        ...(item.headSha ? { headSha: item.headSha } : {}),
+        ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
+        canWrite: true,
+        removable: item.removable,
+      };
+    });
+
+    repos.sort((a, b) => {
+      const pa = REPO_KIND_PRIORITY[a.kind];
+      const pb = REPO_KIND_PRIORITY[b.kind];
+      if (pa !== pb) return pa - pb;
+      return a.name.localeCompare(b.name);
+    });
+
+    const defaultRepoRoot = repos[0]?.repoRoot;
+    return {
+      workspaceRoot,
+      repos,
+      ...(defaultRepoRoot ? { defaultRepoRoot } : {}),
+    };
+  }
+
+  async addRepo(
+    sessionId: string,
+    rawPath: string,
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
+    if (ws.kind === "remote") {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.remoteUnsupported,
+        "Git operations are not supported for remote peer sessions.",
+      );
+    }
+    if (ws.kind === "no-workspace") {
+      throw new RpcError(WEB_GIT_ERROR_CODES.notRepo, "Current session has no local workspace.");
+    }
+
+    const trimmed = rawPath.trim();
+    if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed)) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Invalid repository path.");
+    }
+
+    const candidatePath = expandUserPath(trimmed, ws.workspaceRoot);
+    let canonicalDir: string;
+    try {
+      const info = await stat(candidatePath);
+      if (!info.isDirectory()) {
+        throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Selected path is not a directory.");
+      }
+      canonicalDir = await realpath(candidatePath);
+    } catch (error) {
+      if (error instanceof RpcError) throw error;
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Directory does not exist.");
+    }
+
+    const topLevel = await this.resolveTopLevel(canonicalDir, signal);
+    if (!topLevel) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.notRepo,
+        "Selected directory is not a Git repository.",
+      );
+    }
+
+    const map = this.readManualReposMap();
+    const existing = map[ws.workspaceRoot] ?? [];
+    if (!existing.includes(topLevel)) {
+      map[ws.workspaceRoot] = [...existing, topLevel];
+      this.writeManualReposMap(map);
+    }
+
+    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
+    this.discoverInFlight.delete(sessionId);
+    return this.discoverRepos(sessionId, signal);
+  }
+
+  async removeRepo(
+    sessionId: string,
+    rawRepoPath: string,
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
+    if (ws.kind === "remote") {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.remoteUnsupported,
+        "Git operations are not supported for remote peer sessions.",
+      );
+    }
+    if (ws.kind === "no-workspace") {
+      throw new RpcError(WEB_GIT_ERROR_CODES.notRepo, "Current session has no local workspace.");
+    }
+
+    const trimmed = rawRepoPath.trim();
+    if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed)) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Invalid repository path.");
+    }
+
+    let targetCanonical: string;
+    try {
+      targetCanonical = await realpath(trimmed);
+    } catch {
+      targetCanonical = resolve(trimmed);
+    }
+
+    const map = this.readManualReposMap();
+    const existing = map[ws.workspaceRoot] ?? [];
+    const filtered = existing.filter((entry) => entry !== targetCanonical && entry !== trimmed);
+    if (filtered.length !== existing.length) {
+      if (filtered.length === 0) {
+        delete map[ws.workspaceRoot];
+      } else {
+        map[ws.workspaceRoot] = filtered;
+      }
+      this.writeManualReposMap(map);
+    }
+
+    this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
+    this.discoverInFlight.delete(sessionId);
+    return this.discoverRepos(sessionId, signal);
+  }
+
+  private async resolveRepoRoot(
+    sessionId: string,
+    repoPath?: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { readonly kind: "repo"; readonly repoRoot: string }
+    | { readonly kind: "remote" }
+    | { readonly kind: "not-repo"; readonly reason?: string }
+    | { readonly kind: "invalid-repo" }
+  > {
+    const ws = await this.resolveCanonicalWorkspace(sessionId, signal);
+    if (ws.kind === "remote") {
+      return { kind: "remote" };
+    }
+    if (ws.kind === "no-workspace") {
+      return { kind: "not-repo", reason: "no-workspace" };
+    }
+
+    if (repoPath === undefined) {
+      const currentTop = await this.resolveTopLevel(ws.workspaceRoot, signal);
+      if (currentTop) {
+        return { kind: "repo", repoRoot: currentTop };
+      }
+      const discovered = await this.discoverRepos(sessionId, signal);
+      if (discovered.defaultRepoRoot) {
+        return { kind: "repo", repoRoot: discovered.defaultRepoRoot };
+      }
+      return { kind: "not-repo" };
+    }
+
+    if (
+      typeof repoPath !== "string" ||
+      repoPath.length === 0 ||
+      CONTROL_CHAR_PATTERN.test(repoPath)
+    ) {
+      return { kind: "invalid-repo" };
+    }
+
+    let canonicalRequested: string;
+    try {
+      canonicalRequested = await realpath(repoPath);
+    } catch {
+      return { kind: "invalid-repo" };
+    }
+
+    const cached = this.allowedReposCache.get(`${sessionId}\0${ws.workspaceRoot}`);
+    if (cached && cached.expiresAt > Date.now() && cached.roots.has(canonicalRequested)) {
+      return { kind: "repo", repoRoot: canonicalRequested };
+    }
+
+    const discovered = await this.discoverRepos(sessionId, signal);
+    if (discovered.repos.some((entry) => entry.repoRoot === canonicalRequested)) {
+      return { kind: "repo", repoRoot: canonicalRequested };
+    }
+    return { kind: "invalid-repo" };
+  }
+
+  private async requireRepoRoot(
+    sessionId: string,
+    repoPath?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const resolved = await this.resolveRepoRoot(sessionId, repoPath, signal);
     if (resolved.kind === "remote") {
       throw new RpcError(
         WEB_GIT_ERROR_CODES.remoteUnsupported,
         "Git operations are not supported for remote peer sessions.",
+      );
+    }
+    if (resolved.kind === "invalid-repo") {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidPath,
+        "Repository path is not registered in this workspace.",
       );
     }
     if (resolved.kind === "not-repo") {
@@ -833,23 +1500,34 @@ export class WebGit {
     }
   }
 
-  async status(sessionId: string, signal?: AbortSignal): Promise<WebGitStatusResult> {
-    const resolved = await this.resolveRepoRoot(sessionId, signal);
+  async status(
+    sessionId: string,
+    signal?: AbortSignal,
+    repoPath?: string,
+  ): Promise<WebGitStatusResult> {
+    const resolved = await this.resolveRepoRoot(sessionId, repoPath, signal);
     if (resolved.kind === "remote") return emptyStatus("remote-unsupported");
+    if (resolved.kind === "invalid-repo") {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidPath,
+        "Repository path is not registered in this workspace.",
+      );
+    }
     if (resolved.kind === "not-repo") return emptyStatus(resolved.reason);
 
     const { repoRoot } = resolved;
-    const existing = this.statusInFlight.get(repoRoot);
+    const flightKey = `${sessionId}\0${repoRoot}`;
+    const existing = this.statusInFlight.get(flightKey);
     if (existing) return existing;
 
     // Shared in-flight promise is intentionally decoupled from one caller's signal so cancelling
-    // one request does not abort concurrent deduplicated callers for the same repository.
+    // one request does not abort concurrent deduplicated callers for the same session & repository.
     const task = this.computeStatus(repoRoot).finally(() => {
-      if (this.statusInFlight.get(repoRoot) === task) {
-        this.statusInFlight.delete(repoRoot);
+      if (this.statusInFlight.get(flightKey) === task) {
+        this.statusInFlight.delete(flightKey);
       }
     });
-    this.statusInFlight.set(repoRoot, task);
+    this.statusInFlight.set(flightKey, task);
     return task;
   }
 
@@ -889,6 +1567,7 @@ export class WebGit {
   async diff(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly path: string;
       readonly scope: "staged" | "unstaged" | "commit";
       readonly commitSha?: string | undefined;
@@ -896,7 +1575,7 @@ export class WebGit {
     },
     signal?: AbortSignal,
   ): Promise<WebGitDiffResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const { repoPath, absPath } = await this.validateRepoPath(repoRoot, params.path);
     const force = params.force === true;
 
@@ -1476,13 +2155,14 @@ export class WebGit {
   async log(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly limit?: number | undefined;
       readonly skip?: number | undefined;
       readonly all?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitLogResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     if (!(await this.hasHeadCommit(repoRoot, signal))) {
       return { commits: [], hasMore: false };
     }
@@ -1544,8 +2224,9 @@ export class WebGit {
     sessionId: string,
     rawSha: string,
     signal?: AbortSignal,
+    repoPath?: string,
   ): Promise<WebGitCommitFilesResult> {
-    const repoRoot = await this.requireRepoRoot(sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(sessionId, repoPath, signal);
     const sha = this.validateCommitSha(rawSha);
 
     const [metaRaw, nameStatusRaw, numstatRaw] = await Promise.all([
@@ -1614,8 +2295,12 @@ export class WebGit {
     };
   }
 
-  async branches(sessionId: string, signal?: AbortSignal): Promise<WebGitBranchesResult> {
-    const repoRoot = await this.requireRepoRoot(sessionId, signal);
+  async branches(
+    sessionId: string,
+    signal?: AbortSignal,
+    repoPath?: string,
+  ): Promise<WebGitBranchesResult> {
+    const repoRoot = await this.requireRepoRoot(sessionId, repoPath, signal);
 
     const [symref, localRaw, remoteRaw] = await Promise.all([
       this.execGit(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
@@ -1688,12 +2373,13 @@ export class WebGit {
   async stage(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly paths?: readonly string[] | undefined;
       readonly all?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitOkResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     if (params.all) {
       await this.execGit(repoRoot, ["add", "-A"], { mode: "write", signal });
       return { ok: true };
@@ -1717,12 +2403,13 @@ export class WebGit {
   async unstage(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly paths?: readonly string[] | undefined;
       readonly all?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitOkResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const hasHead = await this.hasHeadCommit(repoRoot, signal);
 
     if (params.all) {
@@ -1755,12 +2442,13 @@ export class WebGit {
   async discard(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly paths: readonly string[];
       readonly includeUntracked?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitOkResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const validated = await Promise.all(
       params.paths.map((p) => this.validateRepoPath(repoRoot, p)),
     );
@@ -1804,12 +2492,13 @@ export class WebGit {
   async commit(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly message: string;
       readonly amend?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitCommitResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     if (params.message.trim().length === 0) {
       throw new RpcError(WEB_GIT_ERROR_CODES.invalidRequest, "Commit message cannot be empty.");
     }
@@ -1835,11 +2524,12 @@ export class WebGit {
   async push(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly setUpstream?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitSyncResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const args = ["push"];
 
     if (params.setUpstream) {
@@ -1884,8 +2574,12 @@ export class WebGit {
     return { output: combined };
   }
 
-  async pull(sessionId: string, signal?: AbortSignal): Promise<WebGitSyncResult> {
-    const repoRoot = await this.requireRepoRoot(sessionId, signal);
+  async pull(
+    sessionId: string,
+    signal?: AbortSignal,
+    repoPath?: string,
+  ): Promise<WebGitSyncResult> {
+    const repoRoot = await this.requireRepoRoot(sessionId, repoPath, signal);
     const result = await this.execGit(repoRoot, ["pull"], {
       mode: "write",
       timeoutMs: this.networkTimeoutMs,
@@ -1901,12 +2595,13 @@ export class WebGit {
   async checkout(
     params: {
       readonly sessionId: string;
+      readonly repoPath?: string | undefined;
       readonly branch: string;
       readonly create?: boolean | undefined;
     },
     signal?: AbortSignal,
   ): Promise<WebGitCheckoutResult> {
-    const repoRoot = await this.requireRepoRoot(params.sessionId, signal);
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
     const branch = await this.validateBranchName(repoRoot, params.branch, signal);
 
     if (params.create) {

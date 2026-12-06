@@ -88,6 +88,23 @@
   background: var(--dsw-alias-bg-base);
 }
 
+.commitsPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.commitsRepoBar {
+  flex: 0 0 auto;
+  padding: 8px 10px 4px;
+}
+
+.commitsRepoSelect {
+  width: 100%;
+}
+
 /* ── Lightweight Underline Section Tabs (Changes / Commits) ──────────────── */
 
 .sectionTabs {

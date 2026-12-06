@@ -67,6 +67,26 @@ export function FolderOpenIcon({ size = 14, className }: GitWorkbenchIconProps):
   );
 }
 
+export function FolderPlusIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M2.25 4.5C2.25 3.81 2.81 3.25 3.5 3.25H6.35L7.65 4.75H12.5C13.19 4.75 13.75 5.31 13.75 6V11.75C13.75 12.44 13.19 13 12.5 13H3.5C2.81 13 2.25 12.44 2.25 11.75V4.5Z" />
+      <path d="M8 7.25V10.75" />
+      <path d="M6.25 9H9.75" />
+    </svg>
+  );
+}
+
+export function RepoIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
+  return (
+    <svg {...baseProps(size, className)}>
+      <path d="M3.5 2.75H11.5C12.19 2.75 12.75 3.31 12.75 4V12.5C12.75 12.91 12.41 13.25 12 13.25H4.5C3.67 13.25 3 12.58 3 11.75V3.25C3 2.97 3.22 2.75 3.5 2.75Z" />
+      <path d="M3 10.5H12.75" />
+      <path d="M6 5.5H9.75" />
+    </svg>
+  );
+}
+
 export function TreeViewIcon({ size = 14, className }: GitWorkbenchIconProps): ReactNode {
   return (
     <svg {...baseProps(size, className)}>

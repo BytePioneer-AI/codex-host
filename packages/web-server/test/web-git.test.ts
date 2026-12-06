@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,9 +15,11 @@ import {
   webGitDiffResultSchema,
   webGitLogResultSchema,
   webGitOkResultSchema,
+  webGitReposResultSchema,
   webGitStatusResultSchema,
   webGitSyncResultSchema,
 } from "@codexhost/shared-contracts";
+import { DataDir } from "../src/store.ts";
 import { RpcRegistry } from "../src/transport.ts";
 import { WebGit } from "../src/web-git.ts";
 
@@ -618,5 +620,277 @@ test("security boundaries reject path traversal, absolute paths, symlink escapes
   } finally {
     await rm(repo, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("discovers main repository plus linked worktree and executes independent read/write operations", async () => {
+  const repo = await initTempRepo("ch-web-git-wt-main-");
+  const wtParent = await mkdtemp(join(tmpdir(), "ch-web-git-wt-linked-"));
+  const linkedWt = join(wtParent, "feature-wt");
+  try {
+    await writeFile(join(repo, "base.txt"), "base\n", "utf8");
+    await runGit(repo, ["add", "base.txt"]);
+    await runGit(repo, ["commit", "-m", "init main"]);
+    await runGit(repo, ["worktree", "add", "-b", "feat/linked", linkedWt]);
+
+    await writeFile(join(repo, "main-only.txt"), "main change\n", "utf8");
+    await writeFile(join(linkedWt, "wt-only.txt"), "worktree change\n", "utf8");
+
+    const { call } = createHarness({ s1: repo });
+    const reposRes = await call(WEB_GIT_METHODS.repos, { sessionId: "s1" });
+    assert.equal(reposRes.ok, true);
+    const discovered = webGitReposResultSchema.parse(reposRes.value);
+    assert.equal(discovered.repos.length, 2);
+
+    const canonicalMain = await realpath(repo);
+    const canonicalWt = await realpath(linkedWt);
+    const mainEntry = discovered.repos.find((r) => r.repoRoot === canonicalMain);
+    const wtEntry = discovered.repos.find((r) => r.repoRoot === canonicalWt);
+    assert.ok(mainEntry);
+    assert.equal(mainEntry.kind, "current");
+    assert.equal(mainEntry.branch, "main");
+    assert.equal(mainEntry.isMainWorktree, true);
+    assert.equal(mainEntry.removable, false);
+
+    assert.ok(wtEntry);
+    assert.equal(wtEntry.kind, "worktree");
+    assert.equal(wtEntry.branch, "feat/linked");
+    assert.equal(wtEntry.isMainWorktree, false);
+    assert.equal(wtEntry.removable, false);
+
+    // Concurrent status fetches for both repos in the same session must not collide.
+    const [statusMainRes, statusWtRes] = await Promise.all([
+      call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalMain }),
+      call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalWt }),
+    ]);
+    assert.equal(statusMainRes.ok, true);
+    assert.equal(statusWtRes.ok, true);
+    const statusMain = webGitStatusResultSchema.parse(statusMainRes.value);
+    const statusWt = webGitStatusResultSchema.parse(statusWtRes.value);
+    assert.ok(statusMain.unstaged.some((f) => f.path === "main-only.txt"));
+    assert.ok(!statusMain.unstaged.some((f) => f.path === "wt-only.txt"));
+    assert.ok(statusWt.unstaged.some((f) => f.path === "wt-only.txt"));
+    assert.ok(!statusWt.unstaged.some((f) => f.path === "main-only.txt"));
+
+    // Stage and commit inside the linked worktree without affecting the main worktree.
+    const stageWt = await call(WEB_GIT_METHODS.stage, {
+      sessionId: "s1",
+      repoPath: canonicalWt,
+      paths: ["wt-only.txt"],
+    });
+    assert.equal(stageWt.ok, true);
+    const commitWt = await call(WEB_GIT_METHODS.commit, {
+      sessionId: "s1",
+      repoPath: canonicalWt,
+      message: "feat: commit inside linked worktree",
+    });
+    assert.equal(commitWt.ok, true);
+    const committed = webGitCommitResultSchema.parse(commitWt.value);
+    assert.equal(committed.subject, "feat: commit inside linked worktree");
+
+    const statusWtAfter = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalWt })).value,
+    );
+    const statusMainAfter = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalMain })).value,
+    );
+    assert.equal(statusWtAfter.unstaged.length, 0);
+    assert.equal(statusWtAfter.staged.length, 0);
+    assert.ok(statusMainAfter.unstaged.some((f) => f.path === "main-only.txt"));
+  } finally {
+    await rm(wtParent, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("discovers multiple sub-repositories under a non-git parent directory and nested subrepos inside a git repo", async () => {
+  const parentDir = await mkdtemp(join(tmpdir(), "ch-web-git-multirepo-"));
+  const repoA = join(parentDir, "service-a");
+  const repoB = join(parentDir, "packages", "service-b");
+  const ignoredRepo = join(parentDir, "node_modules", "ignored-pkg");
+  const nestedParent = await initTempRepo("ch-web-git-nested-parent-");
+  const nestedChild = join(nestedParent, "sub-lib");
+
+  try {
+    for (const dir of [repoA, repoB, ignoredRepo, nestedChild]) {
+      await mkdir(dir, { recursive: true });
+      await runGit(dir, ["init", "-b", "main"]);
+      await runGit(dir, ["config", "user.name", "Test Author"]);
+      await runGit(dir, ["config", "user.email", "test@example.com"]);
+      await writeFile(join(dir, "README.md"), `# ${dir}\n`, "utf8");
+      await runGit(dir, ["add", "README.md"]);
+      await runGit(dir, ["commit", "-m", "initial"]);
+    }
+
+    await writeFile(join(repoA, "a.ts"), "export const a = 1;\n", "utf8");
+    await writeFile(join(repoB, "b.ts"), "export const b = 2;\n", "utf8");
+
+    const { call } = createHarness({ s1: parentDir, s2: nestedParent });
+    const res1 = await call(WEB_GIT_METHODS.repos, { sessionId: "s1" });
+    assert.equal(res1.ok, true);
+    const discovered1 = webGitReposResultSchema.parse(res1.value);
+    assert.equal(discovered1.repos.length, 2);
+
+    const canonicalA = await realpath(repoA);
+    const canonicalB = await realpath(repoB);
+    assert.ok(
+      discovered1.repos.some(
+        (r) => r.repoRoot === canonicalA && r.kind === "subrepo" && r.name === "service-a",
+      ),
+    );
+    assert.ok(
+      discovered1.repos.some(
+        (r) => r.repoRoot === canonicalB && r.kind === "subrepo" && r.name === "packages/service-b",
+      ),
+    );
+
+    // Independent stage & commit in subrepo B
+    assert.equal(
+      (await call(WEB_GIT_METHODS.stage, { sessionId: "s1", repoPath: canonicalB, all: true })).ok,
+      true,
+    );
+    assert.equal(
+      (
+        await call(WEB_GIT_METHODS.commit, {
+          sessionId: "s1",
+          repoPath: canonicalB,
+          message: "feat: add b.ts",
+        })
+      ).ok,
+      true,
+    );
+    const statusA = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalA })).value,
+    );
+    const statusB = webGitStatusResultSchema.parse(
+      (await call(WEB_GIT_METHODS.status, { sessionId: "s1", repoPath: canonicalB })).value,
+    );
+    assert.ok(statusA.unstaged.some((f) => f.path === "a.ts"));
+    assert.equal(statusB.unstaged.length, 0);
+
+    // Nested subrepo inside a Git parent repo
+    const res2 = await call(WEB_GIT_METHODS.repos, { sessionId: "s2" });
+    assert.equal(res2.ok, true);
+    const discovered2 = webGitReposResultSchema.parse(res2.value);
+    assert.equal(discovered2.repos.length, 2);
+    assert.equal(discovered2.repos[0]?.kind, "current");
+    assert.equal(discovered2.repos[1]?.kind, "subrepo");
+    assert.equal(discovered2.repos[1]?.name, "sub-lib");
+  } finally {
+    await rm(parentDir, { recursive: true, force: true });
+    await rm(nestedParent, { recursive: true, force: true });
+  }
+});
+
+test("supports manual addRepo/removeRepo persisted across DataDir instances and enforces allowlist security", async () => {
+  const workspaceDir = await mkdtemp(join(tmpdir(), "ch-web-git-ws-"));
+  const externalRepo = await initTempRepo("ch-web-git-ext-");
+  const unregisteredRepo = await initTempRepo("ch-web-git-unreg-");
+  const nonGitDir = await mkdtemp(join(tmpdir(), "ch-web-git-plain-"));
+  const dataRoot = await mkdtemp(join(tmpdir(), "ch-web-git-data-"));
+
+  try {
+    await writeFile(join(externalRepo, "ext.txt"), "hello external\n", "utf8");
+    await runGit(externalRepo, ["add", "ext.txt"]);
+    await runGit(externalRepo, ["commit", "-m", "ext init"]);
+    await writeFile(join(unregisteredRepo, "secret.txt"), "secret\n", "utf8");
+    await runGit(unregisteredRepo, ["add", "secret.txt"]);
+    await runGit(unregisteredRepo, ["commit", "-m", "secret init"]);
+
+    const canonicalExternal = await realpath(externalRepo);
+    const canonicalUnregistered = await realpath(unregisteredRepo);
+
+    const dataDir1 = new DataDir(dataRoot);
+    const harness1 = createHarness({ s1: workspaceDir }, { dataDir: dataDir1 });
+
+    // Unregistered external repo is rejected by allowlist before being added
+    const deniedStatus = await harness1.call(WEB_GIT_METHODS.status, {
+      sessionId: "s1",
+      repoPath: canonicalUnregistered,
+    });
+    assert.equal(deniedStatus.ok, false);
+    assert.equal(deniedStatus.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+
+    const deniedStage = await harness1.call(WEB_GIT_METHODS.stage, {
+      sessionId: "s1",
+      repoPath: canonicalUnregistered,
+      all: true,
+    });
+    assert.equal(deniedStage.ok, false);
+    assert.equal(deniedStage.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+
+    // Non-Git directory rejected by addRepo
+    const badAdd = await harness1.call(WEB_GIT_METHODS.addRepo, {
+      sessionId: "s1",
+      path: nonGitDir,
+    });
+    assert.equal(badAdd.ok, false);
+    assert.equal(badAdd.error.code, WEB_GIT_ERROR_CODES.notRepo);
+
+    // Remote session rejected by repos/addRepo/removeRepo
+    const remoteRepos = await harness1.call(WEB_GIT_METHODS.repos, {
+      sessionId: "web-remote:peer-1:thread-1",
+    });
+    assert.equal(remoteRepos.ok, true);
+    assert.equal(webGitReposResultSchema.parse(remoteRepos.value).reason, "remote-unsupported");
+
+    const remoteAdd = await harness1.call(WEB_GIT_METHODS.addRepo, {
+      sessionId: "web-remote:peer-1:thread-1",
+      path: externalRepo,
+    });
+    assert.equal(remoteAdd.ok, false);
+    assert.equal(remoteAdd.error.code, WEB_GIT_ERROR_CODES.remoteUnsupported);
+
+    // Add valid external repo
+    const addRes = await harness1.call(WEB_GIT_METHODS.addRepo, {
+      sessionId: "s1",
+      path: externalRepo,
+    });
+    assert.equal(addRes.ok, true);
+    const afterAdd = webGitReposResultSchema.parse(addRes.value);
+    assert.equal(afterAdd.repos.length, 1);
+    assert.equal(afterAdd.repos[0]?.repoRoot, canonicalExternal);
+    assert.equal(afterAdd.repos[0]?.kind, "manual");
+    assert.equal(afterAdd.repos[0]?.removable, true);
+
+    // Create a brand new WebGit instance pointing at the same DataDir to verify persistence
+    const dataDir2 = new DataDir(dataRoot);
+    const harness2 = createHarness({ s1: workspaceDir }, { dataDir: dataDir2 });
+    const persisted = webGitReposResultSchema.parse(
+      (await harness2.call(WEB_GIT_METHODS.repos, { sessionId: "s1" })).value,
+    );
+    assert.equal(persisted.repos.length, 1);
+    assert.equal(persisted.repos[0]?.repoRoot, canonicalExternal);
+
+    // Registered repo can now be queried
+    const extStatus = await harness2.call(WEB_GIT_METHODS.status, {
+      sessionId: "s1",
+      repoPath: canonicalExternal,
+    });
+    assert.equal(extStatus.ok, true);
+    assert.equal(webGitStatusResultSchema.parse(extStatus.value).isGitRepo, true);
+
+    // Removing the manual repo updates persistence without deleting files on disk
+    const removeRes = await harness2.call(WEB_GIT_METHODS.removeRepo, {
+      sessionId: "s1",
+      repoPath: canonicalExternal,
+    });
+    assert.equal(removeRes.ok, true);
+    assert.equal(webGitReposResultSchema.parse(removeRes.value).repos.length, 0);
+    assert.equal(await readFile(join(externalRepo, "ext.txt"), "utf8"), "hello external\n");
+
+    // Once removed, querying it via repoPath is rejected again
+    const deniedAfterRemove = await harness2.call(WEB_GIT_METHODS.status, {
+      sessionId: "s1",
+      repoPath: canonicalExternal,
+    });
+    assert.equal(deniedAfterRemove.ok, false);
+    assert.equal(deniedAfterRemove.error.code, WEB_GIT_ERROR_CODES.invalidPath);
+  } finally {
+    await rm(workspaceDir, { recursive: true, force: true });
+    await rm(externalRepo, { recursive: true, force: true });
+    await rm(unregisteredRepo, { recursive: true, force: true });
+    await rm(nonGitDir, { recursive: true, force: true });
+    await rm(dataRoot, { recursive: true, force: true });
   }
 });

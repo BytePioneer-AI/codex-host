@@ -14,6 +14,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
+import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { GuideArtworkGit } from "./GitIcon.tsx";
 import { GitTitle, type GitTitleInjected } from "./GitTitle.tsx";
@@ -158,6 +159,25 @@ export function registerGitSidebar(ctx: ClientContext): void {
     store,
     insertTextToChat: (sessionId, text) => insertTextToSessionComposer(ctx, sessionId, text),
     getLocale: () => ctx.locale.getLocale().active,
+    listDirectory: (path, signal) => {
+      const uiWorkspace = ctx.get("uiWorkspace");
+      if (!uiWorkspace || typeof uiWorkspace.listDirectory !== "function") {
+        return Promise.reject(new Error("Directory browsing is unavailable."));
+      }
+      return uiWorkspace.listDirectory(path, signal);
+    },
+    pickDirectory: () => {
+      const uiWorkspace = ctx.get("uiWorkspace");
+      if (!uiWorkspace || typeof uiWorkspace.pickDirectory !== "function") {
+        return Promise.resolve(null);
+      }
+      return uiWorkspace.pickDirectory();
+    },
+    canBrowseDirectories: () => {
+      const uiWorkspace = ctx.get("uiWorkspace");
+      return typeof uiWorkspace?.listDirectory === "function";
+    },
+    canPickNativeDirectory: () => false,
   };
 
   ctx.effect(

@@ -660,10 +660,13 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
-new WebGit({
-  fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
-  ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
-}).register(rpc);
+new WebGit(
+  {
+    fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
+    ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
+  },
+  { dataDir: data },
+).register(rpc);
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),

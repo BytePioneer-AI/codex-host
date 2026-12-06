@@ -25,6 +25,184 @@
   padding: 10px 10px 8px;
 }
 
+.commitBoxCompact {
+  padding: 4px 10px 6px;
+}
+
+.multiFilterWrap {
+  padding-top: 8px;
+}
+
+/* ── Stacked Flat Multi-Repo Sections ────────────────────────────────────── */
+
+.repoSection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.repoSectionSeparated {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+}
+
+.repoHeader {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  transition: background-color 110ms ease;
+}
+
+.repoHeader:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, transparent);
+}
+
+.repoToggle {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.repoIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.repoName {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repoKindPill {
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.repoBranch {
+  display: inline-flex;
+  flex: 0 3 auto;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  max-width: 112px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.repoBranchIcon {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+
+.repoBranchText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repoHeaderRight {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.repoQuickActions {
+  display: none;
+  gap: 1px;
+  align-items: center;
+}
+
+.repoHeader:hover .repoQuickActions,
+.repoHeader:focus-within .repoQuickActions {
+  display: inline-flex;
+}
+
+@media (hover: none) {
+  .repoQuickActions {
+    display: inline-flex;
+  }
+}
+
+.repoMiniBtn {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
+}
+
+.repoMiniBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover-accent, var(--dsw-alias-interactive-bg-hover));
+}
+
+.repoMiniBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.miniCounter {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.repoBody {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+
+.repoCleanInline {
+  padding: 2px 12px 6px 26px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+}
+
 .commitInputCard {
   position: relative;
   display: flex;
@@ -890,4 +1068,33 @@
 
 .retryButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.addRepoCta {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8px;
+  height: 30px;
+  padding: 0 13px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.addRepoCta:hover {
+  background: var(--dsw-alias-interactive-bg-hover-accent, var(--dsw-alias-interactive-bg-hover));
+}
+
+@media (max-width: 640px) {
+  .commitInput,
+  .filterInput {
+    font-size: 16px;
+  }
 }

@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ClearIcon,
+  FolderPlusIcon,
   GitBranchIcon,
   PullIcon,
   PushIcon,
@@ -23,8 +24,10 @@ export interface GitBranchMenuProps {
   readonly branchesError: string | undefined;
   readonly statusLoading: boolean;
   readonly busyAction: GitBusyAction | undefined;
+  readonly showAddRepo?: boolean;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onOpenBranches: () => void;
+  readonly onOpenAddRepo?: () => void;
   readonly onCheckout: (branch: string, create?: boolean) => Promise<boolean>;
   readonly onPull: () => void;
   readonly onPush: () => void;
@@ -38,8 +41,10 @@ export function GitBranchMenu({
   branchesError,
   statusLoading,
   busyAction,
+  showAddRepo = false,
   t,
   onOpenBranches,
+  onOpenAddRepo,
   onCheckout,
   onPull,
   onPush,
@@ -267,6 +272,19 @@ export function GitBranchMenu({
       </div>
 
       <div className={css.actions}>
+        {showAddRepo && onOpenAddRepo && (
+          <Tooltip portal side="bottom" label={t("repos.add")}>
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={t("repos.add")}
+              onClick={onOpenAddRepo}
+            >
+              <FolderPlusIcon size={14} />
+            </button>
+          </Tooltip>
+        )}
+
         <Tooltip portal side="bottom" label={t("branch.pull")}>
           <button
             type="button"

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
@@ -126,6 +127,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
       : (fallbackEntries ?? []);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const liveStackRef = useRef<HTMLDivElement>(null);
   const hasLiveEntries = liveEntries.length > 0;
 
   useEffect(() => {
@@ -158,10 +160,28 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     el.scrollTop = el.scrollHeight;
   }, [liveEntries.length, liveTailSignature, scrollRef, stickToBottomRef, pendingLiveScrollRef]);
 
+  // Keep tail-following readers pinned when settled live content grows asynchronously
+  // (e.g. Mermaid SVG rendering or workspace images loading during grace).
+  useEffect(() => {
+    if (!hasLiveEntries || typeof ResizeObserver === "undefined") return;
+    const node = liveStackRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => {
+      if (!stickToBottomRef.current) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasLiveEntries, scrollRef, stickToBottomRef]);
+
   if (liveEntries.length === 0) return null;
 
   return (
-    <div className={css.liveStack} data-group-live-stack="">
+    <div ref={liveStackRef} className={css.liveStack} data-group-live-stack="">
       {liveEntries.map(({ member, activity, inGracePeriod }) => {
         const accent = resolveMemberAccent(member);
         const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));

@@ -433,12 +433,29 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawSupersededNote
       : "";
+  const includeMemory =
+    options?.includeMemory ??
+    (options?.memory !== undefined &&
+      (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
+  // Budget <memory> before <improvement_hint> so an improvement nudge never crowds out the
+  // <memory> block that it instructs the agent to rely on.
+  const maxMemoryBudget = Math.max(
+    0,
+    GROUP_CONTEXT_MAX_BYTES -
+      bytes(basePrefix) -
+      bytes(supersededNote) -
+      envelopeOverhead -
+      omissionOverhead -
+      MIN_MESSAGES_BUDGET_BYTES,
+  );
+  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
   const rawImprovementHint = options?.improvementHint?.trim()
     ? `<improvement_hint>${escape(options.improvementHint.trim())}</improvement_hint>\n`
     : "";
   const improvementHint =
     rawImprovementHint.length > 0 &&
     bytes(basePrefix) +
+      bytes(memorySection) +
       bytes(supersededNote) +
       bytes(rawImprovementHint) +
       envelopeOverhead +
@@ -447,21 +464,6 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawImprovementHint
       : "";
-  const includeMemory =
-    options?.includeMemory ??
-    (options?.memory !== undefined &&
-      (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
-  const maxMemoryBudget = Math.max(
-    0,
-    GROUP_CONTEXT_MAX_BYTES -
-      bytes(basePrefix) -
-      bytes(supersededNote) -
-      bytes(improvementHint) -
-      envelopeOverhead -
-      omissionOverhead -
-      MIN_MESSAGES_BUDGET_BYTES,
-  );
-  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
   const hasMemoryPayload =
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 ||

@@ -90,6 +90,19 @@ import {
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
 
+type OptionalGroupRoomMemoryMethods = Pick<
+  MappingStore,
+  | "readGroupMemoryItems"
+  | "quarantineCorruptGroupMemoryItems"
+  | "writeGroupMemoryItems"
+  | "readGroupMemoryHistory"
+  | "readGroupMemoryHistorySummaries"
+  | "readGroupMemoryHistorySnapshot"
+  | "appendGroupMemoryHistory"
+  | "readGroupMemoryRollbackIntent"
+  | "writeGroupMemoryRollbackIntent"
+>;
+
 export type GroupRoomStore = Pick<
   MappingStore,
   | "listGroupRooms"
@@ -100,21 +113,9 @@ export type GroupRoomStore = Pick<
   | "readGroupMessages"
   | "readGroupMemory"
   | "writeGroupMemory"
-> &
-  Partial<
-    Pick<
-      MappingStore,
-      | "readGroupMemoryItems"
-      | "quarantineCorruptGroupMemoryItems"
-      | "writeGroupMemoryItems"
-      | "readGroupMemoryHistory"
-      | "readGroupMemoryHistorySummaries"
-      | "readGroupMemoryHistorySnapshot"
-      | "appendGroupMemoryHistory"
-      | "readGroupMemoryRollbackIntent"
-      | "writeGroupMemoryRollbackIntent"
-    >
-  >;
+> & {
+  [K in keyof OptionalGroupRoomMemoryMethods]?: OptionalGroupRoomMemoryMethods[K] | undefined;
+};
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
@@ -135,6 +136,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 }
 interface ReflectWakeDirective {
   readonly fromSeq: number;
+  readonly requestSeq: number;
   readonly focus?: string | undefined;
 }
 interface Wake {
@@ -247,6 +249,7 @@ export class GroupRoomHost {
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
   #nextCompactionToken = 0;
+  #nextReflectRequestSeq = 0;
   #compactionIndexLoaded = false;
   #compactionIndexPromise: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
@@ -960,6 +963,7 @@ export class GroupRoomHost {
         relayGeneration: this.#relayGeneration(reconciled.roomId),
         reflect: {
           fromSeq,
+          requestSeq: ++this.#nextReflectRequestSeq,
           ...(input.focus?.trim() ? { focus: input.focus.trim() } : {}),
         },
       });
@@ -2127,11 +2131,15 @@ export class GroupRoomHost {
     } else if (wake.reflect && old.reflect) {
       this.#clearReflectRetry(key);
       const winner = this.#preferWake(wake, old) ? wake : old;
-      const mergedFocus = wake.reflect.focus ?? old.reflect.focus;
+      const newerReflect =
+        wake.reflect.requestSeq >= old.reflect.requestSeq ? wake.reflect : old.reflect;
+      const olderReflect = newerReflect === wake.reflect ? old.reflect : wake.reflect;
+      const mergedFocus = newerReflect.focus ?? olderReflect.focus;
       wakes.set(key, {
         ...winner,
         reflect: {
           fromSeq: Math.min(old.reflect.fromSeq, wake.reflect.fromSeq),
+          requestSeq: newerReflect.requestSeq,
           ...(mergedFocus !== undefined ? { focus: mergedFocus } : {}),
         },
       });
@@ -2324,6 +2332,7 @@ export class GroupRoomHost {
           let activeMember = member;
           let memoryContent: string | undefined;
           let memoryItemsState: GroupMemoryStoreState | null | undefined;
+          let memoryItemsDegraded = false;
           for (let attempt = 0; attempt < 2; attempt++) {
             try {
               const reconciled = await this.#memory.reconcileForWakeLocked(room);
@@ -2337,19 +2346,24 @@ export class GroupRoomHost {
                 ) ?? member;
               memoryContent = reconciled.content;
               memoryItemsState = reconciled.itemsState;
+              memoryItemsDegraded = reconciled.itemsDegraded === true;
               break;
             } catch (error) {
               this.options.diagnose(error);
               memoryContent = undefined;
               memoryItemsState = undefined;
+              memoryItemsDegraded = false;
             }
           }
           const compactionKey = roomThreadKey(wake.roomId, threadId);
           const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
           const compacted = compactedToken > 0;
           const memoryUnavailable = memoryContent === undefined;
+          // When `.memory-items.json` failed to load and notes are empty, suppress `<memory>` so
+          // the packer never emits a misleading `cleared="true"` tag while items are merely degraded.
           const includeMemory =
-            !memoryUnavailable &&
+            memoryContent !== undefined &&
+            !(memoryItemsDegraded && memoryContent.trim().length === 0) &&
             (compacted ||
               activeMember.lastRosterVersion === 0 ||
               activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
@@ -2381,7 +2395,10 @@ export class GroupRoomHost {
             wakes.delete(key);
             return null;
           }
-          const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
+          // Do not mark this memoryVersion delivered while structured items were degraded so
+          // normal wakes redeliver the version automatically once `.memory-items.json` recovers.
+          const memoryDelivered =
+            !memoryUnavailable && !memoryItemsDegraded && packed.memoryDelivered;
           return {
             room: activeRoom,
             member: activeMember,
@@ -2473,7 +2490,10 @@ export class GroupRoomHost {
               member.lastMemoryVersion = prepared.room.memoryVersion;
             }
             if (prepared.sentImprovementHint) {
-              this.#lastHintedSeqByRoom.set(wake.roomId, prepared.room.lastSeq);
+              this.#lastHintedSeqByRoom.set(
+                wake.roomId,
+                Math.max(this.#lastHintedSeqByRoom.get(wake.roomId) ?? 0, prepared.room.lastSeq),
+              );
             }
             await this.options.store.saveGroupRoom(room);
             const compactionKey = roomThreadKey(wake.roomId, threadId);

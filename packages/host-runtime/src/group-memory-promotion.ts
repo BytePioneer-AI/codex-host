@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -44,6 +44,7 @@ export interface ComputedPromotionPlan {
   readonly target: GroupMemoryPromotionTarget;
   readonly targetRef: string;
   readonly targetPath: string;
+  readonly allowedBaseReal?: string | undefined;
   readonly exists: boolean;
   readonly alreadyPromoted: boolean;
   readonly planHash: string;
@@ -103,7 +104,10 @@ function assertInsideWithoutProtectedSegments(
   }
 }
 
-async function resolveSafePathWithin(baseDirectory: string, relativeFile: string): Promise<string> {
+async function resolveSafePathWithin(
+  baseDirectory: string,
+  relativeFile: string,
+): Promise<{ readonly targetPath: string; readonly baseReal: string }> {
   if (!baseDirectory || baseDirectory === "projectless") {
     throw invalid("Promotion requires a room with a real filesystem workspace directory");
   }
@@ -132,7 +136,7 @@ async function resolveSafePathWithin(baseDirectory: string, relativeFile: string
       probe = path.dirname(probe);
     }
   }
-  return resolved;
+  return { targetPath: resolved, baseReal };
 }
 
 function splitLines(text: string): string[] {
@@ -238,8 +242,13 @@ interface MarkdownHeadingLine {
   readonly normalized: string;
 }
 
-/** Finds real Markdown ATX headings outside CommonMark fenced code blocks. */
-function findMarkdownHeadingsOutsideFences(lines: readonly string[]): MarkdownHeadingLine[] {
+interface MarkdownFenceScan {
+  readonly headings: MarkdownHeadingLine[];
+  readonly endsInsideFence: boolean;
+}
+
+/** Finds real Markdown ATX headings outside CommonMark fenced code blocks and reports unclosed EOF fences. */
+function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan {
   const headings: MarkdownHeadingLine[] = [];
   let fence: { char: "`" | "~"; length: number } | undefined;
   for (let index = 0; index < lines.length; index++) {
@@ -274,7 +283,7 @@ function findMarkdownHeadingsOutsideFences(lines: readonly string[]): MarkdownHe
       });
     }
   }
-  return headings;
+  return { headings, endsInsideFence: fence !== undefined };
 }
 
 function insertBlockUnderSection(
@@ -296,9 +305,14 @@ function insertBlockUnderSection(
 
   const normalizedHeading = heading.trim().toLowerCase();
   const headingLevel = /^(#+)/u.exec(heading.trim())?.[1]?.length ?? 2;
-  const headings = findMarkdownHeadingsOutsideFences(lines);
+  const { headings, endsInsideFence } = scanMarkdownOutsideFences(lines);
   const target = headings.find((entry) => entry.normalized === normalizedHeading);
   if (!target) {
+    if (endsInsideFence) {
+      throw invalid(
+        "Target Markdown document ends inside an unclosed fenced code block; close the fence before promoting into it.",
+      );
+    }
     return `${trimmed}${eol}${eol}${heading}${eol}${eol}${blockLines.join(eol)}${eol}`;
   }
 
@@ -308,6 +322,11 @@ function insertBlockUnderSection(
       insertAt = nextHeading.index;
       break;
     }
+  }
+  if (insertAt === lines.length && endsInsideFence) {
+    throw invalid(
+      "Target Markdown section ends inside an unclosed fenced code block; close the fence before promoting into it.",
+    );
   }
   while (insertAt > target.index + 1 && lines[insertAt - 1]?.trim() === "") {
     insertAt--;
@@ -381,14 +400,37 @@ async function existingFileMode(filePath: string): Promise<number | null> {
 }
 
 /**
- * Atomically writes a promoted document while creating temp files strictly `0o600`
- * and preserving the existing file's permissions when replacing an existing file.
+ * Atomically writes a promoted document inside the verified target parent directory:
+ * - When replacing an existing file, creates the temp file at `0o600` and restores the original mode before rename.
+ * - When creating a new file, creates the temp file with `0o666` so the OS applies the host process umask.
  */
-async function atomicWriteFile(filePath: string, content: string): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const priorMode = await existingFileMode(filePath);
-  const temp = `${filePath}.tmp-${randomUUID()}`;
-  const handle = await open(temp, "wx", 0o600);
+async function atomicWriteFile(
+  filePath: string,
+  content: string,
+  allowedBaseReal?: string,
+): Promise<void> {
+  const parentDir = path.dirname(filePath);
+  await mkdir(parentDir, { recursive: true });
+  const realParent = await realpath(parentDir);
+  if (allowedBaseReal !== undefined) {
+    assertInsideWithoutProtectedSegments(realParent, allowedBaseReal, filePath);
+  }
+  const verifiedTarget = path.join(realParent, path.basename(filePath));
+  if (allowedBaseReal !== undefined) {
+    assertInsideWithoutProtectedSegments(verifiedTarget, allowedBaseReal, filePath);
+    const existingInfo = await lstat(verifiedTarget).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (existingInfo?.isSymbolicLink()) {
+      const realTarget = await realpath(verifiedTarget);
+      assertInsideWithoutProtectedSegments(realTarget, allowedBaseReal, filePath);
+    }
+  }
+  const priorMode = await existingFileMode(verifiedTarget);
+  const temp = path.join(realParent, `${path.basename(filePath)}.tmp-${randomUUID()}`);
+  const openMode = priorMode !== null ? 0o600 : 0o666;
+  const handle = await open(temp, "wx", openMode);
   try {
     try {
       await handle.writeFile(content, "utf8");
@@ -398,10 +440,8 @@ async function atomicWriteFile(filePath: string, content: string): Promise<void>
     }
     if (priorMode !== null) {
       await chmod(temp, priorMode);
-    } else if (process.platform !== "win32") {
-      await chmod(temp, 0o644);
     }
-    await rename(temp, filePath);
+    await rename(temp, verifiedTarget);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
@@ -435,7 +475,7 @@ export async function computeGroupMemoryPromotionPlan(
     if (!relDoc.toLowerCase().endsWith(".md")) {
       throw invalid("Project documentation target must be a Markdown (.md) file");
     }
-    const targetPath = await resolveSafePathWithin(room.defaultCwd, relDoc);
+    const { targetPath, baseReal } = await resolveSafePathWithin(room.defaultCwd, relDoc);
     const { exists, content: before } = await readOptionalUtf8(targetPath);
     const heading = normalizeSectionHeading(params.section, DEFAULT_DOC_SECTION);
     const appendedBlock = formatItemBulletBlock(room, item);
@@ -467,6 +507,7 @@ export async function computeGroupMemoryPromotionPlan(
       target: params.target,
       targetRef,
       targetPath,
+      allowedBaseReal: baseReal,
       exists,
       alreadyPromoted,
       planHash,
@@ -486,7 +527,7 @@ export async function computeGroupMemoryPromotionPlan(
         ? deps.environment?.HOME || deps.environment?.USERPROFILE || os.homedir()
         : room.defaultCwd;
     const relSkill = path.join(".agents", "skills", slug, "SKILL.md");
-    const targetPath = await resolveSafePathWithin(baseDir, relSkill);
+    const { targetPath, baseReal } = await resolveSafePathWithin(baseDir, relSkill);
     const { exists, content: before } = await readOptionalUtf8(targetPath);
     let nextContent: string;
     let appendedBlock: string;
@@ -518,6 +559,7 @@ export async function computeGroupMemoryPromotionPlan(
       target: params.target,
       targetRef,
       targetPath,
+      allowedBaseReal: baseReal,
       exists,
       alreadyPromoted,
       planHash,
@@ -644,7 +686,7 @@ export async function applyGroupMemoryPromotion(input: {
       });
       return plan;
     }
-    await atomicWriteFile(plan.targetPath, plan.nextContent);
+    await atomicWriteFile(plan.targetPath, plan.nextContent, plan.allowedBaseReal);
     return plan;
   });
 }

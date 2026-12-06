@@ -257,8 +257,18 @@ function formatReflect(result: GroupsReflectResult): string {
   return `Queued reflection for ${result.room.roomId} with ${result.curatorDisplayName} (seq ${result.fromSeq}..${result.toSeq}, messages=${result.messageCount}, activeItems=${result.activeItemCount}, flaggedHarmful=${result.flaggedHarmfulCount}, promotionCandidates=${result.promotionCandidateCount})`;
 }
 
-function quoteShellArg(value: string): string {
-  return /^[A-Za-z0-9_./:-]+$/u.test(value) ? value : JSON.stringify(value);
+const SHELL_BARE_SAFE = /^[A-Za-z0-9_./:-]+$/u;
+const SHELL_SINGLE_QUOTE_SAFE = /^[A-Za-z0-9_./:,#@+=\- ]+$/u;
+
+/**
+ * Quotes a CLI argument safely for copy-paste in POSIX shells and PowerShell.
+ * Returns `null` when a value contains shell metacharacters, quotes, or control characters
+ * that cannot be guaranteed expansion-free across shells, prompting structured output instead.
+ */
+function safeShellConfirmArg(value: string): string | null {
+  if (SHELL_BARE_SAFE.test(value)) return value;
+  if (SHELL_SINGLE_QUOTE_SAFE.test(value)) return `'${value}'`;
+  return null;
 }
 
 function formatPromotePlan(
@@ -271,23 +281,51 @@ function formatPromotePlan(
     section?: string | undefined;
   },
 ): string {
-  const commandParts = [
-    "codexhost",
-    "group",
-    "memory",
-    "promote-apply",
-    result.roomId,
-    result.itemId,
-    "--target",
-    result.target,
-    ...(options.doc !== undefined ? ["--doc", quoteShellArg(options.doc)] : []),
-    ...(options.skillSlug !== undefined ? ["--skill-slug", quoteShellArg(options.skillSlug)] : []),
-    ...(options.scope !== undefined ? ["--scope", quoteShellArg(options.scope)] : []),
-    ...(options.roleSlug !== undefined ? ["--role-slug", quoteShellArg(options.roleSlug)] : []),
-    ...(options.section !== undefined ? ["--section", quoteShellArg(options.section)] : []),
-    "--confirm-hash",
-    result.planHash,
-  ];
+  const optionEntries: Array<[string, string]> = [];
+  if (options.doc !== undefined) optionEntries.push(["--doc", options.doc]);
+  if (options.skillSlug !== undefined) optionEntries.push(["--skill-slug", options.skillSlug]);
+  if (options.scope !== undefined) optionEntries.push(["--scope", options.scope]);
+  if (options.roleSlug !== undefined) optionEntries.push(["--role-slug", options.roleSlug]);
+  if (options.section !== undefined) optionEntries.push(["--section", options.section]);
+
+  const quotedOptions: string[] = [];
+  let canRenderSingleLineCommand = true;
+  for (const [flag, rawValue] of optionEntries) {
+    const quoted = safeShellConfirmArg(rawValue);
+    if (quoted === null) {
+      canRenderSingleLineCommand = false;
+      break;
+    }
+    quotedOptions.push(flag, quoted);
+  }
+
+  const confirmationLines = canRenderSingleLineCommand
+    ? [
+        `Human confirmation command: ${[
+          "codexhost",
+          "group",
+          "memory",
+          "promote-apply",
+          result.roomId,
+          result.itemId,
+          "--target",
+          result.target,
+          ...quotedOptions,
+          "--confirm-hash",
+          result.planHash,
+        ].join(" ")}`,
+      ]
+    : [
+        "Human confirmation parameters (structured because values contain shell-special characters):",
+        `  roomId: ${result.roomId}`,
+        `  itemId: ${result.itemId}`,
+        `  target: ${result.target}`,
+        ...optionEntries.map(
+          ([flag, rawValue]) => `  ${flag.slice(2)}: ${JSON.stringify(rawValue)}`,
+        ),
+        `  confirmHash: ${result.planHash}`,
+      ];
+
   return [
     `target: ${result.target} (${result.targetRef})`,
     `path: ${result.targetPath}${result.exists ? "" : " (new file)"}`,
@@ -296,7 +334,7 @@ function formatPromotePlan(
     "---",
     result.diff.trimEnd() || "(no diff)",
     "---",
-    `Human confirmation command: ${commandParts.join(" ")}`,
+    ...confirmationLines,
   ].join("\n");
 }
 

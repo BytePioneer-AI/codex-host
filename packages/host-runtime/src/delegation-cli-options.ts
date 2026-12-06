@@ -12,8 +12,9 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--detail",
   "--focus",
   "--section",
-  "--tags",
 ]);
+/** Non-free-text options that explicitly accept an empty string value (e.g. `--tags ""` to clear). */
+const EMPTY_ALLOWED_OPTIONS: ReadonlySet<string> = new Set(["--tags"]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--interrupt",
@@ -100,7 +101,10 @@ export function parseDelegationArguments(
       optionValue = arguments_[index + 1];
       index += 1;
     }
-    if (optionValue === undefined || (optionValue === "" && !FREE_TEXT_OPTIONS.has(name)))
+    if (
+      optionValue === undefined ||
+      (optionValue === "" && !FREE_TEXT_OPTIONS.has(name) && !EMPTY_ALLOWED_OPTIONS.has(name))
+    )
       throw new DelegationControlError("INVALID_ARGUMENT", `${name} requires a value`);
     parsed.set(name, optionValue);
     if (repeatable.has(name)) repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);

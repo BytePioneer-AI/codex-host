@@ -29,6 +29,7 @@ export const groupMemoryRollbackIntentSchema = z.object({
   itemsState: groupMemoryStoreStateSchema,
   notesSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   itemsSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  quarantineCorruptItems: z.boolean().optional(),
   createdAt: z.iso.datetime(),
 });
 
@@ -406,6 +407,20 @@ export class GroupRooms {
   }
 
   async readMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const summaries = await this.readMemoryHistorySummaries(roomId, limit);
+      const entries: GroupMemoryHistoryEntry[] = [];
+      let missedSnapshot = false;
+      for (const summary of summaries) {
+        const snapshot = await this.readMemoryHistorySnapshot(roomId, summary.version);
+        if (snapshot === null) {
+          missedSnapshot = true;
+          break;
+        }
+        entries.push({ ...summary, snapshot });
+      }
+      if (!missedSnapshot) return entries;
+    }
     const summaries = await this.readMemoryHistorySummaries(roomId, limit);
     const entries: GroupMemoryHistoryEntry[] = [];
     for (const summary of summaries) {
@@ -434,21 +449,66 @@ export class GroupRooms {
       `${JSON.stringify(snapshot)}\n`,
     );
 
-    const existing = await this.readMemoryHistorySummaries(roomId);
-    const next = [...existing, summary];
+    // Parse existing history lines while capturing any legacy inline snapshots so rewriting the
+    // index to summary-only lines never drops pre-existing inline snapshots.
+    const historyFile = this.memoryHistoryFile(roomId);
+    const rawHistory = await readText(historyFile);
+    const existingRecords: Array<{
+      summary: GroupMemoryHistorySummary;
+      inlineSnapshot?: GroupMemorySnapshot;
+    }> = [];
+    if (rawHistory !== null) {
+      const lines = rawHistory.split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      for (const [index, line] of lines.entries()) {
+        if (!line.trim()) continue;
+        try {
+          const parsedJson: unknown = JSON.parse(line);
+          const summaryParsed = groupMemoryHistorySummarySchema.parse(parsedJson);
+          let inlineSnapshot: GroupMemorySnapshot | undefined;
+          if (
+            typeof parsedJson === "object" &&
+            parsedJson !== null &&
+            "snapshot" in parsedJson &&
+            (parsedJson as { snapshot?: unknown }).snapshot !== undefined
+          ) {
+            const full = groupMemoryHistoryEntrySchema.safeParse(parsedJson);
+            if (full.success) inlineSnapshot = full.data.snapshot;
+          }
+          existingRecords.push({
+            summary: summaryParsed,
+            ...(inlineSnapshot !== undefined ? { inlineSnapshot } : {}),
+          });
+        } catch (error) {
+          this.diagnose?.(`${historyFile}:${index + 1}: ${String(error)}`);
+        }
+      }
+    }
+
+    const next = [...existingRecords, { summary }];
     const evictedCount = Math.max(0, next.length - GROUP_MEMORY_HISTORY_MAX_ENTRIES);
     const evicted = evictedCount > 0 ? next.slice(0, evictedCount) : [];
     const trimmed = evictedCount > 0 ? next.slice(evictedCount) : next;
-    const text = `${trimmed.map((item) => JSON.stringify(item)).join("\n")}\n`;
-    await atomicWrite(this.memoryHistoryFile(roomId), text);
+
+    // Migrate any retained legacy inline snapshot that does not yet have a standalone snapshot file
+    // before rewriting the index to lightweight summaries.
+    for (const record of trimmed) {
+      if (!record.inlineSnapshot) continue;
+      const standaloneFile = this.memorySnapshotFile(roomId, record.summary.version);
+      if ((await statSignature(standaloneFile)) !== null) continue;
+      await atomicWrite(standaloneFile, `${JSON.stringify(record.inlineSnapshot)}\n`);
+    }
+
+    const text = `${trimmed.map((item) => JSON.stringify(item.summary)).join("\n")}\n`;
+    await atomicWrite(historyFile, text);
 
     if (evicted.length > 0) {
-      const retainedVersions = new Set(trimmed.map((item) => item.version));
+      const retainedVersions = new Set(trimmed.map((item) => item.summary.version));
       await Promise.all(
         evicted
-          .filter((item) => !retainedVersions.has(item.version))
+          .filter((item) => !retainedVersions.has(item.summary.version))
           .map((item) =>
-            rm(this.memorySnapshotFile(roomId, item.version), { force: true }).catch(
+            rm(this.memorySnapshotFile(roomId, item.summary.version), { force: true }).catch(
               () => undefined,
             ),
           ),

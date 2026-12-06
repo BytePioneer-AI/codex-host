@@ -173,6 +173,7 @@ const groupRoomObjectSchema = z
       .string()
       .regex(/^[0-9a-f]{64}$/u)
       .optional(),
+    memoryNextSequence: positiveInteger.optional(),
     lastConsolidatedSeq: nonnegativeInteger.optional(),
     memoryMaxBytes: memoryMaxBytesSchema.optional(),
     humanEpoch: nonnegativeInteger,

@@ -597,12 +597,14 @@ export class RoleStore {
   async delete(slug: string): Promise<boolean> {
     slug = roleSlugSchema.parse(slug);
     await this.#initialize();
-    return unlink(this.#path(slug)).then(
-      () => true,
-      (error: unknown) => {
-        if (missing(error)) return false;
-        throw error;
-      },
+    return this.#locked(() =>
+      unlink(this.#path(slug)).then(
+        () => true,
+        (error: unknown) => {
+          if (missing(error)) return false;
+          throw error;
+        },
+      ),
     );
   }
 }

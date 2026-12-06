@@ -187,15 +187,16 @@ export function rankGroupMemoryItems(
 
 const utf8Bytes = (text: string): number => Buffer.byteLength(text, "utf8");
 
+const xmlEscape = (text: string) =>
+  text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/gu, "\ufffd");
+
 function xmlEscapedByteLength(text: string): number {
-  let total = 0;
-  for (const point of text) {
-    if (point === "&") total += 5;
-    else if (point === "<" || point === ">") total += 4;
-    else if (point === '"') total += 6;
-    else total += utf8Bytes(point);
-  }
-  return total;
+  return utf8Bytes(xmlEscape(text));
 }
 
 function truncatePlainForXmlEscapedBytes(text: string, maxEscapedBytes: number): string {
@@ -497,14 +498,6 @@ export function computeGroupImprovementHint(input: {
   return undefined;
 }
 
-const xmlEscape = (text: string) =>
-  text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/gu, "\ufffd");
-
 const xmlAttr = (name: string, value: string) =>
   ` ${name}="${xmlEscape(value).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`)}"`;
 
@@ -575,10 +568,28 @@ export function buildGroupReflectContext(input: {
   const omissionLine = (endSeq: number) =>
     `<![CDATA[Earlier messages (seq ${fromSeq}..${endSeq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${endSeq} --format text to inspect.]]>\n`;
 
-  const buildInstructions = (focusLine: string | undefined, omittedThrough: number) => {
+  const buildInstructions = (
+    focusLine: string | undefined,
+    omittedThrough: number,
+    truncatedSeqs: readonly number[],
+  ) => {
+    const missingParts: string[] = [];
+    if (omittedThrough > 0) {
+      missingParts.push(
+        `omitted messages (seq ${fromSeq}..${omittedThrough}) via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${omittedThrough} --format text`,
+      );
+    }
+    if (truncatedSeqs.length > 0) {
+      const sorted = [...truncatedSeqs].sort((a, b) => a - b);
+      const listed = sorted.slice(0, 6).join(", ");
+      const extra = sorted.length > 6 ? `, +${sorted.length - 6} more` : "";
+      missingParts.push(
+        `truncated message(s) (seq ${listed}${extra}) via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from <seq> --to <seq> --format text`,
+      );
+    }
     const step4 =
-      omittedThrough > 0
-        ? `4. Earlier messages (seq ${fromSeq}..${omittedThrough}) were omitted above—read them via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${omittedThrough} --format text BEFORE advancing consolidation; once every contiguous message through seq ${room.lastSeq} is reviewed, run: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`
+      missingParts.length > 0
+        ? `4. Read ${missingParts.join(" and ")} BEFORE advancing consolidation; once every contiguous message through seq ${room.lastSeq} is reviewed in full, run: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`
         : `4. Mark consolidation complete: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`;
     return [
       `<reflect_task room_id="${xmlEscape(room.roomId)}" from_seq="${fromSeq}" to_seq="${room.lastSeq}">`,
@@ -595,11 +606,15 @@ export function buildGroupReflectContext(input: {
     ].join("\n");
   };
 
-  // Reserve worst-case instruction length (with omitted-history step 4) + omission banner before budgeting focus.
-  const worstCaseOmissionBytes = utf8Bytes(omissionLine(Math.max(fromSeq, room.lastSeq)));
+  // Reserve worst-case instruction length (both omitted-history and truncated-message step 4)
+  // plus omission banner before budgeting focus, snapshot, and messages.
+  const worstCaseEndSeq = Math.max(fromSeq, room.lastSeq);
+  const worstCaseTruncatedSeqs = Array.from({ length: 7 }, () => worstCaseEndSeq);
+  const worstCaseOmissionBytes = utf8Bytes(omissionLine(worstCaseEndSeq));
   const worstCaseInstructionsWithoutFocus = buildInstructions(
     undefined,
-    Math.max(fromSeq, room.lastSeq),
+    worstCaseEndSeq,
+    worstCaseTruncatedSeqs,
   );
   const baseOverhead =
     utf8Bytes(open) +
@@ -658,7 +673,7 @@ export function buildGroupReflectContext(input: {
   }
 
   const nonSystem = messages.filter((msg) => msg.senderType !== "system");
-  const worstCaseWithFocus = buildInstructions(focusLine, Math.max(fromSeq, room.lastSeq));
+  const worstCaseWithFocus = buildInstructions(focusLine, worstCaseEndSeq, worstCaseTruncatedSeqs);
   const fixedWorstCaseBytes =
     utf8Bytes(open) +
     utf8Bytes(worstCaseWithFocus) +
@@ -696,6 +711,7 @@ export function buildGroupReflectContext(input: {
     utf8Bytes(messagesOpen) -
     utf8Bytes(suffix);
   const packed: string[] = [];
+  const truncatedSeqs: number[] = [];
   let omittedThrough = 0;
 
   for (let i = nonSystem.length - 1; i >= 0; i--) {
@@ -710,6 +726,7 @@ export function buildGroupReflectContext(input: {
     }
     const full = `${msgOpen}${xmlEscape(msg.content)}${msgClose}`;
     let serialized: string;
+    let wasTruncated = false;
     if (utf8Bytes(full) <= singleCap) {
       serialized = full;
     } else {
@@ -720,9 +737,11 @@ export function buildGroupReflectContext(input: {
         break;
       }
       serialized = `${msgOpen}${truncateForXmlBytes(msg.content, bodyCap)}${truncSuffix}${msgClose}`;
+      wasTruncated = true;
     }
     if (utf8Bytes(serialized) <= remaining) {
       packed.push(serialized);
+      if (wasTruncated) truncatedSeqs.push(msg.seq);
       remaining -= utf8Bytes(serialized);
       continue;
     }
@@ -730,12 +749,14 @@ export function buildGroupReflectContext(input: {
     break;
   }
 
-  const instructions = buildInstructions(focusLine, omittedThrough);
+  const instructions = buildInstructions(focusLine, omittedThrough, truncatedSeqs);
   const omissionBanner = omittedThrough > 0 ? omissionLine(omittedThrough) : "";
   const envelope = `${open}${instructions}${snapshotBlock}${omissionBanner}${messagesOpen}${packed.reverse().join("")}${suffix}`;
   if (utf8Bytes(envelope) <= GROUP_CONTEXT_MAX_BYTES) {
     return envelope;
   }
   // Extreme fallback: drop snapshot and messages to stay strictly within GROUP_CONTEXT_MAX_BYTES.
-  return `${open}${buildInstructions(undefined, omittedThrough)}${omissionBanner}${messagesOpen}${suffix}`;
+  const fallbackOmitted = nonSystem.at(-1)?.seq ?? omittedThrough;
+  const fallbackBanner = fallbackOmitted > 0 ? omissionLine(fallbackOmitted) : "";
+  return `${open}${buildInstructions(undefined, fallbackOmitted, [])}${fallbackBanner}${messagesOpen}${suffix}`;
 }

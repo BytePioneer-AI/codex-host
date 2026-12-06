@@ -1481,7 +1481,7 @@ export class MappingStore {
 
   async readGroupMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
     this.#requireInitialized();
-    return this.#groupRooms.readMemoryHistory(roomId, limit);
+    return this.#enqueue(() => this.#groupRooms.readMemoryHistory(roomId, limit));
   }
 
   async readGroupMemoryHistorySummaries(
@@ -1489,7 +1489,7 @@ export class MappingStore {
     limit?: number,
   ): Promise<GroupMemoryHistorySummary[]> {
     this.#requireInitialized();
-    return this.#groupRooms.readMemoryHistorySummaries(roomId, limit);
+    return this.#enqueue(() => this.#groupRooms.readMemoryHistorySummaries(roomId, limit));
   }
 
   async readGroupMemoryHistorySnapshot(
@@ -1497,7 +1497,7 @@ export class MappingStore {
     version: number,
   ): Promise<GroupMemorySnapshot | null> {
     this.#requireInitialized();
-    return this.#groupRooms.readMemoryHistorySnapshot(roomId, version);
+    return this.#enqueue(() => this.#groupRooms.readMemoryHistorySnapshot(roomId, version));
   }
 
   async appendGroupMemoryHistory(

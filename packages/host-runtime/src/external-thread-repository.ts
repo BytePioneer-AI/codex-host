@@ -254,10 +254,27 @@ export function createProductionExternalThreadStore(
 }
 
 export class ExternalThreadRepository {
+  readonly quarantineCorruptGroupMemoryItems?: GroupRoomStore["quarantineCorruptGroupMemoryItems"];
+  readonly readGroupMemoryRollbackIntent?: GroupRoomStore["readGroupMemoryRollbackIntent"];
+  readonly writeGroupMemoryRollbackIntent?: GroupRoomStore["writeGroupMemoryRollbackIntent"];
+
   constructor(
     private readonly store: ExternalThreadStore,
     private readonly diagnose?: (error: unknown) => void,
-  ) {}
+  ) {
+    if (store.quarantineCorruptGroupMemoryItems) {
+      const quarantine = store.quarantineCorruptGroupMemoryItems.bind(store);
+      this.quarantineCorruptGroupMemoryItems = (id) => quarantine(id);
+    }
+    // Only expose rollback intent methods when the backing store implements both read and write;
+    // otherwise keep both undefined so GroupMemoryController detects intent support before mutating files.
+    if (store.readGroupMemoryRollbackIntent && store.writeGroupMemoryRollbackIntent) {
+      const readIntent = store.readGroupMemoryRollbackIntent.bind(store);
+      const writeIntent = store.writeGroupMemoryRollbackIntent.bind(store);
+      this.readGroupMemoryRollbackIntent = (id) => readIntent(id);
+      this.writeGroupMemoryRollbackIntent = (id, intent) => writeIntent(id, intent);
+    }
+  }
 
   initialize(): Promise<void> {
     return this.store.initialize();
@@ -280,12 +297,6 @@ export class ExternalThreadRepository {
     this.store.writeGroupMemory(id, content);
   readGroupMemoryItems: NonNullable<GroupRoomStore["readGroupMemoryItems"]> = (id) =>
     this.store.readGroupMemoryItems ? this.store.readGroupMemoryItems(id) : Promise.resolve(null);
-  quarantineCorruptGroupMemoryItems: NonNullable<
-    GroupRoomStore["quarantineCorruptGroupMemoryItems"]
-  > = (id) =>
-    this.store.quarantineCorruptGroupMemoryItems
-      ? this.store.quarantineCorruptGroupMemoryItems(id)
-      : Promise.resolve(null);
   writeGroupMemoryItems: NonNullable<GroupRoomStore["writeGroupMemoryItems"]> = (id, state) => {
     if (!this.store.writeGroupMemoryItems) {
       return Promise.reject(new Error("Thread Store cannot persist structured group memory items"));
@@ -297,17 +308,29 @@ export class ExternalThreadRepository {
       ? this.store.readGroupMemoryHistory(id, limit)
       : Promise.resolve([]);
   readGroupMemoryHistorySummaries: NonNullable<GroupRoomStore["readGroupMemoryHistorySummaries"]> =
-    (id, limit) =>
-      this.store.readGroupMemoryHistorySummaries
-        ? this.store.readGroupMemoryHistorySummaries(id, limit)
-        : Promise.resolve([]);
-  readGroupMemoryHistorySnapshot: NonNullable<GroupRoomStore["readGroupMemoryHistorySnapshot"]> = (
-    id,
-    version,
-  ) =>
-    this.store.readGroupMemoryHistorySnapshot
-      ? this.store.readGroupMemoryHistorySnapshot(id, version)
-      : Promise.resolve(null);
+    async (id, limit) => {
+      if (this.store.readGroupMemoryHistorySummaries) {
+        return this.store.readGroupMemoryHistorySummaries(id, limit);
+      }
+      if (this.store.readGroupMemoryHistory) {
+        const full = await this.store.readGroupMemoryHistory(id, limit);
+        return full.map(({ snapshot: _snapshot, ...summary }) => summary);
+      }
+      return [];
+    };
+  readGroupMemoryHistorySnapshot: NonNullable<GroupRoomStore["readGroupMemoryHistorySnapshot"]> =
+    async (id, version) => {
+      if (this.store.readGroupMemoryHistorySnapshot) {
+        return this.store.readGroupMemoryHistorySnapshot(id, version);
+      }
+      if (this.store.readGroupMemoryHistory) {
+        const full = await this.store.readGroupMemoryHistory(id);
+        for (let index = full.length - 1; index >= 0; index--) {
+          if (full[index]?.version === version) return full[index]!.snapshot;
+        }
+      }
+      return null;
+    };
   appendGroupMemoryHistory: NonNullable<GroupRoomStore["appendGroupMemoryHistory"]> = (
     id,
     entry,
@@ -316,21 +339,6 @@ export class ExternalThreadRepository {
       return Promise.reject(new Error("Thread Store cannot persist group memory history"));
     }
     return this.store.appendGroupMemoryHistory(id, entry);
-  };
-  readGroupMemoryRollbackIntent: NonNullable<GroupRoomStore["readGroupMemoryRollbackIntent"]> = (
-    id,
-  ) =>
-    this.store.readGroupMemoryRollbackIntent
-      ? this.store.readGroupMemoryRollbackIntent(id)
-      : Promise.resolve(null);
-  writeGroupMemoryRollbackIntent: NonNullable<GroupRoomStore["writeGroupMemoryRollbackIntent"]> = (
-    id,
-    intent,
-  ) => {
-    if (!this.store.writeGroupMemoryRollbackIntent) {
-      return Promise.reject(new Error("Thread Store cannot persist group memory rollback intents"));
-    }
-    return this.store.writeGroupMemoryRollbackIntent(id, intent);
   };
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {

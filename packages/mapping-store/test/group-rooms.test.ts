@@ -520,7 +520,37 @@ describe("MappingStore Group Rooms", () => {
     expect(await readFile(quarantinedPath!, "utf8")).toBe('{"broken": true');
     await expect(store.readGroupMemoryItems(roomId)).resolves.toBeNull();
 
-    // Re-create rollback intent and items file, then verify deleteGroupRoom prunes all companion artifacts.
+    // Legacy inline snapshots inside .memory-history.jsonl are migrated to standalone snapshot files
+    // instead of dropped when subsequent appends rewrite the index to lightweight summaries.
+    const legacyRoom = await store.saveGroupRoom(sampleRoom({ title: "Legacy History Room" }));
+    const legacyHistoryFile = groupFile(`${legacyRoom.roomId}.memory-history.jsonl`);
+    const legacyEntry = {
+      version: 1,
+      action: "add_item",
+      summary: "legacy inline snapshot",
+      actorType: "user",
+      createdAt: timestamp,
+      snapshot: { notes: "legacy-notes-v1", itemsState: { ...state, version: 1 } },
+    };
+    await writeFile(legacyHistoryFile, `${JSON.stringify(legacyEntry)}\n`, "utf8");
+    await store.appendGroupMemoryHistory(legacyRoom.roomId, {
+      version: 2,
+      action: "update_notes",
+      summary: "v2 after migration",
+      actorType: "user",
+      createdAt: timestamp,
+      snapshot: { notes: "migrated-notes-v2", itemsState: { ...state, version: 2 } },
+    });
+    expect(await readFile(legacyHistoryFile, "utf8")).not.toContain('"snapshot"');
+    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 1)).resolves.toMatchObject(
+      { notes: "legacy-notes-v1" },
+    );
+    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 2)).resolves.toMatchObject(
+      { notes: "migrated-notes-v2" },
+    );
+
+    // Deleting the room prunes all companion artifacts.
+    expect(await store.deleteGroupRoom(legacyRoom.roomId)).toBe(true);
     await store.writeGroupMemoryItems(roomId, state);
     await store.writeGroupMemoryRollbackIntent(roomId, intent);
     expect(await store.deleteGroupRoom(roomId)).toBe(true);

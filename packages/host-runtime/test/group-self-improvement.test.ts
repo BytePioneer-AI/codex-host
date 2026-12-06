@@ -55,6 +55,7 @@ import {
   startExternalClientServer,
 } from "../src/external-client-server.js";
 import { ExternalClientRegistry } from "../src/external-clients.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { packGroupContextWithImages } from "../src/group-context-packer.js";
 import {
   buildGroupReflectContext,
@@ -243,7 +244,8 @@ it("scores reinforcement, anti-poisoning suppression, type-specific decay, progr
   expect(oversizedNotesProjected.content).toContain(`group memory read ${roomId}`);
   expect(oversizedNotesProjected.content).toContain(`group memory list ${roomId}`);
 
-  // When budget cannot fit even the active-item pointer, never emit cleared="true" or mark delivered.
+  // When budget fits cleared="true" (~44B) but cannot fit even the active-item list pointer (~100B),
+  // the packer must omit <memory> completely (never emit cleared="true") and set memoryDelivered=false.
   const impossibleBudget = projectGroupMemoryForContext({
     roomId,
     notes: "# Notes",
@@ -253,29 +255,67 @@ it("scores reinforcement, anti-poisoning suppression, type-specific decay, progr
     nowMs,
   });
   expect(impossibleBudget.budgetExhaustedWithActiveItems).toBe(true);
-  const tightRosterRoom = groupRoom(
-    [
-      self,
-      ...Array.from({ length: 18 }, (_, i) => groupMember(`peer${i}`, { note: "X".repeat(650) })),
-    ],
-    { roomId, lastSeq: 30, memoryVersion: 5 },
-  );
-  const tightPacked = packGroupContextWithImages(
-    tightRosterRoom,
-    { ...self, lastRosterVersion: 0, lastMemoryVersion: 0 },
-    [groupMessage(roomId, 30, "M".repeat(3_500))],
-    {
-      memory: { version: 5, content: "", itemsState, nowMs },
-      includeMemory: true,
-    },
-  );
+  // Build a roster that leaves ~70 bytes of optional budget (enough for cleared="true", too small for list hint).
+  let tightPacked = packGroupContextWithImages(room, self, [groupMessage(roomId, 30, "hi")]);
+  let foundTightWindow = false;
+  for (let noteLen = 650; noteLen <= 850; noteLen += 2) {
+    const candidateRoom = groupRoom(
+      [
+        self,
+        ...Array.from({ length: 18 }, (_, i) =>
+          groupMember(`peer${i}`, { note: "X".repeat(noteLen) }),
+        ),
+      ],
+      { roomId, lastSeq: 30, memoryVersion: 5 },
+    );
+    const clearedProbe = packGroupContextWithImages(
+      candidateRoom,
+      { ...self, lastRosterVersion: 0, lastMemoryVersion: 0 },
+      [groupMessage(roomId, 30, "hi")],
+      { memory: { version: 5, content: "", nowMs }, includeMemory: true },
+    );
+    const activeProbe = packGroupContextWithImages(
+      candidateRoom,
+      { ...self, lastRosterVersion: 0, lastMemoryVersion: 0 },
+      [groupMessage(roomId, 30, "hi")],
+      { memory: { version: 5, content: "", itemsState, nowMs }, includeMemory: true },
+    );
+    if (
+      clearedProbe.context.includes('cleared="true"') &&
+      !activeProbe.context.includes("<memory")
+    ) {
+      tightPacked = activeProbe;
+      foundTightWindow = true;
+      break;
+    }
+  }
+  expect(foundTightWindow).toBe(true);
   expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
     GROUP_CONTEXT_MAX_BYTES,
   );
-  expect(tightPacked.context).not.toContain('cleared="true"');
-  if (!tightPacked.context.includes("<memory")) {
-    expect(tightPacked.memoryDelivered).toBe(false);
-  }
+  expect(tightPacked.context).not.toContain("<memory");
+  expect(tightPacked.memoryDelivered).toBe(false);
+
+  // <memory> is budgeted before <improvement_hint> so a hint never crowds out the <memory> it cites.
+  const tightHintedRoom = groupRoom(
+    [
+      self,
+      ...Array.from({ length: 18 }, (_, i) => groupMember(`peer${i}`, { note: "X".repeat(710) })),
+    ],
+    { roomId, lastSeq: 30, memoryVersion: 5 },
+  );
+  const prioritizedPack = packGroupContextWithImages(
+    tightHintedRoom,
+    { ...self, lastRosterVersion: 0, lastMemoryVersion: 0 },
+    [groupMessage(roomId, 30, "hi")],
+    {
+      memory: { version: 5, content: "", itemsState, nowMs },
+      includeMemory: true,
+      improvementHint: `Context compacted: rely on <memory> above. ${"H".repeat(220)}`,
+    },
+  );
+  expect(prioritizedPack.context).toContain('<memory version="5">');
+  expect(prioritizedPack.memoryDelivered).toBe(true);
 
   // Reflect context stays <= 16 KiB even with huge room title, 500-quote focus, and oversized messages,
   // never splits XML entities, and requires reading omitted ranges before advancing consolidate.
@@ -303,7 +343,21 @@ it("scores reinforcement, anti-poisoning suppression, type-specific decay, progr
   expect(reflectContext).toContain("group read");
   expect(reflectContext).toContain("BEFORE advancing consolidation");
 
-  // Without omissions, reflect step 4 allows consolidating directly through room.lastSeq.
+  // Single oversized message truncated in place (with zero whole-message omissions) must still
+  // require reading that truncated sequence before advancing consolidation.
+  const truncatedSingleReflect = buildGroupReflectContext({
+    room,
+    curator: self,
+    messages: [groupMessage(roomId, 30, "L".repeat(6_000))],
+    notes: "# Notes",
+    itemsState,
+    fromSeq: 30,
+    nowMs,
+  });
+  expect(truncatedSingleReflect).toContain("truncated message(s) (seq 30)");
+  expect(truncatedSingleReflect).toContain("BEFORE advancing consolidation");
+
+  // Without omissions or truncations, reflect step 4 allows consolidating directly through room.lastSeq.
   const smallReflect = buildGroupReflectContext({
     room,
     curator: self,
@@ -773,6 +827,19 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
       "contracts,compat",
     ]);
 
+    // Missing --tags value followed by another option must fail instead of swallowing the option as a tag.
+    const missingTagsValue = await cli(aliceEnv, [
+      "group",
+      "memory",
+      "edit",
+      roomId,
+      "COR-001",
+      "--tags",
+      "--format=text",
+    ]);
+    expect(missingTagsValue.code).not.toBe(0);
+    expect(missingTagsValue.error).toContain("--tags requires a value");
+
     // 1. Agent previews a project doc promotion diff (read-only: does not create LESSONS.md).
     const docPlanCli = await cli(aliceEnv, [
       "group",
@@ -826,13 +893,31 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
     expect(escaped.code).not.toBe(0);
     expect(escaped.error).toContain("INVALID_ARGUMENT");
 
-    await mkdir(path.join(workspaceDir, ".git"), { recursive: true });
-    await writeFile(path.join(workspaceDir, ".git", "secret.md"), "# Secret\n");
-    await symlink(
-      path.join(workspaceDir, ".git", "secret.md"),
-      path.join(workspaceDir, "git-link.md"),
-    );
-    const gitSymlinkPlan = await cli(environment, [
+    if (process.platform !== "win32") {
+      await mkdir(path.join(workspaceDir, ".git"), { recursive: true });
+      await writeFile(path.join(workspaceDir, ".git", "secret.md"), "# Secret\n");
+      await symlink(
+        path.join(workspaceDir, ".git", "secret.md"),
+        path.join(workspaceDir, "git-link.md"),
+      );
+      const gitSymlinkPlan = await cli(environment, [
+        "group",
+        "memory",
+        "promote-plan",
+        roomId,
+        "COR-001",
+        "--target",
+        "project_doc",
+        "--doc",
+        "git-link.md",
+      ]);
+      expect(gitSymlinkPlan.code).not.toBe(0);
+      expect(gitSymlinkPlan.error).toContain("INVALID_ARGUMENT");
+    }
+
+    // Document ending inside an unclosed fenced code block is rejected rather than appending inside code.
+    await writeFile(path.join(workspaceDir, "UNCLOSED.md"), "# Doc\n\n```ts\nconst x = 1;\n");
+    const unclosedFencePlan = await cli(environment, [
       "group",
       "memory",
       "promote-plan",
@@ -841,10 +926,10 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
       "--target",
       "project_doc",
       "--doc",
-      "git-link.md",
+      "UNCLOSED.md",
     ]);
-    expect(gitSymlinkPlan.code).not.toBe(0);
-    expect(gitSymlinkPlan.error).toContain("INVALID_ARGUMENT");
+    expect(unclosedFencePlan.code).not.toBe(0);
+    expect(unclosedFencePlan.error).toContain("unclosed fenced code block");
 
     // 4. Stale confirmation hash is rejected with CONFLICT if the target file changed since preview.
     // Also verify CRLF preservation, 0600 mode preservation, and ignoring headings inside fenced code blocks.
@@ -940,7 +1025,28 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
     expect(skillTextPreview.code, skillTextPreview.error).toBe(0);
     expect(skillTextPreview.output).toContain("--skill-slug schema-forward-compat");
     expect(skillTextPreview.output).toContain("--scope project");
-    expect(skillTextPreview.output).toContain('--section "## Extra Notes"');
+    expect(skillTextPreview.output).toContain("--section '## Extra Notes'");
+
+    // Values with shell expansion characters emit structured parameters instead of a copy-paste command.
+    const unsafeSectionPreview = await cli(environment, [
+      "group",
+      "memory",
+      "promote-plan",
+      roomId,
+      "COR-001",
+      "--target",
+      "project_doc",
+      "--doc",
+      "LESSONS.md",
+      "--section",
+      "## Notes $(id)",
+      "--format",
+      "text",
+    ]);
+    expect(unsafeSectionPreview.code, unsafeSectionPreview.error).toBe(0);
+    expect(unsafeSectionPreview.output).not.toContain("Human confirmation command:");
+    expect(unsafeSectionPreview.output).toContain("Human confirmation parameters");
+    expect(unsafeSectionPreview.output).toContain("confirmHash:");
 
     const skillPlan = groupsMemoryPromotePlanResultSchema.parse(
       JSON.parse(
@@ -1134,7 +1240,8 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     const { roomId, members } = created.room;
     const [longMember, dev] = members;
 
-    // 1. Display names > 128 chars persist items and history cleanly via agent CLI.
+    // 1. Display names > 128 bytes are truncated safely to <= 128 UTF-8 bytes in stored copies while
+    //    preserving authorMemberId / actorMemberId.
     const longMemberEnv = {
       HOME: fixture.mappingStoreDirectory,
       CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
@@ -1155,11 +1262,16 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     expect(longAdd.code, longAdd.error).toBe(0);
     const itemA = groupsMemoryItemAddResultSchema.parse(JSON.parse(longAdd.output)).scored.item;
     expect(itemA.id).toBe("DEC-001");
-    expect(itemA.authorName).toBe(longDisplayName);
+    expect(itemA.authorMemberId).toBe(longMember!.memberId);
+    expect(Buffer.byteLength(itemA.authorName ?? "", "utf8")).toBeLessThanOrEqual(128);
+    expect(itemA.authorName).toMatch(/…$/u);
     const historyAfterLongAdd = groupsMemoryHistoryResultSchema.parse(
       await call(GROUPS_MEMORY_HISTORY_METHOD, { roomId }),
     );
-    expect(historyAfterLongAdd.entries.at(-1)?.actorName).toBe(longDisplayName);
+    expect(historyAfterLongAdd.entries.at(-1)?.actorMemberId).toBe(longMember!.memberId);
+    expect(
+      Buffer.byteLength(historyAfterLongAdd.entries.at(-1)?.actorName ?? "", "utf8"),
+    ).toBeLessThanOrEqual(128);
 
     // 2. Supersede rejects cycles and archived/superseded replacements, while allowing A -> B -> C.
     const itemB = groupsMemoryItemAddResultSchema.parse(
@@ -1243,8 +1355,8 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     );
     expect(afterInitialAdd.scored.item.id).toBe("DEC-005");
 
-    // 4. Corrupt .memory-items.json keeps notes readable/writable, refuses silent overwrite on add,
-    //    and recovers via rollback while quarantining the corrupt file.
+    // 4. Corrupt .memory-items.json keeps notes readable/writable, refuses silent overwrite on add
+    //    with an executable recovery hint, and recovers via rollback while quarantining the corrupt file.
     const itemsPath = path.join(
       fixture.mappingStoreDirectory,
       "groups",
@@ -1262,24 +1374,62 @@ it("protects memory integrity across long member names, supersede cycles, corrup
         kind: "rule",
         summary: "Must not overwrite corrupt file",
       }),
-    ).rejects.toThrow(/corrupt/iu);
+    ).rejects.toThrow(/group memory history.*--version <version>/u);
     expect(await readFile(itemsPath, "utf8")).toBe('{"corrupt": [');
 
-    const recoveredFromCorrupt = groupsMemoryRollbackResultSchema.parse(
-      await call(GROUPS_MEMORY_ROLLBACK_METHOD, { roomId, steps: 1 }),
+    // Rollback intent cleanup failure after saveRoom commits must not revert the newly restored snapshot.
+    const originalWriteIntent = fixture.mappingStore.writeGroupMemoryRollbackIntent.bind(
+      fixture.mappingStore,
     );
+    let failIntentClearOnce = true;
+    fixture.mappingStore.writeGroupMemoryRollbackIntent = async (id, intent) => {
+      if (intent === null && failIntentClearOnce) {
+        failIntentClearOnce = false;
+        throw new Error("simulated intent cleanup failure after commit");
+      }
+      return originalWriteIntent(id, intent);
+    };
+    let recoveredFromCorrupt: ReturnType<typeof groupsMemoryRollbackResultSchema.parse>;
+    try {
+      recoveredFromCorrupt = groupsMemoryRollbackResultSchema.parse(
+        await call(GROUPS_MEMORY_ROLLBACK_METHOD, { roomId, steps: 1 }),
+      );
+    } finally {
+      fixture.mappingStore.writeGroupMemoryRollbackIntent = originalWriteIntent;
+    }
     expect(recoveredFromCorrupt.activeItemCount).toBeGreaterThanOrEqual(1);
+    // Subsequent read completes and clears the lingering intent without losing committed data.
+    await call(GROUPS_READ_MEMORY_METHOD, { roomId });
+    expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).toBeNull();
 
-    // 5. Pending rollback intent completes cleanly on next reconcile (simulating crash mid-rollback).
+    // Unreconciled disk write to .memory-items.json advances version before expectedVersion check on updateNotes.
+    const preDriftRoom = groupsGetResultSchema.parse(
+      await call(GROUPS_GET_METHOD, { roomId }),
+    ).room!;
+    const diskStateBeforeNote = await fixture.mappingStore.readGroupMemoryItems(roomId);
+    await fixture.mappingStore.writeGroupMemoryItems(roomId, {
+      ...diskStateBeforeNote!,
+      lastConsolidatedSeq: 77,
+    });
+    await expect(
+      call(GROUPS_UPDATE_MEMORY_METHOD, {
+        roomId,
+        content: "# Stale expectedVersion update\n",
+        expectedVersion: preDriftRoom.memoryVersion,
+      }),
+    ).rejects.toThrow(/version mismatch/iu);
+
+    // 5. Pending rollback intent with quarantineCorruptItems=true preserves corrupt file on replay.
     const intentNotes = "# Intent Notes\n";
     const intentState: GroupMemoryStoreState = {
-      version: recoveredFromCorrupt.memoryVersion + 2,
+      version: preDriftRoom.memoryVersion + 3,
       nextSequence: 12,
       lastConsolidatedSeq: 0,
       items: [afterInitialAdd.scored.item],
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
     const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+    await writeFile(itemsPath, '{"broken-before-replay":', "utf8");
     await fixture.mappingStore.writeGroupMemoryRollbackIntent(roomId, {
       restoredFromVersion: latestSnapshotVersion,
       targetVersion: intentState.version,
@@ -1287,6 +1437,7 @@ it("protects memory integrity across long member names, supersede cycles, corrup
       itemsState: intentState,
       notesSha256: sha256(intentNotes),
       itemsSha256: sha256(JSON.stringify(intentState)),
+      quarantineCorruptItems: true,
       createdAt: "2026-01-01T00:00:00.000Z",
     });
     const afterIntentNotes = groupsReadMemoryResultSchema.parse(
@@ -1296,8 +1447,8 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     expect(afterIntentNotes.memoryVersion).toBe(intentState.version);
     expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).toBeNull();
 
-    // 6. Promotion retry recovers provenance without duplicating content when external write succeeded
-    //    before room persistence failed.
+    // 6. Promotion retry recovers provenance without duplicating content when item is unchanged,
+    //    and rejects stale provenance recovery if the item content changed after the failed attempt.
     const retryPlan = groupsMemoryPromotePlanResultSchema.parse(
       await call(GROUPS_MEMORY_PROMOTE_PLAN_METHOD, {
         roomId,
@@ -1341,6 +1492,94 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     expect(recoveredApply.applied).toBe(true);
     const recoveryDoc = await readFile(path.join(workspaceDir, "RECOVERY.md"), "utf8");
     expect(recoveryDoc.match(/DEC-005/gu)).toHaveLength(1);
+
+    // If item content is edited after external write succeeded + room save failed, old hash must conflict.
+    const editedRetryPlan = groupsMemoryPromotePlanResultSchema.parse(
+      await call(GROUPS_MEMORY_PROMOTE_PLAN_METHOD, {
+        roomId,
+        itemId: afterInitialAdd.scored.item.id,
+        target: "project_doc",
+        doc: "RECOVERY2.md",
+      }),
+    );
+    let failSecond = true;
+    fixture.mappingStore.saveGroupRoom = async (room) => {
+      if (failSecond) {
+        failSecond = false;
+        throw new Error("simulated second failure");
+      }
+      return originalSaveGroupRoom(room);
+    };
+    try {
+      await expect(
+        call(GROUPS_MEMORY_PROMOTE_APPLY_METHOD, {
+          roomId,
+          itemId: afterInitialAdd.scored.item.id,
+          target: "project_doc",
+          doc: "RECOVERY2.md",
+          confirmHash: editedRetryPlan.planHash,
+        }),
+      ).rejects.toThrow(/-32603|could not handle/u);
+    } finally {
+      fixture.mappingStore.saveGroupRoom = originalSaveGroupRoom;
+    }
+    await call(GROUPS_MEMORY_ITEM_TRANSITION_METHOD, {
+      roomId,
+      itemId: afterInitialAdd.scored.item.id,
+      action: "update",
+      summary: "Mutated summary that was never promoted",
+    });
+    await expect(
+      call(GROUPS_MEMORY_PROMOTE_APPLY_METHOD, {
+        roomId,
+        itemId: afterInitialAdd.scored.item.id,
+        target: "project_doc",
+        doc: "RECOVERY2.md",
+        confirmHash: editedRetryPlan.planHash,
+      }),
+    ).rejects.toThrow(/CONFLICT|hash does not match/iu);
+
+    // ExternalThreadRepository exposes history fallbacks for legacy stores and omits rollback intent
+    // methods unless the backing store implements both read and write.
+    const legacyRepo = new ExternalThreadRepository({
+      initialize: async () => undefined,
+      close: async () => undefined,
+      listThreads: async () => [],
+      listThreadSummaries: async () => [],
+      getThread: async () => null,
+      findSubagentThread: async () => null,
+      listSubagentThreads: async () => [],
+      createProvisional: async () => {
+        throw new Error("unused");
+      },
+      commitReady: async () => {
+        throw new Error("unused");
+      },
+      removeProvisional: async () => undefined,
+      saveThread: async () => {
+        throw new Error("unused");
+      },
+      saveTurnMapping: async () => {
+        throw new Error("unused");
+      },
+      listTurnMappings: async () => [],
+      listGroupRooms: () => fixture.mappingStore.listGroupRooms(),
+      getGroupRoom: (id) => fixture.mappingStore.getGroupRoom(id),
+      saveGroupRoom: (room) => fixture.mappingStore.saveGroupRoom(room),
+      deleteGroupRoom: (id) => fixture.mappingStore.deleteGroupRoom(id),
+      appendGroupMessage: (msg) => fixture.mappingStore.appendGroupMessage(msg),
+      readGroupMessages: (id, opts) => fixture.mappingStore.readGroupMessages(id, opts),
+      readGroupMemory: (id) => fixture.mappingStore.readGroupMemory(id),
+      writeGroupMemory: (id, content) => fixture.mappingStore.writeGroupMemory(id, content),
+      readGroupMemoryHistory: (id, limit) => fixture.mappingStore.readGroupMemoryHistory(id, limit),
+    } as unknown as ConstructorParameters<typeof ExternalThreadRepository>[0]);
+    expect(legacyRepo.readGroupMemoryRollbackIntent).toBeUndefined();
+    expect(legacyRepo.writeGroupMemoryRollbackIntent).toBeUndefined();
+    const legacySummaries = await legacyRepo.readGroupMemoryHistorySummaries(roomId);
+    expect(legacySummaries.length).toBeGreaterThan(0);
+    expect(
+      await legacyRepo.readGroupMemoryHistorySnapshot(roomId, legacySummaries[0]!.version),
+    ).not.toBeNull();
 
     // 7. Reflection wake uses an independent slot from normal wakes and does not advance lastDeliveredSeq.
     // Start a busy turn on @dev first so both reflect and a normal human @mention queue while busy.
@@ -1414,6 +1653,7 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     //    succeed on recovery or drop cleanly after exhaustion without wedging normal wakes.
     let skipReflectReadCalls = 1;
     let failNextReflectReads = 1;
+    let failItemsRead = false;
     let activeTurnId: string | null = null;
     const startedContexts: string[] = [];
     const diagnosed: unknown[] = [];
@@ -1436,7 +1676,10 @@ it("protects memory integrity across long member names, supersede cycles, corrup
       },
       readGroupMemory: (id) => fixture.mappingStore.readGroupMemory(id),
       writeGroupMemory: (id, content) => fixture.mappingStore.writeGroupMemory(id, content),
-      readGroupMemoryItems: (id) => fixture.mappingStore.readGroupMemoryItems(id),
+      readGroupMemoryItems: async (id) => {
+        if (failItemsRead) throw new Error("transient items read failure");
+        return fixture.mappingStore.readGroupMemoryItems(id);
+      },
       writeGroupMemoryItems: (id, state) => fixture.mappingStore.writeGroupMemoryItems(id, state),
       quarantineCorruptGroupMemoryItems: (id) =>
         fixture.mappingStore.quarantineCorruptGroupMemoryItems(id),
@@ -1505,6 +1748,40 @@ it("protects memory integrity across long member names, supersede cycles, corrup
       }
       expect(startedContexts).toHaveLength(2);
       expect(startedContexts[1]).toContain("after exhausted reflect");
+
+      // 9. Degraded wake when `.memory-items.json` fails to load with empty notes must neither emit
+      //    `cleared="true"` nor advance `lastMemoryVersion`; once items recover, next wake delivers them.
+      await call(GROUPS_UPDATE_MEMORY_METHOD, { roomId, content: "" });
+      const roomAfterClearNotes = (await fixture.mappingStore.getGroupRoom(roomId))!;
+      const versionBeforeDegraded = roomAfterClearNotes.memoryVersion;
+      failItemsRead = true;
+      await retryHost.post({
+        roomId,
+        content: `${formatGroupMemberMentionLink("Dev", dev!.memberId)} wake while items degraded`,
+      });
+      for (let i = 0; i < 40 && startedContexts.length < 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(startedContexts).toHaveLength(3);
+      expect(startedContexts[2]).not.toContain('cleared="true"');
+      const roomAfterDegradedWake = (await fixture.mappingStore.getGroupRoom(roomId))!;
+      expect(roomAfterDegradedWake.members[1]?.lastMemoryVersion).toBeLessThan(
+        versionBeforeDegraded,
+      );
+
+      failItemsRead = false;
+      await retryHost.post({
+        roomId,
+        content: `${formatGroupMemberMentionLink("Dev", dev!.memberId)} wake after items recover`,
+      });
+      for (let i = 0; i < 40 && startedContexts.length < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      expect(startedContexts).toHaveLength(4);
+      expect(startedContexts[3]).toContain("<memory");
+      expect(startedContexts[3]).toContain("DEC-005");
+      const roomAfterRecoveredWake = (await fixture.mappingStore.getGroupRoom(roomId))!;
+      expect(roomAfterRecoveredWake.members[1]?.lastMemoryVersion).toBe(versionBeforeDegraded);
     } finally {
       retryHost.close();
     }

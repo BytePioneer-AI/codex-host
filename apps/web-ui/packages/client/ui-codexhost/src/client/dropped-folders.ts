@@ -17,6 +17,7 @@ export function registerDroppedFolders(ctx: Context): void {
         children: [...folder.children],
         complete: folder.complete,
         ...(folder.lastModified === undefined ? {} : { lastModified: folder.lastModified }),
+        ...(folder.path === undefined ? {} : { path: folder.path }),
       }),
   });
   // Host path chips carry no menu; the source exists so a send can serialize them.

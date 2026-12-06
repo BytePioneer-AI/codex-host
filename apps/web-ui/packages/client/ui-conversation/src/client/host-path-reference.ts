@@ -83,6 +83,8 @@ export interface DroppedFolderDescription {
   readonly children: readonly string[];
   readonly complete: boolean;
   readonly lastModified?: number;
+  /** Absolute path the Desktop shell's native drop hook reported, for the Host to check. */
+  readonly path?: string;
 }
 
 /**

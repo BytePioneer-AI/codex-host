@@ -632,6 +632,7 @@ dependencies = [
  "cc",
  "codexhost-platform",
  "getrandom 0.3.4",
+ "gtk",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -644,6 +645,9 @@ dependencies = [
  "tauri-plugin-notification",
  "tempfile",
  "url",
+ "webkit2gtk",
+ "webview2-com",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]

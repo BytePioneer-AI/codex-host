@@ -135,6 +135,12 @@ const ABSENT_PENDING_DRAFT_TEXT: ObservableSnapshot<string> = {
 interface HostPathBridge {
   /** Absolute harness-host path of one picked file, or empty when the shell has none for it. */
   pathFor(file: File): string;
+  /**
+   * Absolute path of one dropped folder as the shell's native drop hook saw
+   * it, or empty. Asked while the drop event is dispatched; the Host checks
+   * the answer before a chip uses it.
+   */
+  folderPath?(file: File): Promise<string>;
 }
 
 /** The shell-installed bridge, when this document runs inside the Desktop application. */
@@ -627,7 +633,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
    */
   const resolveDroppedFolders = async (
     sessionId: SessionId,
-    lookups: readonly { file: File; entry: FileSystemDirectoryEntry }[],
+    lookups: readonly {
+      file: File;
+      entry: FileSystemDirectoryEntry;
+      shellPath: Promise<string> | undefined;
+    }[],
     resolution: NonNullable<Context["droppedFolderResolution"]>,
   ): Promise<string | null | undefined> => {
     const origin = inputHub.shell(sessionId);
@@ -637,10 +647,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       | { name: string; result: Awaited<ReturnType<typeof resolution.resolve>> }
       | { name: string; failure: string }
     )[] = [];
-    for (const { file, entry } of lookups) {
+    for (const { file, entry, shellPath } of lookups) {
       try {
         const folder = await describeDroppedFolder(entry, file);
-        outcomes.push({ name: entry.name, result: await resolution.resolve(sessionId, folder) });
+        const path = (await shellPath?.catch(() => "")) ?? "";
+        outcomes.push({
+          name: entry.name,
+          result: await resolution.resolve(sessionId, path === "" ? folder : { ...folder, path }),
+        });
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         outcomes.push({ name: entry.name, failure: message });
@@ -749,7 +763,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               }
               const uploads: File[] = [];
               const references: ReferenceInsert[] = [];
-              const lookups: { file: File; entry: FileSystemDirectoryEntry }[] = [];
+              const lookups: {
+                file: File;
+                entry: FileSystemDirectoryEntry;
+                shellPath: Promise<string> | undefined;
+              }[] = [];
               const cwd = sessions.list.getSnapshot().byId[sessionId]?.cwd;
               const resolution = ctx.get("droppedFolderResolution");
               let tooMany = false;
@@ -769,7 +787,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                         ? "attachment.directoryDesktopOnly"
                         : "attachment.pathUnavailable",
                     );
-                  lookups.push({ file, entry });
+                  // Ask now: the native drop hook's answer is tied to this drop event.
+                  lookups.push({ file, entry, shellPath: bridge?.folderPath?.(file) });
                   continue;
                 }
                 if (path === "" || (!directory && isImageMediaType(file.type))) {

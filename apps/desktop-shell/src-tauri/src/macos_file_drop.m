@@ -1,5 +1,6 @@
 // AppKit may grant the shell access to a dropped file in another app's container
-// without allowing WebKit's network process to read that same file.
+// without allowing WebKit's network process to read that same file. The same
+// hook tells the page the absolute paths of dropped folders, which WebKit hides.
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -106,11 +107,39 @@ static NSURL *stageFile(NSURL *url, NSURL *batch) {
     return staged;
 }
 
+static BOOL isLoopbackPage(NSURL *url) {
+    NSString *host = url.host.lowercaseString;
+    return [host isEqualToString:@"127.0.0.1"] || [host isEqualToString:@"localhost"] ||
+           [host isEqualToString:@"::1"];
+}
+
+// Hand the page this drop's file entries before WebKit dispatches its drop
+// event; both messages travel in order to the same web content process.
+static void reportDroppedPaths(WKWebView *view, NSPasteboard *board) {
+    NSArray<NSURL *> *urls = [board readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    for (NSURL *url in urls) {
+        if (entries.count >= 256) break;
+        NSString *path = url.path;
+        if (!url.isFileURL || !path.length || !url.lastPathComponent.length) continue;
+        NSNumber *directory = nil;
+        [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
+        [entries addObject:@{@"name": url.lastPathComponent, @"path": path, @"directory": @(directory.boolValue)}];
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:entries options:0 error:nil];
+    NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+    if (!text) return;
+    NSString *script = [NSString stringWithFormat:@"window.__codexhostReportDroppedPaths?.(%@);", text];
+    [view evaluateJavaScript:script completionHandler:nil];
+}
+
 static BOOL performDrop(WKWebView *view, SEL selector, id<NSDraggingInfo> sender) {
     CHDropState *state = objc_getAssociatedObject(view, &stateKey);
     NSString *scheme = view.URL.scheme;
     if (!state || sender.draggingSource || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))
         return originalDrop(view, selector, sender);
+    if (isLoopbackPage(view.URL)) reportDroppedPaths(view, sender.draggingPasteboard);
 
     NSPasteboard *source = sender.draggingPasteboard;
     NSArray<NSPasteboardItem *> *items = source.pasteboardItems;

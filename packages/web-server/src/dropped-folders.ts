@@ -8,9 +8,9 @@
  * as ambiguous rather than guessed.
  */
 import { execFile } from "node:child_process";
-import { lstat, opendir, readdir, realpath } from "node:fs/promises";
+import { lstat, opendir, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import {
   DROPPED_FOLDER_MAX_CANDIDATES,
   DROPPED_FOLDER_RESOLVE_METHOD,
@@ -96,6 +96,8 @@ export async function resolveDroppedFolder(
 ): Promise<DroppedFolderResolveResult> {
   const children = folder.children.map(nfc);
   const want = { ...folder, name: nfc(folder.name), children };
+  if (folder.path !== undefined && (await shellPathHolds(folder.path, want)))
+    return { status: "resolved", path: folder.path };
   const seen = new Set<string>();
   const matches: Match[] = [];
   let verified = 0;
@@ -142,6 +144,21 @@ export async function resolveDroppedFolder(
     await consider(scan.found);
   }
   return decide(matches, { incomplete, partialRead: !folder.complete });
+}
+
+/**
+ * Whether the path a Desktop shell's drop hook reported is a folder here with
+ * the dropped name and every entry the page saw. A folder too large or
+ * unreadable to compare still counts: the operating system named it.
+ */
+async function shellPathHolds(path: string, folder: Folder): Promise<boolean> {
+  if (!isAbsolute(path) || nfc(basename(path)) !== folder.name) return false;
+  try {
+    if (!(await stat(path)).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return (await verify(path, folder)) !== undefined;
 }
 
 /** Whether a path runs through a folder users never drop from (dependencies, trash, VCS internals). */

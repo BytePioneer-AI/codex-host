@@ -3,7 +3,9 @@ import { z } from "zod";
 /**
  * Browsers never expose a dropped folder's absolute path. The composer sends
  * the folder's own name and first-level entry names; the Host finds the one
- * local folder they describe. Nothing below the first level is read.
+ * local folder they describe. Nothing below the first level is read. Inside
+ * the Desktop shell the native drop hook also reports the path, which the Host
+ * checks against the same description before using it.
  */
 export const DROPPED_FOLDER_RESOLVE_METHOD = "codexhost/droppedFolders/resolve";
 
@@ -31,6 +33,18 @@ export const droppedFolderResolveParamsSchema = z
     complete: z.boolean(),
     /** The dropped File's lastModified, when the browser reported one. */
     lastModified: z.number().finite().nonnegative().optional(),
+    /**
+     * Absolute path the Desktop shell's native drop hook reported for this
+     * folder. The Host still checks it and searches as usual when it does not hold.
+     */
+    path: z
+      .string()
+      .min(1)
+      .max(4096)
+      .refine((path) => !/[\u0000-\u001f\u007f]/u.test(path), {
+        message: "Expected a path without control characters",
+      })
+      .optional(),
   })
   .strict();
 export type DroppedFolderResolveParams = z.infer<typeof droppedFolderResolveParamsSchema>;

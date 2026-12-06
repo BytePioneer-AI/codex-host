@@ -347,6 +347,7 @@ export class GroupStore {
   });
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
+  private followingTailByRoom = new Map<string, boolean>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
   private suppressedMemberThreads = new Map<string, number>();
 
@@ -378,6 +379,11 @@ export class GroupStore {
 
   saveScrollState(roomId: string, state: GroupScrollState): void {
     this.scrollStateByRoom.set(roomId, state);
+    this.followingTailByRoom.set(roomId, state.followingTail);
+  }
+
+  setFollowingTail(roomId: string, followingTail: boolean): void {
+    this.followingTailByRoom.set(roomId, followingTail);
   }
 
   loadRooms(): Promise<readonly GroupRoom[]> {
@@ -523,7 +529,7 @@ export class GroupStore {
             (nextFirstSeq > prevLastSeq + 1 || prevFirstSeq > nextLastSeq + 1);
           if (disconnected) {
             if (nextLastSeq >= prevLastSeq) {
-              this.messageWindowGen.set(roomId, (this.messageWindowGen.get(roomId) ?? 0) + 1);
+              this.bumpMessageWindowGen(roomId);
               draft.messagesByRoom = { ...draft.messagesByRoom, [roomId]: [...messages] };
               draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [roomId]: hasMore };
             }
@@ -536,6 +542,9 @@ export class GroupStore {
                 ? (prevHasMore ?? prevFirstSeq > 1)
                 : hasMore;
             const trimmed = this.trimTailWindow(mergedRaw, rawHasMore, allowTailTrim);
+            if (trimmed.trimmed) {
+              this.bumpMessageWindowGen(roomId);
+            }
             if (!sameMessageList(prev, trimmed.messages)) {
               draft.messagesByRoom = {
                 ...draft.messagesByRoom,
@@ -549,6 +558,10 @@ export class GroupStore {
               };
             }
           }
+          if (draft.activeRoomId !== roomId) {
+            this.shrinkInactiveRoomMessages(draft, roomId);
+          }
+          this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
           if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
         });
       })
@@ -595,6 +608,7 @@ export class GroupStore {
       });
       if ((this.messageWindowGen.get(roomId) ?? 0) !== windowGen) return;
       if (room !== null) this.upsertRoom(room);
+      this.touchMessageRoom(roomId);
       this.store.update((draft) => {
         draft.messagesByRoom = {
           ...draft.messagesByRoom,
@@ -604,6 +618,7 @@ export class GroupStore {
           ...draft.hasMoreByRoom,
           [roomId]: hasMore,
         };
+        this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
       });
     } finally {
       this.store.update((draft) => {
@@ -936,7 +951,7 @@ export class GroupStore {
         prevLastSeq !== undefined &&
         (message.seq > prevLastSeq + 1 || message.seq < prevFirstSeq - 1);
       if (disconnected) {
-        this.messageWindowGen.set(room.roomId, (this.messageWindowGen.get(room.roomId) ?? 0) + 1);
+        this.bumpMessageWindowGen(room.roomId);
         draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: [message] };
         draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: message.seq > 1 };
         needsRefresh = true;
@@ -946,6 +961,9 @@ export class GroupStore {
           wasEmpty && message.seq > 1 ? true : (draft.hasMoreByRoom[room.roomId] ?? false);
         const merged = mergeMessages(prev, [message]);
         const trimmed = this.trimTailWindow(merged, baseHasMore, allowTailTrim);
+        if (trimmed.trimmed) {
+          this.bumpMessageWindowGen(room.roomId);
+        }
         draft.messagesByRoom = {
           ...draft.messagesByRoom,
           [room.roomId]: trimmed.messages,
@@ -957,6 +975,7 @@ export class GroupStore {
           draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: trimmed.hasMore };
         }
       }
+      this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
     });
     if (needsRefresh) {
       void this.loadRoom(room.roomId).catch(() => undefined);
@@ -1103,7 +1122,13 @@ export class GroupStore {
     });
   }
 
+  private bumpMessageWindowGen(roomId: string): void {
+    this.messageWindowGen.set(roomId, (this.messageWindowGen.get(roomId) ?? 0) + 1);
+  }
+
   private canTrimRoomTail(roomId: string): boolean {
+    const live = this.followingTailByRoom.get(roomId);
+    if (live !== undefined) return live;
     const scroll = this.scrollStateByRoom.get(roomId);
     return scroll === undefined || scroll.followingTail;
   }
@@ -1112,13 +1137,18 @@ export class GroupStore {
     messages: GroupMessage[],
     hasMore: boolean,
     allowTrim: boolean,
-  ): { readonly messages: GroupMessage[]; readonly hasMore: boolean } {
+  ): {
+    readonly messages: GroupMessage[];
+    readonly hasMore: boolean;
+    readonly trimmed: boolean;
+  } {
     if (!allowTrim || messages.length <= TRIM_TAIL_TRIGGER_MESSAGES) {
-      return { messages, hasMore };
+      return { messages, hasMore, trimmed: false };
     }
     return {
       messages: messages.slice(messages.length - MAX_RETAINED_TAIL_MESSAGES),
       hasMore: true,
+      trimmed: true,
     };
   }
 
@@ -1132,6 +1162,7 @@ export class GroupStore {
     const existing = draft.messagesByRoom[roomId];
     if (existing === undefined || existing.length <= MESSAGE_PAGE_LIMIT) return;
     if (!this.canTrimRoomTail(roomId)) return;
+    this.bumpMessageWindowGen(roomId);
     draft.messagesByRoom = {
       ...draft.messagesByRoom,
       [roomId]: existing.slice(existing.length - MESSAGE_PAGE_LIMIT),
@@ -1142,23 +1173,37 @@ export class GroupStore {
     };
   }
 
-  private evictExcessInactiveRoomMessages(draft: GroupStoreState, activeRoomId: string): void {
+  private evictExcessInactiveRoomMessages(
+    draft: GroupStoreState,
+    activeRoomId: string | null,
+  ): void {
     const cachedIds = Object.keys(draft.messagesByRoom).filter((id) => id !== activeRoomId);
     if (cachedIds.length <= MAX_CACHED_INACTIVE_MESSAGE_ROOMS) return;
     const toEvict = cachedIds.length - MAX_CACHED_INACTIVE_MESSAGE_ROOMS;
     let evicted = 0;
     const nextMessages = { ...draft.messagesByRoom };
     const nextHasMore = { ...draft.hasMoreByRoom };
+    const evictCandidate = (candidate: string): void => {
+      delete nextMessages[candidate];
+      delete nextHasMore[candidate];
+      this.scrollStateByRoom.delete(candidate);
+      this.followingTailByRoom.delete(candidate);
+      this.bumpMessageWindowGen(candidate);
+      evicted += 1;
+    };
     for (let i = 0; i < this.messageRoomAccessOrder.length && evicted < toEvict;) {
       const candidate = this.messageRoomAccessOrder[i]!;
       if (candidate === activeRoomId || !(candidate in nextMessages)) {
         i += 1;
         continue;
       }
-      delete nextMessages[candidate];
-      delete nextHasMore[candidate];
       this.messageRoomAccessOrder.splice(i, 1);
-      evicted += 1;
+      evictCandidate(candidate);
+    }
+    for (const candidate of cachedIds) {
+      if (evicted >= toEvict) break;
+      if (!(candidate in nextMessages)) continue;
+      evictCandidate(candidate);
     }
     if (evicted > 0) {
       draft.messagesByRoom = nextMessages;
@@ -1458,6 +1503,8 @@ export class GroupStore {
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);
+    this.followingTailByRoom.delete(roomId);
+    this.messageWindowGen.delete(roomId);
     this.syncSidebarRooms(next);
     this.syncSidebarMeta();
   }

@@ -35,6 +35,12 @@ interface ActiveToolRecord {
   cachedTargetValue: string | undefined;
 }
 
+export interface ClosedTurnStreamingSnapshot {
+  readonly turnKey: string;
+  readonly startedAtMs?: number;
+  readonly streamingText: string;
+}
+
 export interface TrackedLatestTurnInfo {
   readonly turnKey: string;
   readonly turnStartSeq: number;
@@ -283,15 +289,6 @@ function joinOrderedChunkMap(map: Map<number, string[]>): string {
   return indices.map((index) => compactParts(map.get(index) ?? [])).join("");
 }
 
-function hasNonBlankChunks(map: ReadonlyMap<number, readonly string[]>): boolean {
-  for (const parts of map.values()) {
-    for (const part of parts) {
-      if (part.trim().length > 0) return true;
-    }
-  }
-  return false;
-}
-
 /**
  * Incremental tracker for the latest Turn in a SessionEventSource window.
  * Consumes `SessionEventWindow.change` deltas in O(1) per chunk without forcing
@@ -299,10 +296,12 @@ function hasNonBlankChunks(map: ReadonlyMap<number, readonly string[]>): boolean
  */
 export class LiveActivityTracker {
   private latestTurn: TrackedLatestTurnInfo | null = null;
+  private closedTurnStreaming: ClosedTurnStreamingSnapshot | null = null;
   private lastDurableSeqInTurn = -1;
   private readonly completedCallIds = new Set<string>();
   private readonly activeTools = new Map<string, ActiveToolRecord>();
   private readonly streamTextByIndex = new Map<number, string[]>();
+  private readonly nonBlankStreamTextIndices = new Set<number>();
   private readonly streamReasoningByIndex = new Map<number, string[]>();
   private currentAttemptId: string | undefined;
   private settledText: string | undefined;
@@ -315,8 +314,13 @@ export class LiveActivityTracker {
     return this.latestTurn;
   }
 
+  getClosedTurnStreamingSnapshot(): ClosedTurnStreamingSnapshot | null {
+    return this.closedTurnStreaming;
+  }
+
   reset(): void {
     this.latestTurn = null;
+    this.closedTurnStreaming = null;
     this.lastDurableSeqInTurn = -1;
     this.resetOpenTurnState();
   }
@@ -324,7 +328,7 @@ export class LiveActivityTracker {
   private resetOpenTurnState(): void {
     this.completedCallIds.clear();
     this.activeTools.clear();
-    this.streamTextByIndex.clear();
+    this.clearStreamText();
     this.streamReasoningByIndex.clear();
     this.currentAttemptId = undefined;
     this.settledText = undefined;
@@ -334,9 +338,40 @@ export class LiveActivityTracker {
     this.cachedReasoningHeadline = undefined;
   }
 
+  private clearStreamText(): void {
+    this.streamTextByIndex.clear();
+    this.nonBlankStreamTextIndices.clear();
+  }
+
   private clearStepText(): void {
     this.settledText = undefined;
-    this.streamTextByIndex.clear();
+    this.clearStreamText();
+  }
+
+  private resolveStreamingText(): string | undefined {
+    if (this.nonBlankStreamTextIndices.size > 0) {
+      return joinOrderedChunkMap(this.streamTextByIndex);
+    }
+    if (this.settledText !== undefined && this.settledText.trim().length > 0) {
+      return this.settledText;
+    }
+    return undefined;
+  }
+
+  private closeLatestTurn(): void {
+    const turn = this.latestTurn;
+    if (turn === null) return;
+    const streamingText = this.activeTools.size === 0 ? this.resolveStreamingText() : undefined;
+    this.closedTurnStreaming =
+      streamingText !== undefined
+        ? {
+            turnKey: turn.turnKey,
+            ...(turn.startedAtMs !== undefined ? { startedAtMs: turn.startedAtMs } : {}),
+            streamingText,
+          }
+        : null;
+    this.latestTurn = { ...turn, closed: true };
+    this.resetOpenTurnState();
   }
 
   private upsertActiveTool(
@@ -415,8 +450,7 @@ export class LiveActivityTracker {
       const entry = entries[i];
       if (!entry) continue;
       if (entry.type === "event" && entry.event.type === "turn/end") {
-        this.latestTurn = { ...this.latestTurn!, closed: true };
-        this.resetOpenTurnState();
+        this.closeLatestTurn();
         return;
       }
       this.applyOpenTurnEntry(entry);
@@ -426,6 +460,7 @@ export class LiveActivityTracker {
   applyEntry(entry: SessionEventLikeEntry): LiveTrackerApplyKind {
     if (entry.type === "event") {
       if (entry.event.type === "turn/start") {
+        this.closedTurnStreaming = null;
         this.resetOpenTurnState();
         const startedAtMs =
           typeof entry.event.time === "number" &&
@@ -446,8 +481,7 @@ export class LiveActivityTracker {
         return "noop";
       }
       if (entry.event.type === "turn/end") {
-        this.latestTurn = { ...this.latestTurn, closed: true };
-        this.resetOpenTurnState();
+        this.closeLatestTurn();
         return "lifecycle";
       }
       return this.applyOpenTurnEntry(entry);
@@ -498,7 +532,7 @@ export class LiveActivityTracker {
       const switchedAttempt = this.currentAttemptId !== attemptKey;
       if (switchedAttempt) {
         this.currentAttemptId = attemptKey;
-        this.streamTextByIndex.clear();
+        this.clearStreamText();
         this.streamReasoningByIndex.clear();
         // Drop undispatched streaming-only tool calls from a superseded attempt.
         for (const [id, tool] of this.activeTools) {
@@ -513,7 +547,7 @@ export class LiveActivityTracker {
         case "text-delta": {
           const hadStreamingText =
             this.activeTools.size === 0 &&
-            (hasNonBlankChunks(this.streamTextByIndex) ||
+            (this.nonBlankStreamTextIndices.size > 0 ||
               (this.settledText !== undefined && this.settledText.trim().length > 0));
           let parts = this.streamTextByIndex.get(chunk.index);
           if (parts === undefined) {
@@ -521,8 +555,12 @@ export class LiveActivityTracker {
             this.streamTextByIndex.set(chunk.index, parts);
           }
           if (chunk.text.length > 0) parts.push(chunk.text);
+          const chunkHasContent = chunk.text.trim().length > 0;
+          if (chunkHasContent) {
+            this.nonBlankStreamTextIndices.add(chunk.index);
+          }
           const nowStreamingText =
-            this.activeTools.size === 0 && (hadStreamingText || chunk.text.trim().length > 0);
+            this.activeTools.size === 0 && (hadStreamingText || chunkHasContent);
           return switchedAttempt || !hadThinking || (!hadStreamingText && nowStreamingText)
             ? "lifecycle"
             : "delta";
@@ -550,6 +588,11 @@ export class LiveActivityTracker {
         case "block-end": {
           if (chunk.block.type === "text") {
             this.streamTextByIndex.set(chunk.index, [chunk.block.text]);
+            if (chunk.block.text.trim().length > 0) {
+              this.nonBlankStreamTextIndices.add(chunk.index);
+            } else {
+              this.nonBlankStreamTextIndices.delete(chunk.index);
+            }
           } else if (chunk.block.type === "reasoning") {
             this.streamReasoningByIndex.set(chunk.index, [chunk.block.text]);
           } else if (chunk.block.type === "tool-call") {
@@ -576,7 +619,7 @@ export class LiveActivityTracker {
       case "step/start": {
         this.hasThinkingSignal = true;
         this.currentAttemptId = undefined;
-        this.streamTextByIndex.clear();
+        this.clearStreamText();
         this.streamReasoningByIndex.clear();
         this.settledReasoning = undefined;
         return "lifecycle";
@@ -584,7 +627,7 @@ export class LiveActivityTracker {
       case "assistant/message": {
         this.hasThinkingSignal = true;
         this.currentAttemptId = undefined;
-        this.streamTextByIndex.clear();
+        this.clearStreamText();
         this.streamReasoningByIndex.clear();
         const textParts: string[] = [];
         const reasoningParts: string[] = [];
@@ -710,9 +753,8 @@ export class LiveActivityTracker {
     }
 
     // Priority 2: streaming or settled assistant reply text when no tool calls are in flight.
-    const liveText = joinOrderedChunkMap(this.streamTextByIndex);
-    const effectiveText = liveText.trim().length > 0 ? liveText : this.settledText;
-    if (effectiveText !== undefined && effectiveText.trim().length > 0) {
+    const effectiveText = this.resolveStreamingText();
+    if (effectiveText !== undefined) {
       return {
         phase: "streaming",
         startedAtMs,

@@ -1645,4 +1645,129 @@ describe("GroupStore leader selection queue", () => {
       vi.useRealTimers();
     }
   });
+
+  it("enforces inactive cache eviction after async loads, drops evicted scroll snapshots, honors live setFollowingTail, and invalidates stale older-page merges on trim", async () => {
+    const rooms = Array.from({ length: 9 }, (_, i) =>
+      makeRoom(`room-${String(i + 1)}`, `Room ${String(i + 1)}`, [
+        { memberId: `m-${String(i + 1)}`, threadId: `t-${String(i + 1)}` },
+      ]),
+    );
+    const makeMsg = (roomId: string, seq: number) => ({
+      roomId,
+      seq,
+      messageId: `${roomId}-msg-${String(seq)}`,
+      senderType: "agent" as const,
+      senderMemberId: "m-1",
+      senderName: "A",
+      content: `Body ${String(seq)}`,
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    });
+
+    const store = makeGroupStore(rooms);
+    const resolvers = new Map<string, () => void>();
+    setGroupRpcTransport(async (method, params) => {
+      if (method === "codexhost/groups/get") {
+        const { roomId } = params as { roomId: string };
+        const room = rooms.find((item) => item.roomId === roomId)!;
+        await new Promise<void>((resolve) => {
+          resolvers.set(roomId, resolve);
+        });
+        return {
+          room: structuredClone(room),
+          messages: [makeMsg(roomId, 1)],
+          hasMore: false,
+        } as never;
+      }
+      return {} as never;
+    });
+
+    // Save a historical scroll position on room-1, then open 8 more rooms before any response returns.
+    store.saveScrollState("room-1", { scrollTop: 640, followingTail: false });
+    for (const room of rooms) {
+      store.openRoom(room.roomId);
+    }
+    for (const room of rooms) {
+      resolvers.get(room.roomId)?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const snapAfterAsync = store.store.getSnapshot();
+    const cachedInactive = Object.keys(snapAfterAsync.messagesByRoom).filter(
+      (id) => id !== snapAfterAsync.activeRoomId,
+    );
+    expect(cachedInactive.length).toBeLessThanOrEqual(6);
+    expect(snapAfterAsync.messagesByRoom["room-1"]).toBeUndefined();
+    expect(store.getScrollState("room-1")).toBeUndefined();
+
+    // Live setFollowingTail(false) blocks tail trimming even before debounced saveScrollState runs.
+    const activeId = "room-9";
+    store.store.update((draft) => {
+      draft.activeRoomId = activeId;
+      draft.messagesByRoom = {
+        ...draft.messagesByRoom,
+        [activeId]: Array.from({ length: 240 }, (_, i) => makeMsg(activeId, 81 + i)),
+      };
+      draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [activeId]: true };
+    });
+    store.saveScrollState(activeId, { scrollTop: 9000, followingTail: true });
+    store.setFollowingTail(activeId, false);
+
+    let resolveOlder: ((value: unknown) => void) | undefined;
+    setGroupRpcTransport(async (method, params) => {
+      if (method === "codexhost/groups/get") {
+        const { beforeSeq } = params as { beforeSeq?: number };
+        if (beforeSeq !== undefined) {
+          return new Promise((resolve) => {
+            resolveOlder = resolve;
+          }) as never;
+        }
+        return {
+          room: structuredClone(rooms[8]!),
+          messages: [makeMsg(activeId, 321)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+
+    await store.loadRoom(activeId);
+    expect(store.store.getSnapshot().messagesByRoom[activeId]?.[0]?.seq).toBe(81);
+    expect(store.store.getSnapshot().messagesByRoom[activeId]?.at(-1)?.seq).toBe(321);
+
+    // Start loadOlderMessages for 1..80, then return to tail and let a new message trigger tail trim.
+    const olderPromise = store.loadOlderMessages(activeId);
+    store.setFollowingTail(activeId, true);
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get") {
+        return {
+          room: structuredClone(rooms[8]!),
+          messages: [makeMsg(activeId, 322)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+    await store.loadRoom(activeId);
+    const afterTrim = store.store.getSnapshot().messagesByRoom[activeId] ?? [];
+    expect(afterTrim.length).toBe(200);
+    expect(afterTrim[0]?.seq).toBe(123);
+
+    // Late older-page response (1..80) must be discarded rather than creating a gap 81..122.
+    resolveOlder?.({
+      room: structuredClone(rooms[8]!),
+      messages: Array.from({ length: 80 }, (_, i) => makeMsg(activeId, i + 1)),
+      hasMore: false,
+    });
+    await olderPromise;
+    const afterStaleOlder = store.store.getSnapshot().messagesByRoom[activeId] ?? [];
+    expect(afterStaleOlder[0]?.seq).toBe(123);
+    expect(afterStaleOlder.at(-1)?.seq).toBe(322);
+    expect(store.store.getSnapshot().hasMoreByRoom[activeId]).toBe(true);
+
+    store.dispose();
+  });
 });

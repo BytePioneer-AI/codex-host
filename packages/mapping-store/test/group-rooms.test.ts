@@ -14,6 +14,7 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { GroupRooms } from "../src/group-rooms.js";
 import { MappingStore } from "../src/index.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -290,5 +291,70 @@ describe("MappingStore Group Rooms", () => {
       messages: replaced,
       hasMore: false,
     });
+  });
+
+  it("isolates returned message clones, avoids duplicates under concurrent reads/appends, and evicts over-budget rooms", async () => {
+    const saved = await store.saveGroupRoom(sampleRoom({ title: "Isolated Room" }));
+    const { roomId } = saved;
+    const memberId = randomUUID();
+
+    const appended = await store.appendGroupMessage({
+      ...sampleMessage(roomId, 1),
+      mentionedMemberIds: [memberId],
+      attachments: [
+        {
+          attachmentId: randomUUID(),
+          kind: "file",
+          path: "/repo/a.ts",
+          name: "a.ts",
+          bytes: 42,
+        },
+      ],
+    });
+    appended.content = "Mutated after append";
+    appended.mentionedMemberIds.push(randomUUID());
+    if (appended.attachments?.[0]) appended.attachments[0].name = "hacked.ts";
+
+    const read1 = await store.readGroupMessages(roomId);
+    expect(read1.messages[0]?.content).toBe("Message 1\nSecond line");
+    expect(read1.messages[0]?.mentionedMemberIds).toEqual([memberId]);
+    expect(read1.messages[0]?.attachments?.[0]?.name).toBe("a.ts");
+
+    // Mutating the read result must not leak back into cache either.
+    read1.messages[0]!.content = "Mutated after read";
+    read1.messages[0]!.mentionedMemberIds.push(randomUUID());
+    read1.messages[0]!.attachments![0]!.name = "hacked-2.ts";
+
+    const read2 = await store.readGroupMessages(roomId);
+    expect(read2.messages[0]?.content).toBe("Message 1\nSecond line");
+    expect(read2.messages[0]?.mentionedMemberIds).toEqual([memberId]);
+    expect(read2.messages[0]?.attachments?.[0]?.name).toBe("a.ts");
+
+    // Concurrent reads interleaved with appends must never duplicate cached messages.
+    for (let seq = 2; seq <= 15; seq += 1) {
+      await Promise.all([
+        store.appendGroupMessage(sampleMessage(roomId, seq)),
+        store.readGroupMessages(roomId),
+        store.readGroupMessages(roomId, { limit: 5 }),
+      ]);
+    }
+    const finalRead = await store.readGroupMessages(roomId);
+    expect(finalRead.messages.map((m) => m.seq)).toEqual(
+      Array.from({ length: 15 }, (_, i) => i + 1),
+    );
+
+    // A room whose history exceeds the total message budget is evicted cleanly without losing reads.
+    const tightDir = path.join(directory, "tight-budget");
+    const tightRooms = new GroupRooms(tightDir, undefined, { maxCachedTotalMessages: 3 });
+    await tightRooms.initialize();
+    const tightRoom = await tightRooms.save(sampleRoom({ title: "Tight Budget" }));
+    for (let seq = 1; seq <= 5; seq += 1) {
+      await tightRooms.appendMessage(sampleMessage(tightRoom.roomId, seq));
+    }
+    const allTight = await tightRooms.readMessages(tightRoom.roomId);
+    expect(allTight.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
+    const pagedTight = await tightRooms.readMessages(tightRoom.roomId, { limit: 2 });
+    expect(pagedTight.messages.map((m) => m.seq)).toEqual([4, 5]);
+    expect(pagedTight.hasMore).toBe(true);
   });
 });

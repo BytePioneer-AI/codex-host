@@ -480,6 +480,10 @@ export class GroupLiveObserver {
           continue;
         }
 
+        if (!slot.suppressGrace && slot.ref !== null) {
+          this.flushPendingOpenTextBeforeRetire(slot);
+        }
+
         if (this.shouldKeepGrace(slot)) {
           this.enterGracePeriod(slot);
           changed = true;
@@ -711,8 +715,18 @@ export class GroupLiveObserver {
       const change = window.change;
       slot.lastEventRevision = revision;
       switch (change.kind) {
-        case "prepend":
-          return "noop";
+        case "prepend": {
+          // If the window already includes the latest turn's start, prepending older history
+          // cannot change the latest turn. Otherwise the window started mid-turn and prepending
+          // may supply the missing `turn/start`, so rehydrate from the full window.
+          if (slot.tracker.getLatestTurn() !== null) {
+            return "noop";
+          }
+          const entries = readEventEntries(slot.ref);
+          if (entries === null) return "detached";
+          slot.tracker.resetFromEntries(entries);
+          return "replace";
+        }
         case "append": {
           let highest: LiveTrackerApplyKind = "noop";
           for (const entry of change.entries) {
@@ -882,6 +896,21 @@ export class GroupLiveObserver {
     }
 
     // Latest turn in entries is closed (`turn/end` seen) and no pending interaction.
+    // Preserve any streaming text received during the throttle cooldown before `turn/end`
+    // cleared the tracker's open-turn buffers.
+    if (turnInfo !== null && turnInfo.closed && slot.hasSeenOpenTurn) {
+      const closedSnap = slot.tracker.getClosedTurnStreamingSnapshot();
+      if (closedSnap !== null && closedSnap.turnKey === slot.lastObservedTurnKey) {
+        slot.lastOpenActivity = {
+          phase: "streaming",
+          startedAtMs:
+            closedSnap.startedAtMs ?? slot.lastOpenActivity?.startedAtMs ?? slot.firstObservedAtMs,
+          streamingText: closedSnap.streamingText,
+          turnClosed: false,
+        };
+      }
+    }
+
     if (
       slot.hasSeenOpenTurn &&
       slot.lastOpenActivity?.phase === "streaming" &&
@@ -910,6 +939,36 @@ export class GroupLiveObserver {
 
     this.removeSlot(slot.memberId);
     return true;
+  }
+
+  private flushPendingOpenTextBeforeRetire(slot: TrackedMemberSlot): void {
+    const attached = this.syncSlotTracker(slot) !== "detached";
+    slot.dirtyDelta = false;
+    if (!attached) return;
+    const turnInfo = slot.tracker.getLatestTurn();
+    if (turnInfo === null) return;
+    if (slot.settledTurnKey !== null && turnInfo.turnKey === slot.settledTurnKey) return;
+    if (!turnInfo.closed) {
+      const derived = slot.tracker.derive(undefined, slot.firstObservedAtMs);
+      if (derived !== null && derived.phase === "streaming") {
+        slot.lastObservedTurnKey = turnInfo.turnKey;
+        slot.hasSeenOpenTurn = true;
+        slot.lastOpenActivity = derived;
+      }
+      return;
+    }
+    if (slot.hasSeenOpenTurn) {
+      const closedSnap = slot.tracker.getClosedTurnStreamingSnapshot();
+      if (closedSnap !== null && closedSnap.turnKey === slot.lastObservedTurnKey) {
+        slot.lastOpenActivity = {
+          phase: "streaming",
+          startedAtMs:
+            closedSnap.startedAtMs ?? slot.lastOpenActivity?.startedAtMs ?? slot.firstObservedAtMs,
+          streamingText: closedSnap.streamingText,
+          turnClosed: false,
+        };
+      }
+    }
   }
 
   private shouldKeepGrace(slot: TrackedMemberSlot): boolean {

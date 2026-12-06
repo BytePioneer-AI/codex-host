@@ -128,6 +128,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const stickToBottomRef = useRef(true);
+  const pendingLiveScrollRef = useRef(false);
   const reportedFollowingTailRef = useRef(true);
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
@@ -432,18 +433,27 @@ export const GroupTimeline = memo(function GroupTimeline({
         lastFirstSeqRef.current = 0;
         lastSeqRef.current = 0;
         headAnchorRef.current = null;
+        if (pendingLiveScrollRef.current) {
+          pendingLiveScrollRef.current = false;
+          if (stickToBottomRef.current) {
+            el.scrollTop = el.scrollHeight;
+          }
+        }
         return;
       }
       hydratedRoomRef.current = room.roomId;
+      pendingLiveScrollRef.current = false;
       const saved = groupStore.getScrollState(room.roomId);
       if (saved !== undefined && !saved.followingTail) {
         const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
         el.scrollTop = Math.min(saved.scrollTop, maxTop);
         stickToBottomRef.current = false;
+        groupStore.setFollowingTail(room.roomId, false);
         reportFollowingTail(false);
       } else {
         el.scrollTop = el.scrollHeight;
         stickToBottomRef.current = true;
+        groupStore.setFollowingTail(room.roomId, true);
         reportFollowingTail(true);
       }
       lastFirstSeqRef.current = firstSeq;
@@ -472,7 +482,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
       el.scrollTop = el.scrollHeight;
       stickToBottomRef.current = true;
+      groupStore.setFollowingTail(room.roomId, true);
       reportFollowingTail(true);
+    } else if (pendingLiveScrollRef.current) {
+      pendingLiveScrollRef.current = false;
+      if (stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
     }
 
     lastFirstSeqRef.current = firstSeq;
@@ -486,6 +502,9 @@ export const GroupTimeline = memo(function GroupTimeline({
     const followingTail =
       el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
     stickToBottomRef.current = followingTail;
+    if (hydratedRoomRef.current === room.roomId) {
+      groupStore.setFollowingTail(room.roomId, followingTail);
+    }
     reportFollowingTail(followingTail);
     if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
       const roomId = room.roomId;
@@ -638,6 +657,7 @@ export const GroupTimeline = memo(function GroupTimeline({
             onOpenContextMenu={setLinkMenu}
             scrollRef={scrollRef}
             stickToBottomRef={stickToBottomRef}
+            pendingLiveScrollRef={pendingLiveScrollRef}
             t={t}
           />
         </div>

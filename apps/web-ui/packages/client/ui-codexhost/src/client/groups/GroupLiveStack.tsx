@@ -78,6 +78,7 @@ export interface GroupLiveStackProps {
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly stickToBottomRef: MutableRefObject<boolean>;
+  readonly pendingLiveScrollRef?: MutableRefObject<boolean>;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -105,6 +106,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   onOpenContextMenu,
   scrollRef,
   stickToBottomRef,
+  pendingLiveScrollRef,
   t,
 }: GroupLiveStackProps): ReactNode {
   const subscribe = useCallback(
@@ -143,11 +145,18 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     .join("|");
 
   // Follow live progress rows and streaming text only while the reader is already at the tail.
+  // On initial mount, a child layout effect can run before the ancestor scroll container ref
+  // attaches; flag `pendingLiveScrollRef` so GroupTimeline completes the scroll in the same layout pass.
   useLayoutEffect(() => {
+    if (liveEntries.length === 0 || !stickToBottomRef.current) return;
     const el = scrollRef.current;
-    if (!el || liveEntries.length === 0 || !stickToBottomRef.current) return;
+    if (!el) {
+      if (pendingLiveScrollRef !== undefined) pendingLiveScrollRef.current = true;
+      return;
+    }
+    if (pendingLiveScrollRef !== undefined) pendingLiveScrollRef.current = false;
     el.scrollTop = el.scrollHeight;
-  }, [liveEntries.length, liveTailSignature, scrollRef, stickToBottomRef]);
+  }, [liveEntries.length, liveTailSignature, scrollRef, stickToBottomRef, pendingLiveScrollRef]);
 
   if (liveEntries.length === 0) return null;
 
@@ -214,7 +223,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                 <div className={clsx(css.agentBody, css.streamingBody)}>
                   <AgentMessageMarkdown
                     content={activity.streamingText}
-                    streaming
+                    streaming={!inGracePeriod}
                     defaultCwd={defaultCwd}
                     isRemoteRoom={isRemoteRoom}
                     remoteFilePreview={remoteFilePreview}

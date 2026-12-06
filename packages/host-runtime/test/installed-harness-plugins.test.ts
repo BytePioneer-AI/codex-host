@@ -32,6 +32,7 @@ const classes = {
   devin: "DevinAdapter",
   doubao: "DoubaoAdapter",
   hermes: "HermesAdapter",
+  "minimax-code": "MiniMaxCodeAdapter",
   qoder: "QoderAdapter",
   "qoder-cn": "QoderAdapter",
   zcode: "ZcodeAdapter",

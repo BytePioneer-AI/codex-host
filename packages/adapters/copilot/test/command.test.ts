@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveCopilotExecutable } from "../src/command.js";
+import { CopilotLaunchError, resolveCopilotExecutable } from "../src/command.js";
 import path from "node:path";
 
 describe("Copilot public executable discovery", () => {
@@ -96,5 +96,83 @@ describe("Copilot public executable discovery", () => {
         { isExecutable: () => true },
       ),
     ).toThrow(/command shim/);
+  });
+
+  it("skips VS Code copilot-shim on PATH and falls back to a real Copilot binary", () => {
+    const vsCodeShim = "C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim\\copilot.exe";
+    const wingetBinary =
+      "C:\\Users\\Test User\\AppData\\Local\\Microsoft\\WinGet\\Links\\copilot.exe";
+    expect(
+      resolveCopilotExecutable(
+        {
+          platform: "win32",
+          environment: {
+            PATH: "C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim",
+            LOCALAPPDATA: "C:\\Users\\Test User\\AppData\\Local",
+          },
+        },
+        {
+          isExecutable: (candidate) => candidate === vsCodeShim || candidate === wingetBinary,
+          subdirectories: () => [],
+        },
+      ),
+    ).toBe(wingetBinary);
+  });
+
+  it("throws notInstalled when only VS Code copilot-shim is on PATH", () => {
+    const vsCodeShim = "C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim\\copilot.exe";
+    let thrown: unknown;
+    try {
+      resolveCopilotExecutable(
+        {
+          platform: "win32",
+          environment: {
+            PATH: "C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim",
+          },
+        },
+        {
+          isExecutable: (candidate) => candidate === vsCodeShim,
+          subdirectories: () => [],
+        },
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(CopilotLaunchError);
+    expect(thrown).toMatchObject({ code: "notInstalled" });
+  });
+
+  it.each([
+    {
+      label: "input.command",
+      input: {
+        platform: "win32" as const,
+        command: "C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim\\copilot.exe",
+        environment: { LOCALAPPDATA: "C:\\Users\\Test User\\AppData\\Local" },
+      },
+    },
+    {
+      label: "CODEXHOST_COPILOT_COMMAND",
+      input: {
+        platform: "win32" as const,
+        environment: {
+          CODEXHOST_COPILOT_COMMAND:
+            "C:\\Users\\Test User\\AppData\\Local\\Programs\\Microsoft VS Code Insiders\\bin\\copilot-shim\\copilot.exe",
+          LOCALAPPDATA: "C:\\Users\\Test User\\AppData\\Local",
+        },
+      },
+    },
+  ])("throws notInstalled when $label explicitly points to VS Code copilot-shim", ({ input }) => {
+    let thrown: unknown;
+    try {
+      resolveCopilotExecutable(input, {
+        isExecutable: () => true,
+        subdirectories: () => [],
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(CopilotLaunchError);
+    expect(thrown).toMatchObject({ code: "notInstalled" });
   });
 });

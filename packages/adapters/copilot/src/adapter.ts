@@ -59,7 +59,10 @@ export class CopilotAdapter implements HarnessAdapter {
   readonly harnessId = copilotId;
   private readonly sessions = new Map<string, CopilotHarnessSession>();
   private readonly clients = new Set<CopilotClient>();
-  private readonly inspections = new Map<string, Extract<HarnessInspection, { status: "ready" }>>();
+  private readonly inspections = new Map<
+    string,
+    Extract<HarnessInspection, { status: "ready" | "notInstalled" }>
+  >();
   private readonly inspectionsInFlight = new Map<string, Promise<HarnessInspection>>();
   private readonly inspectionTasks = new Set<Promise<HarnessInspection>>();
   private closed = false;
@@ -98,7 +101,7 @@ export class CopilotAdapter implements HarnessAdapter {
     const inspection = this.inspectCwd(cwd).then((result) => {
       if (
         !this.closed &&
-        result.status === "ready" &&
+        (result.status === "ready" || result.status === "notInstalled") &&
         this.inspectionsInFlight.get(cwd) === inspection
       )
         this.inspections.set(cwd, result);

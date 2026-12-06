@@ -170,9 +170,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     }
     if (
       (reading.pendingRestoreMode === "all" && !current.tailHydrating) ||
-      (reading.pendingRestoreMode === "end" && tailBatchAppended)
+      (reading.pendingRestoreMode === "end" && (tailBatchAppended || current.tailEndIndex === null))
     ) {
-      if (tailPrependPreservingRef.current && !current.loadingOlder) {
+      if ((tailPrependPreservingRef.current || historyPrepended) && !current.loadingOlder) {
         tailPrependPreservingRef.current = false;
         viewport.stopPreserving();
       }

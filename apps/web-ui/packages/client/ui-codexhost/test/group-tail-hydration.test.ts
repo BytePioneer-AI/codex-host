@@ -321,6 +321,119 @@ describe("useGroupTailHydration", () => {
       expect(scroller.scrollTop).toBe(4000);
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
       expect(onFollowingTailChange).toHaveBeenCalledWith(true);
+
+      // Switching to a second mid-history room: a new user message followed by an agent message
+      // arriving while the tail slice is still unmounted must still scroll to bottom once tail hydrates.
+      const room2: GroupRoom = { ...room, roomId: "room-2" };
+      store.store.update((draft) => {
+        draft.rooms = [room, room2];
+      });
+      store.saveScrollState("room-2", {
+        scrollTop: 500,
+        followingTail: false,
+        anchorSeq: 50,
+        anchorOffsetTop: 20,
+      });
+      const room2Messages = makeMessages(100).map((m) => ({ ...m, roomId: "room-2" }));
+      onFollowingTailChange.mockClear();
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: room2,
+            messages: room2Messages,
+            hasMore: false,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier: () => {},
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+      expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+      onFollowingTailChange.mockClear();
+      scroller.scrollTop = 500;
+
+      // While tail is still hydrating, user posts seq=101 and then agent replies seq=102.
+      const room2WithUser: GroupMessage[] = [
+        ...room2Messages,
+        {
+          roomId: "room-2",
+          seq: 101,
+          messageId: "room-2-msg-101",
+          senderType: "user",
+          content: "User message during mid-history hydration",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:00.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: room2,
+            messages: room2WithUser,
+            hasMore: false,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier: () => {},
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+      const room2WithAgent: GroupMessage[] = [
+        ...room2WithUser,
+        {
+          roomId: "room-2",
+          seq: 102,
+          messageId: "room-2-msg-102",
+          senderType: "agent",
+          senderMemberId: "m-1",
+          senderName: "Agent",
+          content: "Agent reply arriving before tail hydrates",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:05.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: room2,
+            messages: room2WithAgent,
+            hasMore: false,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier: () => {},
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+
+      guard = 0;
+      while (rafQueue.size > 0 && guard < 30) {
+        guard += 1;
+        const [id, cb] = [...rafQueue.entries()][0]!;
+        rafQueue.delete(id);
+        await act(async () => {
+          cb(guard * 16);
+        });
+      }
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(102);
+      expect(scroller.scrollTop).toBe(4000);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(onFollowingTailChange).toHaveBeenCalledWith(true);
     } finally {
       store.dispose();
       await act(async () => {

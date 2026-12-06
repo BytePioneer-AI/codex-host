@@ -152,6 +152,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   const stickToBottomRef = useRef(!hasSavedNonTailScroll);
   const pendingLiveScrollRef = useRef(false);
+  const pendingUserScrollRef = useRef(false);
   const reportedFollowingTailRef = useRef<boolean | null>(null);
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
@@ -492,6 +493,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       if (visibleMessages.length === 0) {
         lastFirstSeqRef.current = 0;
         lastFullSeqRef.current = fullLatestSeq;
+        pendingUserScrollRef.current = false;
         headAnchorRef.current = null;
         syncFollowingTailAttr(stickToBottomRef.current);
         if (pendingLiveScrollRef.current) {
@@ -504,6 +506,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
       hydratedRoomRef.current = room.roomId;
       pendingLiveScrollRef.current = false;
+      pendingUserScrollRef.current = false;
       reportedFollowingTailRef.current = null;
       const saved = groupStore.getScrollState(room.roomId);
       if (saved !== undefined && !saved.followingTail) {
@@ -544,14 +547,25 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     const prependedOlder =
       firstSeq > 0 && lastFirstSeqRef.current > 0 && firstSeq < lastFirstSeqRef.current;
-    const appendedNew = fullLatestSeq > lastFullSeqRef.current;
-    const appendedUserAtTail =
-      appendedNew && fullLatestMessage?.senderType === "user" && tailEndIndexRef.current === null;
+    const prevFullSeq = lastFullSeqRef.current;
+    const appendedNew = fullLatestSeq > prevFullSeq;
+    if (appendedNew) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const msg = messages[i]!;
+        if (msg.seq <= prevFullSeq) break;
+        if (msg.senderType === "user") {
+          pendingUserScrollRef.current = true;
+          break;
+        }
+      }
+    }
+    const shouldScrollToUserTail = pendingUserScrollRef.current && tailEndIndexRef.current === null;
 
     if (prependedOlder) {
-      if (stickToBottomRef.current || appendedUserAtTail) {
+      if (stickToBottomRef.current || shouldScrollToUserTail) {
         el.scrollTop = el.scrollHeight;
         lastScrollTopRef.current = el.scrollTop;
+        pendingUserScrollRef.current = false;
         stickToBottomRef.current = true;
         syncFollowingTailAttr(true);
         groupStore.setFollowingTail(room.roomId, true);
@@ -576,12 +590,12 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
       headAnchorRef.current = null;
     } else if (
-      appendedNew &&
-      tailEndIndexRef.current === null &&
-      (stickToBottomRef.current || fullLatestMessage?.senderType === "user")
+      shouldScrollToUserTail ||
+      (appendedNew && tailEndIndexRef.current === null && stickToBottomRef.current)
     ) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
+      pendingUserScrollRef.current = false;
       stickToBottomRef.current = true;
       syncFollowingTailAttr(true);
       groupStore.setFollowingTail(room.roomId, true);
@@ -595,15 +609,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
 
     lastFirstSeqRef.current = firstSeq;
-    // Defer advancing lastFullSeqRef only if a brand-new user message arrived while the tail slice
-    // is not yet mounted, so once the tail hydrates it still scrolls down to that new user message.
-    if (!(
-      appendedNew &&
-      fullLatestMessage?.senderType === "user" &&
-      tailEndIndexRef.current !== null
-    )) {
-      lastFullSeqRef.current = fullLatestSeq;
-    }
+    lastFullSeqRef.current = fullLatestSeq;
   }, [
     room.roomId,
     messages,

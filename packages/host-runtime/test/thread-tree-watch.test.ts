@@ -552,7 +552,9 @@ it("stops a failed batch, backs off while native Codex is down, and recovers onc
     waiting: () => false,
     readOfficial: async (id) => {
       requests.push(id);
-      if (id === "gone") return { error: { code: -32600, message: "no rollout found" } };
+      if (id === "gone") {
+        return { error: { code: -32600, message: "no rollout found for thread id gone" } };
+      }
       if (!available) throw new Error("native Codex is unavailable");
       return { result: { thread: { id, name: `${id} title`, status: { type: "idle" } } } };
     },
@@ -860,7 +862,7 @@ it("remaps attached external and official Side Chat delegations only for Desktop
         },
       };
     }
-    return { error: { code: -32600, message: `Missing official thread ${id}` } };
+    return { error: { code: -32600, message: `Thread not found: ${id}` } };
   });
   const watch = new ThreadTreeWatch({
     codexHome: path.resolve("fixture-codex-home"),
@@ -1150,7 +1152,7 @@ it("does not confirm an official Side Chat source from a shared placeholder", as
   }
 });
 
-it.each(["timeout", "unwatch", "batch limit", "busy slots"])(
+it.each(["timeout", "RPC error", "unwatch", "batch limit", "busy slots"])(
   "handles unresolved Side Chat sources across Desktop watch scans (%s)",
   async (scenario) => {
     vi.useFakeTimers();
@@ -1165,6 +1167,9 @@ it.each(["timeout", "unwatch", "batch limit", "busy slots"])(
     const readOfficial = vi.fn(async (id: string): Promise<JsonObject> => {
       if (id === "side") return { result: { thread: { id, attachedToThreadId: "main" } } };
       if (id === "main") {
+        if (!available && scenario === "RPC error") {
+          return { error: { code: -32603, message: "Internal error" } };
+        }
         if (!available) throw new Error("Official thread/read timed out");
         return { result: { thread: { id, status: { type: "notLoaded" } } } };
       }
@@ -1195,7 +1200,7 @@ it.each(["timeout", "unwatch", "batch limit", "busy slots"])(
       }
       parents = { ...parents, ...(scenario === "batch limit" ? missing(31) : {}), ...side };
       treeChanged();
-      if (scenario === "timeout" || scenario === "unwatch") {
+      if (scenario === "timeout" || scenario === "RPC error" || scenario === "unwatch") {
         await vi.advanceTimersByTimeAsync(750);
         expect(readOfficial).toHaveBeenCalledWith("main");
         readOfficial.mockClear();
@@ -1206,7 +1211,9 @@ it.each(["timeout", "unwatch", "batch limit", "busy slots"])(
         releaseSlots.resolve();
       }
       available = true;
-      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.advanceTimersByTimeAsync(4_000);
+      if (scenario === "RPC error") expect(readOfficial).not.toHaveBeenCalledWith("main");
+      await vi.advanceTimersByTimeAsync(2_000);
       if (scenario === "unwatch") {
         expect(readOfficial).not.toHaveBeenCalled();
       } else {

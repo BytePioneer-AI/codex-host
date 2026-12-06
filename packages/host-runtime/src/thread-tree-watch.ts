@@ -18,6 +18,7 @@ import {
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
 import type { ExternalThreadRepository } from "./external-thread-repository.js";
+import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { object, rpcId } from "./shared-thread-peer.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
@@ -763,31 +764,27 @@ export class ThreadTreeWatch {
             if (!id) break;
             if (this.#read.has(id)) continue;
             this.#read.add(id);
-            const thread = await this.options.readOfficial(id).then(
-              (reply) =>
-                object(reply.result) && object(reply.result.thread) ? reply.result.thread : null,
-              () => {
-                // A failed request is retried by a later read; a reply without the Thread is not.
-                // A read from a retired generation leaves the current generation alone.
-                if (generation !== this.#officialGeneration) return null;
-                this.#read.delete(id);
-                // The request itself failed (native Codex unreachable or timed out): start a
-                // cooldown, which stops every batch from sending new requests until it ends.
-                if (!failed) {
-                  failed = true;
-                  this.#officialFailures += 1;
-                  this.#officialRetryAt =
-                    Date.now() +
-                    Math.min(
-                      OFFICIAL_RETRY_MAX_MS,
-                      OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
-                    );
-                  this.#scheduleOfficialRetry();
-                }
-                return null;
-              },
-            );
-            if (thread?.id !== id) continue;
+            const reply = await this.options.readOfficial(id).catch(() => null);
+            if (generation !== this.#officialGeneration || this.#closed) break;
+            const error = reply?.error;
+            if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
+              // Transport failures and transient JSON-RPC errors share the same cooldown.
+              this.#read.delete(id);
+              if (!failed) {
+                failed = true;
+                this.#officialFailures += 1;
+                this.#officialRetryAt =
+                  Date.now() +
+                  Math.min(
+                    OFFICIAL_RETRY_MAX_MS,
+                    OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
+                  );
+                this.#scheduleOfficialRetry();
+              }
+              continue;
+            }
+            const thread = object(reply.result) ? reply.result.thread : null;
+            if (!object(thread) || thread.id !== id) continue;
             await this.#recordOfficialRead(id, thread, generation, true);
           }
         } finally {

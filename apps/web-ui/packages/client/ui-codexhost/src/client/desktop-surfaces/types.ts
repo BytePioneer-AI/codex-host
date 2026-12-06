@@ -39,6 +39,15 @@ export interface DesktopGroupReturnTarget {
   readonly threadId: string;
 }
 
+export interface DesktopHarnessCatalogListener {
+  onRequest(request: Promise<readonly DesktopHarnessOption[]>): void;
+  onProgress(
+    request: Promise<readonly DesktopHarnessOption[]>,
+    items: readonly DesktopHarnessOption[],
+  ): void;
+  onReset(): void;
+}
+
 export interface DesktopSurfacesAdapter {
   readonly locale: string;
   readonly colorScheme: "light" | "dark";
@@ -50,7 +59,7 @@ export interface DesktopSurfacesAdapter {
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
   listThreads(): Promise<readonly DesktopThreadSummary[]>;
-  listHarnesses(): Promise<readonly DesktopHarnessOption[]>;
+  subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
   startRoleThread(roleSlug: string): Promise<void>;

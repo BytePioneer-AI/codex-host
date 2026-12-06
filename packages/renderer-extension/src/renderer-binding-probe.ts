@@ -4061,6 +4061,7 @@ export function installRendererBindingProbe(
     scheduleScan(relevant.some(mutationMayChangeComposerTarget));
   });
   const onHostRouteChange = (): void => {
+    desktopSurfaces?.syncHarnessCatalogClient();
     // Reapply each draft's selection after its native connection changes.
     // Do this before rebinding Hosts: an old local draft is not a remote choice.
     for (const mounted of mountedByComposer.values()) {
@@ -4100,6 +4101,7 @@ export function installRendererBindingProbe(
     }
   };
   const onAdapterStatus = () => {
+    desktopSurfaces?.syncHarnessCatalogClient();
     publishConnectionStatus();
     if (shouldRefreshCodexAccountsForAdapterState(adapterStatus.state)) {
       reconcileHarnessAvailabilityHost();

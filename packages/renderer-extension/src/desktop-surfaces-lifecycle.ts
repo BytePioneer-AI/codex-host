@@ -63,6 +63,15 @@ interface DesktopHarnessItem {
   models?: DesktopHarnessModelItem[] | undefined;
 }
 
+interface DesktopHarnessCatalogListener {
+  onRequest(request: Promise<readonly DesktopHarnessItem[]>): void;
+  onProgress(
+    request: Promise<readonly DesktopHarnessItem[]>,
+    items: readonly DesktopHarnessItem[],
+  ): void;
+  onReset(): void;
+}
+
 interface DesktopSurfacesAdapter {
   readonly locale: string;
   readonly colorScheme: "light" | "dark";
@@ -82,7 +91,7 @@ interface DesktopSurfacesAdapter {
       readonly running: boolean;
     }[]
   >;
-  listHarnesses(): Promise<readonly DesktopHarnessItem[]>;
+  subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
   startRoleThread(roleSlug: string): Promise<void>;
@@ -130,6 +139,7 @@ export interface DesktopSurfacesLifecycleControl {
   close(): void;
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
+  syncHarnessCatalogClient(): void;
   dispose(): void;
 }
 
@@ -329,6 +339,7 @@ export function installDesktopSurfacesLifecycle(
       close: () => {},
       setLocale: () => {},
       refresh: () => false,
+      syncHarnessCatalogClient: () => {},
       dispose: () => {},
     };
   }
@@ -607,6 +618,9 @@ export function installDesktopSurfacesLifecycle(
     return work;
   };
 
+  const HARNESS_CATALOG_CACHE_TTL_MS = 60_000;
+  const HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS = 10_000;
+
   let cachedHarnesses: {
     readonly client: RendererModelClient;
     readonly items: DesktopHarnessItem[];
@@ -615,6 +629,7 @@ export function installDesktopSurfacesLifecycle(
   let inFlightHarnesses: {
     readonly client: RendererModelClient;
     readonly promise: Promise<DesktopHarnessItem[]>;
+    progress?: readonly DesktopHarnessItem[];
   } | null = null;
 
   const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
@@ -632,28 +647,38 @@ export function installDesktopSurfacesLifecycle(
       );
     });
 
-  const listHarnesses = async (): Promise<DesktopHarnessItem[]> => {
-    const client = options.getClient();
-    const codexFallback: DesktopHarnessItem = {
-      id: "codex",
-      name: "Codex",
-      installed: true,
-    };
-    if (!client) return [codexFallback];
+  const listHarnesses = (client: RendererModelClient): Promise<DesktopHarnessItem[]> => {
     if (
       cachedHarnesses &&
       cachedHarnesses.client === client &&
       Date.now() < cachedHarnesses.expiresAt
     ) {
-      return cachedHarnesses.items;
+      return Promise.resolve(cachedHarnesses.items);
     }
     if (inFlightHarnesses && inFlightHarnesses.client === client) {
       return inFlightHarnesses.promise;
     }
 
-    const work = (async (): Promise<DesktopHarnessItem[]> => {
-      const codexEntry: DesktopHarnessItem = { ...codexFallback };
+    const codexEntry: DesktopHarnessItem = { id: "codex", name: "Codex", installed: true };
+    const sameClientCache = cachedHarnesses?.client === client ? cachedHarnesses.items : null;
+    let hasFailure = false;
+    let pluginListFailed = false;
+
+    const work: Promise<DesktopHarnessItem[]> = (async () => {
       const out: DesktopHarnessItem[] = [codexEntry];
+      const reported = new Map(sameClientCache?.map((item) => [item.id, item]) ?? []);
+      let pluginIds = [...reported.keys()].filter((id) => id !== "codex");
+      const publishProgress = (entry: DesktopHarnessItem): void => {
+        const active = inFlightHarnesses;
+        if (active?.promise !== work || harnessCatalogClient !== client) return;
+        reported.set(entry.id, entry);
+        const items = [
+          reported.get("codex") ?? codexEntry,
+          ...pluginIds.map((id) => reported.get(id)).filter((item) => item !== undefined),
+        ];
+        active.progress = items;
+        for (const listener of [...harnessCatalogListeners]) listener.onProgress(work, items);
+      };
 
       const loadCodexModels = async (): Promise<void> => {
         if (!client.sendDesktopSurfaceRequest) return;
@@ -662,7 +687,7 @@ export function installDesktopSurfacesLifecycle(
             client.sendDesktopSurfaceRequest<{
               data?: readonly Record<string, unknown>[];
             }>("model/list", {}),
-            3_000,
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
           );
           const rows = Array.isArray(raw?.data) ? raw.data : [];
           const models: DesktopHarnessModelItem[] = [];
@@ -714,19 +739,26 @@ export function installDesktopSurfacesLifecycle(
               ...(thinkingOptions.length > 0 ? { supportsThinking: true, thinkingOptions } : {}),
             });
           }
-          if (models.length > 0) codexEntry.models = models;
+          if (models.length > 0) {
+            codexEntry.models = models;
+            publishProgress(codexEntry);
+          }
         } catch {
-          // Keep Codex entry even when model/list is unavailable.
+          hasFailure = true;
         }
       };
 
       const loadPluginHarnesses = async (): Promise<void> => {
         if (!client.listHarnessPlugins) return;
         try {
-          const plugins = await withTimeout(client.listHarnessPlugins(), 3_000);
+          const plugins = await withTimeout(
+            client.listHarnessPlugins(),
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
+          );
           const descriptors = plugins.plugins.filter(
             (plugin) => plugin.kind !== "usage" && plugin.id !== "codex",
           );
+          pluginIds = descriptors.map(({ id }) => id);
           const inspected = await Promise.all(
             descriptors.map(async (plugin): Promise<DesktopHarnessItem> => {
               const iconDataUrl =
@@ -740,9 +772,11 @@ export function installDesktopSurfacesLifecycle(
                 ...(iconDataUrl !== undefined ? { iconDataUrl } : {}),
               };
               try {
-                const inspection = await withTimeout(
-                  client.inspectHarness({ harnessId: plugin.id }),
-                  3_000,
+                // Bulk catalog inspection uses background priority so it does not compete with
+                // native Thread/Composer interactive RPC slots.
+                const inspection = await client.inspectHarness(
+                  { harnessId: plugin.id },
+                  { priority: "background" },
                 );
                 if (inspection.status === "ready") {
                   entry.installed = true;
@@ -777,28 +811,88 @@ export function installDesktopSurfacesLifecycle(
                         : {}),
                     };
                   });
+                } else if (inspection.status === "error" && inspection.error.retryable !== false) {
+                  hasFailure = true;
                 }
-              } catch {
-                // Treat timed-out or failed plugin inspections as unavailable so slow CLIs don't block the UI.
+              } catch (error) {
+                hasFailure = true;
+                console.warn("codexhost Desktop Harness inspection failed", {
+                  harnessId: plugin.id,
+                  error: error instanceof Error ? error.name : "UnknownError",
+                });
               }
+              if (entry.installed) publishProgress(entry);
               return entry;
             }),
           );
           out.push(...inspected);
         } catch {
-          // Keep Codex fallback when plugin listing is temporarily unavailable.
+          hasFailure = true;
+          pluginListFailed = true;
         }
       };
 
       await Promise.all([loadCodexModels(), loadPluginHarnesses()]);
-      cachedHarnesses = { client, items: out, expiresAt: Date.now() + 60_000 };
       return out;
-    })().finally(() => {
-      if (inFlightHarnesses?.client === client) inFlightHarnesses = null;
-    });
+    })()
+      .then((items) => {
+        if (inFlightHarnesses?.promise === work && harnessCatalogClient === client) {
+          if (!hasFailure) {
+            cachedHarnesses = {
+              client,
+              items,
+              expiresAt: Date.now() + HARNESS_CATALOG_CACHE_TTL_MS,
+            };
+          } else if (cachedHarnesses?.client === client) {
+            cachedHarnesses = {
+              client,
+              items: pluginListFailed ? cachedHarnesses.items : items,
+              expiresAt: 0,
+            };
+          } else if (!pluginListFailed) {
+            cachedHarnesses = { client, items, expiresAt: 0 };
+          }
+        }
+        return items;
+      })
+      .finally(() => {
+        if (inFlightHarnesses?.promise === work) inFlightHarnesses = null;
+      });
 
-    inFlightHarnesses = { client, promise: work };
+    inFlightHarnesses = {
+      client,
+      promise: work,
+      progress: sameClientCache ?? [codexEntry],
+    };
     return work;
+  };
+
+  const harnessCatalogListeners = new Set<DesktopHarnessCatalogListener>();
+  let harnessCatalogClient: RendererModelClient | null = null;
+  const notifyHarnessCatalogListener = (
+    listener: DesktopHarnessCatalogListener,
+    request: Promise<readonly DesktopHarnessItem[]>,
+  ): void => {
+    listener.onRequest(request);
+    const active = inFlightHarnesses;
+    if (active?.promise === request && active.progress) {
+      listener.onProgress(request, active.progress);
+    }
+  };
+  const syncHarnessCatalogClient = (client = options.getClient()): void => {
+    if (client === harnessCatalogClient) return;
+    harnessCatalogClient = client;
+    if (cachedHarnesses && cachedHarnesses.client !== client) cachedHarnesses = null;
+    if (inFlightHarnesses && inFlightHarnesses.client !== client) inFlightHarnesses = null;
+    if (harnessCatalogListeners.size === 0) return;
+    if (!client) {
+      for (const listener of [...harnessCatalogListeners]) listener.onReset();
+      return;
+    }
+    const request = listHarnesses(client);
+    for (const listener of [...harnessCatalogListeners]) {
+      notifyHarnessCatalogListener(listener, request);
+    }
   };
 
   const resolveDefaultCwd = async (): Promise<string | undefined> => {
@@ -835,9 +929,8 @@ export function installDesktopSurfacesLifecycle(
   let subscribedGroupsClient: RendererModelClient | null = null;
   let unsubscribeGroupsClient: (() => void) | null = null;
 
-  const syncGroupsClientSubscription = (): void => {
+  const syncGroupsClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
-    const client = options.getClient();
     if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
@@ -901,7 +994,20 @@ export function installDesktopSurfacesLifecycle(
       };
     },
     listThreads,
-    listHarnesses,
+    subscribeHarnessCatalog(listener) {
+      const client = options.getClient();
+      syncHarnessCatalogClient(client);
+      harnessCatalogListeners.add(listener);
+      if (!client) {
+        listener.onReset();
+      } else {
+        const request = listHarnesses(client);
+        notifyHarnessCatalogListener(listener, request);
+      }
+      return () => {
+        harnessCatalogListeners.delete(listener);
+      };
+    },
     getWorkspaceRoots: () => options.getWorkspaceRoots(),
     async openNativeThread(threadId, target) {
       close();
@@ -1017,7 +1123,9 @@ export function installDesktopSurfacesLifecycle(
       mountedAny = true;
     }
     ensureSidebarGroupsMounted();
-    syncGroupsClientSubscription();
+    const client = options.getClient();
+    syncGroupsClientSubscription(client);
+    syncHarnessCatalogClient(client);
     if (hostContainer) syncHostBounds();
     updateSelectionState();
     return mountedAny || Boolean(sidebarHost?.isConnected);
@@ -1041,6 +1149,7 @@ export function installDesktopSurfacesLifecycle(
       for (const listener of [...localeListeners]) listener(locale);
     },
     refresh,
+    syncHarnessCatalogClient,
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -1063,6 +1172,10 @@ export function installDesktopSurfacesLifecycle(
       schemeListeners.clear();
       showGroupsListeners.clear();
       groupChangeListeners.clear();
+      harnessCatalogListeners.clear();
+      harnessCatalogClient = null;
+      cachedHarnesses = null;
+      inFlightHarnesses = null;
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;

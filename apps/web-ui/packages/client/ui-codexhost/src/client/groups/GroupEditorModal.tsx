@@ -909,35 +909,47 @@ export function GroupEditorModal({
             />
           </div>
 
-          <div className={css.leaderModeBar}>
-            <label className={css.leaderModeToggle}>
-              <input
-                type="checkbox"
-                className={css.leaderCheckbox}
-                data-group-leader-checkbox=""
-                checked={leaderModeEnabled}
-                disabled={submitting}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setLeaderModeEnabled(checked);
-                  if (!checked) setLeaderDraftKey(null);
-                }}
-              />
-              <span className={css.leaderModeCopy}>
+          <div
+            className={clsx(css.leaderModeBar, leaderModeEnabled && css.leaderModeBarActive)}
+            data-group-leader-bar=""
+          >
+            <div className={css.leaderModeCopy}>
+              <div className={css.leaderModeTitleRow}>
                 <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
-                <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
+                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
+              </div>
+              <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
+            </div>
+            <div className={css.leaderModeControls}>
+              {leaderModeEnabled && (
+                <span
+                  className={clsx(
+                    css.leaderModeStatus,
+                    effectiveLeaderDraft === undefined && css.leaderModeStatusMuted,
+                  )}
+                  data-group-leader-current=""
+                >
+                  {effectiveLeaderDraft !== undefined
+                    ? t("editor.leaderCurrent", {
+                        name:
+                          effectiveLeaderDraft.displayName.trim() ||
+                          effectiveLeaderDraft.defaultName,
+                      })
+                    : t("editor.leaderPickHint")}
+                </span>
+              )}
+              <span data-group-leader-toggle="">
+                <Switch
+                  checked={leaderModeEnabled}
+                  label={t("editor.leaderMode")}
+                  disabled={submitting}
+                  onChange={(checked) => {
+                    setLeaderModeEnabled(checked);
+                    if (!checked) setLeaderDraftKey(null);
+                  }}
+                />
               </span>
-            </label>
-            {leaderModeEnabled && (
-              <span className={css.leaderModeStatus} data-group-leader-current="">
-                {effectiveLeaderDraft !== undefined
-                  ? t("editor.leaderCurrent", {
-                      name:
-                        effectiveLeaderDraft.displayName.trim() || effectiveLeaderDraft.defaultName,
-                    })
-                  : t("editor.leaderPickHint")}
-              </span>
-            )}
+            </div>
           </div>
         </div>
       )}

@@ -124,36 +124,37 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 8px 11px;
+  gap: 8px 14px;
+  padding: 9px 12px;
   border-radius: 10px;
   background: var(--ge-surface-soft);
   border: 1px solid var(--ge-hairline);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
-.leaderModeToggle {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 280px;
-  cursor: pointer;
-}
-
-.leaderCheckbox {
-  width: 14px;
-  height: 14px;
-  margin: 2px 0 0;
-  flex: none;
-  accent-color: var(--dsw-alias-state-business-primary);
-  cursor: pointer;
+.leaderModeBarActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, var(--ge-hairline));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 5%,
+    var(--ge-surface-soft)
+  );
 }
 
 .leaderModeCopy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
+  flex: 1 1 280px;
+}
+
+.leaderModeTitleRow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
 }
 
 .leaderModeTitle {
@@ -169,12 +170,19 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.leaderModeControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
 .leaderModeStatus {
   flex: none;
   max-width: 220px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
   color: var(--dsw-alias-state-business-primary);
   font-size: 11px;
   line-height: 17px;
@@ -182,6 +190,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.leaderModeStatusMuted {
+  background: var(--ge-pill-bg);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .field {

@@ -24,6 +24,7 @@ import {
   parseGroupMemoryMaxKbInput,
   resolveGroupEditorWorktreeState,
 } from "../src/client/groups/derive.ts";
+import { GroupComposer } from "../src/client/groups/GroupComposer.tsx";
 import { GroupSidebarSection } from "../src/client/groups/GroupSidebarSection.tsx";
 import {
   en as groupsEn,
@@ -1051,6 +1052,7 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
   });
 
   it("gates leader mode controls by local vs remote capability and keeps EN/ZH leader locales in sync", () => {
+    vi.stubGlobal("document", { body: {} });
     expect(canConfigureGroupLeaderMode({ remote: undefined })).toBe(true);
     expect(
       canConfigureGroupLeaderMode({
@@ -1073,8 +1075,16 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       "member.leaderBadge",
       "member.setLeader",
       "member.clearLeader",
+      "settings.section.routing",
+      "settings.section.room",
+      "settings.unmentioned.followsLeader",
+      "settings.unmentioned.followsLeaderHint",
+      "settings.allowAgentMentions.leader",
+      "settings.allowAgentMentions.leaderDesc",
+      "settings.allowAgentMentions.leaderOffCaution",
       "settings.leaderMode",
       "settings.leaderMode.off",
+      "settings.leaderMode.offHint",
       "settings.leaderMode.member",
       "settings.leaderMode.memberMuted",
       "settings.leaderMode.hint",
@@ -1085,6 +1095,44 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       expect(groupsEn[key].trim().length).toBeGreaterThan(0);
       expect(groupsZh[key].trim().length).toBeGreaterThan(0);
     }
+
+    const leaderRoom = makeRoom(
+      "room-leader-composer",
+      "Leader Room",
+      [
+        { memberId: "m-lead", threadId: "t-lead" },
+        { memberId: "m-peer", threadId: "t-peer" },
+      ],
+      { leaderMemberId: "m-lead" },
+    );
+    const t = createTranslator(groupsZh);
+    const withLeaderHtml = renderToStaticMarkup(
+      createElement(GroupComposer, {
+        room: leaderRoom,
+        leaderMemberId: "m-lead",
+        replyTarget: null,
+        onClearReply: () => {},
+        onSend: async () => {},
+        onChangePolicy: async () => {},
+        t: t as never,
+      }),
+    );
+    expect(withLeaderHtml).toContain('data-group-composer-leader-badge="m-lead"');
+    expect(withLeaderHtml).not.toContain('data-group-composer-leader-badge="m-peer"');
+    expect(withLeaderHtml).toContain("领队");
+
+    const clearedLeaderHtml = renderToStaticMarkup(
+      createElement(GroupComposer, {
+        room: leaderRoom,
+        leaderMemberId: null,
+        replyTarget: null,
+        onClearReply: () => {},
+        onSend: async () => {},
+        onChangePolicy: async () => {},
+        t: t as never,
+      }),
+    );
+    expect(clearedLeaderHtml).not.toContain("data-group-composer-leader-badge=");
   });
 });
 

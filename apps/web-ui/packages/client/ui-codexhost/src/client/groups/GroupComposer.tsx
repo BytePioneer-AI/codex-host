@@ -67,6 +67,7 @@ export interface GroupComposerSendPayload {
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
+  readonly leaderMemberId?: string | null | undefined;
   readonly replyTarget: GroupMessage | null;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
@@ -239,6 +240,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 
 export function GroupComposer({
   room,
+  leaderMemberId,
   replyTarget,
   runningCount = 0,
   stoppingAll = false,
@@ -248,6 +250,8 @@ export function GroupComposer({
   onChangePolicy,
   t,
 }: GroupComposerProps): ReactNode {
+  const effectiveLeaderMemberId =
+    leaderMemberId === undefined ? room.leaderMemberId : (leaderMemberId ?? undefined);
   const [draft, setDraft] = useState<MentionDraft>({ text: "", spans: [] });
   const text = draft.text;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -740,6 +744,9 @@ export function GroupComposer({
                     ? `${member.displayName} · ${t("member.status.muted")}`
                     : member.displayName}
                 </span>
+                {effectiveLeaderMemberId === member.memberId && (
+                  <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                )}
               </span>
             ),
           })),
@@ -816,6 +823,9 @@ export function GroupComposer({
                       <>
                         <MemberAvatar member={item.member} size={18} />
                         <span className={css.mentionName}>{item.member.displayName}</span>
+                        {effectiveLeaderMemberId === item.member.memberId && (
+                          <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                        )}
                       </>
                     ) : (
                       <>
@@ -851,18 +861,30 @@ export function GroupComposer({
                 <span>{allLabel}</span>
               </button>
               <span className={css.quickDivider} aria-hidden="true" />
-              {activeMembers.map((member) => (
-                <button
-                  key={member.memberId}
-                  type="button"
-                  className={css.quickChip}
-                  disabled={sending}
-                  onClick={() => insertMention(member.displayName, member.memberId)}
-                >
-                  <MemberAvatar member={member} size={16} />
-                  <span>{member.displayName}</span>
-                </button>
-              ))}
+              {activeMembers.map((member) => {
+                const isLeader = effectiveLeaderMemberId === member.memberId;
+                return (
+                  <button
+                    key={member.memberId}
+                    type="button"
+                    className={clsx(css.quickChip, isLeader && css.quickChipLeader)}
+                    disabled={sending}
+                    data-group-quick-member={member.memberId}
+                    onClick={() => insertMention(member.displayName, member.memberId)}
+                  >
+                    <MemberAvatar member={member} size={16} />
+                    <span>{member.displayName}</span>
+                    {isLeader && (
+                      <span
+                        className={css.leaderBadge}
+                        data-group-composer-leader-badge={member.memberId}
+                      >
+                        {t("member.leaderBadge")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

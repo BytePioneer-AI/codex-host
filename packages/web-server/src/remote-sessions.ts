@@ -917,6 +917,7 @@ export class RemoteSessions {
     readonly isDraft: boolean;
     readonly canonicalId?: string;
     readonly hostId?: string;
+    readonly projectId?: string;
   } {
     const draft = this.drafts.get(sessionId);
     if (!draft) return { isDraft: false };
@@ -924,6 +925,7 @@ export class RemoteSessions {
       isDraft: true,
       ...(draft.canonicalId !== undefined ? { canonicalId: draft.canonicalId } : {}),
       hostId: draft.target.hostId,
+      projectId: draft.projectId,
     };
   }
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {

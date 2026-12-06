@@ -181,11 +181,11 @@ export class TerminalView {
         let path = this.shellPath;
         if (path === undefined) {
           const shells = valueOf(await this.remote.shells(this.sessionId, this.lifetime.signal));
-          const previous = preferredShell();
+          const previous = preferredShell(this.sessionId);
           path = shells.find((shell) => shell.path === previous)?.path ?? shells[0]?.path;
         }
         if (this.stopped()) return;
-        if (path !== undefined) rememberShell(path);
+        if (path !== undefined) rememberShell(path, this.sessionId);
         await this.create(valueOf(environment), path);
       } else throw new TerminalViewError("missingTerminal");
     })()

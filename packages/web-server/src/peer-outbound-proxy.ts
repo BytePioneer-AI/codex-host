@@ -15,6 +15,7 @@ import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import { Readable, type Duplex } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { checkServerIdentity, connect as tlsConnect, type DetailedPeerCertificate } from "node:tls";
+import { WebSocket, type ClientOptions as WebSocketClientOptions } from "ws";
 import {
   assertAllowedPeerHost,
   PeerHostPolicyError,
@@ -1258,4 +1259,161 @@ export async function peerOutboundFetch(
     throw err;
   }
   return nodeFetchViaAdapter(target, init, route);
+}
+
+class ProxyHttpConnectAgent extends HttpAgent {
+  constructor(private readonly proxy: URL) {
+    super({ keepAlive: false, autoSelectFamilyAttemptTimeout: 2_000, proxyEnv: {} });
+  }
+
+  override createConnection(
+    options: ProxyConnectOptions,
+    callback?: (error: Error | null, socket: Duplex) => void,
+  ): undefined {
+    const connectSignal = options[CONNECT_SIGNAL];
+    if (connectSignal?.aborted) {
+      callback?.(toAbortError(connectSignal), undefined as unknown as Duplex);
+      return undefined;
+    }
+    const connectTimeoutMs = options[CONNECT_TIMEOUT] ?? CONNECT_TIMEOUT_MS;
+    const targetHost = String(options.hostname || options.host || "localhost");
+    const targetPort = Number(options.port || 80);
+    const bareTarget = stripBrackets(targetHost);
+    const authority = bareTarget.includes(":")
+      ? `[${bareTarget}]:${targetPort}`
+      : `${bareTarget}:${targetPort}`;
+    let proxyAuth: string | undefined;
+    try {
+      proxyAuth = proxyAuthorizationHeader(this.proxy);
+    } catch (err) {
+      callback?.(
+        err instanceof Error ? err : new Error(String(err)),
+        undefined as unknown as Duplex,
+      );
+      return undefined;
+    }
+    const bareProxy = stripBrackets(this.proxy.hostname);
+    const connectReq = (this.proxy.protocol === "https:" ? httpsRequest : httpRequest)({
+      protocol: this.proxy.protocol,
+      hostname: bareProxy,
+      port: Number(this.proxy.port || defaultPort(this.proxy.protocol)),
+      method: "CONNECT",
+      path: authority,
+      agent:
+        this.proxy.protocol === "https:" ? directNoKeepAliveHttpsAgent : directNoKeepAliveHttpAgent,
+      headers: {
+        host: authority,
+        ...(proxyAuth ? { "proxy-authorization": proxyAuth } : {}),
+      },
+      ...(this.proxy.protocol === "https:" ? httpsProxyTlsOptions(bareProxy) : {}),
+      timeout: connectTimeoutMs,
+    });
+
+    let settled = false;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (connectTimer !== undefined) {
+        clearTimeout(connectTimer);
+        connectTimer = undefined;
+      }
+      connectSignal?.removeEventListener("abort", onAbort);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      connectReq.destroy();
+      callback?.(err, undefined as unknown as Duplex);
+    };
+    const onAbort = () => fail(toAbortError(connectSignal));
+    connectSignal?.addEventListener("abort", onAbort, { once: true });
+    connectTimer = setTimeout(() => {
+      fail(new Error(`Proxy CONNECT timed out after ${connectTimeoutMs}ms`));
+    }, connectTimeoutMs);
+    connectTimer.unref?.();
+
+    connectReq.once("timeout", () => fail(new Error("Proxy CONNECT timed out")));
+    connectReq.once("error", (err) => fail(err));
+    connectReq.once("connect", (res, socket) => {
+      if (settled) {
+        socket.destroy();
+        return;
+      }
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        fail(new Error(`Proxy CONNECT failed with HTTP ${res.statusCode ?? 0}`));
+        return;
+      }
+      settled = true;
+      cleanup();
+      callback?.(null, socket);
+    });
+    connectReq.end();
+    return undefined;
+  }
+}
+
+export interface PeerOutboundWebSocketOptions {
+  readonly headers?: Record<string, string> | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly handshakeTimeoutMs?: number | undefined;
+  readonly allowLoopback?: boolean | undefined;
+  readonly managedLoopbackPort?: (() => number | undefined) | undefined;
+  readonly dnsLookup?: PeerDnsLookup | undefined;
+  readonly resolvedAddresses?: readonly PeerResolvedAddress[] | undefined;
+}
+
+/**
+ * Open an authenticated outbound WebSocket to a Remote Peer using the exact same SSRF,
+ * managed-loopback, pinned-DNS, and HTTP(S)_PROXY/NO_PROXY policy as `peerOutboundFetch`.
+ */
+export async function openPeerWebSocket(
+  input: string | URL,
+  options: PeerOutboundWebSocketOptions = {},
+): Promise<WebSocket> {
+  const wsTarget = typeof input === "string" ? new URL(input) : new URL(input.href);
+  if (wsTarget.protocol !== "ws:" && wsTarget.protocol !== "wss:") {
+    throw new Error(`Unsupported WebSocket protocol: ${wsTarget.protocol}`);
+  }
+  const httpTarget = new URL(wsTarget.href);
+  httpTarget.protocol = wsTarget.protocol === "wss:" ? "https:" : "http:";
+
+  const route = await resolvePeerOutboundRoute(httpTarget, {
+    allowLoopback: options.allowLoopback,
+    managedLoopbackPort: options.managedLoopbackPort,
+    dnsLookup: options.dnsLookup,
+    resolvedAddresses: options.resolvedAddresses,
+    signal: options.signal,
+  });
+
+  if (options.signal?.aborted) {
+    throw toAbortError(options.signal);
+  }
+
+  let ephemeralAgent: HttpAgent | HttpsAgent | undefined;
+  let agent: HttpAgent | HttpsAgent | undefined;
+  if (route.proxy) {
+    ephemeralAgent =
+      wsTarget.protocol === "wss:"
+        ? new ProxyHttpsAgent(route.proxy, false)
+        : new ProxyHttpConnectAgent(route.proxy);
+    agent = ephemeralAgent;
+  } else {
+    agent = wsTarget.protocol === "wss:" ? directNoKeepAliveHttpsAgent : directNoKeepAliveHttpAgent;
+  }
+
+  const wsOptions: WebSocketClientOptions = {
+    agent,
+    headers: options.headers,
+    handshakeTimeout: options.handshakeTimeoutMs ?? CONNECT_TIMEOUT_MS,
+    ...(!route.proxy && route.lookup ? { lookup: route.lookup } : {}),
+  };
+
+  const ws = new WebSocket(wsTarget, wsOptions);
+  if (ephemeralAgent) {
+    const destroyAgent = () => ephemeralAgent.destroy();
+    ws.once("close", destroyAgent);
+    ws.once("error", destroyAgent);
+  }
+  return ws;
 }

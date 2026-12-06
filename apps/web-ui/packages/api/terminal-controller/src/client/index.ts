@@ -267,7 +267,7 @@ export class ClientTerminals extends Service {
   async launchShells(sessionId: SessionId, signal: AbortSignal): Promise<TerminalLaunchShells> {
     const result = await this.remote.shells(sessionId, signal);
     if (!result.ok) throw new Error(result.error.message);
-    const previous = preferredShell();
+    const previous = preferredShell(sessionId);
     return {
       shells: result.value,
       selectedShell:
@@ -278,9 +278,10 @@ export class ClientTerminals extends Service {
   /**
    * Remember the guide selection before allocating its terminal tab.
    * @param path - shell selected from Host discovery.
+   * @param sessionId - optional Session identity for host-scoped preference isolation.
    */
-  selectShell(path: string): void {
-    rememberShell(path);
+  selectShell(path: string, sessionId?: SessionId): void {
+    rememberShell(path, sessionId);
   }
 
   /**

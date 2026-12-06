@@ -242,4 +242,30 @@ describe("GroupStore handoff state protection", () => {
     expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
     expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual([]);
   });
+
+  it("reports isViewingRoom only when the group panel is active for the displayed room", () => {
+    let panelActive = true;
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => panelActive,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [makeRoom({ roomId: "room-1" }), makeRoom({ roomId: "room-2" })];
+      draft.listStatus = "ready";
+    });
+    expect(store.isViewingRoom("room-1")).toBe(true);
+    expect(store.isViewingRoom("room-2")).toBe(false);
+
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-2";
+    });
+    expect(store.isViewingRoom("room-1")).toBe(false);
+    expect(store.isViewingRoom("room-2")).toBe(true);
+
+    panelActive = false;
+    expect(store.isViewingRoom("room-2")).toBe(false);
+  });
 });

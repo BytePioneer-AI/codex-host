@@ -318,6 +318,14 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     roomId: z.string().optional(),
   }),
   z.object({
+    type: z.literal("group-turn-notification"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
+    turnId: z.string().min(1),
+    roomId: z.string().min(1).optional(),
+    silent: z.boolean(),
+  }),
+  z.object({
     type: z.literal("preferences-changed"),
     cursor: clientChannelCursorSchema,
     revision: z.number().int().nonnegative(),
@@ -338,6 +346,9 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
     method: z.string().min(1),
+    groupRoomId: z.string().min(1).optional(),
+    groupNotificationPending: z.boolean().optional(),
+    groupNotificationSuppressed: z.boolean().optional(),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

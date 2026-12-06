@@ -1377,8 +1377,10 @@ export class GroupStore {
     }, GROUPS_CHANGED_COALESCE_MS);
   }
 
-  private isViewingRoom(roomId: string): boolean {
-    return this.store.getSnapshot().activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  isViewingRoom(roomId: string): boolean {
+    const state = this.store.getSnapshot();
+    const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+    return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
   }
 
   private markRoomRead(roomId: string, seq: number): void {

@@ -45,6 +45,7 @@ import {
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import type { TurnNotificationClassification } from "./client-channel-events.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
@@ -83,6 +84,12 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   activeTurn(threadId: string): string | null | undefined;
   isBlocked?: (threadId: string) => boolean;
   changed(roomId: string): void;
+  onTurnNotification?(event: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly roomId?: string;
+    readonly silent: boolean;
+  }): void;
   diagnose(error: unknown): void;
 }
 interface Wake {
@@ -122,6 +129,7 @@ interface PublishOptions {
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
+const MAX_SETTLED_TURN_NOTIFICATIONS = 256;
 const GROUP_FAILURE_REASON_MAX_LENGTH = 240;
 const ANSI_ESCAPE_RE =
   /[\u001b\u009b](?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/gu;
@@ -260,6 +268,10 @@ export class GroupRoomHost {
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
+  readonly #settledTurnNotifications = new Map<
+    string,
+    { readonly roomId: string; readonly silent: boolean }
+  >();
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
   #nextCompactionToken = 0;
@@ -287,6 +299,7 @@ export class GroupRoomHost {
     this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
     this.#memberRoomsByThread.clear();
+    this.#settledTurnNotifications.clear();
     this.#compactionIndexLoaded = false;
     this.#compactionIndexPromise = null;
     this.#pendingCompactionSync = Promise.resolve();
@@ -2142,10 +2155,21 @@ export class GroupRoomHost {
         }
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
-        if (!flight.turnId) this.#flights.delete(threadId);
+        if (!flight.turnId) {
+          this.#flights.delete(threadId);
+          for (const earlyTurnId of flight.early.keys()) {
+            this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+          }
+          flight.early.clear();
+        }
       }
       if (flight.turnId) {
         const early = flight.early.get(flight.turnId);
+        for (const earlyTurnId of flight.early.keys()) {
+          if (earlyTurnId !== flight.turnId) {
+            this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+          }
+        }
         flight.early.clear();
         if (early) this.turnCompleted(threadId, flight.turnId, early.finalText, early.details);
       }
@@ -2159,10 +2183,49 @@ export class GroupRoomHost {
     flight.interrupted = true;
   }
 
+  classifyTurnNotification(threadId: string, turnId: string): TurnNotificationClassification {
+    const flight = this.#flights.get(threadId);
+    if (flight && (flight.turnId === turnId || flight.turnId === undefined)) {
+      return { kind: "pending" };
+    }
+    const settled = this.#settledTurnNotifications.get(roomThreadKey(threadId, turnId));
+    if (settled) {
+      return { kind: "resolved", roomId: settled.roomId, silent: settled.silent };
+    }
+    return { kind: "none" };
+  }
+
+  #recordTurnNotification(
+    threadId: string,
+    turnId: string,
+    roomId: string | undefined,
+    silent: boolean,
+  ): void {
+    if (roomId !== undefined) {
+      const key = roomThreadKey(threadId, turnId);
+      this.#settledTurnNotifications.delete(key);
+      this.#settledTurnNotifications.set(key, { roomId, silent });
+      if (this.#settledTurnNotifications.size > MAX_SETTLED_TURN_NOTIFICATIONS) {
+        const oldest = this.#settledTurnNotifications.keys().next().value;
+        if (oldest !== undefined) this.#settledTurnNotifications.delete(oldest);
+      }
+    }
+    this.options.onTurnNotification?.({
+      threadId,
+      turnId,
+      ...(roomId !== undefined ? { roomId } : {}),
+      silent,
+    });
+  }
+
   releaseFlights(predicate: (threadId: string) => boolean): void {
     for (const [threadId, flight] of this.#flights) {
       if (flight.completing || !predicate(threadId)) continue;
       this.#flights.delete(threadId);
+      for (const earlyTurnId of flight.early.keys()) {
+        this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+      }
+      flight.early.clear();
       this.threadIdle(threadId);
     }
   }
@@ -2185,8 +2248,16 @@ export class GroupRoomHost {
     }
     if (flight.turnId !== turnId || flight.completing) return;
     flight.completing = true;
-    void this.#complete(threadId, turnId, flight, finalText, details)
-      .catch(this.options.diagnose)
+    let notified = false;
+    void this.#complete(threadId, turnId, flight, finalText, details, () => {
+      notified = true;
+    })
+      .catch((error: unknown) => {
+        this.options.diagnose(error);
+        if (!notified && !this.#closed) {
+          this.#recordTurnNotification(threadId, turnId, flight.wake.roomId, false);
+        }
+      })
       .finally(() => {
         this.#flights.delete(threadId);
         this.threadIdle(threadId);
@@ -2236,11 +2307,21 @@ export class GroupRoomHost {
     turnId: string,
     flight: Flight,
     finalText: FinalText,
-    details?: GroupTurnCompletionDetails,
+    details: GroupTurnCompletionDetails | undefined,
+    markNotified: () => void,
   ) {
     const { roomId, memberId, hop } = flight.wake;
+    const hasCliPost = flight.cliPostedContents.length > 0;
+    const emit = (silent: boolean) => {
+      if (this.#closed) return;
+      markNotified();
+      this.#recordTurnNotification(threadId, turnId, roomId, silent);
+    };
     if (details?.status === "failed") {
-      if (flight.interrupted) return;
+      if (flight.interrupted) {
+        emit(true);
+        return;
+      }
       await this.#appendFailureNotice({
         roomId,
         memberId,
@@ -2251,29 +2332,35 @@ export class GroupRoomHost {
         rawReason: details.errorMessage,
         flight,
       });
+      emit(false);
       return;
     }
     if (details?.status === "interrupted" || details?.status === "cancelled") {
+      emit(true);
       return;
     }
     const content = await finalText();
-    if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
-    await this.#lock(roomId, async () => {
+    if (this.#closed) return;
+    if (!content?.trim() || isGroupNoReply(content)) {
+      emit(!hasCliPost);
+      return;
+    }
+    const posted = await this.#lock(roomId, async () => {
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
-        return;
+        return hasCliPost;
       }
       const room = await this.options.store.getGroupRoom(roomId);
       const sender = room?.members.find(
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
-      if (!room || !sender) return;
+      if (!room || !sender) return hasCliPost;
       if (
         flight.cliPostedContents.length > 0 &&
         flight.cliPostedContents.includes(
           normalizeComparableGroupText(content, room.members, sender.memberId),
         )
       ) {
-        return;
+        return true;
       }
       await this.#publish(
         room,
@@ -2285,6 +2372,8 @@ export class GroupRoomHost {
           ? { suppressMemberIds: flight.cliAwakenedMemberIds }
           : undefined,
       );
+      return true;
     });
+    emit(!posted);
   }
 }

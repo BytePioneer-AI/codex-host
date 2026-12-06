@@ -189,13 +189,15 @@ function __codexhostDesktopShellInit(config) {
         : "unsupported";
 
     const dispatchNotificationClick = (payload) => {
-      const normalized =
-        payload &&
-        typeof payload === "object" &&
-        typeof payload.sessionId === "string" &&
-        payload.sessionId.length > 0
-          ? { sessionId: payload.sessionId }
-          : {};
+      const normalized = {};
+      if (payload && typeof payload === "object") {
+        if (typeof payload.sessionId === "string" && payload.sessionId.length > 0) {
+          normalized.sessionId = payload.sessionId;
+        }
+        if (typeof payload.roomId === "string" && payload.roomId.length > 0) {
+          normalized.roomId = payload.roomId;
+        }
+      }
       try {
         window.dispatchEvent(
           new CustomEvent("codexhost://notification-click", { detail: normalized }),
@@ -233,6 +235,7 @@ function __codexhostDesktopShellInit(config) {
               body: String(payload?.body ?? ""),
               tag: typeof payload?.tag === "string" ? payload.tag : null,
               sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
+              roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
               kind: typeof payload?.kind === "string" ? payload.kind : null,
             },
           }),

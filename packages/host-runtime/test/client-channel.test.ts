@@ -1139,7 +1139,7 @@ describe("public authenticated owner channel", () => {
       expect.arrayContaining([expect.objectContaining({ type: "userMessage", clientId: "same" })]),
     );
   });
-  it("negotiates section invalidations without leaving cursor gaps in legacy streams", async () => {
+  it("negotiates section and group invalidations without leaving cursor gaps in legacy streams", async () => {
     const { fixture, server, events } = await setup();
     const hub = fixture.host.clientEvents;
     const controller = new AbortController();
@@ -1174,6 +1174,15 @@ describe("public authenticated owner channel", () => {
     assert.ok(hello?.type === "hello");
     hub.sectionsChanged();
     const sectionCursor = hub.cursor;
+    hub.groupsChanged("room-1");
+    const groupsCursor = hub.cursor;
+    hub.groupTurnNotification({
+      threadId: "a",
+      turnId: "turn-1",
+      roomId: "room-1",
+      silent: false,
+    });
+    const groupNotificationCursor = hub.cursor;
     hub.changed("a", "thread/name/updated");
     const changed = {
       type: "changed",
@@ -1181,8 +1190,17 @@ describe("public authenticated owner channel", () => {
       threadId: "a",
       method: "thread/name/updated",
     };
-    const reset = { type: "hello", version: 1, cursor: sectionCursor, reset: true };
-    expect((await live.next()).value).toEqual(reset);
+    const sectionReset = { type: "hello", version: 1, cursor: sectionCursor, reset: true };
+    const groupsReset = { type: "hello", version: 1, cursor: groupsCursor, reset: true };
+    const groupNotificationReset = {
+      type: "hello",
+      version: 1,
+      cursor: groupNotificationCursor,
+      reset: true,
+    };
+    expect((await live.next()).value).toEqual(sectionReset);
+    expect((await live.next()).value).toEqual(groupsReset);
+    expect((await live.next()).value).toEqual(groupNotificationReset);
     expect((await live.next()).value).toEqual(changed);
 
     const replay = legacyEvents(hello.cursor);
@@ -1192,11 +1210,22 @@ describe("public authenticated owner channel", () => {
       cursor: changed.cursor,
       reset: false,
     });
-    expect((await replay.next()).value).toEqual(reset);
+    expect((await replay.next()).value).toEqual(sectionReset);
+    expect((await replay.next()).value).toEqual(groupsReset);
+    expect((await replay.next()).value).toEqual(groupNotificationReset);
     expect((await replay.next()).value).toEqual(changed);
     await vi.waitFor(() =>
-      expect(events.slice(-2)).toEqual([
+      expect(events.slice(-4)).toEqual([
         { type: "sections-changed", cursor: sectionCursor },
+        { type: "groups-changed", cursor: groupsCursor, roomId: "room-1" },
+        {
+          type: "group-turn-notification",
+          cursor: groupNotificationCursor,
+          threadId: "a",
+          turnId: "turn-1",
+          roomId: "room-1",
+          silent: false,
+        },
         changed,
       ]),
     );

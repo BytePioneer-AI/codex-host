@@ -6423,3 +6423,97 @@ it("suppresses failure notices when a single member turn fails after turn/interr
   expect(messages).toHaveLength(2);
   expect(messages.filter((m) => m.senderType === "system")).toHaveLength(0);
 });
+
+it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 1:1 turns unrouted", async () => {
+  const { fixture, create, post, started, answer } = await setup();
+  const events: ClientChannelEvent[] = [];
+  const stop = fixture.host.clientEvents.subscribe((event) => events.push(event));
+  try {
+    const room = await create(
+      [{ kind: "harness", harnessId: "pi", handle: "pi", displayName: "Pi" }],
+      { title: "Notify Room" },
+    );
+    const piMember = room.members[0]!;
+
+    // 1. Group-awakened visible reply -> pending changed + non-silent group-turn-notification with roomId.
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} hello`);
+    const groupReplyTurn = await started(piMember.threadId);
+    await answer(groupReplyTurn, 0, "Visible group reply");
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: groupReplyTurn,
+          roomId: room.roomId,
+          silent: false,
+        }),
+      );
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "changed",
+        threadId: piMember.threadId,
+        method: "turn/completed",
+        groupNotificationPending: true,
+      }),
+    );
+
+    // 2. Group-awakened silent [[NO_REPLY]] -> group-turn-notification with silent: true.
+    events.length = 0;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} stay quiet`);
+    const silentTurn = await started(piMember.threadId, groupReplyTurn);
+    await answer(silentTurn, 0, GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: silentTurn,
+          roomId: room.roomId,
+          silent: true,
+        }),
+      );
+    });
+
+    // 3. 1:1 private turn on the same group-bound thread -> plain changed without roomId or pending flag.
+    events.length = 0;
+    const directTurn = await startPiTurn(fixture, piMember.threadId, 901);
+    await answer(directTurn, 0, "Private 1:1 reply");
+    const directChanged = events.find(
+      (event) =>
+        event.type === "changed" &&
+        event.threadId === piMember.threadId &&
+        event.method === "turn/completed",
+    );
+    expect(directChanged).toBeDefined();
+    expect(directChanged).not.toHaveProperty("groupRoomId");
+    expect(directChanged).not.toHaveProperty("groupNotificationPending");
+    expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
+    expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
+
+    // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId.
+    events.length = 0;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} fail now`);
+    const failedTurn = await started(piMember.threadId, directTurn);
+    fixture.adapter.sessions[0]!.failTurn({
+      code: "nativeFailure",
+      message: "boom",
+      retryable: false,
+    });
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", failedTurn));
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: failedTurn,
+          roomId: room.roomId,
+          silent: false,
+        }),
+      );
+    });
+  } finally {
+    stop();
+  }
+});

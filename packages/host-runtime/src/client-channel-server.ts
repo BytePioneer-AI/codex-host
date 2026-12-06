@@ -119,7 +119,8 @@ export async function startClientChannelServer(options: {
           // A legacy client still needs to advance past hidden capability-gated sequences.
           const hidden =
             (event.type === "sections-changed" && !supportsSections) ||
-            (event.type === "groups-changed" && !supportsGroups);
+            ((event.type === "groups-changed" || event.type === "group-turn-notification") &&
+              !supportsGroups);
           const frame = hidden
             ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
             : event;

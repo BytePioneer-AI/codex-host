@@ -53,7 +53,7 @@ async function verifiedCli(
   if (!supportsCliVersion(version))
     throw new MiniMaxError(
       "unsupported",
-      "MiniMax Code requires a stable 0.7.x CLI (0.7.1 or later)",
+      "MiniMax Code requires a stable 0.7.x or 0.8.x CLI (0.7.1 or later)",
     );
   return version;
 }

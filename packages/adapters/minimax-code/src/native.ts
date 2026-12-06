@@ -4,8 +4,9 @@ import type { HarnessError, HarnessErrorCode, HarnessResult } from "@codexhost/h
 
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
 export function supportsCliVersion(version: string): boolean {
-  const patch = /^0[.]7[.]([1-9][0-9]*)(?:[+][A-Za-z0-9.-]+)?$/u.exec(version)?.[1];
-  return patch !== undefined;
+  return /^0[.](?:7[.][1-9]\d*|8[.](?:0|[1-9]\d*))(?:\+[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?$/u.test(
+    version,
+  );
 }
 
 export function isSessionId(value: unknown): value is string {
@@ -26,12 +27,21 @@ export function nativeError(error: unknown): HarnessError {
   let message = "MiniMax Code reported a native failure";
   if (error instanceof MiniMaxError) ({ code, message } = error);
   else if (error instanceof RequestError) {
+    const data = record(error.data);
+    if (
+      data?.code === "local_session_busy" ||
+      error.message.includes("Session already has an active Turn") ||
+      error.message.includes("A prompt is already active for this session")
+    ) {
+      return {
+        code: "sessionBusy",
+        message: "MiniMax Code already has an active Turn in this Session",
+        retryable: data?.retryable !== false,
+      };
+    }
     if (error.message.includes("Authentication required")) {
       code = "authenticationRequired";
       message = "Run `mcode login` to authenticate MiniMax Code";
-    } else if (error.message.includes("Session already has an active Turn")) {
-      code = "sessionBusy";
-      message = "MiniMax Code already has an active Turn in this Session";
     } else if (error.code === -32601) {
       code = "unsupported";
       message = "MiniMax Code does not support this operation";

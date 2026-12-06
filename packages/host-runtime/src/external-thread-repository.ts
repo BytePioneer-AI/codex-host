@@ -278,6 +278,27 @@ export class ExternalThreadRepository {
   readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
   writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
     this.store.writeGroupMemory(id, content);
+  readGroupMemoryItems: NonNullable<GroupRoomStore["readGroupMemoryItems"]> = (id) =>
+    this.store.readGroupMemoryItems ? this.store.readGroupMemoryItems(id) : Promise.resolve(null);
+  writeGroupMemoryItems: NonNullable<GroupRoomStore["writeGroupMemoryItems"]> = (id, state) => {
+    if (!this.store.writeGroupMemoryItems) {
+      return Promise.reject(new Error("Thread Store cannot persist structured group memory items"));
+    }
+    return this.store.writeGroupMemoryItems(id, state);
+  };
+  readGroupMemoryHistory: NonNullable<GroupRoomStore["readGroupMemoryHistory"]> = (id, limit) =>
+    this.store.readGroupMemoryHistory
+      ? this.store.readGroupMemoryHistory(id, limit)
+      : Promise.resolve([]);
+  appendGroupMemoryHistory: NonNullable<GroupRoomStore["appendGroupMemoryHistory"]> = (
+    id,
+    entry,
+  ) => {
+    if (!this.store.appendGroupMemoryHistory) {
+      return Promise.reject(new Error("Thread Store cannot persist group memory history"));
+    }
+    return this.store.appendGroupMemoryHistory(id, entry);
+  };
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;

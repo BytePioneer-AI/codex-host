@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  GROUP_MEMORY_HISTORY_MAX_ENTRIES,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   groupRoomSchema,
   harnessIdSchema,
@@ -11,6 +12,7 @@ import {
   jsonValueSchema,
   nativeSessionRefSchema,
   resolveGroupMaxAgentHops,
+  type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -420,5 +422,69 @@ describe("MappingStore Group Rooms", () => {
     expect(cachedMessages.messages).toHaveLength(1);
     expect(Object.hasOwn(cachedMessages.messages[0]!, "sourceTurnId")).toBe(false);
     expect(() => jsonValueSchema.parse(cachedMessages)).not.toThrow();
+  });
+
+  it("persists structured memory items and bounded rollback history, tolerates corrupt history lines, and prunes files on room delete", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom({ title: "Reinforced Room" }));
+    await expect(store.readGroupMemoryItems(roomId)).resolves.toBeNull();
+    await expect(store.readGroupMemoryHistory(roomId)).resolves.toEqual([]);
+
+    const state: GroupMemoryStoreState = {
+      version: 1,
+      nextSequence: 2,
+      lastConsolidatedSeq: 4,
+      items: [
+        {
+          id: "COR-001",
+          kind: "correction",
+          status: "verified",
+          summary: "Prefer atomic incremental memory updates",
+          tags: ["memory"],
+          helpfulCount: 2,
+          harmfulCount: 0,
+          authorType: "user",
+          sourceSeqs: [3, 4],
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ],
+      updatedAt: timestamp,
+    };
+    await store.writeGroupMemoryItems(roomId, state);
+    const loaded = await store.readGroupMemoryItems(roomId);
+    expect(loaded).toEqual(state);
+
+    for (let version = 1; version <= GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5; version++) {
+      await store.appendGroupMemoryHistory(roomId, {
+        version,
+        action: "add_item",
+        summary: `v${version}`,
+        actorType: "user",
+        createdAt: timestamp,
+        snapshot: { notes: `notes-${version}`, itemsState: { ...state, version } },
+      });
+    }
+    const bounded = await store.readGroupMemoryHistory(roomId);
+    expect(bounded).toHaveLength(GROUP_MEMORY_HISTORY_MAX_ENTRIES);
+    expect(bounded[0]?.version).toBe(6);
+    expect(bounded.at(-1)?.version).toBe(GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5);
+
+    // Corrupt lines in history jsonl are ignored without losing valid snapshots.
+    const historyFile = groupFile(`${roomId}.memory-history.jsonl`);
+    const rawHistory = await readFile(historyFile, "utf8");
+    await writeFile(historyFile, `not-json\n${rawHistory}`, "utf8");
+    const recovered = await store.readGroupMemoryHistory(roomId, 3);
+    expect(recovered.map((entry) => entry.version)).toEqual([
+      GROUP_MEMORY_HISTORY_MAX_ENTRIES + 3,
+      GROUP_MEMORY_HISTORY_MAX_ENTRIES + 4,
+      GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5,
+    ]);
+
+    // Deleting the room prunes both companion memory files.
+    expect(await store.deleteGroupRoom(roomId)).toBe(true);
+    await expect(readFile(groupFile(`${roomId}.memory-items.json`))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(readFile(historyFile)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

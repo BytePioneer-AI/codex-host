@@ -4,10 +4,15 @@ import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:f
 import path from "node:path";
 
 import {
+  GROUP_MEMORY_HISTORY_MAX_ENTRIES,
+  groupMemoryHistoryEntrySchema,
+  groupMemoryStoreStateSchema,
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
   normalizeGroupRoomMaxAgentHops,
+  type GroupMemoryHistoryEntry,
+  type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -238,6 +243,8 @@ export class GroupRooms {
     );
     await rm(this.messageFile(roomId), { force: true });
     await rm(this.memoryFile(roomId), { force: true });
+    await rm(this.memoryItemsFile(roomId), { force: true });
+    await rm(this.memoryHistoryFile(roomId), { force: true });
     this.#roomCache.delete(roomId);
     this.evictMessageCache(roomId);
     return deleted;
@@ -258,6 +265,77 @@ export class GroupRooms {
     }
     await atomicWrite(file, content);
     return content;
+  }
+
+  async readMemoryItems(roomId: string): Promise<GroupMemoryStoreState | null> {
+    const file = this.memoryItemsFile(roomId);
+    const raw = await readText(file);
+    if (raw === null) return null;
+    try {
+      return groupMemoryStoreStateSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      this.diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  async writeMemoryItems(
+    roomId: string,
+    state: GroupMemoryStoreState | null,
+  ): Promise<GroupMemoryStoreState | null> {
+    if ((await this.getCachedRoom(roomId)) === null) {
+      throw new Error(`Group Room not found: ${roomId}`);
+    }
+    const file = this.memoryItemsFile(roomId);
+    if (state === null) {
+      await rm(file, { force: true });
+      return null;
+    }
+    const parsed = groupMemoryStoreStateSchema.parse(state);
+    const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+    await atomicWrite(file, serialized);
+    return JSON.parse(serialized) as GroupMemoryStoreState;
+  }
+
+  async readMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
+    const file = this.memoryHistoryFile(roomId);
+    const raw = await readText(file);
+    if (raw === null) return [];
+    const entries: GroupMemoryHistoryEntry[] = [];
+    const lines = raw.split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    for (const [index, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      try {
+        entries.push(groupMemoryHistoryEntrySchema.parse(JSON.parse(line)));
+      } catch (error) {
+        this.diagnose?.(`${file}:${index + 1}: ${String(error)}`);
+      }
+    }
+    if (limit !== undefined && entries.length > limit) {
+      return entries.slice(entries.length - Math.max(0, limit));
+    }
+    return entries;
+  }
+
+  async appendMemoryHistory(
+    roomId: string,
+    entry: GroupMemoryHistoryEntry,
+  ): Promise<GroupMemoryHistoryEntry> {
+    if ((await this.getCachedRoom(roomId)) === null) {
+      throw new Error(`Group Room not found: ${roomId}`);
+    }
+    const parsed = groupMemoryHistoryEntrySchema.parse(entry);
+    const canonical = JSON.parse(JSON.stringify(parsed)) as GroupMemoryHistoryEntry;
+    const existing = await this.readMemoryHistory(roomId);
+    const next = [...existing, canonical];
+    const trimmed =
+      next.length > GROUP_MEMORY_HISTORY_MAX_ENTRIES
+        ? next.slice(next.length - GROUP_MEMORY_HISTORY_MAX_ENTRIES)
+        : next;
+    const text = `${trimmed.map((item) => JSON.stringify(item)).join("\n")}\n`;
+    await atomicWrite(this.memoryHistoryFile(roomId), text);
+    return structuredClone(canonical);
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
@@ -524,5 +602,13 @@ export class GroupRooms {
 
   private memoryFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory.md`);
+  }
+
+  private memoryItemsFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory-items.json`);
+  }
+
+  private memoryHistoryFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory-history.jsonl`);
   }
 }

@@ -1695,6 +1695,7 @@ export class AppServerHost {
       allocateDefaultCwd: (prompt) =>
         allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),
+      saveRole: (input) => this.#roles.save(input),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       startTurn: (id, context, claimWake, imagePaths) =>
@@ -1789,6 +1790,28 @@ export class AppServerHost {
                   this.#groups.readMemoryFromCli(input, callerThreadId),
                 updateMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.updateMemoryFromCli(input, callerThreadId),
+                listMemoryItemsFromCli: (input, callerThreadId) =>
+                  this.#groups.listMemoryItemsFromCli(input, callerThreadId),
+                getMemoryItemFromCli: (input, callerThreadId) =>
+                  this.#groups.getMemoryItemFromCli(input, callerThreadId),
+                addMemoryItemFromCli: (input, callerThreadId) =>
+                  this.#groups.addMemoryItemFromCli(input, callerThreadId),
+                reinforceMemoryItemFromCli: (input, callerThreadId) =>
+                  this.#groups.reinforceMemoryItemFromCli(input, callerThreadId),
+                transitionMemoryItemFromCli: (input, callerThreadId) =>
+                  this.#groups.transitionMemoryItemFromCli(input, callerThreadId),
+                consolidateMemoryFromCli: (input, callerThreadId) =>
+                  this.#groups.consolidateMemoryFromCli(input, callerThreadId),
+                readMemoryHistoryFromCli: (input, callerThreadId) =>
+                  this.#groups.readMemoryHistoryFromCli(input, callerThreadId),
+                rollbackMemoryFromCli: (input, callerThreadId) =>
+                  this.#groups.rollbackMemoryFromCli(input, callerThreadId),
+                planMemoryPromotionFromCli: (input, callerThreadId) =>
+                  this.#groups.planMemoryPromotionFromCli(input, callerThreadId),
+                applyMemoryPromotionFromCli: (input, callerThreadId) =>
+                  this.#groups.applyMemoryPromotionFromCli(input, callerThreadId),
+                reflectFromCli: (input, callerThreadId) =>
+                  this.#groups.reflectFromCli(input, callerThreadId),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
@@ -6,18 +6,18 @@ import {
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   encodeGroupMaxAgentHops,
-  groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isGroupNoReply,
   maskGroupMentionCode,
   resolveGroupMaxAgentHops,
-  resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
+  type AgentRole,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
   type GroupCliRebindMemberParams,
   type GroupMember,
+  type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
   type GroupsAddMemberParams,
@@ -25,12 +25,34 @@ import {
   type GroupsGetParams,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
+  type GroupsMemoryConsolidateParams,
+  type GroupsMemoryConsolidateResult,
+  type GroupsMemoryHistoryParams,
+  type GroupsMemoryHistoryResult,
+  type GroupsMemoryItemAddParams,
+  type GroupsMemoryItemAddResult,
+  type GroupsMemoryItemGetParams,
+  type GroupsMemoryItemGetResult,
+  type GroupsMemoryItemReinforceParams,
+  type GroupsMemoryItemReinforceResult,
+  type GroupsMemoryItemTransitionParams,
+  type GroupsMemoryItemTransitionResult,
+  type GroupsMemoryItemsListParams,
+  type GroupsMemoryItemsListResult,
+  type GroupsMemoryPromoteApplyParams,
+  type GroupsMemoryPromoteApplyResult,
+  type GroupsMemoryPromotePlanParams,
+  type GroupsMemoryPromotePlanResult,
+  type GroupsMemoryRollbackParams,
+  type GroupsMemoryRollbackResult,
   type GroupsPostMessageParams,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
   type GroupsRebindMemberParams,
   type GroupsRebindMemberResult,
+  type GroupsReflectParams,
+  type GroupsReflectResult,
   type GroupsRemoveMemberParams,
   type GroupsStopParams,
   type GroupsStopResult,
@@ -40,6 +62,7 @@ import {
   type GroupsUpdateParams,
   type HarnessId,
   type HostThreadId,
+  type SaveAgentRoleInput,
   type ThreadHandoffExpectedGroupMember,
   type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffReboundGroup,
@@ -47,6 +70,14 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import { GroupMemoryController, memberActor } from "./group-memory-controller.js";
+import {
+  buildGroupReflectContext,
+  computeGroupImprovementHint,
+  createEmptyGroupMemoryStoreState,
+  isItemFlaggedHarmful,
+  rankGroupMemoryItems,
+} from "./group-memory-engine.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
   planGroupMember,
@@ -68,10 +99,20 @@ export type GroupRoomStore = Pick<
   | "readGroupMessages"
   | "readGroupMemory"
   | "writeGroupMemory"
->;
+> &
+  Partial<
+    Pick<
+      MappingStore,
+      | "readGroupMemoryItems"
+      | "writeGroupMemoryItems"
+      | "readGroupMemoryHistory"
+      | "appendGroupMemoryHistory"
+    >
+  >;
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
+  saveRole?: (input: SaveAgentRoleInput) => Promise<AgentRole>;
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
     threadId: string,
@@ -84,6 +125,10 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   changed(roomId: string): void;
   diagnose(error: unknown): void;
 }
+interface ReflectWakeDirective {
+  readonly fromSeq: number;
+  readonly focus?: string | undefined;
+}
 interface Wake {
   roomId: string;
   memberId: string;
@@ -92,6 +137,7 @@ interface Wake {
   hop: number;
   relayGeneration: number;
   triggerSeq?: number | undefined;
+  reflect?: ReflectWakeDirective | undefined;
 }
 type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
@@ -112,7 +158,6 @@ interface PublishOptions {
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
 const now = () => new Date().toISOString();
-const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
   const raw = error instanceof Error ? error.message : String(error);
@@ -181,6 +226,8 @@ export class GroupRoomHost {
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
+  readonly #lastHintedSeqByRoom = new Map<string, number>();
+  readonly #memory: GroupMemoryController;
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
   #nextCompactionToken = 0;
@@ -189,7 +236,17 @@ export class GroupRoomHost {
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
 
-  constructor(private readonly options: GroupRoomHostOptions) {}
+  constructor(private readonly options: GroupRoomHostOptions) {
+    this.#memory = new GroupMemoryController({
+      store: options.store,
+      environment: options.environment,
+      getRole: options.getRole,
+      saveRole: options.saveRole,
+      saveRoom: (room) => this.#save(room),
+      diagnose: (error) => options.diagnose(error),
+      now,
+    });
+  }
 
   close(): void {
     this.#closed = true;
@@ -208,6 +265,7 @@ export class GroupRoomHost {
     this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
     this.#memberRoomsByThread.clear();
+    this.#lastHintedSeqByRoom.clear();
     this.#compactionIndexLoaded = false;
     this.#compactionIndexPromise = null;
     this.#pendingCompactionSync = Promise.resolve();
@@ -553,89 +611,37 @@ export class GroupRoomHost {
     });
   }
 
-  async #reconcileMemoryLocked(room: GroupRoom): Promise<{ room: GroupRoom; content: string }> {
-    const content = await this.options.store.readGroupMemory(room.roomId);
-    const actualSha256 = sha256Hex(content);
-    const diverged =
-      (room.memorySha256 !== undefined && room.memorySha256 !== actualSha256) ||
-      (room.memorySha256 === undefined && room.memoryVersion === 0 && content.length > 0);
-    if (!diverged) return { room, content };
-    const previousVersion = room.memoryVersion;
-    const previousSha256 = room.memorySha256;
-    room.memoryVersion = previousVersion + 1;
-    room.memorySha256 = actualSha256;
-    try {
-      const saved = await this.#save(room);
-      return { room: saved, content };
-    } catch (error) {
-      room.memoryVersion = previousVersion;
-      if (previousSha256 === undefined) delete room.memorySha256;
-      else room.memorySha256 = previousSha256;
-      throw error;
-    }
-  }
-
-  async #readMemoryLocked(room: GroupRoom): Promise<GroupsReadMemoryResult> {
-    const { room: reconciled, content } = await this.#reconcileMemoryLocked(room);
-    return {
-      roomId: reconciled.roomId,
-      memoryVersion: reconciled.memoryVersion,
-      content,
-      updatedAt: reconciled.updatedAt,
-    };
-  }
-
-  async #updateMemoryLocked(
+  #authorizeMember(
     room: GroupRoom,
-    input: Pick<GroupsUpdateMemoryParams, "content" | "expectedVersion">,
-  ): Promise<GroupsUpdateMemoryResult> {
-    const maxBytes = resolveGroupMemoryMaxBytes(room);
-    if (groupUtf8ByteLength(input.content) > maxBytes) {
-      throw invalid(`Shared room memory must be at most ${maxBytes} UTF-8 bytes`);
-    }
-    const { room: reconciled, content: previousContent } = await this.#reconcileMemoryLocked(room);
-    if (input.expectedVersion !== undefined && reconciled.memoryVersion !== input.expectedVersion) {
+    callerThreadId: string | undefined,
+    mode: "read" | "write",
+  ): GroupMember | undefined {
+    if (!callerThreadId) return undefined;
+    const member = room.members.find(
+      (m) => m.threadId === callerThreadId && m.status !== "removed",
+    );
+    if (!member) {
       throw new DelegationControlError(
-        "CONFLICT",
-        `Shared room memory version mismatch: expected ${input.expectedVersion}, actual ${reconciled.memoryVersion}`,
-        { expectedVersion: input.expectedVersion, actualVersion: reconciled.memoryVersion },
+        "FORBIDDEN",
+        "The calling Thread is not a member of this room",
       );
     }
-    const previousVersion = reconciled.memoryVersion;
-    const previousSha256 = reconciled.memorySha256;
-    const normalized = input.content.trim().length === 0 ? "" : input.content;
-    await this.options.store.writeGroupMemory(reconciled.roomId, normalized);
-    reconciled.memoryVersion = previousVersion + 1;
-    reconciled.memorySha256 = sha256Hex(normalized);
-    let saved: GroupRoom;
-    try {
-      saved = await this.#save(reconciled);
-    } catch (error) {
-      reconciled.memoryVersion = previousVersion;
-      if (previousSha256 === undefined) delete reconciled.memorySha256;
-      else reconciled.memorySha256 = previousSha256;
-      try {
-        await this.options.store.writeGroupMemory(reconciled.roomId, previousContent);
-      } catch (rollbackError) {
-        this.options.diagnose(rollbackError);
-      }
-      throw error;
+    if (mode === "write" && member.status !== "active") {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Muted group members cannot update shared room memory",
+      );
     }
-    return {
-      room: saved,
-      memoryVersion: saved.memoryVersion,
-      content: normalized,
-      updatedAt: saved.updatedAt,
-    };
+    return member;
   }
 
   readMemory({ roomId }: GroupsReadMemoryParams): Promise<GroupsReadMemoryResult> {
-    return this.#lock(roomId, async () => this.#readMemoryLocked(await this.#room(roomId)));
+    return this.#lock(roomId, async () => this.#memory.readNotesLocked(await this.#room(roomId)));
   }
 
   updateMemory(input: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
     return this.#lock(input.roomId, async () =>
-      this.#updateMemoryLocked(await this.#room(input.roomId), input),
+      this.#memory.updateNotesLocked(await this.#room(input.roomId), input),
     );
   }
 
@@ -645,16 +651,8 @@ export class GroupRoomHost {
   ): Promise<GroupsReadMemoryResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      if (
-        callerThreadId &&
-        !room.members.some((m) => m.threadId === callerThreadId && m.status !== "removed")
-      ) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "The calling Thread is not a member of this room",
-        );
-      }
-      return this.#readMemoryLocked(room);
+      this.#authorizeMember(room, callerThreadId, "read");
+      return this.#memory.readNotesLocked(room);
     });
   }
 
@@ -664,24 +662,296 @@ export class GroupRoomHost {
   ): Promise<GroupsUpdateMemoryResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      if (callerThreadId) {
-        const member = room.members.find(
-          (m) => m.threadId === callerThreadId && m.status !== "removed",
-        );
-        if (!member) {
-          throw new DelegationControlError(
-            "FORBIDDEN",
-            "The calling Thread is not a member of this room",
-          );
-        }
-        if (member.status !== "active") {
-          throw new DelegationControlError(
-            "FORBIDDEN",
-            "Muted group members cannot update shared room memory",
-          );
-        }
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.updateNotesLocked(room, input, memberActor(member));
+    });
+  }
+
+  listMemoryItems(input: GroupsMemoryItemsListParams): Promise<GroupsMemoryItemsListResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.listItemsLocked(await this.#room(input.roomId), input),
+    );
+  }
+
+  listMemoryItemsFromCli(
+    input: GroupsMemoryItemsListParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryItemsListResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#authorizeMember(room, callerThreadId, "read");
+      return this.#memory.listItemsLocked(room, input);
+    });
+  }
+
+  getMemoryItem(input: GroupsMemoryItemGetParams): Promise<GroupsMemoryItemGetResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.getItemLocked(await this.#room(input.roomId), input),
+    );
+  }
+
+  getMemoryItemFromCli(
+    input: GroupsMemoryItemGetParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryItemGetResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#authorizeMember(room, callerThreadId, "read");
+      return this.#memory.getItemLocked(room, input);
+    });
+  }
+
+  addMemoryItem(input: GroupsMemoryItemAddParams): Promise<GroupsMemoryItemAddResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.addItemLocked(await this.#room(input.roomId), input, memberActor(undefined)),
+    );
+  }
+
+  addMemoryItemFromCli(
+    input: GroupsMemoryItemAddParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryItemAddResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.addItemLocked(room, input, memberActor(member));
+    });
+  }
+
+  reinforceMemoryItem(
+    input: GroupsMemoryItemReinforceParams,
+  ): Promise<GroupsMemoryItemReinforceResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.reinforceItemLocked(
+        await this.#room(input.roomId),
+        input,
+        memberActor(undefined),
+      ),
+    );
+  }
+
+  reinforceMemoryItemFromCli(
+    input: GroupsMemoryItemReinforceParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryItemReinforceResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.reinforceItemLocked(room, input, memberActor(member));
+    });
+  }
+
+  transitionMemoryItem(
+    input: GroupsMemoryItemTransitionParams,
+  ): Promise<GroupsMemoryItemTransitionResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.transitionItemLocked(
+        await this.#room(input.roomId),
+        input,
+        memberActor(undefined),
+      ),
+    );
+  }
+
+  transitionMemoryItemFromCli(
+    input: GroupsMemoryItemTransitionParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryItemTransitionResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.transitionItemLocked(room, input, memberActor(member));
+    });
+  }
+
+  consolidateMemory(input: GroupsMemoryConsolidateParams): Promise<GroupsMemoryConsolidateResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.consolidateLocked(await this.#room(input.roomId), input, memberActor(undefined)),
+    );
+  }
+
+  consolidateMemoryFromCli(
+    input: GroupsMemoryConsolidateParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryConsolidateResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.consolidateLocked(room, input, memberActor(member));
+    });
+  }
+
+  readMemoryHistory(input: GroupsMemoryHistoryParams): Promise<GroupsMemoryHistoryResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.readHistoryLocked(await this.#room(input.roomId), input),
+    );
+  }
+
+  readMemoryHistoryFromCli(
+    input: GroupsMemoryHistoryParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryHistoryResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#authorizeMember(room, callerThreadId, "read");
+      return this.#memory.readHistoryLocked(room, input);
+    });
+  }
+
+  rollbackMemory(input: GroupsMemoryRollbackParams): Promise<GroupsMemoryRollbackResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.rollbackLocked(await this.#room(input.roomId), input, memberActor(undefined)),
+    );
+  }
+
+  rollbackMemoryFromCli(
+    input: GroupsMemoryRollbackParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryRollbackResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      const member = this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.rollbackLocked(room, input, memberActor(member));
+    });
+  }
+
+  planMemoryPromotion(
+    input: GroupsMemoryPromotePlanParams,
+  ): Promise<GroupsMemoryPromotePlanResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.planPromotionLocked(await this.#room(input.roomId), input),
+    );
+  }
+
+  planMemoryPromotionFromCli(
+    input: GroupsMemoryPromotePlanParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryPromotePlanResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#authorizeMember(room, callerThreadId, "read");
+      return this.#memory.planPromotionLocked(room, input);
+    });
+  }
+
+  applyMemoryPromotion(
+    input: GroupsMemoryPromoteApplyParams,
+  ): Promise<GroupsMemoryPromoteApplyResult> {
+    return this.#lock(input.roomId, async () =>
+      this.#memory.applyPromotionLocked(
+        await this.#room(input.roomId),
+        input,
+        memberActor(undefined),
+      ),
+    );
+  }
+
+  applyMemoryPromotionFromCli(
+    input: GroupsMemoryPromoteApplyParams,
+    callerThreadId?: string,
+  ): Promise<GroupsMemoryPromoteApplyResult> {
+    if (callerThreadId) {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Group members cannot apply promotions directly; present the diff preview from promote-plan for human confirmation",
+      );
+    }
+    return this.applyMemoryPromotion(input);
+  }
+
+  #resolveReflectCurator(
+    room: GroupRoom,
+    input: Pick<GroupsReflectParams, "memberId" | "memberHandle">,
+  ): GroupMember {
+    const active = room.members.filter((m) => m.status === "active");
+    if (input.memberId !== undefined) {
+      const match = active.find((m) => m.memberId === input.memberId);
+      if (!match) throw invalid("Reflect target must be an active room member");
+      return match;
+    }
+    if (input.memberHandle !== undefined) {
+      const needle = input.memberHandle.toLowerCase();
+      const match = active.find((m) => m.handle.toLowerCase() === needle);
+      if (!match) throw invalid(`Reflect target @${input.memberHandle} is not an active member`);
+      return match;
+    }
+    const preferredIds = [room.leaderMemberId, room.unmentionedMemberId, room.lastSpeakerMemberId];
+    for (const id of preferredIds) {
+      if (!id) continue;
+      const match = active.find((m) => m.memberId === id);
+      if (match) return match;
+    }
+    const first = active[0];
+    if (!first) throw invalid("Group room has no active member to run reflection");
+    return first;
+  }
+
+  reflect(input: GroupsReflectParams): Promise<GroupsReflectResult> {
+    return this.reflectFromCli(input);
+  }
+
+  reflectFromCli(
+    input: GroupsReflectParams,
+    callerThreadId?: string,
+  ): Promise<GroupsReflectResult> {
+    return this.#lock(input.roomId, async () => {
+      const room = await this.#room(input.roomId);
+      this.#authorizeMember(room, callerThreadId, "write");
+      const { room: reconciled, itemsState } = await this.#memory.reconcileLocked(room);
+      const curator = this.#resolveReflectCurator(reconciled, input);
+      const lastConsolidatedSeq = Math.max(
+        reconciled.lastConsolidatedSeq ?? 0,
+        itemsState?.lastConsolidatedSeq ?? 0,
+      );
+      const defaultFromSeq =
+        reconciled.lastSeq > 0 ? Math.min(reconciled.lastSeq, lastConsolidatedSeq + 1) : 1;
+      const fromSeq = input.fromSeq ?? defaultFromSeq;
+      if (reconciled.lastSeq > 0 && fromSeq > reconciled.lastSeq) {
+        throw invalid(`fromSeq (${fromSeq}) exceeds room lastSeq (${reconciled.lastSeq})`);
       }
-      return this.#updateMemoryLocked(room, input);
+      const { messages } = await this.options.store.readGroupMessages(reconciled.roomId, {
+        fromSeq,
+        ...(reconciled.lastSeq > 0 ? { toSeq: reconciled.lastSeq } : {}),
+      });
+      const nonSystemCount = messages.filter((msg) => msg.senderType !== "system").length;
+      const ranked = itemsState
+        ? rankGroupMemoryItems(itemsState.items, { roomLastSeq: reconciled.lastSeq })
+        : [];
+      const activeItemCount = ranked.filter((entry) => entry.effectiveActive).length;
+      const flaggedHarmfulCount = ranked.filter(
+        (entry) =>
+          entry.item.status !== "superseded" &&
+          entry.item.status !== "archived" &&
+          isItemFlaggedHarmful(entry.item),
+      ).length;
+      const promotionCandidateCount = ranked.filter(
+        (entry) => entry.effectiveActive && entry.promotionCandidate,
+      ).length;
+
+      this.#enqueue(curator.threadId, {
+        roomId: reconciled.roomId,
+        memberId: curator.memberId,
+        epoch: reconciled.humanEpoch,
+        hop: 0,
+        relayGeneration: this.#relayGeneration(reconciled.roomId),
+        reflect: {
+          fromSeq,
+          ...(input.focus?.trim() ? { focus: input.focus.trim() } : {}),
+        },
+      });
+
+      return {
+        room: reconciled,
+        curatorMemberId: curator.memberId,
+        curatorDisplayName: curator.displayName,
+        fromSeq,
+        toSeq: reconciled.lastSeq,
+        messageCount: nonSystemCount,
+        activeItemCount,
+        flaggedHarmfulCount,
+        promotionCandidateCount,
+        queued: true,
+      };
     });
   }
 
@@ -953,6 +1223,7 @@ export class GroupRoomHost {
       this.#purgeRoomRelayBudgets(roomId);
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
+      this.#lastHintedSeqByRoom.delete(roomId);
       if (deleted) this.options.changed(roomId);
       return { deleted };
     });
@@ -1782,9 +2053,11 @@ export class GroupRoomHost {
             : wake.triggerSeq === undefined
               ? old.triggerSeq
               : Math.max(old.triggerSeq, wake.triggerSeq);
+      const mergedReflect = wake.reflect ?? old.reflect;
       wakes.set(key, {
         ...winner,
         ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
+        ...(mergedReflect !== undefined ? { reflect: mergedReflect } : {}),
       });
     }
     this.#pending.set(threadId, wakes);
@@ -1902,9 +2175,10 @@ export class GroupRoomHost {
         let activeRoom = room;
         let activeMember = member;
         let memoryContent: string | undefined;
+        let memoryItemsState: GroupMemoryStoreState | null | undefined;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            const reconciled = await this.#reconcileMemoryLocked(room);
+            const reconciled = await this.#memory.reconcileLocked(room);
             activeRoom = reconciled.room;
             activeMember =
               activeRoom.members.find(
@@ -1912,30 +2186,75 @@ export class GroupRoomHost {
                   m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
               ) ?? member;
             memoryContent = reconciled.content;
+            memoryItemsState = reconciled.itemsState;
             break;
           } catch (error) {
             this.options.diagnose(error);
             memoryContent = undefined;
+            memoryItemsState = undefined;
           }
         }
         const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
         const compactionKey = roomThreadKey(wake.roomId, threadId);
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
         const compacted = compactedToken > 0;
+        if (wake.reflect) {
+          const { messages: reflectMessages } = await this.options.store.readGroupMessages(
+            wake.roomId,
+            {
+              fromSeq: wake.reflect.fromSeq,
+              ...(activeRoom.lastSeq > 0 ? { toSeq: activeRoom.lastSeq } : {}),
+            },
+          );
+          const reflectContext = buildGroupReflectContext({
+            room: activeRoom,
+            curator: activeMember,
+            messages: reflectMessages,
+            notes: memoryContent ?? "",
+            itemsState: memoryItemsState ?? createEmptyGroupMemoryStoreState(now()),
+            fromSeq: wake.reflect.fromSeq,
+            focus: wake.reflect.focus,
+          });
+          return {
+            room: activeRoom,
+            member: activeMember,
+            context: reflectContext,
+            imagePaths: [] as string[],
+            bindingGeneration,
+            compactedToken: 0,
+            memoryDelivered: false,
+            isReflect: true,
+            sentImprovementHint: false,
+          };
+        }
         const memoryUnavailable = memoryContent === undefined;
         const includeMemory =
           !memoryUnavailable &&
           (compacted ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+        const improvementHint = computeGroupImprovementHint({
+          room: activeRoom,
+          member: activeMember,
+          itemsState: memoryItemsState,
+          compacted,
+          lastHintedSeq: this.#lastHintedSeqByRoom.get(wake.roomId) ?? 0,
+        });
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
           ...(memoryContent !== undefined
-            ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
+            ? {
+                memory: {
+                  version: activeRoom.memoryVersion,
+                  content: memoryContent,
+                  ...(memoryItemsState ? { itemsState: memoryItemsState } : {}),
+                },
+              }
             : {}),
           includeMemory,
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+          ...(improvementHint !== undefined ? { improvementHint } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
@@ -1951,6 +2270,9 @@ export class GroupRoomHost {
           bindingGeneration,
           compactedToken,
           memoryDelivered,
+          isReflect: false,
+          sentImprovementHint:
+            improvementHint !== undefined && packed.context.includes("<improvement_hint>"),
         };
       });
       if (!prepared) {
@@ -2015,10 +2337,17 @@ export class GroupRoomHost {
               m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
-          member.lastDeliveredSeq = prepared.room.lastSeq;
-          member.lastRosterVersion = prepared.room.rosterVersion;
-          if (prepared.memoryDelivered) {
-            member.lastMemoryVersion = prepared.room.memoryVersion;
+          if (prepared.isReflect) {
+            member.lastDeliveredSeq = Math.max(member.lastDeliveredSeq, prepared.room.lastSeq);
+          } else {
+            member.lastDeliveredSeq = prepared.room.lastSeq;
+            member.lastRosterVersion = prepared.room.rosterVersion;
+            if (prepared.memoryDelivered) {
+              member.lastMemoryVersion = prepared.room.memoryVersion;
+            }
+          }
+          if (prepared.sentImprovementHint) {
+            this.#lastHintedSeqByRoom.set(wake.roomId, prepared.room.lastSeq);
           }
           await this.options.store.saveGroupRoom(room);
           const compactionKey = roomThreadKey(wake.roomId, threadId);

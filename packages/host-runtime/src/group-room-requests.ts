@@ -6,10 +6,21 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
+  GROUPS_MEMORY_CONSOLIDATE_METHOD,
+  GROUPS_MEMORY_HISTORY_METHOD,
+  GROUPS_MEMORY_ITEM_ADD_METHOD,
+  GROUPS_MEMORY_ITEM_GET_METHOD,
+  GROUPS_MEMORY_ITEM_REINFORCE_METHOD,
+  GROUPS_MEMORY_ITEM_TRANSITION_METHOD,
+  GROUPS_MEMORY_ITEMS_LIST_METHOD,
+  GROUPS_MEMORY_PROMOTE_APPLY_METHOD,
+  GROUPS_MEMORY_PROMOTE_PLAN_METHOD,
+  GROUPS_MEMORY_ROLLBACK_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_REFLECT_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -21,10 +32,21 @@ import {
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
   groupsListParamsSchema,
+  groupsMemoryConsolidateParamsSchema,
+  groupsMemoryHistoryParamsSchema,
+  groupsMemoryItemAddParamsSchema,
+  groupsMemoryItemGetParamsSchema,
+  groupsMemoryItemReinforceParamsSchema,
+  groupsMemoryItemTransitionParamsSchema,
+  groupsMemoryItemsListParamsSchema,
+  groupsMemoryPromoteApplyParamsSchema,
+  groupsMemoryPromotePlanParamsSchema,
+  groupsMemoryRollbackParamsSchema,
   groupsPostMessageParamsSchema,
   groupsReadMemoryParamsSchema,
   groupsReadMessagesParamsSchema,
   groupsRebindMemberParamsSchema,
+  groupsReflectParamsSchema,
   groupsRemoveMemberParamsSchema,
   groupsStopParamsSchema,
   groupsUpdateMemberParamsSchema,
@@ -52,6 +74,17 @@ export type GroupRoomRpc = Pick<
   | "read"
   | "readMemory"
   | "updateMemory"
+  | "listMemoryItems"
+  | "getMemoryItem"
+  | "addMemoryItem"
+  | "reinforceMemoryItem"
+  | "transitionMemoryItem"
+  | "consolidateMemory"
+  | "readMemoryHistory"
+  | "rollbackMemory"
+  | "planMemoryPromotion"
+  | "applyMemoryPromotion"
+  | "reflect"
   | "inspectCwd"
 >;
 
@@ -103,6 +136,44 @@ const handlers = {
   ),
   [GROUPS_UPDATE_MEMORY_METHOD]: endpoint(groupsUpdateMemoryParamsSchema, (groups, params) =>
     groups.updateMemory(params),
+  ),
+  [GROUPS_MEMORY_ITEMS_LIST_METHOD]: endpoint(groupsMemoryItemsListParamsSchema, (groups, params) =>
+    groups.listMemoryItems(params),
+  ),
+  [GROUPS_MEMORY_ITEM_GET_METHOD]: endpoint(groupsMemoryItemGetParamsSchema, (groups, params) =>
+    groups.getMemoryItem(params),
+  ),
+  [GROUPS_MEMORY_ITEM_ADD_METHOD]: endpoint(groupsMemoryItemAddParamsSchema, (groups, params) =>
+    groups.addMemoryItem(params),
+  ),
+  [GROUPS_MEMORY_ITEM_REINFORCE_METHOD]: endpoint(
+    groupsMemoryItemReinforceParamsSchema,
+    (groups, params) => groups.reinforceMemoryItem(params),
+  ),
+  [GROUPS_MEMORY_ITEM_TRANSITION_METHOD]: endpoint(
+    groupsMemoryItemTransitionParamsSchema,
+    (groups, params) => groups.transitionMemoryItem(params),
+  ),
+  [GROUPS_MEMORY_CONSOLIDATE_METHOD]: endpoint(
+    groupsMemoryConsolidateParamsSchema,
+    (groups, params) => groups.consolidateMemory(params),
+  ),
+  [GROUPS_MEMORY_HISTORY_METHOD]: endpoint(groupsMemoryHistoryParamsSchema, (groups, params) =>
+    groups.readMemoryHistory(params),
+  ),
+  [GROUPS_MEMORY_ROLLBACK_METHOD]: endpoint(groupsMemoryRollbackParamsSchema, (groups, params) =>
+    groups.rollbackMemory(params),
+  ),
+  [GROUPS_REFLECT_METHOD]: endpoint(groupsReflectParamsSchema, (groups, params) =>
+    groups.reflect(params),
+  ),
+  [GROUPS_MEMORY_PROMOTE_PLAN_METHOD]: endpoint(
+    groupsMemoryPromotePlanParamsSchema,
+    (groups, params) => groups.planMemoryPromotion(params),
+  ),
+  [GROUPS_MEMORY_PROMOTE_APPLY_METHOD]: endpoint(
+    groupsMemoryPromoteApplyParamsSchema,
+    (groups, params) => groups.applyMemoryPromotion(params),
   ),
   [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
     groups.inspectCwd(params),

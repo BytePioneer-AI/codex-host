@@ -8,6 +8,16 @@ import {
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
+  groupsMemoryConsolidateParamsSchema,
+  groupsMemoryHistoryParamsSchema,
+  groupsMemoryItemAddParamsSchema,
+  groupsMemoryItemGetParamsSchema,
+  groupsMemoryItemReinforceParamsSchema,
+  groupsMemoryItemTransitionParamsSchema,
+  groupsMemoryItemsListParamsSchema,
+  groupsMemoryPromoteApplyParamsSchema,
+  groupsMemoryPromotePlanParamsSchema,
+  groupsMemoryRollbackParamsSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryParamsSchema,
@@ -15,6 +25,7 @@ import {
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsReflectParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
   groupUtf8ByteLength,
@@ -29,7 +40,39 @@ import {
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import {
+  GROUP_CLI_MEMORY_CONSOLIDATE,
+  GROUP_CLI_MEMORY_HISTORY,
+  GROUP_CLI_MEMORY_ITEM_ADD,
+  GROUP_CLI_MEMORY_ITEM_GET,
+  GROUP_CLI_MEMORY_ITEM_REINFORCE,
+  GROUP_CLI_MEMORY_ITEM_TRANSITION,
+  GROUP_CLI_MEMORY_ITEMS_LIST,
+  GROUP_CLI_MEMORY_PROMOTE_APPLY,
+  GROUP_CLI_MEMORY_PROMOTE_PLAN,
+  GROUP_CLI_MEMORY_ROLLBACK,
+  GROUP_CLI_REFLECT,
+  GROUP_MEMORY_EXTENDED_SUBCOMMANDS,
+  runGroupMemoryExtendedCli,
+  runGroupReflectCli,
+} from "./group-memory-cli.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+
+export {
+  GROUP_CLI_MEMORY_CONSOLIDATE,
+  GROUP_CLI_MEMORY_EXTENDED_ROUTES,
+  GROUP_CLI_MEMORY_HISTORY,
+  GROUP_CLI_MEMORY_ITEM_ADD,
+  GROUP_CLI_MEMORY_ITEM_GET,
+  GROUP_CLI_MEMORY_ITEM_REINFORCE,
+  GROUP_CLI_MEMORY_ITEM_TRANSITION,
+  GROUP_CLI_MEMORY_ITEMS_LIST,
+  GROUP_CLI_MEMORY_PROMOTE_APPLY,
+  GROUP_CLI_MEMORY_PROMOTE_PLAN,
+  GROUP_CLI_MEMORY_READ_ROUTES,
+  GROUP_CLI_MEMORY_ROLLBACK,
+  GROUP_CLI_REFLECT,
+} from "./group-memory-cli.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
@@ -43,6 +86,17 @@ export type GroupCliApi = Pick<
   | "read"
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
+  | "listMemoryItemsFromCli"
+  | "getMemoryItemFromCli"
+  | "addMemoryItemFromCli"
+  | "reinforceMemoryItemFromCli"
+  | "transitionMemoryItemFromCli"
+  | "consolidateMemoryFromCli"
+  | "readMemoryHistoryFromCli"
+  | "rollbackMemoryFromCli"
+  | "planMemoryPromotionFromCli"
+  | "applyMemoryPromotionFromCli"
+  | "reflectFromCli"
   | "postFromCli"
   | "rebindMemberFromCli"
 > & {
@@ -152,6 +206,148 @@ export function routeGroupCliRequest(
         ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
         : undefined;
     return api.updateMemoryFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ITEMS_LIST) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryItemsListParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory list parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryRead")
+        : undefined;
+    return api.listMemoryItemsFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ITEM_GET) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryItemGetParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory get parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryRead")
+        : undefined;
+    return api.getMemoryItemFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ITEM_ADD) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryItemAddParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory add parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.addMemoryItemFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ITEM_REINFORCE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryItemReinforceParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory reinforce parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.reinforceMemoryItemFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ITEM_TRANSITION) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryItemTransitionParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(
+        parsed.error.issues[0]?.message ?? "Invalid group memory transition parameters",
+      );
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.transitionMemoryItemFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_CONSOLIDATE) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryConsolidateParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(
+        parsed.error.issues[0]?.message ?? "Invalid group memory consolidate parameters",
+      );
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.consolidateMemoryFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_HISTORY) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryHistoryParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory history parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryRead")
+        : undefined;
+    return api.readMemoryHistoryFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_ROLLBACK) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryRollbackParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group memory rollback parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.rollbackMemoryFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_PROMOTE_PLAN) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsMemoryPromotePlanParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(
+        parsed.error.issues[0]?.message ?? "Invalid group memory promote-plan parameters",
+      );
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryRead")
+        : undefined;
+    return api.planMemoryPromotionFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_MEMORY_PROMOTE_APPLY) {
+    if (auth?.kind === "agent") {
+      throw new DelegationControlError(
+        "FORBIDDEN",
+        "Group members cannot apply promotions directly; present the diff preview from promote-plan for human confirmation",
+      );
+    }
+    const { callerThreadId: _ignored, ...params } = body;
+    const parsed = groupsMemoryPromoteApplyParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(
+        parsed.error.issues[0]?.message ?? "Invalid group memory promote-apply parameters",
+      );
+    }
+    return api.applyMemoryPromotionFromCli(parsed.data);
+  }
+  if (route === GROUP_CLI_REFLECT) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsReflectParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group reflect parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "memoryUpdate")
+        : undefined;
+    return api.reflectFromCli(parsed.data, agentThreadId);
   }
   if (route !== GROUP_CLI_POST) {
     throw invalid("Unknown group route");
@@ -301,10 +497,29 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, formatRebind(result));
   }
 
+  if (input.command === "reflect") {
+    return runGroupReflectCli({
+      arguments: input.arguments,
+      callerThreadId: input.callerThreadId,
+      request: input.request,
+    });
+  }
+
   if (input.command === "memory") {
     const [subcommand, ...subArgs] = input.arguments;
+    if (subcommand && GROUP_MEMORY_EXTENDED_SUBCOMMANDS.has(subcommand)) {
+      return runGroupMemoryExtendedCli({
+        subcommand,
+        arguments: subArgs,
+        stdin: input.stdin,
+        callerThreadId: input.callerThreadId,
+        request: input.request,
+      });
+    }
     if (subcommand !== "read" && subcommand !== "update") {
-      throw invalid("Use group memory read or group memory update; see group memory --help");
+      throw invalid(
+        "Use group memory read, update, list, get, add, reinforce, supersede, archive, restore, pin, unpin, edit, consolidate, history, rollback, promote-plan or promote-apply; see group memory --help",
+      );
     }
     const { positionals, options } = parseDelegationArguments(subArgs);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
@@ -375,7 +590,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group member rebind or group memory; see group --help",
+      "Use group list, group read, group post, group member rebind, group memory or group reflect; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

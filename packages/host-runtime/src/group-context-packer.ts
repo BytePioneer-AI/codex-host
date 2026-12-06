@@ -3,9 +3,11 @@ import {
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
   type GroupMember,
+  type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
+import { projectGroupMemoryForContext } from "./group-memory-engine.js";
 
 export interface GroupMemberActivity {
   readonly memberId: string;
@@ -15,6 +17,8 @@ export interface GroupMemberActivity {
 export interface GroupContextMemory {
   readonly version: number;
   readonly content: string;
+  readonly itemsState?: GroupMemoryStoreState | null | undefined;
+  readonly nowMs?: number | undefined;
 }
 
 export interface PackGroupContextOptions {
@@ -23,6 +27,7 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly improvementHint?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -113,7 +118,9 @@ function rulesBlock(
     `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
-    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
+    `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} for notes, ` +
+    `or incrementally evolve reinforced lessons via group memory add|reinforce|supersede|archive|consolidate ` +
+    `(use promote-plan to preview diffs for human confirmation before changing project docs, skills, or roles). ` +
     `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; when a background wake has news, post via "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "...".\n`
   );
 }
@@ -145,14 +152,26 @@ function memoryBlock(
   maxBytes: number,
 ): string {
   if (!includeMemory || !memory) return "";
-  const trimmed = memory.content.trim();
+  const open = `<memory version="${memory.version}">\n`;
+  const close = "\n</memory>\n";
+  const innerBudget = maxBytes - bytes(open) - bytes(close);
+  const projected = memory.itemsState
+    ? projectGroupMemoryForContext({
+        roomId: room.roomId,
+        notes: memory.content,
+        itemsState: memory.itemsState,
+        roomLastSeq: room.lastSeq,
+        maxEscapedBytes: Math.max(0, innerBudget),
+        nowMs: memory.nowMs,
+      })
+    : undefined;
+  const effectiveContent = projected ? projected.content : memory.content;
+  const trimmed = effectiveContent.trim();
   if (!trimmed) {
     if (memory.version <= 0) return "";
     const cleared = `<memory version="${memory.version}" cleared="true"/>\n`;
     return bytes(cleared) <= maxBytes ? cleared : "";
   }
-  const open = `<memory version="${memory.version}">\n`;
-  const close = "\n</memory>\n";
   const full = `${open}${escape(trimmed)}${close}`;
   if (bytes(full) <= maxBytes) return full;
   const truncation = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group memory read ${room.roomId} --format text]`;
@@ -409,6 +428,20 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawSupersededNote
       : "";
+  const rawImprovementHint = options?.improvementHint?.trim()
+    ? `<improvement_hint>${escape(options.improvementHint.trim())}</improvement_hint>\n`
+    : "";
+  const improvementHint =
+    rawImprovementHint.length > 0 &&
+    bytes(basePrefix) +
+      bytes(supersededNote) +
+      bytes(rawImprovementHint) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawImprovementHint
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -418,17 +451,20 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
       bytes(supersededNote) -
+      bytes(improvementHint) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
   );
   const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
-  const memoryExpected =
-    includeMemory &&
+  const hasMemoryPayload =
     options?.memory !== undefined &&
-    (options.memory.content.trim().length > 0 || options.memory.version > 0);
+    (options.memory.content.trim().length > 0 ||
+      (options.memory.itemsState?.items.length ?? 0) > 0 ||
+      options.memory.version > 0);
+  const memoryExpected = includeMemory && hasMemoryPayload;
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
+  const prefix = `${basePrefix}${memorySection}${improvementHint}${supersededNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>

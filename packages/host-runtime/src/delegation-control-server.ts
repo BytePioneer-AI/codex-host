@@ -26,10 +26,21 @@ import { validateThreadExportInput, type ThreadExportInput } from "./delegation-
 import {
   GROUP_CLI_LIST,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMORY_CONSOLIDATE,
+  GROUP_CLI_MEMORY_HISTORY,
+  GROUP_CLI_MEMORY_ITEM_ADD,
+  GROUP_CLI_MEMORY_ITEM_GET,
+  GROUP_CLI_MEMORY_ITEM_REINFORCE,
+  GROUP_CLI_MEMORY_ITEM_TRANSITION,
+  GROUP_CLI_MEMORY_ITEMS_LIST,
+  GROUP_CLI_MEMORY_PROMOTE_APPLY,
+  GROUP_CLI_MEMORY_PROMOTE_PLAN,
   GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_MEMORY_ROLLBACK,
   GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
   GROUP_CLI_READ,
+  GROUP_CLI_REFLECT,
   routeGroupCliRequest,
 } from "./group-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
@@ -272,6 +283,17 @@ export async function routeDelegationRequest(
     case GROUP_CLI_MEMBER_REBIND:
     case GROUP_CLI_MEMORY_READ:
     case GROUP_CLI_MEMORY_UPDATE:
+    case GROUP_CLI_MEMORY_ITEMS_LIST:
+    case GROUP_CLI_MEMORY_ITEM_GET:
+    case GROUP_CLI_MEMORY_ITEM_ADD:
+    case GROUP_CLI_MEMORY_ITEM_REINFORCE:
+    case GROUP_CLI_MEMORY_ITEM_TRANSITION:
+    case GROUP_CLI_MEMORY_CONSOLIDATE:
+    case GROUP_CLI_MEMORY_HISTORY:
+    case GROUP_CLI_MEMORY_ROLLBACK:
+    case GROUP_CLI_MEMORY_PROMOTE_PLAN:
+    case GROUP_CLI_MEMORY_PROMOTE_APPLY:
+    case GROUP_CLI_REFLECT:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };

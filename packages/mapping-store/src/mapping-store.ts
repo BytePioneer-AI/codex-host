@@ -22,6 +22,8 @@ import path from "node:path";
 
 import {
   hostTurnIdSchema,
+  type GroupMemoryHistoryEntry,
+  type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
   type HarnessId,
@@ -1451,6 +1453,32 @@ export class MappingStore {
   async writeGroupMemory(roomId: string, content: string): Promise<string> {
     this.#requireInitialized();
     return this.#enqueue(() => this.#groupRooms.writeMemory(roomId, content));
+  }
+
+  async readGroupMemoryItems(roomId: string): Promise<GroupMemoryStoreState | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemoryItems(roomId);
+  }
+
+  async writeGroupMemoryItems(
+    roomId: string,
+    state: GroupMemoryStoreState | null,
+  ): Promise<GroupMemoryStoreState | null> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.writeMemoryItems(roomId, state));
+  }
+
+  async readGroupMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemoryHistory(roomId, limit);
+  }
+
+  async appendGroupMemoryHistory(
+    roomId: string,
+    entry: GroupMemoryHistoryEntry,
+  ): Promise<GroupMemoryHistoryEntry> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.appendMemoryHistory(roomId, entry));
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

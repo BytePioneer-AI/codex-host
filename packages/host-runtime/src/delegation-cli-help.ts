@@ -18,6 +18,38 @@ Bind an existing non-removed member seat to another native Thread while preservi
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
 Replace or clear the shared room memory document (per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB). Pass --expected-version <n> for optimistic concurrency control (returns CONFLICT on version mismatch). Updated memory is automatically injected into every member harness on its next wake or after context compaction; if it exceeds the 16 KiB group context budget, a truncated snippet with a "group memory read" hint is injected so harnesses can read the full document. Use --content-file - for stdin.`,
+  "group memory list": `usage: codexhost group memory list <roomId> [--kind rule|decision|correction|error|pattern|state] [--status candidate|verified|pinned|superseded|archived] [--include-inactive] [--promotion-candidates] [--format text|json|compact]
+List structured reinforced memory items ranked by salience (type base weight, helpful/harmful reinforcement, recurring pattern links, and time/activity decay).`,
+  "group memory get": `usage: codexhost group memory get <roomId> <itemId> [--format text|json|compact]
+Inspect the full L1 detail, provenance, reinforcement counters, and linked items for one reinforced memory item.`,
+  "group memory add": `usage: codexhost group memory add <roomId> --kind <rule|decision|correction|error|pattern|state> --summary <text> [--detail <text> | --detail-file <path|->] [--tags <a,b>] [--source-seq <1,2>] [--related <ID,...>] [--supersedes <ID,...>] [--pin] [--format text|json|compact]
+Incrementally add one atomic reinforced memory item without rewriting the whole room memory. Passing --supersedes marks old items superseded; passing --related creates bidirectional recurring-pattern links.`,
+  "group memory reinforce": `usage: codexhost group memory reinforce <roomId> <itemId> --signal helpful|harmful [--note <text>] [--format text|json|compact]
+Record ACE-style positive (helpful) or negative (harmful) reinforcement feedback on a memory item. Repeated helpful feedback promotes candidate items to verified and flags recurring high-value lessons as promotion candidates; repeated harmful feedback suppresses the item from hot injection until reviewed.`,
+  "group memory supersede": `usage: codexhost group memory supersede <roomId> <oldItemId> --by <newItemId> [--note <text>] [--format text|json|compact]
+Mark an outdated memory item as superseded by a newer item so it exits hot prompt injection while preserving provenance.`,
+  "group memory archive": `usage: codexhost group memory archive <roomId> <itemId> [--note <text>] [--format text|json|compact]
+Archive a completed or stale memory item out of hot injection.`,
+  "group memory restore": `usage: codexhost group memory restore <roomId> <itemId> [--note <text>] [--format text|json|compact]
+Restore an archived or superseded memory item back to active tracking.`,
+  "group memory pin": `usage: codexhost group memory pin <roomId> <itemId> [--note <text>] [--format text|json|compact]
+Pin a memory item so it stays at the top of hot prompt injection without time decay.`,
+  "group memory unpin": `usage: codexhost group memory unpin <roomId> <itemId> [--note <text>] [--format text|json|compact]
+Unpin a pinned memory item back to verified status.`,
+  "group memory edit": `usage: codexhost group memory edit <roomId> <itemId> [--summary <text>] [--detail <text> | --detail-file <path|->] [--tags <a,b>] [--note <text>] [--format text|json|compact]
+Edit an existing reinforced memory item in place while recording a rollbackable history snapshot.`,
+  "group memory consolidate": `usage: codexhost group memory consolidate <roomId> [--through-seq <n>] [--archive <ID,...>] [--note <text>] [--format text|json|compact]
+Advance the room's consolidation watermark (lastConsolidatedSeq), optionally archive stale items, and report current promotion candidates.`,
+  "group memory history": `usage: codexhost group memory history <roomId> [--limit <n>] [--format text|json|compact]
+Show bounded versioned snapshots recorded for room memory edits, reinforcements, consolidations, and rollbacks.`,
+  "group memory rollback": `usage: codexhost group memory rollback <roomId> (--version <n> | --steps <n>) [--format text|json|compact]
+Restore room notes and structured memory items to a prior snapshot version, advancing memoryVersion so all members re-sync cleanly.`,
+  "group memory promote-plan": `usage: codexhost group memory promote-plan <roomId> <itemId> --target <project_doc|skill|role> [--doc <path>] [--skill-slug <slug>] [--scope project|global] [--role-slug <slug>] [--section <heading>] [--format text|json|compact]
+Preview a unified diff and confirmation hash (planHash) for promoting a reinforced memory item into a project Markdown doc (default LESSONS.md), an Agent Skill (SKILL.md), or a Custom Role. Read-only; makes no filesystem changes.`,
+  "group memory promote-apply": `usage: codexhost group memory promote-apply <roomId> <itemId> --target <project_doc|skill|role> --confirm-hash <planHash> [--doc <path>] [--skill-slug <slug>] [--scope project|global] [--role-slug <slug>] [--section <heading>] [--format text|json|compact]
+Apply a previously previewed promotion after human diff review. Forbidden for managed agent sessions; rejects with CONFLICT if the target changed since promote-plan.`,
+  "group reflect": `usage: codexhost group reflect <roomId> [--member <@handle|memberId>] [--from <seq>] [--focus <text>] [--format text|json|compact]
+Queue a self-improvement reflection and consolidation turn with the room leader (or specified/default active member) to distill recent messages into reinforced memory, prune stale items, and preview promotion diffs for human approval.`,
 
   "host list": `codexhost host list [--format json|compact|text]
 List paired remote Peer Hosts (remote-peer:<id>) with online status, delegation support, and known workspace paths. Peer tokens and raw URLs are never exposed.`,
@@ -164,6 +196,8 @@ export const DELEGATION_HELP = `usage:
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
+  codexhost group memory list|get|add|reinforce|supersede|archive|restore|pin|unpin|edit|consolidate|history|rollback|promote-plan|promote-apply <roomId> ...
+  codexhost group reflect <roomId> [--member <@handle|memberId>] [--from <seq>] [--focus <text>]
   codexhost client add|list|set|remove
   codexhost events
 

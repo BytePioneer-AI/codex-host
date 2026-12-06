@@ -892,6 +892,10 @@ export function apply(ctx: ClientContext): void {
         groupSidebarSession.set(undefined);
       };
     }, "ui-codexhost: sync group right sidebar backing session");
+    scope.effect(
+      () => scope.layout.registerPanelRightbarDefault(GROUP_CHAT_PANEL_ID, "min"),
+      "ui-codexhost: default group right sidebar to minimum width",
+    );
     scope.inject(["sidebarRight"], (rightScope) => {
       rightScope.effect(
         () =>

@@ -250,7 +250,8 @@ test("groups native Subagents by spawning Turn and refreshes authenticated read-
   const before = value(await readChild());
   expect(before.turns).toMatchObject([
     {
-      nativeTurnRef: { nativeSessionId: child, nativeTurnKey: "child-turn-0" },
+      // Child Turns carry the parent Native Session the Host stores for this Subagent Thread.
+      nativeTurnRef: { nativeSessionId: parent.nativeSessionId, nativeTurnKey: "child-turn-0" },
       input: [{ type: "text", text: "child prompt" }],
       items: [],
       outcome: { status: "unknown" },

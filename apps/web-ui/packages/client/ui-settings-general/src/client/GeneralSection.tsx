@@ -52,6 +52,7 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
       "workspace.thread-tree-style",
       "workspace.recent-navigation",
       "codexhost.group-chats-visibility",
+      "sidebar.navigation-visibility",
       "codexhost.ops-preferences",
     ],
   },

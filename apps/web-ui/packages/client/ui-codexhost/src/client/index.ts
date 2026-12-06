@@ -88,6 +88,7 @@ import {
 import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
 import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
+import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
@@ -646,6 +647,7 @@ export function apply(ctx: ClientContext): void {
           name: "sidebar.primary.action",
           id: ROLES_PANEL_ID,
           order: 30,
+          label: () => ctx.locale.bind(ROLES_NS)("panel"),
           locale: ROLES_NS,
           inject: (): RolesActionFace => ({
             openRoles: () => ctx.layout.selectPanel(ROLES_PANEL_ID),
@@ -1226,6 +1228,7 @@ export function apply(ctx: ClientContext): void {
         name: "sidebar.primary.action",
         id: PLUGINS_PANEL_ID,
         order: 20,
+        label: () => t("settings.extensions"),
         locale: NS,
         inject: (): PluginsActionFace => ({
           openPlugins: () => ctx.layout.selectPanel(PLUGINS_PANEL_ID),
@@ -1274,19 +1277,26 @@ export function apply(ctx: ClientContext): void {
         OpsPreferencesRow,
       ),
     );
-    scope.slots.inject("sidebar.primary.action", () =>
-      scope.slots.register(
-        {
-          name: "sidebar.primary.action",
-          id: "codexhost-remote-access",
-          order: 10,
-          locale: NS,
-          inject: (): RemoteAccessActionFace => ({
-            openSection: (id) => scope.settingsNavigation.openSection(id),
-          }),
-        },
-        RemoteAccessAction,
-      ),
+    scope.effect(
+      () =>
+        watchLocalRemoteAccessShortcut(() =>
+          scope.slots.inject("sidebar.primary.action", () =>
+            scope.slots.register(
+              {
+                name: "sidebar.primary.action",
+                id: "codexhost-remote-access",
+                order: 10,
+                label: () => t("remoteAccess"),
+                locale: NS,
+                inject: (): RemoteAccessActionFace => ({
+                  openSection: (id) => scope.settingsNavigation.openSection(id),
+                }),
+              },
+              RemoteAccessAction,
+            ),
+          ),
+        ),
+      "ui-codexhost: local remote access shortcut",
     );
     scope.effect(
       () =>

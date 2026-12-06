@@ -44,7 +44,8 @@ function ConversationWidthBootstrap({ enabled }: { readonly enabled: boolean }) 
     const body = probeRef.current?.parentElement;
     if (
       body instanceof HTMLDivElement &&
-      body.style.getPropertyValue("--dsh-conversation-column-width") === ""
+      body.style.getPropertyValue("--dsh-conversation-column-width") === "" &&
+      !applyInitialConversationWidths(body)
     ) {
       publishConversationWidths(body);
     }
@@ -83,13 +84,6 @@ export function ConversationContent(props: ConversationContentProps) {
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
   const hasWidthControls = WidthControls !== NoConversationWidthControls;
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const setBodyNode = useCallback(
-    (el: HTMLDivElement | null): void => {
-      bodyRef.current = el;
-      if (hasWidthControls) applyInitialConversationWidths(el);
-    },
-    [hasWidthControls],
-  );
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
   );
@@ -333,7 +327,7 @@ export function ConversationContent(props: ConversationContentProps) {
 
   return (
     <div
-      ref={setBodyNode}
+      ref={bodyRef}
       className={clsx(css.body, props.variant === "embedded" && css.embeddedBody)}
       data-conversation-content=""
       data-conversation-session={sessionId}

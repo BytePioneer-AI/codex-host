@@ -1106,17 +1106,13 @@ describe("chat seat empty observer and lazy image reads", () => {
       get: (key: string) => nodes.get(key),
       subscribe: () => () => {},
     } as unknown as ChatNodeStore;
-    const resolveGroupMembers = (groupKey: GroupKey) =>
-      groupKey === ("grp-60" as GroupKey)
-        ? [{ kind: "node" as const, key: "member-inside-60" as NodeKey }]
-        : undefined;
-
-    // Matches both group-member anchors and falls back safely when the anchor is missing.
+    // Top-level visible group headers use a bounded bidirectional window, whereas
+    // collapsed-by-default group member anchors and missing anchors fall back to full mount
+    // so raw full-layout scrollTop is never applied to a sliced transcript.
     expect(
       computeInitialHydrationWindow(entries, nodeStore, {
-        savedScroll: { anchorKey: "member-inside-60", anchorTop: 12, scrollTop: 3200 },
+        savedScroll: { anchorKey: "group:grp-60", anchorTop: 12, scrollTop: 3200 },
         hasChatViewRequest: false,
-        resolveGroupMembers,
       }),
     ).toEqual({
       startIndex: 60 - TAIL_HYDRATION_ANCHOR_BEFORE,
@@ -1124,9 +1120,14 @@ describe("chat seat empty observer and lazy image reads", () => {
     });
     expect(
       computeInitialHydrationWindow(entries, nodeStore, {
+        savedScroll: { anchorKey: "member-inside-60", anchorTop: 12, scrollTop: 3200 },
+        hasChatViewRequest: false,
+      }),
+    ).toEqual({ startIndex: 0, endIndex: null });
+    expect(
+      computeInitialHydrationWindow(entries, nodeStore, {
         savedScroll: { anchorKey: "missing-anchor", anchorTop: 0, scrollTop: 1000 },
         hasChatViewRequest: false,
-        resolveGroupMembers,
       }),
     ).toEqual({ startIndex: 0, endIndex: null });
 
@@ -1157,7 +1158,6 @@ describe("chat seat empty observer and lazy image reads", () => {
             save: () => {},
           },
           viewRequest: null,
-          resolveGroupMembers,
           onBeforePrepend: beforePrepend,
           releaseTailBound,
         },
@@ -1234,14 +1234,19 @@ describe("chat seat empty observer and lazy image reads", () => {
       );
 
       // History prepend while a bounded mid-history window is open shifts [start, end) by the prepend delta
-      // so the saved reading anchor stays mounted, and prioritizeTailEndRef expands endIndex before startIndex.
-      const prioritizeTailEndRef = { current: true };
+      // so the saved reading anchor stays mounted, hydrationPriorityRef controls "end" vs "all" priority,
+      // and a directly appended durable user node releases the lower bound without local submissions.
+      const hydrationPriorityRef: { current: "end" | "all" | null } = { current: "end" };
       const DynamicWindowProbe = ({
         sid,
         currentEntries,
+        lastKey = "n-119",
+        lastIsUser = false,
       }: {
         readonly sid: string;
         readonly currentEntries: readonly RenderEntry[];
+        readonly lastKey?: string | null;
+        readonly lastIsUser?: boolean;
       }) => {
         const res = useTailFirstHydration({
           sessionId: sid,
@@ -1252,7 +1257,9 @@ describe("chat seat empty observer and lazy image reads", () => {
             save: () => {},
           },
           viewRequest: null,
-          prioritizeTailEndRef,
+          hydrationPriorityRef,
+          lastKey,
+          lastIsUser,
         });
         return createElement("div", {
           "data-dyn-probe": "",
@@ -1294,7 +1301,7 @@ describe("chat seat empty observer and lazy image reads", () => {
       expect(dynEl.getAttribute("data-end")).toBe(String(70 + TAIL_HYDRATION_ANCHOR_AFTER));
       expect(dynEl.getAttribute("data-has-anchor")).toBe("true");
 
-      // While prioritizeTailEndRef.current is true, the next rAF expands endIndex instead of startIndex.
+      // While hydrationPriorityRef.current === "end", the next rAF expands endIndex instead of startIndex.
       const prioritizedFrame = rafQueue.shift()!;
       await act(async () => {
         prioritizedFrame(16);
@@ -1303,8 +1310,8 @@ describe("chat seat empty observer and lazy image reads", () => {
       expect(dynEl.getAttribute("data-end")).toBe(
         String(70 + TAIL_HYDRATION_ANCHOR_AFTER + TAIL_HYDRATION_BATCH_SIZE),
       );
-      // Clearing prioritizeTailEndRef resumes normal startIndex prepends on the next frame.
-      prioritizeTailEndRef.current = false;
+      // Clearing hydrationPriorityRef resumes normal startIndex prepends on the next frame.
+      hydrationPriorityRef.current = null;
       const normalFrame = rafQueue.shift()!;
       await act(async () => {
         normalFrame(32);
@@ -1312,6 +1319,39 @@ describe("chat seat empty observer and lazy image reads", () => {
       expect(dynEl.getAttribute("data-start")).toBe(
         String(70 - TAIL_HYDRATION_ANCHOR_BEFORE - TAIL_HYDRATION_BATCH_SIZE),
       );
+
+      // Direct append of a durable user node (e.g. submitted from another client) immediately
+      // releases the bounded tail on render without needing visibleSubmissions or steeringId.
+      const withDirectUser: RenderEntry[] = [
+        ...prependedEntries,
+        { kind: "node" as const, key: "u-remote" as NodeKey },
+      ];
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, {
+            sid: "mid-prepend",
+            currentEntries: withDirectUser,
+            lastKey: "u-remote",
+            lastIsUser: true,
+          }),
+        );
+      });
+      expect(dynEl.getAttribute("data-end")).toBe("null");
+
+      // Requesting "all" priority releases the full window in one rAF for hidden-anchor fallback.
+      rafQueue.length = 0;
+      hydrationPriorityRef.current = "all";
+      await act(async () => {
+        root.render(createElement(DynamicWindowProbe, { sid: "mid-all", currentEntries: entries }));
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(50 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      const releaseAllFrame = rafQueue.shift()!;
+      await act(async () => {
+        releaseAllFrame(16);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe("0");
+      expect(dynEl.getAttribute("data-end")).toBe("null");
     } finally {
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCaf;

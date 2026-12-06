@@ -832,6 +832,45 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
         clampedReading.dispose();
       }
 
+      // Missing/hidden semantic anchor while hydrating must NOT apply full-layout scrollTop onto
+      // the sliced DOM; instead it preserves saved position, flags "all" release, and restores once full.
+      const hiddenSaved: ChatScrollPosition = {
+        anchorKey: "hidden-group-member",
+        anchorTop: 12,
+        scrollTop: 1200,
+      };
+      let hiddenStored: ChatScrollPosition | null = hiddenSaved;
+      const hiddenSave = vi.fn((pos: ChatScrollPosition | null) => {
+        hiddenStored = pos;
+      });
+      const hiddenReading = new ChatReading(
+        viewport,
+        { read: () => hiddenStored, save: hiddenSave },
+        { initialized: false, followingTail: false, activeTurn: null },
+        () => {},
+        new ScrollFollow(false, 25),
+        true,
+        true,
+      );
+      try {
+        dom.setScrollTop(0);
+        dom.setScrollHeight(1500);
+        hiddenReading.restore();
+        expect(hiddenReading.pendingRestoreMode).toBe("all");
+        expect(dom.getScrollTop()).toBe(0);
+        expect(hiddenSave).not.toHaveBeenCalled();
+        expect(hiddenStored).toEqual(hiddenSaved);
+
+        // Once the full transcript is mounted, retry applies the raw scrollTop on the full layout.
+        hiddenReading.setHydrationState(false, false);
+        dom.setScrollHeight(2000);
+        hiddenReading.restore();
+        expect(hiddenReading.pendingRestoreMode).toBeNull();
+        expect(dom.getScrollTop()).toBe(1200);
+      } finally {
+        hiddenReading.dispose();
+      }
+
       // Without ResizeObserver, reattaching a resized list on the same scroller re-measures clientWidth.
       viewport.detach();
       vi.stubGlobal("ResizeObserver", undefined);

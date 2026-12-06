@@ -15,7 +15,11 @@ import {
   type ChatNavigation,
   type ChatNavigationInput,
 } from "./use-chat-navigation.ts";
-import { useChatReading, type ChatReadingState } from "./use-chat-reading.ts";
+import {
+  useChatReading,
+  type BoundedRestoreMode,
+  type ChatReadingState,
+} from "./use-chat-reading.ts";
 import { useChatViewport } from "./use-chat-viewport.ts";
 
 /** Committed content and Session operations used to reconcile scroll ownership. */
@@ -30,7 +34,7 @@ export interface ChatScrollInput extends ChatNavigationInput {
   readonly tailHydrating?: boolean | undefined;
   readonly onFlushTailHydration?: (() => void) | undefined;
   readonly beforeTailPrependRef?: MutableRefObject<(() => void) | undefined> | undefined;
-  readonly prioritizeTailEndRef?: MutableRefObject<boolean> | undefined;
+  readonly hydrationPriorityRef?: MutableRefObject<BoundedRestoreMode> | undefined;
   readonly lastKey: string | null;
   readonly lastIsUser: boolean;
   readonly steeringId: string | null;
@@ -66,7 +70,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     tailHydrating = false,
     onFlushTailHydration,
     beforeTailPrependRef,
-    prioritizeTailEndRef,
+    hydrationPriorityRef,
     firstSeq,
     lastKey,
     lastIsUser,
@@ -89,6 +93,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     loadedTurns.at(-1)?.turn ?? null,
     displayReady,
     tailBounded,
+    tailHydrating,
   );
   const tailPrependPreservingRef = useRef(false);
   const navigationInput = useMemo(
@@ -143,9 +148,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       current.firstSeq === previous.firstSeq &&
       (current.tailEndIndex === null ||
         (current.tailEndIndex !== undefined && current.tailEndIndex > previous.tailEndIndex));
-    const syncPrioritizeTailEnd = (): void => {
-      if (current.prioritizeTailEndRef !== undefined) {
-        current.prioritizeTailEndRef.current = reading.needsBoundedRestore;
+    const syncHydrationPriority = (): void => {
+      if (current.hydrationPriorityRef !== undefined) {
+        current.hydrationPriorityRef.current = reading.pendingRestoreMode;
       }
     };
     if (reading.pending && !ownInput && !historyPrepended && !tailBatchPrepended) return;
@@ -154,28 +159,31 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       content.current.opened = true;
       navigation.reset();
       reading.restore();
-      syncPrioritizeTailEnd();
+      syncHydrationPriority();
       return;
     }
     if (ownInput) {
       navigation.cancel();
       reading.followTail();
-      syncPrioritizeTailEnd();
+      syncHydrationPriority();
       return;
     }
-    if (tailBatchAppended && reading.needsBoundedRestore) {
+    if (
+      (reading.pendingRestoreMode === "all" && !current.tailHydrating) ||
+      (reading.pendingRestoreMode === "end" && tailBatchAppended)
+    ) {
       if (tailPrependPreservingRef.current && !current.loadingOlder) {
         tailPrependPreservingRef.current = false;
         viewport.stopPreserving();
       }
       reading.restore();
-      syncPrioritizeTailEnd();
+      syncHydrationPriority();
       navigation.reconcile();
       return;
     }
     if (tailBatchPrepended && reading.followingTail && !viewport.preserving) {
       reading.followTail();
-      syncPrioritizeTailEnd();
+      syncHydrationPriority();
       return;
     }
     if (navigation.contentCommitted(historyPrepended || tailBatchPrepended)) {
@@ -268,8 +276,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     const disconnectViewport = viewport.connect({
       scroll: (scroll) => {
         reading.onScroll(scroll);
-        if (content.current.input.prioritizeTailEndRef !== undefined) {
-          content.current.input.prioritizeTailEndRef.current = reading.needsBoundedRestore;
+        if (content.current.input.hydrationPriorityRef !== undefined) {
+          content.current.input.hydrationPriorityRef.current = reading.pendingRestoreMode;
         }
         if (scroll.movedByReader) {
           if (scroll.towardStart && reading.followingTail) {
@@ -346,7 +354,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       tailHydrating,
       onFlushTailHydration,
       beforeTailPrependRef,
-      prioritizeTailEndRef,
+      hydrationPriorityRef,
       lastKey,
       lastIsUser,
       steeringId,
@@ -379,7 +387,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     tailHydrating,
     onFlushTailHydration,
     beforeTailPrependRef,
-    prioritizeTailEndRef,
+    hydrationPriorityRef,
     lastKey,
     lastIsUser,
     steeringId,

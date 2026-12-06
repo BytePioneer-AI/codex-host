@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { ConversationPanel } from "../src/client/skeleton/ConversationPanel.tsx";
+import {
+  ConversationWidthControls,
+  applyInitialConversationWidths,
+  publishConversationWidths,
+} from "../src/client/skeleton/ConversationWidthControls.tsx";
 import { shouldAutoFocusSplitPane } from "../src/client/split/context.ts";
 import { SplitPaneController } from "../src/client/split/controller.ts";
 import {
@@ -1018,6 +1023,57 @@ describe("ConversationPanel drag non-interception and edge affordance", () => {
     });
     expect(rightResult.event.defaultPrevented).toBe(true);
     expect(host.querySelector("[data-split-drop-preview='split-right']")).not.toBeNull();
+  });
+
+  it("seeds remounted Conversation column width from cache without reading offsetWidth when ResizeObserver is present", () => {
+    dom = new JSDOM("<!doctype html><html><body><div id='host'></div></body></html>", {
+      url: "http://localhost",
+    });
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("localStorage", dom.window.localStorage);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("HTMLDivElement", dom.window.HTMLDivElement);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const firstBody = dom.window.document.createElement("div");
+    publishConversationWidths(firstBody, 1180);
+
+    // Fresh remounted body: cache seeds --dsh-conversation-column-width without reading offsetWidth.
+    const remountBody = dom.window.document.createElement("div");
+    const offsetWidthSpy = vi.fn(() => 900);
+    Object.defineProperty(remountBody, "offsetWidth", {
+      configurable: true,
+      get: offsetWidthSpy,
+    });
+    dom.window.document.body.append(remountBody);
+    const host = dom.window.document.getElementById("host")!;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(ConversationWidthControls as never, {
+          container: remountBody,
+          containerRef: { current: remountBody },
+          phase: "active",
+          t: (key: string) => key,
+        }),
+      );
+    });
+    expect(offsetWidthSpy).not.toHaveBeenCalled();
+    expect(remountBody.style.getPropertyValue("--dsh-conversation-column-width")).toBe("1180px");
+
+    // Without ResizeObserver, applyInitialConversationWidths declines the cache so caller re-measures.
+    vi.stubGlobal("ResizeObserver", undefined);
+    const unobservableBody = dom.window.document.createElement("div");
+    expect(applyInitialConversationWidths(unobservableBody)).toBe(false);
+    expect(unobservableBody.style.getPropertyValue("--dsh-conversation-column-width")).toBe("");
   });
 });
 

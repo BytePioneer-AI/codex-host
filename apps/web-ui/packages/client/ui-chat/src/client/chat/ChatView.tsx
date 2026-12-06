@@ -14,7 +14,6 @@ import {
 } from "react";
 import type {
   DraftResponseAnnotationInput,
-  GroupKey,
   NodeKey,
   RenderEntry,
   RenderMessageImages,
@@ -259,12 +258,7 @@ export function ChatView({
 }: ChatViewSlotProps) {
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
-  const groupedView = useConversation((snapshot) => snapshot.views.grouped("chat"));
   const groupedEntries = useConversation((snapshot) => snapshot.views.grouped("chat")?.entries);
-  const resolveGroupMembers = useCallback(
-    (groupKey: GroupKey) => groupedView?.groupSource(groupKey).getSnapshot()?.members,
-    [groupedView],
-  );
   const entries = useMemo<readonly RenderEntry[]>(
     () => groupedEntries ?? order.map((key) => ({ kind: "node", key: key as NodeKey })),
     [groupedEntries, order],
@@ -505,13 +499,14 @@ export function ChatView({
   const firstKey = order[0];
   const firstSeq = firstKey === undefined ? null : (nodeStore.get(firstKey)?.anchorSeq ?? null);
   const lastKey = order.at(-1) ?? null;
+  const lastIsUser = lastKey !== null && nodeStore.get(lastKey)?.kind === "user";
   const latestSteering = pendingInputs.findLast((item) => "source" in item);
   const steeringId =
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
   const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
-  const prioritizeTailEndRef = useRef(false);
+  const hydrationPriorityRef = useRef<"end" | "all" | null>(null);
   const handleBeforeTailPrepend = useCallback(() => {
     beforeTailPrependRef.current?.();
   }, []);
@@ -523,10 +518,11 @@ export function ChatView({
       nodeStore,
       chatScroll,
       viewRequest,
-      resolveGroupMembers,
       onBeforePrepend: handleBeforeTailPrepend,
-      prioritizeTailEndRef,
+      hydrationPriorityRef,
       releaseTailBound,
+      lastKey,
+      lastIsUser,
     });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
@@ -538,7 +534,7 @@ export function ChatView({
     tailHydrating,
     onFlushTailHydration: flushTailHydration,
     beforeTailPrependRef,
-    prioritizeTailEndRef,
+    hydrationPriorityRef,
     firstSeq,
     lastKey,
     running,
@@ -548,7 +544,7 @@ export function ChatView({
     chatScroll,
     loadOlder,
     loadThrough,
-    lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === "user",
+    lastIsUser,
     steeringId,
     submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
     loadedTurns: turnNavigationItems,

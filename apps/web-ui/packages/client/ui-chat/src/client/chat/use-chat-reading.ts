@@ -23,6 +23,8 @@ export interface ReadingSample {
 
 type PositionStore = ChatViewSlotProps["chatScroll"];
 
+export type BoundedRestoreMode = "end" | "all" | null;
+
 /** Owns reading policy and its cancellable sampling work, without DOM access. */
 export class ChatReading {
   private sampleTimer: number | null = null;
@@ -30,7 +32,8 @@ export class ChatReading {
   private sampled: ((sample: ReadingSample) => void) | null = null;
   private pendingMovedByReader = false;
   private tailBounded = false;
-  private pendingBoundedRestore = false;
+  private tailHydrating = false;
+  private restoreMode: BoundedRestoreMode = null;
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -39,8 +42,10 @@ export class ChatReading {
     private readonly onChange: (state: ChatReadingState) => void,
     private readonly follow: ScrollFollow,
     tailBounded = false,
+    tailHydrating = tailBounded,
   ) {
     this.tailBounded = tailBounded;
+    this.tailHydrating = tailHydrating;
   }
 
   /**
@@ -59,11 +64,20 @@ export class ChatReading {
   }
 
   /**
-   * True when saved-scroll restoration was clamped by a bounded hydration window
-   * and should be retried as lower batches expand the scroll floor.
+   * True when saved-scroll restoration was deferred by a bounded hydration window
+   * and should be retried as the window expands.
    */
   get needsBoundedRestore(): boolean {
-    return this.pendingBoundedRestore;
+    return this.restoreMode !== null;
+  }
+
+  /**
+   * Hydration priority requested by a deferred saved-scroll restore:
+   * `"end"` expands lower entries first (clamped floor); `"all"` releases the
+   * entire window before falling back to full-transcript `scrollTop`.
+   */
+  get pendingRestoreMode(): BoundedRestoreMode {
+    return this.restoreMode;
   }
 
   /**
@@ -81,6 +95,13 @@ export class ChatReading {
    */
   setTailBounded(bounded: boolean): void {
     this.tailBounded = bounded;
+    if (bounded) this.tailHydrating = true;
+  }
+
+  /** Update both lower-bound and overall hydration-window state. */
+  setHydrationState(tailBounded: boolean, tailHydrating: boolean): void {
+    this.tailBounded = tailBounded;
+    this.tailHydrating = tailHydrating;
   }
 
   /**
@@ -103,14 +124,14 @@ export class ChatReading {
 
   /** Release bottom follow and pending sampling for an explicit navigation. */
   pauseFollowing(): void {
-    this.pendingBoundedRestore = false;
+    this.restoreMode = null;
     this.cancelPending();
     this.publish({ ...this.state, followingTail: false });
   }
 
   /** Land at the current floor and clear saved reader position. */
   followTail(): void {
-    this.pendingBoundedRestore = false;
+    this.restoreMode = null;
     const landing = this.viewport.scrollToBottom(this.follow);
     if (landing === null) return;
     this.cancelPending();
@@ -121,24 +142,26 @@ export class ChatReading {
   restore(): void {
     const saved = this.store.read();
     if (saved === null) {
-      this.pendingBoundedRestore = false;
+      this.restoreMode = null;
       this.followTail();
       return;
     }
-    const landing = this.viewport.restore(saved);
+    const landing = this.viewport.restore(saved, this.tailHydrating);
     if (landing === null) return;
     this.cancelPending();
+    const anchorMissingWhileHydrating = this.tailHydrating && landing.anchorMissing === true;
     const clampedWhileBounded = this.tailBounded && landing.clampedBottom === true;
-    this.pendingBoundedRestore = clampedWhileBounded;
-    const following = !this.tailBounded && this.follow.nearBottom(landing.metrics);
+    this.restoreMode = anchorMissingWhileHydrating ? "all" : clampedWhileBounded ? "end" : null;
+    const deferPersist = this.restoreMode !== null;
+    const following = !this.tailBounded && !deferPersist && this.follow.nearBottom(landing.metrics);
     this.commit(
       landing,
       following,
       following ? this.viewport.latestTurn : this.state.activeTurn,
       following,
-      !clampedWhileBounded,
+      !deferPersist,
     );
-    if (!clampedWhileBounded && !this.state.followingTail && landing.position === null) {
+    if (!deferPersist && !this.state.followingTail && landing.position === null) {
       const position = this.viewport.capturePosition();
       if (position !== null) this.store.save(position);
     }
@@ -150,7 +173,7 @@ export class ChatReading {
    * @param landing - measured navigation result that replaces pending reader input.
    */
   acceptNavigation(landing: ViewportLanding): void {
-    this.pendingBoundedRestore = false;
+    this.restoreMode = null;
     this.cancelPending();
     const following = !this.tailBounded && this.follow.nearBottom(landing.metrics);
     this.commit(
@@ -175,7 +198,7 @@ export class ChatReading {
    */
   readonly onScroll = (scroll: ViewportScroll): void => {
     const movedByReader = scroll.movedByReader || this.pendingMovedByReader;
-    if (scroll.movedByReader) this.pendingBoundedRestore = false;
+    if (scroll.movedByReader) this.restoreMode = null;
     if (
       (!movedByReader && this.state.followingTail) ||
       (!this.tailBounded && movedByReader && scroll.metrics.top >= scroll.metrics.floor)
@@ -266,14 +289,14 @@ export class ChatReading {
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
-    if (movedByReader) this.pendingBoundedRestore = false;
+    if (movedByReader) this.restoreMode = null;
     const followingTail = !this.tailBounded && this.follow.sample(scroll.metrics, movedByReader);
     let position: ChatScrollPosition | null = null;
     if (!movedByReader && followingTail) this.followTail();
     else {
       position = followingTail ? null : this.viewport.capturePosition();
       this.viewport.acknowledge(scroll.metrics);
-      if (!this.pendingBoundedRestore && (followingTail || position !== null)) {
+      if (this.restoreMode === null && (followingTail || position !== null)) {
         this.store.save(position);
       }
       const activeTurn =
@@ -299,6 +322,7 @@ export function useChatReading(
   initialTurn: number | null,
   displayReady = false,
   tailBounded = false,
+  tailHydrating = tailBounded,
 ): { reading: ChatReading; state: ChatReadingState } {
   const [state, setState] = useState<ChatReadingState>(() => {
     const saved = store.read();
@@ -310,12 +334,12 @@ export function useChatReading(
   });
   const follow = useScrollFollow(state.followingTail, FOLLOW_THRESHOLD + 1);
   const [reading] = useState(
-    () => new ChatReading(viewport, store, state, setState, follow, tailBounded),
+    () => new ChatReading(viewport, store, state, setState, follow, tailBounded, tailHydrating),
   );
   useLayoutEffect(() => {
     reading.setStore(store);
-    reading.setTailBounded(tailBounded);
-  }, [reading, store, tailBounded]);
+    reading.setHydrationState(tailBounded, tailHydrating);
+  }, [reading, store, tailBounded, tailHydrating]);
   useLayoutEffect(
     () => () => {
       reading.dispose();

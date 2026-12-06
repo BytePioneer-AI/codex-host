@@ -18,11 +18,7 @@ import {
   type MutableRefObject,
 } from "react";
 import { flushSync } from "react-dom";
-import type {
-  GroupKey,
-  NodeReference,
-  RenderEntry,
-} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { NodeReference, RenderEntry } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { ChatScrollPosition, ChatViewSlotProps } from "../contract/slots.ts";
 import type { ChatNodeStore } from "../contract/snapshot.ts";
 import { runWithSynchronousSearchableFlush } from "./searchable-hidden.ts";
@@ -46,7 +42,7 @@ export interface HydrationWindow {
   readonly endIndex: number | null;
 }
 
-export type ResolveGroupMembers = (groupKey: GroupKey) => readonly NodeReference[] | undefined;
+export type HydrationPriority = "end" | "all" | null;
 
 function entryTurn(entry: RenderEntry, nodeStore: ChatNodeStore): number | undefined {
   if (entry.kind !== "node") return undefined;
@@ -71,14 +67,12 @@ function matchesExactNodeAnchor(entry: NodeReference, anchorKey: string): boolea
 }
 
 /**
- * Locate the root entry index that owns a saved scroll `anchorKey`, including
- * both top-level node/group rows and expanded members inside a process group.
+ * Locate the directly visible top-level entry index that owns a saved scroll
+ * `anchorKey` (top-level node rows and group headers). Anchors belonging to
+ * collapsed-by-default group members intentionally return `-1` so restoration
+ * mounts the full transcript before falling back to full-layout `scrollTop`.
  */
-export function findSavedAnchorIndex(
-  entries: readonly RenderEntry[],
-  anchorKey: string,
-  resolveGroupMembers?: ResolveGroupMembers,
-): number {
+export function findSavedAnchorIndex(entries: readonly RenderEntry[], anchorKey: string): number {
   let bareKeyFallback = -1;
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!;
@@ -88,13 +82,6 @@ export function findSavedAnchorIndex(
       continue;
     }
     if (`group:${entry.key}` === anchorKey || entry.key === anchorKey) return index;
-    const members = resolveGroupMembers?.(entry.key);
-    if (members !== undefined) {
-      if (members.some((member) => matchesExactNodeAnchor(member, anchorKey))) return index;
-      if (bareKeyFallback < 0 && members.some((member) => member.key === anchorKey)) {
-        bareKeyFallback = index;
-      }
-    }
   }
   return bareKeyFallback;
 }
@@ -154,7 +141,6 @@ export function computeInitialHydrationWindow(
   options: {
     readonly savedScroll: ChatScrollPosition | null;
     readonly hasChatViewRequest: boolean;
-    readonly resolveGroupMembers?: ResolveGroupMembers | undefined;
   },
 ): HydrationWindow {
   if (options.hasChatViewRequest) {
@@ -173,11 +159,7 @@ export function computeInitialHydrationWindow(
   if (entries.length <= initialAnchorSpan) {
     return { startIndex: 0, endIndex: null };
   }
-  const anchorIndex = findSavedAnchorIndex(
-    entries,
-    options.savedScroll.anchorKey,
-    options.resolveGroupMembers,
-  );
+  const anchorIndex = findSavedAnchorIndex(entries, options.savedScroll.anchorKey);
   if (anchorIndex < 0) {
     return { startIndex: 0, endIndex: null };
   }
@@ -193,12 +175,15 @@ export interface TailFirstHydrationInput {
   readonly nodeStore: ChatNodeStore;
   readonly chatScroll: ChatViewSlotProps["chatScroll"];
   readonly viewRequest: ChatViewSlotProps["viewRequest"];
-  readonly resolveGroupMembers?: ResolveGroupMembers | undefined;
   readonly onBeforePrepend?: (() => void) | undefined;
-  /** When true, rAF batches prioritize expanding `endIndex` so clamped saved-scroll restores can land immediately. */
-  readonly prioritizeTailEndRef?: MutableRefObject<boolean> | undefined;
+  /** Hydration priority requested by scroll restore: `"end"` expands lower batches first, `"all"` releases the full window. */
+  readonly hydrationPriorityRef?: MutableRefObject<HydrationPriority> | undefined;
   /** Release the lower tail bound immediately (e.g. when the user submits new input). */
   readonly releaseTailBound?: boolean | undefined;
+  /** Latest committed transcript node key, used to release a bounded tail when a durable user node appends directly. */
+  readonly lastKey?: string | null | undefined;
+  /** Whether `lastKey` refers to a user node. */
+  readonly lastIsUser?: boolean | undefined;
 }
 
 export interface TailFirstHydrationResult {
@@ -216,12 +201,12 @@ interface SessionWindowState {
   readonly endIndex: number | null;
   readonly startEntryId: string | null;
   readonly savedAnchorKey: string | null;
+  readonly lastKey: string | null;
 }
 
 function realignBoundedWindow(
   state: SessionWindowState,
   entries: readonly RenderEntry[],
-  resolveGroupMembers?: ResolveGroupMembers,
 ): SessionWindowState {
   if (state.startIndex === 0 && state.endIndex === null) return state;
   if (state.startEntryId === null || entries.length === 0) return state;
@@ -247,7 +232,7 @@ function realignBoundedWindow(
   const rawEnd = state.endIndex === null ? null : Math.max(nextStart, state.endIndex + delta);
   const nextEnd = rawEnd === null || rawEnd >= entries.length ? null : rawEnd;
   if (state.savedAnchorKey !== null) {
-    const anchorIdx = findSavedAnchorIndex(entries, state.savedAnchorKey, resolveGroupMembers);
+    const anchorIdx = findSavedAnchorIndex(entries, state.savedAnchorKey);
     const upperBound = nextEnd ?? entries.length;
     if (anchorIdx < 0 || anchorIdx < nextStart || anchorIdx >= upperBound) {
       return {
@@ -276,10 +261,11 @@ export function useTailFirstHydration({
   nodeStore,
   chatScroll,
   viewRequest,
-  resolveGroupMembers,
   onBeforePrepend,
-  prioritizeTailEndRef,
+  hydrationPriorityRef,
   releaseTailBound = false,
+  lastKey = null,
+  lastIsUser = false,
 }: TailFirstHydrationInput): TailFirstHydrationResult {
   const hasChatViewRequest = viewRequest?.view === "chat";
   const canUseRaf = typeof requestAnimationFrame === "function";
@@ -292,6 +278,7 @@ export function useTailFirstHydration({
         endIndex: null,
         startEntryId: null,
         savedAnchorKey: null,
+        lastKey,
       };
     }
     if (!canUseRaf) {
@@ -301,13 +288,13 @@ export function useTailFirstHydration({
         endIndex: null,
         startEntryId: null,
         savedAnchorKey: null,
+        lastKey,
       };
     }
     const savedScroll = chatScroll.read();
     const win = computeInitialHydrationWindow(entries, nodeStore, {
       savedScroll,
       hasChatViewRequest,
-      resolveGroupMembers,
     });
     const endIndex = releaseTailBound ? null : win.endIndex;
     const bounded = win.startIndex > 0 || endIndex !== null;
@@ -318,6 +305,7 @@ export function useTailFirstHydration({
       endIndex,
       startEntryId: startEntry !== undefined ? entryIdentity(startEntry) : null,
       savedAnchorKey: bounded ? (savedScroll?.anchorKey ?? null) : null,
+      lastKey,
     };
   };
 
@@ -325,6 +313,13 @@ export function useTailFirstHydration({
     sessionId,
     ...computeForEntries(),
   }));
+
+  const directUserAppend =
+    state.initialized &&
+    state.endIndex !== null &&
+    lastIsUser &&
+    lastKey !== null &&
+    lastKey !== state.lastKey;
 
   let current = state;
   if (state.sessionId !== sessionId) {
@@ -340,19 +335,21 @@ export function useTailFirstHydration({
       endIndex: null,
       startEntryId: null,
       savedAnchorKey: null,
+      lastKey,
     };
     setState(current);
-  } else if (releaseTailBound && state.endIndex !== null) {
+  } else if ((releaseTailBound || directUserAppend) && state.endIndex !== null) {
     const stillBounded = state.startIndex > 0;
     current = {
       ...state,
       endIndex: null,
       startEntryId: stillBounded ? state.startEntryId : null,
       savedAnchorKey: stillBounded ? state.savedAnchorKey : null,
+      lastKey,
     };
     setState(current);
   } else if (state.initialized && (state.startIndex > 0 || state.endIndex !== null)) {
-    const realigned = realignBoundedWindow(state, entries, resolveGroupMembers);
+    const realigned = realignBoundedWindow(state, entries);
     if (realigned !== state) {
       current = realigned;
       setState(current);
@@ -366,6 +363,7 @@ export function useTailFirstHydration({
   const effectiveEndIndex =
     hasChatViewRequest ||
     releaseTailBound ||
+    directUserAppend ||
     current.endIndex === null ||
     current.endIndex >= entries.length
       ? null
@@ -420,7 +418,22 @@ export function useTailFirstHydration({
     if (!tailHydrating || typeof requestAnimationFrame !== "function") return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const preferEnd = prioritizeTailEndRef?.current === true && endIndexRef.current !== null;
+      const priority = hydrationPriorityRef?.current ?? null;
+      if (priority === "all") {
+        setState((prev) =>
+          prev.startIndex === 0 && prev.endIndex === null
+            ? prev
+            : {
+                ...prev,
+                startIndex: 0,
+                endIndex: null,
+                startEntryId: null,
+                savedAnchorKey: null,
+              },
+        );
+        return;
+      }
+      const preferEnd = priority === "end" && endIndexRef.current !== null;
       if (!preferEnd && startIndexRef.current > 0) {
         onBeforePrependRef.current?.();
       }
@@ -469,7 +482,7 @@ export function useTailFirstHydration({
     effectiveEndIndex,
     entries.length,
     cancelScheduledFrame,
-    prioritizeTailEndRef,
+    hydrationPriorityRef,
   ]);
 
   useEffect(() => {

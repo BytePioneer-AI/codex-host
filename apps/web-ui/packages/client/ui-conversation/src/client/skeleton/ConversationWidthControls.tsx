@@ -158,10 +158,17 @@ export function publishConversationWidths(body: HTMLDivElement, column = body.of
   }
 }
 
-/** Seed cached width CSS variables on mount so remounted Conversation avoids a second layout pass. */
-export function applyInitialConversationWidths(body: HTMLDivElement | null): void {
-  if (body === null || lastObservedColumnWidth === null) return;
+/**
+ * Seed cached width CSS variables on mount when ResizeObserver is available to
+ * correct any later width drift, returning true when the cache avoided a
+ * synchronous `offsetWidth` read.
+ */
+export function applyInitialConversationWidths(body: HTMLDivElement | null): boolean {
+  if (body === null || lastObservedColumnWidth === null || typeof ResizeObserver === "undefined") {
+    return false;
+  }
   publishConversationWidths(body, lastObservedColumnWidth);
+  return true;
 }
 
 /**
@@ -202,7 +209,10 @@ export function ConversationWidthControls({
       }
     });
     observer.observe(body, { box: "border-box" });
-    if (body.style.getPropertyValue("--dsh-conversation-column-width") === "") {
+    if (
+      body.style.getPropertyValue("--dsh-conversation-column-width") === "" &&
+      !applyInitialConversationWidths(body)
+    ) {
       publishWidths(body, body.offsetWidth);
     }
     return () => {

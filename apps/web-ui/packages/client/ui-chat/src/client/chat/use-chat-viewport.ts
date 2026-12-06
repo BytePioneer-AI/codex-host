@@ -21,6 +21,8 @@ export interface ViewportLanding {
   readonly turn: number | null;
   /** True when the requested target exceeded `metrics.floor` and was clamped to the current floor. */
   readonly clampedBottom?: boolean;
+  /** True when `restore()` could not find a visible semantic anchor in the current DOM. */
+  readonly anchorMissing?: boolean;
 }
 
 interface ViewportEvents {
@@ -401,14 +403,21 @@ export class ChatViewport {
   /**
    * Restore a semantic anchor with a raw-position fallback.
    * @param position - semantic scroll memory; raw top is used only if its row is absent.
+   * @param deferRawFallback - when true, skip applying full-transcript `scrollTop` onto a
+   *   sliced hydration DOM and report `anchorMissing: true` so the caller can expand first.
    * @returns the actual landing, or null while detached.
    */
-  restore(position: ChatScrollPosition): ViewportLanding | null {
+  restore(position: ChatScrollPosition, deferRawFallback = false): ViewportLanding | null {
     this.clearPrependGuard();
     const row = this.anchor(position.anchorKey);
     if (row !== null) return this.align(row, position.anchorTop, null);
     const metrics = this.metrics();
-    return metrics === null ? null : this.write(position.scrollTop, metrics, null);
+    if (metrics === null) return null;
+    if (deferRawFallback) {
+      return { metrics, position: null, turn: null, anchorMissing: true };
+    }
+    const landing = this.write(position.scrollTop, metrics, null);
+    return landing === null ? null : { ...landing, anchorMissing: true };
   }
 
   /** Retain the first eligible transcript seat in DOM order; selection reads no geometry. */

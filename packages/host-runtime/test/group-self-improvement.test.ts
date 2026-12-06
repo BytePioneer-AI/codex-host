@@ -1047,6 +1047,25 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
     expect(unclosedCommentPlan.code).not.toBe(0);
     expect(unclosedCommentPlan.error).toContain("unclosed HTML comment");
 
+    // A backtick inside a closed HTML comment must not mask `-->`, and a multi-line code span
+    // within a paragraph containing `<!--` must not open an HTML comment.
+    await writeFile(
+      path.join(workspaceDir, "COMMENT_BACKTICK_AND_MULTILINE_SPAN.md"),
+      "# Doc\n\nNote <!-- ` --> `\n\nUse `alpha\nbeta <!-- not a comment\n`\n",
+    );
+    const commentEdgePlan = await cli(environment, [
+      "group",
+      "memory",
+      "promote-plan",
+      roomId,
+      "COR-001",
+      "--target",
+      "project_doc",
+      "--doc",
+      "COMMENT_BACKTICK_AND_MULTILINE_SPAN.md",
+    ]);
+    expect(commentEdgePlan.code, commentEdgePlan.error).toBe(0);
+
     // 4. Stale confirmation hash is rejected with CONFLICT if the target file changed since preview.
     // Also verify CRLF preservation, 0600 mode preservation, and ignoring headings inside fenced code blocks.
     const lessonsPath = path.join(workspaceDir, "LESSONS.md");
@@ -1585,6 +1604,21 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     );
     expect(afterPendingReplay.memoryVersion).toBe(versionBeforePendingRollback + 1);
     expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).toBeNull();
+    // Replayed rollback must also backfill its history snapshot (deduplicated by version).
+    const historyAfterPendingReplay = groupsMemoryHistoryResultSchema.parse(
+      await call(GROUPS_MEMORY_HISTORY_METHOD, { roomId }),
+    );
+    expect(
+      historyAfterPendingReplay.entries.filter(
+        (entry) => entry.version === afterPendingReplay.memoryVersion,
+      ),
+    ).toHaveLength(1);
+    expect(
+      await fixture.mappingStore.readGroupMemoryHistorySnapshot(
+        roomId,
+        afterPendingReplay.memoryVersion,
+      ),
+    ).not.toBeNull();
 
     // Unreconciled disk write to .memory-items.json advances version before expectedVersion check on updateNotes.
     const preDriftRoom = groupsGetResultSchema.parse(

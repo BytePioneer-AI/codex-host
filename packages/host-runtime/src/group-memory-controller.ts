@@ -284,6 +284,31 @@ export class GroupMemoryController {
     }
   }
 
+  async #appendReplayRollbackHistoryBestEffort(
+    roomId: string,
+    version: number,
+    intent: GroupMemoryRollbackIntent,
+  ): Promise<void> {
+    if (!this.deps.store.appendGroupMemoryHistory) return;
+    try {
+      const summaries = await this.#readHistorySummaries(roomId);
+      if (summaries.some((entry) => entry.version === version)) return;
+      await this.deps.store.appendGroupMemoryHistory(roomId, {
+        version,
+        action: "rollback",
+        summary: `Rolled back memory to snapshot v${intent.restoredFromVersion}`,
+        actorType: "system",
+        createdAt: this.#now(),
+        snapshot: {
+          notes: intent.notes,
+          itemsState: structuredClone(intent.itemsState),
+        },
+      });
+    } catch (error) {
+      this.deps.diagnose(error);
+    }
+  }
+
   async #completePendingRollbackIntentLocked(room: GroupRoom): Promise<GroupRoom> {
     if (
       !this.deps.store.readGroupMemoryRollbackIntent ||
@@ -296,8 +321,16 @@ export class GroupMemoryController {
     if (!intent) return room;
 
     // If this intent was already committed (room reached or passed targetVersion), NEVER replay
-    // its older payload over newer committed state—only clean up the stale intent file.
+    // its older payload over newer committed state—only backfill missing history if still at
+    // targetVersion, then clean up the stale intent file.
     if (room.memoryVersion >= intent.targetVersion) {
+      if (room.memoryVersion === intent.targetVersion) {
+        await this.#appendReplayRollbackHistoryBestEffort(
+          room.roomId,
+          intent.targetVersion,
+          intent,
+        );
+      }
       try {
         await this.deps.store.writeGroupMemoryRollbackIntent(room.roomId, null);
       } catch (error) {
@@ -345,6 +378,7 @@ export class GroupMemoryController {
       delete room.lastConsolidatedSeq;
     }
     const saved = await this.deps.saveRoom(room);
+    await this.#appendReplayRollbackHistoryBestEffort(saved.roomId, saved.memoryVersion, intent);
     try {
       await this.deps.store.writeGroupMemoryRollbackIntent(saved.roomId, null);
     } catch (error) {

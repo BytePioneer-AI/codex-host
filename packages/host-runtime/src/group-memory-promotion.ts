@@ -248,41 +248,47 @@ interface MarkdownFenceScan {
   readonly endsInsideHtmlComment: boolean;
 }
 
-/** Replaces CommonMark inline code spans with spaces so literal `<!--` inside backticks is ignored. */
-function maskInlineCodeSpans(line: string): string {
-  let out = "";
+/**
+ * Scans inline text (including multi-line paragraphs) in occurrence order for HTML comments
+ * and CommonMark inline code spans:
+ * - Once inside `<!--`, backticks are ignored until the matching `-->` closes the comment.
+ * - Outside comments, a backtick run opens a code span only when a matching equal-length closing
+ *   backtick run exists within the same paragraph (preventing lone backticks or comments inside
+ *   code spans from misclassifying HTML comment state).
+ * Returns whether the paragraph ends inside an unclosed HTML comment.
+ */
+function scanParagraphForUnclosedHtmlComment(text: string): boolean {
   let i = 0;
-  while (i < line.length) {
-    if (line[i] === "`") {
+  while (i < text.length) {
+    if (text.startsWith("<!--", i)) {
+      const closeIdx = text.indexOf("-->", i + 4);
+      if (closeIdx === -1) return true;
+      i = closeIdx + 3;
+      continue;
+    }
+    if (text[i] === "`") {
       let tickLen = 1;
-      while (i + tickLen < line.length && line[i + tickLen] === "`") tickLen++;
+      while (i + tickLen < text.length && text[i + tickLen] === "`") tickLen++;
       const delim = "`".repeat(tickLen);
       let search = i + tickLen;
       let closeIdx = -1;
-      while (search < line.length) {
-        const idx = line.indexOf(delim, search);
+      while (search < text.length) {
+        const idx = text.indexOf(delim, search);
         if (idx === -1) break;
-        const prevIsTick = idx > 0 && line[idx - 1] === "`";
-        const nextIsTick = idx + tickLen < line.length && line[idx + tickLen] === "`";
+        const prevIsTick = idx > 0 && text[idx - 1] === "`";
+        const nextIsTick = idx + tickLen < text.length && text[idx + tickLen] === "`";
         if (!prevIsTick && !nextIsTick) {
           closeIdx = idx;
           break;
         }
         search = idx + 1;
       }
-      if (closeIdx !== -1) {
-        out += " ".repeat(closeIdx + tickLen - i);
-        i = closeIdx + tickLen;
-        continue;
-      }
-      out += delim;
-      i += tickLen;
+      i = closeIdx !== -1 ? closeIdx + tickLen : i + tickLen;
       continue;
     }
-    out += line[i]!;
     i++;
   }
-  return out;
+  return false;
 }
 
 /** Finds real Markdown ATX headings outside CommonMark fenced code blocks and HTML comments, and reports unclosed EOF fences/comments. */
@@ -290,11 +296,28 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
   const headings: MarkdownHeadingLine[] = [];
   let fence: { char: "`" | "~"; length: number } | undefined;
   let inHtmlComment = false;
+  let paragraphLines: string[] = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) return;
+    if (scanParagraphForUnclosedHtmlComment(paragraphLines.join("\n"))) {
+      inHtmlComment = true;
+    }
+    paragraphLines = [];
+  };
+
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index]!;
     const trimmed = rawLine.trim();
     if (inHtmlComment) {
-      if (rawLine.includes("-->")) inHtmlComment = false;
+      const closeIdx = rawLine.indexOf("-->");
+      if (closeIdx !== -1) {
+        inHtmlComment = false;
+        const tail = rawLine.slice(closeIdx + 3);
+        if (tail.trim().length > 0 && scanParagraphForUnclosedHtmlComment(tail)) {
+          inHtmlComment = true;
+        }
+      }
       continue;
     }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\r]*)$/u.exec(rawLine);
@@ -309,9 +332,14 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
       }
       continue;
     }
+    if (trimmed === "") {
+      flushParagraph();
+      continue;
+    }
     if (/^ {0,3}<!--/u.test(rawLine)) {
-      const commentStart = rawLine.indexOf("<!--");
-      if (rawLine.indexOf("-->", commentStart + 4) === -1) {
+      flushParagraph();
+      if (inHtmlComment) continue;
+      if (scanParagraphForUnclosedHtmlComment(rawLine)) {
         inHtmlComment = true;
       }
       continue;
@@ -320,25 +348,26 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
       const marker = fenceMatch[1]!;
       const rest = fenceMatch[2] ?? "";
       if (marker[0] === "~" || !rest.includes("`")) {
+        flushParagraph();
+        if (inHtmlComment) continue;
         fence = { char: marker[0] as "`" | "~", length: marker.length };
         continue;
       }
     }
     const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/u.exec(rawLine);
     if (headingMatch) {
+      flushParagraph();
+      if (inHtmlComment) continue;
       headings.push({
         index,
         level: headingMatch[1]!.length,
         normalized: trimmed.toLowerCase(),
       });
-    } else {
-      const unmasked = maskInlineCodeSpans(rawLine);
-      const commentStart = unmasked.lastIndexOf("<!--");
-      if (commentStart !== -1 && unmasked.indexOf("-->", commentStart + 4) === -1) {
-        inHtmlComment = true;
-      }
+      continue;
     }
+    paragraphLines.push(rawLine);
   }
+  flushParagraph();
   return { headings, endsInsideFence: fence !== undefined, endsInsideHtmlComment: inHtmlComment };
 }
 

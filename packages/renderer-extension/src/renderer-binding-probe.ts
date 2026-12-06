@@ -4,6 +4,10 @@ import {
 } from "./renderer-harness-preferences.js";
 import { createRemoteConnectionsControl } from "./remote-connections-control.js";
 import { installRendererQuestions } from "./renderer-questions.js";
+import {
+  readNativeManagerThreadRunning,
+  readRendererThreadRunning,
+} from "./renderer-thread-running.js";
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
@@ -1222,6 +1226,7 @@ export function installRendererBindingProbe(
     }
   };
 
+  let questions: ReturnType<typeof installRendererQuestions> | null = null;
   const notifySubmission = (composer: Element, trigger: SubmissionTrigger): void => {
     const mounted = mountedByComposer.get(composer);
     if (mounted) pendingDefaultPreferences.set(controller.get(mounted.composer).composerId, false);
@@ -1251,6 +1256,7 @@ export function installRendererBindingProbe(
         },
       }),
     );
+    questions?.notifyActivity?.();
   };
 
   const showCodexUsageGateStatus = (
@@ -3887,7 +3893,7 @@ export function installRendererBindingProbe(
         void refreshHarnessAvailability(false, false);
       }
       pendingReplacements.clear();
-      questions.refreshContext();
+      questions?.refreshContext();
     } finally {
       scanComposerHostIds = null;
     }
@@ -4274,7 +4280,7 @@ export function installRendererBindingProbe(
       (mounted) => isMountedComposer(mounted.composer) && mounted.control.root.isConnected,
     );
 
-  const questions = installRendererQuestions(window, () => {
+  questions = installRendererQuestions(window, () => {
     const visible = connectedComposers().filter(
       (mounted) =>
         controller.get(mounted.composer).agent !== "codex" &&
@@ -4289,7 +4295,17 @@ export function installRendererBindingProbe(
     const hostId = mounted?.hostId;
     const route = hostId ? window.__codexhostHostRoutingV1?.forHost(hostId) : null;
     return mounted && threadId && hostId && route
-      ? { hostId, threadId, composer: mounted.composer, route: route.manager }
+      ? {
+          hostId,
+          threadId,
+          composer: mounted.composer,
+          route: route.manager,
+          ...(controller.isSubmissionPending(mounted.composer) ||
+          readNativeManagerThreadRunning(route.manager, threadId) === true
+            ? { active: true }
+            : {}),
+          isThreadRunning: () => readRendererThreadRunning(window, route.manager, hostId, threadId),
+        }
       : null;
   });
 
@@ -4497,7 +4513,7 @@ export function installRendererBindingProbe(
       unbindDesktopExtensions();
       pendingDefaultPreferences.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
-      questions.dispose();
+      questions?.dispose();
       usageNotificationDispose();
       adapterDispose?.();
       adapterDispose = null;

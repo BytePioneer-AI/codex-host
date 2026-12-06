@@ -8,6 +8,7 @@ import {
   groupRoomSchema,
   harnessIdSchema,
   hostThreadIdSchema,
+  jsonValueSchema,
   nativeSessionRefSchema,
   resolveGroupMaxAgentHops,
   type GroupMessage,
@@ -369,5 +370,55 @@ describe("MappingStore Group Rooms", () => {
     const pagedTight = await tightRooms.readMessages(tightRoom.roomId, { limit: 2 });
     expect(pagedTight.messages.map((m) => m.seq)).toEqual([4, 5]);
     expect(pagedTight.hasMore).toBe(true);
+  });
+
+  it("strips explicit undefined own-properties before caching and returning saved rooms and appended messages", async () => {
+    const memberId = randomUUID();
+    const saved = await store.saveGroupRoom({
+      ...sampleRoom({ title: "Undefined Props Room" }),
+      unmentionedMemberId: undefined,
+      members: [
+        {
+          memberId,
+          threadId: hostThreadIdSchema.parse("thread-undefined-member"),
+          handle: "alice",
+          displayName: "Alice",
+          note: undefined,
+          harnessId,
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 0,
+          lastMemoryVersion: 0,
+          createdAt: timestamp,
+        },
+      ],
+    });
+    expect(Object.hasOwn(saved, "unmentionedMemberId")).toBe(false);
+    expect(Object.hasOwn(saved.members[0]!, "note")).toBe(false);
+    expect(() => jsonValueSchema.parse(saved)).not.toThrow();
+
+    const cachedRoom = await store.getGroupRoom(saved.roomId);
+    expect(cachedRoom).not.toBeNull();
+    expect(Object.hasOwn(cachedRoom!, "unmentionedMemberId")).toBe(false);
+    expect(Object.hasOwn(cachedRoom!.members[0]!, "note")).toBe(false);
+    expect(() => jsonValueSchema.parse(cachedRoom)).not.toThrow();
+
+    const appended = await store.appendGroupMessage({
+      ...sampleMessage(saved.roomId, 1),
+      senderType: "agent",
+      senderMemberId: memberId,
+      senderHandle: "alice",
+      senderName: "Alice",
+      senderThreadId: saved.members[0]!.threadId,
+      sourceTurnId: undefined,
+    });
+    expect(Object.hasOwn(appended, "sourceTurnId")).toBe(false);
+    expect(() => jsonValueSchema.parse(appended)).not.toThrow();
+
+    const cachedMessages = await store.readGroupMessages(saved.roomId);
+    expect(cachedMessages.messages).toHaveLength(1);
+    expect(Object.hasOwn(cachedMessages.messages[0]!, "sourceTurnId")).toBe(false);
+    expect(() => jsonValueSchema.parse(cachedMessages)).not.toThrow();
   });
 });

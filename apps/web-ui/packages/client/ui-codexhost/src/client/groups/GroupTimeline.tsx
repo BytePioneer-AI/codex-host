@@ -138,7 +138,6 @@ export const GroupTimeline = memo(function GroupTimeline({
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const [showToBottom, setShowToBottom] = useState(false);
   const stickToBottomRef = useRef(true);
-  const wasAwayFromBottomRef = useRef(false);
   const pendingLiveScrollRef = useRef(false);
   const reportedFollowingTailRef = useRef(true);
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
@@ -150,9 +149,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       options?: { readonly forceNotify?: boolean; readonly awayFromBottom?: boolean },
     ): void => {
       stickToBottomRef.current = next;
-      const away = next ? false : (options?.awayFromBottom ?? true);
-      wasAwayFromBottomRef.current = away;
-      setShowToBottom(away);
+      setShowToBottom(next ? false : (options?.awayFromBottom ?? true));
       if (options?.forceNotify !== true && reportedFollowingTailRef.current === next) return;
       reportedFollowingTailRef.current = next;
       onFollowingTailChangeRef.current?.(next);
@@ -466,26 +463,13 @@ export const GroupTimeline = memo(function GroupTimeline({
         };
         return;
       }
-      const nearBottom = isNearBottom(el);
-      if (!nearBottom) {
-        wasAwayFromBottomRef.current = true;
-        setShowToBottom(true);
-        return;
-      }
-      if (wasAwayFromBottomRef.current) {
-        updateFollowingTail(true);
-        groupStore.setFollowingTail(room.roomId, true);
-        lastScrollSnapshotRef.current = {
-          roomId: room.roomId,
-          scrollTop: el.scrollTop,
-          followingTail: true,
-        };
-      }
+      // Layout shifts alone never re-enable tail-following; only sync button visibility.
+      setShowToBottom(!isNearBottom(el));
     });
     observer.observe(el);
     if (innerEl !== null) observer.observe(innerEl);
     return () => observer.disconnect();
-  }, [groupStore, room.roomId, updateFollowingTail]);
+  }, [room.roomId]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -557,12 +541,16 @@ export const GroupTimeline = memo(function GroupTimeline({
         }
       }
       const nearBottom = isNearBottom(el);
-      updateFollowingTail(nearBottom);
-      groupStore.setFollowingTail(room.roomId, nearBottom);
+      if (!nearBottom) {
+        updateFollowingTail(false);
+        groupStore.setFollowingTail(room.roomId, false);
+      } else {
+        setShowToBottom(false);
+      }
       lastScrollSnapshotRef.current = {
         roomId: room.roomId,
         scrollTop: el.scrollTop,
-        followingTail: nearBottom,
+        followingTail: stickToBottomRef.current,
       };
     } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
       el.scrollTop = el.scrollHeight;

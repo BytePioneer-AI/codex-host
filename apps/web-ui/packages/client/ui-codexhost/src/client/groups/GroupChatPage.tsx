@@ -300,7 +300,7 @@ export function GroupChatPage({
   const harnessLabelMap = useMemo(() => {
     const map = new Map<string, string>();
     const value = catalogState.value;
-    if (value !== undefined) {
+    if (value !== null && value !== undefined) {
       for (const n of value.notInstalled ?? []) map.set(n.id, n.name);
       for (const f of value.failures ?? []) map.set(f.id, f.name);
       for (const g of value.groups) map.set(g.id, g.name);

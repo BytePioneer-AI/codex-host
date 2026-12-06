@@ -124,10 +124,14 @@ const NON_RETRYABLE_START_ERROR_CODES = new Set([
   "CONFLICT",
 ]);
 
-function isRetryableStartTurnError(error: unknown): boolean {
+function isRetryableStartTurnError(error: unknown, claimed: boolean): boolean {
   if (error instanceof DelegationControlError) {
-    return !NON_RETRYABLE_START_ERROR_CODES.has(error.code);
+    if (NON_RETRYABLE_START_ERROR_CODES.has(error.code)) return false;
+    // Once claimWake() has crossed the send boundary, only retry when the backend explicitly
+    // rejected the Turn before starting it (never re-send outcome-unknown submissions).
+    return !claimed || error.details?.notStarted === true;
   }
+  if (claimed) return false;
   if (error instanceof Error && error.message === "Group roster exceeds the context budget") {
     return false;
   }
@@ -2098,7 +2102,11 @@ export class GroupRoomHost {
           }
         });
       } catch (error) {
-        if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
+        if (
+          !flight.turnId &&
+          error instanceof DelegationControlError &&
+          error.code === "THREAD_BUSY"
+        ) {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
@@ -2128,9 +2136,10 @@ export class GroupRoomHost {
         const transientDelays =
           this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
         const transientAttempt = this.#transientRetryAttempts.get(threadId) ?? 0;
-        const retryDelayMs = isRetryableStartTurnError(error)
-          ? transientDelays[transientAttempt]
-          : undefined;
+        const retryDelayMs =
+          !flight.turnId && isRetryableStartTurnError(error, claimed)
+            ? transientDelays[transientAttempt]
+            : undefined;
         this.options.diagnose(error);
         if (retryDelayMs !== undefined && !this.#closed) {
           if (claimed) {
@@ -2150,7 +2159,7 @@ export class GroupRoomHost {
             return;
           }
         }
-        if (wakes.get(key) === wake) wakes.delete(key);
+        if (!flight.turnId && wakes.get(key) === wake) wakes.delete(key);
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) {
           this.#pending.delete(threadId);

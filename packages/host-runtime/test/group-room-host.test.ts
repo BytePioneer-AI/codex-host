@@ -5998,7 +5998,7 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
   });
 });
 
-it("retries unattributed THREAD_BUSY and transient startTurn failures with backoff, skips permanent errors, and cancels retries on stop", async () => {
+it("retries unattributed THREAD_BUSY and confirmed not-started transient failures, never re-sends outcome-unknown or already-started turns, and cancels retries on stop", async () => {
   const fixture = createFixture();
   fixtures.push(fixture);
   await fixture.ready;
@@ -6006,7 +6006,15 @@ it("retries unattributed THREAD_BUSY and transient startTurn failures with backo
   const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
   const diagnosed: unknown[] = [];
   let seqTurn = 0;
-  let alphaMode: "busy_once" | "transient_once" | "permanent" | "busy_forever" | "ok" = "busy_once";
+  let alphaMode:
+    | "busy_once"
+    | "pre_send_transient_once"
+    | "not_started_transient_once"
+    | "outcome_unknown"
+    | "permanent"
+    | "early_complete_persist_fail"
+    | "busy_forever"
+    | "ok" = "busy_once";
   let alphaAttempts = 0;
   let onBusyForeverAttempt: (() => void) | undefined;
 
@@ -6024,14 +6032,35 @@ it("retries unattributed THREAD_BUSY and transient startTurn failures with backo
         alphaMode = "ok";
         throw new DelegationControlError("THREAD_BUSY", "transient sessionBusy without activeTurn");
       }
-      if (alphaMode === "transient_once") {
+      if (alphaMode === "pre_send_transient_once") {
+        alphaMode = "ok";
+        throw new Error("transient pre-send resume outage");
+      }
+      if (alphaMode === "not_started_transient_once") {
         if (!claimWake()) return null;
         alphaMode = "ok";
-        throw new DelegationControlError("DELEGATION_FAILED", "transient RPC hiccup");
+        throw new DelegationControlError("DELEGATION_FAILED", "explicitly rejected before start", {
+          notStarted: true,
+        });
+      }
+      if (alphaMode === "outcome_unknown") {
+        if (!claimWake()) return null;
+        throw new Error("transport dropped after send; outcome unknown");
       }
       if (alphaMode === "permanent") {
         if (!claimWake()) return null;
-        throw new DelegationControlError("THREAD_NOT_FOUND", "member thread missing");
+        throw new DelegationControlError("THREAD_NOT_FOUND", "member thread missing", {
+          notStarted: true,
+        });
+      }
+      if (alphaMode === "early_complete_persist_fail") {
+        if (!claimWake()) return null;
+        alphaMode = "ok";
+        const turnId = `turn-retry-${++seqTurn}`;
+        delivered.push({ threadId, context, turnId });
+        // Simulate turn completion arriving before startTurn returns (stashed in flight.early).
+        host.turnCompleted(threadId, turnId, () => "early reply survives cursor save failure");
+        return turnId;
       }
       if (alphaMode === "busy_forever") {
         if (!claimWake()) return null;
@@ -6068,30 +6097,94 @@ it("retries unattributed THREAD_BUSY and transient startTurn failures with backo
     expect(delivered[0]!.context).toContain("recover busy");
     host.turnCompleted(a!.threadId, delivered[0]!.turnId, () => GROUP_NO_REPLY_MARKER);
 
-    // 2. Transient DELEGATION_FAILED logs diagnosis and retries into delivery.
-    alphaMode = "transient_once";
+    // 2a. Pre-send transient error (before claimWake) retries into delivery.
+    alphaMode = "pre_send_transient_once";
     await host.post({
       roomId: room.roomId,
-      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} recover transient`,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} recover pre-send`,
     });
     await vi.waitFor(() => expect(delivered).toHaveLength(2));
-    expect(delivered[1]!.context).toContain("recover transient");
+    expect(delivered[1]!.context).toContain("recover pre-send");
     expect(diagnosed).toHaveLength(1);
     host.turnCompleted(a!.threadId, delivered[1]!.turnId, () => GROUP_NO_REPLY_MARKER);
 
-    // 3. Permanent THREAD_NOT_FOUND does not retry.
+    // 2b. Confirmed not-started transient error (after claimWake) retries into delivery.
+    alphaMode = "not_started_transient_once";
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} recover not-started`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]!.context).toContain("recover not-started");
+    expect(diagnosed).toHaveLength(2);
+    host.turnCompleted(a!.threadId, delivered[2]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 3a. Post-send outcome-unknown error (claimed, no notStarted flag) MUST NOT re-send.
+    alphaMode = "outcome_unknown";
+    const attemptsBeforeUnknown = alphaAttempts;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} outcome unknown`,
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(alphaAttempts).toBe(attemptsBeforeUnknown + 1);
+    expect(delivered).toHaveLength(3);
+
+    // 3b. Permanent THREAD_NOT_FOUND does not retry even when marked notStarted.
     alphaMode = "permanent";
     const attemptsBeforePermanent = alphaAttempts;
     await host.post({
       roomId: room.roomId,
       content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} permanent fail`,
     });
-    await vi.waitFor(() => expect(diagnosed).toHaveLength(2));
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(4));
     await new Promise((resolve) => setTimeout(resolve, 70));
     expect(alphaAttempts).toBe(attemptsBeforePermanent + 1);
-    expect(delivered).toHaveLength(2);
+    expect(delivered).toHaveLength(3);
 
-    // 4. stop() cancels scheduled backoff retries cleanly.
+    // 4. Cursor persistence failure AFTER startTurn returns turnId must NOT retry or drop flight.early.
+    alphaMode = "early_complete_persist_fail";
+    const attemptsBeforePersistFail = alphaAttempts;
+    const realSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    let saveCalls = 0;
+    const cursorFailSpy = vi
+      .spyOn(fixture.mappingStore, "saveGroupRoom")
+      .mockImplementation(async (nextRoom) => {
+        saveCalls += 1;
+        // Call 1 = host.post saving the user message; Call 2 = #drain saving member.lastDeliveredSeq.
+        if (saveCalls === 2) {
+          throw new Error("simulated cursor save failure");
+        }
+        return realSave(nextRoom);
+      });
+    try {
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} cursor save failure`,
+      });
+      await vi.waitFor(() => expect(delivered).toHaveLength(4));
+      await vi.waitFor(async () => {
+        const msgs = (await host.read({ roomId: room.roomId })).messages;
+        expect(
+          msgs.filter((m) => m.content === "early reply survives cursor save failure"),
+        ).toHaveLength(1);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Must not have retried the already-started Turn, and thread must stay usable for the next wake.
+      expect(alphaAttempts).toBe(attemptsBeforePersistFail + 1);
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} after cursor fail`,
+      });
+      await vi.waitFor(() => expect(delivered).toHaveLength(5));
+      expect(delivered[4]!.context).toContain("after cursor fail");
+      host.turnCompleted(a!.threadId, delivered[4]!.turnId, () => GROUP_NO_REPLY_MARKER);
+    } finally {
+      cursorFailSpy.mockRestore();
+    }
+
+    // 5. stop() cancels scheduled backoff retries cleanly.
     alphaMode = "busy_forever";
     let sawFirstStopAttempt: (() => void) | undefined;
     const firstStopAttempt = new Promise<void>((resolve) => {
@@ -6109,7 +6202,7 @@ it("retries unattributed THREAD_BUSY and transient startTurn failures with backo
     await host.stop({ roomId: room.roomId });
     alphaMode = "ok";
     await new Promise((resolve) => setTimeout(resolve, 160));
-    expect(delivered).toHaveLength(2);
+    expect(delivered).toHaveLength(5);
   } finally {
     host.close();
   }

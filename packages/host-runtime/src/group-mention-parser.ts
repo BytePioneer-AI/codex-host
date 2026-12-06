@@ -14,6 +14,19 @@ function isAsciiWordChar(char: string | undefined): boolean {
   return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
 }
 
+const MARKDOWN_LINK_PATTERN = /\[[^\]\n]+\]\([^)\n]+\)/gu;
+
+function findMarkdownLinkRanges(
+  text: string,
+): Array<{ readonly start: number; readonly end: number }> {
+  const ranges: Array<{ readonly start: number; readonly end: number }> = [];
+  for (const match of text.matchAll(MARKDOWN_LINK_PATTERN)) {
+    const start = match.index ?? 0;
+    ranges.push({ start, end: start + match[0].length });
+  }
+  return ranges;
+}
+
 /**
  * Promote plain `@displayName` / `@handle` mentions in Agent prose (outside Markdown code and
  * existing `group-member://` carriers) into canonical `[@displayName](group-member://<memberId>)`
@@ -66,22 +79,26 @@ export function canonicalizeAgentGroupMentions(
       offset += segment.raw.length;
       continue;
     }
+    const markdownLinks = findMarkdownLinkRanges(segment.text);
     for (const match of segment.text.matchAll(pattern)) {
+      const matchStart = match.index;
+      if (markdownLinks.some((range) => matchStart >= range.start && matchStart < range.end)) {
+        continue;
+      }
       const matched = match[1]!;
-      const endIndex = match.index + match[0].length;
+      const endIndex = matchStart + match[0].length;
       const lastChar = matched.at(-1);
       const nextChar = segment.text[endIndex];
       const nextNextChar = segment.text[endIndex + 1];
       if (
-        isAsciiWordChar(lastChar) &&
-        (isAsciiWordChar(nextChar) ||
-          (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")))
+        (nextChar === "." && /[\p{L}\p{N}]/u.test(nextNextChar ?? "")) ||
+        (isAsciiWordChar(lastChar) && isAsciiWordChar(nextChar))
       ) {
         continue;
       }
       const target = tokenToMember.get(matched.toLowerCase());
       if (!target || target.memberId === senderMemberId) continue;
-      output += content.slice(cursor, offset + match.index);
+      output += content.slice(cursor, offset + matchStart);
       output += formatGroupMemberMentionLink(target.displayName, target.memberId);
       cursor = offset + endIndex;
     }

@@ -312,38 +312,37 @@ function truncateEscapedWithLength(
   return { escaped: excerpt, consumedChars };
 }
 
-function findMentionLinkEndCovering(text: string, index: number): number | undefined {
-  for (const match of text.matchAll(MENTION_LINK_PATTERN)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (start < index && index < end) return end;
-    if (start >= index) break;
-  }
-  return undefined;
+interface MentionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly target: string;
 }
 
-function selectMentionExcerptOffset(
-  text: string,
-  minOffset: number,
-  selfMemberId?: string,
-): { readonly start: number; readonly end: number } | undefined {
-  let latestAny: { start: number; end: number } | undefined;
-  let latestSelf: { start: number; end: number } | undefined;
+function collectMentionSpans(text: string): MentionSpan[] {
+  const spans: MentionSpan[] = [];
   for (const match of text.matchAll(MENTION_LINK_PATTERN)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
-    if (end <= minOffset) continue;
-    latestAny = { start, end };
-    if (selfMemberId && match[1] === selfMemberId) {
-      latestSelf = { start, end };
-    }
+    spans.push({ start, end, target: match[1] ?? "" });
   }
-  return latestSelf ?? latestAny;
+  return spans;
+}
+
+function findMentionLinkEndCovering(
+  spans: readonly MentionSpan[],
+  index: number,
+): number | undefined {
+  for (const span of spans) {
+    if (span.start < index && index < span.end) return span.end;
+    if (span.start >= index) break;
+  }
+  return undefined;
 }
 
 function sliceTailWithinBudget(
   text: string,
   tailBudget: number,
+  mentionSpans: readonly MentionSpan[],
 ): { readonly startOffset: number; readonly rawTail: string } | null {
   const points = Array.from(text);
   let remainingTail = tailBudget;
@@ -357,7 +356,7 @@ function sliceTailWithinBudget(
   if (tailStartPoint <= 0 || tailStartPoint >= points.length) return null;
 
   let cutOffset = points.slice(0, tailStartPoint).join("").length;
-  const splitLinkEnd = findMentionLinkEndCovering(text, cutOffset);
+  const splitLinkEnd = findMentionLinkEndCovering(mentionSpans, cutOffset);
   if (splitLinkEnd !== undefined && splitLinkEnd < text.length) {
     cutOffset = splitLinkEnd;
   }
@@ -388,7 +387,21 @@ function truncateTextPreservingMention(
   if (maxBytes < MIN_HEAD_TAIL_TEXT_BUDGET_BYTES) {
     return `${plainHead.escaped}${truncation}`;
   }
-  const omittedMention = selectMentionExcerptOffset(text, plainHead.consumedChars, selfMemberId);
+  const mentionSpans = collectMentionSpans(text);
+  let latestOmittedSelf: MentionSpan | undefined;
+  let latestOmittedAny: MentionSpan | undefined;
+  let latestVisibleSelf: MentionSpan | undefined;
+  for (const span of mentionSpans) {
+    if (span.end > plainHead.consumedChars) {
+      latestOmittedAny = span;
+      if (selfMemberId && span.target === selfMemberId) {
+        latestOmittedSelf = span;
+      }
+    } else if (selfMemberId && span.target === selfMemberId) {
+      latestVisibleSelf = span;
+    }
+  }
+  const omittedMention = latestOmittedSelf ?? latestOmittedAny;
   if (omittedMention === undefined) {
     return `${plainHead.escaped}${truncation}`;
   }
@@ -400,21 +413,28 @@ function truncateTextPreservingMention(
   }
 
   let excerptStart = 0;
+  let excerptEnd = 0;
   let escapedExcerpt = "";
-  const naturalTail = sliceTailWithinBudget(text, tailBudget);
+  const naturalTail = sliceTailWithinBudget(text, tailBudget, mentionSpans);
   if (naturalTail && naturalTail.startOffset <= omittedMention.start) {
     excerptStart = naturalTail.startOffset;
+    excerptEnd = text.length;
     escapedExcerpt = escape(naturalTail.rawTail);
   } else {
     const lineStart = text.lastIndexOf("\n", omittedMention.start);
-    const preferredStart =
-      lineStart >= 0 && omittedMention.start - lineStart <= 256
-        ? lineStart + 1
-        : omittedMention.start;
-    const candidate = text.slice(preferredStart).replace(/^\s+/u, "");
-    const leadingWhitespace = text.slice(preferredStart).length - candidate.length;
-    excerptStart = preferredStart + leadingWhitespace;
+    let preferredStart = omittedMention.start;
+    if (lineStart >= 0) {
+      const rawLinePrefix = text.slice(lineStart + 1, omittedMention.end);
+      const trimmedLinePrefix = rawLinePrefix.replace(/^\s+/u, "");
+      const leadingWs = rawLinePrefix.length - trimmedLinePrefix.length;
+      if (bytes(escape(trimmedLinePrefix)) <= tailBudget) {
+        preferredStart = lineStart + 1 + leadingWs;
+      }
+    }
+    const candidate = text.slice(preferredStart);
     const fitted = truncateEscapedWithLength(candidate, tailBudget);
+    excerptStart = preferredStart;
+    excerptEnd = preferredStart + fitted.consumedChars;
     escapedExcerpt = fitted.escaped;
   }
 
@@ -425,8 +445,17 @@ function truncateTextPreservingMention(
   if (headBudget <= 0) {
     return `${plainHead.escaped}${truncation}`;
   }
-  const head = truncateEscaped(text.slice(0, excerptStart), headBudget);
-  return `${head}${MIDDLE_OMISSION_MARKER}${escapedExcerpt}${truncation}`;
+  const head = truncateEscapedWithLength(text.slice(0, excerptStart), headBudget);
+  // Never drop an already-visible mention of the waking member just to pull in someone else's mention.
+  if (
+    latestOmittedSelf === undefined &&
+    latestVisibleSelf !== undefined &&
+    latestVisibleSelf.end > head.consumedChars &&
+    !(latestVisibleSelf.start >= excerptStart && latestVisibleSelf.end <= excerptEnd)
+  ) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  return `${head.escaped}${MIDDLE_OMISSION_MARKER}${escapedExcerpt}${truncation}`;
 }
 
 function serializeTruncatedMessageForBudget(

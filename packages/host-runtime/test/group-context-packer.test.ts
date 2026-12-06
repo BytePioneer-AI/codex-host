@@ -684,4 +684,60 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   );
   expect(midMatch![0]).toContain(handoffMention);
   expect(midMatch![0]).toContain("接手修复重试定时器");
+
+  // Never evict an already-visible self mention from the head just to excerpt another teammate's later mention.
+  const other = groupMember("qa", { displayName: "QA" });
+  const threeRoom = groupRoom([coder, reviewer, other]);
+  const otherMention = formatGroupMemberMentionLink("QA", other.memberId);
+  const headPadding = "A".repeat(3_400);
+  const tailPadding = "B".repeat(2_500);
+  const preserveSelfMsg = groupMessage(
+    threeRoom.roomId,
+    14,
+    `${headPadding}\n请 ${handoffMention} 确认当前 PR。\n${tailPadding}\n顺便 ${otherMention} 稍后补充回归。\n${"C".repeat(1_200)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId, other.memberId],
+    },
+  );
+  const preserveSelfPacked = packGroupContextWithImages(
+    threeRoom,
+    { ...reviewer, lastRosterVersion: threeRoom.rosterVersion },
+    [preserveSelfMsg],
+  );
+  const preserveSelfMatch = preserveSelfPacked.context.match(/<msg seq="14"[\s\S]*?<\/msg>\n/u);
+  expect(preserveSelfMatch).not.toBeNull();
+  expect(Buffer.byteLength(preserveSelfMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(preserveSelfMatch![0]).toContain(handoffMention);
+  expect(preserveSelfMatch![0]).toContain("确认当前 PR");
+
+  // When an omitted mention line starts with escape-heavy characters (e.g. 200 '&' -> 1000 escaped bytes),
+  // start the excerpt at the mention itself instead of exhausting the tail budget on the prefix.
+  const ampPrefixMsg = groupMessage(
+    room.roomId,
+    15,
+    `${longAnalysis}\n${"&".repeat(200)} ${handoffMention} 处理高转义行交接。\n${"附录\n".repeat(300)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const ampPacked = packGroupContextWithImages(room, syncedReviewer, [ampPrefixMsg]);
+  const ampMatch = ampPacked.context.match(/<msg seq="15"[\s\S]*?<\/msg>\n/u);
+  expect(ampMatch).not.toBeNull();
+  expect(Buffer.byteLength(ampMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(ampMatch![0]).toContain(handoffMention);
+  expect(ampMatch![0]).toContain("处理高转义行交接");
 });

@@ -8910,6 +8910,11 @@ export class AppServerHost {
         if (result.error.code === "sessionBusy") {
           throw new DelegationControlError("THREAD_BUSY", result.error.message);
         }
+        if (beforeGroupStart && result.error.retryable) {
+          throw new DelegationControlError("DELEGATION_FAILED", result.error.message, {
+            notStarted: true,
+          });
+        }
         throw new Error(result.error.message);
       }
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {

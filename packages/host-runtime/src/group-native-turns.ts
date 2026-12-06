@@ -24,13 +24,24 @@ const object = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const busy = () => new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
 
-function result(reply: JsonObject): JsonObject {
+function result(reply: JsonObject, options?: { readonly notStarted?: boolean }): JsonObject {
   if (object(reply.result)) return reply.result;
   const message =
     object(reply.error) && typeof reply.error.message === "string"
       ? reply.error.message
       : undefined;
-  throw new DelegationControlError("DELEGATION_FAILED", message ?? "Native Codex request failed");
+  if (isOfficialThreadMissing(message)) {
+    throw new DelegationControlError(
+      "THREAD_NOT_FOUND",
+      message ?? "Native Codex Thread was not found",
+      options?.notStarted ? { notStarted: true } : undefined,
+    );
+  }
+  throw new DelegationControlError(
+    "DELEGATION_FAILED",
+    message ?? "Native Codex request failed",
+    options?.notStarted ? { notStarted: true } : undefined,
+  );
 }
 
 export async function createOfficialGroupThread(request: Request, input: NewGroupThread) {
@@ -82,6 +93,7 @@ export async function startOfficialGroupTurn(input: {
         beforeSend();
       },
     ),
+    { notStarted: true },
   );
   if (!object(turn) || typeof turn.id !== "string")
     throw new Error("Native Codex returned no Turn identity");

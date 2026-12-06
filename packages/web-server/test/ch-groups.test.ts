@@ -1091,3 +1091,82 @@ it("times out a hanging remote peer within the server list budget and returns he
 
   groups.close();
 });
+
+it("blocks leaderMemberId updates to legacy remote peers without leaderMode capability and forwards when supported", async () => {
+  const LEGACY_HOST_ID = "peer-legacy-leader";
+  const MODERN_HOST_ID = "peer-modern-leader";
+  const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888888";
+  const legacyForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyForwarded.push({ method, params });
+        return { room: { ...ROOM, roomId: REMOTE_ROOM_ID } } as T;
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST_ID,
+    displayName: "modern",
+    state: "connected",
+    online: true,
+    leaderMode: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        modernForwarded.push({ method, params });
+        return {
+          room: { ...ROOM, roomId: REMOTE_ROOM_ID, leaderMemberId: MEMBER_ID },
+        } as T;
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (hostId) =>
+        hostId === LEGACY_HOST_ID ? legacyPeer : hostId === MODERN_HOST_ID ? modernPeer : undefined,
+    },
+  );
+  groups.register(rpc);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID),
+      leaderMemberId: MEMBER_ID,
+    },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(legacyForwarded.length, 0);
+
+  const allowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID),
+      leaderMemberId: MEMBER_ID,
+    },
+  });
+  assert.equal(allowed.ok, true, allowed.ok ? undefined : allowed.error.message);
+  if (allowed.ok) {
+    const { room } = allowed.value as { room: GroupRoom };
+    assert.equal(room.leaderMemberId, MEMBER_ID);
+    assert.equal(room.remote?.leaderMode, true);
+  }
+  assert.equal(modernForwarded.length, 1);
+  groups.close();
+});

@@ -114,8 +114,87 @@
   flex: none;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  padding: 2px 22px 16px;
+  gap: 12px 14px;
+  padding: 2px 22px 14px;
+}
+
+.leaderModeBar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--ge-surface-soft);
+  border: 1px solid var(--ge-hairline);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.leaderModeBarActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, var(--ge-hairline));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 5%,
+    var(--ge-surface-soft)
+  );
+}
+
+.leaderModeCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.leaderModeTitleRow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.leaderModeTitle {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.leaderModeDesc {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.leaderModeControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.leaderModeStatus {
+  flex: none;
+  max-width: 220px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11px;
+  line-height: 17px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leaderModeStatusMuted {
+  background: var(--ge-pill-bg);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .field {
@@ -703,6 +782,14 @@
   padding: 6px 8px 6px 10px;
 }
 
+.selectedCardLeader {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 28%,
+    var(--ge-card-hairline)
+  );
+}
+
 .selectedHead {
   display: flex;
   align-items: center;
@@ -776,6 +863,94 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+
+.leaderPickBtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ge-hairline);
+  background: var(--ge-surface-control);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 20px;
+  font-weight: 500;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    box-shadow 130ms ease;
+}
+
+.leaderPickBtn:hover {
+  background: var(--ge-surface-control-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.leaderPickBtn:has(.leaderRadioInput:focus-visible) {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+.leaderPickBtn:has(.leaderRadioInput:disabled) {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.leaderRadioInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.leaderPickBtnActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.leaderPickBtnActive:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.leaderRadioDot {
+  position: relative;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in srgb, currentColor 55%, transparent);
+  transition: border-color 130ms ease;
+}
+
+.leaderPickBtn:hover .leaderRadioDot {
+  border-color: currentColor;
+}
+
+.leaderRadioDotChecked {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.leaderRadioDotChecked::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary);
 }
 
 .removeBtn {

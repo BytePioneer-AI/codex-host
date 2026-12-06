@@ -39,6 +39,24 @@ export interface PendingReplyPolicy {
   readonly patch: ReplyPolicyPatch;
 }
 
+export interface RoomLeaderQueueState {
+  /** Optimistic leader choice while a save is in-flight/queued (`null` = off, `undefined` = idle). */
+  readonly pendingLeaderId: string | null | undefined;
+  /** Error from the room's latest settled request, retained until cleared or superseded. */
+  readonly error: unknown;
+}
+
+export interface LatestLeaderQueue {
+  select(
+    roomId: string,
+    leaderMemberId: string | null,
+    savedLeaderMemberId: string | null,
+    apply: (leaderMemberId: string | null) => Promise<void>,
+  ): void;
+  clearError(roomId: string): void;
+  clearRoom(roomId: string): void;
+}
+
 export interface LatestPolicyQueue {
   select(
     id: string,
@@ -179,6 +197,148 @@ export function createLatestPolicyQueue(options: {
       inFlight = false;
       currentApply = null;
       options.onPendingChange(null);
+    },
+  };
+}
+
+/**
+ * Serialize leader-mode updates per room for a persistent owner (such as `GroupStore`) so in-flight
+ * and queued saves keep strict ordering across room switches and page unmounts/remounts. Each room
+ * also retains its latest settled error until a new selection, successful retry, or room removal.
+ */
+export function createLatestLeaderQueue(options: {
+  readonly onStateChange: (roomId: string, state: RoomLeaderQueueState) => void;
+}): LatestLeaderQueue {
+  interface QueuedLeaderUpdate {
+    readonly leaderMemberId: string | null;
+    readonly seq: number;
+    readonly apply: (leaderMemberId: string | null) => Promise<void>;
+  }
+
+  interface RoomQueueEntry {
+    latestSeq: number;
+    pending: { readonly leaderMemberId: string | null; readonly seq: number } | null;
+    queued: QueuedLeaderUpdate | null;
+    error: unknown;
+    inFlight: boolean;
+    cleared: boolean;
+  }
+
+  const rooms = new Map<string, RoomQueueEntry>();
+
+  const emit = (roomId: string, entry: RoomQueueEntry): void => {
+    options.onStateChange(roomId, {
+      pendingLeaderId: entry.pending !== null ? entry.pending.leaderMemberId : undefined,
+      error: entry.error,
+    });
+  };
+
+  const cleanupIfIdle = (roomId: string, entry: RoomQueueEntry): void => {
+    if (
+      !entry.inFlight &&
+      entry.pending === null &&
+      entry.queued === null &&
+      entry.error === null &&
+      rooms.get(roomId) === entry
+    ) {
+      rooms.delete(roomId);
+    }
+  };
+
+  const getOrCreate = (roomId: string): RoomQueueEntry => {
+    let entry = rooms.get(roomId);
+    if (entry === undefined) {
+      entry = {
+        latestSeq: 0,
+        pending: null,
+        queued: null,
+        error: null,
+        inFlight: false,
+        cleared: false,
+      };
+      rooms.set(roomId, entry);
+    }
+    return entry;
+  };
+
+  const drain = async (
+    roomId: string,
+    entry: RoomQueueEntry,
+    initial: QueuedLeaderUpdate,
+  ): Promise<void> => {
+    entry.inFlight = true;
+    let active: QueuedLeaderUpdate | null = initial;
+    try {
+      while (active !== null && !entry.cleared && rooms.get(roomId) === entry) {
+        const item = active;
+        active = null;
+        try {
+          await item.apply(item.leaderMemberId);
+          if (entry.cleared || rooms.get(roomId) !== entry) return;
+          if (entry.queued !== null) {
+            active = entry.queued;
+            entry.queued = null;
+          } else if (entry.latestSeq === item.seq && entry.pending?.seq === item.seq) {
+            entry.pending = null;
+            entry.error = null;
+            emit(roomId, entry);
+          }
+        } catch (error: unknown) {
+          if (entry.cleared || rooms.get(roomId) !== entry) return;
+          if (entry.queued !== null) {
+            active = entry.queued;
+            entry.queued = null;
+          } else if (entry.latestSeq === item.seq) {
+            entry.pending = null;
+            entry.error = error ?? new Error(String(error));
+            emit(roomId, entry);
+          }
+        }
+      }
+    } finally {
+      entry.inFlight = false;
+      cleanupIfIdle(roomId, entry);
+    }
+  };
+
+  return {
+    select(roomId, leaderMemberId, savedLeaderMemberId, apply) {
+      const entry = getOrCreate(roomId);
+      const effective = entry.pending !== null ? entry.pending.leaderMemberId : savedLeaderMemberId;
+      if (leaderMemberId === effective) {
+        if (entry.error !== null) {
+          entry.error = null;
+          emit(roomId, entry);
+          cleanupIfIdle(roomId, entry);
+        }
+        return;
+      }
+      const next: QueuedLeaderUpdate = { leaderMemberId, seq: ++entry.latestSeq, apply };
+      entry.pending = { leaderMemberId, seq: next.seq };
+      entry.error = null;
+      emit(roomId, entry);
+      if (entry.inFlight) {
+        entry.queued = next;
+        return;
+      }
+      void drain(roomId, entry, next);
+    },
+    clearError(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry === undefined || entry.error === null) return;
+      entry.error = null;
+      emit(roomId, entry);
+      cleanupIfIdle(roomId, entry);
+    },
+    clearRoom(roomId) {
+      const entry = rooms.get(roomId);
+      if (entry === undefined) return;
+      entry.cleared = true;
+      entry.pending = null;
+      entry.queued = null;
+      entry.error = null;
+      rooms.delete(roomId);
+      emit(roomId, entry);
     },
   };
 }

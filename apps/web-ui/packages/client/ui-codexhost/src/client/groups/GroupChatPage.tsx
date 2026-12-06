@@ -498,6 +498,11 @@ export function GroupChatPage({
         <GroupComposer
           key={room.roomId}
           room={room}
+          leaderMemberId={
+            state.pendingLeaderByRoom[room.roomId] !== undefined
+              ? state.pendingLeaderByRoom[room.roomId]
+              : (room.leaderMemberId ?? null)
+          }
           replyTarget={replyTarget}
           runningCount={liveTargets.length}
           stoppingAll={allTargetsStopping}

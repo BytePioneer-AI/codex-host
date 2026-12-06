@@ -992,6 +992,7 @@ const server = createWebServer((request, response) => {
             extensionUpdateTracking: true,
             groupMemberSidebarVisibility: true,
             groupSharedMemory: true,
+            groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),

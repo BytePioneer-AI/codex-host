@@ -2747,6 +2747,422 @@ it("retries full memory reconciliation and never injects unreconciled content un
   }
 });
 
+it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  expect(created.leaderMemberId).toBe(lead!.memberId);
+  expect(created.unmentionedMemberId).toBe(lead!.memberId);
+
+  // 1. Unmentioned human message automatically routes to the leader.
+  const kick = await post(roomId, "Implement and verify the patch");
+  expect(kick.awakenedMemberIds).toEqual([lead!.memberId]);
+  const leadTurn1 = await started(lead!.threadId);
+
+  // 2. Leader can @mention any teammate (e.g. Eng).
+  await answer(leadTurn1, 0, `${formatGroupMemberMentionLink("Eng", eng!.memberId)} please build`);
+  const engTurn1 = await started(eng!.threadId);
+
+  // 3. Non-leader mentions both peer QA and Lead -> ONLY Lead is woken, QA is NOT woken.
+  await answer(
+    engTurn1,
+    1,
+    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+  );
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, "All set, ready for review.");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const messagesAfterEng = await read(roomId);
+  expect(messagesAfterEng.some((m) => m.senderMemberId === qa!.memberId)).toBe(false);
+
+  // 4. Humans can still explicitly @mention non-leaders directly.
+  const humanToQa = await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} check`);
+  expect(humanToQa.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn1 = await started(qa!.threadId);
+  // Non-leader QA mentioning peer Eng does NOT wake Eng.
+  await answer(
+    qaTurn1,
+    2,
+    `Looks good, synced with ${formatGroupMemberMentionLink("Eng", eng!.memberId)}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect((await read(roomId)).filter((m) => m.senderMemberId === eng!.memberId)).toHaveLength(1);
+
+  // 5. Clearing leader mode restores open peer-to-peer relays, clears auto-bound default member,
+  // and explicitly informs previously-woken threads that the leader restriction has been lifted.
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: null }),
+  );
+  expect(cleared.room.leaderMemberId).toBeUndefined();
+  expect(cleared.room.unmentionedMemberId).toBeUndefined();
+  expect(cleared.room.rosterVersion).toBeGreaterThan(created.rosterVersion);
+  expect(cleared.room.leaderClearedRosterVersion).toBe(cleared.room.rosterVersion);
+
+  await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} open chat test`);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    qaTurn2,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} peer relay works again`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  await answer(engTurn2, 1, "received in open mode");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe("received in open mode"),
+  );
+  const qaSession = fixture.adapter.sessions[2]!;
+  const qaSnap = await qaSession.readSnapshot();
+  if (!qaSnap.ok) throw new Error(qaSnap.error.message);
+  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain("<leader_mode>Leader mode is now off:");
+
+  // 6. Muted members cannot be newly assigned as leader.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "muted",
+  });
+  await expect(
+    call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  ).rejects.toThrow(/muted/i);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "active",
+  });
+
+  // 7. Setting an active leader later clears leaderClearedRosterVersion, muting the current leader
+  // prevents auto-wakes to the muted leader while preserving message posting, and removing the
+  // leader records leaderClearedRosterVersion again.
+  const promoted = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  );
+  expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
+  expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
+  expect(promoted.room.leaderClearedRosterVersion).toBeUndefined();
+
+  const afterMuteLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId,
+      memberId: eng!.memberId,
+      status: "muted",
+    }),
+  );
+  expect(afterMuteLeader.room.leaderMemberId).toBe(eng!.memberId);
+
+  const qaHumanWakeMuted = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} report while leader is muted`,
+  );
+  expect(qaHumanWakeMuted.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+  const engTurnCountBefore = (await readTurns(1)).length;
+  const leadTurnCountBefore = (await readTurns(0)).length;
+  await answer(
+    qaTurn3,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("Lead", lead!.memberId)} report posted while leader muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("report posted while leader muted"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Neither muted leader Eng nor peer Lead should be woken, and QA received the muted-leader guidance.
+  expect((await readTurns(1)).length).toBe(engTurnCountBefore);
+  expect((await readTurns(0)).length).toBe(leadTurnCountBefore);
+  expect((await readTurns(2)).at(-1)?.input[0]?.text).toContain(
+    "Leader mode: Eng is the group leader (muted).",
+  );
+
+  const afterRemove = groupsUpdateResultSchema.parse(
+    await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),
+  );
+  expect(afterRemove.room.leaderMemberId).toBeUndefined();
+  expect(afterRemove.room.unmentionedMemberId).toBeUndefined();
+  expect(afterRemove.room.leaderSyncedDefaultMember).toBeUndefined();
+  expect(afterRemove.room.leaderClearedRosterVersion).toBe(afterRemove.room.rosterVersion);
+});
+
+it("clears disallowed queued peer relays when enabling or switching leader mode while keeping permitted leader relays", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const created = await create([
+    { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+    { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+    { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+  ]);
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+
+  // 1. Open mode: keep QA busy on a human turn while Eng mentions QA, queueing an Eng -> QA hop-1 relay.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} start work`,
+  );
+  const engTurn1 = await started(eng!.threadId);
+  const qaTurn1 = await started(qa!.threadId);
+  await answer(
+    engTurn1,
+    1,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} queued peer handoff in open mode`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("queued peer handoff in open mode")),
+    ).toBe(true),
+  );
+
+  // Enable leader mode with Lead before QA becomes idle -> queued Eng -> QA relay must be cleared.
+  await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: lead!.memberId });
+  await answer(qaTurn1, 2, "QA done with human turn 1");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("QA done with human turn 1"))).toBe(
+      true,
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect((await readTurns(2)).length).toBe(1);
+
+  // 2. Leader Lead dispatches to busy QA, then leadership switches to Eng before QA finishes ->
+  // the stale Lead -> QA relay must also be cleared because neither Lead nor QA is the new leader.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Lead", lead!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round two`,
+  );
+  const leadTurn1 = await started(lead!.threadId);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    leadTurn1,
+    0,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} queued dispatch from previous leader`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("queued dispatch from previous leader")),
+    ).toBe(true),
+  );
+  await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId });
+  await answer(qaTurn2, 2, "QA done with human turn 2");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("QA done with human turn 2"))).toBe(
+      true,
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect((await readTurns(2)).length).toBe(2);
+
+  // 3. Permitted leader relays still drain once the busy target becomes idle:
+  // current leader Eng -> busy QA, and non-leader QA -> busy leader Eng.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round three`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  await answer(
+    engTurn2,
+    1,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} permitted leader dispatch`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("permitted leader dispatch"))).toBe(
+      true,
+    ),
+  );
+  await answer(qaTurn3, 2, "QA ready for leader dispatch");
+  const qaTurn4 = await started(qa!.threadId, qaTurn3);
+  await answer(qaTurn4, 2, "QA completed leader dispatch");
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("QA completed leader dispatch")),
+    ).toBe(true),
+  );
+
+  // Non-leader QA mentions busy leader Eng -> still permitted and delivered once Eng becomes idle.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round four`,
+  );
+  const engTurn3 = await started(eng!.threadId, engTurn2);
+  const qaTurn5 = await started(qa!.threadId, qaTurn4);
+  await answer(
+    qaTurn5,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} reporting back to busy leader`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("reporting back to busy leader")),
+    ).toBe(true),
+  );
+  await answer(engTurn3, 1, "Eng finishing current work");
+  const engTurn4 = await started(eng!.threadId, engTurn3);
+  await answer(engTurn4, 1, "Eng received QA report");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("Eng received QA report"))).toBe(
+      true,
+    ),
+  );
+});
+
+it("distinguishes leader-synced default reply members from user-pinned defaults across switches and clearing", async () => {
+  const { call, create } = await setup();
+
+  // Case A: User explicitly pins A as default reply in open mode, promotes A to leader, then
+  // switches leader to B and clears leader -> explicit default A must remain preserved throughout.
+  const openRoom = await create([
+    { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+    { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+  ]);
+  const [alpha, beta] = openRoom.members;
+
+  const pinned = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      unmentionedMemberId: alpha!.memberId,
+    }),
+  );
+  expect(pinned.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(pinned.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const promotedSame = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: alpha!.memberId,
+    }),
+  );
+  expect(promotedSame.room.leaderMemberId).toBe(alpha!.memberId);
+  expect(promotedSame.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(promotedSame.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const switchedToBeta = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: beta!.memberId,
+    }),
+  );
+  expect(switchedToBeta.room.leaderMemberId).toBe(beta!.memberId);
+  expect(switchedToBeta.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(switchedToBeta.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const clearedAfterSwitch = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedAfterSwitch.room.leaderMemberId).toBeUndefined();
+  expect(clearedAfterSwitch.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(clearedAfterSwitch.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  // Promote A again and clear directly -> still preserves user-pinned A.
+  await call(GROUPS_UPDATE_METHOD, {
+    roomId: openRoom.roomId,
+    leaderMemberId: alpha!.memberId,
+  });
+  const clearedDirectly = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedDirectly.room.leaderMemberId).toBeUndefined();
+  expect(clearedDirectly.room.unmentionedMemberId).toBe(alpha!.memberId);
+
+  // Case B: Auto-synced leader default follows leader switches and clears when leader mode turns off.
+  const syncedRoom = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead-a", displayName: "LeadA" },
+      { kind: "harness", harnessId: "pi", handle: "lead-b", displayName: "LeadB" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const [leadA, leadB] = syncedRoom.members;
+  expect(syncedRoom.leaderMemberId).toBe(leadA!.memberId);
+  expect(syncedRoom.unmentionedMemberId).toBe(leadA!.memberId);
+  expect(syncedRoom.leaderSyncedDefaultMember).toBe(true);
+
+  const followSwitch = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      leaderMemberId: leadB!.memberId,
+    }),
+  );
+  expect(followSwitch.room.leaderMemberId).toBe(leadB!.memberId);
+  expect(followSwitch.room.unmentionedMemberId).toBe(leadB!.memberId);
+  expect(followSwitch.room.leaderSyncedDefaultMember).toBe(true);
+
+  // User explicitly clears default reply to record-only while in leader mode -> switching leader
+  // must respect the user's explicit record-only choice instead of re-binding the new leader.
+  const explicitNone = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      unmentionedMemberId: null,
+    }),
+  );
+  expect(explicitNone.room.unmentionedMemberId).toBeUndefined();
+  expect(explicitNone.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const switchedWhileRecordOnly = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      leaderMemberId: leadA!.memberId,
+    }),
+  );
+  expect(switchedWhileRecordOnly.room.leaderMemberId).toBe(leadA!.memberId);
+  expect(switchedWhileRecordOnly.room.unmentionedMemberId).toBeUndefined();
+  expect(switchedWhileRecordOnly.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  // Case C: If the user explicitly re-pins the leader as default member, clearing leader keeps it.
+  const syncedRoom2 = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "chief", displayName: "Chief" },
+      { kind: "harness", harnessId: "pi", handle: "helper", displayName: "Helper" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const [chief] = syncedRoom2.members;
+  expect(syncedRoom2.leaderSyncedDefaultMember).toBe(true);
+
+  const userPinnedChief = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom2.roomId,
+      unmentionedMemberId: chief!.memberId,
+    }),
+  );
+  expect(userPinnedChief.room.unmentionedMemberId).toBe(chief!.memberId);
+  expect(userPinnedChief.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const clearedAfterUserPin = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom2.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedAfterUserPin.room.leaderMemberId).toBeUndefined();
+  expect(clearedAfterUserPin.room.unmentionedMemberId).toBe(chief!.memberId);
+});
+
 it("auto-rebinds group members on cross-harness handoff, delivers role + handoff context on next group wake, and isolates private 1:1 injections", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));

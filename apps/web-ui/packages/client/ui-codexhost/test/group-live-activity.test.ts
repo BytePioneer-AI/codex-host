@@ -1317,4 +1317,118 @@ describe("GroupLiveObserver", () => {
 
     observer.dispose();
   });
+
+  it("consumes incremental append/prepend/settle deltas without materializing entries and isolates meta subscribers from text-delta churn", () => {
+    vi.useFakeTimers();
+    try {
+      let entriesMaterializeCount = 0;
+      let revision = 0;
+      let entries: SessionEventLikeEntry[] = [];
+      let lastChange: SessionEventWindow["change"] = { kind: "replace", entries: [] };
+      const listeners = new Set<() => void>();
+
+      const makeWindow = (): SessionEventWindow => ({
+        get entries() {
+          entriesMaterializeCount += 1;
+          return entries;
+        },
+        hasMore: false,
+        revision,
+        change: lastChange,
+      });
+      let currentWindow = makeWindow();
+
+      const incrementalSource: SessionEventSource = {
+        getSnapshot: () => currentWindow,
+        subscribe: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+      const publishChange = (
+        nextEntries: SessionEventLikeEntry[],
+        change: SessionEventWindow["change"],
+      ) => {
+        entries = nextEntries;
+        revision += 1;
+        lastChange = change;
+        currentWindow = makeWindow();
+        for (const listener of listeners) listener();
+      };
+
+      const binding = { eventSource: incrementalSource } as unknown as SessionReference["binding"];
+      const sessions = {
+        retain: (target: unknown): SessionReference => ({
+          sessionId: SessionId(String(target)),
+          binding,
+          ready: Promise.resolve(binding),
+          release: () => {},
+          [Symbol.dispose]: () => {},
+        }),
+      } as unknown as ISessions;
+
+      const observer = new GroupLiveObserver(sessions, { throttleMs: 48, now: () => 50_000 });
+      const fullNotifications = vi.fn();
+      const metaNotifications = vi.fn();
+      observer.subscribe(fullNotifications);
+      observer.subscribeMeta(metaNotifications);
+
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      // Initial attach reads the empty baseline once.
+      const materializeAfterAttach = entriesMaterializeCount;
+      metaNotifications.mockClear();
+      fullNotifications.mockClear();
+
+      const turnStart = durable("turn/start", { turn: 1 }, 50_010);
+      publishChange([...entries, turnStart], { kind: "append", entries: [turnStart] });
+
+      // Stream 80 text deltas inside one 48ms throttle window.
+      for (let i = 0; i < 80; i += 1) {
+        const chunk = liveChunk({ type: "text-delta", index: 0, text: `w${String(i)} ` });
+        publishChange([...entries, chunk], { kind: "append", entries: [chunk] });
+      }
+
+      // Prepending older history pages must not trigger materialization or disturb the active turn.
+      const older = durable("turn/start", { turn: 0 }, 1_000);
+      publishChange([older, ...entries], { kind: "prepend", entries: [older] });
+
+      // Zero rope materializations across all 80 incremental appends + prepend!
+      expect(entriesMaterializeCount).toBe(materializeAfterAttach);
+      // Meta subscriber saw zero notifications during streaming text updates.
+      expect(metaNotifications).not.toHaveBeenCalled();
+      // Full subscriber was throttled instead of firing 80 times.
+      expect(fullNotifications.mock.calls.length).toBeLessThanOrEqual(3);
+
+      vi.advanceTimersByTime(60);
+      const streamed = observer.getSnapshot().entries[0]?.activity;
+      expect(streamed?.phase).toBe("streaming");
+      expect(streamed?.streamingText).toContain("w0 ");
+      expect(streamed?.streamingText).toContain("w79 ");
+
+      // Settling assistant message incrementally avoids rope materialization as well.
+      const settled = assistantMsg([{ type: "text", text: "Final concise answer." }]);
+      publishChange([...entries.filter((e) => e.type !== "transient"), settled], {
+        kind: "settle-assistant",
+        attemptId: "attempt-1" as LlmAttemptId,
+        entry: settled as Extract<SessionEventLikeEntry, { type: "event" }> & {
+          readonly event: Extract<SessionEvent, { type: "assistant/message" }>;
+        },
+      });
+      expect(entriesMaterializeCount).toBe(materializeAfterAttach);
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "Final concise answer.",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

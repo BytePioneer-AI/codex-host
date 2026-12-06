@@ -1559,4 +1559,90 @@ describe("GroupStore leader selection queue", () => {
     expect(listCallCount).toBe(2);
     expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
   });
+
+  it("coalesces burst handleGroupsChanged pushes, preserves room references on unchanged refreshes, and trims long tail windows only while following tail", async () => {
+    vi.useFakeTimers();
+    try {
+      const room1 = makeRoom("room-1", "Room 1", [{ memberId: "m-a", threadId: "t-a" }]);
+      const store = makeGroupStore([room1]);
+      store.store.update((draft) => {
+        draft.activeRoomId = "room-1";
+      });
+
+      let listCalls = 0;
+      let getCalls = 0;
+      const makeMsg = (seq: number) => ({
+        roomId: "room-1",
+        seq,
+        messageId: `msg-${String(seq)}`,
+        senderType: "agent" as const,
+        senderMemberId: "m-a",
+        senderName: "A",
+        content: `Body ${String(seq)}`,
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      });
+      let serverMessages = Array.from({ length: 80 }, (_, i) => makeMsg(i + 1));
+
+      setGroupRpcTransport(async (method) => {
+        if (method === "codexhost/groups/list") {
+          listCalls += 1;
+          return { rooms: [structuredClone(room1)] } as never;
+        }
+        if (method === "codexhost/groups/get") {
+          getCalls += 1;
+          return {
+            room: structuredClone(room1),
+            messages: serverMessages,
+            hasMore: false,
+          } as never;
+        }
+        return {} as never;
+      });
+
+      const initialRoomRef = store.store.getSnapshot().rooms[0];
+      const sidebarMetaListener = vi.fn();
+      const prefixListener = vi.fn();
+      store.sidebarMeta.subscribe(sidebarMetaListener);
+      store.memberPrefixes.subscribe(prefixListener);
+
+      // Five rapid groups-changed notifications coalesce into a single list + get refresh.
+      for (let i = 0; i < 5; i += 1) {
+        store.handleGroupsChanged("room-1");
+      }
+      await vi.advanceTimersByTimeAsync(60);
+      expect(listCalls).toBe(1);
+      expect(getCalls).toBe(1);
+
+      // Identical room payload preserves object identity and skips sidebar/prefix notifications.
+      expect(store.store.getSnapshot().rooms[0]).toBe(initialRoomRef);
+      expect(sidebarMetaListener).not.toHaveBeenCalled();
+      expect(prefixListener).not.toHaveBeenCalled();
+
+      // While following tail, growing beyond 240 messages trims to the latest 200 and flags hasMore.
+      store.saveScrollState("room-1", { scrollTop: 9999, followingTail: true });
+      for (let batchStart = 81; batchStart <= 241; batchStart += 40) {
+        serverMessages = Array.from({ length: 40 }, (_, i) => makeMsg(batchStart + i));
+        await store.loadRoom("room-1");
+      }
+      const trimmed = store.store.getSnapshot().messagesByRoom["room-1"] ?? [];
+      expect(trimmed.length).toBe(200);
+      expect(trimmed[0]?.seq).toBe(81);
+      expect(trimmed.at(-1)?.seq).toBe(280);
+      expect(store.store.getSnapshot().hasMoreByRoom["room-1"]).toBe(true);
+
+      // When reading older history (followingTail = false), incoming tail updates never trim the top.
+      store.saveScrollState("room-1", { scrollTop: 120, followingTail: false });
+      serverMessages = Array.from({ length: 60 }, (_, i) => makeMsg(281 + i));
+      await store.loadRoom("room-1");
+      const untrimmed = store.store.getSnapshot().messagesByRoom["room-1"] ?? [];
+      expect(untrimmed.length).toBe(260);
+      expect(untrimmed[0]?.seq).toBe(81);
+
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

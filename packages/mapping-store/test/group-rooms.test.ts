@@ -253,4 +253,42 @@ describe("MappingStore Group Rooms", () => {
     const missingRoomId = randomUUID();
     await expect(store.writeGroupMemory(missingRoomId, "orphan")).rejects.toThrow(/not found/u);
   });
+
+  it("appends incrementally across long logs, invalidates cache on external disk changes, and isolates returned room clones", async () => {
+    const saved = await store.saveGroupRoom(sampleRoom({ title: "Long Room" }));
+    const { roomId } = saved;
+
+    // Mutating a returned room snapshot must never leak into the internal cache.
+    const firstRead = await store.getGroupRoom(roomId);
+    expect(firstRead).not.toBeNull();
+    firstRead!.title = "Mutated Locally";
+    const secondRead = await store.getGroupRoom(roomId);
+    expect(secondRead?.title).toBe("Long Room");
+
+    const total = 150;
+    for (let seq = 1; seq <= total; seq += 1) {
+      await store.appendGroupMessage(sampleMessage(roomId, seq));
+    }
+
+    const tail = await store.readGroupMessages(roomId, { limit: 20 });
+    expect(tail.hasMore).toBe(true);
+    expect(tail.messages.map((m) => m.seq)).toEqual(
+      Array.from({ length: 20 }, (_, i) => total - 19 + i),
+    );
+
+    const middle = await store.readGroupMessages(roomId, { fromSeq: 40, beforeSeq: 65, limit: 10 });
+    expect(middle.hasMore).toBe(true);
+    expect(middle.messages.map((m) => m.seq)).toEqual(Array.from({ length: 10 }, (_, i) => 55 + i));
+
+    // External rewrite of the JSONL file invalidates the stat-backed cache transparently.
+    const replaced = [sampleMessage(roomId, 1), sampleMessage(roomId, 2)];
+    await writeFile(
+      groupFile(`${roomId}.messages.jsonl`),
+      replaced.map((m) => `${JSON.stringify(m)}\n`).join(""),
+    );
+    await expect(store.readGroupMessages(roomId)).resolves.toEqual({
+      messages: replaced,
+      hasMore: false,
+    });
+  });
 });

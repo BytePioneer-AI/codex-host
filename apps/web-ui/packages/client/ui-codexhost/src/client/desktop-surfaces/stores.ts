@@ -503,6 +503,7 @@ export function createDesktopStores(
       unsubModalWatch();
       unsubscribeGroups();
       unsubscribeLocale();
+      groupStore.dispose();
       setGroupRpcTransport(undefined);
       setGroupAttachmentsEnabled(true);
       setRoleAvatarUploadEnabled(true);

@@ -103,7 +103,10 @@ export function resolveGroupFileImageUrl(options: {
 
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   content,
-  room,
+  streaming = false,
+  defaultCwd,
+  isRemoteRoom,
+  remoteFilePreview,
   remoteProxySessionId,
   threadId,
   cwd,
@@ -118,7 +121,10 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   onOpenContextMenu,
 }: {
   readonly content: string;
-  readonly room: GroupRoom;
+  readonly streaming?: boolean | undefined;
+  readonly defaultCwd: string;
+  readonly isRemoteRoom: boolean;
+  readonly remoteFilePreview: boolean;
   readonly remoteProxySessionId: string | undefined;
   readonly threadId: string | undefined;
   readonly cwd: string | undefined;
@@ -151,7 +157,19 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       resolve: (rawPath: string) =>
         resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
-          room,
+          room: {
+            defaultCwd,
+            ...(isRemoteRoom
+              ? {
+                  remote: {
+                    hostId: "",
+                    displayName: "",
+                    state: "connected",
+                    ...(remoteFilePreview ? { filePreview: true } : {}),
+                  },
+                }
+              : {}),
+          },
           senderThreadId: threadId,
           remoteProxySessionId,
           cwd,
@@ -159,7 +177,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
         }),
       labels: imageLabels,
     }),
-    [room, threadId, remoteProxySessionId, cwd, imageLabels],
+    [defaultCwd, isRemoteRoom, remoteFilePreview, threadId, remoteProxySessionId, cwd, imageLabels],
   );
   const pathImages = useMemo<MarkdownPathImages>(
     () => ({
@@ -225,6 +243,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
     >
       <MarkdownText
         text={content}
+        streaming={streaming}
         breaks
         labels={mdLabels}
         pathImages={pathImages}

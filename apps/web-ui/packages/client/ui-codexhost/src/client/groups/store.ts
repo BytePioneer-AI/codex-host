@@ -34,6 +34,10 @@ import {
 } from "./reply-target.ts";
 
 const MESSAGE_PAGE_LIMIT = 80;
+const MAX_RETAINED_TAIL_MESSAGES = 200;
+const TRIM_TAIL_TRIGGER_MESSAGES = 240;
+const MAX_CACHED_INACTIVE_MESSAGE_ROOMS = 6;
+const GROUPS_CHANGED_COALESCE_MS = 50;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
 const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
@@ -126,6 +130,84 @@ export interface GroupStoreState {
   readonly noticeToast: { readonly seq: number; readonly text: string } | null;
 }
 
+export interface SessionGroupPrefixInfo {
+  readonly roomId: string;
+  readonly title: string;
+}
+
+export interface GroupSidebarMetaSnapshot {
+  readonly rooms: readonly GroupRoom[];
+  readonly showInSidebar: boolean;
+  readonly listStatus: "idle" | "loading" | "ready" | "error";
+  readonly listError: string | null;
+  readonly failedHostIds: readonly string[];
+  readonly activeRoomId: string | null;
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const aRecord = a as Record<string, unknown>;
+  const bRecord = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRecord);
+  const bKeys = Object.keys(bRecord);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.hasOwn(bRecord, key)) return false;
+    if (!sameJsonValue(aRecord[key], bRecord[key])) return false;
+  }
+  return true;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameRoomArrayRefs(a: readonly GroupRoom[], b: readonly GroupRoom[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameMessageList(
+  prev: readonly GroupMessage[] | undefined,
+  next: readonly GroupMessage[],
+): boolean {
+  if (prev === next) return true;
+  if (prev === undefined || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a !== b &&
+      (a.seq !== b.seq ||
+        a.messageId !== b.messageId ||
+        a.content !== b.content ||
+        a.durationMs !== b.durationMs ||
+        a.senderName !== b.senderName ||
+        !sameJsonValue(a.attachments, b.attachments))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
   return [...rooms].sort((left, right) => {
     const diff = roomTimestampMs(right.updatedAt) - roomTimestampMs(left.updatedAt);
@@ -140,7 +222,11 @@ function mergeMessages(
 ): GroupMessage[] {
   const bySeq = new Map<number, GroupMessage>();
   for (const msg of existing ?? []) bySeq.set(msg.seq, msg);
-  for (const msg of incoming) bySeq.set(msg.seq, msg);
+  for (const msg of incoming) {
+    const prev = bySeq.get(msg.seq);
+    if (prev !== undefined && sameJsonValue(prev, msg)) continue;
+    bySeq.set(msg.seq, msg);
+  }
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
@@ -163,13 +249,14 @@ export function mergeRoomSnapshot(existing: GroupRoom | undefined, incoming: Gro
     }
     return existing;
   }
-  if (incoming.memoryVersion < existing.memoryVersion) {
-    return {
-      ...incoming,
-      memoryVersion: existing.memoryVersion,
-    };
-  }
-  return incoming;
+  const resolved =
+    incoming.memoryVersion < existing.memoryVersion
+      ? {
+          ...incoming,
+          memoryVersion: existing.memoryVersion,
+        }
+      : incoming;
+  return sameJsonValue(existing, resolved) ? existing : resolved;
 }
 
 export interface GroupScrollState {
@@ -222,6 +309,17 @@ export class GroupStore {
       listError: false,
       failedHostIds: [],
     });
+  readonly sidebarMeta: SnapshotStore<GroupSidebarMetaSnapshot> =
+    createSnapshotStore<GroupSidebarMetaSnapshot>({
+      rooms: [],
+      showInSidebar: readPersistedShowInSidebar(),
+      listStatus: "idle",
+      listError: null,
+      failedHostIds: [],
+      activeRoomId: null,
+    });
+  readonly memberPrefixes: SnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>> =
+    createSnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>>(new Map());
 
   private listInflight: Promise<readonly GroupRoom[]> | undefined;
   private listStale = false;
@@ -230,6 +328,12 @@ export class GroupStore {
   private roomStale = new Set<string>();
   private roomEpoch = new Map<string, number>();
   private messageWindowGen = new Map<string, number>();
+  private changedFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingChangedAll = false;
+  private readonly pendingChangedRoomIds = new Set<string>();
+  private readonly messageRoomAccessOrder: string[] = [];
+  private lastPrefixRooms: readonly GroupRoom[] | null = null;
+  private lastPrefixShowInSidebar: boolean | null = null;
   private hideToastCounter = 0;
   private noticeToastCounter = 0;
   private leaderErrorCounter = 0;
@@ -246,7 +350,27 @@ export class GroupStore {
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
   private suppressedMemberThreads = new Map<string, number>();
 
-  constructor(private readonly callbacks: GroupStoreCallbacks) {}
+  private readonly unsubDerivedStores: () => void;
+
+  constructor(private readonly callbacks: GroupStoreCallbacks) {
+    this.syncSidebarMeta();
+    this.syncMemberPrefixes(this.store.getSnapshot().rooms, this.store.getSnapshot().showInSidebar);
+    this.unsubDerivedStores = this.store.subscribe(() => {
+      const snap = this.store.getSnapshot();
+      this.syncSidebarMeta();
+      this.syncMemberPrefixes(snap.rooms, snap.showInSidebar);
+    });
+  }
+
+  dispose(): void {
+    this.unsubDerivedStores();
+    if (this.changedFlushTimer !== null) {
+      clearTimeout(this.changedFlushTimer);
+      this.changedFlushTimer = null;
+    }
+    this.pendingChangedAll = false;
+    this.pendingChangedRoomIds.clear();
+  }
 
   getScrollState(roomId: string): GroupScrollState | undefined {
     return this.scrollStateByRoom.get(roomId);
@@ -274,6 +398,7 @@ export class GroupStore {
       draft.listError = null;
     });
     this.syncSidebarStatus();
+    this.syncSidebarMeta();
     const op = groupsApi
       .list({})
       .then(({ rooms, failedHostIds }) => {
@@ -292,6 +417,7 @@ export class GroupStore {
           draft.listError = error instanceof Error ? error.message : String(error);
         });
         this.syncSidebarStatus();
+        this.syncSidebarMeta();
         throw error;
       })
       .finally(() => {
@@ -303,13 +429,20 @@ export class GroupStore {
   }
 
   openRoom(roomId: string): void {
+    const prevActiveRoomId = this.store.getSnapshot().activeRoomId;
     const existingRoom = this.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
+    this.touchMessageRoom(roomId);
     this.store.update((draft) => {
       draft.activeRoomId = roomId;
       draft.roomError = null;
       draft.returnToGroupRoomId = null;
       draft.returnToGroupThreadId = null;
+      if (prevActiveRoomId !== null && prevActiveRoomId !== roomId) {
+        this.shrinkInactiveRoomMessages(draft, prevActiveRoomId);
+      }
+      this.evictExcessInactiveRoomMessages(draft, roomId);
     });
+    this.syncSidebarMeta();
     if (existingRoom !== undefined) {
       this.markRoomRead(roomId, existingRoom.lastSeq);
     }
@@ -372,8 +505,11 @@ export class GroupStore {
           this.roomStale.add(roomId);
         }
         if (room !== null) this.upsertRoom(room);
+        this.touchMessageRoom(roomId);
+        const allowTailTrim = this.canTrimRoomTail(roomId);
         this.store.update((draft) => {
           const prev = draft.messagesByRoom[roomId];
+          const prevHasMore = draft.hasMoreByRoom[roomId];
           const prevFirstSeq = prev !== undefined && prev.length > 0 ? prev[0]!.seq : undefined;
           const prevLastSeq =
             prev !== undefined && prev.length > 0 ? prev[prev.length - 1]!.seq : undefined;
@@ -392,20 +528,26 @@ export class GroupStore {
               draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [roomId]: hasMore };
             }
           } else {
-            const merged = mergeMessages(prev, messages);
-            draft.messagesByRoom = {
-              ...draft.messagesByRoom,
-              [roomId]: merged,
-            };
-            draft.hasMoreByRoom = {
-              ...draft.hasMoreByRoom,
-              [roomId]:
-                prevFirstSeq !== undefined &&
-                nextFirstSeq !== undefined &&
-                prevFirstSeq < nextFirstSeq
-                  ? (draft.hasMoreByRoom[roomId] ?? prevFirstSeq > 1)
-                  : hasMore,
-            };
+            const mergedRaw = mergeMessages(prev, messages);
+            const rawHasMore =
+              prevFirstSeq !== undefined &&
+              nextFirstSeq !== undefined &&
+              prevFirstSeq < nextFirstSeq
+                ? (prevHasMore ?? prevFirstSeq > 1)
+                : hasMore;
+            const trimmed = this.trimTailWindow(mergedRaw, rawHasMore, allowTailTrim);
+            if (!sameMessageList(prev, trimmed.messages)) {
+              draft.messagesByRoom = {
+                ...draft.messagesByRoom,
+                [roomId]: trimmed.messages,
+              };
+            }
+            if (prevHasMore !== trimmed.hasMore) {
+              draft.hasMoreByRoom = {
+                ...draft.hasMoreByRoom,
+                [roomId]: trimmed.hasMore,
+              };
+            }
           }
           if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
         });
@@ -762,6 +904,7 @@ export class GroupStore {
       });
     });
     this.syncSidebarRooms(this.store.getSnapshot().rooms);
+    this.syncSidebarMeta();
     void this.refreshRooms().catch(() => undefined);
     const activeRoomId = this.store.getSnapshot().activeRoomId;
     if (activeRoomId !== null && reboundRoomIds.has(activeRoomId)) {
@@ -781,6 +924,8 @@ export class GroupStore {
     this.upsertRoom(room);
     this.markRoomRead(room.roomId, room.lastSeq);
     let needsRefresh = false;
+    this.touchMessageRoom(room.roomId);
+    const allowTailTrim = this.canTrimRoomTail(room.roomId);
     this.store.update((draft) => {
       const prev = draft.messagesByRoom[room.roomId];
       const prevFirstSeq = prev !== undefined && prev.length > 0 ? prev[0]!.seq : undefined;
@@ -797,13 +942,19 @@ export class GroupStore {
         needsRefresh = true;
       } else {
         const wasEmpty = prev === undefined || prev.length === 0;
+        const baseHasMore =
+          wasEmpty && message.seq > 1 ? true : (draft.hasMoreByRoom[room.roomId] ?? false);
+        const merged = mergeMessages(prev, [message]);
+        const trimmed = this.trimTailWindow(merged, baseHasMore, allowTailTrim);
         draft.messagesByRoom = {
           ...draft.messagesByRoom,
-          [room.roomId]: mergeMessages(prev, [message]),
+          [room.roomId]: trimmed.messages,
         };
         if (wasEmpty && message.seq > 1) {
           draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: true };
           needsRefresh = true;
+        } else if (trimmed.hasMore !== draft.hasMoreByRoom[room.roomId]) {
+          draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: trimmed.hasMore };
         }
       }
     });
@@ -918,6 +1069,7 @@ export class GroupStore {
     }
     this.syncSidebarRooms(this.store.getSnapshot().rooms, visible);
     this.syncSidebarStatus(visible);
+    this.syncSidebarMeta();
     if (!visible && this.callbacks.isGroupPanelActive()) {
       this.callbacks.closeGroupPanelIfActive();
     }
@@ -951,32 +1103,177 @@ export class GroupStore {
     });
   }
 
+  private canTrimRoomTail(roomId: string): boolean {
+    const scroll = this.scrollStateByRoom.get(roomId);
+    return scroll === undefined || scroll.followingTail;
+  }
+
+  private trimTailWindow(
+    messages: GroupMessage[],
+    hasMore: boolean,
+    allowTrim: boolean,
+  ): { readonly messages: GroupMessage[]; readonly hasMore: boolean } {
+    if (!allowTrim || messages.length <= TRIM_TAIL_TRIGGER_MESSAGES) {
+      return { messages, hasMore };
+    }
+    return {
+      messages: messages.slice(messages.length - MAX_RETAINED_TAIL_MESSAGES),
+      hasMore: true,
+    };
+  }
+
+  private touchMessageRoom(roomId: string): void {
+    const index = this.messageRoomAccessOrder.indexOf(roomId);
+    if (index >= 0) this.messageRoomAccessOrder.splice(index, 1);
+    this.messageRoomAccessOrder.push(roomId);
+  }
+
+  private shrinkInactiveRoomMessages(draft: GroupStoreState, roomId: string): void {
+    const existing = draft.messagesByRoom[roomId];
+    if (existing === undefined || existing.length <= MESSAGE_PAGE_LIMIT) return;
+    if (!this.canTrimRoomTail(roomId)) return;
+    draft.messagesByRoom = {
+      ...draft.messagesByRoom,
+      [roomId]: existing.slice(existing.length - MESSAGE_PAGE_LIMIT),
+    };
+    draft.hasMoreByRoom = {
+      ...draft.hasMoreByRoom,
+      [roomId]: true,
+    };
+  }
+
+  private evictExcessInactiveRoomMessages(draft: GroupStoreState, activeRoomId: string): void {
+    const cachedIds = Object.keys(draft.messagesByRoom).filter((id) => id !== activeRoomId);
+    if (cachedIds.length <= MAX_CACHED_INACTIVE_MESSAGE_ROOMS) return;
+    const toEvict = cachedIds.length - MAX_CACHED_INACTIVE_MESSAGE_ROOMS;
+    let evicted = 0;
+    const nextMessages = { ...draft.messagesByRoom };
+    const nextHasMore = { ...draft.hasMoreByRoom };
+    for (let i = 0; i < this.messageRoomAccessOrder.length && evicted < toEvict;) {
+      const candidate = this.messageRoomAccessOrder[i]!;
+      if (candidate === activeRoomId || !(candidate in nextMessages)) {
+        i += 1;
+        continue;
+      }
+      delete nextMessages[candidate];
+      delete nextHasMore[candidate];
+      this.messageRoomAccessOrder.splice(i, 1);
+      evicted += 1;
+    }
+    if (evicted > 0) {
+      draft.messagesByRoom = nextMessages;
+      draft.hasMoreByRoom = nextHasMore;
+    }
+  }
+
+  private syncMemberPrefixes(rooms: readonly GroupRoom[], showInSidebar: boolean): void {
+    if (this.lastPrefixRooms === rooms && this.lastPrefixShowInSidebar === showInSidebar) return;
+    this.lastPrefixRooms = rooms;
+    this.lastPrefixShowInSidebar = showInSidebar;
+    const prev = this.memberPrefixes.getSnapshot();
+    if (!showInSidebar) {
+      if (prev.size > 0) this.memberPrefixes.set(new Map());
+      return;
+    }
+    const next = new Map<string, SessionGroupPrefixInfo>();
+    for (const room of rooms) {
+      for (const member of room.members) {
+        if (member.status === "removed" || next.has(member.threadId)) continue;
+        const existing = prev.get(member.threadId);
+        if (
+          existing !== undefined &&
+          existing.roomId === room.roomId &&
+          existing.title === room.title
+        ) {
+          next.set(member.threadId, existing);
+        } else {
+          next.set(member.threadId, { roomId: room.roomId, title: room.title });
+        }
+      }
+    }
+    if (prev.size === next.size) {
+      let identical = true;
+      for (const [threadId, info] of next) {
+        if (prev.get(threadId) !== info) {
+          identical = false;
+          break;
+        }
+      }
+      if (identical) return;
+    }
+    this.memberPrefixes.set(next);
+  }
+
+  private syncSidebarMeta(): void {
+    const snap = this.store.getSnapshot();
+    const prev = this.sidebarMeta.getSnapshot();
+    if (
+      prev.rooms === snap.rooms &&
+      prev.showInSidebar === snap.showInSidebar &&
+      prev.listStatus === snap.listStatus &&
+      prev.listError === snap.listError &&
+      sameStringList(prev.failedHostIds, snap.failedHostIds) &&
+      prev.activeRoomId === snap.activeRoomId
+    ) {
+      return;
+    }
+    this.sidebarMeta.set({
+      rooms: snap.rooms,
+      showInSidebar: snap.showInSidebar,
+      listStatus: snap.listStatus,
+      listError: snap.listError,
+      failedHostIds: snap.failedHostIds,
+      activeRoomId: snap.activeRoomId,
+    });
+  }
+
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
     const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
-    this.sidebarRooms.set(visible ? deriveSidebarGroupRooms(rooms) : []);
+    this.syncMemberPrefixes(rooms, visible);
+    const next = visible ? deriveSidebarGroupRooms(rooms) : [];
+    const prev = this.sidebarRooms.getSnapshot();
+    if (sameJsonValue(prev, next)) return;
+    this.sidebarRooms.set(next);
   }
 
   private syncSidebarStatus(showInSidebar?: boolean): void {
     const snap = this.store.getSnapshot();
     const visible = showInSidebar ?? snap.showInSidebar;
-    this.sidebarStatus.set(
-      visible
-        ? {
-            loading: snap.listStatus === "loading",
-            listError: snap.listStatus === "error",
-            failedHostIds: snap.failedHostIds,
-          }
-        : { loading: false, listError: false, failedHostIds: [] },
-    );
+    const next: SidebarGroupListStatus = visible
+      ? {
+          loading: snap.listStatus === "loading",
+          listError: snap.listStatus === "error",
+          failedHostIds: snap.failedHostIds,
+        }
+      : { loading: false, listError: false, failedHostIds: [] };
+    const prev = this.sidebarStatus.getSnapshot();
+    if (
+      prev.loading === next.loading &&
+      prev.listError === next.listError &&
+      sameStringList(prev.failedHostIds, next.failedHostIds)
+    ) {
+      return;
+    }
+    this.sidebarStatus.set(next);
   }
 
-  /** Realtime push handler for `codexhost/groups/changed`. */
+  /** Realtime push handler for `codexhost/groups/changed` (coalesces bursts within a short window). */
   handleGroupsChanged(roomId?: string): void {
-    void this.refreshRooms().catch(() => undefined);
-    const activeRoomId = this.store.getSnapshot().activeRoomId;
-    if (activeRoomId !== null && (roomId === undefined || roomId === activeRoomId)) {
-      void this.loadRoom(activeRoomId).catch(() => undefined);
-    }
+    if (roomId === undefined) this.pendingChangedAll = true;
+    else this.pendingChangedRoomIds.add(roomId);
+    if (this.changedFlushTimer !== null) return;
+    this.changedFlushTimer = setTimeout(() => {
+      this.changedFlushTimer = null;
+      const hadAll = this.pendingChangedAll;
+      const roomIds = new Set(this.pendingChangedRoomIds);
+      this.pendingChangedAll = false;
+      this.pendingChangedRoomIds.clear();
+      void this.refreshRooms().catch(() => undefined);
+      const activeRoomId = this.store.getSnapshot().activeRoomId;
+      if (activeRoomId !== null && (hadAll || roomIds.has(activeRoomId))) {
+        void this.loadRoom(activeRoomId).catch(() => undefined);
+      }
+    }, GROUPS_CHANGED_COALESCE_MS);
   }
 
   private isViewingRoom(roomId: string): boolean {
@@ -1047,10 +1344,17 @@ export class GroupStore {
   }
 
   private replaceRooms(rooms: readonly GroupRoom[], failedHostIds: readonly string[] = []): void {
-    const prevRooms = this.store.getSnapshot().rooms;
+    const snap = this.store.getSnapshot();
+    const prevRooms = snap.rooms;
     this.trackGroupMemberActivity(prevRooms, rooms);
-    const sorted = sortRooms(rooms);
-    const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
+    const prevById = new Map(prevRooms.map((room) => [room.roomId, room] as const));
+    const stabilized = rooms.map((room) => {
+      const prev = prevById.get(room.roomId);
+      return prev !== undefined && sameJsonValue(prev, room) ? prev : room;
+    });
+    const sorted = sortRooms(stabilized);
+    const roomsUnchanged = sameRoomArrayRefs(prevRooms, sorted);
+    const prevLastRead = snap.lastReadSeqByRoom;
     let nextLastRead: Record<string, number> | null = null;
     for (const room of sorted) {
       const recorded = prevLastRead[room.roomId];
@@ -1059,41 +1363,58 @@ export class GroupStore {
         nextLastRead[room.roomId] = room.lastSeq;
       }
     }
+    const shouldClearReturn =
+      snap.returnToGroupRoomId !== null &&
+      !sorted.some((room) => room.roomId === snap.returnToGroupRoomId);
+    const failedUnchanged = sameStringList(snap.failedHostIds, failedHostIds);
+    const statusUnchanged = snap.listStatus === "ready" && snap.listError === null;
+    if (
+      roomsUnchanged &&
+      statusUnchanged &&
+      failedUnchanged &&
+      nextLastRead === null &&
+      !shouldClearReturn
+    ) {
+      return;
+    }
     this.store.update((draft) => {
-      draft.rooms = sorted;
+      if (!roomsUnchanged) draft.rooms = sorted;
       draft.listStatus = "ready";
       draft.listError = null;
-      draft.failedHostIds = [...failedHostIds];
+      if (!failedUnchanged) draft.failedHostIds = [...failedHostIds];
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
-      if (
-        draft.returnToGroupRoomId !== null &&
-        !sorted.some((room) => room.roomId === draft.returnToGroupRoomId)
-      ) {
+      if (shouldClearReturn) {
         draft.returnToGroupRoomId = null;
         draft.returnToGroupThreadId = null;
       }
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
-    this.syncSidebarRooms(sorted);
+    this.syncSidebarRooms(roomsUnchanged ? prevRooms : sorted);
     this.syncSidebarStatus();
+    this.syncSidebarMeta();
   }
 
   private upsertRoom(room: GroupRoom): void {
-    const current = this.store.getSnapshot().rooms;
+    const snap = this.store.getSnapshot();
+    const current = snap.rooms;
     const existing = current.find((item) => item.roomId === room.roomId);
     const merged = mergeRoomSnapshot(existing, room);
     this.trackGroupMemberActivity(current, [merged]);
     const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
-    const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
+    const roomsUnchanged = sameRoomArrayRefs(current, next);
+    const prevLastRead = snap.lastReadSeqByRoom;
     const recorded = prevLastRead[merged.roomId];
     const shouldAdvanceRead =
       recorded === undefined || (this.isViewingRoom(merged.roomId) && recorded < merged.lastSeq);
     const nextLastRead = shouldAdvanceRead
       ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
+    if (roomsUnchanged && snap.listStatus === "ready" && nextLastRead === null) {
+      return;
+    }
     let statusChanged = false;
     this.store.update((draft) => {
-      draft.rooms = next;
+      if (!roomsUnchanged) draft.rooms = next;
       if (draft.listStatus !== "ready") {
         draft.listStatus = "ready";
         draft.listError = null;
@@ -1102,8 +1423,9 @@ export class GroupStore {
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
-    this.syncSidebarRooms(next);
+    if (!roomsUnchanged) this.syncSidebarRooms(next);
     if (statusChanged) this.syncSidebarStatus();
+    if (!roomsUnchanged || statusChanged) this.syncSidebarMeta();
   }
 
   private removeRoomLocal(roomId: string): void {
@@ -1111,6 +1433,8 @@ export class GroupStore {
     this.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);
     this.notifiedLeaderErrorSeqByRoom.delete(roomId);
+    const accessIndex = this.messageRoomAccessOrder.indexOf(roomId);
+    if (accessIndex >= 0) this.messageRoomAccessOrder.splice(accessIndex, 1);
     const next = this.store.getSnapshot().rooms.filter((item) => item.roomId !== roomId);
     const prevLastRead = this.store.getSnapshot().lastReadSeqByRoom;
     const { [roomId]: _removedRead, ...restLastRead } = prevLastRead;
@@ -1135,5 +1459,6 @@ export class GroupStore {
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);
     this.syncSidebarRooms(next);
+    this.syncSidebarMeta();
   }
 }

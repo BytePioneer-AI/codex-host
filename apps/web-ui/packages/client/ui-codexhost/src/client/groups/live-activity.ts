@@ -305,6 +305,7 @@ function joinOrderedChunkMap(map: Map<number, string[]>): string {
 export class LiveActivityTracker {
   private latestTurn: TrackedLatestTurnInfo | null = null;
   private closedTurnStreaming: ClosedTurnStreamingSnapshot | null = null;
+  private closedTurnSuppressedTurnKey: string | null = null;
   private lastDurableSeqInTurn = -1;
   private readonly completedCallIds = new Set<string>();
   private readonly activeTools = new Map<string, ActiveToolRecord>();
@@ -326,9 +327,22 @@ export class LiveActivityTracker {
     return this.closedTurnStreaming;
   }
 
+  wasClosedTurnPreviewSuppressed(turnKey: string): boolean {
+    return this.closedTurnSuppressedTurnKey === turnKey;
+  }
+
+  isOpenTurnPreviewSuppressed(): boolean {
+    if (this.latestTurn === null || this.latestTurn.closed || this.activeTools.size > 0) {
+      return false;
+    }
+    const rawText = this.rawStreamingText();
+    return rawText !== undefined && isHiddenNoReplyPreview(rawText);
+  }
+
   reset(): void {
     this.latestTurn = null;
     this.closedTurnStreaming = null;
+    this.closedTurnSuppressedTurnKey = null;
     this.lastDurableSeqInTurn = -1;
     this.resetOpenTurnState();
   }
@@ -356,20 +370,28 @@ export class LiveActivityTracker {
     this.clearStreamText();
   }
 
-  private resolveStreamingText(): string | undefined {
-    let text: string | undefined;
+  private rawStreamingText(): string | undefined {
     if (this.nonBlankStreamTextIndices.size > 0) {
-      text = joinOrderedChunkMap(this.streamTextByIndex);
-    } else if (this.settledText !== undefined && this.settledText.trim().length > 0) {
-      text = this.settledText;
+      return joinOrderedChunkMap(this.streamTextByIndex);
     }
+    if (this.settledText !== undefined && this.settledText.trim().length > 0) {
+      return this.settledText;
+    }
+    return undefined;
+  }
+
+  private resolveStreamingText(): string | undefined {
+    const text = this.rawStreamingText();
     return text !== undefined && !isHiddenNoReplyPreview(text) ? text : undefined;
   }
 
   private closeLatestTurn(): void {
     const turn = this.latestTurn;
     if (turn === null) return;
-    const streamingText = this.activeTools.size === 0 ? this.resolveStreamingText() : undefined;
+    const rawText = this.activeTools.size === 0 ? this.rawStreamingText() : undefined;
+    const suppressed = rawText !== undefined && isHiddenNoReplyPreview(rawText);
+    const streamingText = suppressed ? undefined : rawText;
+    this.closedTurnSuppressedTurnKey = suppressed ? turn.turnKey : null;
     this.closedTurnStreaming =
       streamingText !== undefined
         ? {
@@ -469,6 +491,7 @@ export class LiveActivityTracker {
     if (entry.type === "event") {
       if (entry.event.type === "turn/start") {
         this.closedTurnStreaming = null;
+        this.closedTurnSuppressedTurnKey = null;
         this.resetOpenTurnState();
         const startedAtMs =
           typeof entry.event.time === "number" &&

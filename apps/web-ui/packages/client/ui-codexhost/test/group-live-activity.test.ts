@@ -1652,6 +1652,41 @@ describe("GroupLiveObserver", () => {
       observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
       expect(observer.getSnapshot().entries).toHaveLength(0);
 
+      // Single-char sentinel fragment cached before throttle cooldown must be cleared when
+      // the rest of [[NO_REPLY]] + turn/end arrive during cooldown.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source3 = fake.sources.get("t-alice")!;
+      source3.append(durable("turn/start", { turn: 3 }, 87_000));
+      source3.append(liveChunk({ type: "text-delta", index: 0, text: "`[" }));
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+      source3.append(liveChunk({ type: "text-delta", index: 0, text: "[NO_REPLY]]`" }));
+      source3.append(durable("turn/end", { turn: 3, reason: "completed" }, 87_010));
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(false);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBeUndefined();
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // Same fragment cached before cooldown, followed by remaining [[NO_REPLY]] and immediate
+      // slot retirement before turn/end.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source4 = fake.sources.get("t-alice")!;
+      source4.append(durable("turn/start", { turn: 4 }, 88_000));
+      source4.append(liveChunk({ type: "text-delta", index: 0, text: "[" }));
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+      source4.append(liveChunk({ type: "text-delta", index: 0, text: "[NO_REPLY]]" }));
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
       observer.dispose();
     } finally {
       vi.useRealTimers();

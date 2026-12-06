@@ -908,6 +908,11 @@ export class GroupLiveObserver {
           streamingText: closedSnap.streamingText,
           turnClosed: false,
         };
+      } else if (
+        slot.lastObservedTurnKey !== null &&
+        slot.tracker.wasClosedTurnPreviewSuppressed(slot.lastObservedTurnKey)
+      ) {
+        slot.lastOpenActivity = null;
       }
     }
 
@@ -954,6 +959,8 @@ export class GroupLiveObserver {
         slot.lastObservedTurnKey = turnInfo.turnKey;
         slot.hasSeenOpenTurn = true;
         slot.lastOpenActivity = derived;
+      } else if (slot.tracker.isOpenTurnPreviewSuppressed()) {
+        slot.lastOpenActivity = null;
       }
       return;
     }
@@ -967,6 +974,11 @@ export class GroupLiveObserver {
           streamingText: closedSnap.streamingText,
           turnClosed: false,
         };
+      } else if (
+        slot.lastObservedTurnKey !== null &&
+        slot.tracker.wasClosedTurnPreviewSuppressed(slot.lastObservedTurnKey)
+      ) {
+        slot.lastOpenActivity = null;
       }
     }
   }

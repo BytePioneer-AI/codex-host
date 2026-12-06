@@ -434,6 +434,86 @@ describe("useGroupTailHydration", () => {
       expect(scroller.scrollTop).toBe(4000);
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
       expect(onFollowingTailChange).toHaveBeenCalledWith(true);
+
+      // Switching to a third mid-history room: if the reader explicitly loads earlier / scrolls upward
+      // after a new user message arrives during hydration, upward reading cancels the pending auto-scroll.
+      const room3: GroupRoom = { ...room, roomId: "room-3" };
+      store.store.update((draft) => {
+        draft.rooms = [room, room2, room3];
+      });
+      store.saveScrollState("room-3", {
+        scrollTop: 500,
+        followingTail: false,
+        anchorSeq: 50,
+        anchorOffsetTop: 20,
+      });
+      const room3Messages = makeMessages(100).map((m) => ({ ...m, roomId: "room-3" }));
+      const onLoadEarlier = vi.fn();
+      onFollowingTailChange.mockClear();
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: room3,
+            messages: room3Messages,
+            hasMore: true,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier,
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+      onFollowingTailChange.mockClear();
+      scroller.scrollTop = 500;
+
+      const room3WithUser: GroupMessage[] = [
+        ...room3Messages,
+        {
+          roomId: "room-3",
+          seq: 101,
+          messageId: "room-3-msg-101",
+          senderType: "user",
+          content: "User message canceled by upward read",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:07:00.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: room3,
+            messages: room3WithUser,
+            hasMore: true,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier,
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+
+      // Clicking "Load earlier" while hydrating flushes synchronously without jumping to bottom.
+      const loadEarlierBtn = host.querySelector<HTMLButtonElement>(
+        "[data-group-timeline-scroll] button",
+      );
+      expect(loadEarlierBtn).not.toBeNull();
+      act(() => {
+        loadEarlierBtn!.click();
+      });
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(101);
+      expect(scroller.scrollTop).toBe(500);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
     } finally {
       store.dispose();
       await act(async () => {

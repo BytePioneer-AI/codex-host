@@ -621,6 +621,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   const flushTailHydrationForUpwardRead = useCallback((): boolean => {
     if (!tailHydratingRef.current) return false;
+    pendingUserScrollRef.current = false;
     const el = scrollRef.current;
     if (el !== null) {
       stickToBottomRef.current = false;
@@ -640,8 +641,11 @@ export const GroupTimeline = memo(function GroupTimeline({
     if (el === null) return;
     let touchY: number | null = null;
     const onWheel = (event: WheelEvent): void => {
-      if (event.deltaY < 0 && stickToBottomRef.current) {
-        flushTailHydrationForUpwardRead();
+      if (event.deltaY < 0) {
+        pendingUserScrollRef.current = false;
+        if (stickToBottomRef.current) {
+          flushTailHydrationForUpwardRead();
+        }
       }
     };
     const onTouchStart = (event: TouchEvent): void => {
@@ -656,15 +660,17 @@ export const GroupTimeline = memo(function GroupTimeline({
       const deltaY = y - touchY;
       if (Math.abs(deltaY) < 2) return;
       touchY = y;
-      if (deltaY > 0 && stickToBottomRef.current) {
-        flushTailHydrationForUpwardRead();
+      if (deltaY > 0) {
+        pendingUserScrollRef.current = false;
+        if (stickToBottomRef.current) {
+          flushTailHydrationForUpwardRead();
+        }
       }
     };
     const onTouchEnd = (): void => {
       touchY = null;
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!stickToBottomRef.current) return;
       if (
         event.target instanceof Element &&
         event.target.closest('input, textarea, [contenteditable="true"]')
@@ -677,7 +683,10 @@ export const GroupTimeline = memo(function GroupTimeline({
         event.key === "Home" ||
         (event.key === " " && event.shiftKey)
       ) {
-        flushTailHydrationForUpwardRead();
+        pendingUserScrollRef.current = false;
+        if (stickToBottomRef.current) {
+          flushTailHydrationForUpwardRead();
+        }
       }
     };
     el.addEventListener("wheel", onWheel, { passive: true, capture: true });
@@ -703,6 +712,9 @@ export const GroupTimeline = memo(function GroupTimeline({
     const currentScrollTop = el.scrollTop;
     lastScrollTopRef.current = currentScrollTop;
     const scrolledUp = currentScrollTop < prevScrollTop - 2;
+    if (scrolledUp) {
+      pendingUserScrollRef.current = false;
+    }
     const distanceToBottom = el.scrollHeight - currentScrollTop - el.clientHeight;
     const atBottom =
       tailEndIndexRef.current === null && distanceToBottom < FOLLOW_TAIL_THRESHOLD_PX;

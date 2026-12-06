@@ -26,10 +26,29 @@ export interface GroupMemberLiveActivity {
 interface ActiveToolRecord {
   readonly callId: string;
   name: string;
-  argsRaw: string;
+  argsParts: string[];
+  argsTotalLength: number;
   attemptId?: string | undefined;
   streamingOnly: boolean;
+  cachedTargetName: string;
+  cachedTargetLength: number;
+  cachedTargetValue: string | undefined;
 }
+
+export interface ClosedTurnStreamingSnapshot {
+  readonly turnKey: string;
+  readonly startedAtMs?: number;
+  readonly streamingText: string;
+}
+
+export interface TrackedLatestTurnInfo {
+  readonly turnKey: string;
+  readonly turnStartSeq: number;
+  readonly closed: boolean;
+  readonly startedAtMs?: number | undefined;
+}
+
+export type LiveTrackerApplyKind = "lifecycle" | "delta" | "noop";
 
 const TARGET_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MAX_BASENAME_CHARS = 40;
@@ -251,10 +270,528 @@ export function extractReasoningHeadline(reasoningText: string): string | undefi
   return undefined;
 }
 
-function joinOrderedIndexMap(map: ReadonlyMap<number, string>): string {
+function compactParts(parts: string[]): string {
+  if (parts.length === 0) return "";
+  if (parts.length === 1) return parts[0]!;
+  const joined = parts.join("");
+  parts.length = 1;
+  parts[0] = joined;
+  return joined;
+}
+
+function joinOrderedChunkMap(map: Map<number, string[]>): string {
   if (map.size === 0) return "";
+  if (map.size === 1) {
+    const first = map.values().next().value;
+    return first === undefined ? "" : compactParts(first);
+  }
   const indices = [...map.keys()].sort((a, b) => a - b);
-  return indices.map((index) => map.get(index) ?? "").join("");
+  return indices.map((index) => compactParts(map.get(index) ?? [])).join("");
+}
+
+/**
+ * Incremental tracker for the latest Turn in a SessionEventSource window.
+ * Consumes `SessionEventWindow.change` deltas in O(1) per chunk without forcing
+ * `MutableSessionEventSource` rope materialization or full-turn rescans.
+ */
+export class LiveActivityTracker {
+  private latestTurn: TrackedLatestTurnInfo | null = null;
+  private closedTurnStreaming: ClosedTurnStreamingSnapshot | null = null;
+  private lastDurableSeqInTurn = -1;
+  private readonly completedCallIds = new Set<string>();
+  private readonly activeTools = new Map<string, ActiveToolRecord>();
+  private readonly streamTextByIndex = new Map<number, string[]>();
+  private readonly nonBlankStreamTextIndices = new Set<number>();
+  private readonly streamReasoningByIndex = new Map<number, string[]>();
+  private currentAttemptId: string | undefined;
+  private settledText: string | undefined;
+  private settledReasoning: string | undefined;
+  private hasThinkingSignal = false;
+  private cachedReasoningText: string | undefined;
+  private cachedReasoningHeadline: string | undefined;
+
+  getLatestTurn(): TrackedLatestTurnInfo | null {
+    return this.latestTurn;
+  }
+
+  getClosedTurnStreamingSnapshot(): ClosedTurnStreamingSnapshot | null {
+    return this.closedTurnStreaming;
+  }
+
+  reset(): void {
+    this.latestTurn = null;
+    this.closedTurnStreaming = null;
+    this.lastDurableSeqInTurn = -1;
+    this.resetOpenTurnState();
+  }
+
+  private resetOpenTurnState(): void {
+    this.completedCallIds.clear();
+    this.activeTools.clear();
+    this.clearStreamText();
+    this.streamReasoningByIndex.clear();
+    this.currentAttemptId = undefined;
+    this.settledText = undefined;
+    this.settledReasoning = undefined;
+    this.hasThinkingSignal = false;
+    this.cachedReasoningText = undefined;
+    this.cachedReasoningHeadline = undefined;
+  }
+
+  private clearStreamText(): void {
+    this.streamTextByIndex.clear();
+    this.nonBlankStreamTextIndices.clear();
+  }
+
+  private clearStepText(): void {
+    this.settledText = undefined;
+    this.clearStreamText();
+  }
+
+  private resolveStreamingText(): string | undefined {
+    if (this.nonBlankStreamTextIndices.size > 0) {
+      return joinOrderedChunkMap(this.streamTextByIndex);
+    }
+    if (this.settledText !== undefined && this.settledText.trim().length > 0) {
+      return this.settledText;
+    }
+    return undefined;
+  }
+
+  private closeLatestTurn(): void {
+    const turn = this.latestTurn;
+    if (turn === null) return;
+    const streamingText = this.activeTools.size === 0 ? this.resolveStreamingText() : undefined;
+    this.closedTurnStreaming =
+      streamingText !== undefined
+        ? {
+            turnKey: turn.turnKey,
+            ...(turn.startedAtMs !== undefined ? { startedAtMs: turn.startedAtMs } : {}),
+            streamingText,
+          }
+        : null;
+    this.latestTurn = { ...turn, closed: true };
+    this.resetOpenTurnState();
+  }
+
+  private upsertActiveTool(
+    callId: string,
+    patch: {
+      readonly name?: string | undefined;
+      readonly argsRaw?: string | undefined;
+      readonly argsDelta?: string | undefined;
+      readonly attemptId?: string | undefined;
+      readonly streamingOnly: boolean;
+    },
+  ): { readonly structural: boolean } {
+    if (this.completedCallIds.has(callId)) return { structural: false };
+    const existing = this.activeTools.get(callId);
+    if (existing !== undefined) {
+      let structural = false;
+      if (patch.name && patch.name !== existing.name) {
+        existing.name = patch.name;
+        structural = true;
+      }
+      if (patch.argsRaw !== undefined) {
+        existing.argsParts = patch.argsRaw.length > 0 ? [patch.argsRaw] : [];
+        existing.argsTotalLength = patch.argsRaw.length;
+      } else if (patch.argsDelta) {
+        existing.argsParts.push(patch.argsDelta);
+        existing.argsTotalLength += patch.argsDelta.length;
+      }
+      if (!patch.streamingOnly) existing.streamingOnly = false;
+      if (patch.attemptId !== undefined) existing.attemptId = patch.attemptId;
+      // Refresh recency order so the latest active tool is always last.
+      this.activeTools.delete(callId);
+      this.activeTools.set(callId, existing);
+      return { structural };
+    }
+    const initialArgs = patch.argsRaw ?? patch.argsDelta ?? "";
+    this.activeTools.set(callId, {
+      callId,
+      name: patch.name ?? "",
+      argsParts: initialArgs.length > 0 ? [initialArgs] : [],
+      argsTotalLength: initialArgs.length,
+      attemptId: patch.attemptId,
+      streamingOnly: patch.streamingOnly,
+      cachedTargetName: "",
+      cachedTargetLength: -1,
+      cachedTargetValue: undefined,
+    });
+    return { structural: true };
+  }
+
+  resetFromEntries(entries: readonly SessionEventLikeEntry[]): void {
+    this.reset();
+    let turnStartIndex = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry?.type === "event" && entry.event.type === "turn/start") {
+        turnStartIndex = i;
+        const startedAtMs =
+          typeof entry.event.time === "number" &&
+          Number.isFinite(entry.event.time) &&
+          entry.event.time > 0
+            ? entry.event.time
+            : undefined;
+        this.latestTurn = {
+          turnKey: `${String(entry.event.seq)}:${String(entry.event.data.turn)}`,
+          turnStartSeq: entry.event.seq,
+          closed: false,
+          ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        };
+        this.lastDurableSeqInTurn = entry.event.seq;
+        break;
+      }
+    }
+    if (turnStartIndex < 0) return;
+
+    for (let i = turnStartIndex + 1; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry) continue;
+      if (entry.type === "event" && entry.event.type === "turn/end") {
+        this.closeLatestTurn();
+        return;
+      }
+      this.applyOpenTurnEntry(entry);
+    }
+  }
+
+  applyEntry(entry: SessionEventLikeEntry): LiveTrackerApplyKind {
+    if (entry.type === "event") {
+      if (entry.event.type === "turn/start") {
+        this.closedTurnStreaming = null;
+        this.resetOpenTurnState();
+        const startedAtMs =
+          typeof entry.event.time === "number" &&
+          Number.isFinite(entry.event.time) &&
+          entry.event.time > 0
+            ? entry.event.time
+            : undefined;
+        this.latestTurn = {
+          turnKey: `${String(entry.event.seq)}:${String(entry.event.data.turn)}`,
+          turnStartSeq: entry.event.seq,
+          closed: false,
+          ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+        };
+        this.lastDurableSeqInTurn = entry.event.seq;
+        return "lifecycle";
+      }
+      if (this.latestTurn === null || this.latestTurn.closed) {
+        return "noop";
+      }
+      if (entry.event.type === "turn/end") {
+        this.closeLatestTurn();
+        return "lifecycle";
+      }
+      return this.applyOpenTurnEntry(entry);
+    }
+
+    if (this.latestTurn === null || this.latestTurn.closed) {
+      return "noop";
+    }
+    return this.applyOpenTurnEntry(entry);
+  }
+
+  settleAssistant(
+    attemptId: string,
+    entry?: SessionEventLikeEntry,
+  ): LiveTrackerApplyKind | "rehydrate" {
+    if (this.latestTurn === null) {
+      return entry !== undefined ? "rehydrate" : "noop";
+    }
+    if (this.latestTurn.closed) {
+      return entry !== undefined && entry.event.seq >= this.latestTurn.turnStartSeq
+        ? "rehydrate"
+        : "noop";
+    }
+    if (entry !== undefined && entry.event.seq < this.latestTurn.turnStartSeq) {
+      return "noop";
+    }
+    if (
+      entry === undefined ||
+      entry.type !== "event" ||
+      entry.event.type !== "assistant/message" ||
+      entry.event.seq < this.lastDurableSeqInTurn
+    ) {
+      // Abandonment or out-of-order settlement is rare; rehydrate from entries for exactness.
+      return "rehydrate";
+    }
+    for (const [id, tool] of this.activeTools) {
+      if (tool.streamingOnly && tool.attemptId === attemptId) {
+        this.activeTools.delete(id);
+      }
+    }
+    return this.applyOpenTurnEntry(entry);
+  }
+
+  private applyOpenTurnEntry(entry: SessionEventLikeEntry): LiveTrackerApplyKind {
+    if (entry.type === "transient") {
+      const { attemptId, chunk } = entry.event.data;
+      const attemptKey = String(attemptId);
+      const switchedAttempt = this.currentAttemptId !== attemptKey;
+      if (switchedAttempt) {
+        this.currentAttemptId = attemptKey;
+        this.clearStreamText();
+        this.streamReasoningByIndex.clear();
+        // Drop undispatched streaming-only tool calls from a superseded attempt.
+        for (const [id, tool] of this.activeTools) {
+          if (tool.streamingOnly && tool.attemptId !== attemptKey) {
+            this.activeTools.delete(id);
+          }
+        }
+      }
+      const hadThinking = this.hasThinkingSignal;
+      this.hasThinkingSignal = true;
+      switch (chunk.type) {
+        case "text-delta": {
+          const hadStreamingText =
+            this.activeTools.size === 0 &&
+            (this.nonBlankStreamTextIndices.size > 0 ||
+              (this.settledText !== undefined && this.settledText.trim().length > 0));
+          let parts = this.streamTextByIndex.get(chunk.index);
+          if (parts === undefined) {
+            parts = [];
+            this.streamTextByIndex.set(chunk.index, parts);
+          }
+          if (chunk.text.length > 0) parts.push(chunk.text);
+          const chunkHasContent = chunk.text.trim().length > 0;
+          if (chunkHasContent) {
+            this.nonBlankStreamTextIndices.add(chunk.index);
+          }
+          const nowStreamingText =
+            this.activeTools.size === 0 && (hadStreamingText || chunkHasContent);
+          return switchedAttempt || !hadThinking || (!hadStreamingText && nowStreamingText)
+            ? "lifecycle"
+            : "delta";
+        }
+        case "reasoning-delta": {
+          let parts = this.streamReasoningByIndex.get(chunk.index);
+          if (parts === undefined) {
+            parts = [];
+            this.streamReasoningByIndex.set(chunk.index, parts);
+          }
+          if (chunk.text.length > 0) parts.push(chunk.text);
+          return switchedAttempt || !hadThinking ? "lifecycle" : "delta";
+        }
+        case "tool-call-delta": {
+          const callId = String(chunk.id) || `${attemptKey}:${String(chunk.index)}`;
+          this.clearStepText();
+          const { structural } = this.upsertActiveTool(callId, {
+            name: chunk.name,
+            argsDelta: chunk.argumentsDelta,
+            attemptId: attemptKey,
+            streamingOnly: true,
+          });
+          return switchedAttempt || structural ? "lifecycle" : "delta";
+        }
+        case "block-end": {
+          if (chunk.block.type === "text") {
+            this.streamTextByIndex.set(chunk.index, [chunk.block.text]);
+            if (chunk.block.text.trim().length > 0) {
+              this.nonBlankStreamTextIndices.add(chunk.index);
+            } else {
+              this.nonBlankStreamTextIndices.delete(chunk.index);
+            }
+          } else if (chunk.block.type === "reasoning") {
+            this.streamReasoningByIndex.set(chunk.index, [chunk.block.text]);
+          } else if (chunk.block.type === "tool-call") {
+            this.clearStepText();
+            this.upsertActiveTool(String(chunk.block.id), {
+              name: chunk.block.name,
+              argsRaw: chunk.block.arguments,
+              attemptId: attemptKey,
+              streamingOnly: true,
+            });
+          }
+          return "lifecycle";
+        }
+        default:
+          return switchedAttempt || !hadThinking ? "lifecycle" : "noop";
+      }
+    }
+
+    const event = entry.event;
+    if (event.seq > this.lastDurableSeqInTurn) {
+      this.lastDurableSeqInTurn = event.seq;
+    }
+    switch (event.type) {
+      case "step/start": {
+        this.hasThinkingSignal = true;
+        this.currentAttemptId = undefined;
+        this.clearStreamText();
+        this.streamReasoningByIndex.clear();
+        this.settledReasoning = undefined;
+        return "lifecycle";
+      }
+      case "assistant/message": {
+        this.hasThinkingSignal = true;
+        this.currentAttemptId = undefined;
+        this.clearStreamText();
+        this.streamReasoningByIndex.clear();
+        const textParts: string[] = [];
+        const reasoningParts: string[] = [];
+        let hasToolCalls = false;
+        for (const block of event.data.message.content) {
+          if (block.type === "text") {
+            textParts.push(block.text);
+          } else if (block.type === "reasoning") {
+            reasoningParts.push(block.text);
+          } else if (block.type === "tool-call") {
+            hasToolCalls = true;
+            this.upsertActiveTool(String(block.id), {
+              name: block.name,
+              argsRaw: block.arguments,
+              streamingOnly: false,
+            });
+          }
+        }
+        const reasoningJoined = reasoningParts.join("\n");
+        if (reasoningJoined.trim().length > 0) {
+          this.settledReasoning = reasoningJoined;
+        }
+        if (hasToolCalls) {
+          this.settledText = undefined;
+        } else {
+          const textJoined = textParts.join("");
+          if (textJoined.trim().length > 0) {
+            this.settledText = textJoined;
+          }
+        }
+        return "lifecycle";
+      }
+      case "tool/call": {
+        this.hasThinkingSignal = true;
+        this.clearStepText();
+        this.upsertActiveTool(String(event.data.callId), {
+          name: event.data.name,
+          argsRaw: event.data.arguments,
+          streamingOnly: false,
+        });
+        return "lifecycle";
+      }
+      case "tool/result": {
+        this.hasThinkingSignal = true;
+        const callId = String(event.data.message.toolCallId);
+        this.completedCallIds.add(callId);
+        this.activeTools.delete(callId);
+        this.clearStepText();
+        this.settledReasoning = undefined;
+        this.streamReasoningByIndex.clear();
+        return "lifecycle";
+      }
+      default:
+        return "noop";
+    }
+  }
+
+  derive(
+    pendingKind: GroupPendingInteractionKind | undefined,
+    fallbackStartedAtMs: number,
+  ): GroupMemberLiveActivity | null {
+    const turn = this.latestTurn;
+    const startedAtMs = turn?.startedAtMs ?? fallbackStartedAtMs;
+
+    if (turn === null) {
+      if (pendingKind !== undefined) {
+        return {
+          phase: "needs-you",
+          pendingKind,
+          startedAtMs: fallbackStartedAtMs,
+          turnClosed: false,
+        };
+      }
+      return {
+        phase: "starting",
+        startedAtMs: fallbackStartedAtMs,
+        turnClosed: false,
+      };
+    }
+
+    if (pendingKind !== undefined) {
+      return {
+        phase: "needs-you",
+        pendingKind,
+        startedAtMs: turn.closed ? fallbackStartedAtMs : startedAtMs,
+        turnClosed: turn.closed,
+      };
+    }
+
+    if (turn.closed) {
+      return null;
+    }
+
+    // Priority 1 (after needs-you): active tool calls always fall back to 1-line tool progress.
+    if (this.activeTools.size > 0) {
+      let latestTool: ActiveToolRecord | undefined;
+      for (const tool of this.activeTools.values()) latestTool = tool;
+      if (latestTool !== undefined) {
+        const toolName = latestTool.name.trim();
+        const toolCategory = toolName ? classifyLiveTool(toolName) : "other";
+        let toolTarget: string | undefined;
+        if (
+          latestTool.cachedTargetName === toolName &&
+          latestTool.cachedTargetLength === latestTool.argsTotalLength
+        ) {
+          toolTarget = latestTool.cachedTargetValue;
+        } else {
+          const argsRaw = compactParts(latestTool.argsParts);
+          toolTarget = extractToolTarget(toolCategory, toolName, argsRaw);
+          latestTool.cachedTargetName = toolName;
+          latestTool.cachedTargetLength = latestTool.argsTotalLength;
+          latestTool.cachedTargetValue = toolTarget;
+        }
+        return {
+          phase: "tool",
+          startedAtMs,
+          toolCategory,
+          ...(toolName ? { toolName } : {}),
+          ...(toolTarget !== undefined ? { toolTarget } : {}),
+          turnClosed: false,
+        };
+      }
+    }
+
+    // Priority 2: streaming or settled assistant reply text when no tool calls are in flight.
+    const effectiveText = this.resolveStreamingText();
+    if (effectiveText !== undefined) {
+      return {
+        phase: "streaming",
+        startedAtMs,
+        streamingText: effectiveText,
+        turnClosed: false,
+      };
+    }
+
+    // Priority 3: thinking / post-tool reasoning.
+    const liveReasoning = joinOrderedChunkMap(this.streamReasoningByIndex);
+    const effectiveReasoning =
+      liveReasoning.trim().length > 0 ? liveReasoning : this.settledReasoning;
+    let reasoningHeadline: string | undefined;
+    if (effectiveReasoning === undefined) {
+      reasoningHeadline = undefined;
+    } else if (effectiveReasoning === this.cachedReasoningText) {
+      reasoningHeadline = this.cachedReasoningHeadline;
+    } else {
+      reasoningHeadline = extractReasoningHeadline(effectiveReasoning);
+      this.cachedReasoningText = effectiveReasoning;
+      this.cachedReasoningHeadline = reasoningHeadline;
+    }
+    if (this.hasThinkingSignal || reasoningHeadline !== undefined) {
+      return {
+        phase: "thinking",
+        startedAtMs,
+        ...(reasoningHeadline !== undefined ? { reasoningHeadline } : {}),
+        turnClosed: false,
+      };
+    }
+
+    return {
+      phase: "starting",
+      startedAtMs,
+      turnClosed: false,
+    };
+  }
 }
 
 /**
@@ -269,293 +806,9 @@ export function deriveLiveActivityFromEvents(
   pendingKind: GroupPendingInteractionKind | undefined,
   fallbackStartedAtMs: number,
 ): GroupMemberLiveActivity | null {
-  let turnStartIndex = -1;
-  let turnStartTime: number | undefined;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (entry?.type === "event" && entry.event.type === "turn/start") {
-      turnStartIndex = i;
-      if (
-        typeof entry.event.time === "number" &&
-        Number.isFinite(entry.event.time) &&
-        entry.event.time > 0
-      ) {
-        turnStartTime = entry.event.time;
-      }
-      break;
-    }
-  }
-
-  const startedAtMs = turnStartTime ?? fallbackStartedAtMs;
-
-  if (turnStartIndex < 0) {
-    if (pendingKind !== undefined) {
-      return {
-        phase: "needs-you",
-        pendingKind,
-        startedAtMs: fallbackStartedAtMs,
-        turnClosed: false,
-      };
-    }
-    return {
-      phase: "starting",
-      startedAtMs: fallbackStartedAtMs,
-      turnClosed: false,
-    };
-  }
-
-  let turnClosed = false;
-  for (let i = turnStartIndex + 1; i < entries.length; i++) {
-    const entry = entries[i];
-    if (entry?.type === "event" && entry.event.type === "turn/end") {
-      turnClosed = true;
-      break;
-    }
-  }
-
-  if (pendingKind !== undefined) {
-    return {
-      phase: "needs-you",
-      pendingKind,
-      startedAtMs: turnClosed ? fallbackStartedAtMs : startedAtMs,
-      turnClosed,
-    };
-  }
-
-  if (turnClosed) {
-    return null;
-  }
-
-  const completedCallIds = new Set<string>();
-  const activeTools = new Map<string, ActiveToolRecord>();
-  const streamTextByIndex = new Map<number, string>();
-  const streamReasoningByIndex = new Map<number, string>();
-  let currentAttemptId: string | undefined;
-  let settledText: string | undefined;
-  let settledReasoning: string | undefined;
-  let hasThinkingSignal = false;
-
-  const clearStepText = (): void => {
-    settledText = undefined;
-    streamTextByIndex.clear();
-  };
-
-  const upsertActiveTool = (
-    callId: string,
-    patch: {
-      readonly name?: string | undefined;
-      readonly argsRaw?: string | undefined;
-      readonly argsDelta?: string | undefined;
-      readonly attemptId?: string | undefined;
-      readonly streamingOnly: boolean;
-    },
-  ): void => {
-    if (completedCallIds.has(callId)) return;
-    const existing = activeTools.get(callId);
-    if (existing !== undefined) {
-      if (patch.name) existing.name = patch.name;
-      if (patch.argsRaw !== undefined) existing.argsRaw = patch.argsRaw;
-      else if (patch.argsDelta) existing.argsRaw += patch.argsDelta;
-      if (!patch.streamingOnly) existing.streamingOnly = false;
-      if (patch.attemptId !== undefined) existing.attemptId = patch.attemptId;
-      // Refresh recency order so the latest active tool is always last.
-      activeTools.delete(callId);
-      activeTools.set(callId, existing);
-      return;
-    }
-    activeTools.set(callId, {
-      callId,
-      name: patch.name ?? "",
-      argsRaw: patch.argsRaw ?? patch.argsDelta ?? "",
-      attemptId: patch.attemptId,
-      streamingOnly: patch.streamingOnly,
-    });
-  };
-
-  for (let i = turnStartIndex + 1; i < entries.length; i++) {
-    const entry = entries[i];
-    if (!entry) continue;
-
-    if (entry.type === "transient") {
-      const { attemptId, chunk } = entry.event.data;
-      const attemptKey = String(attemptId);
-      if (currentAttemptId !== attemptKey) {
-        currentAttemptId = attemptKey;
-        streamTextByIndex.clear();
-        streamReasoningByIndex.clear();
-        // Drop undispatched streaming-only tool calls from a superseded attempt.
-        for (const [id, tool] of activeTools) {
-          if (tool.streamingOnly && tool.attemptId !== attemptKey) {
-            activeTools.delete(id);
-          }
-        }
-      }
-      hasThinkingSignal = true;
-      switch (chunk.type) {
-        case "text-delta": {
-          const prev = streamTextByIndex.get(chunk.index) ?? "";
-          streamTextByIndex.set(chunk.index, prev + chunk.text);
-          break;
-        }
-        case "reasoning-delta": {
-          const prev = streamReasoningByIndex.get(chunk.index) ?? "";
-          streamReasoningByIndex.set(chunk.index, prev + chunk.text);
-          break;
-        }
-        case "tool-call-delta": {
-          const callId = String(chunk.id) || `${attemptKey}:${String(chunk.index)}`;
-          clearStepText();
-          upsertActiveTool(callId, {
-            name: chunk.name,
-            argsDelta: chunk.argumentsDelta,
-            attemptId: attemptKey,
-            streamingOnly: true,
-          });
-          break;
-        }
-        case "block-end": {
-          if (chunk.block.type === "text") {
-            streamTextByIndex.set(chunk.index, chunk.block.text);
-          } else if (chunk.block.type === "reasoning") {
-            streamReasoningByIndex.set(chunk.index, chunk.block.text);
-          } else if (chunk.block.type === "tool-call") {
-            clearStepText();
-            upsertActiveTool(String(chunk.block.id), {
-              name: chunk.block.name,
-              argsRaw: chunk.block.arguments,
-              attemptId: attemptKey,
-              streamingOnly: true,
-            });
-          }
-          break;
-        }
-        default:
-          break;
-      }
-      continue;
-    }
-
-    const event = entry.event;
-    switch (event.type) {
-      case "step/start": {
-        hasThinkingSignal = true;
-        currentAttemptId = undefined;
-        streamTextByIndex.clear();
-        streamReasoningByIndex.clear();
-        settledReasoning = undefined;
-        break;
-      }
-      case "assistant/message": {
-        hasThinkingSignal = true;
-        currentAttemptId = undefined;
-        streamTextByIndex.clear();
-        streamReasoningByIndex.clear();
-        const textParts: string[] = [];
-        const reasoningParts: string[] = [];
-        let hasToolCalls = false;
-        for (const block of event.data.message.content) {
-          if (block.type === "text") {
-            textParts.push(block.text);
-          } else if (block.type === "reasoning") {
-            reasoningParts.push(block.text);
-          } else if (block.type === "tool-call") {
-            hasToolCalls = true;
-            upsertActiveTool(String(block.id), {
-              name: block.name,
-              argsRaw: block.arguments,
-              streamingOnly: false,
-            });
-          }
-        }
-        const reasoningJoined = reasoningParts.join("\n");
-        if (reasoningJoined.trim().length > 0) {
-          settledReasoning = reasoningJoined;
-        }
-        if (hasToolCalls) {
-          settledText = undefined;
-        } else {
-          const textJoined = textParts.join("");
-          if (textJoined.trim().length > 0) {
-            settledText = textJoined;
-          }
-        }
-        break;
-      }
-      case "tool/call": {
-        hasThinkingSignal = true;
-        clearStepText();
-        upsertActiveTool(String(event.data.callId), {
-          name: event.data.name,
-          argsRaw: event.data.arguments,
-          streamingOnly: false,
-        });
-        break;
-      }
-      case "tool/result": {
-        hasThinkingSignal = true;
-        const callId = String(event.data.message.toolCallId);
-        completedCallIds.add(callId);
-        activeTools.delete(callId);
-        clearStepText();
-        settledReasoning = undefined;
-        streamReasoningByIndex.clear();
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  // Priority 1 (after needs-you): active tool calls always fall back to 1-line tool progress.
-  if (activeTools.size > 0) {
-    let latestTool: ActiveToolRecord | undefined;
-    for (const tool of activeTools.values()) latestTool = tool;
-    if (latestTool !== undefined) {
-      const toolName = latestTool.name.trim();
-      const toolCategory = toolName ? classifyLiveTool(toolName) : "other";
-      const toolTarget = extractToolTarget(toolCategory, toolName, latestTool.argsRaw);
-      return {
-        phase: "tool",
-        startedAtMs,
-        toolCategory,
-        ...(toolName ? { toolName } : {}),
-        ...(toolTarget !== undefined ? { toolTarget } : {}),
-        turnClosed: false,
-      };
-    }
-  }
-
-  // Priority 2: streaming or settled assistant reply text when no tool calls are in flight.
-  const liveText = joinOrderedIndexMap(streamTextByIndex);
-  const effectiveText = liveText.trim().length > 0 ? liveText : settledText;
-  if (effectiveText !== undefined && effectiveText.trim().length > 0) {
-    return {
-      phase: "streaming",
-      startedAtMs,
-      streamingText: effectiveText,
-      turnClosed: false,
-    };
-  }
-
-  // Priority 3: thinking / post-tool reasoning.
-  const liveReasoning = joinOrderedIndexMap(streamReasoningByIndex);
-  const effectiveReasoning = liveReasoning.trim().length > 0 ? liveReasoning : settledReasoning;
-  const reasoningHeadline =
-    effectiveReasoning === undefined ? undefined : extractReasoningHeadline(effectiveReasoning);
-  if (hasThinkingSignal || reasoningHeadline !== undefined) {
-    return {
-      phase: "thinking",
-      startedAtMs,
-      ...(reasoningHeadline !== undefined ? { reasoningHeadline } : {}),
-      turnClosed: false,
-    };
-  }
-
-  return {
-    phase: "starting",
-    startedAtMs,
-    turnClosed: false,
-  };
+  const tracker = new LiveActivityTracker();
+  tracker.resetFromEntries(entries);
+  return tracker.derive(pendingKind, fallbackStartedAtMs);
 }
 
 /** Semantic equality check used by the live observer to avoid redundant React notifications. */

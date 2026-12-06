@@ -686,6 +686,7 @@ export function apply(ctx: ClientContext): void {
     activeGroupStore = groupStore;
     scope.effect(
       () => () => {
+        groupStore.dispose();
         if (activeGroupStore === groupStore) activeGroupStore = undefined;
       },
       "ui-codexhost: bind active group store for handoff",

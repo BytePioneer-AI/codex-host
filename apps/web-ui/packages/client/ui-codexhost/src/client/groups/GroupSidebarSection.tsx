@@ -1,5 +1,5 @@
 /** Collapsible `Group Chats` (`群聊`) sidebar section between Pinned and Workspaces. */
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -44,11 +44,12 @@ export function GroupSidebarSection({
   GroupSidebarRowFace &
   PropsLocale<"codexhostGroups">): ReactNode {
   const phoneSidebar = usePhoneSidebar();
-  const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
-    () => groupStore.store.getSnapshot(),
+  const subscribeSidebarMeta = useCallback(
+    (fn: () => void) => groupStore.sidebarMeta.subscribe(fn),
+    [groupStore],
   );
+  const getSidebarMeta = useCallback(() => groupStore.sidebarMeta.getSnapshot(), [groupStore]);
+  const state = useSyncExternalStore(subscribeSidebarMeta, getSidebarMeta, getSidebarMeta);
   const activePanelId = usePanelInfo((info) => info.activePanelId);
 
   if (!state.showInSidebar) return null;

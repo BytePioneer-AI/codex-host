@@ -1317,4 +1317,234 @@ describe("GroupLiveObserver", () => {
 
     observer.dispose();
   });
+
+  it("consumes incremental append/prepend/settle deltas without materializing entries and isolates meta subscribers from text-delta churn", () => {
+    vi.useFakeTimers();
+    try {
+      let entriesMaterializeCount = 0;
+      let revision = 0;
+      let entries: SessionEventLikeEntry[] = [];
+      let lastChange: SessionEventWindow["change"] = { kind: "replace", entries: [] };
+      const listeners = new Set<() => void>();
+
+      const makeWindow = (): SessionEventWindow => ({
+        get entries() {
+          entriesMaterializeCount += 1;
+          return entries;
+        },
+        hasMore: false,
+        revision,
+        change: lastChange,
+      });
+      let currentWindow = makeWindow();
+
+      const incrementalSource: SessionEventSource = {
+        getSnapshot: () => currentWindow,
+        subscribe: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+      const publishChange = (
+        nextEntries: SessionEventLikeEntry[],
+        change: SessionEventWindow["change"],
+      ) => {
+        entries = nextEntries;
+        revision += 1;
+        lastChange = change;
+        currentWindow = makeWindow();
+        for (const listener of listeners) listener();
+      };
+
+      const binding = { eventSource: incrementalSource } as unknown as SessionReference["binding"];
+      const sessions = {
+        retain: (target: unknown): SessionReference => ({
+          sessionId: SessionId(String(target)),
+          binding,
+          ready: Promise.resolve(binding),
+          release: () => {},
+          [Symbol.dispose]: () => {},
+        }),
+      } as unknown as ISessions;
+
+      const observer = new GroupLiveObserver(sessions, { throttleMs: 48, now: () => 50_000 });
+      const fullNotifications = vi.fn();
+      const metaNotifications = vi.fn();
+      observer.subscribe(fullNotifications);
+      observer.subscribeMeta(metaNotifications);
+
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      // Initial attach reads the empty baseline once.
+      const materializeAfterAttach = entriesMaterializeCount;
+      metaNotifications.mockClear();
+      fullNotifications.mockClear();
+
+      const turnStart = durable("turn/start", { turn: 1 }, 50_010);
+      publishChange([...entries, turnStart], { kind: "append", entries: [turnStart] });
+
+      // Stream 80 text deltas inside one 48ms throttle window.
+      for (let i = 0; i < 80; i += 1) {
+        const chunk = liveChunk({ type: "text-delta", index: 0, text: `w${String(i)} ` });
+        publishChange([...entries, chunk], { kind: "append", entries: [chunk] });
+      }
+
+      // Prepending older history pages must not trigger materialization or disturb the active turn.
+      const older = durable("turn/start", { turn: 0 }, 1_000);
+      publishChange([older, ...entries], { kind: "prepend", entries: [older] });
+
+      // Zero rope materializations across all 80 incremental appends + prepend!
+      expect(entriesMaterializeCount).toBe(materializeAfterAttach);
+      // Meta subscriber saw zero notifications during streaming text updates.
+      expect(metaNotifications).not.toHaveBeenCalled();
+      // Full subscriber was throttled instead of firing 80 times.
+      expect(fullNotifications.mock.calls.length).toBeLessThanOrEqual(3);
+
+      vi.advanceTimersByTime(60);
+      const streamed = observer.getSnapshot().entries[0]?.activity;
+      expect(streamed?.phase).toBe("streaming");
+      expect(streamed?.streamingText).toContain("w0 ");
+      expect(streamed?.streamingText).toContain("w79 ");
+
+      // Settling assistant message incrementally avoids rope materialization as well.
+      const settled = assistantMsg([{ type: "text", text: "Final concise answer." }]);
+      publishChange([...entries.filter((e) => e.type !== "transient"), settled], {
+        kind: "settle-assistant",
+        attemptId: "attempt-1" as LlmAttemptId,
+        entry: settled as Extract<SessionEventLikeEntry, { type: "event" }> & {
+          readonly event: Extract<SessionEvent, { type: "assistant/message" }>;
+        },
+      });
+      expect(entriesMaterializeCount).toBe(materializeAfterAttach);
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "Final concise answer.",
+      });
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rehydrates on prepend when initial window began mid-turn and preserves throttled tail text across turn/end and slot retirement", () => {
+    vi.useFakeTimers();
+    try {
+      let revision = 0;
+      let entries: SessionEventLikeEntry[] = [];
+      let lastChange: SessionEventWindow["change"] = { kind: "replace", entries: [] };
+      const listeners = new Set<() => void>();
+
+      const makeWindow = (): SessionEventWindow => ({
+        entries,
+        hasMore: true,
+        revision,
+        change: lastChange,
+      });
+      let currentWindow = makeWindow();
+      const source: SessionEventSource = {
+        getSnapshot: () => currentWindow,
+        subscribe: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+      const publish = (
+        nextEntries: SessionEventLikeEntry[],
+        change: SessionEventWindow["change"],
+      ) => {
+        entries = nextEntries;
+        revision += 1;
+        lastChange = change;
+        currentWindow = makeWindow();
+        for (const fn of listeners) fn();
+      };
+
+      // Case 1: Initial window started mid-turn (only a text delta, no turn/start yet).
+      const initialChunk = liveChunk({ type: "text-delta", index: 0, text: "Mid-turn reply" });
+      entries = [initialChunk];
+      lastChange = { kind: "replace", entries };
+      currentWindow = makeWindow();
+
+      const binding = { eventSource: source } as unknown as SessionReference["binding"];
+      const sessions = {
+        retain: (target: unknown): SessionReference => ({
+          sessionId: SessionId(String(target)),
+          binding,
+          ready: Promise.resolve(binding),
+          release: () => {},
+          [Symbol.dispose]: () => {},
+        }),
+      } as unknown as ISessions;
+
+      const observer = new GroupLiveObserver(sessions, {
+        throttleMs: 48,
+        graceMs: 2_500,
+        now: () => 80_000,
+      });
+      const alice = makeMember("m-alice", "t-alice", "Alice");
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("starting");
+
+      // Loading older history prepends the missing turn/start -> tracker rehydrates immediately.
+      const missingStart = durable("turn/start", { turn: 1 }, 79_000);
+      publish([missingStart, ...entries], { kind: "prepend", entries: [missingStart] });
+      expect(observer.getSnapshot().entries[0]?.activity).toMatchObject({
+        phase: "streaming",
+        streamingText: "Mid-turn reply",
+      });
+
+      // Case 2: Blank deltas stay non-streaming until real text arrives, and throttled suffix
+      // received during the 48ms cooldown is preserved when turn/end closes the turn early.
+      const turn2Start = durable("turn/start", { turn: 2 }, 81_000);
+      publish([...entries, turn2Start], { kind: "append", entries: [turn2Start] });
+      const blank1 = liveChunk({ type: "text-delta", index: 0, text: "   \n" });
+      const blank2 = liveChunk({ type: "text-delta", index: 0, text: "\t  " });
+      publish([...entries, blank1], { kind: "append", entries: [blank1] });
+      publish([...entries, blank2], { kind: "append", entries: [blank2] });
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
+
+      const firstWord = liveChunk({ type: "text-delta", index: 0, text: "Hello" });
+      publish([...entries, firstWord], { kind: "append", entries: [firstWord] });
+      // Next delta starts the 48ms cooldown; suffix arrives during cooldown before turn/end.
+      const secondWord = liveChunk({ type: "text-delta", index: 0, text: "," });
+      publish([...entries, secondWord], { kind: "append", entries: [secondWord] });
+      const cooledSuffix = liveChunk({ type: "text-delta", index: 0, text: " world!" });
+      publish([...entries, cooledSuffix], { kind: "append", entries: [cooledSuffix] });
+      const turn2End = durable("turn/end", { turn: 2, reason: "completed" }, 81_020);
+      publish([...entries, turn2End], { kind: "append", entries: [turn2End] });
+
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe(
+        "   \n\t  Hello, world!",
+      );
+
+      // Case 3: Slot retired by sync() while throttled delta is pending also preserves full text.
+      const turn3Start = durable("turn/start", { turn: 3 }, 82_000);
+      publish([...entries, turn3Start], { kind: "append", entries: [turn3Start] });
+      const p1 = liveChunk({ type: "text-delta", index: 0, text: "Alpha" });
+      publish([...entries, p1], { kind: "append", entries: [p1] });
+      const p2 = liveChunk({ type: "text-delta", index: 0, text: " " });
+      publish([...entries, p2], { kind: "append", entries: [p2] });
+      const p3 = liveChunk({ type: "text-delta", index: 0, text: "Beta" });
+      publish([...entries, p3], { kind: "append", entries: [p3] });
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe("Alpha Beta");
+
+      observer.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

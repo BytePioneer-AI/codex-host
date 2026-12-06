@@ -1,5 +1,7 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
 import {
+  memo,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -139,7 +141,7 @@ function EyeOffIcon(): ReactNode {
   );
 }
 
-export function GroupChatHeader({
+export const GroupChatHeader = memo(function GroupChatHeader({
   room,
   sessionList,
   sessionStatuses,
@@ -218,15 +220,27 @@ export function GroupChatHeader({
       setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
     },
   });
+  const subscribeGroupStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
+  );
+  const getPendingLeaderId = useCallback(
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+    [groupStore, room.roomId],
+  );
+  const getRoomLeaderError = useCallback(
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+    [groupStore, room.roomId],
+  );
   const pendingLeaderId = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
-    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+    subscribeGroupStore,
+    getPendingLeaderId,
+    getPendingLeaderId,
   );
   const roomLeaderError = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
-    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+    subscribeGroupStore,
+    getRoomLeaderError,
+    getRoomLeaderError,
   );
   const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
@@ -1523,4 +1537,4 @@ export function GroupChatHeader({
       {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>
   );
-}
+});

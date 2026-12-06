@@ -1,7 +1,21 @@
 /** Main-column Multi-Harness Group Chat panel (`GROUP_CHAT_PANEL_ID = "codexhost-group-chat"`). */
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
-import type { AgentRole, GroupCreateMemberInput, GroupMessage } from "@codexhost/shared-contracts";
+import type {
+  AgentRole,
+  GroupCreateMemberInput,
+  GroupMessage,
+  GroupRoom,
+  GroupsUpdateParams,
+} from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   ISessions,
@@ -67,6 +81,44 @@ export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroup
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
+const EMPTY_MESSAGES: readonly GroupMessage[] = [];
+
+function sameLiveTarget(a: GroupLiveObserverTarget, b: GroupLiveObserverTarget): boolean {
+  return (
+    a.status === b.status &&
+    a.pendingKind === b.pendingKind &&
+    a.member.memberId === b.member.memberId &&
+    a.member.threadId === b.member.threadId &&
+    a.member.displayName === b.member.displayName &&
+    a.member.harnessId === b.member.harnessId &&
+    a.member.roleSlug === b.member.roleSlug &&
+    a.member.roleSnapshot?.name === b.member.roleSnapshot?.name &&
+    a.member.roleSnapshot?.accentColor === b.member.roleSnapshot?.accentColor &&
+    JSON.stringify(a.member.roleSnapshot?.avatar) === JSON.stringify(b.member.roleSnapshot?.avatar)
+  );
+}
+
+function sameLiveTargetList(
+  prev: readonly GroupLiveObserverTarget[],
+  next: readonly GroupLiveObserverTarget[],
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!sameLiveTarget(prev[i]!, next[i]!)) return false;
+  }
+  return true;
+}
+
+function sameStringMap(
+  prev: ReadonlyMap<string, string>,
+  next: ReadonlyMap<string, string>,
+): boolean {
+  if (prev.size !== next.size) return false;
+  for (const [key, value] of next) {
+    if (prev.get(key) !== value) return false;
+  }
+  return true;
+}
 
 export function GroupChatPage({
   groupStore,
@@ -91,36 +143,84 @@ export function GroupChatPage({
   hideLocalFileActions,
   t,
 }: GroupChatPageProps): ReactNode {
+  const subscribeGroupStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
+  );
+  const getGroupStoreSnapshot = useCallback(() => groupStore.store.getSnapshot(), [groupStore]);
+  const subscribeSessionsList = useCallback(
+    (fn: () => void) => sessionsList.subscribe(fn),
+    [sessionsList],
+  );
+  const getSessionsListSnapshot = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
+  const subscribeSessionStatus = useCallback(
+    (fn: () => void) => sessionStatus.subscribe(fn),
+    [sessionStatus],
+  );
+  const getSessionStatusSnapshot = useCallback(() => sessionStatus.getSnapshot(), [sessionStatus]);
+  const subscribeCatalog = useCallback(
+    (fn: () => void) => harnessCatalog.subscribe(fn),
+    [harnessCatalog],
+  );
+  const getCatalogSnapshot = useCallback(() => harnessCatalog.getSnapshot(), [harnessCatalog]);
+  const subscribePanelInfo = useCallback(
+    (fn: () => void) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
+    [panelInfo],
+  );
+  const getCurrentPanelId = useCallback(
+    () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+    [panelInfo],
+  );
+  const subscribeWorkspaceExpanded = useCallback(
+    (fn: () => void) =>
+      workspaceSidebarExpanded ? workspaceSidebarExpanded.subscribe(fn) : noopUnsubscribe,
+    [workspaceSidebarExpanded],
+  );
+  const getWorkspaceExpanded = useCallback(
+    () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
+    [workspaceSidebarExpanded],
+  );
+
   const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
+    subscribeGroupStore,
+    getGroupStoreSnapshot,
+    getGroupStoreSnapshot,
   );
   const sessionList = useSyncExternalStore(
-    (fn) => sessionsList.subscribe(fn),
-    () => sessionsList.getSnapshot(),
+    subscribeSessionsList,
+    getSessionsListSnapshot,
+    getSessionsListSnapshot,
   );
   const sessionStatuses = useSyncExternalStore(
-    (fn) => sessionStatus.subscribe(fn),
-    () => sessionStatus.getSnapshot(),
+    subscribeSessionStatus,
+    getSessionStatusSnapshot,
+    getSessionStatusSnapshot,
   );
   const catalogState = useSyncExternalStore(
-    (fn) => harnessCatalog.subscribe(fn),
-    () => harnessCatalog.getSnapshot(),
+    subscribeCatalog,
+    getCatalogSnapshot,
+    getCatalogSnapshot,
   );
   const currentPanelId = useSyncExternalStore(
-    (fn) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
-    () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+    subscribePanelInfo,
+    getCurrentPanelId,
+    getCurrentPanelId,
   );
   const isWorkspaceSidebarExpanded = useSyncExternalStore(
-    (fn) => (workspaceSidebarExpanded ? workspaceSidebarExpanded.subscribe(fn) : noopUnsubscribe),
-    () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
+    subscribeWorkspaceExpanded,
+    getWorkspaceExpanded,
+    getWorkspaceExpanded,
   );
   const isPanelActive =
     panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
 
   const liveObserver = useMemo(() => new GroupLiveObserver(sessions), [sessions]);
   useEffect(() => () => liveObserver.dispose(), [liveObserver]);
-  const liveSnapshot = useSyncExternalStore(liveObserver.subscribe, liveObserver.getSnapshot);
+  const liveMeta = useSyncExternalStore(
+    liveObserver.subscribeMeta,
+    liveObserver.getMetaSnapshot,
+    liveObserver.getMetaSnapshot,
+  );
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
@@ -138,25 +238,79 @@ export function GroupChatPage({
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
-  const messages = room === undefined ? [] : (state.messagesByRoom[room.roomId] ?? []);
+  const roomRef = useRef<GroupRoom | undefined>(room);
+  roomRef.current = room;
+  const stoppingMemberIdsRef = useRef(stoppingMemberIds);
+  stoppingMemberIdsRef.current = stoppingMemberIds;
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const messages =
+    room === undefined ? EMPTY_MESSAGES : (state.messagesByRoom[room.roomId] ?? EMPTY_MESSAGES);
 
+  const prevLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>([]);
   const liveTargets = useMemo<readonly GroupLiveObserverTarget[]>(() => {
-    if (room === undefined) return [];
     const result: GroupLiveObserverTarget[] = [];
-    for (const member of visibleRoomMembers(room)) {
-      const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
-      if (runtime.status === "running" || runtime.status === "needs-you") {
-        result.push({
-          member,
-          status: runtime.status,
-          ...(runtime.pendingKind !== undefined ? { pendingKind: runtime.pendingKind } : {}),
-        });
+    if (room !== undefined) {
+      for (const member of visibleRoomMembers(room)) {
+        const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+        if (runtime.status === "running" || runtime.status === "needs-you") {
+          result.push({
+            member,
+            status: runtime.status,
+            ...(runtime.pendingKind !== undefined ? { pendingKind: runtime.pendingKind } : {}),
+          });
+        }
       }
     }
+    if (sameLiveTargetList(prevLiveTargetsRef.current, result)) {
+      return prevLiveTargetsRef.current;
+    }
+    prevLiveTargetsRef.current = result;
     return result;
   }, [room, sessionList, sessionStatuses]);
   const latestLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>(liveTargets);
   latestLiveTargetsRef.current = liveTargets;
+
+  const prevMemberCwdMapRef = useRef<ReadonlyMap<string, string>>(new Map());
+  const memberCwdMap = useMemo<ReadonlyMap<string, string>>(() => {
+    const next = new Map<string, string>();
+    if (room !== undefined) {
+      for (const member of room.members) {
+        const cwd = sessionList.byId[member.threadId as SessionId]?.cwd;
+        if (cwd !== undefined) next.set(member.threadId, cwd);
+      }
+      for (const msg of messages) {
+        const tid = msg.senderThreadId;
+        if (tid === undefined || next.has(tid)) continue;
+        const cwd = sessionList.byId[tid as SessionId]?.cwd;
+        if (cwd !== undefined) next.set(tid, cwd);
+      }
+    }
+    if (sameStringMap(prevMemberCwdMapRef.current, next)) {
+      return prevMemberCwdMapRef.current;
+    }
+    prevMemberCwdMapRef.current = next;
+    return next;
+  }, [room, messages, sessionList]);
+  const cwdOfThread = useCallback(
+    (threadId: string): string | undefined => memberCwdMap.get(threadId),
+    [memberCwdMap],
+  );
+
+  const harnessLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const value = catalogState.value;
+    if (value !== null && value !== undefined) {
+      for (const n of value.notInstalled ?? []) map.set(n.id, n.name);
+      for (const f of value.failures ?? []) map.set(f.id, f.name);
+      for (const g of value.groups) map.set(g.id, g.name);
+    }
+    return map;
+  }, [catalogState.value]);
+  const harnessLabelOf = useCallback(
+    (harnessId: string): string => harnessLabelMap.get(harnessId) ?? harnessId,
+    [harnessLabelMap],
+  );
 
   useEffect(() => {
     liveObserver.sync({
@@ -171,29 +325,29 @@ export function GroupChatPage({
     void groupStore.loadRooms().catch(() => undefined);
   }, [groupStore]);
 
-  const clearStoppingTimer = (memberId: string): void => {
+  const clearStoppingTimer = useCallback((memberId: string): void => {
     const timer = stoppingTimersRef.current.get(memberId);
     if (timer !== undefined) {
       window.clearTimeout(timer);
       stoppingTimersRef.current.delete(memberId);
     }
-  };
+  }, []);
 
-  const clearAllStoppingTimers = (): void => {
+  const clearAllStoppingTimers = useCallback((): void => {
     for (const timer of stoppingTimersRef.current.values()) {
       window.clearTimeout(timer);
     }
     stoppingTimersRef.current.clear();
     stoppingThreadsRef.current.clear();
     stoppingRequestSeqRef.current.clear();
-  };
+  }, []);
 
   useEffect(
     () => () => {
       mountedRoomIdRef.current = null;
       clearAllStoppingTimers();
     },
-    [],
+    [clearAllStoppingTimers],
   );
 
   useEffect(() => {
@@ -205,7 +359,7 @@ export function GroupChatPage({
     if (activeRoomId !== null) {
       void groupStore.loadRoom(activeRoomId).catch(() => undefined);
     }
-  }, [activeRoomId, groupStore]);
+  }, [activeRoomId, groupStore, clearAllStoppingTimers]);
 
   useEffect(() => {
     if (stoppingMemberIds.size === 0) return;
@@ -229,13 +383,333 @@ export function GroupChatPage({
       }
     }
     if (changed) setStoppingMemberIds(next);
-  }, [liveTargets, stoppingMemberIds]);
+  }, [liveTargets, stoppingMemberIds, clearStoppingTimer]);
 
-  const harnessLabelOf = (harnessId: string): string =>
-    catalogState.value?.groups.find((g) => g.id === harnessId)?.name ??
-    catalogState.value?.failures?.find((f) => f.id === harnessId)?.name ??
-    catalogState.value?.notInstalled?.find((n) => n.id === harnessId)?.name ??
-    harnessId;
+  const handleOpenAddMember = useCallback(() => setAddMemberOpen(true), []);
+  const handleCloseAddMember = useCallback(() => setAddMemberOpen(false), []);
+  const handleClearReply = useCallback(() => setReplyTarget(null), []);
+  const handleReply = useCallback((msg: GroupMessage) => setReplyTarget(msg), []);
+
+  const handleToggleWorkspaceSidebar = useMemo(
+    () =>
+      openWorkspaceSidebar === undefined
+        ? undefined
+        : () => {
+            void Promise.resolve(openWorkspaceSidebar("toggle")).catch(() => undefined);
+          },
+    [openWorkspaceSidebar],
+  );
+  const handleOpenWorkspaceFiles = useMemo(
+    () =>
+      openWorkspaceSidebar === undefined
+        ? undefined
+        : () => {
+            void Promise.resolve(openWorkspaceSidebar("files")).catch(() => undefined);
+          },
+    [openWorkspaceSidebar],
+  );
+
+  const handleLoadEarlier = useCallback(() => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      void groupStore.loadOlderMessages(currentRoomId).catch(() => undefined);
+    }
+  }, [groupStore]);
+
+  const handleJumpThread = useCallback(
+    (threadId: string) => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        groupStore.jumpToMemberThread(currentRoomId, threadId);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleAddMembers = useCallback(
+    async (
+      entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
+      onMemberAdded: (key: string) => void,
+    ): Promise<void> => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined) return;
+      for (const entry of entries) {
+        await groupStore.addMember({ roomId: currentRoomId, member: entry.input });
+        onMemberAdded(entry.key);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleSend = useCallback(
+    async (payload: GroupComposerSendPayload): Promise<void> => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined) return;
+      await groupStore.postMessage({
+        roomId: currentRoomId,
+        content: payload.content,
+        ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+        ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+      });
+    },
+    [groupStore],
+  );
+
+  const handleChangePolicy = useCallback(
+    async (patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">) => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined) return;
+      await groupStore.updateRoom({ roomId: currentRoomId, ...patch });
+    },
+    [groupStore],
+  );
+
+  const handleStopMember = useMemo(
+    () =>
+      sessions === undefined
+        ? undefined
+        : (
+            memberId: string,
+            threadId: string,
+            preCapturedToken?: GroupLiveStopToken | null,
+            expectedTurnKeyOverride?: string | null,
+          ): void => {
+            const currentRoom = roomRef.current;
+            if (currentRoom === undefined) return;
+            const roomAtStart = currentRoom.roomId;
+            const stopGuard =
+              preCapturedToken !== undefined
+                ? preCapturedToken
+                : liveObserver.getMemberStopToken(memberId, threadId);
+            const expectedTurnKey = stopGuard?.turnKey ?? expectedTurnKeyOverride ?? null;
+            const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
+            stoppingRequestSeqRef.current.set(memberId, reqSeq);
+            stoppingThreadsRef.current.set(memberId, threadId);
+            setStoppingMemberIds((prev) => {
+              if (prev.has(memberId)) return prev;
+              const next = new Set(prev);
+              next.add(memberId);
+              return next;
+            });
+            clearStoppingTimer(memberId);
+            void (async () => {
+              let accepted = false;
+              try {
+                const result = await sessions.using(
+                  threadId as SessionId,
+                  { source: "groupLivePreview" },
+                  (ref) => {
+                    if (expectedTurnKey !== null) {
+                      const latestTurn = inspectSessionLatestTurn(ref);
+                      if (
+                        latestTurn === null ||
+                        latestTurn.closed ||
+                        latestTurn.turnKey !== expectedTurnKey
+                      ) {
+                        return { ok: false as const };
+                      }
+                    }
+                    return ref.binding.session.cancel();
+                  },
+                );
+                accepted = result.ok;
+              } catch {
+                accepted = false;
+              }
+              if (mountedRoomIdRef.current !== roomAtStart) return;
+              if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
+              const currentTarget = latestLiveTargetsRef.current.find(
+                (item) => item.member.memberId === memberId,
+              );
+              const threadStillMatches =
+                currentTarget === undefined || currentTarget.member.threadId === threadId;
+              const suppressed =
+                accepted && threadStillMatches
+                  ? liveObserver.suppressGrace(
+                      memberId,
+                      stopGuard ?? {
+                        roomId: roomAtStart,
+                        threadId,
+                        ...(expectedTurnKey !== null ? { turnKey: expectedTurnKey } : {}),
+                      },
+                    )
+                  : false;
+              if (accepted && threadStillMatches && suppressed) {
+                const timer = window.setTimeout(() => {
+                  if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
+                  stoppingTimersRef.current.delete(memberId);
+                  stoppingThreadsRef.current.delete(memberId);
+                  setStoppingMemberIds((prev) => {
+                    if (!prev.has(memberId)) return prev;
+                    const next = new Set(prev);
+                    next.delete(memberId);
+                    return next;
+                  });
+                }, STOP_PENDING_TIMEOUT_MS);
+                stoppingTimersRef.current.set(memberId, timer);
+              } else {
+                clearStoppingTimer(memberId);
+                if (stoppingThreadsRef.current.get(memberId) === threadId) {
+                  stoppingThreadsRef.current.delete(memberId);
+                }
+                setStoppingMemberIds((prev) => {
+                  if (!prev.has(memberId)) return prev;
+                  const next = new Set(prev);
+                  next.delete(memberId);
+                  return next;
+                });
+              }
+            })();
+          },
+    [sessions, liveObserver, clearStoppingTimer],
+  );
+
+  const handleRetryStopRoom = useCallback((): void => {
+    const targetRoomId = roomRef.current?.roomId;
+    if (targetRoomId === undefined) return;
+    const attemptSeq = ++stopRoomAttemptSeqRef.current;
+    setStoppingRoomId(targetRoomId);
+    void groupStore
+      .stopRoom(targetRoomId)
+      .catch(() => undefined)
+      .finally(() => {
+        if (stopRoomAttemptSeqRef.current === attemptSeq) {
+          setStoppingRoomId((prev) => (prev === targetRoomId ? null : prev));
+        }
+      });
+  }, [groupStore]);
+
+  const handleStopAll = useMemo(
+    () =>
+      sessions === undefined
+        ? undefined
+        : (): void => {
+            if (handleStopMember === undefined) return;
+            const currentRoom = roomRef.current;
+            if (currentRoom === undefined) return;
+            const roomAtStart = currentRoom.roomId;
+            const roomTitleAtStart = currentRoom.title;
+            const attemptSeq = ++stopRoomAttemptSeqRef.current;
+            // Capture each target's Turn identity synchronously at click time from liveObserver.
+            // Never probe asynchronously via `sessions.using()`, which could resolve after the
+            // click-time Turn ended and misidentify a newer Turn on the same Thread.
+            let skippedUnknownTurnCount = 0;
+            const targetsToCancel: Array<{
+              readonly memberId: string;
+              readonly threadId: string;
+              readonly capturedTurnKey: string;
+            }> = [];
+            for (const target of latestLiveTargetsRef.current) {
+              if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
+              const clickTurn = liveObserver.inspectMemberClickTurn(
+                target.member.memberId,
+                target.member.threadId,
+              );
+              if (clickTurn.status === "open") {
+                targetsToCancel.push({
+                  memberId: target.member.memberId,
+                  threadId: target.member.threadId,
+                  capturedTurnKey: clickTurn.turnKey,
+                });
+              } else if (clickTurn.status === "unknown") {
+                skippedUnknownTurnCount += 1;
+              }
+            }
+            setStoppingRoomId(roomAtStart);
+            if (targetsToCancel.length > 0) {
+              setStoppingMemberIds((prev) => {
+                const next = new Set(prev);
+                for (const target of targetsToCancel) next.add(target.memberId);
+                return next;
+              });
+            }
+            // Wait for `codexhost/groups/stop` to settle before cancelling active turns so queued
+            // wakes cannot launch on `threadIdle` before the host pauses relays and clears wakes.
+            const stopRoomResultPromise = groupStore
+              .stopRoom(roomAtStart)
+              .then(() => ({ ok: true as const }))
+              .catch((error: unknown) => ({
+                ok: false as const,
+                message:
+                  error instanceof Error && error.message.trim().length > 0
+                    ? error.message.trim()
+                    : String(error),
+              }));
+            void stopRoomResultPromise.then((stopOutcome) => {
+              if (stopRoomAttemptSeqRef.current === attemptSeq) {
+                setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
+              }
+              for (const target of targetsToCancel) {
+                if (mountedRoomIdRef.current === roomAtStart) {
+                  const currentTarget = latestLiveTargetsRef.current.find(
+                    (item) => item.member.memberId === target.memberId,
+                  );
+                  const sameBinding =
+                    currentTarget !== undefined &&
+                    currentTarget.member.threadId === target.threadId;
+                  // Check Turn identity directly (not slotGeneration) so switching away and back
+                  // to the same room while the original Turn is still open still cancels it.
+                  const currentToken = sameBinding
+                    ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
+                    : null;
+                  const turnReplaced =
+                    currentToken !== null &&
+                    currentToken.turnKey !== null &&
+                    currentToken.turnKey !== target.capturedTurnKey;
+                  if (!sameBinding || turnReplaced) {
+                    setStoppingMemberIds((prev) => {
+                      if (!prev.has(target.memberId)) return prev;
+                      const next = new Set(prev);
+                      next.delete(target.memberId);
+                      return next;
+                    });
+                    continue;
+                  }
+                  const graceGuard =
+                    currentToken !== null && currentToken.turnKey === target.capturedTurnKey
+                      ? currentToken
+                      : null;
+                  handleStopMember(
+                    target.memberId,
+                    target.threadId,
+                    graceGuard,
+                    target.capturedTurnKey,
+                  );
+                } else {
+                  void sessions
+                    .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
+                      const latestTurn = inspectSessionLatestTurn(ref);
+                      if (
+                        latestTurn === null ||
+                        latestTurn.closed ||
+                        latestTurn.turnKey !== target.capturedTurnKey
+                      ) {
+                        return { ok: false as const };
+                      }
+                      return ref.binding.session.cancel();
+                    })
+                    .catch(() => undefined);
+                }
+              }
+              const notices: string[] = [];
+              if (!stopOutcome.ok && mountedRoomIdRef.current !== roomAtStart) {
+                notices.push(
+                  translateRef.current("stopRoom.failedNotice", {
+                    title: roomTitleAtStart,
+                    message: stopOutcome.message,
+                  }),
+                );
+              }
+              if (skippedUnknownTurnCount > 0) {
+                notices.push(translateRef.current("stopRoom.unknownTurnSkipped"));
+              }
+              if (notices.length > 0) {
+                groupStore.showNotice(notices.join(" "));
+              }
+            });
+          },
+    [sessions, handleStopMember, liveObserver, groupStore],
+  );
 
   if (room === undefined) {
     const loading = state.listStatus === "idle" || state.listStatus === "loading";
@@ -284,271 +758,15 @@ export function GroupChatPage({
   const loadingRoom = state.loadingRoomId === room.roomId && messages.length === 0;
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
   const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
-  const liveEntries = liveSnapshot.roomId === room.roomId ? liveSnapshot.entries : [];
+  const hasLiveEntries = liveMeta.roomId === room.roomId && liveMeta.hasEntries;
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
   const liveNeedsYouMemberIds = new Set(
-    liveEntries
-      .filter((entry) => entry.activity.phase === "needs-you")
-      .map((entry) => entry.member.memberId),
+    liveMeta.roomId === room.roomId ? liveMeta.needsYouMemberIds : [],
   );
   const topNeedsYouItems =
     timelineVisible && followingTail
       ? needsYouItems.filter((item) => !liveNeedsYouMemberIds.has(item.member.memberId))
       : needsYouItems;
-
-  const handleAddMembers = async (
-    entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
-    onMemberAdded: (key: string) => void,
-  ): Promise<void> => {
-    for (const entry of entries) {
-      await groupStore.addMember({ roomId: room.roomId, member: entry.input });
-      onMemberAdded(entry.key);
-    }
-  };
-
-  const handleSend = async (payload: GroupComposerSendPayload): Promise<void> => {
-    await groupStore.postMessage({
-      roomId: room.roomId,
-      content: payload.content,
-      ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
-      ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
-    });
-  };
-
-  const handleStopMember =
-    sessions === undefined
-      ? undefined
-      : (
-          memberId: string,
-          threadId: string,
-          preCapturedToken?: GroupLiveStopToken | null,
-          expectedTurnKeyOverride?: string | null,
-        ): void => {
-          const roomAtStart = room.roomId;
-          const stopGuard =
-            preCapturedToken !== undefined
-              ? preCapturedToken
-              : liveObserver.getMemberStopToken(memberId, threadId);
-          const expectedTurnKey = stopGuard?.turnKey ?? expectedTurnKeyOverride ?? null;
-          const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
-          stoppingRequestSeqRef.current.set(memberId, reqSeq);
-          stoppingThreadsRef.current.set(memberId, threadId);
-          setStoppingMemberIds((prev) => {
-            if (prev.has(memberId)) return prev;
-            const next = new Set(prev);
-            next.add(memberId);
-            return next;
-          });
-          clearStoppingTimer(memberId);
-          void (async () => {
-            let accepted = false;
-            try {
-              const result = await sessions.using(
-                threadId as SessionId,
-                { source: "groupLivePreview" },
-                (ref) => {
-                  if (expectedTurnKey !== null) {
-                    const latestTurn = inspectSessionLatestTurn(ref);
-                    if (
-                      latestTurn === null ||
-                      latestTurn.closed ||
-                      latestTurn.turnKey !== expectedTurnKey
-                    ) {
-                      return { ok: false as const };
-                    }
-                  }
-                  return ref.binding.session.cancel();
-                },
-              );
-              accepted = result.ok;
-            } catch {
-              accepted = false;
-            }
-            if (mountedRoomIdRef.current !== roomAtStart) return;
-            if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
-            const currentTarget = latestLiveTargetsRef.current.find(
-              (item) => item.member.memberId === memberId,
-            );
-            const threadStillMatches =
-              currentTarget === undefined || currentTarget.member.threadId === threadId;
-            const suppressed =
-              accepted && threadStillMatches
-                ? liveObserver.suppressGrace(
-                    memberId,
-                    stopGuard ?? {
-                      roomId: roomAtStart,
-                      threadId,
-                      ...(expectedTurnKey !== null ? { turnKey: expectedTurnKey } : {}),
-                    },
-                  )
-                : false;
-            if (accepted && threadStillMatches && suppressed) {
-              const timer = window.setTimeout(() => {
-                if (stoppingRequestSeqRef.current.get(memberId) !== reqSeq) return;
-                stoppingTimersRef.current.delete(memberId);
-                stoppingThreadsRef.current.delete(memberId);
-                setStoppingMemberIds((prev) => {
-                  if (!prev.has(memberId)) return prev;
-                  const next = new Set(prev);
-                  next.delete(memberId);
-                  return next;
-                });
-              }, STOP_PENDING_TIMEOUT_MS);
-              stoppingTimersRef.current.set(memberId, timer);
-            } else {
-              clearStoppingTimer(memberId);
-              if (stoppingThreadsRef.current.get(memberId) === threadId) {
-                stoppingThreadsRef.current.delete(memberId);
-              }
-              setStoppingMemberIds((prev) => {
-                if (!prev.has(memberId)) return prev;
-                const next = new Set(prev);
-                next.delete(memberId);
-                return next;
-              });
-            }
-          })();
-        };
-
-  const handleRetryStopRoom = (): void => {
-    const targetRoomId = room.roomId;
-    const attemptSeq = ++stopRoomAttemptSeqRef.current;
-    setStoppingRoomId(targetRoomId);
-    void groupStore
-      .stopRoom(targetRoomId)
-      .catch(() => undefined)
-      .finally(() => {
-        if (stopRoomAttemptSeqRef.current === attemptSeq) {
-          setStoppingRoomId((prev) => (prev === targetRoomId ? null : prev));
-        }
-      });
-  };
-
-  const handleStopAll =
-    sessions === undefined
-      ? undefined
-      : (): void => {
-          if (handleStopMember === undefined) return;
-          const roomAtStart = room.roomId;
-          const roomTitleAtStart = room.title;
-          const attemptSeq = ++stopRoomAttemptSeqRef.current;
-          // Capture each target's Turn identity synchronously at click time from liveObserver.
-          // Never probe asynchronously via `sessions.using()`, which could resolve after the
-          // click-time Turn ended and misidentify a newer Turn on the same Thread.
-          let skippedUnknownTurnCount = 0;
-          const targetsToCancel: Array<{
-            readonly memberId: string;
-            readonly threadId: string;
-            readonly capturedTurnKey: string;
-          }> = [];
-          for (const target of liveTargets) {
-            if (stoppingMemberIds.has(target.member.memberId)) continue;
-            const clickTurn = liveObserver.inspectMemberClickTurn(
-              target.member.memberId,
-              target.member.threadId,
-            );
-            if (clickTurn.status === "open") {
-              targetsToCancel.push({
-                memberId: target.member.memberId,
-                threadId: target.member.threadId,
-                capturedTurnKey: clickTurn.turnKey,
-              });
-            } else if (clickTurn.status === "unknown") {
-              skippedUnknownTurnCount += 1;
-            }
-          }
-          setStoppingRoomId(roomAtStart);
-          if (targetsToCancel.length > 0) {
-            setStoppingMemberIds((prev) => {
-              const next = new Set(prev);
-              for (const target of targetsToCancel) next.add(target.memberId);
-              return next;
-            });
-          }
-          // Wait for `codexhost/groups/stop` to settle before cancelling active turns so queued
-          // wakes cannot launch on `threadIdle` before the host pauses relays and clears wakes.
-          const stopRoomResultPromise = groupStore
-            .stopRoom(roomAtStart)
-            .then(() => ({ ok: true as const }))
-            .catch((error: unknown) => ({
-              ok: false as const,
-              message:
-                error instanceof Error && error.message.trim().length > 0
-                  ? error.message.trim()
-                  : String(error),
-            }));
-          void stopRoomResultPromise.then((stopOutcome) => {
-            if (stopRoomAttemptSeqRef.current === attemptSeq) {
-              setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
-            }
-            for (const target of targetsToCancel) {
-              if (mountedRoomIdRef.current === roomAtStart) {
-                const currentTarget = latestLiveTargetsRef.current.find(
-                  (item) => item.member.memberId === target.memberId,
-                );
-                const sameBinding =
-                  currentTarget !== undefined && currentTarget.member.threadId === target.threadId;
-                // Check Turn identity directly (not slotGeneration) so switching away and back
-                // to the same room while the original Turn is still open still cancels it.
-                const currentToken = sameBinding
-                  ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
-                  : null;
-                const turnReplaced =
-                  currentToken !== null &&
-                  currentToken.turnKey !== null &&
-                  currentToken.turnKey !== target.capturedTurnKey;
-                if (!sameBinding || turnReplaced) {
-                  setStoppingMemberIds((prev) => {
-                    if (!prev.has(target.memberId)) return prev;
-                    const next = new Set(prev);
-                    next.delete(target.memberId);
-                    return next;
-                  });
-                  continue;
-                }
-                const graceGuard =
-                  currentToken !== null && currentToken.turnKey === target.capturedTurnKey
-                    ? currentToken
-                    : null;
-                handleStopMember(
-                  target.memberId,
-                  target.threadId,
-                  graceGuard,
-                  target.capturedTurnKey,
-                );
-              } else {
-                void sessions
-                  .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
-                    const latestTurn = inspectSessionLatestTurn(ref);
-                    if (
-                      latestTurn === null ||
-                      latestTurn.closed ||
-                      latestTurn.turnKey !== target.capturedTurnKey
-                    ) {
-                      return { ok: false as const };
-                    }
-                    return ref.binding.session.cancel();
-                  })
-                  .catch(() => undefined);
-              }
-            }
-            const notices: string[] = [];
-            if (!stopOutcome.ok && mountedRoomIdRef.current !== roomAtStart) {
-              notices.push(
-                t("stopRoom.failedNotice", {
-                  title: roomTitleAtStart,
-                  message: stopOutcome.message,
-                }),
-              );
-            }
-            if (skippedUnknownTurnCount > 0) {
-              notices.push(t("stopRoom.unknownTurnSkipped"));
-            }
-            if (notices.length > 0) {
-              groupStore.showNotice(notices.join(" "));
-            }
-          });
-        };
 
   const stopRoomError = state.stopErrorByRoom[room.roomId] ?? null;
   const allTargetsStopping =
@@ -556,8 +774,6 @@ export function GroupChatPage({
     (liveTargets.length > 0 &&
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
-  const cwdOfThread = (threadId: string): string | undefined =>
-    sessionList.byId[threadId as SessionId]?.cwd;
   return (
     <div className={css.page} data-group-chat-page={room.roomId}>
       <GroupChatHeader
@@ -565,25 +781,13 @@ export function GroupChatPage({
         sessionList={sessionList}
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
-        onOpenAddMember={() => setAddMemberOpen(true)}
+        onOpenAddMember={handleOpenAddMember}
         loadModelCatalog={loadModelCatalog}
         onHandoffMember={handoffMember}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
         workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
-        onToggleWorkspaceSidebar={
-          openWorkspaceSidebar === undefined
-            ? undefined
-            : () => {
-                void Promise.resolve(openWorkspaceSidebar("toggle")).catch(() => undefined);
-              }
-        }
-        onOpenWorkspaceFiles={
-          openWorkspaceSidebar === undefined
-            ? undefined
-            : () => {
-                void Promise.resolve(openWorkspaceSidebar("files")).catch(() => undefined);
-              }
-        }
+        onToggleWorkspaceSidebar={handleToggleWorkspaceSidebar}
+        onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
         t={t}
       />
 
@@ -668,17 +872,16 @@ export function GroupChatPage({
             messages={messages}
             hasMore={hasMore}
             loadingOlder={loadingOlder}
-            liveEntries={liveEntries}
+            liveObserver={liveObserver}
+            hasLiveEntries={hasLiveEntries}
             harnessLabelOf={harnessLabelOf}
             cwdOfThread={cwdOfThread}
             groupStore={groupStore}
-            onLoadEarlier={() => {
-              void groupStore.loadOlderMessages(room.roomId).catch(() => undefined);
-            }}
-            onJumpThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+            onLoadEarlier={handleLoadEarlier}
+            onJumpThread={handleJumpThread}
             onStopMember={handleStopMember}
             stoppingMemberIds={stoppingMemberIds}
-            onReply={(msg) => setReplyTarget(msg)}
+            onReply={handleReply}
             onFollowingTailChange={setFollowingTail}
             onOpenFile={openFile}
             hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
@@ -698,11 +901,9 @@ export function GroupChatPage({
           runningCount={liveTargets.length}
           stoppingAll={allTargetsStopping}
           onStopAll={handleStopAll}
-          onClearReply={() => setReplyTarget(null)}
+          onClearReply={handleClearReply}
           onSend={handleSend}
-          onChangePolicy={async (patch) => {
-            await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-          }}
+          onChangePolicy={handleChangePolicy}
           t={t}
         />
       </div>
@@ -720,7 +921,7 @@ export function GroupChatPage({
         loadSessionSummary={loadSessionSummary}
         loadMoreSessions={loadMoreSessions}
         onAddMembers={handleAddMembers}
-        onClose={() => setAddMemberOpen(false)}
+        onClose={handleCloseAddMember}
         t={t}
       />
     </div>

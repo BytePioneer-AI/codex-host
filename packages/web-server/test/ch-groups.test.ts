@@ -1321,3 +1321,55 @@ it("blocks leaderMemberId updates to legacy remote peers without leaderMode capa
   assert.equal(modernForwarded.length, 1);
   groups.close();
 });
+
+it("deduplicates write-RPC groups-changed emission when host realtime already pushed for the same room", async () => {
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  let realtimeListener: ((event: HostClientUpdate) => void) | undefined;
+  let emitRealtimeDuringRequest = true;
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_POST_MESSAGE_METHOD) {
+          if (emitRealtimeDuringRequest) {
+            realtimeListener?.({
+              type: "groups-changed",
+              cursor: { epoch: EPOCH, sequence: 10 },
+              roomId: ROOM_ID,
+            });
+          }
+          return { room: ROOM, message: MESSAGE, awakenedMemberIds: [MEMBER_ID] } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+      realtime: {
+        subscribe(fn) {
+          realtimeListener = fn;
+          return () => {
+            realtimeListener = undefined;
+          };
+        },
+      },
+    },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+  );
+  groups.register(rpc);
+
+  const first = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
+    args: { roomId: ROOM_ID, content: "@reviewer hi", targetMemberIds: [MEMBER_ID] },
+  });
+  assert.equal(first.ok, true);
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(emitted[0], { event: GROUPS_CHANGED_EVENT, args: [{ roomId: ROOM_ID }] });
+
+  // When host realtime did not emit during the write RPC, WebGroups still emits once as fallback.
+  emitRealtimeDuringRequest = false;
+  const second = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
+    args: { roomId: ROOM_ID, content: "@reviewer hi again", targetMemberIds: [MEMBER_ID] },
+  });
+  assert.equal(second.ok, true);
+  assert.equal(emitted.length, 2);
+
+  groups.close();
+});

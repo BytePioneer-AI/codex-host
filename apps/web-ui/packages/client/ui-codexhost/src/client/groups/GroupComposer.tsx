@@ -1,5 +1,6 @@
 /** Group Chat bottom composer: name-first quick-pick bar, @all, inline unmentionedPolicy selector, and @name autocomplete. */
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -238,7 +239,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
   );
 }
 
-export function GroupComposer({
+export const GroupComposer = memo(function GroupComposer({
   room,
   leaderMemberId,
   replyTarget,
@@ -1150,4 +1151,4 @@ export function GroupComposer({
       </div>
     </div>
   );
-}
+});

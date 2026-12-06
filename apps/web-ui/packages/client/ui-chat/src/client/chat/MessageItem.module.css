@@ -74,12 +74,12 @@
 .bubbleContentCollapsed {
   max-height: 220px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
 }
 
 .bubbleCollapsible .bubbleContentCollapsed {
   max-height: calc(220px - var(--dsh-bubble-toggle-height));
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 36px), transparent);
 }
 
 .bubbleToggleRow {

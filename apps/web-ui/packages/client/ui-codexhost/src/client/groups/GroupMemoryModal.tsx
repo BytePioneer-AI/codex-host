@@ -93,6 +93,7 @@ export function GroupMemoryModal({
   const tabsId = useId();
   const previewTabRef = useRef<HTMLButtonElement>(null);
   const editTabRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestSeqRef = useRef(0);
   const activeRoomIdRef = useRef(roomId);
@@ -150,12 +151,29 @@ export function GroupMemoryModal({
     setLoading(false);
     setSaving(false);
     setError(null);
+    let focusRafId: number | null = null;
+    const panel = panelRef.current;
+    if (open && panel !== null && panel.contains(panel.ownerDocument.activeElement)) {
+      const previewTab = previewTabRef.current;
+      if (previewTab !== null && !previewTab.disabled) {
+        previewTab.focus({ preventScroll: true });
+      } else {
+        focusRafId = requestAnimationFrame(() => {
+          if (openRef.current) {
+            previewTabRef.current?.focus({ preventScroll: true });
+          }
+        });
+      }
+    }
     setMode("preview");
     if (open) {
       void loadRoomMemory(roomId);
     }
     return () => {
       requestSeqRef.current += 1;
+      if (focusRafId !== null) {
+        cancelAnimationFrame(focusRafId);
+      }
     };
     // Intentionally reset and reload only on modal open/close or room change;
     // live roomMemoryVersion updates while open should trigger the out-of-date banner instead.
@@ -374,6 +392,7 @@ export function GroupMemoryModal({
           </div>
 
           <div
+            ref={panelRef}
             id={`${tabsId}-panel`}
             role="tabpanel"
             aria-labelledby={mode === "preview" ? `${tabsId}-preview` : `${tabsId}-edit`}

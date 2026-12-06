@@ -95,5 +95,42 @@ describe("panel rightbar default width policy", () => {
     // Disposing the active registration restores the default policy.
     disposeSecond();
     expect(store.getSnapshot().layoutInfo.rightbarDefault).toBe("default");
+    expect(store.getSnapshot().layoutInfo.rightbarSlot).toBeNull();
+  });
+
+  it("ignores stale drag writes after switching to a different rightbar slot while saving within the same slot", () => {
+    const { store, controller } = createHarness(1440);
+    const expectedConversationDefault = Math.round(1440 * RIGHTBAR_DEFAULT_RATIO);
+
+    const dispose = controller.registerPanelRightbarDefault(GROUP_PANEL, "min");
+
+    // Conversation saves its default 648px width first.
+    controller.openRightbar(true, false);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(expectedConversationDefault);
+    expect(store.getSnapshot().layoutInfo.rightbarSlot).toBeNull();
+
+    // Switch to Group Chat (300px) and start a drag gesture bound to GROUP_PANEL.
+    controller.selectPanel(GROUP_PANEL);
+    controller.openRightbar(true, false);
+    const dragSlot = store.getSnapshot().layoutInfo.rightbarSlot;
+    expect(dragSlot).toBe(GROUP_PANEL);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(RIGHTBAR_MIN);
+
+    // Dragging within the same slot updates Group Chat's saved width normally.
+    store.actions.setRightbar(420, dragSlot);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(420);
+
+    // If the panel switches back to Conversation before pointerup fires, the stale
+    // gesture commit from GROUP_PANEL must not overwrite Conversation's 648px width.
+    controller.selectPanel(null);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(expectedConversationDefault);
+    store.actions.setRightbar(RIGHTBAR_MIN, dragSlot);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(expectedConversationDefault);
+
+    // Group Chat keeps its own 420px drag width untouched as well.
+    controller.selectPanel(GROUP_PANEL);
+    expect(store.getSnapshot().layoutInfo.rightbar).toBe(420);
+
+    dispose();
   });
 });

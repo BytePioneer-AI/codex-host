@@ -49,6 +49,11 @@ type LayoutInfo = {
   /** Default rightbar width policy active for the current main panel. */
   rightbarDefault: RightbarDefaultWidth;
   /**
+   * Active rightbar width slot (`null` for Conversation and unregistered panels,
+   * or the panel id for panels with a registered default width policy).
+   */
+  rightbarSlot: MainPanelId | null;
+  /**
    * Whether the right panel is drawn at all, in either presentation.
    *
    * Derived chrome, not a source of truth: whether the right surface is
@@ -83,7 +88,7 @@ type LayoutActions = {
   setSidebar: (draft: LayoutState, px: number) => void;
   toggleSidebar: (draft: LayoutState) => void;
   setViewportWidth: (draft: LayoutState, width: number) => void;
-  setRightbar: (draft: LayoutState, px: number) => void;
+  setRightbar: (draft: LayoutState, px: number, expectedSlot?: MainPanelId | null) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
   closeRightbar: (draft: LayoutState) => void;
 };
@@ -117,6 +122,9 @@ function syncActiveRightbar(draft: LayoutState): void {
   if (draft.layoutInfo.rightbarDefault !== policy) {
     draft.layoutInfo.rightbarDefault = policy;
   }
+  if (draft.layoutInfo.rightbarSlot !== panelId) {
+    draft.layoutInfo.rightbarSlot = panelId;
+  }
 }
 
 /**
@@ -142,6 +150,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         narrowExpanded: false,
         rightbar: null,
         rightbarDefault: "default",
+        rightbarSlot: null,
         rightbarShown: false,
         rightbarTrack: false,
         rightbarFullscreen: false,
@@ -196,14 +205,15 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         }
         d.layoutInfo.viewportWidth = width;
       },
-      setRightbar: (d, px: number) => {
+      setRightbar: (d, px: number, expectedSlot?: MainPanelId | null) => {
+        const { panelId } = activeRightbarSlot(d);
+        if (expectedSlot !== undefined && panelId !== expectedSlot) return;
         d.layoutInfo.rightbarInstant = false;
         const clamped = clampWidth(
           px,
           RIGHTBAR_MIN,
           Math.max(RIGHTBAR_MIN, d.layoutInfo.viewportWidth * RIGHTBAR_MAX_RATIO),
         );
-        const { panelId } = activeRightbarSlot(d);
         if (panelId !== null) {
           d.panelRightbarWidths[panelId] = clamped;
         } else {
@@ -233,6 +243,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         }
         d.layoutInfo.rightbar = resolvedWidth;
         d.layoutInfo.rightbarDefault = policy;
+        d.layoutInfo.rightbarSlot = panelId;
         d.layoutInfo.rightbarShown = true;
         d.layoutInfo.rightbarTrack = track;
         d.layoutInfo.rightbarFullscreen = fullscreen;

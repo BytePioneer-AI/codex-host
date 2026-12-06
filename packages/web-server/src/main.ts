@@ -18,7 +18,7 @@ import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-ma
 import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
@@ -764,6 +764,26 @@ async function readBody(
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const resolveLocalWorkspaceRoot = async (
+  response: ServerResponse,
+  sessionId: string,
+): Promise<string | undefined> => {
+  if (!sessionId) return undefined;
+  const cached = sessions.fileWorkspaceRoot(sessionId);
+  if (cached !== undefined) return cached;
+  const abort = new AbortController();
+  const abortOnClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", abortOnClose);
+  try {
+    await sessions.ensureLocalWorkspaceRoot(sessionId, abort.signal).catch(() => {});
+  } finally {
+    response.off("close", abortOnClose);
+  }
+  return sessions.fileWorkspaceRoot(sessionId);
+};
+
 const server = createWebServer((request, response) => {
   const url = request.url ?? "/";
   const pathname = url.split("?")[0] ?? "/";
@@ -790,7 +810,7 @@ const server = createWebServer((request, response) => {
           request,
           response,
           requestUrl,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           grant,
           remoteWorkspaceFiles,
         );
@@ -821,7 +841,7 @@ const server = createWebServer((request, response) => {
         request,
         response,
         new URL(url, "http://localhost"),
-        (id) => sessions.fileWorkspaceRoot(id),
+        (id) => resolveLocalWorkspaceRoot(response, id),
         undefined,
         remoteWorkspaceFiles,
       );
@@ -832,7 +852,7 @@ const server = createWebServer((request, response) => {
       (request.method === "GET" || request.method === "HEAD")
     ) {
       await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
-        sessions.fileWorkspaceRoot(id),
+        resolveLocalWorkspaceRoot(response, id),
       );
       return;
     }
@@ -886,8 +906,8 @@ const server = createWebServer((request, response) => {
         return;
       }
       const peerRoute = pathname.slice("/api/peer/v1/".length);
-      if (peerRoute === "peers") {
-        await servePeerPairing(request, response, peerManager);
+      if (peerRoute === "peers" || peerRoute === "peers/ssh-prepare") {
+        await servePeerPairing(request, response, peerManager, peerRoute, requestAuth.credential);
         return;
       }
       const sendPeerJson = async (status: number, value: unknown): Promise<void> => {
@@ -977,9 +997,12 @@ const server = createWebServer((request, response) => {
             extensionUpdateTracking: true,
             groupMemberSidebarVisibility: true,
             groupSharedMemory: true,
+            groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
+            getShareOrigins: async () =>
+              collectPeerShareOrigins((await readNetworkAccess()).networkUrls).slice(0, 16),
           },
         );
         await sendPeerJson(200, result);
@@ -1050,7 +1073,7 @@ const server = createWebServer((request, response) => {
         await issueWorkspaceDownloadTicket(
           response,
           body,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           downloadTickets,
           requestAuth?.credential,
           remoteWorkspaceFiles,
@@ -1083,6 +1106,7 @@ const server = createWebServer((request, response) => {
             listOk = ok;
           },
           rpcAbort.signal,
+          isLocalConnection(request),
         );
       } finally {
         response.off("close", abortRpc);

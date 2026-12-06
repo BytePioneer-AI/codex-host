@@ -236,6 +236,37 @@ async function completed(outputs: HarnessOutput[], id = "t1", timeout?: number) 
     timeout === undefined ? undefined : { timeout },
   );
 }
+it("keeps an unconfirmed startup shutdown visible across later attempts", async () => {
+  const closing = deferred<void>();
+  const finishClose = deferred<void>();
+  const { adapter } = fixture({}, (transport, index) => {
+    transport.openSession.mockRejectedValue(new Error("create failed"));
+    if (index === 0)
+      transport.close.mockImplementation(async () => {
+        closing.resolve();
+        await finishClose.promise;
+        throw new Error("shutdown unconfirmed");
+      });
+  });
+  const { session, outputs } = await sessionOf(
+    await adapter.open({ kind: "create", cwd: process.cwd() }),
+  );
+  const send = (id: string) =>
+    session.execute({
+      type: "turn.start",
+      turnId: turnId(id),
+      input: [{ type: "text", text: "hello" }],
+    });
+  await send("first");
+  await closing.promise;
+  expect(session.failedStartupReleased).toBe(false);
+  finishClose.resolve();
+  await completed(outputs, "first");
+  await send("retry");
+  await completed(outputs, "retry");
+  expect(session.failedStartupReleased).toBe(false);
+});
+
 /** CortexStepMetadata field 1 is the step's native creation time. */
 function stampStep(db: DatabaseSync, idx: number, atMs: number) {
   db.prepare("UPDATE steps SET metadata = ? WHERE idx = ?").run(

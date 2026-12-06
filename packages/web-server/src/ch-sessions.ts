@@ -79,6 +79,7 @@ import { ChThreadTree } from "./ch-thread-tree.ts";
 import { type WebImages, WEB_IMAGE_INPUT, WEB_IMAGE_LIMITS } from "./web-images.ts";
 import { ChAttachments } from "./ch-attachments.ts";
 import { ChFileInputs, type FileUploadTiming } from "./ch-file-inputs.ts";
+import { registerDroppedFolders } from "./dropped-folders.ts";
 import { WebFileReferences, type RemoteFileReferencesSearch } from "./file-references.ts";
 import type { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { type WebFiles, WEB_FILE_INPUT } from "./web-files.ts";
@@ -2100,6 +2101,7 @@ export class ChSessions {
 
   register(rpc: RpcRegistry, streams: StreamRegistry): void {
     this.fileReferences.register(rpc);
+    registerDroppedFolders(rpc, (id) => this.fileWorkspaceRoot(id));
     this.fileInputs?.register(rpc);
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
@@ -2371,7 +2373,27 @@ export class ChSessions {
         targetHarnessId: string;
         targetModel?: string;
         targetThinkingOptionId?: string;
+        rebindGroupMembers?: boolean;
+        expectedGroupMember?: { roomId?: unknown; memberId?: unknown };
       }>(args);
+      const rawExpected = request.expectedGroupMember;
+      let expectedGroupMember: { roomId: string; memberId: string } | undefined;
+      if (rawExpected !== undefined) {
+        if (typeof rawExpected !== "object" || rawExpected === null || Array.isArray(rawExpected)) {
+          throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
+        }
+        const keys = Object.keys(rawExpected);
+        if (
+          keys.some((key) => key !== "roomId" && key !== "memberId") ||
+          typeof rawExpected.roomId !== "string" ||
+          !rawExpected.roomId.trim() ||
+          typeof rawExpected.memberId !== "string" ||
+          !rawExpected.memberId.trim()
+        ) {
+          throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
+        }
+        expectedGroupMember = { roomId: rawExpected.roomId, memberId: rawExpected.memberId };
+      }
       if (
         typeof request.sessionId !== "string" ||
         !request.sessionId ||
@@ -2383,7 +2405,9 @@ export class ChSessions {
           (typeof request.targetModel !== "string" || !request.targetModel.trim())) ||
         (request.targetThinkingOptionId !== undefined &&
           (typeof request.targetThinkingOptionId !== "string" ||
-            !request.targetThinkingOptionId.trim()))
+            !request.targetThinkingOptionId.trim())) ||
+        (request.rebindGroupMembers !== undefined &&
+          typeof request.rebindGroupMembers !== "boolean")
       )
         throw new RpcError("session/handoff-invalid", "Invalid handoff request.");
       const id = this.id(request.sessionId);
@@ -2402,6 +2426,10 @@ export class ChSessions {
         ...(request.targetThinkingOptionId !== undefined
           ? { targetThinkingOptionId: request.targetThinkingOptionId }
           : {}),
+        ...(request.rebindGroupMembers !== undefined
+          ? { rebindGroupMembers: request.rebindGroupMembers }
+          : {}),
+        ...(expectedGroupMember !== undefined ? { expectedGroupMember } : {}),
       });
       this.handoffs.set(result.sessionId, result.handoff);
       // A failed catalog read must not turn a confirmed handoff into a rejected write.

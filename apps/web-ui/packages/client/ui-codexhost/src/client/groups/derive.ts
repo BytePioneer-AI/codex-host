@@ -141,6 +141,11 @@ export function canAccessGroupSharedMemory(room: Pick<GroupRoom, "remote">): boo
   return room.remote === undefined || room.remote.sharedMemory === true;
 }
 
+/** Whether configuring optional leader mode (`leaderMemberId`) is supported for this room. */
+export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.leaderMode === true;
+}
+
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
@@ -446,4 +451,69 @@ export function formatMessageClock(iso: string): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
+}
+
+export interface GroupEditorCwdInspection {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly isGitRepo: boolean;
+  readonly hasCommits: boolean;
+  readonly hasHeadCommit: boolean;
+  readonly autoInitGitSupported: boolean;
+}
+
+export type GroupEditorWorktreeNoticeKind =
+  "projectless" | "checking" | "check-failed" | "no-git" | "no-commits" | "head-unresolved" | null;
+
+export interface GroupEditorWorktreeState {
+  readonly canUseWorktree: boolean;
+  readonly noticeKind: GroupEditorWorktreeNoticeKind;
+}
+
+/**
+ * Derive Isolated Worktree availability and user-facing notice state for GroupEditorModal.
+ * Keeps worktree available whenever the host supports Git auto-init or the cwd is already a Git repo,
+ * surfaces a fallback notice while inspection is pending/failed, and distinguishes empty unborn repos
+ * from existing-history repos whose HEAD cannot be resolved (e.g. an unborn orphan branch).
+ */
+export function resolveGroupEditorWorktreeState(input: {
+  readonly effectiveCwd: string;
+  readonly hasWorktreeMember: boolean;
+  readonly inspection: GroupEditorCwdInspection;
+}): GroupEditorWorktreeState {
+  const { effectiveCwd, hasWorktreeMember, inspection } = input;
+  const canUseWorktree = inspection.autoInitGitSupported || inspection.isGitRepo;
+  if (!hasWorktreeMember || !canUseWorktree) {
+    return { canUseWorktree, noticeKind: null };
+  }
+  if (effectiveCwd === "") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "projectless" : null,
+    };
+  }
+  if (inspection.status === "loading") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "checking" : null,
+    };
+  }
+  if (inspection.status !== "ready") {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "check-failed" : null,
+    };
+  }
+  if (!inspection.isGitRepo) {
+    return {
+      canUseWorktree,
+      noticeKind: inspection.autoInitGitSupported ? "no-git" : null,
+    };
+  }
+  if (inspection.hasHeadCommit) {
+    return { canUseWorktree, noticeKind: null };
+  }
+  if (!inspection.hasCommits && inspection.autoInitGitSupported) {
+    return { canUseWorktree, noticeKind: "no-commits" };
+  }
+  return { canUseWorktree, noticeKind: "head-unresolved" };
 }

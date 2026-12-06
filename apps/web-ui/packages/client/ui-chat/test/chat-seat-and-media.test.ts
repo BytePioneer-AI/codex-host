@@ -12,9 +12,15 @@ import type { GroupKey, NodeKey } from "@deepseek-ai/dsh-client-ui-conversation/
 import { ChatGroupSeat } from "../src/client/chat/ChatGroupSeat.tsx";
 import { ChatNodeSeat } from "../src/client/chat/ChatNodeSeat.tsx";
 import {
+  SEARCHABLE_HYDRATION_DELAY_MS,
   isSearchableHiddenSupported,
   setSearchableHiddenSupportedForTest,
+  useDeferredSearchableMount,
 } from "../src/client/chat/searchable-hidden.ts";
+import {
+  computeInitialTailStartIndex,
+  useTailFirstHydration,
+} from "../src/client/chat/tail-hydration.ts";
 import { ChatNavigation } from "../src/client/chat/use-chat-navigation.ts";
 import { ChatReading } from "../src/client/chat/use-chat-reading.ts";
 import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
@@ -537,51 +543,98 @@ describe("chat seat empty observer and lazy image reads", () => {
       });
       expect(groupBody.querySelector(`[data-member-btn="${memberKey}"]`)).toBe(mountedBtn);
 
-      // 3. Supported onbeforematch (Chromium Web): mounts folded content immediately & reveals on beforematch.
+      // 3. Supported onbeforematch (Chromium Web): defers folded DOM on Frame 1,
+      //    hydrates into hidden="until-found" after idle (~150ms) or synchronously on Cmd/Ctrl+F,
+      //    and reveals on beforematch.
       await act(async () => {
         root.unmount();
       });
+      vi.useFakeTimers();
       const webRoot = createRoot(host);
       (document.body as { onbeforematch?: unknown }).onbeforematch = null;
       expect(isSearchableHiddenSupported()).toBe(true);
       renderedKeys.length = 0;
       turnOpen = false;
 
-      await act(async () => {
-        const props = makeProps(false);
-        webRoot.render(
-          createElement(
-            Fragment,
-            null,
-            createElement(ChatGroupSeat, {
-              ...props,
-              groupKey: "grp-web" as GroupKey,
-              useChatGroup,
-            }),
-            createElement(ChatNodeSeat, {
-              ...props,
-              nodeKey: standaloneMemberKey,
-            }),
-          ),
+      try {
+        await act(async () => {
+          const props = makeProps(false);
+          webRoot.render(
+            createElement(
+              Fragment,
+              null,
+              createElement(ChatGroupSeat, {
+                ...props,
+                groupKey: "grp-web" as GroupKey,
+                useChatGroup,
+              }),
+              createElement(ChatNodeSeat, {
+                ...props,
+                nodeKey: standaloneMemberKey,
+              }),
+            ),
+          );
+        });
+
+        const webSeat = host.querySelector<HTMLElement>(
+          `[data-chat-node-key="${standaloneMemberKey}"]`,
+        )!;
+        expect(webSeat.getAttribute("hidden")).toBe("until-found");
+        // Frame 1 skips mounting collapsed subtrees even in Chromium!
+        expect(webSeat.children.length).toBe(0);
+        expect(host.querySelector("[data-step-process-body]")).toBeNull();
+
+        // Advancing idle delay hydrates into hidden="until-found" and preserves beforematch reveal.
+        await act(async () => {
+          vi.advanceTimersByTime(SEARCHABLE_HYDRATION_DELAY_MS + 60);
+        });
+        expect(webSeat.querySelector(`[data-member-btn="${standaloneMemberKey}"]`)).not.toBeNull();
+        const webGroupBody = host.querySelector<HTMLElement>("[data-step-process-body]")!;
+        expect(webGroupBody.querySelector(`[data-member-btn="${memberKey}"]`)).not.toBeNull();
+
+        await act(async () => {
+          webSeat.dispatchEvent(new Event("beforematch"));
+        });
+        expect(setTurnProcessOpen).toHaveBeenCalledWith(2, 2, true);
+
+        // Fresh mount + Cmd/Ctrl+F flushes all deferred searchable seats synchronously before idle timer!
+        await act(async () => {
+          webRoot.unmount();
+        });
+        const cmdFRoot = createRoot(host);
+        await act(async () => {
+          const props = makeProps(false);
+          cmdFRoot.render(
+            createElement(
+              Fragment,
+              null,
+              createElement(ChatGroupSeat, {
+                ...props,
+                groupKey: "grp-cmdf" as GroupKey,
+                useChatGroup,
+              }),
+              createElement(ChatNodeSeat, {
+                ...props,
+                nodeKey: standaloneMemberKey,
+              }),
+            ),
+          );
+        });
+        expect(host.querySelector(`[data-member-btn="${standaloneMemberKey}"]`)).toBeNull();
+        expect(host.querySelector(`[data-member-btn="${memberKey}"]`)).toBeNull();
+
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }),
         );
-      });
+        expect(host.querySelector(`[data-member-btn="${standaloneMemberKey}"]`)).not.toBeNull();
+        expect(host.querySelector(`[data-member-btn="${memberKey}"]`)).not.toBeNull();
 
-      const webSeat = host.querySelector<HTMLElement>(
-        `[data-chat-node-key="${standaloneMemberKey}"]`,
-      )!;
-      expect(webSeat.getAttribute("hidden")).toBe("until-found");
-      expect(webSeat.querySelector(`[data-member-btn="${standaloneMemberKey}"]`)).not.toBeNull();
-      const webGroupBody = host.querySelector<HTMLElement>("[data-step-process-body]")!;
-      expect(webGroupBody.querySelector(`[data-member-btn="${memberKey}"]`)).not.toBeNull();
-
-      await act(async () => {
-        webSeat.dispatchEvent(new Event("beforematch"));
-      });
-      expect(setTurnProcessOpen).toHaveBeenCalledWith(2, 2, true);
-
-      await act(async () => {
-        webRoot.unmount();
-      });
+        await act(async () => {
+          cmdFRoot.unmount();
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       host.remove();
     }
@@ -874,6 +927,148 @@ describe("chat seat empty observer and lazy image reads", () => {
         root.unmount();
       });
       scroller.remove();
+    }
+  });
+
+  it("mounts tail slice on Frame 1 for bottom-open long sessions, prepends over rAFs, bypasses on saved scroll/viewRequest, and flushes synchronously on Cmd+F or upward intent", async () => {
+    const entries = Array.from({ length: 48 }, (_, index) => ({
+      kind: "node" as const,
+      key: `n-${index}` as NodeKey,
+    }));
+    const nodes = new Map<string, ChatNode>(
+      entries.map((entry, index) => [
+        entry.key,
+        {
+          key: entry.key,
+          kind: index % 4 === 0 ? "user" : "assistant-step",
+          anchorSeq: index + 1,
+          location: { kind: "turn", turn: { turn: Math.floor(index / 4) + 1, status: "closed" } },
+          data: { seq: index + 1 },
+        } as unknown as ChatNode,
+      ]),
+    );
+    const nodeStore = {
+      get: (key: string) => nodes.get(key),
+      subscribe: () => () => {},
+    } as unknown as ChatNodeStore;
+
+    // Bypasses completely when saved scroll anchor or chat viewRequest is present.
+    expect(
+      computeInitialTailStartIndex(entries, nodeStore, {
+        hasSavedScroll: true,
+        hasChatViewRequest: false,
+      }),
+    ).toBe(0);
+    expect(
+      computeInitialTailStartIndex(entries, nodeStore, {
+        hasSavedScroll: false,
+        hasChatViewRequest: true,
+      }),
+    ).toBe(0);
+
+    const startIdx = computeInitialTailStartIndex(entries, nodeStore, {
+      hasSavedScroll: false,
+      hasChatViewRequest: false,
+    });
+    expect(startIdx).toBe(32); // Last 16 entries (turns 9..12) mounted on Frame 1.
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    function DeferredFoldedProbe({ id }: { id: string }) {
+      const ready = useDeferredSearchableMount(true);
+      return createElement("span", {
+        "data-deferred-id": id,
+        "data-deferred-ready": String(ready),
+      });
+    }
+
+    let latestFlush: (() => void) | undefined;
+    function Probe({ sessionId }: { sessionId: string }) {
+      const { visibleEntries, tailHydrating, flushTailHydration } = useTailFirstHydration({
+        sessionId,
+        entries,
+        nodeStore,
+        chatScroll: { read: () => null, save: () => {} },
+        viewRequest: null,
+      });
+      latestFlush = flushTailHydration;
+      return createElement(
+        "div",
+        {
+          "data-hydrating": String(tailHydrating),
+          "data-count": String(visibleEntries.length),
+          "data-first": visibleEntries[0]?.key ?? "",
+        },
+        visibleEntries.map((entry) =>
+          createElement(DeferredFoldedProbe, { key: entry.key, id: entry.key }),
+        ),
+      );
+    }
+
+    setSearchableHiddenSupportedForTest(true);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(createElement(Probe, { sessionId: "s-1" }));
+      });
+      const el = host.firstElementChild!;
+      expect(el.getAttribute("data-hydrating")).toBe("true");
+      expect(el.getAttribute("data-count")).toBe("16");
+      expect(el.getAttribute("data-first")).toBe("n-32");
+      expect(el.querySelectorAll('[data-deferred-ready="true"]').length).toBe(0);
+
+      // Step through rAF batches -> monotonically prepends to 48 without unmounting.
+      while (rafQueue.length > 0) {
+        const next = rafQueue.shift()!;
+        await act(async () => {
+          next(16);
+        });
+      }
+      expect(el.getAttribute("data-hydrating")).toBe("false");
+      expect(el.getAttribute("data-count")).toBe("48");
+      expect(el.getAttribute("data-first")).toBe("n-0");
+
+      // Switch to s-2 and verify synchronous Cmd+F flush before any rAF runs hydrates ALL
+      // 48 deferred searchable children (both initial 16 tail entries and newly mounted 32 earlier entries)!
+      rafQueue.length = 0;
+      await act(async () => {
+        root.render(createElement(Probe, { sessionId: "s-2" }));
+      });
+      expect(el.getAttribute("data-count")).toBe("16");
+      expect(el.querySelectorAll('[data-deferred-ready="true"]').length).toBe(0);
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }),
+      );
+      expect(el.getAttribute("data-hydrating")).toBe("false");
+      expect(el.getAttribute("data-count")).toBe("48");
+      expect(el.querySelectorAll('[data-deferred-ready="true"]').length).toBe(48);
+
+      // Switch to s-3 and verify imperative flush guard (upward scroll / TurnNavigator click).
+      rafQueue.length = 0;
+      await act(async () => {
+        root.render(createElement(Probe, { sessionId: "s-3" }));
+      });
+      expect(el.getAttribute("data-count")).toBe("16");
+      latestFlush?.();
+      expect(el.getAttribute("data-hydrating")).toBe("false");
+      expect(el.getAttribute("data-count")).toBe("48");
+    } finally {
+      setSearchableHiddenSupportedForTest(undefined);
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
     }
   });
 });

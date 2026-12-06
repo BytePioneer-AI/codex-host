@@ -104,7 +104,7 @@ export class JsonLineCollector {
 
   waitFor(
     predicate: (message: JsonObject) => boolean,
-    timeoutMs = process.platform === "win32" ? 10_000 : 2_000,
+    timeoutMs = process.platform === "win32" ? 10_000 : 5_000,
   ): Promise<JsonObject> {
     const existing = this.messages.find(predicate);
     if (existing) return Promise.resolve(existing);

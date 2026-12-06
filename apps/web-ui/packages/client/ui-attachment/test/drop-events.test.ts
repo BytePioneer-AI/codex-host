@@ -3,7 +3,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { installDocumentDropEvents } from "../src/client/drop-events.ts";
 
-type AddFiles = (files: readonly File[], directories?: ReadonlySet<File>) => void;
+type AddFiles = (
+  files: readonly File[],
+  directories?: ReadonlyMap<File, FileSystemDirectoryEntry | undefined>,
+) => void;
 
 /** What WebKit reported for a sidebar row drag after an earlier image drag in the same view. */
 const STALE_IMAGE_TYPES = ["Files", "text/uri-list", "text/html"];
@@ -56,7 +59,7 @@ describe("installDocumentDropEvents", () => {
 
     expect(active).toEqual([true, false]);
     expect(over.defaultPrevented).toBe(true);
-    expect(onAddFiles).toHaveBeenCalledWith([file], new Set());
+    expect(onAddFiles).toHaveBeenCalledWith([file], new Map());
   });
 
   it("ignores an app-defined element drag that WebKit reports with stale file data", () => {

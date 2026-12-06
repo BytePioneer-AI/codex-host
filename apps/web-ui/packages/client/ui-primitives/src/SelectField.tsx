@@ -1,0 +1,151 @@
+/** Unified custom dropdown select built on Menu so forms, modals, and drawers never fall back to OS-native <select>. */
+import { useMemo, useState, type ReactNode } from "react";
+import clsx from "clsx";
+import { IconChevronDownOutlineRegular } from "./icons/index.tsx";
+import { Menu, type MenuItem } from "./Menu.tsx";
+import css from "./SelectField.module.css";
+
+const EMPTY_VALUE_ID = "\0__codexhost_select_empty__";
+
+const toMenuId = (value: string): string => (value === "" ? EMPTY_VALUE_ID : value);
+const fromMenuId = (id: string): string => (id === EMPTY_VALUE_ID ? "" : id);
+
+export interface SelectFieldOption<T extends string = string> {
+  readonly value: T;
+  readonly label: string;
+  readonly description?: string;
+  readonly icon?: ReactNode;
+  readonly disabled?: boolean;
+}
+
+export interface SelectFieldProps<T extends string = string> {
+  readonly id?: string;
+  readonly value: T;
+  readonly options: readonly SelectFieldOption<T>[];
+  readonly onChange: (value: T) => void;
+  readonly placeholder?: string;
+  readonly ariaLabel?: string;
+  readonly leadingIcon?: ReactNode;
+  readonly size?: "sm" | "md";
+  readonly invalid?: boolean;
+  readonly disabled?: boolean;
+  readonly autoFocus?: boolean;
+  readonly align?: "start" | "end";
+  readonly side?: "bottom" | "top" | "right";
+  readonly portal?: boolean;
+  readonly className?: string;
+  readonly menuClassName?: string;
+}
+
+export function SelectField<T extends string = string>({
+  id,
+  value,
+  options,
+  onChange,
+  placeholder,
+  ariaLabel,
+  leadingIcon,
+  size = "md",
+  invalid = false,
+  disabled = false,
+  autoFocus = false,
+  align = "start",
+  side = "bottom",
+  portal = true,
+  className,
+  menuClassName,
+}: SelectFieldProps<T>): ReactNode {
+  const [open, setOpen] = useState(false);
+
+  const selected = useMemo(
+    () => options.find((option) => option.value === value),
+    [options, value],
+  );
+
+  const menuItems = useMemo<MenuItem[]>(
+    () =>
+      options.map((option) => ({
+        id: toMenuId(option.value),
+        label: option.description ? (
+          <span className={css.optionStack} title={`${option.label} — ${option.description}`}>
+            <span className={css.optionTitle}>{option.label}</span>
+            <span className={css.optionDesc}>{option.description}</span>
+          </span>
+        ) : (
+          option.label
+        ),
+        ...(option.icon !== undefined ? { icon: option.icon } : {}),
+        ...(option.disabled ? { disabled: true } : {}),
+      })),
+    [options],
+  );
+
+  const displayLabel = selected?.label ?? placeholder ?? value;
+  const displayDesc = selected?.description;
+  const fullTitle = displayDesc ? `${displayLabel} — ${displayDesc}` : displayLabel;
+  const triggerIcon = leadingIcon ?? selected?.icon;
+
+  return (
+    <Menu
+      open={open && !disabled}
+      onClose={() => setOpen(false)}
+      items={menuItems}
+      selectedId={toMenuId(value)}
+      onSelect={(selectedId) => {
+        setOpen(false);
+        const next = fromMenuId(selectedId) as T;
+        if (next !== value) onChange(next);
+      }}
+      align={align}
+      side={side}
+      portal={portal}
+      dense
+      className={clsx(css.anchorWrap, className)}
+      listClassName={clsx(css.menuList, menuClassName)}
+      anchor={
+        <button
+          id={id}
+          type="button"
+          className={clsx(
+            css.trigger,
+            size === "sm" && css.triggerSm,
+            open && css.triggerOpen,
+            invalid && css.triggerInvalid,
+          )}
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={open && !disabled}
+          aria-invalid={invalid || undefined}
+          data-modal-autofocus={autoFocus ? "" : undefined}
+          disabled={disabled}
+          title={fullTitle}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (!disabled) setOpen((prev) => !prev);
+          }}
+        >
+          {triggerIcon !== undefined && (
+            <span className={css.leadingIcon} aria-hidden="true">
+              {triggerIcon}
+            </span>
+          )}
+          {displayDesc ? (
+            <span className={css.triggerPair}>
+              <span className={css.triggerTitle}>{displayLabel}</span>
+              <span className={css.triggerDesc}>{displayDesc}</span>
+            </span>
+          ) : (
+            <span className={clsx(css.label, !selected && placeholder && css.placeholder)}>
+              {displayLabel}
+            </span>
+          )}
+          <IconChevronDownOutlineRegular
+            size={size === "sm" ? 12 : 13}
+            className={clsx(css.chevron, open && css.chevronOpen)}
+            aria-hidden="true"
+          />
+        </button>
+      }
+    />
+  );
+}

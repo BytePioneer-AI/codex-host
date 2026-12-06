@@ -6,27 +6,17 @@ const [mode] = process.argv.slice(2);
 const sessionId = "fixture-session";
 const message = (data) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
 
-if (mode === "drain-child") {
-  process.on("disconnect", () => {
-    setTimeout(() => {
-      message({
-        method: "session/request_permission",
-        id: "late",
-        params: { sessionId, options: [], toolCall: { toolCallId: "late" } },
-      });
-      message({
-        method: "session/update",
-        params: {
-          sessionId,
-          update: {
-            sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "drained" },
-          },
-        },
-      });
-    }, 50);
+if (mode === "crash") {
+  // Keep stdio untouched in the leader so Windows never binds the pipe FILE_OBJECT to this
+  // process's IOCP, and detach on Windows so libuv's KILL_ON_JOB_CLOSE job object does not
+  // terminate crash-worker the moment the leader exits.
+  const worker = spawn(process.execPath, [import.meta.filename, "crash-worker"], {
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    detached: process.platform === "win32",
+    windowsHide: true,
   });
-  process.send("ready");
+  worker.once("message", () => process.exit(23));
+  worker.once("exit", (code) => process.exit(code ?? 0));
 } else if (mode === "stubborn-child") {
   if (process.platform !== "win32") process.on("SIGTERM", () => {});
   setInterval(() => {}, 10_000);
@@ -46,7 +36,7 @@ if (mode === "drain-child") {
   if (!stubborn) {
     process.stdout.write("fixture banner\r\n");
     process.stderr.write("Authorization: Bear");
-    process.stderr.end("er fixture-secret\r\nfollow-up");
+    process.stderr.write("er fixture-secret\r\nfollow-up\n");
   }
   const lines = createInterface({ input: process.stdin });
   lines.on("line", async (line) => {
@@ -57,12 +47,36 @@ if (mode === "drain-child") {
         id,
         result: { protocolVersion: 1, _meta: { pid: process.pid, descendant: descendant?.pid } },
       });
-    } else if (method === "session/prompt" && mode === "crash") {
-      const child = spawn(process.execPath, [import.meta.filename, "drain-child"], {
-        stdio: ["ignore", "inherit", "inherit", "ipc"],
-        windowsHide: true,
+    } else if (method === "session/prompt" && mode === "crash-worker") {
+      process.stdout.on("error", () => {});
+      let scheduled = false;
+      const sendLate = () => {
+        message({
+          method: "session/request_permission",
+          id: "late",
+          params: { sessionId, options: [], toolCall: { toolCallId: "late" } },
+        });
+        message({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "drained" },
+            },
+          },
+        });
+      };
+      const safetyExit = setTimeout(() => process.exit(0), 5_000);
+      process.once("disconnect", () => {
+        if (scheduled) return;
+        scheduled = true;
+        clearTimeout(safetyExit);
+        setTimeout(sendLate, 100);
       });
-      child.once("message", () => process.exit(23));
+      lines.close();
+      process.stdin.pause();
+      process.send("exit-now");
     } else if (method === "session/prompt" && mode === "leader-exits-stubborn") {
       process.exit(0);
     }

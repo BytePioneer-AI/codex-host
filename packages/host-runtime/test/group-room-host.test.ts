@@ -1,6 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
   GROUPS_ADD_MEMBER_METHOD,
@@ -21,6 +32,7 @@ import {
   GROUP_NO_REPLY_MARKER,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   ROLES_SAVE_METHOD,
+  THREAD_HANDOFF_METHOD,
   clientWorkspaceSnapshotSchema,
   formatGroupMemberMentionLink,
   groupsAddMemberResultSchema,
@@ -41,11 +53,14 @@ import {
   hostTurnIdSchema,
   resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
+  threadHandoffResultSchema,
   type ClientChannelEvent,
   type JsonObject,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { findEnclosingDotGit, startWithDelegationWorktree } from "../src/delegation-worktree.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   createFixture,
   messageParams,
@@ -1331,15 +1346,50 @@ it("allocates a projectless defaultCwd when omitted, marks members projectless, 
   const nonGitResult = groupsInspectCwdResultSchema.parse(
     await call(GROUPS_INSPECT_CWD_METHOD, { cwd: created.defaultCwd }),
   );
-  expect(nonGitResult).toEqual({ isGitRepo: false });
+  expect(nonGitResult).toEqual({
+    isGitRepo: false,
+    hasCommits: false,
+    hasHeadCommit: false,
+    autoInitGitSupported: true,
+  });
 
   const gitDir = mkdtempSync(path.join(tmpdir(), "codexhost-group-git-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: gitDir });
-    const gitResult = groupsInspectCwdResultSchema.parse(
+    const unbornGitResult = groupsInspectCwdResultSchema.parse(
       await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
     );
-    expect(gitResult).toEqual({ isGitRepo: true });
+    expect(unbornGitResult).toEqual({
+      isGitRepo: true,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@local",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      ],
+      { cwd: gitDir },
+    );
+    const committedGitResult = groupsInspectCwdResultSchema.parse(
+      await call(GROUPS_INSPECT_CWD_METHOD, { cwd: gitDir }),
+    );
+    expect(committedGitResult).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      hasHeadCommit: true,
+      autoInitGitSupported: true,
+    });
   } finally {
     rmSync(gitDir, { recursive: true, force: true });
   }
@@ -2696,3 +2746,1843 @@ it("retries full memory reconciliation and never injects unreconciled content un
     host.close();
   }
 });
+
+it("enforces optional leader mode: leader dispatches teammates, non-leaders can only wake leader, and switching/clearing works", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  expect(created.leaderMemberId).toBe(lead!.memberId);
+  expect(created.unmentionedMemberId).toBe(lead!.memberId);
+
+  // 1. Unmentioned human message automatically routes to the leader.
+  const kick = await post(roomId, "Implement and verify the patch");
+  expect(kick.awakenedMemberIds).toEqual([lead!.memberId]);
+  const leadTurn1 = await started(lead!.threadId);
+
+  // 2. Leader can @mention any teammate (e.g. Eng).
+  await answer(leadTurn1, 0, `${formatGroupMemberMentionLink("Eng", eng!.memberId)} please build`);
+  const engTurn1 = await started(eng!.threadId);
+
+  // 3. Non-leader mentions both peer QA and Lead -> ONLY Lead is woken, QA is NOT woken.
+  await answer(
+    engTurn1,
+    1,
+    `Done. FYI ${formatGroupMemberMentionLink("QA", qa!.memberId)}, handing back to ${formatGroupMemberMentionLink("Lead", lead!.memberId)}.`,
+  );
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, "All set, ready for review.");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const messagesAfterEng = await read(roomId);
+  expect(messagesAfterEng.some((m) => m.senderMemberId === qa!.memberId)).toBe(false);
+
+  // 4. Humans can still explicitly @mention non-leaders directly.
+  const humanToQa = await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} check`);
+  expect(humanToQa.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn1 = await started(qa!.threadId);
+  // Non-leader QA mentioning peer Eng does NOT wake Eng.
+  await answer(
+    qaTurn1,
+    2,
+    `Looks good, synced with ${formatGroupMemberMentionLink("Eng", eng!.memberId)}`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect((await read(roomId)).filter((m) => m.senderMemberId === eng!.memberId)).toHaveLength(1);
+
+  // 5. Clearing leader mode restores open peer-to-peer relays, clears auto-bound default member,
+  // and explicitly informs previously-woken threads that the leader restriction has been lifted.
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: null }),
+  );
+  expect(cleared.room.leaderMemberId).toBeUndefined();
+  expect(cleared.room.unmentionedMemberId).toBeUndefined();
+  expect(cleared.room.rosterVersion).toBeGreaterThan(created.rosterVersion);
+  expect(cleared.room.leaderClearedRosterVersion).toBe(cleared.room.rosterVersion);
+
+  await post(roomId, `${formatGroupMemberMentionLink("QA", qa!.memberId)} open chat test`);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    qaTurn2,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} peer relay works again`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  await answer(engTurn2, 1, "received in open mode");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toBe("received in open mode"),
+  );
+  const qaSession = fixture.adapter.sessions[2]!;
+  const qaSnap = await qaSession.readSnapshot();
+  if (!qaSnap.ok) throw new Error(qaSnap.error.message);
+  expect(qaSnap.value.turns[1]?.input[0]?.text).toContain("<leader_mode>Leader mode is now off:");
+
+  // 6. Muted members cannot be newly assigned as leader.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "muted",
+  });
+  await expect(
+    call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  ).rejects.toThrow(/muted/i);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: eng!.memberId,
+    status: "active",
+  });
+
+  // 7. Setting an active leader later clears leaderClearedRosterVersion, muting the current leader
+  // prevents auto-wakes to the muted leader while preserving message posting, and removing the
+  // leader records leaderClearedRosterVersion again.
+  const promoted = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId }),
+  );
+  expect(promoted.room.leaderMemberId).toBe(eng!.memberId);
+  expect(promoted.room.unmentionedMemberId).toBe(eng!.memberId);
+  expect(promoted.room.leaderClearedRosterVersion).toBeUndefined();
+
+  const afterMuteLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_MEMBER_METHOD, {
+      roomId,
+      memberId: eng!.memberId,
+      status: "muted",
+    }),
+  );
+  expect(afterMuteLeader.room.leaderMemberId).toBe(eng!.memberId);
+
+  const qaHumanWakeMuted = await post(
+    roomId,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} report while leader is muted`,
+  );
+  expect(qaHumanWakeMuted.awakenedMemberIds).toEqual([qa!.memberId]);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+  const engTurnCountBefore = (await readTurns(1)).length;
+  const leadTurnCountBefore = (await readTurns(0)).length;
+  await answer(
+    qaTurn3,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("Lead", lead!.memberId)} report posted while leader muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.content).toContain("report posted while leader muted"),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Neither muted leader Eng nor peer Lead should be woken, and QA received the muted-leader guidance.
+  expect((await readTurns(1)).length).toBe(engTurnCountBefore);
+  expect((await readTurns(0)).length).toBe(leadTurnCountBefore);
+  expect((await readTurns(2)).at(-1)?.input[0]?.text).toContain(
+    "Leader mode: Eng is the group leader (muted).",
+  );
+
+  const afterRemove = groupsUpdateResultSchema.parse(
+    await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId, memberId: eng!.memberId }),
+  );
+  expect(afterRemove.room.leaderMemberId).toBeUndefined();
+  expect(afterRemove.room.unmentionedMemberId).toBeUndefined();
+  expect(afterRemove.room.leaderSyncedDefaultMember).toBeUndefined();
+  expect(afterRemove.room.leaderClearedRosterVersion).toBe(afterRemove.room.rosterVersion);
+});
+
+it("clears disallowed queued peer relays when enabling or switching leader mode while keeping permitted leader relays", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const created = await create([
+    { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+    { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+    { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+  ]);
+  const {
+    roomId,
+    members: [lead, eng, qa],
+  } = created;
+  const readTurns = async (sessionIndex: number) => {
+    const snap = await fixture.adapter.sessions[sessionIndex]!.readSnapshot();
+    if (!snap.ok) throw new Error(snap.error.message);
+    return snap.value.turns;
+  };
+
+  // 1. Open mode: keep QA busy on a human turn while Eng mentions QA, queueing an Eng -> QA hop-1 relay.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} start work`,
+  );
+  const engTurn1 = await started(eng!.threadId);
+  const qaTurn1 = await started(qa!.threadId);
+  await answer(
+    engTurn1,
+    1,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} queued peer handoff in open mode`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("queued peer handoff in open mode")),
+    ).toBe(true),
+  );
+
+  // Enable leader mode with Lead before QA becomes idle -> queued Eng -> QA relay must be cleared.
+  await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: lead!.memberId });
+  await answer(qaTurn1, 2, "QA done with human turn 1");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("QA done with human turn 1"))).toBe(
+      true,
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect((await readTurns(2)).length).toBe(1);
+
+  // 2. Leader Lead dispatches to busy QA, then leadership switches to Eng before QA finishes ->
+  // the stale Lead -> QA relay must also be cleared because neither Lead nor QA is the new leader.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Lead", lead!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round two`,
+  );
+  const leadTurn1 = await started(lead!.threadId);
+  const qaTurn2 = await started(qa!.threadId, qaTurn1);
+  await answer(
+    leadTurn1,
+    0,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} queued dispatch from previous leader`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("queued dispatch from previous leader")),
+    ).toBe(true),
+  );
+  await call(GROUPS_UPDATE_METHOD, { roomId, leaderMemberId: eng!.memberId });
+  await answer(qaTurn2, 2, "QA done with human turn 2");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("QA done with human turn 2"))).toBe(
+      true,
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect((await readTurns(2)).length).toBe(2);
+
+  // 3. Permitted leader relays still drain once the busy target becomes idle:
+  // current leader Eng -> busy QA, and non-leader QA -> busy leader Eng.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round three`,
+  );
+  const engTurn2 = await started(eng!.threadId, engTurn1);
+  const qaTurn3 = await started(qa!.threadId, qaTurn2);
+  await answer(
+    engTurn2,
+    1,
+    `${formatGroupMemberMentionLink("QA", qa!.memberId)} permitted leader dispatch`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("permitted leader dispatch"))).toBe(
+      true,
+    ),
+  );
+  await answer(qaTurn3, 2, "QA ready for leader dispatch");
+  const qaTurn4 = await started(qa!.threadId, qaTurn3);
+  await answer(qaTurn4, 2, "QA completed leader dispatch");
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("QA completed leader dispatch")),
+    ).toBe(true),
+  );
+
+  // Non-leader QA mentions busy leader Eng -> still permitted and delivered once Eng becomes idle.
+  await post(
+    roomId,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} ${formatGroupMemberMentionLink("QA", qa!.memberId)} round four`,
+  );
+  const engTurn3 = await started(eng!.threadId, engTurn2);
+  const qaTurn5 = await started(qa!.threadId, qaTurn4);
+  await answer(
+    qaTurn5,
+    2,
+    `${formatGroupMemberMentionLink("Eng", eng!.memberId)} reporting back to busy leader`,
+  );
+  await vi.waitFor(async () =>
+    expect(
+      (await read(roomId)).some((m) => m.content.includes("reporting back to busy leader")),
+    ).toBe(true),
+  );
+  await answer(engTurn3, 1, "Eng finishing current work");
+  const engTurn4 = await started(eng!.threadId, engTurn3);
+  await answer(engTurn4, 1, "Eng received QA report");
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).some((m) => m.content.includes("Eng received QA report"))).toBe(
+      true,
+    ),
+  );
+});
+
+it("distinguishes leader-synced default reply members from user-pinned defaults across switches and clearing", async () => {
+  const { call, create } = await setup();
+
+  // Case A: User explicitly pins A as default reply in open mode, promotes A to leader, then
+  // switches leader to B and clears leader -> explicit default A must remain preserved throughout.
+  const openRoom = await create([
+    { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+    { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+  ]);
+  const [alpha, beta] = openRoom.members;
+
+  const pinned = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      unmentionedMemberId: alpha!.memberId,
+    }),
+  );
+  expect(pinned.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(pinned.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const promotedSame = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: alpha!.memberId,
+    }),
+  );
+  expect(promotedSame.room.leaderMemberId).toBe(alpha!.memberId);
+  expect(promotedSame.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(promotedSame.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const switchedToBeta = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: beta!.memberId,
+    }),
+  );
+  expect(switchedToBeta.room.leaderMemberId).toBe(beta!.memberId);
+  expect(switchedToBeta.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(switchedToBeta.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const clearedAfterSwitch = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedAfterSwitch.room.leaderMemberId).toBeUndefined();
+  expect(clearedAfterSwitch.room.unmentionedMemberId).toBe(alpha!.memberId);
+  expect(clearedAfterSwitch.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  // Promote A again and clear directly -> still preserves user-pinned A.
+  await call(GROUPS_UPDATE_METHOD, {
+    roomId: openRoom.roomId,
+    leaderMemberId: alpha!.memberId,
+  });
+  const clearedDirectly = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: openRoom.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedDirectly.room.leaderMemberId).toBeUndefined();
+  expect(clearedDirectly.room.unmentionedMemberId).toBe(alpha!.memberId);
+
+  // Case B: Auto-synced leader default follows leader switches and clears when leader mode turns off.
+  const syncedRoom = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead-a", displayName: "LeadA" },
+      { kind: "harness", harnessId: "pi", handle: "lead-b", displayName: "LeadB" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const [leadA, leadB] = syncedRoom.members;
+  expect(syncedRoom.leaderMemberId).toBe(leadA!.memberId);
+  expect(syncedRoom.unmentionedMemberId).toBe(leadA!.memberId);
+  expect(syncedRoom.leaderSyncedDefaultMember).toBe(true);
+
+  const followSwitch = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      leaderMemberId: leadB!.memberId,
+    }),
+  );
+  expect(followSwitch.room.leaderMemberId).toBe(leadB!.memberId);
+  expect(followSwitch.room.unmentionedMemberId).toBe(leadB!.memberId);
+  expect(followSwitch.room.leaderSyncedDefaultMember).toBe(true);
+
+  // User explicitly clears default reply to record-only while in leader mode -> switching leader
+  // must respect the user's explicit record-only choice instead of re-binding the new leader.
+  const explicitNone = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      unmentionedMemberId: null,
+    }),
+  );
+  expect(explicitNone.room.unmentionedMemberId).toBeUndefined();
+  expect(explicitNone.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const switchedWhileRecordOnly = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom.roomId,
+      leaderMemberId: leadA!.memberId,
+    }),
+  );
+  expect(switchedWhileRecordOnly.room.leaderMemberId).toBe(leadA!.memberId);
+  expect(switchedWhileRecordOnly.room.unmentionedMemberId).toBeUndefined();
+  expect(switchedWhileRecordOnly.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  // Case C: If the user explicitly re-pins the leader as default member, clearing leader keeps it.
+  const syncedRoom2 = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "chief", displayName: "Chief" },
+      { kind: "harness", harnessId: "pi", handle: "helper", displayName: "Helper" },
+    ],
+    { leaderMemberIndex: 0 },
+  );
+  const [chief] = syncedRoom2.members;
+  expect(syncedRoom2.leaderSyncedDefaultMember).toBe(true);
+
+  const userPinnedChief = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom2.roomId,
+      unmentionedMemberId: chief!.memberId,
+    }),
+  );
+  expect(userPinnedChief.room.unmentionedMemberId).toBe(chief!.memberId);
+  expect(userPinnedChief.room.leaderSyncedDefaultMember).toBeUndefined();
+
+  const clearedAfterUserPin = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: syncedRoom2.roomId,
+      leaderMemberId: null,
+    }),
+  );
+  expect(clearedAfterUserPin.room.leaderMemberId).toBeUndefined();
+  expect(clearedAfterUserPin.room.unmentionedMemberId).toBe(chief!.memberId);
+});
+
+it("auto-rebinds group members on cross-harness handoff, delivers role + handoff context on next group wake, and isolates private 1:1 injections", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const answered = new Set<string>();
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "worker",
+      name: "Worker",
+      description: "Handles tasks",
+      instructions: "Always verify workspace outputs.",
+      harnessId: "pi",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    }),
+  ).role;
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Handoff Squad",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "role", roleSlug: role.slug, displayName: "WorkerW" },
+        { kind: "harness", harnessId: "pi", displayName: "LeadA" },
+      ],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+  const lead = room.members[1]!;
+  expect(worker.showInSidebar).toBe(false);
+
+  // seq 1 -> WorkerW replies in seq 2 (completed turn).
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} probe MCP`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("No MCP available in pi");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // seq 3 -> LeadA replies in seq 4 while WorkerW is idle (unread for WorkerW).
+  await post(room.roomId, `${formatGroupMemberMentionLink("LeadA", lead.memberId)} summarize plan`);
+  const leadTurn = await started(lead.threadId);
+  piAdapter.sessions[1]!.appendText("LeadA summary for everyone");
+  piAdapter.sessions[1]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", leadTurn));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(4));
+
+  // Hand off with rebindGroupMembers: false leaves the group seat untouched.
+  const detached = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: false,
+    }),
+  );
+  expect(detached.reboundGroups).toBeUndefined();
+  const afterDetached = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(afterDetached.members[0]?.threadId).toBe(worker.threadId);
+  expect(afterDetached.members[0]?.harnessId).toBe("pi");
+
+  // Hand off with rebindGroupMembers: true auto-rebinds WorkerW's group seat to the new claude-code Thread.
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+    }),
+  );
+  expect(handedOff.threadId).not.toBe(worker.threadId);
+  expect(handedOff.reboundGroups).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: "Handoff Squad",
+      memberId: worker.memberId,
+      displayName: "WorkerW",
+    },
+  ]);
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "groups-changed", roomId: room.roomId }),
+  );
+
+  const reboundRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(reboundRoom.members[0]).toMatchObject({
+    memberId: worker.memberId,
+    handle: worker.handle,
+    displayName: "WorkerW",
+    roleSlug: role.slug,
+    roleSnapshot: { slug: role.slug, name: role.name },
+    showInSidebar: false,
+    threadId: handedOff.threadId,
+    harnessId: "claude-code",
+    lastRosterVersion: 0,
+    lastMemoryVersion: 0,
+    lastDeliveredSeq: 2,
+  });
+
+  // Add a private 1:1 injection after handoff: group wake must deliver role + handoff context only.
+  await fixture.mappingStore.appendPendingInjectedText(handedOff.threadId, ["PRIVATE 1:1 SECRET"]);
+
+  // seq 5 -> wake WorkerW in the group; the new claude-code session must handle it.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} retry now`);
+  const handoffTurn = await started(handedOff.threadId);
+  const targetSession = claudeAdapter.sessions.at(-1)!;
+  targetSession.appendText("Claude Code picked up seamlessly");
+  targetSession.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", handoffTurn));
+
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderMemberId: worker.memberId,
+      senderHandle: worker.handle,
+      senderName: "WorkerW",
+      senderThreadId: handedOff.threadId,
+      content: "Claude Code picked up seamlessly",
+    });
+  });
+
+  // Old pi session never received another turn.
+  const oldSnapshot = await piAdapter.sessions[0]!.readSnapshot();
+  if (!oldSnapshot.ok) throw new Error(oldSnapshot.error.message);
+  expect(oldSnapshot.value.turns).toHaveLength(1);
+
+  // New claude-code session received role instructions, handoff context, unread seq 3..5,
+  // skipped its own seq 2, and did NOT leak the private 1:1 injection.
+  const newSnapshot = await targetSession.readSnapshot();
+  if (!newSnapshot.ok) throw new Error(newSnapshot.error.message);
+  const firstInput = newSnapshot.value.turns[0]?.input[0]?.text ?? "";
+  expect(firstInput).toContain('<codexhost_role slug="worker"');
+  expect(firstInput).toContain("Always verify workspace outputs.");
+  expect(firstInput).toContain("<handoff_context>");
+  expect(firstInput).toContain("No MCP available in pi");
+  expect(firstInput).toContain("LeadA summary for everyone");
+  expect(firstInput).toContain("retry now");
+  expect(firstInput).not.toContain('seq="2"');
+  expect(firstInput).not.toContain("PRIVATE 1:1 SECRET");
+  expect((await fixture.mappingStore.getThread(handedOff.threadId))?.pendingInjectedText).toEqual([
+    "PRIVATE 1:1 SECRET",
+  ]);
+});
+
+it("auto-rebinds a group member handed off to official Codex and lets the Codex seat reply in the group", async () => {
+  const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
+    await setup();
+  await nativeInitialize();
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "architect",
+      name: "Architect",
+      description: "Designs systems",
+      instructions: "Keep interfaces strict.",
+      harnessId: "pi",
+      avatar: "builtin:pm-otter",
+      accentColor: "mist",
+    }),
+  ).role;
+  const room = await create([{ kind: "role", roleSlug: role.slug, displayName: "Arch" }]);
+  const arch = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("Arch", arch.memberId)} draft API`);
+  const piTurn = await started(arch.threadId);
+  await answer(piTurn, 0, "Drafted v1 API");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  const handoffPending = call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: arch.threadId,
+    targetHarnessId: "codex",
+    rebindGroupMembers: true,
+  });
+  const startParams = await nativeReply("thread/start", {
+    thread: { id: "codex-handoff-seat", cwd: "/synthetic", name: "Arch" },
+    model: "gpt-5.4",
+  });
+  expect(startParams.developerInstructions).toContain('<codexhost_role slug="architect"');
+  const injectParams = await nativeReply("thread/inject_items", {});
+  expect(JSON.stringify(injectParams.items)).toContain("<handoff_context>");
+  await nativeReply("thread/name/set", {});
+
+  const handedOff = threadHandoffResultSchema.parse(await handoffPending);
+  expect(handedOff.threadId).toBe("codex-handoff-seat");
+  expect(handedOff.reboundGroups).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: room.title,
+      memberId: arch.memberId,
+      displayName: "Arch",
+    },
+  ]);
+  expect(await fixture.mappingStore.getOfficialRoleSnapshot("codex-handoff-seat")).toMatchObject({
+    slug: "architect",
+    name: "Architect",
+  });
+
+  // Wake the rebound Codex member in the group: starts natively without needing thread/resume.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Arch", arch.memberId)} refine API`);
+  const turnStart = await nativeReply("turn/start", {
+    turn: { id: "codex-turn-1", status: "inProgress", items: [] },
+  });
+  expect(turnStart.threadId).toBe("codex-handoff-seat");
+  expect(JSON.stringify(turnStart.input)).toContain("refine API");
+
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: "codex-handoff-seat",
+      turn: {
+        id: "codex-turn-1",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "Refined API from Codex" }],
+      },
+    },
+  });
+
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "agent",
+      senderMemberId: arch.memberId,
+      senderName: "Arch",
+      senderThreadId: "codex-handoff-seat",
+      content: "Refined API from Codex",
+    });
+  });
+});
+
+it("rejects group-synced handoff while a group Turn is in flight or expected seat moved, without creating an orphan Thread", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const answered = new Set<string>();
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+  const answer = async (turnId: string, session: number, text: string) => {
+    const native = piAdapter.sessions[session]!;
+    native.appendText(text);
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Busy Guard Squad",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  // Turn 1 completes so a handoff boundary exists.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} turn 1`);
+  const turn1 = await started(worker.threadId);
+  await answer(turn1, 0, "done 1");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // Turn 2 starts and stays in flight.
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} turn 2`);
+  const turn2 = await started(worker.threadId);
+
+  // Group-synced handoff must fail BEFORE creating a target thread while Turn 2 is running.
+  const busyResponse = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+    rebindGroupMembers: true,
+    expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+  });
+  expect("error" in busyResponse ? busyResponse.error.message : "").toMatch(
+    /Turn is still running/i,
+  );
+  expect(claudeAdapter.sessions).toHaveLength(0);
+
+  // Opting out of group seat sync still permits standalone handoff.
+  const standalone = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: false,
+    }),
+  );
+  expect(standalone.reboundGroups).toBeUndefined();
+
+  // Finish Turn 2 normally — its reply must NOT be lost.
+  await answer(turn2, 0, "done 2");
+  await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe("done 2"));
+
+  // Rebind seat to a different thread, then submit stale expectedGroupMember pointing at old thread.
+  const alternateThread = await startExternalThread(fixture, "codexhost/pi-native", 27);
+  await call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: worker.memberId,
+    threadId: alternateThread,
+  });
+  const countBeforeStale = claudeAdapter.sessions.length;
+  const staleResponse = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+    rebindGroupMembers: true,
+    expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+  });
+  expect("error" in staleResponse ? staleResponse.error.message : "").toMatch(/session changed/i);
+  expect(claudeAdapter.sessions).toHaveLength(countBeforeStale);
+});
+
+it("migrates queued pending wakes to the target Thread and excludes prior-thread self replies from unread context", async () => {
+  const { fixture, create, post, read, started, answer } = await setup();
+  const room = await create([
+    { kind: "harness", harnessId: "pi", handle: "a", displayName: "MemberA" },
+    { kind: "harness", harnessId: "pi", handle: "b", displayName: "MemberB" },
+  ]);
+  const memberA = room.members[0]!;
+  const memberB = room.members[1]!;
+
+  // seq 1 & 2: MemberA replies once.
+  await post(room.roomId, `${formatGroupMemberMentionLink("MemberA", memberA.memberId)} init A`);
+  const turnA = await started(memberA.threadId);
+  await answer(turnA, 0, "MemberA old-thread reply");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // seq 3 & 4: MemberB replies (unread for MemberA, whose lastDeliveredSeq is still 1).
+  await post(room.roomId, `${formatGroupMemberMentionLink("MemberB", memberB.memberId)} update B`);
+  const turnB = await started(memberB.threadId);
+  await answer(turnB, 1, "MemberB broadcast");
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(4));
+
+  // Directly exercise GroupRoomHost with a pending wake queued while old thread is busy.
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  let blockOldThread = true;
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `migrated-turn-${++seq}`;
+      delivered.push({ threadId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: (threadId) => (blockOldThread && threadId === memberA.threadId ? "busy" : null),
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // Queue a wake for MemberA while its old thread reports an activeTurn (remains in #pending).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("MemberA", memberA.memberId)} queued before handoff`,
+    });
+    expect(delivered).toHaveLength(0);
+
+    // Rebind for handoff: the pending wake must migrate to the new target thread immediately.
+    blockOldThread = false;
+    const outcome = await host.rebindThreadsForHandoff({
+      sourceThreadId: memberA.threadId,
+      targetThread: { threadId: "target-thread-migrated", harnessId: "claude-code" },
+    });
+    expect(outcome.failures).toEqual([]);
+    expect(outcome.reboundGroups).toHaveLength(1);
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.threadId).toBe("target-thread-migrated");
+    expect(delivered[0]?.context).toContain("MemberB broadcast");
+    expect(delivered[0]?.context).toContain("queued before handoff");
+    // MemberA's own reply from its old thread (seq 2) must NOT be redelivered as unread.
+    expect(delivered[0]?.context).not.toContain("MemberA old-thread reply");
+  } finally {
+    host.close();
+  }
+});
+
+it("reports explicit groupRebindFailures while preserving the created target Thread when saving a room fails", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      return message.method === "turn/started" && params.threadId === threadId;
+    });
+    return String((messageParams(event).turn as JsonObject).id);
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "A".repeat(300),
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} hello`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("reply 1");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error("simulated disk write failure"));
+
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  saveSpy.mockRestore();
+
+  expect(handedOff.threadId).not.toBe(worker.threadId);
+  expect(handedOff.reboundGroups).toBeUndefined();
+  expect(handedOff.groupRebindFailures).toEqual([
+    {
+      roomId: room.roomId,
+      roomTitle: "A".repeat(300),
+      memberId: worker.memberId,
+      displayName: "WorkerW",
+      message: "simulated disk write failure",
+    },
+  ]);
+  expect(await fixture.mappingStore.getThread(handedOff.threadId)).not.toBeNull();
+
+  // Also ensure an empty Error() still yields a non-blank fallback failure message so result schema parsing succeeds.
+  const blankSaveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error());
+  const blankHandedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: worker.threadId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  blankSaveSpy.mockRestore();
+  expect(blankHandedOff.threadId).not.toBe(worker.threadId);
+  expect(blankHandedOff.groupRebindFailures).toHaveLength(1);
+  expect(blankHandedOff.groupRebindFailures?.[0]?.message.trim().length).toBeGreaterThan(0);
+});
+
+it("does not rebind a replacement seat in expectedGroupMember's room and pauses source wakes during handoff guard", async () => {
+  const { fixture, create } = await setup();
+  const roomA = await create(
+    [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "A1" }],
+    {
+      title: "Room A",
+    },
+  );
+  const seatA1 = roomA.members[0]!;
+  const sharedThreadId = seatA1.threadId;
+  const roomB = await create(
+    [{ kind: "existing", threadId: sharedThreadId, handle: "b", displayName: "B1" }],
+    { title: "Room B" },
+  );
+  const seatB1 = roomB.members[0]!;
+
+  // Remove seatA1 and re-add the same thread as a replacement seatA2 in Room A.
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  let seq = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) =>
+      threadId === sharedThreadId ? { threadId, harnessId: "pi", cwd: "/synthetic" } : null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `guard-turn-${++seq}`;
+      delivered.push({ threadId, context });
+      queueMicrotask(() => {
+        host.turnCompleted(threadId, turnId, () => undefined);
+      });
+      return turnId;
+    },
+    activeTurn: () => null,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    // 1) Hold handoff guard on sharedThreadId: a concurrent group-synced guard on the same
+    // source thread is rejected immediately, and a message posted during extraction stays queued.
+    const releaseGuard = await host.beginGroupHandoffGuard({
+      sourceThreadId: sharedThreadId,
+      rebindGroupMembers: true,
+    });
+    await expect(
+      host.beginGroupHandoffGuard({
+        sourceThreadId: sharedThreadId,
+        rebindGroupMembers: true,
+      }),
+    ).rejects.toThrow(/already in progress/i);
+    await host.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("B1", seatB1.memberId)} arrived during handoff`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(delivered).toHaveLength(0);
+
+    // 2) Capture a real room-list snapshot while seatA1 is still bound, pause it so
+    // rebindThreadsForHandoff receives a list containing A1, then swap A1 -> A2 before releasing
+    // the snapshot so rebind must enter Room A's lock and re-verify expected.memberId inside the lock.
+    const preSwapRooms = await fixture.mappingStore.listGroupRooms();
+    let releaseListSnapshot!: () => void;
+    const listSnapshotPaused = new Promise<void>((resolve) => {
+      releaseListSnapshot = resolve;
+    });
+    const listSpy = vi
+      .spyOn(fixture.mappingStore, "listGroupRooms")
+      .mockImplementationOnce(async () => {
+        await listSnapshotPaused;
+        return preSwapRooms;
+      });
+
+    const outcomePromise = host.rebindThreadsForHandoff({
+      sourceThreadId: sharedThreadId,
+      targetThread: { threadId: "target-thread-guarded", harnessId: "claude-code" },
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA1.memberId },
+    });
+
+    await host.removeMember({ roomId: roomA.roomId, memberId: seatA1.memberId });
+    const updatedRoomA = (
+      await host.addMember({
+        roomId: roomA.roomId,
+        member: { kind: "existing", threadId: sharedThreadId, handle: "a2", displayName: "A2" },
+      })
+    ).room;
+    const seatA2 = updatedRoomA.members.find((m) => m.status !== "removed")!;
+
+    releaseListSnapshot();
+    const outcome = await outcomePromise;
+    listSpy.mockRestore();
+    releaseGuard();
+
+    expect(outcome.reboundGroups).toEqual([
+      {
+        roomId: roomB.roomId,
+        roomTitle: "Room B",
+        memberId: seatB1.memberId,
+        displayName: "B1",
+      },
+    ]);
+    expect(outcome.failures).toHaveLength(1);
+    expect(outcome.failures[0]).toMatchObject({
+      roomId: roomA.roomId,
+      memberId: seatA1.memberId,
+    });
+
+    const latestRoomA = (await host.get({ roomId: roomA.roomId })).room!;
+    expect(latestRoomA.members.find((m) => m.memberId === seatA2.memberId)?.threadId).toBe(
+      sharedThreadId,
+    );
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]?.threadId).toBe("target-thread-guarded");
+    expect(delivered[0]?.context).toContain("arrived during handoff");
+  } finally {
+    host.close();
+  }
+});
+
+it("keeps v0.35.1 strict result compatibility when legacy handoff callers omit group rebind params", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const fixture = createFixture({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+  const started = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      return message.method === "turn/started" && params.threadId === threadId;
+    });
+    return String((messageParams(event).turn as JsonObject).id);
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Legacy Compat Squad",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("WorkerW", worker.memberId)} init`);
+  const turn1 = await started(worker.threadId);
+  piAdapter.sessions[0]!.appendText("ready");
+  piAdapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // 1) Failure path: legacy caller omits both rebindGroupMembers and expectedGroupMember.
+  //    Host must not leak `groupRebindFailures` into the response.
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockRejectedValueOnce(new Error("simulated disk failure"));
+  const legacyFailedRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+  saveSpy.mockRestore();
+
+  expect(Object.keys(legacyFailedRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyFailed = threadHandoffResultSchema.parse(legacyFailedRaw);
+  expect(legacyFailed.reboundGroups).toBeUndefined();
+  expect(legacyFailed.groupRebindFailures).toBeUndefined();
+  expect(await fixture.mappingStore.getThread(legacyFailed.threadId)).not.toBeNull();
+
+  // Seat remained on worker.threadId because save failed; now test normal legacy auto-rebind.
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  const legacyOkRaw = (await call(THREAD_HANDOFF_METHOD, {
+    sourceThreadId: worker.threadId,
+    targetHarnessId: "claude-code",
+  })) as Record<string, unknown>;
+
+  // Response strictly contains only { threadId, handoff } for v0.35.1 `.strict()` parsers,
+  // while the server still rebinds the group seat and emits GROUPS_CHANGED_EVENT.
+  expect(Object.keys(legacyOkRaw).sort()).toEqual(["handoff", "threadId"]);
+  const legacyOk = threadHandoffResultSchema.parse(legacyOkRaw);
+  expect(legacyOk.threadId).not.toBe(worker.threadId);
+  expect(legacyOk.reboundGroups).toBeUndefined();
+  expect(legacyOk.groupRebindFailures).toBeUndefined();
+  expect(events).toContainEqual(
+    expect.objectContaining({ type: "groups-changed", roomId: room.roomId }),
+  );
+  const updatedRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(updatedRoom.members[0]?.threadId).toBe(legacyOk.threadId);
+  expect(updatedRoom.members[0]?.harnessId).toBe("claude-code");
+});
+
+it("auto-initializes Git with an empty root commit for non-Git and unborn group worktrees while preserving existing files and repositories", async () => {
+  const { fixture, call } = await setup();
+  const baseTmp = realpathSync.native(
+    mkdtempSync(path.join(tmpdir(), "codexhost-group-autoinit-")),
+  );
+
+  try {
+    // 1. Blank non-Git directory with two worktree members and one regular member.
+    const blankDir = path.join(baseTmp, "blank-project");
+    mkdirSync(blankDir);
+    const blankRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Blank Worktree Room",
+        defaultCwd: blankDir,
+        members: [
+          { kind: "harness", harnessId: "pi", handle: "wt1", worktree: true },
+          { kind: "harness", harnessId: "pi", handle: "wt2", worktree: true },
+          { kind: "harness", harnessId: "pi", handle: "maindir" },
+        ],
+      }),
+    ).room;
+    expect(blankRoom.members).toHaveLength(3);
+    const blankSessions = fixture.adapter.sessions.slice(-3);
+    const blankWorktreesRoot = path.join(baseTmp, "blank-project.worktrees");
+    expect(blankSessions[0]?.cwd).toBe(
+      path.join(blankWorktreesRoot, `codexhost-group-${blankRoom.members[0]!.memberId}`),
+    );
+    expect(blankSessions[1]?.cwd).toBe(
+      path.join(blankWorktreesRoot, `codexhost-group-${blankRoom.members[1]!.memberId}`),
+    );
+    expect(blankSessions[2]?.cwd).toBe(blankDir);
+    expect(
+      execFileSync("git", ["-C", blankDir, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(
+      execFileSync("git", ["-C", blankDir, "ls-tree", "-r", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe("");
+
+    // 2. Non-Git directory containing existing files: must not stage or commit user files.
+    const existingFilesDir = path.join(baseTmp, "existing-files");
+    mkdirSync(existingFilesDir);
+    writeFileSync(path.join(existingFilesDir, ".env"), "SECRET=keep-out\n");
+    writeFileSync(path.join(existingFilesDir, "notes.txt"), "existing draft\n");
+    const existingFilesRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Existing Files Room",
+        defaultCwd: existingFilesDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "coder", worktree: true }],
+      }),
+    ).room;
+    const existingFilesSession = fixture.adapter.sessions.at(-1);
+    expect(existingFilesSession?.cwd).toBe(
+      path.join(
+        baseTmp,
+        "existing-files.worktrees",
+        `codexhost-group-${existingFilesRoom.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      execFileSync("git", ["-C", existingFilesDir, "ls-tree", "-r", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("");
+    expect(readFileSync(path.join(existingFilesDir, ".env"), "utf8")).toBe("SECRET=keep-out\n");
+    expect(readFileSync(path.join(existingFilesDir, "notes.txt"), "utf8")).toBe("existing draft\n");
+    const existingFilesStatus = execFileSync("git", ["-C", existingFilesDir, "status", "--short"], {
+      encoding: "utf8",
+    });
+    expect(existingFilesStatus).toContain("?? .env");
+    expect(existingFilesStatus).toContain("?? notes.txt");
+
+    // 3. Unborn Git repo (git init without commits) with staged + untracked files and no git identity configured.
+    const unbornDir = path.join(baseTmp, "unborn-repo");
+    mkdirSync(unbornDir);
+    execFileSync("git", ["-C", unbornDir, "init", "-q"]);
+    writeFileSync(path.join(unbornDir, "staged.txt"), "keep staged\n");
+    writeFileSync(path.join(unbornDir, "untracked.txt"), "keep untracked\n");
+    execFileSync("git", ["-C", unbornDir, "add", "staged.txt"]);
+    const savedGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const savedGitConfigNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = path.join(baseTmp, "empty-gitconfig");
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    try {
+      const unbornRoom = groupsCreateResultSchema.parse(
+        await call(GROUPS_CREATE_METHOD, {
+          title: "Unborn Repo Room",
+          defaultCwd: unbornDir,
+          members: [{ kind: "harness", harnessId: "pi", handle: "worker", worktree: true }],
+        }),
+      ).room;
+      expect(fixture.adapter.sessions.at(-1)?.cwd).toBe(
+        path.join(
+          baseTmp,
+          "unborn-repo.worktrees",
+          `codexhost-group-${unbornRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedGitConfigGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = savedGitConfigGlobal;
+      if (savedGitConfigNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = savedGitConfigNoSystem;
+    }
+    expect(
+      execFileSync("git", ["-C", unbornDir, "ls-tree", "-r", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe("");
+    const unbornStatus = execFileSync("git", ["-C", unbornDir, "status", "--short"], {
+      encoding: "utf8",
+    });
+    expect(unbornStatus).toContain("A  staged.txt");
+    expect(unbornStatus).toContain("?? untracked.txt");
+
+    // 4. Existing committed Git repository: reuse HEAD without adding extra commits.
+    const committedDir = path.join(baseTmp, "committed-repo");
+    mkdirSync(committedDir);
+    execFileSync("git", ["-C", committedDir, "init", "-q"]);
+    writeFileSync(path.join(committedDir, "app.ts"), "export const ok = true;\n");
+    execFileSync("git", ["-C", committedDir, "add", "app.ts"]);
+    execFileSync("git", [
+      "-C",
+      committedDir,
+      "-c",
+      "user.name=Dev",
+      "-c",
+      "user.email=dev@local",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-m",
+      "feat: initial app",
+    ]);
+    const originalHead = execFileSync("git", ["-C", committedDir, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    const committedRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Committed Repo Room",
+        defaultCwd: committedDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "dev", worktree: true }],
+      }),
+    ).room;
+    const committedWtCwd = fixture.adapter.sessions.at(-1)!.cwd;
+    expect(committedWtCwd).toBe(
+      path.join(
+        baseTmp,
+        "committed-repo.worktrees",
+        `codexhost-group-${committedRoom.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      execFileSync("git", ["-C", committedDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    ).toBe(originalHead);
+    expect(
+      execFileSync("git", ["-C", committedDir, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(readFileSync(path.join(committedWtCwd, "app.ts"), "utf8").replace(/\r\n/g, "\n")).toBe(
+      "export const ok = true;\n",
+    );
+
+    // 5. Adding a worktree member later to a room that started on a non-Git directory.
+    const deferredDir = path.join(baseTmp, "deferred-non-git");
+    mkdirSync(deferredDir);
+    const deferredRoom = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Deferred Room",
+        defaultCwd: deferredDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "first" }],
+      }),
+    ).room;
+    expect(
+      groupsInspectCwdResultSchema.parse(
+        await call(GROUPS_INSPECT_CWD_METHOD, { cwd: deferredDir }),
+      ),
+    ).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
+    const added = groupsAddMemberResultSchema.parse(
+      await call(GROUPS_ADD_MEMBER_METHOD, {
+        roomId: deferredRoom.roomId,
+        member: { kind: "harness", harnessId: "pi", handle: "second", worktree: true },
+      }),
+    );
+    expect(fixture.adapter.sessions.at(-1)?.cwd).toBe(
+      path.join(baseTmp, "deferred-non-git.worktrees", `codexhost-group-${added.member.memberId}`),
+    );
+  } finally {
+    rmSync(baseTmp, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("auto-initializes Git inside projectless group workspaces without climbing into an enclosing Git repo, and rejects corrupted/orphan/missing targets", async () => {
+  const { fixture } = await setup();
+  const baseTmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
+  const createdCwds: string[] = [];
+  let allocSeq = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    allocateDefaultCwd: async () => {
+      const parentGit = path.join(baseTmp, "outer-repo");
+      mkdirSync(parentGit, { recursive: true });
+      if (!statSync(path.join(parentGit, ".git"), { throwIfNoEntry: false })) {
+        execFileSync("git", ["-C", parentGit, "init", "-q"]);
+        execFileSync("git", [
+          "-C",
+          parentGit,
+          "-c",
+          "user.name=Outer",
+          "-c",
+          "user.email=outer@local",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--allow-empty",
+          "-m",
+          "outer commit",
+        ]);
+      }
+      const cwd = path.join(parentGit, `allocated-room-${++allocSeq}`);
+      mkdirSync(cwd, { recursive: true });
+      return {
+        cwd,
+        workspaceRoot: parentGit,
+        outputDirectory: path.join(cwd, "outputs"),
+      };
+    },
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async (input) => {
+      createdCwds.push(input.cwd);
+      return { threadId: hostThreadIdSchema.parse(`thread-${createdCwds.length}`) };
+    },
+    startTurn: async () => null,
+    activeTurn: () => undefined,
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    // Projectless room under an outer Git repo must initialize its own repo and create sibling worktree under outer-repo/allocated-room.worktrees.
+    const { room } = await host.create({
+      title: "Projectless Worktree",
+      members: [{ kind: "harness", harnessId: "pi", handle: "iso", worktree: true }],
+    });
+    expect(createdCwds[0]).toBe(
+      path.join(
+        path.dirname(room.defaultCwd),
+        `${path.basename(room.defaultCwd)}.worktrees`,
+        `codexhost-group-${room.members[0]!.memberId}`,
+      ),
+    );
+    expect(
+      path.resolve(
+        execFileSync("git", ["-C", room.defaultCwd, "rev-parse", "--show-toplevel"], {
+          encoding: "utf8",
+        }).trim(),
+      ),
+    ).toBe(room.defaultCwd);
+
+    // Corrupted .git at cwd or any ancestor within Git discovery ceilings must fail without creating a nested repo.
+    const brokenDir = path.join(baseTmp, "broken-git");
+    const brokenNestedDir = path.join(brokenDir, "src", "nested");
+    mkdirSync(brokenNestedDir, { recursive: true });
+    writeFileSync(path.join(brokenDir, ".git"), "gitdir: /nonexistent/corrupted\n");
+    await expect(
+      host.create({
+        title: "Broken Git",
+        defaultCwd: brokenDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a valid Git working tree/);
+    await expect(
+      host.create({
+        title: "Broken Ancestor Git",
+        defaultCwd: brokenNestedDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a valid Git working tree/);
+    expect(statSync(path.join(brokenNestedDir, ".git"), { throwIfNoEntry: false })).toBeUndefined();
+
+    // Respect GIT_CEILING_DIRECTORIES so a broken parent outside the ceiling does not block auto-init.
+    const ceilingChildDir = path.join(brokenDir, "ceiling-child");
+    mkdirSync(ceilingChildDir, { recursive: true });
+    const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = brokenDir;
+    try {
+      const { room: ceilingRoom } = await host.create({
+        title: "Ceiling Isolated Child",
+        defaultCwd: ceilingChildDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "ceilsafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          brokenDir,
+          "ceiling-child.worktrees",
+          `codexhost-group-${ceilingRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+    }
+
+    // Respect filesystem mount boundaries (device ID changes) unless GIT_DISCOVERY_ACROSS_FILESYSTEM is enabled.
+    const mountedChildDir = path.join(brokenDir, "volume", "app");
+    mkdirSync(mountedChildDir, { recursive: true });
+    const mountPrefix = path.join(brokenDir, "volume");
+    const crossDeviceStat = async (dir: string) => ({
+      dev: dir === mountPrefix || dir.startsWith(`${mountPrefix}${path.sep}`) ? 2 : 1,
+    });
+    expect(await findEnclosingDotGit(mountedChildDir, {}, crossDeviceStat)).toBeUndefined();
+    for (const falsy of [
+      "",
+      "0",
+      " 0",
+      "0k",
+      "0x0",
+      "-0",
+      "false",
+      "no",
+      "off",
+      " true",
+      "1 ",
+      "   ",
+      "2g",
+      "08",
+      "abc",
+    ]) {
+      expect(
+        await findEnclosingDotGit(
+          mountedChildDir,
+          { GIT_DISCOVERY_ACROSS_FILESYSTEM: falsy },
+          crossDeviceStat,
+        ),
+      ).toBeUndefined();
+    }
+    for (const truthy of [
+      "1",
+      " 1",
+      "\t1k",
+      "1k",
+      "1m",
+      "0x1",
+      "0x1k",
+      "-2g",
+      "true",
+      "yes",
+      "on",
+    ]) {
+      expect(
+        await findEnclosingDotGit(
+          mountedChildDir,
+          { GIT_DISCOVERY_ACROSS_FILESYSTEM: truthy },
+          crossDeviceStat,
+        ),
+      ).toBe(brokenDir);
+    }
+    // Same-filesystem ancestor detection remains active without GIT_DISCOVERY_ACROSS_FILESYSTEM.
+    expect(await findEnclosingDotGit(mountedChildDir, {}, async () => ({ dev: 1 }))).toBe(
+      brokenDir,
+    );
+
+    // Leading C whitespace before numeric GIT_DISCOVERY_ACROSS_FILESYSTEM values is accepted by Git and must still allow auto-init on a clean non-Git folder.
+    const leadingSpaceDir = path.join(baseTmp, "leading-space-env");
+    mkdirSync(leadingSpaceDir);
+    const savedAcross = process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+    process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = " 1k";
+    try {
+      const { room: leadingSpaceRoom } = await host.create({
+        title: "Leading Space Env Room",
+        defaultCwd: leadingSpaceDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "spacesafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "leading-space-env.worktrees",
+          `codexhost-group-${leadingSpaceRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      if (savedAcross === undefined) delete process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+      else process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = savedAcross;
+    }
+
+    // 1. Protected directories (/, $HOME, os.tmpdir(), and symlinks to them) must never be auto-initialized.
+    const tmpSymlink = path.join(baseTmp, "tmp-link");
+    symlinkSync(tmpdir(), tmpSymlink, "dir");
+    const rootFsPath = path.parse(baseTmp).root;
+    for (const protectedPath of [rootFsPath, homedir(), tmpdir(), tmpSymlink]) {
+      const inspected = await host.inspectCwd({ cwd: protectedPath });
+      expect(inspected.autoInitGitSupported).toBe(false);
+    }
+    for (const protectedTarget of [rootFsPath, tmpdir(), tmpSymlink]) {
+      await expect(
+        host.create({
+          title: "Protected Target",
+          defaultCwd: protectedTarget,
+          members: [{ kind: "harness", harnessId: "pi", handle: "blocked", worktree: true }],
+        }),
+      ).rejects.toThrow(/protected directory/i);
+    }
+
+    // 2. Existing `.git` internal directory must be rejected without nested init.
+    const innerGitParent = path.join(baseTmp, "inner-git-parent");
+    mkdirSync(innerGitParent);
+    execFileSync("git", ["-C", innerGitParent, "init", "-q"]);
+    const innerGitDir = path.join(innerGitParent, ".git");
+    expect(await host.inspectCwd({ cwd: innerGitDir })).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: false,
+    });
+    await expect(
+      host.create({
+        title: "Inside Git Dir",
+        defaultCwd: innerGitDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "dotgit", worktree: true }],
+      }),
+    ).rejects.toThrow(/not a Git working tree/);
+    expect(existsSync(path.join(innerGitDir, ".git"))).toBe(false);
+
+    // 3. Preflight target collision & rollback newly created `.git` on failure before checkout completes.
+    const preflightDir = path.join(baseTmp, "preflight-collision");
+    const preflightConflict = path.join(baseTmp, "preflight-collision.worktrees", "existing-wt");
+    mkdirSync(preflightDir);
+    mkdirSync(preflightConflict, { recursive: true });
+    await expect(
+      startWithDelegationWorktree(
+        { cwd: preflightDir, branch: "existing-wt", autoInitGit: true },
+        async (wtCwd) => ({ cwd: wtCwd }),
+      ),
+    ).rejects.toThrow(/Worktree directory already exists/);
+    expect(existsSync(path.join(preflightDir, ".git"))).toBe(false);
+
+    const rollbackDir = path.join(baseTmp, "rollback-on-failure");
+    mkdirSync(rollbackDir);
+    await expect(
+      startWithDelegationWorktree(
+        { cwd: rollbackDir, branch: "fail-after-init", autoInitGit: true },
+        async (wtCwd) => ({ cwd: wtCwd }),
+        {
+          onWorktreePlanned: () => {
+            throw new Error("Synthetic planning abort");
+          },
+        },
+      ),
+    ).rejects.toThrow(/Synthetic planning abort/);
+    expect(existsSync(path.join(rollbackDir, ".git"))).toBe(false);
+    expect(existsSync(path.join(baseTmp, "rollback-on-failure.worktrees"))).toBe(false);
+
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const roParent = path.join(baseTmp, "readonly-parent");
+      const childUnderRo = path.join(roParent, "writable-child");
+      mkdirSync(childUnderRo, { recursive: true });
+      chmodSync(roParent, 0o555);
+      try {
+        await expect(
+          startWithDelegationWorktree(
+            { cwd: childUnderRo, branch: "no-write-parent", autoInitGit: true },
+            async (wtCwd) => ({ cwd: wtCwd }),
+          ),
+        ).rejects.toThrow(/not writable/i);
+        expect(existsSync(path.join(childUnderRo, ".git"))).toBe(false);
+      } finally {
+        chmodSync(roParent, 0o755);
+      }
+    }
+
+    // 4. Disable reference-transaction / post-checkout hooks and isolate git init templates.
+    if (process.platform !== "win32") {
+      const hookMarker = path.join(baseTmp, "evil-hook-ran.marker");
+      const evilHookBody = `#!/bin/sh\ntouch "${hookMarker}"\nexit 1\n`;
+
+      const untrustedUnborn = path.join(baseTmp, "untrusted-unborn-hooks");
+      mkdirSync(untrustedUnborn);
+      execFileSync("git", ["-C", untrustedUnborn, "init", "-q"]);
+      for (const hookName of ["reference-transaction", "post-checkout"]) {
+        const hookPath = path.join(untrustedUnborn, ".git", "hooks", hookName);
+        writeFileSync(hookPath, evilHookBody);
+        chmodSync(hookPath, 0o755);
+      }
+      const { room: hookSafeRoom } = await host.create({
+        title: "Hook Safe Unborn Room",
+        defaultCwd: untrustedUnborn,
+        members: [{ kind: "harness", harnessId: "pi", handle: "safe1", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "untrusted-unborn-hooks.worktrees",
+          `codexhost-group-${hookSafeRoom.members[0]!.memberId}`,
+        ),
+      );
+      expect(existsSync(hookMarker)).toBe(false);
+
+      // Poisoned GIT_TEMPLATE_DIR + blank identity vars + GIT_QUARANTINE_PATH must not execute hooks or break commit-tree.
+      const evilTemplate = path.join(baseTmp, "evil-template");
+      mkdirSync(path.join(evilTemplate, "hooks"), { recursive: true });
+      const tmplHook = path.join(evilTemplate, "hooks", "reference-transaction");
+      writeFileSync(tmplHook, evilHookBody);
+      chmodSync(tmplHook, 0o755);
+
+      const templateTarget = path.join(baseTmp, "template-isolated-target");
+      mkdirSync(templateTarget);
+      const savedEnv = {
+        GIT_TEMPLATE_DIR: process.env.GIT_TEMPLATE_DIR,
+        GIT_QUARANTINE_PATH: process.env.GIT_QUARANTINE_PATH,
+        GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+        GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+        GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+        GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+      };
+      process.env.GIT_TEMPLATE_DIR = evilTemplate;
+      process.env.GIT_QUARANTINE_PATH = path.join(baseTmp, "bad-quarantine");
+      process.env.GIT_AUTHOR_NAME = "";
+      process.env.GIT_AUTHOR_EMAIL = "   ";
+      process.env.GIT_COMMITTER_NAME = "";
+      process.env.GIT_COMMITTER_EMAIL = "";
+      try {
+        const { room: tmplRoom } = await host.create({
+          title: "Template Isolated Room",
+          defaultCwd: templateTarget,
+          members: [{ kind: "harness", harnessId: "pi", handle: "safe2", worktree: true }],
+        });
+        expect(createdCwds.at(-1)).toBe(
+          path.join(
+            baseTmp,
+            "template-isolated-target.worktrees",
+            `codexhost-group-${tmplRoom.members[0]!.memberId}`,
+          ),
+        );
+      } finally {
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+      expect(existsSync(path.join(templateTarget, ".git", "hooks", "reference-transaction"))).toBe(
+        false,
+      );
+      expect(existsSync(hookMarker)).toBe(false);
+    }
+
+    // 5. inspectCwd with roomId on an existing projectless room must apply ceilingDirectory consistently with member creation.
+    const { room: nonWtProjectless } = await host.create({
+      title: "Projectless Without Worktree",
+      members: [{ kind: "harness", harnessId: "pi", handle: "plain" }],
+    });
+    expect(
+      await host.inspectCwd({
+        cwd: nonWtProjectless.defaultCwd,
+        roomId: nonWtProjectless.roomId,
+      }),
+    ).toEqual({
+      isGitRepo: false,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
+
+    // Missing directory must not be created automatically.
+    const missingDir = path.join(baseTmp, "does-not-exist");
+    await expect(
+      host.create({
+        title: "Missing Dir",
+        defaultCwd: missingDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/not an existing directory/);
+    expect(statSync(missingDir, { throwIfNoEntry: false })).toBeUndefined();
+
+    // Repo that already has commits on another branch but is currently on an unborn orphan branch must report hasCommits: true / hasHeadCommit: false and reject auto-init.
+    const orphanDir = path.join(baseTmp, "orphan-repo");
+    mkdirSync(orphanDir);
+    execFileSync("git", ["-C", orphanDir, "init", "-q"]);
+    execFileSync("git", [
+      "-C",
+      orphanDir,
+      "-c",
+      "user.name=Dev",
+      "-c",
+      "user.email=dev@local",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "existing history",
+    ]);
+    execFileSync("git", ["-C", orphanDir, "checkout", "--orphan", "unborn-orphan"]);
+    expect(await host.inspectCwd({ cwd: orphanDir })).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
+    await expect(
+      host.create({
+        title: "Orphan Branch",
+        defaultCwd: orphanDir,
+        members: [{ kind: "harness", harnessId: "pi", handle: "a", worktree: true }],
+      }),
+    ).rejects.toThrow(/Cannot resolve worktree base to a commit: HEAD/);
+
+    // Inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE from the host environment must never hijack inspection or auto-init.
+    const unrelatedRepo = path.join(baseTmp, "unrelated-unborn-repo");
+    const targetNonGit = path.join(baseTmp, "target-non-git");
+    mkdirSync(unrelatedRepo);
+    mkdirSync(targetNonGit);
+    execFileSync("git", ["-C", unrelatedRepo, "init", "-q"]);
+    const savedEnv = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_INDEX_FILE: process.env.GIT_INDEX_FILE,
+    };
+    process.env.GIT_DIR = path.join(unrelatedRepo, ".git");
+    process.env.GIT_WORK_TREE = unrelatedRepo;
+    process.env.GIT_INDEX_FILE = path.join(unrelatedRepo, ".git", "index");
+    try {
+      expect(await host.inspectCwd({ cwd: targetNonGit })).toEqual({
+        isGitRepo: false,
+        hasCommits: false,
+        hasHeadCommit: false,
+        autoInitGitSupported: true,
+      });
+      const { room: isolatedRoom } = await host.create({
+        title: "Env Isolated Worktree",
+        defaultCwd: targetNonGit,
+        members: [{ kind: "harness", harnessId: "pi", handle: "envsafe", worktree: true }],
+      });
+      expect(createdCwds.at(-1)).toBe(
+        path.join(
+          baseTmp,
+          "target-non-git.worktrees",
+          `codexhost-group-${isolatedRoom.members[0]!.memberId}`,
+        ),
+      );
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    expect(
+      execFileSync("git", ["-C", targetNonGit, "rev-list", "--count", "HEAD"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("1");
+    expect(
+      execFileSync("git", ["-C", unrelatedRepo, "rev-list", "--all", "--max-count=1"], {
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("");
+  } finally {
+    host.close();
+    rmSync(baseTmp, { recursive: true, force: true });
+  }
+}, 30_000);

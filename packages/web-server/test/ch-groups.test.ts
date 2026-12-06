@@ -15,6 +15,7 @@ import {
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
@@ -93,6 +94,7 @@ const ALL_GROUP_METHODS = [
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -121,6 +123,12 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     [GROUPS_ADD_MEMBER_METHOD]: { room: ROOM, member: MEMBER },
     [GROUPS_UPDATE_MEMBER_METHOD]: { room: ROOM, member: { ...MEMBER, status: "muted" } },
     [GROUPS_REMOVE_MEMBER_METHOD]: { room: ROOM },
+    [GROUPS_REBIND_MEMBER_METHOD]: {
+      room: { ...ROOM, members: [{ ...MEMBER, threadId: "thread-2" }] },
+      member: { ...MEMBER, threadId: "thread-2" },
+      previousThreadId: "thread-1",
+      awakened: false,
+    },
     [GROUPS_POST_MESSAGE_METHOD]: {
       room: ROOM,
       message: MESSAGE,
@@ -139,7 +147,12 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       content: "# Decisions\nUpdated.",
       updatedAt: TIMESTAMP,
     },
-    [GROUPS_INSPECT_CWD_METHOD]: { isGitRepo: true },
+    [GROUPS_INSPECT_CWD_METHOD]: {
+      isGitRepo: true,
+      hasCommits: false,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    },
   };
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -198,6 +211,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       writes: true,
     },
     {
+      method: GROUPS_REBIND_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "thread-2" },
+      writes: true,
+    },
+    {
       method: GROUPS_POST_MESSAGE_METHOD,
       args: { roomId: ROOM_ID, content: "@reviewer please inspect", targetMemberIds: [MEMBER_ID] },
       writes: true,
@@ -219,7 +237,7 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     },
     {
       method: GROUPS_INSPECT_CWD_METHOD,
-      args: { cwd: "/tmp/project" },
+      args: { cwd: "/tmp/project", roomId: ROOM_ID },
       writes: false,
     },
   ];
@@ -286,6 +304,10 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
       args: { roomId: ROOM_ID, memberId: MEMBER_ID, status: "unknown" },
     },
     { method: GROUPS_REMOVE_MEMBER_METHOD, args: { roomId: ROOM_ID, memberId: "bad-id" } },
+    {
+      method: GROUPS_REBIND_MEMBER_METHOD,
+      args: { roomId: ROOM_ID, memberId: MEMBER_ID, threadId: "   " },
+    },
     { method: GROUPS_POST_MESSAGE_METHOD, args: { roomId: ROOM_ID, content: "   " } },
     { method: GROUPS_READ_MESSAGES_METHOD, args: { roomId: ROOM_ID, limit: 0 } },
     { method: GROUPS_READ_MEMORY_METHOD, args: { roomId: "bad-room" } },
@@ -1067,5 +1089,84 @@ it("times out a hanging remote peer within the server list budget and returns he
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(hangingRpcAborted, true);
 
+  groups.close();
+});
+
+it("blocks leaderMemberId updates to legacy remote peers without leaderMode capability and forwards when supported", async () => {
+  const LEGACY_HOST_ID = "peer-legacy-leader";
+  const MODERN_HOST_ID = "peer-modern-leader";
+  const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888888";
+  const legacyForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyForwarded.push({ method, params });
+        return { room: { ...ROOM, roomId: REMOTE_ROOM_ID } } as T;
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST_ID,
+    displayName: "modern",
+    state: "connected",
+    online: true,
+    leaderMode: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        modernForwarded.push({ method, params });
+        return {
+          room: { ...ROOM, roomId: REMOTE_ROOM_ID, leaderMemberId: MEMBER_ID },
+        } as T;
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (hostId) =>
+        hostId === LEGACY_HOST_ID ? legacyPeer : hostId === MODERN_HOST_ID ? modernPeer : undefined,
+    },
+  );
+  groups.register(rpc);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID),
+      leaderMemberId: MEMBER_ID,
+    },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(legacyForwarded.length, 0);
+
+  const allowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID),
+      leaderMemberId: MEMBER_ID,
+    },
+  });
+  assert.equal(allowed.ok, true, allowed.ok ? undefined : allowed.error.message);
+  if (allowed.ok) {
+    const { room } = allowed.value as { room: GroupRoom };
+    assert.equal(room.leaderMemberId, MEMBER_ID);
+    assert.equal(room.remote?.leaderMode, true);
+  }
+  assert.equal(modernForwarded.length, 1);
   groups.close();
 });

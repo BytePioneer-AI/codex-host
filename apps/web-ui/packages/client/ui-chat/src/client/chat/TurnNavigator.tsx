@@ -122,9 +122,9 @@ function TurnNavigatorRail(
   const [previewTurn, setPreviewTurn] = useState<number | null>(null);
   const [focusedTurn, setFocusedTurn] = useState<number | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
-  const [hasGutter, setHasGutter] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const slotRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     button: HTMLButtonElement;
@@ -148,14 +148,22 @@ function TurnNavigatorRail(
   // collapsed sidebar can leave enough room even in a relatively narrow window.
   useLayoutEffect(() => {
     const slot = slotRef.current;
+    const nav = navRef.current;
+    if (!nav) return;
     const column = slot?.parentElement?.querySelector<HTMLElement>("[data-chat-flow]");
     const scroller =
       slot?.closest<HTMLElement>("[data-conversation-scroll]") ?? slot?.parentElement;
-    if (!column || !scroller) return;
+    if (!column || !scroller) {
+      nav.toggleAttribute("hidden", true);
+      return;
+    }
     const measure = () => {
       const bounds = scroller.getBoundingClientRect();
       const scale = scroller.offsetWidth > 0 ? bounds.width / scroller.offsetWidth : 1;
-      setHasGutter((column.getBoundingClientRect().left - bounds.left) / (scale || 1) >= 48);
+      const fits = (column.getBoundingClientRect().left - bounds.left) / (scale || 1) >= 48;
+      if (nav.hasAttribute("hidden") === fits) {
+        nav.toggleAttribute("hidden", !fits);
+      }
     };
     const observer = new ResizeObserver(measure);
     observer.observe(column);
@@ -411,8 +419,8 @@ function TurnNavigatorRail(
   return (
     <div ref={slotRef} className={css.slot}>
       <nav
+        ref={navRef}
         className={css.frame}
-        hidden={!hasGutter}
         data-turn-navigation=""
         data-previewing={previewIndex !== undefined || undefined}
         data-scrubbing={scrubbing || undefined}

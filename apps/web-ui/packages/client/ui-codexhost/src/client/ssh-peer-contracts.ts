@@ -74,6 +74,25 @@ export function isSshCodexhostInstallRequired(errorCode: string | undefined): bo
   return isSshCodexhostMissingCode(errorCode) || isSshCodexhostOutdatedCode(errorCode);
 }
 
+export const DEFAULT_SSH_USER = "root";
+
+/**
+ * Resolve the effective SSH username from the form input and any `user@host` prefix
+ * parsed out of the host field. A `user@host` prefix overrides an empty or untouched
+ * default (`root`) input; clearing the input leaves `user` omitted so OpenSSH falls
+ * back to `~/.ssh/config` or the local system user.
+ */
+export function resolveSshUser(
+  inputUser: string,
+  parsedUser: string | undefined,
+): string | undefined {
+  const trimmed = inputUser.trim();
+  if (parsedUser !== undefined && (trimmed === "" || trimmed === DEFAULT_SSH_USER)) {
+    return parsedUser;
+  }
+  return trimmed || undefined;
+}
+
 /**
  * Parse a user-entered SSH destination such as `user@host`, `user@host:2222`,
  * `host:2222`, or `user@[2001:db8::1]:2222`.

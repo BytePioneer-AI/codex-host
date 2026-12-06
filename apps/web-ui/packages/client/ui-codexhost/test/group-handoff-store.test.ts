@@ -1,0 +1,245 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GroupRoom } from "@codexhost/shared-contracts";
+import { groupsApi } from "../src/client/groups/api.ts";
+import { GroupStore } from "../src/client/groups/store.ts";
+
+function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
+  return {
+    roomId: "room-1",
+    title: "Demo Squad",
+    defaultCwd: "/workspace/demo",
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 5,
+    rosterVersion: 2,
+    humanEpoch: 1,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-06-01T10:00:00.000Z",
+    updatedAt: "2026-06-01T10:05:00.000Z",
+    lastSeq: 3,
+    memoryVersion: 0,
+    members: [
+      {
+        memberId: "member-1",
+        threadId: "thread-old",
+        handle: "worker",
+        displayName: "Worker",
+        harnessId: "workbuddy",
+        status: "active",
+        showInSidebar: false,
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 3,
+        lastRosterVersion: 2,
+        lastMemoryVersion: 0,
+        createdAt: "2026-06-01T10:00:00.000Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function createStore(): GroupStore {
+  return new GroupStore({
+    selectGroupPanel: () => {},
+    closeGroupPanelIfActive: () => {},
+    openNativeThread: () => {},
+    isGroupPanelActive: () => true,
+    markMemberSessionsRead: () => {},
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("GroupStore handoff state protection", () => {
+  it("prevents pre-handoff in-flight loadRoom and refreshRooms responses from reverting the rebound Thread", async () => {
+    const preHandoffRoom = makeRoom();
+    const postHandoffRoom = makeRoom({
+      rosterVersion: 3,
+      updatedAt: "2026-06-01T10:06:00.000Z",
+      members: [
+        {
+          ...preHandoffRoom.members[0]!,
+          threadId: "thread-new",
+          harnessId: "claude-code",
+        },
+      ],
+    });
+
+    let resolveInitialGet!: (value: {
+      room: GroupRoom | null;
+      messages: [];
+      hasMore: false;
+    }) => void;
+    let getCalls = 0;
+    vi.spyOn(groupsApi, "get").mockImplementation(() => {
+      getCalls++;
+      if (getCalls === 1) {
+        return new Promise((resolve) => {
+          resolveInitialGet = resolve;
+        });
+      }
+      return Promise.resolve({ room: postHandoffRoom, messages: [], hasMore: false });
+    });
+
+    let resolveInitialList!: (value: { rooms: GroupRoom[] }) => void;
+    let listCalls = 0;
+    vi.spyOn(groupsApi, "list").mockImplementation(() => {
+      listCalls++;
+      if (listCalls === 1) {
+        return new Promise((resolve) => {
+          resolveInitialList = resolve;
+        });
+      }
+      return Promise.resolve({ rooms: [postHandoffRoom] });
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [preHandoffRoom];
+      draft.listStatus = "ready";
+      draft.activeRoomId = preHandoffRoom.roomId;
+      draft.returnToGroupRoomId = preHandoffRoom.roomId;
+      draft.returnToGroupThreadId = "thread-old";
+    });
+
+    // Start in-flight loadRoom and refreshRooms BEFORE handoff completes.
+    const staleRoomLoad = store.loadRoom(preHandoffRoom.roomId);
+    const staleListRefresh = store.refreshRooms();
+
+    // Handoff completes locally and bumps rosterVersion + epochs.
+    store.handleThreadHandoff(
+      "thread-old",
+      "thread-new",
+      [
+        {
+          roomId: preHandoffRoom.roomId,
+          roomTitle: preHandoffRoom.title,
+          memberId: "member-1",
+          displayName: "Worker",
+        },
+      ],
+      "claude-code",
+    );
+
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.store.getSnapshot().rooms[0]?.rosterVersion).toBe(3);
+    expect(store.store.getSnapshot().returnToGroupThreadId).toBe("thread-new");
+
+    // Now the stale pre-handoff responses arrive out of order.
+    resolveInitialGet({ room: preHandoffRoom, messages: [], hasMore: false });
+    resolveInitialList({ rooms: [preHandoffRoom] });
+    await Promise.all([staleRoomLoad, staleListRefresh]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Member binding must NEVER have reverted to thread-old, and follow-up refreshes settled cleanly.
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.harnessId).toBe("claude-code");
+    expect(getCalls).toBeGreaterThanOrEqual(2);
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("distinguishes loading/error list states from confirmed empty group memberships", () => {
+    const store = createStore();
+    expect(store.getGroupBindingsState("thread-old")).toEqual({ status: "loading" });
+
+    store.store.update((draft) => {
+      draft.listStatus = "error";
+      draft.listError = "network offline";
+    });
+    expect(store.getGroupBindingsState("thread-old")).toEqual({
+      status: "error",
+      message: "network offline",
+    });
+
+    store.store.update((draft) => {
+      draft.listStatus = "ready";
+      draft.listError = null;
+      draft.rooms = [makeRoom()];
+    });
+    expect(store.getGroupBindingsState("thread-old")).toEqual({
+      status: "ready",
+      bindings: [
+        {
+          roomId: "room-1",
+          roomTitle: "Demo Squad",
+          memberId: "member-1",
+          displayName: "Worker",
+        },
+      ],
+    });
+    expect(store.getGroupBindingsState("thread-unrelated")).toEqual({
+      status: "ready",
+      bindings: [],
+    });
+  });
+
+  it("preserves failedHostIds alongside newer rebound seats when stale list responses finish after handoff", async () => {
+    const preHandoffRoom = makeRoom();
+    const postHandoffRoom = makeRoom({
+      rosterVersion: 3,
+      updatedAt: "2026-06-01T10:06:00.000Z",
+      members: [
+        {
+          ...preHandoffRoom.members[0]!,
+          threadId: "thread-new",
+          harnessId: "claude-code",
+        },
+      ],
+    });
+
+    let resolveStaleList!: (value: { rooms: GroupRoom[]; failedHostIds?: string[] }) => void;
+    let resolveFollowUpList!: (value: { rooms: GroupRoom[]; failedHostIds?: string[] }) => void;
+    let listCalls = 0;
+    vi.spyOn(groupsApi, "list").mockImplementation(() => {
+      listCalls++;
+      if (listCalls === 1) {
+        return new Promise((resolve) => {
+          resolveStaleList = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveFollowUpList = resolve;
+      });
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [preHandoffRoom];
+      draft.listStatus = "ready";
+    });
+
+    const staleListRefresh = store.refreshRooms();
+    store.handleThreadHandoff(
+      "thread-old",
+      "thread-new",
+      [
+        {
+          roomId: preHandoffRoom.roomId,
+          roomTitle: preHandoffRoom.title,
+          memberId: "member-1",
+          displayName: "Worker",
+        },
+      ],
+      "claude-code",
+    );
+
+    // Stale list response arrives with failedHostIds: replaceRoomsPreservingNewer must keep the
+    // rebound seat AND propagate failedHostIds to both store and sidebarStatus.
+    resolveStaleList({ rooms: [preHandoffRoom], failedHostIds: ["remote-1"] });
+    await staleListRefresh;
+
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.store.getSnapshot().failedHostIds).toEqual(["remote-1"]);
+    expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual(["remote-1"]);
+
+    // Follow-up refresh settles cleanly once remote-1 recovers.
+    await vi.waitFor(() => expect(listCalls).toBe(2));
+    resolveFollowUpList({ rooms: [postHandoffRoom], failedHostIds: [] });
+    await vi.waitFor(() => expect(store.store.getSnapshot().failedHostIds).toEqual([]));
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
+    expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual([]);
+  });
+});

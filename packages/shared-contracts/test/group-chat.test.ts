@@ -310,6 +310,67 @@ describe("Group Chat contracts", () => {
     expect(
       contracts.groupsCreateParamsSchema.safeParse({ defaultCwd: "   ", members: [] }).success,
     ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.parse({
+        members: [harnessInput, existingInput],
+        leaderMemberIndex: 1,
+      }),
+    ).toEqual({
+      members: [harnessInput, existingInput],
+      leaderMemberIndex: 1,
+    });
+    for (const badIndex of [-1, 1, 2]) {
+      expect(
+        contracts.groupsCreateParamsSchema.safeParse({
+          members: [harnessInput],
+          leaderMemberIndex: badIndex,
+        }).success,
+      ).toBe(false);
+    }
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: memberId })).toEqual({
+      roomId,
+      leaderMemberId: memberId,
+    });
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: null })).toEqual({
+      roomId,
+      leaderMemberId: null,
+    });
+    expect(contracts.groupRoomSchema.parse({ ...room, leaderMemberId: memberId })).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+    });
+    expect(
+      contracts.groupRoomSchema.parse({
+        ...room,
+        leaderMemberId: memberId,
+        unmentionedMemberId: memberId,
+        leaderSyncedDefaultMember: true,
+      }),
+    ).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+      unmentionedMemberId: memberId,
+      leaderSyncedDefaultMember: true,
+    });
+  });
+
+  it("supports optional hasCommits, hasHeadCommit, and autoInitGitSupported fields in cwd/inspect results", () => {
+    expect(contracts.groupsInspectCwdResultSchema.parse({ isGitRepo: false })).toEqual({
+      isGitRepo: false,
+    });
+    expect(
+      contracts.groupsInspectCwdResultSchema.parse({
+        isGitRepo: true,
+        hasCommits: true,
+        hasHeadCommit: false,
+        autoInitGitSupported: true,
+      }),
+    ).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
   });
 
   it("encodes 0 and >20 hop limits into v0.34.0-compatible room fields", () => {
@@ -516,6 +577,43 @@ describe("Group Chat contracts", () => {
       contracts.clientChannelEventSchema.safeParse({
         ...event,
         cursor: { ...event.cursor, sequence: -1 },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps thread handoff group-rebind response sub-schemas forward-compatible while keeping params strict", () => {
+    expect(
+      contracts.threadHandoffReboundGroupSchema.parse({
+        roomId,
+        roomTitle: "Review",
+        memberId,
+        displayName: "Reviewer",
+        futureField: "ignored",
+      }),
+    ).toEqual({
+      roomId,
+      roomTitle: "Review",
+      memberId,
+      displayName: "Reviewer",
+    });
+    expect(
+      contracts.threadHandoffGroupRebindFailureSchema.parse({
+        roomId,
+        memberId,
+        message: "save failed",
+        retryAfterMs: 1_000,
+      }),
+    ).toEqual({
+      roomId,
+      memberId,
+      message: "save failed",
+    });
+    expect(
+      contracts.threadHandoffParamsSchema.safeParse({
+        sourceThreadId: "thread-1",
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        unexpectedFlag: true,
       }).success,
     ).toBe(false);
   });

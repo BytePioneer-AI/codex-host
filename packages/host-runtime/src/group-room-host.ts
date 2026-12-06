@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
@@ -32,10 +33,14 @@ import {
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
+  type HarnessId,
   type HostThreadId,
+  type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffGroupRebindFailure,
+  type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
-import { isGitWorkingTree } from "./delegation-worktree.js";
+import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import {
@@ -76,6 +81,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
 interface Wake {
   roomId: string;
   memberId: string;
+  senderMemberId?: string | undefined;
   epoch: number;
   hop: number;
   relayGeneration: number;
@@ -84,6 +90,7 @@ type FinalText = () => string | undefined | Promise<string | undefined>;
 interface Flight {
   wake: Wake;
   bindingGeneration: number;
+  previousDeliveredSeq: number;
   startedAtMs: number;
   turnId?: string;
   early: Map<string, FinalText>;
@@ -93,6 +100,11 @@ interface Flight {
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
+const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
+  const raw = error instanceof Error ? error.message : String(error);
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+};
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
@@ -103,6 +115,7 @@ export class GroupRoomHost {
   readonly #flights = new Map<string, Flight>();
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
+  readonly #handoffPausedThreads = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
   readonly #roomIndexRevisions = new Map<string, number>();
@@ -124,6 +137,7 @@ export class GroupRoomHost {
     this.#closed = true;
     this.#pending.clear();
     this.#flights.clear();
+    this.#handoffPausedThreads.clear();
     this.#relayGenerations.clear();
     this.#memberBindingGenerations.clear();
     this.#roomIndexRevisions.clear();
@@ -555,8 +569,24 @@ export class GroupRoomHost {
     });
   }
 
-  async inspectCwd({ cwd }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return { isGitRepo: await isGitWorkingTree(cwd) };
+  async inspectCwd({ cwd, roomId }: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
+    let ceilingDirectory: string | undefined;
+    if (roomId !== undefined) {
+      const room = await this.options.store.getGroupRoom(roomId);
+      if (room?.projectlessWorkspace && path.resolve(cwd) === path.resolve(room.defaultCwd)) {
+        ceilingDirectory = path.dirname(room.defaultCwd);
+      }
+    }
+    const [inspection, autoInitGitSupported] = await Promise.all([
+      inspectGitWorkingTree(cwd, { ceilingDirectory }),
+      canAutoInitGitDirectory(cwd, { ceilingDirectory }),
+    ]);
+    return {
+      isGitRepo: inspection.isGitRepo,
+      hasCommits: inspection.hasCommits,
+      hasHeadCommit: inspection.hasHeadCommit,
+      autoInitGitSupported,
+    };
   }
 
   async create(input: GroupsCreateParams) {
@@ -585,6 +615,17 @@ export class GroupRoomHost {
       const plan = await planGroupMember(room, inputMember, this.options);
       room.members.push(plan.member);
       plans.push(plan);
+    }
+    if (input.leaderMemberIndex !== undefined) {
+      const leader = room.members[input.leaderMemberIndex];
+      if (!leader) {
+        throw invalid("Leader member index must reference a member in the room");
+      }
+      room.leaderMemberId = leader.memberId;
+      if (room.unmentionedPolicy === "none") {
+        room.unmentionedMemberId = leader.memberId;
+        room.leaderSyncedDefaultMember = true;
+      }
     }
     validateGroupRoster(room);
     if (input.defaultCwd === undefined) {
@@ -635,6 +676,9 @@ export class GroupRoomHost {
   update({ roomId, ...patch }: GroupsUpdateParams) {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
+      const previousLeaderId = room.leaderMemberId;
+      const explicitUnmentionedChange =
+        patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
         if (patch.unmentionedPolicy !== undefined && patch.unmentionedPolicy !== "none") {
           throw invalid('A default member can only be set when unmentionedPolicy is "none"');
@@ -648,14 +692,61 @@ export class GroupRoomHost {
         }
         room.unmentionedPolicy = "none";
         room.unmentionedMemberId = patch.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
       } else if (patch.unmentionedMemberId === null) {
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
         if (patch.unmentionedPolicy !== undefined) room.unmentionedPolicy = patch.unmentionedPolicy;
       } else if (patch.unmentionedPolicy !== undefined) {
         room.unmentionedPolicy = patch.unmentionedPolicy;
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
       }
       if (patch.title !== undefined) room.title = patch.title;
+      if (patch.leaderMemberId !== undefined) {
+        if (patch.leaderMemberId === null) {
+          if (room.leaderMemberId !== undefined) {
+            if (
+              !explicitUnmentionedChange &&
+              room.leaderSyncedDefaultMember === true &&
+              room.unmentionedMemberId === room.leaderMemberId
+            ) {
+              delete room.unmentionedMemberId;
+            }
+            delete room.leaderSyncedDefaultMember;
+            delete room.leaderMemberId;
+            room.rosterVersion++;
+            room.leaderClearedRosterVersion = room.rosterVersion;
+          }
+        } else {
+          const leaderCandidate = room.members.find(
+            (m) => m.memberId === patch.leaderMemberId && m.status !== "removed",
+          );
+          if (!leaderCandidate) {
+            throw invalid("The group leader must be a non-removed room member");
+          }
+          if (leaderCandidate.status === "muted") {
+            throw invalid("A muted member cannot be assigned as the group leader");
+          }
+          if (room.leaderMemberId !== patch.leaderMemberId) {
+            room.leaderMemberId = patch.leaderMemberId;
+            delete room.leaderClearedRosterVersion;
+            room.rosterVersion++;
+          } else {
+            delete room.leaderClearedRosterVersion;
+          }
+          if (!explicitUnmentionedChange && room.unmentionedPolicy === "none") {
+            const canAutoSyncDefault =
+              (previousLeaderId === undefined && room.unmentionedMemberId === undefined) ||
+              (room.leaderSyncedDefaultMember === true &&
+                room.unmentionedMemberId === previousLeaderId);
+            if (canAutoSyncDefault) {
+              room.unmentionedMemberId = patch.leaderMemberId;
+              room.leaderSyncedDefaultMember = true;
+            }
+          }
+        }
+      }
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
       if (patch.maxAgentHops !== undefined) {
@@ -671,7 +762,8 @@ export class GroupRoomHost {
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
-      const maxAgentHops = resolveGroupMaxAgentHops(room);
+      const saved = await this.#save(room);
+      const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (patch.relayPaused === true || patch.allowAgentMentions === false) {
         this.#interruptRelays(roomId);
       } else {
@@ -679,12 +771,13 @@ export class GroupRoomHost {
           roomId,
           (wake) =>
             wake.hop > 0 &&
-            (room.relayPaused ||
-              !room.allowAgentMentions ||
-              (maxAgentHops > 0 && wake.hop > maxAgentHops)),
+            (saved.relayPaused ||
+              !saved.allowAgentMentions ||
+              (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
+              !this.#relayPermittedByLeader(saved, wake)),
         );
       }
-      return { room: await this.#save(room) };
+      return { room: saved };
     });
   }
 
@@ -740,8 +833,24 @@ export class GroupRoomHost {
       Object.assign(member, normalizedPatch);
       if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
+        delete room.leaderSyncedDefaultMember;
+      }
+      let clearedLeader = false;
+      if (member.status === "removed" && room.leaderMemberId === memberId) {
+        if (
+          room.leaderSyncedDefaultMember === true &&
+          room.unmentionedMemberId === room.leaderMemberId
+        ) {
+          delete room.unmentionedMemberId;
+        }
+        delete room.leaderSyncedDefaultMember;
+        delete room.leaderMemberId;
+        clearedLeader = true;
       }
       if (rosterChanged) room.rosterVersion++;
+      if (clearedLeader) {
+        room.leaderClearedRosterVersion = room.rosterVersion;
+      }
       validateGroupRoster(room);
       const saved = await this.#save(room);
       if (!wasRemoved && member.status === "removed") {
@@ -765,6 +874,349 @@ export class GroupRoomHost {
 
   rebindMemberFromCli(input: GroupCliRebindMemberParams): Promise<GroupsRebindMemberResult> {
     return this.#rebind(input);
+  }
+
+  /**
+   * Pause group wake dispatch on `sourceThreadId` while verifying handoff preconditions and
+   * creating the target Thread, returning a release function to invoke in `finally`:
+   * - Prevents a concurrent group Turn from starting and advancing `lastDeliveredSeq` between
+   *   context extraction and seat rebind (queued wakes stay in `#pending` and migrate cleanly).
+   * - Rejects immediately when an explicit `expectedGroupMember` no longer points at
+   *   `sourceThreadId` or when a group Turn is already running on `sourceThreadId`.
+   */
+  async beginGroupHandoffGuard(input: {
+    sourceThreadId: HostThreadId;
+    expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
+    rebindGroupMembers: boolean;
+  }): Promise<() => void> {
+    if (this.#closed) return () => {};
+    let released = false;
+    const pauseSource = input.rebindGroupMembers;
+    if (pauseSource) {
+      if (this.#handoffPausedThreads.has(input.sourceThreadId)) {
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "A group-synced handoff is already in progress for this session. Wait for it to finish or turn off group seat sync.",
+        );
+      }
+      this.#handoffPausedThreads.add(input.sourceThreadId);
+    }
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (!pauseSource) return;
+      this.#handoffPausedThreads.delete(input.sourceThreadId);
+      this.threadIdle(input.sourceThreadId);
+    };
+    try {
+      if (input.expectedGroupMember !== undefined) {
+        const expected = input.expectedGroupMember;
+        await this.#lock(expected.roomId, async () => {
+          const room = await this.options.store.getGroupRoom(expected.roomId);
+          const member = room?.members.find((m) => m.memberId === expected.memberId);
+          if (!room || !member || member.status === "removed") {
+            throw invalid("This group member is no longer active in the group.");
+          }
+          if (member.threadId !== input.sourceThreadId) {
+            throw invalid(
+              "This group member's session changed before handoff started. Refresh and try again.",
+            );
+          }
+          if (
+            input.rebindGroupMembers &&
+            (this.#flights.has(input.sourceThreadId) ||
+              Boolean(this.options.activeTurn(input.sourceThreadId)))
+          ) {
+            throw new DelegationControlError(
+              "THREAD_BUSY",
+              "Cannot hand off this group member while a Turn is still running. Wait for the current reply to finish and try again.",
+            );
+          }
+        });
+        return release;
+      }
+      if (!input.rebindGroupMembers) return release;
+      const hasFlight = this.#flights.has(input.sourceThreadId);
+      const hasActiveTurn = Boolean(this.options.activeTurn(input.sourceThreadId));
+      if (!hasFlight && !hasActiveTurn) return release;
+      if (hasFlight) {
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "Cannot hand off this group member while a group Turn is still running. Wait for it to finish or turn off group seat sync.",
+        );
+      }
+      const rooms = await this.options.store.listGroupRooms();
+      const isGroupMember = rooms.some((room) =>
+        room.members.some(
+          (member) => member.status !== "removed" && member.threadId === input.sourceThreadId,
+        ),
+      );
+      if (isGroupMember) {
+        throw new DelegationControlError(
+          "THREAD_BUSY",
+          "Cannot hand off this group member while a Turn is still running. Wait for it to finish or turn off group seat sync.",
+        );
+      }
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  /**
+   * Rebind every non-removed group member seat currently pointing at `sourceThreadId`
+   * to the freshly handed-off `targetThread`, preserving seat identity, sidebar visibility,
+   * unread message cursor, and queued wakes while returning per-room failures explicitly.
+   */
+  async rebindThreadsForHandoff(input: {
+    sourceThreadId: HostThreadId;
+    targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+    expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
+  }): Promise<{
+    reboundGroups: ThreadHandoffReboundGroup[];
+    failures: ThreadHandoffGroupRebindFailure[];
+  }> {
+    if (this.#closed || input.sourceThreadId === input.targetThread.threadId) {
+      return { reboundGroups: [], failures: [] };
+    }
+    let rooms: GroupRoom[];
+    try {
+      rooms = await this.options.store.listGroupRooms();
+    } catch (error) {
+      this.options.diagnose(error);
+      return {
+        reboundGroups: [],
+        failures: [
+          {
+            ...(input.expectedGroupMember
+              ? {
+                  roomId: input.expectedGroupMember.roomId,
+                  memberId: input.expectedGroupMember.memberId,
+                }
+              : {}),
+            message: nonBlankErrorMessage(
+              error,
+              "Failed to load group rooms while rebinding after handoff.",
+            ),
+          },
+        ],
+      };
+    }
+    const expected = input.expectedGroupMember;
+    const matchingRooms: Array<{
+      roomId: string;
+      roomTitle: string;
+      memberId: string;
+      displayName: string;
+    }> = [];
+    for (const room of rooms) {
+      const member =
+        expected?.roomId === room.roomId
+          ? room.members.find(
+              (m) =>
+                m.status !== "removed" &&
+                m.memberId === expected.memberId &&
+                m.threadId === input.sourceThreadId,
+            )
+          : room.members.find((m) => m.status !== "removed" && m.threadId === input.sourceThreadId);
+      if (member) {
+        matchingRooms.push({
+          roomId: room.roomId,
+          roomTitle: room.title,
+          memberId: member.memberId,
+          displayName: member.displayName,
+        });
+      }
+    }
+    const reboundGroups: ThreadHandoffReboundGroup[] = [];
+    const failures: ThreadHandoffGroupRebindFailure[] = [];
+    if (
+      expected !== undefined &&
+      !matchingRooms.some(
+        (candidate) =>
+          candidate.roomId === expected.roomId && candidate.memberId === expected.memberId,
+      )
+    ) {
+      const expectedRoom = rooms.find((room) => room.roomId === expected.roomId);
+      const expectedMember = expectedRoom?.members.find((m) => m.memberId === expected.memberId);
+      failures.push({
+        roomId: expected.roomId,
+        ...(expectedRoom ? { roomTitle: expectedRoom.title } : {}),
+        memberId: expected.memberId,
+        ...(expectedMember ? { displayName: expectedMember.displayName } : {}),
+        message:
+          "Group member seat changed during handoff; target session was created without updating the seat.",
+      });
+    }
+    for (const candidate of matchingRooms) {
+      if (this.#closed) break;
+      try {
+        const outcome = await this.#lock(
+          candidate.roomId,
+          async (): Promise<
+            | { ok: true; entry: ThreadHandoffReboundGroup }
+            | { ok: false; failure?: ThreadHandoffGroupRebindFailure }
+          > => {
+            const room = await this.options.store.getGroupRoom(candidate.roomId);
+            if (!room) {
+              if (expected?.roomId === candidate.roomId) {
+                return {
+                  ok: false,
+                  failure: {
+                    roomId: candidate.roomId,
+                    roomTitle: candidate.roomTitle,
+                    memberId: candidate.memberId,
+                    displayName: candidate.displayName,
+                    message: "Group room no longer exists.",
+                  },
+                };
+              }
+              return { ok: false };
+            }
+            const isExpectedRoom = expected?.roomId === room.roomId;
+            const member = isExpectedRoom
+              ? room.members.find(
+                  (m) =>
+                    m.status !== "removed" &&
+                    m.memberId === expected.memberId &&
+                    m.threadId === input.sourceThreadId,
+                )
+              : room.members.find(
+                  (m) => m.status !== "removed" && m.threadId === input.sourceThreadId,
+                );
+            if (!member) {
+              if (isExpectedRoom && expected.memberId === candidate.memberId) {
+                return {
+                  ok: false,
+                  failure: {
+                    roomId: room.roomId,
+                    roomTitle: room.title,
+                    memberId: candidate.memberId,
+                    displayName: candidate.displayName,
+                    message:
+                      "Group member seat changed during handoff; target session was created without updating the seat.",
+                  },
+                };
+              }
+              return { ok: false };
+            }
+            if (
+              room.members.some(
+                (m) => m.status !== "removed" && m.threadId === input.targetThread.threadId,
+              )
+            ) {
+              return {
+                ok: false,
+                failure: {
+                  roomId: room.roomId,
+                  roomTitle: room.title,
+                  memberId: member.memberId,
+                  displayName: member.displayName,
+                  message: "Target Thread is already a member of this room.",
+                },
+              };
+            }
+            const previousThreadId = member.threadId;
+            const currentBindingGeneration = this.#memberBindingGeneration(
+              room.roomId,
+              member.memberId,
+            );
+            const activeFlight = this.#flights.get(previousThreadId);
+            const matchingFlight =
+              activeFlight &&
+              activeFlight.wake.roomId === room.roomId &&
+              activeFlight.wake.memberId === member.memberId &&
+              activeFlight.bindingGeneration === currentBindingGeneration
+                ? activeFlight
+                : undefined;
+            let nextDeliveredSeq = Math.min(member.lastDeliveredSeq, room.lastSeq);
+            if (matchingFlight) {
+              nextDeliveredSeq = Math.min(nextDeliveredSeq, matchingFlight.previousDeliveredSeq);
+            }
+            if (nextDeliveredSeq < room.lastSeq) {
+              const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+                fromSeq: nextDeliveredSeq + 1,
+              });
+              for (const msg of messages) {
+                if (msg.senderMemberId === member.memberId || msg.senderType === "system") {
+                  nextDeliveredSeq = msg.seq;
+                } else {
+                  break;
+                }
+              }
+            }
+            member.threadId = input.targetThread.threadId;
+            member.harnessId = input.targetThread.harnessId;
+            member.lastRosterVersion = 0;
+            member.lastMemoryVersion = 0;
+            member.lastDeliveredSeq = nextDeliveredSeq;
+            room.rosterVersion++;
+            validateGroupRoster(room);
+            const saved = await this.#save(room);
+            this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
+            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
+            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
+            this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
+            this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
+            let migratedWake: Wake | undefined = matchingFlight
+              ? { ...matchingFlight.wake, memberId: member.memberId }
+              : undefined;
+            for (const [wakeThreadId, wakes] of this.#pending) {
+              for (const wake of wakes.values()) {
+                if (
+                  wake.roomId === saved.roomId &&
+                  (wakeThreadId === previousThreadId || wake.memberId === member.memberId)
+                ) {
+                  if (!migratedWake || this.#preferWake(wake, migratedWake)) {
+                    migratedWake = { ...wake, memberId: member.memberId };
+                  }
+                }
+              }
+            }
+            this.#clearPending(
+              saved.roomId,
+              (wake, wakeThreadId) =>
+                wakeThreadId === previousThreadId || wake.memberId === member.memberId,
+            );
+            if (migratedWake && member.status === "active") {
+              const nextWake: Wake =
+                migratedWake.hop === 0
+                  ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
+                  : migratedWake;
+              this.#enqueue(member.threadId, nextWake);
+            }
+            return {
+              ok: true,
+              entry: {
+                roomId: saved.roomId,
+                roomTitle: saved.title,
+                memberId: member.memberId,
+                displayName: member.displayName,
+              },
+            };
+          },
+        );
+        if (outcome.ok) {
+          reboundGroups.push(outcome.entry);
+        } else if (outcome.failure) {
+          failures.push(outcome.failure);
+        }
+      } catch (error) {
+        this.options.diagnose(error);
+        failures.push({
+          roomId: candidate.roomId,
+          roomTitle: candidate.roomTitle,
+          memberId: candidate.memberId,
+          displayName: candidate.displayName,
+          message: nonBlankErrorMessage(
+            error,
+            "Failed to update group member binding after handoff.",
+          ),
+        });
+      }
+    }
+    return { reboundGroups, failures };
   }
 
   #rebind(input: {
@@ -947,6 +1399,10 @@ export class GroupRoomHost {
     const named = new Set([...parsed.memberIds, ...(input.targetMemberIds ?? [])]);
     const mentioned = active.filter((m) => mentionAll || named.has(m.memberId));
     let targets = mentioned;
+    if (sender && room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
+      // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
+      targets = targets.filter((m) => m.memberId === room.leaderMemberId);
+    }
     if (!sender && !mentionAll && !parsed.addressed && input.targetMemberIds === undefined) {
       targets =
         room.unmentionedMemberId !== undefined
@@ -1025,6 +1481,7 @@ export class GroupRoomHost {
       this.#enqueue(member.threadId, {
         roomId: room.roomId,
         memberId: member.memberId,
+        ...(sender ? { senderMemberId: sender.memberId } : {}),
         epoch,
         hop: sender ? hop + 1 : 0,
         relayGeneration,
@@ -1085,6 +1542,7 @@ export class GroupRoomHost {
 
   threadIdle(threadId: string): void {
     if (this.#closed || !this.#pending.has(threadId)) return;
+    if (this.#handoffPausedThreads.has(threadId)) return;
     if (this.#pumps.has(threadId)) {
       this.#nudged.add(threadId);
       return;
@@ -1099,6 +1557,11 @@ export class GroupRoomHost {
       });
   }
 
+  #relayPermittedByLeader(room: GroupRoom, wake: Wake): boolean {
+    if (wake.hop === 0 || room.leaderMemberId === undefined) return true;
+    return wake.senderMemberId === room.leaderMemberId || wake.memberId === room.leaderMemberId;
+  }
+
   async #eligible(threadId: string, wake: Wake) {
     const room = await this.options.store.getGroupRoom(wake.roomId);
     const maxAgentHops = room ? resolveGroupMaxAgentHops(room) : 0;
@@ -1108,7 +1571,8 @@ export class GroupRoomHost {
         (!this.#relayValid(room.roomId, wake.relayGeneration) ||
           room.relayPaused ||
           !room.allowAgentMentions ||
-          (maxAgentHops > 0 && wake.hop > maxAgentHops)))
+          (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
+          !this.#relayPermittedByLeader(room, wake)))
     )
       return null;
     const member = room.members.find(
@@ -1119,6 +1583,7 @@ export class GroupRoomHost {
 
   async #drain(threadId: string) {
     while (!this.#closed && !this.#flights.has(threadId)) {
+      if (this.#handoffPausedThreads.has(threadId)) return;
       if (this.options.activeTurn(threadId)) return;
       const wakes = this.#pending.get(threadId);
       const next = wakes?.entries().next().value;
@@ -1195,9 +1660,11 @@ export class GroupRoomHost {
         continue;
       }
       if (wakes.get(key) !== wake || this.#closed) continue;
+      if (this.#handoffPausedThreads.has(threadId)) return;
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,
+        previousDeliveredSeq: prepared.member.lastDeliveredSeq,
         startedAtMs: performance.now(),
         early: new Map(),
       };
@@ -1205,7 +1672,9 @@ export class GroupRoomHost {
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
       const claimWake = () => {
-        if (this.#closed || wakes.get(key) !== wake) return false;
+        if (this.#closed || this.#handoffPausedThreads.has(threadId) || wakes.get(key) !== wake) {
+          return false;
+        }
         if (wake.hop === 0) {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }

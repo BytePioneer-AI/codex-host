@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
@@ -7,6 +7,7 @@ import type {
   ConversationViewsProps,
   InputZone,
 } from "../contract/slots.ts";
+import { publishConversationWidths } from "./ConversationWidthControls.tsx";
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
@@ -31,6 +32,18 @@ function ConversationInputDock({
 
 function NoConversationWidthControls() {
   return null;
+}
+
+function ConversationWidthBootstrap({ enabled }: { readonly enabled: boolean }) {
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const body = probeRef.current?.parentElement;
+    if (body instanceof HTMLDivElement) {
+      publishConversationWidths(body);
+    }
+  }, [enabled]);
+  return enabled ? <span ref={probeRef} hidden /> : null;
 }
 
 /**
@@ -62,7 +75,7 @@ export function ConversationContent(props: ConversationContentProps) {
   const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
-  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
   );
@@ -106,9 +119,11 @@ export function ConversationContent(props: ConversationContentProps) {
   }, []);
 
   useEffect(() => {
-    const scroller = body?.querySelector<HTMLElement>(":scope > [data-conversation-scroll]");
+    const scroller = bodyRef.current?.querySelector<HTMLElement>(
+      ":scope > [data-conversation-scroll]",
+    );
     return scroller == null ? undefined : trackTranscriptSelectionDrag(scroller);
-  }, [body]);
+  }, []);
 
   const sessionWorkspace =
     sessionId === undefined
@@ -297,21 +312,23 @@ export function ConversationContent(props: ConversationContentProps) {
 
   return (
     <div
-      ref={setBody}
+      ref={bodyRef}
       className={clsx(css.body, props.variant === "embedded" && css.embeddedBody)}
       data-conversation-content=""
       data-conversation-session={sessionId}
       data-conversation-region="chat"
       data-content-phase={phase}
     >
+      <ConversationWidthBootstrap enabled={WidthControls !== NoConversationWidthControls} />
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}
         {composerSeat}
       </div>
-      <WidthControls container={body} phase={phase} />
+      <WidthControls container={null} containerRef={bodyRef} phase={phase} />
       <ThreadReferenceDropTarget
         key={sessionId}
-        container={body}
+        container={null}
+        containerRef={bodyRef}
         editor={referenceEditor}
         useSessions={useSessions}
         t={t}

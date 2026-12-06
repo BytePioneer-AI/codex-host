@@ -9,6 +9,7 @@ import {
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
@@ -31,6 +32,8 @@ import {
   groupsReadMemoryResultSchema,
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
+  groupsRebindMemberParamsSchema,
+  groupsRebindMemberResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
   groupsUpdateMemberParamsSchema,
@@ -67,6 +70,7 @@ export interface RemoteGroupPeer {
   readonly filePreview?: boolean | undefined;
   readonly memberSidebarVisibility?: boolean | undefined;
   readonly sharedMemory?: boolean | undefined;
+  readonly leaderMode?: boolean | undefined;
   readonly sharedMemoryMaxBytes?: boolean | undefined;
   readonly host: GroupHostClient;
 }
@@ -125,6 +129,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.filePreview === true ? { filePreview: true } : {}),
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
+      ...(peer.leaderMode === true ? { leaderMode: true } : {}),
       ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
     },
   };
@@ -280,6 +285,12 @@ export class WebGroups {
     rpc.register(GROUPS_UPDATE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsUpdateParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (parsed.leaderMemberId !== undefined && peer !== undefined && peer.leaderMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support leader mode; update the remote host.",
+        );
+      }
       if (
         peer !== undefined &&
         parsed.memoryMaxBytes !== undefined &&
@@ -387,6 +398,43 @@ export class WebGroups {
       return projected;
     });
 
+    rpc.register(GROUPS_REBIND_MEMBER_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsRebindMemberParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      let nativeThreadId = parsed.threadId;
+      if (peer !== undefined) {
+        const identity = remoteSessionIdentity(parsed.threadId);
+        if (identity !== undefined) {
+          if (identity.hostId !== peer.hostId) {
+            throw new RpcError(
+              "groups/invalid",
+              "Replacement member thread must belong to the same remote peer.",
+            );
+          }
+          nativeThreadId = hostThreadIdSchema.parse(identity.threadId);
+        }
+      }
+      const raw = await (peer?.host ?? this.host).request(GROUPS_REBIND_MEMBER_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+        threadId: nativeThreadId,
+      });
+      const result = groupsRebindMemberResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              member: projectRemoteMember(peer.hostId, result.member),
+              previousThreadId: hostThreadIdSchema.parse(
+                remoteSessionId(peer.hostId, result.previousThreadId),
+              ),
+            };
+      this.emitChanged(projected.room.roomId);
+      return projected;
+    });
+
     rpc.register(GROUPS_POST_MESSAGE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsPostMessageParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
@@ -473,6 +521,7 @@ export class WebGroups {
       const target = parsed.roomId !== undefined ? this.resolveTarget(parsed.roomId) : undefined;
       const raw = await (target?.peer?.host ?? this.host).request(GROUPS_INSPECT_CWD_METHOD, {
         cwd: parsed.cwd,
+        ...(target !== undefined ? { roomId: target.nativeRoomId } : {}),
       });
       return groupsInspectCwdResultSchema.parse(raw);
     });

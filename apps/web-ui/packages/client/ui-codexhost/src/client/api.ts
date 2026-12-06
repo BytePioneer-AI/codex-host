@@ -1,6 +1,10 @@
 /** Thin client for the CodexHost server's `codexhost/*` RPC methods. */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
+  DROPPED_FOLDER_RESOLVE_METHOD,
+  droppedFolderResolveParamsSchema,
+  droppedFolderResolveResultSchema,
+  type DroppedFolderResolveParams,
   codexAccountListResultSchema,
   codexAccountUsageResultSchema,
   DELEGATION_HOST_HARNESSES_METHOD,
@@ -20,6 +24,7 @@ import {
   releaseAnnouncementGetParamsSchema,
   releaseAnnouncementGetResultSchema,
   remotePeerCreateDirResultSchema,
+  remotePeerEnableRelayResultSchema,
   remotePeerListDirsResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
@@ -45,13 +50,18 @@ import {
   type RemotePeerAddParams,
   type RemotePeerCreateWorkspaceParams,
   type RemotePeerDeleteWorkspaceParams,
+  type RemotePeerEnableRelayParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
+  type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
   type ThreadCommandExecuteResult,
+  type ThreadHandoffExpectedGroupMember,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReboundGroup,
   type HarnessSessionImportCandidate,
   type HarnessSessionImportSourcesResult,
   type HarnessSessionListParams,
@@ -577,8 +587,15 @@ export const handoffApi = {
     targetHarnessId: string;
     targetModel?: string;
     targetThinkingOptionId?: string;
+    rebindGroupMembers?: boolean;
+    expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
-    call<{ sessionId: string; handoff: ThreadHandoffMetadata }>("session/handoff", {
+    call<{
+      sessionId: string;
+      handoff: ThreadHandoffMetadata;
+      reboundGroups?: ThreadHandoffReboundGroup[];
+      groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+    }>("session/handoff", {
       request,
     }),
 };
@@ -592,6 +609,16 @@ export const queueMessageEditApi = {
   reorder: async (sessionId: string, itemIds: readonly string[]) => {
     await call("codexhost/reorderQueue", { request: { sessionId, itemIds } });
   },
+};
+
+/** Locate a folder dropped onto the composer on the Host running this Web server. */
+export const droppedFolderApi = {
+  resolve: async (request: DroppedFolderResolveParams) =>
+    droppedFolderResolveResultSchema.parse(
+      await call<unknown>(DROPPED_FOLDER_RESOLVE_METHOD, {
+        request: droppedFolderResolveParamsSchema.parse(request),
+      }),
+    ),
 };
 
 export const skillLibraryApi = {
@@ -650,6 +677,12 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  syncLinks: async (input: RemotePeerSyncLinksParams) =>
+    remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncLinks, input)),
+  enableRelay: async (input: RemotePeerEnableRelayParams) =>
+    remotePeerEnableRelayResultSchema.parse(
+      await call<unknown>(REMOTE_PEERS_METHODS.enableRelay, input),
+    ),
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

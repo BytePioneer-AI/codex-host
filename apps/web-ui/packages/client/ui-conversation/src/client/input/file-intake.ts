@@ -39,22 +39,21 @@ function isElementHidden(element: Element): boolean {
 /**
  * Clipboard files in clipboard order, with members the entry API reports as directories.
  * @param transfer - clipboard payload of one paste event.
- * @returns the pasted files and their directory members; empty when the payload has no file item.
+ * @returns the pasted files and their directory members with entries; empty when the payload has no file item.
  */
-export function clipboardFiles(transfer: DataTransfer): { files: File[]; directories: Set<File> } {
+export function clipboardFiles(transfer: DataTransfer): {
+  files: File[];
+  directories: Map<File, FileSystemDirectoryEntry | undefined>;
+} {
   const files: File[] = [];
-  const directories = new Set<File>();
+  const directories = new Map<File, FileSystemDirectoryEntry | undefined>();
   for (const item of transfer.items) {
     if (item.kind !== "file") continue;
     const file = item.getAsFile();
     if (file === null) continue;
     files.push(file);
-    if (
-      typeof item.webkitGetAsEntry === "function" &&
-      item.webkitGetAsEntry()?.isDirectory === true
-    ) {
-      directories.add(file);
-    }
+    const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+    if (entry?.isDirectory === true) directories.set(file, entry as FileSystemDirectoryEntry);
   }
   return { files, directories };
 }

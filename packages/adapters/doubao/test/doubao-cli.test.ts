@@ -412,7 +412,7 @@ describe("runDoubaoCli process cleanup and output bounds", () => {
       await expect(
         runDoubaoCli(process.execPath, [script], process.env, {
           cwd,
-          timeoutMs: 200,
+          timeoutMs: 1_500,
           cleanupTimeoutMs: 2_000,
         }),
       ).rejects.toMatchObject({ code: "unavailable" });

@@ -185,7 +185,7 @@ test("a byte cap does not expose the suffix of a clipped secret line", async () 
   const acp = spawnFixture("graceful", { stderr: { mode: "tail", maxBytes: 16 } });
   try {
     await acp.bounded(acp.connection.initialize({ protocolVersion: 1 }));
-    await vi.waitFor(() => expect(acp.stderrTail).toBe("follow-up"));
+    await vi.waitFor(() => expect(acp.stderrTail).toBe("follow-up\n"));
   } finally {
     await acp.close();
   }

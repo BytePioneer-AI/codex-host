@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { AgentRole, GroupCreateMemberInput, GroupMessage } from "@codexhost/shared-contracts";
+import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   ISessions,
   SessionId,
@@ -15,6 +16,10 @@ import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-cl
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import type {
+  GroupMemberHandoffSubmitInput,
+  GroupMemberHandoffSubmitResult,
+} from "./GroupMemberHandoffModal.tsx";
 import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
@@ -43,8 +48,13 @@ export interface GroupChatPageFace {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
+  readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  readonly handoffMember?:
+    ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
   readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly openFile?: GroupOpenFileHandler | undefined;
+  readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
+  readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
 }
 
@@ -67,8 +77,12 @@ export function GroupChatPage({
   searchSessions,
   loadSessionSummary,
   loadMoreSessions,
+  loadModelCatalog,
+  handoffMember,
   supportsMemberSidebarVisibility,
   openFile,
+  workspaceSidebarExpanded,
+  openWorkspaceSidebar,
   hideLocalFileActions,
   t,
 }: GroupChatPageProps): ReactNode {
@@ -91,6 +105,10 @@ export function GroupChatPage({
   const currentPanelId = useSyncExternalStore(
     (fn) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
     () => (panelInfo ? panelInfo.getSnapshot().activePanelId : null),
+  );
+  const isWorkspaceSidebarExpanded = useSyncExternalStore(
+    (fn) => (workspaceSidebarExpanded ? workspaceSidebarExpanded.subscribe(fn) : noopUnsubscribe),
+    () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
   );
   const isPanelActive =
     panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
@@ -386,7 +404,24 @@ export function GroupChatPage({
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
         onOpenAddMember={() => setAddMemberOpen(true)}
+        loadModelCatalog={loadModelCatalog}
+        onHandoffMember={handoffMember}
         supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
+        workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
+        onToggleWorkspaceSidebar={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("toggle")).catch(() => undefined);
+              }
+        }
+        onOpenWorkspaceFiles={
+          openWorkspaceSidebar === undefined
+            ? undefined
+            : () => {
+                void Promise.resolve(openWorkspaceSidebar("files")).catch(() => undefined);
+              }
+        }
         t={t}
       />
 
@@ -463,6 +498,11 @@ export function GroupChatPage({
         <GroupComposer
           key={room.roomId}
           room={room}
+          leaderMemberId={
+            state.pendingLeaderByRoom[room.roomId] !== undefined
+              ? state.pendingLeaderByRoom[room.roomId]
+              : (room.leaderMemberId ?? null)
+          }
           replyTarget={replyTarget}
           runningCount={liveTargets.length}
           stoppingAll={allTargetsStopping}

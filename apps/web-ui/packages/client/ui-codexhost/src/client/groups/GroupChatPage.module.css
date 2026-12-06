@@ -90,6 +90,8 @@
 
 .header {
   --dsh-group-avatar-ring: var(--dsw-alias-bg-base);
+
+  container-type: inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -151,6 +153,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspacePillBtn {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.workspacePillBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.workspacePillBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.workspaceSidebarIcon {
+  transform: scaleX(-1);
 }
 
 .remoteHostPill {
@@ -315,6 +340,22 @@
   line-height: 1;
 }
 
+@container (max-width: 600px) {
+  .workspacePill {
+    display: none;
+  }
+
+  .actionBtnLabel,
+  .memoryVersionPill {
+    display: none;
+  }
+
+  .headerActionBtn {
+    width: 28px;
+    padding: 0;
+  }
+}
+
 .headerIconOnlyBtn {
   width: 28px;
   padding: 0;
@@ -396,6 +437,20 @@
   white-space: nowrap;
 }
 
+.leaderBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 13%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 600;
+  flex: none;
+}
+
 .statusDot {
   width: 6px;
   height: 6px;
@@ -458,8 +513,8 @@
 /* ==================== Settings Popover ==================== */
 
 .settingsPopover {
-  width: 296px;
-  padding: 12px;
+  width: 316px;
+  padding: 13px 14px;
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -471,16 +526,53 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.settingsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settingsSectionTitle {
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .settingsField {
   display: flex;
   flex-direction: column;
   gap: 5px;
 }
 
+.settingsLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .settingsLabel {
   font-size: 12px;
   font-weight: 500;
   color: var(--dsw-alias-label-secondary);
+}
+
+.settingsSyncBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10.5px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
 }
 
 .settingsNameRow {
@@ -510,20 +602,44 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
+.settingsRelayGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .settingsSwitchRow,
 .settingsHopsRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
+.settingsSwitchCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settingsHint,
 .settingsHopsHint {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.settingsSubField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 1.5px solid var(--dsw-alias-border-l1);
 }
 
 .hopsInput {
+  flex: none;
   width: 64px;
   height: 28px;
   padding: 0 8px;
@@ -532,6 +648,7 @@
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
@@ -1358,6 +1475,7 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  scroll-margin-block: 4px;
 }
 
 .mentionOptionAll {
@@ -1443,6 +1561,24 @@
   border-color: var(--dsw-alias-border-l2);
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.quickChipLeader {
+  padding-right: 6px;
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 22%,
+    var(--dsw-alias-border-l1)
+  );
+  color: var(--dsw-alias-label-primary);
+}
+
+.quickChipLeader:hover {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 38%,
+    var(--dsw-alias-border-l2)
+  );
 }
 
 .quickChipAll {

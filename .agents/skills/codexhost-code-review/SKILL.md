@@ -13,7 +13,7 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 
 1. 确认基线与 head：`git fetch` 后用 `git diff <base>...<head> --stat`；PR 用 `gh pr view` / `gh pr diff`。基线变化后重新确认。
 2. 按改动路径归属到包或 crate，读其公共导出、契约和测试，再读 diff。归属见 [AGENTS.md](../../../AGENTS.md) 的 Code Layout。
-3. 以 [AGENTS.md](../../../AGENTS.md)、[领域术语表](../../../docs/project/领域术语表.md)、`tools/check-boundaries.mjs`、[docs/index.md](../../../docs/index.md) 中对应功能文档为事实来源。
+3. 以 [AGENTS.md](../../../AGENTS.md)、[DESIGN.md](../../../DESIGN.md)、[领域术语表](../../../docs/project/领域术语表.md)、`tools/check-boundaries.mjs`、[docs/index.md](../../../docs/index.md) 中对应功能文档为事实来源。
 4. 审查以静态阅读真实 diff、周边调用链与既有验证记录为主：远端 CI 或受委派子 Thread 已在同一 HEAD 提交上通过的构建、测试、lint 与格式检查，不在本地重复执行；仅在需要复现可疑缺陷或补验未覆盖缺口时，运行最小聚焦检查。
 5. 依赖真实界面、Desktop 私有运行时或外部 Harness 未公开行为的改动，静态阅读给不出结论，按 [codexhost-isolated-testing](../codexhost-isolated-testing/SKILL.md) 实测；涉及可见页面或 UI 改动时，可直接用其 CDP 流程核验桌面/手机视口、亮暗色渲染与控制台报错。何时需要实测见 [codexhost-pr-overview](../codexhost-pr-overview/SKILL.md) 第 4 节。
 
@@ -35,7 +35,7 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 - **强制执行路径**：沿每条拒绝或校验路径追到真正执行的操作，检查有无绕过的替代入口。
 - **持久化与兼容**：触及 `mapping-store`、插件清单、配置格式、共享 RPC 或远端目录字段时，核对旧数据如何读取，并对照上个已发布 tag（`git show <tag>:...`）验证老版本客户端的前向/后向兼容性；涉及硬编码下载链接与 SHA-256 时实测验真。
 - **测试强度**：断言是否会在目标回归出现时失败，是否验证外部状态、事件或释放，而不是复述实现；是否走了真实入口（真实 Loader、插件加载、worker、子进程），而不是手工拼装。
-- **UI 演示图**：涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）的 PR，确认 PR 描述中已附带脱敏演示图（截图或录屏）；无视觉变化的纯逻辑改动应注明 `No visual changes: <原因>`。
+- **UI 底线与演示图**：涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）的 PR，对照 [DESIGN.md](../../../DESIGN.md) 检查底线（不使用原生 `<select>`、复用 `ui-primitives`、使用语义 token、亮暗色与 390px 移动端可用、无堆叠边框与 Unicode 字符图标），并确认 PR 描述中已附带脱敏演示图（截图或录屏）；无视觉变化的纯逻辑改动应注明 `No visual changes: <原因>`。
 - **平台**：文件系统、路径、进程、环境变量相关改动，是否考虑 macOS / Windows / Linux（CI 的二级平台只跑平台敏感测试）。
 
 ## 报告

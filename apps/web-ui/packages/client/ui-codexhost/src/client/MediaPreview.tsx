@@ -1,4 +1,4 @@
-/** Workspace video and MP3 audio playback through the authenticated Web gateway. */
+/** Workspace video and MP3/WAV audio playback through the authenticated Web gateway. */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -20,7 +20,7 @@ const MEDIA_PREVIEWS = [
   {
     kind: "audio",
     id: "@deepseek-ai/dsh-client-ui-codexhost/audio",
-    extensions: ["mp3"],
+    extensions: ["mp3", "wav"],
     title: "audio.title",
   },
 ] as const;

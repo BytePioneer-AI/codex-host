@@ -238,18 +238,18 @@
     background-color 140ms ease;
 }
 
-.sheet:focus-within {
+.sheet:has(.textarea:focus) {
   background: var(--gm-sheet-bg-focus);
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 56%, transparent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
 
 .sheetOverLimit,
-.sheetOverLimit:focus-within {
+.sheetOverLimit:has(.textarea:focus) {
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 65%, transparent);
 }
 
-.sheetOverLimit:focus-within {
+.sheetOverLimit:has(.textarea:focus) {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
 }
 

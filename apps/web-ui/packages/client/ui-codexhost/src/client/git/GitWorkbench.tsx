@@ -738,16 +738,25 @@ export function GitWorkbench({
   const commitRepoOptions = useMemo<readonly SelectFieldOption<string>[]>(
     () =>
       state.repos.map((repo) => {
+        const kindLabel =
+          repo.kind === "worktree"
+            ? t("repos.kindWorktree")
+            : repo.kind === "subrepo"
+              ? t("repos.kindSubrepo")
+              : repo.kind === "manual"
+                ? t("repos.kindManual")
+                : "";
         const branchDesc = repo.detached
           ? (repo.headSha ?? "").slice(0, 7) || "HEAD"
           : repo.branch || "";
+        const description = [kindLabel, branchDesc].filter(Boolean).join(" · ");
         return {
           value: repo.repoRoot,
           label: repo.name,
-          ...(branchDesc ? { description: branchDesc } : {}),
+          ...(description ? { description } : {}),
         };
       }),
-    [state.repos],
+    [state.repos, t],
   );
 
   const duplicateNames = useMemo(() => {

@@ -8,6 +8,10 @@ import {
 import { createQuestionCard } from "./renderer-question-card.js";
 import { isUnsupportedMethod, type RendererRequestOptions } from "./renderer-request-sender.js";
 
+const ACTIVE_POLL_MS = 750;
+const IDLE_POLL_MS = 10_000;
+const ACTIVITY_WINDOW_MS = 15_000;
+
 export interface QuestionContext {
   hostId: string;
   threadId: string;
@@ -15,6 +19,7 @@ export interface QuestionContext {
   route: {
     sendRequest(method: string, params: unknown, options?: RendererRequestOptions): unknown;
   };
+  active?: boolean;
 }
 function same(a: QuestionContext | null, b: QuestionContext | null): boolean {
   return (
@@ -36,6 +41,9 @@ export function installRendererQuestions(
   let context: QuestionContext | null = null;
   let card: ReturnType<typeof createQuestionCard> | null = null;
   let cardKey: string | null = null;
+  let lastActivityAt = Date.now();
+  let timer: number | null = null;
+  let scheduledDelayMs: number | null = null;
   const unsupported = new WeakSet<object>();
   const drafts = new Map<string, Record<string, string[]>>();
   const clear = (retain = true) => {
@@ -48,6 +56,34 @@ export function installRendererQuestions(
     card = null;
     cardKey = null;
   };
+  const pollDelayMs = (): number =>
+    card !== null || context?.active === true || Date.now() - lastActivityAt < ACTIVITY_WINDOW_MS
+      ? ACTIVE_POLL_MS
+      : IDLE_POLL_MS;
+  const clearPollTimer = (): void => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+    scheduledDelayMs = null;
+  };
+  const schedulePoll = (): void => {
+    clearPollTimer();
+    if (disposed) return;
+    const delay = pollDelayMs();
+    scheduledDelayMs = delay;
+    timer = window.setTimeout(() => {
+      timer = null;
+      scheduledDelayMs = null;
+      if (disposed) return;
+      if (window.document?.visibilityState !== "hidden") {
+        void refresh();
+      }
+      schedulePoll();
+    }, delay);
+  };
+  const markActive = (): void => {
+    lastActivityAt = Date.now();
+  };
   const refresh = async () => {
     if (disposed) return;
     const next = readContext();
@@ -55,9 +91,15 @@ export function installRendererQuestions(
       clear();
       context = next;
       revision++;
+      markActive();
+    } else if (next) {
+      context = next;
     }
     const current = context;
-    if (!current || inFlight || unsupported.has(current.route)) return;
+    if (!current || inFlight || unsupported.has(current.route)) {
+      if (!disposed && scheduledDelayMs !== pollDelayMs()) schedulePoll();
+      return;
+    }
     const startedRevision = revision;
     inFlight = true;
     try {
@@ -105,6 +147,8 @@ export function installRendererQuestions(
             // An older in-flight list must not resurrect an already answered card.
             revision++;
             if (cardKey === key) clear(false);
+            markActive();
+            schedulePoll();
           }
         },
         drafts.get(key),
@@ -116,21 +160,52 @@ export function installRendererQuestions(
       if (revision === startedRevision && same(current, context)) clear();
     } finally {
       inFlight = false;
+      if (!disposed && scheduledDelayMs !== pollDelayMs()) schedulePoll();
     }
   };
-  const timer = window.setInterval(() => {
+  const onVisibilityOrFocus = (): void => {
+    if (disposed || window.document?.visibilityState === "hidden") return;
     void refresh();
-  }, 750);
+  };
+  const doc = window.document;
+  if (typeof doc?.addEventListener === "function") {
+    doc.addEventListener("visibilitychange", onVisibilityOrFocus);
+  }
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("focus", onVisibilityOrFocus);
+  }
+  schedulePoll();
   void refresh();
   return {
     refresh,
+    notifyActivity() {
+      if (disposed) return;
+      markActive();
+      schedulePoll();
+      void refresh();
+    },
     refreshContext() {
       // Streaming DOM mutations must not turn the background poll into a request per token.
-      if (!same(context, readContext()) || (card && !card.root.isConnected)) void refresh();
+      const next = readContext();
+      if (!same(context, next) || (card && !card.root.isConnected)) {
+        void refresh();
+        return;
+      }
+      if (next && Boolean(context?.active) !== Boolean(next.active)) {
+        context = next;
+        if (next.active) markActive();
+        if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
+      }
     },
     dispose() {
       disposed = true;
-      window.clearInterval(timer);
+      clearPollTimer();
+      if (typeof doc?.removeEventListener === "function") {
+        doc.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      }
+      if (typeof window.removeEventListener === "function") {
+        window.removeEventListener("focus", onVisibilityOrFocus);
+      }
       clear(false);
       drafts.clear();
     },

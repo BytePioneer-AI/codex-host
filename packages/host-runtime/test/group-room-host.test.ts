@@ -6608,3 +6608,97 @@ it("treats a concurrent CLI group post finishing during finalText() as non-silen
     await host.close();
   }
 });
+
+it("keeps interrupted and cancelled flight.early completions silent when drained", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const startTurnEntered = Promise.withResolvers<void>();
+  const releaseStartTurn = Promise.withResolvers<void>();
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-early-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      startTurnEntered.resolve();
+      await releaseStartTurn.promise;
+      if (!claimWake()) return null;
+      const turnId = `turn-group-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} check early statuses`,
+    });
+    await startTurnEntered.promise;
+
+    host.turnCompleted(a.threadId, "turn-early-interrupted", () => "partial", "interrupted");
+    host.turnCompleted(a.threadId, "turn-early-cancelled", () => "partial", "cancelled");
+    host.turnCompleted(a.threadId, "turn-early-failed", () => "error", "failed");
+    host.turnCompleted(a.threadId, "turn-early-completed", () => "done", "completed");
+
+    releaseStartTurn.resolve();
+
+    await vi.waitFor(() => {
+      expect(notifications).toHaveLength(4);
+    });
+    expect(notifications).toEqual([
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-interrupted",
+        silent: true,
+        failed: false,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-cancelled",
+        silent: true,
+        failed: false,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-failed",
+        silent: false,
+        failed: true,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-completed",
+        silent: false,
+        failed: false,
+      },
+    ]);
+  } finally {
+    await host.close();
+  }
+});

@@ -2158,33 +2158,15 @@ export class GroupRoomHost {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         if (!flight.turnId) {
           this.#flights.delete(threadId);
-          for (const [earlyTurnId, early] of flight.early) {
-            this.#recordTurnNotification(
-              threadId,
-              earlyTurnId,
-              undefined,
-              false,
-              early.details?.status === "failed",
-            );
-          }
-          flight.early.clear();
+          this.#drainEarlyTurnNotifications(threadId, flight.early);
         }
       }
       if (flight.turnId) {
         const early = flight.early.get(flight.turnId);
-        for (const [earlyTurnId, earlyItem] of flight.early) {
-          if (earlyTurnId !== flight.turnId) {
-            this.#recordTurnNotification(
-              threadId,
-              earlyTurnId,
-              undefined,
-              false,
-              earlyItem.details?.status === "failed",
-            );
-          }
+        this.#drainEarlyTurnNotifications(threadId, flight.early, flight.turnId);
+        if (early) {
+          this.turnCompleted(threadId, flight.turnId, early.finalText, early.details);
         }
-        flight.early.clear();
-        if (early) this.turnCompleted(threadId, flight.turnId, early.finalText, early.details);
       }
     }
   }
@@ -2233,20 +2215,30 @@ export class GroupRoomHost {
     });
   }
 
+  #drainEarlyTurnNotifications(
+    threadId: string,
+    earlyMap: Map<string, EarlyTurnCompletion>,
+    excludeTurnId?: string,
+  ): void {
+    for (const [earlyTurnId, early] of earlyMap) {
+      if (earlyTurnId === excludeTurnId) continue;
+      const status = early.details?.status;
+      this.#recordTurnNotification(
+        threadId,
+        earlyTurnId,
+        undefined,
+        status === "interrupted" || status === "cancelled",
+        status === "failed",
+      );
+    }
+    earlyMap.clear();
+  }
+
   releaseFlights(predicate: (threadId: string) => boolean): void {
     for (const [threadId, flight] of this.#flights) {
       if (flight.completing || !predicate(threadId)) continue;
       this.#flights.delete(threadId);
-      for (const [earlyTurnId, early] of flight.early) {
-        this.#recordTurnNotification(
-          threadId,
-          earlyTurnId,
-          undefined,
-          false,
-          early.details?.status === "failed",
-        );
-      }
-      flight.early.clear();
+      this.#drainEarlyTurnNotifications(threadId, flight.early);
       this.threadIdle(threadId);
     }
   }

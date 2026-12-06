@@ -1,4 +1,4 @@
-/** Interactive click-to-select topology preview and result view for SyncMeshModal. */
+/** Interactive point-to-point & hover-focused topology for explicit mesh link pairing. */
 import {
   useCallback,
   useEffect,
@@ -11,12 +11,11 @@ import {
 } from "react";
 import {
   resolveRemotePeerColor,
-  type RemotePeerBroadcastMode,
   type RemotePeerColor,
   type RemotePeerPairingReport,
+  type RemotePeerSyncLinkMode,
 } from "@codexhost/shared-contracts";
 import {
-  CheckMarkIcon,
   detectFallbackHostPlatform,
   hostPlatformLabel,
   normalizeHostPlatform,
@@ -38,6 +37,25 @@ import css from "./RemotePeersPanel.module.css";
 const MAX_SHOWN_PEERS = 8;
 const TWIN_ARC_BOW_PX = 16;
 
+export interface PlannedMeshLink {
+  /** Stable directional key `${from}->${to}` from `topologyEdgeKey`. */
+  key: string;
+  /** Initiator remote peerId (eligible connected peer). */
+  from: string;
+  /** Target host: `"local"` or another eligible remote peerId. */
+  to: TopologyNodeId;
+  /** Resolved connection mode for this specific link. */
+  mode: RemotePeerSyncLinkMode;
+  /** Selected address origin when `mode === "address"`. */
+  origin?: string;
+  /** Short channel display summary for topology status hints. */
+  channelSummary: string;
+  /** Whether this link can currently be established. */
+  connectable: boolean;
+  /** True when SSH mode is blocked because initiator lacks `supportsSshPeerPairing`. */
+  sshUnsupported?: boolean;
+}
+
 type MeshEdgeKind =
   | "existing"
   | "offline"
@@ -58,10 +76,7 @@ interface SyncNodeSpec {
   platform?: string;
   connected: boolean;
   eligible: boolean;
-  selected: boolean;
   unavailableReason?: string;
-  mode?: RemotePeerBroadcastMode;
-  canAcceptIncoming: boolean;
 }
 
 interface RenderedArc {
@@ -70,6 +85,9 @@ interface RenderedArc {
   to: TopologyNodeId;
   kind: MeshEdgeKind;
   mutual: boolean;
+  edgeKeys: readonly string[];
+  clickableLinkKeys: readonly string[];
+  isHoverPreview: boolean;
   pathD: string;
   mid: Point2D;
   endChevron: string;
@@ -77,11 +95,11 @@ interface RenderedArc {
 }
 
 function modalStageHeightFor(totalNodes: number, compact: boolean): number {
-  if (totalNodes <= 2) return compact ? 114 : 122;
-  if (totalNodes === 3) return compact ? 168 : 178;
-  if (totalNodes === 4) return compact ? 196 : 206;
-  if (totalNodes <= 6) return compact ? 218 : 230;
-  return compact ? 238 : 250;
+  if (totalNodes <= 2) return compact ? 112 : 120;
+  if (totalNodes === 3) return compact ? 164 : 174;
+  if (totalNodes === 4) return compact ? 192 : 202;
+  if (totalNodes <= 6) return compact ? 214 : 226;
+  return compact ? 234 : 246;
 }
 
 function isMeshEligible(peer: RemotePeerSummaryWithSsh): boolean {
@@ -91,49 +109,43 @@ function isMeshEligible(peer: RemotePeerSummaryWithSsh): boolean {
 export function SyncMeshTopology({
   peers,
   localPlatform,
-  hasSelfShare,
-  includeSelf,
-  selectedPeerIds,
-  peerModes,
-  peerHasShareOrigin,
+  candidateLinks,
+  selectedLinkKeys,
+  focusedNodeId,
+  hoveredLinkKey,
+  pairNotice,
   report,
-  hoveredNodeId,
-  onHoverNode,
-  onToggleLocal,
-  onTogglePeer,
-  onSelectAll,
-  onReset,
-  canSelectAll,
-  canReset,
+  onNodeClick,
+  onCancelPlannedEdge,
+  connectableCount,
+  selectedCount,
   disabled,
   t,
 }: {
   peers: readonly RemotePeerSummaryWithSsh[];
   localPlatform?: string;
-  hasSelfShare: boolean;
-  includeSelf: boolean;
-  selectedPeerIds: ReadonlySet<string>;
-  peerModes: ReadonlyMap<string, RemotePeerBroadcastMode>;
-  peerHasShareOrigin: ReadonlyMap<string, boolean>;
+  candidateLinks: readonly PlannedMeshLink[];
+  selectedLinkKeys: ReadonlySet<string>;
+  focusedNodeId: TopologyNodeId | null;
+  hoveredLinkKey: string | null;
+  pairNotice: string | null;
   report: RemotePeerPairingReport | null;
-  hoveredNodeId: TopologyNodeId | null;
-  onHoverNode: (id: TopologyNodeId | null) => void;
-  onToggleLocal: () => void;
-  onTogglePeer: (peerId: string) => void;
-  onSelectAll: () => void;
-  onReset: () => void;
-  canSelectAll: boolean;
-  canReset: boolean;
+  onNodeClick: (nodeId: TopologyNodeId) => void;
+  onCancelPlannedEdge: (linkKeys: readonly string[]) => void;
+  connectableCount: number;
+  selectedCount: number;
   disabled: boolean;
   t: Translate;
 }): ReactNode {
   const glowFilterId = useId();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const nodeRefs = useRef<Map<TopologyNodeId, HTMLButtonElement>>(new Map());
-  const [stageWidth, setStageWidth] = useState(540);
+  const [stageWidth, setStageWidth] = useState(560);
   const [measuredSizes, setMeasuredSizes] = useState<Record<string, { hx: number; hy: number }>>(
     {},
   );
+  const [hoveredNodeId, setHoveredNodeId] = useState<TopologyNodeId | null>(null);
+  const [hoveredArcKey, setHoveredArcKey] = useState<string | null>(null);
 
   const enabledPeers = useMemo(() => peers.filter((peer) => peer.enabled), [peers]);
   const shownPeers = useMemo(() => enabledPeers.slice(0, MAX_SHOWN_PEERS), [enabledPeers]);
@@ -141,24 +153,16 @@ export function SyncMeshTopology({
   const overflowCount = overflowPeers.length;
   const localLabel = t("remotePeers.pairing.localHost");
   const resolvedLocalPlatform = localPlatform ?? detectFallbackHostPlatform();
-  const effectiveIncludeSelf = includeSelf && hasSelfShare;
 
   const buildPeerNodeSpec = useCallback(
     (peer: RemotePeerSummaryWithSsh): SyncNodeSpec => {
       const eligible = isMeshEligible(peer);
-      const mode = peerModes.get(peer.peerId) ?? "address";
       const unavailableReason =
         peer.state !== "connected"
           ? t("remotePeers.syncMesh.hostNotConnected")
           : peer.supportsPeerPairing === false
             ? t("remotePeers.syncMesh.hostUnsupported")
             : undefined;
-      const canAcceptIncoming =
-        mode === "ssh"
-          ? true
-          : mode === "address"
-            ? peerHasShareOrigin.get(peer.peerId) === true
-            : false;
       return {
         id: peer.peerId,
         label: peer.name,
@@ -168,13 +172,10 @@ export function SyncMeshTopology({
         ...(peer.platform ? { platform: peer.platform } : {}),
         connected: peer.state === "connected",
         eligible,
-        selected: eligible && selectedPeerIds.has(peer.peerId),
         ...(unavailableReason !== undefined ? { unavailableReason } : {}),
-        mode,
-        canAcceptIncoming,
       };
     },
-    [peerHasShareOrigin, peerModes, selectedPeerIds, t],
+    [t],
   );
 
   const nodeSpecs = useMemo<SyncNodeSpec[]>(
@@ -187,25 +188,33 @@ export function SyncMeshTopology({
         ...(resolvedLocalPlatform ? { platform: resolvedLocalPlatform } : {}),
         connected: true,
         eligible: true,
-        selected: effectiveIncludeSelf,
-        canAcceptIncoming: hasSelfShare,
       },
       ...shownPeers.map(buildPeerNodeSpec),
     ],
-    [
-      buildPeerNodeSpec,
-      effectiveIncludeSelf,
-      hasSelfShare,
-      localLabel,
-      resolvedLocalPlatform,
-      shownPeers,
-    ],
+    [buildPeerNodeSpec, localLabel, resolvedLocalPlatform, shownPeers],
   );
 
   const overflowSpecs = useMemo<SyncNodeSpec[]>(
     () => overflowPeers.map(buildPeerNodeSpec),
     [buildPeerNodeSpec, overflowPeers],
   );
+
+  const allNodeSpecs = useMemo(
+    () => (overflowSpecs.length === 0 ? nodeSpecs : [...nodeSpecs, ...overflowSpecs]),
+    [nodeSpecs, overflowSpecs],
+  );
+
+  const nodeSpecById = useMemo(
+    () => new Map<TopologyNodeId, SyncNodeSpec>(allNodeSpecs.map((spec) => [spec.id, spec])),
+    [allNodeSpecs],
+  );
+
+  const linkByKey = useMemo(
+    () => new Map<string, PlannedMeshLink>(candidateLinks.map((link) => [link.key, link])),
+    [candidateLinks],
+  );
+
+  const hoveredLink = hoveredLinkKey !== null ? (linkByKey.get(hoveredLinkKey) ?? null) : null;
 
   const compact = stageWidth < 430;
   const stageHeight = modalStageHeightFor(nodeSpecs.length, compact);
@@ -274,14 +283,13 @@ export function SyncMeshTopology({
     return map;
   }, [measuredSizes, nodeSpecs, stageHeight, stageWidth]);
 
-  const { edgeKindByKey, previewCounts, resultCounts } = useMemo(() => {
+  const { edgeKindByKey, selectedSshCount, resultCounts } = useMemo(() => {
     const shownIds = new Set<TopologyNodeId>(["local", ...shownPeers.map((peer) => peer.peerId)]);
     const enabledIds = new Set<TopologyNodeId>([
       "local",
       ...enabledPeers.map((peer) => peer.peerId),
     ]);
     const kinds = new Map<string, MeshEdgeKind>();
-    const allExisting = new Set<string>();
 
     // Baseline existing edges
     for (const peer of enabledPeers) {
@@ -290,26 +298,20 @@ export function SyncMeshTopology({
       if (inShown) {
         kinds.set(topologyEdgeKey("local", peer.peerId), connected ? "existing" : "offline");
       }
-      if (connected && peer.pairedBack === true) {
-        const key = topologyEdgeKey(peer.peerId, "local");
-        allExisting.add(key);
-        if (inShown) kinds.set(key, "existing");
+      if (connected && peer.pairedBack === true && inShown) {
+        kinds.set(topologyEdgeKey(peer.peerId, "local"), "existing");
       }
       if (connected && peer.linkedPeerIds !== undefined) {
         for (const targetPeerId of peer.linkedPeerIds) {
           if (targetPeerId === peer.peerId || !enabledIds.has(targetPeerId)) continue;
-          const key = topologyEdgeKey(peer.peerId, targetPeerId);
-          allExisting.add(key);
           if (inShown && shownIds.has(targetPeerId)) {
-            kinds.set(key, "existing");
+            kinds.set(topologyEdgeKey(peer.peerId, targetPeerId), "existing");
           }
         }
       }
     }
 
-    let plannedAddress = 0;
-    let plannedSsh = 0;
-    let plannedSshWarn = 0;
+    let sshPlanned = 0;
     let resultOk = 0;
     let resultSkipped = 0;
     let resultFailed = 0;
@@ -337,63 +339,32 @@ export function SyncMeshTopology({
         }
       }
     } else {
-      const selectedAll = enabledPeers.filter(
-        (peer) => isMeshEligible(peer) && selectedPeerIds.has(peer.peerId),
-      );
-      if (effectiveIncludeSelf) {
-        for (const peer of selectedAll) {
-          const key = topologyEdgeKey(peer.peerId, "local");
-          if (!allExisting.has(key)) {
-            if (shownIds.has(peer.peerId)) kinds.set(key, "planned-address");
-            plannedAddress += 1;
-          }
-        }
-      }
-      if (selectedAll.length >= 2) {
-        for (const source of selectedAll) {
-          for (const introduced of selectedAll) {
-            if (source.peerId === introduced.peerId) continue;
-            const key = topologyEdgeKey(source.peerId, introduced.peerId);
-            if (allExisting.has(key)) continue;
-            const visible = shownIds.has(source.peerId) && shownIds.has(introduced.peerId);
-            const mode = peerModes.get(introduced.peerId) ?? "address";
-            if (mode === "outbound-only") continue;
-            if (mode === "ssh") {
-              if (source.supportsSshPeerPairing === false) {
-                if (visible) kinds.set(key, "planned-ssh-warn");
-                plannedSshWarn += 1;
-              } else {
-                if (visible) kinds.set(key, "planned-ssh");
-                plannedSsh += 1;
-              }
-            } else if (peerHasShareOrigin.get(introduced.peerId) === true) {
-              if (visible) kinds.set(key, "planned-address");
-              plannedAddress += 1;
-            }
-          }
+      for (const link of candidateLinks) {
+        if (!selectedLinkKeys.has(link.key) || !link.connectable) continue;
+        const edgeKind: MeshEdgeKind = link.mode === "ssh" ? "planned-ssh" : "planned-address";
+        if (link.mode === "ssh") sshPlanned += 1;
+        if (shownIds.has(link.from) && shownIds.has(link.to)) {
+          kinds.set(link.key, edgeKind);
         }
       }
     }
 
+    // Hovering a specific A -> B row in the list previews it even when unchecked
+    if (hoveredLink !== null && shownIds.has(hoveredLink.from) && shownIds.has(hoveredLink.to)) {
+      const previewKind: MeshEdgeKind = !hoveredLink.connectable
+        ? "planned-ssh-warn"
+        : hoveredLink.mode === "ssh"
+          ? "planned-ssh"
+          : "planned-address";
+      kinds.set(hoveredLink.key, previewKind);
+    }
+
     return {
       edgeKindByKey: kinds,
-      previewCounts: {
-        address: plannedAddress,
-        ssh: plannedSsh,
-        sshWarn: plannedSshWarn,
-        totalNew: plannedAddress + plannedSsh + plannedSshWarn,
-      },
+      selectedSshCount: sshPlanned,
       resultCounts: { ok: resultOk, skipped: resultSkipped, failed: resultFailed },
     };
-  }, [
-    effectiveIncludeSelf,
-    enabledPeers,
-    peerHasShareOrigin,
-    peerModes,
-    report,
-    selectedPeerIds,
-    shownPeers,
-  ]);
+  }, [candidateLinks, enabledPeers, hoveredLink, report, selectedLinkKeys, shownPeers]);
 
   const renderedArcs = useMemo<RenderedArc[]>(() => {
     const arcs: RenderedArc[] = [];
@@ -401,27 +372,40 @@ export function SyncMeshTopology({
     const centerY = stageHeight / 2;
     const ids = nodeSpecs.map((spec) => spec.id);
 
+    const clickableFor = (edgeKeys: readonly string[]): readonly string[] => {
+      if (report !== null || disabled) return [];
+      return edgeKeys.filter((key) => selectedLinkKeys.has(key));
+    };
+
     for (let i = 0; i < ids.length; i += 1) {
       for (let j = i + 1; j < ids.length; j += 1) {
         const a = ids[i]!;
         const b = ids[j]!;
-        const fwd = edgeKindByKey.get(topologyEdgeKey(a, b));
-        const rev = edgeKindByKey.get(topologyEdgeKey(b, a));
+        const fwdKey = topologyEdgeKey(a, b);
+        const revKey = topologyEdgeKey(b, a);
+        const fwd = edgeKindByKey.get(fwdKey);
+        const rev = edgeKindByKey.get(revKey);
         if (fwd === undefined && rev === undefined) continue;
 
         const boxA = nodeBoxes.get(a);
         const boxB = nodeBoxes.get(b);
         if (!boxA || !boxB) continue;
 
-        if (fwd !== undefined && rev !== undefined && fwd === rev) {
+        const splitForHover = hoveredLinkKey === fwdKey || hoveredLinkKey === revKey;
+
+        if (fwd !== undefined && rev !== undefined && fwd === rev && !splitForHover) {
           const geom = computeCurvedArc(boxA, boxB, centerX, centerY);
           if (!geom) continue;
+          const edgeKeys = [fwdKey, revKey] as const;
           arcs.push({
             key: `${a}|${b}|mutual`,
             from: a,
             to: b,
             kind: fwd,
             mutual: true,
+            edgeKeys,
+            clickableLinkKeys: clickableFor(edgeKeys),
+            isHoverPreview: false,
             pathD: geom.pathD,
             mid: geom.mid,
             endChevron: geom.endChevron,
@@ -430,12 +414,16 @@ export function SyncMeshTopology({
         } else if (fwd !== undefined && rev === undefined) {
           const geom = computeCurvedArc(boxA, boxB, centerX, centerY);
           if (!geom) continue;
+          const edgeKeys = [fwdKey] as const;
           arcs.push({
-            key: `${a}->${b}`,
+            key: fwdKey,
             from: a,
             to: b,
             kind: fwd,
             mutual: false,
+            edgeKeys,
+            clickableLinkKeys: clickableFor(edgeKeys),
+            isHoverPreview: hoveredLinkKey === fwdKey,
             pathD: geom.pathD,
             mid: geom.mid,
             endChevron: geom.endChevron,
@@ -443,12 +431,16 @@ export function SyncMeshTopology({
         } else if (fwd === undefined && rev !== undefined) {
           const geom = computeCurvedArc(boxB, boxA, centerX, centerY);
           if (!geom) continue;
+          const edgeKeys = [revKey] as const;
           arcs.push({
-            key: `${b}->${a}`,
+            key: revKey,
             from: b,
             to: a,
             kind: rev,
             mutual: false,
+            edgeKeys,
+            clickableLinkKeys: clickableFor(edgeKeys),
+            isHoverPreview: hoveredLinkKey === revKey,
             pathD: geom.pathD,
             mid: geom.mid,
             endChevron: geom.endChevron,
@@ -457,24 +449,32 @@ export function SyncMeshTopology({
           const geomFwd = computeCurvedArc(boxA, boxB, centerX, centerY, TWIN_ARC_BOW_PX);
           const geomRev = computeCurvedArc(boxB, boxA, centerX, centerY, TWIN_ARC_BOW_PX);
           if (geomFwd) {
+            const edgeKeys = [fwdKey] as const;
             arcs.push({
-              key: `${a}->${b}`,
+              key: fwdKey,
               from: a,
               to: b,
               kind: fwd,
               mutual: false,
+              edgeKeys,
+              clickableLinkKeys: clickableFor(edgeKeys),
+              isHoverPreview: hoveredLinkKey === fwdKey,
               pathD: geomFwd.pathD,
               mid: geomFwd.mid,
               endChevron: geomFwd.endChevron,
             });
           }
           if (geomRev) {
+            const edgeKeys = [revKey] as const;
             arcs.push({
-              key: `${b}->${a}`,
+              key: revKey,
               from: b,
               to: a,
               kind: rev,
               mutual: false,
+              edgeKeys,
+              clickableLinkKeys: clickableFor(edgeKeys),
+              isHoverPreview: hoveredLinkKey === revKey,
               pathD: geomRev.pathD,
               mid: geomRev.mid,
               endChevron: geomRev.endChevron,
@@ -484,9 +484,9 @@ export function SyncMeshTopology({
       }
     }
 
-    // Paint planned / result edges on top of baseline existing lines
-    const rank = (kind: MeshEdgeKind): number => {
-      switch (kind) {
+    const rank = (arc: RenderedArc): number => {
+      if (arc.isHoverPreview) return 99;
+      switch (arc.kind) {
         case "offline":
           return 0;
         case "result-skipped":
@@ -507,82 +507,155 @@ export function SyncMeshTopology({
           return 8;
       }
     };
-    arcs.sort((left, right) => rank(left.kind) - rank(right.kind));
+    arcs.sort((left, right) => rank(left) - rank(right));
     return arcs;
-  }, [edgeKindByKey, nodeBoxes, nodeSpecs, stageHeight, stageWidth]);
+  }, [
+    disabled,
+    edgeKindByKey,
+    hoveredLinkKey,
+    nodeBoxes,
+    nodeSpecs,
+    report,
+    selectedLinkKeys,
+    stageHeight,
+    stageWidth,
+  ]);
 
-  const allNodeSpecs = useMemo(
-    () => (overflowSpecs.length === 0 ? nodeSpecs : [...nodeSpecs, ...overflowSpecs]),
-    [nodeSpecs, overflowSpecs],
+  const hoveredArc = useMemo(
+    () =>
+      hoveredArcKey !== null
+        ? (renderedArcs.find((arc) => arc.key === hoveredArcKey) ?? null)
+        : null,
+    [hoveredArcKey, renderedArcs],
   );
 
-  const nodeSpecById = useMemo(
-    () => new Map<TopologyNodeId, SyncNodeSpec>(allNodeSpecs.map((spec) => [spec.id, spec])),
-    [allNodeSpecs],
+  // Clear stale hoveredArcKey if that arc disappeared after unchecking
+  useEffect(() => {
+    if (hoveredArcKey !== null && hoveredArc === null) {
+      setHoveredArcKey(null);
+    }
+  }, [hoveredArc, hoveredArcKey]);
+
+  const labelFor = useCallback(
+    (nodeId: TopologyNodeId): string => nodeSpecById.get(nodeId)?.label ?? nodeId,
+    [nodeSpecById],
   );
 
-  const selectedCount = useMemo(
-    () => allNodeSpecs.filter((spec) => spec.selected).length,
-    [allNodeSpecs],
-  );
-
-  const hasAnySshPlanned = previewCounts.ssh > 0 || previewCounts.sshWarn > 0;
-  const hasAnyOutboundOnly = useMemo(
-    () => allNodeSpecs.some((spec) => !spec.isLocal && spec.selected && !spec.canAcceptIncoming),
-    [allNodeSpecs],
-  );
+  const hasAnySshPeer = useMemo(() => enabledPeers.some((peer) => isSshPeer(peer)), [enabledPeers]);
 
   const footerText = useMemo(() => {
+    if (hoveredLink !== null) {
+      return t("remotePeers.syncMesh.topo.hoverLinkPreview", {
+        from: labelFor(hoveredLink.from),
+        to: labelFor(hoveredLink.to),
+        channel: hoveredLink.channelSummary,
+      });
+    }
+
+    if (hoveredArc !== null && hoveredArc.clickableLinkKeys.length > 0) {
+      if (hoveredArc.mutual) {
+        return t("remotePeers.syncMesh.topo.hoverPlannedMutual", {
+          a: labelFor(hoveredArc.from),
+          b: labelFor(hoveredArc.to),
+        });
+      }
+      return t("remotePeers.syncMesh.topo.hoverPlannedEdge", {
+        from: labelFor(hoveredArc.from),
+        to: labelFor(hoveredArc.to),
+      });
+    }
+
+    if (focusedNodeId !== null) {
+      const sourceLabel = labelFor(focusedNodeId);
+      if (hoveredNodeId !== null && hoveredNodeId !== focusedNodeId) {
+        const targetSpec = nodeSpecById.get(hoveredNodeId);
+        if (targetSpec !== undefined) {
+          if (!targetSpec.eligible && targetSpec.unavailableReason !== undefined) {
+            return `${targetSpec.label} · ${targetSpec.unavailableReason}`;
+          }
+          const hasConnectablePair = candidateLinks.some(
+            (link) =>
+              link.connectable &&
+              ((link.from === focusedNodeId && link.to === hoveredNodeId) ||
+                (link.from === hoveredNodeId && link.to === focusedNodeId)),
+          );
+          if (hasConnectablePair) {
+            return t("remotePeers.syncMesh.topo.pairToggleHint", {
+              source: sourceLabel,
+              target: targetSpec.label,
+            });
+          }
+          const hasBlockedPair = candidateLinks.some(
+            (link) =>
+              !link.connectable &&
+              ((link.from === focusedNodeId && link.to === hoveredNodeId) ||
+                (link.from === hoveredNodeId && link.to === focusedNodeId)),
+          );
+          if (!hasBlockedPair) {
+            return t("remotePeers.syncMesh.topo.pairAlreadyConnected", {
+              source: sourceLabel,
+              target: targetSpec.label,
+            });
+          }
+        }
+      }
+      return t("remotePeers.syncMesh.topo.sourceSelected", { name: sourceLabel });
+    }
+
     if (hoveredNodeId !== null) {
       const hovered = nodeSpecById.get(hoveredNodeId);
       if (hovered) {
-        if (hovered.isLocal) {
-          if (!hasSelfShare) return t("remotePeers.syncMesh.topo.hoverLocalNoShare");
-          return t(
-            hovered.selected
-              ? "remotePeers.syncMesh.topo.hoverLocalSelected"
-              : "remotePeers.syncMesh.topo.hoverLocalUnselected",
-          );
-        }
         if (!hovered.eligible && hovered.unavailableReason !== undefined) {
           return `${hovered.label} · ${hovered.unavailableReason}`;
         }
-        return t(
-          hovered.selected
-            ? "remotePeers.syncMesh.topo.hoverSelected"
-            : "remotePeers.syncMesh.topo.hoverUnselected",
-          { name: hovered.label },
-        );
+        return t("remotePeers.syncMesh.topo.hoverNode", { name: hovered.label });
       }
+    }
+
+    if (pairNotice !== null) {
+      return pairNotice;
     }
 
     if (report !== null) {
       return t("remotePeers.syncMesh.topo.afterSyncHint");
     }
 
-    if (selectedCount === 0) {
-      return t("remotePeers.syncMesh.topo.emptySelectionHint");
+    if (selectedCount > 0) {
+      if (selectedSshCount > 0) {
+        return t("remotePeers.syncMesh.topo.selectedWithSsh", {
+          count: selectedCount,
+          ssh: selectedSshCount,
+        });
+      }
+      return t("remotePeers.syncMesh.topo.selectedSummary", { count: selectedCount });
     }
 
-    if (previewCounts.totalNew === 0) {
-      return t("remotePeers.syncMesh.topo.previewNoNew", { nodes: selectedCount });
+    if (connectableCount === 0 && candidateLinks.length === 0) {
+      return t("remotePeers.syncMesh.topo.allConnectedHint");
     }
 
-    if (previewCounts.ssh + previewCounts.sshWarn > 0) {
-      return t("remotePeers.syncMesh.topo.previewWithSsh", {
-        nodes: selectedCount,
-        added: previewCounts.totalNew,
-        ssh: previewCounts.ssh + previewCounts.sshWarn,
-      });
-    }
-
-    return t("remotePeers.syncMesh.topo.previewSummary", {
-      nodes: selectedCount,
-      added: previewCounts.totalNew,
-    });
-  }, [hasSelfShare, hoveredNodeId, nodeSpecById, previewCounts, report, selectedCount, t]);
+    return t("remotePeers.syncMesh.topo.idleHint", { count: connectableCount });
+  }, [
+    candidateLinks,
+    connectableCount,
+    focusedNodeId,
+    hoveredArc,
+    hoveredLink,
+    hoveredNodeId,
+    labelFor,
+    nodeSpecById,
+    pairNotice,
+    report,
+    selectedCount,
+    selectedSshCount,
+    t,
+  ]);
 
   const showResultLegend = report !== null;
+
+  // Determine active focus scope for node highlighting/dimming
+  const hasEdgeFocus =
+    hoveredLink !== null || (hoveredArc !== null && hoveredArc.clickableLinkKeys.length > 0);
 
   return (
     <section
@@ -621,48 +694,26 @@ export function SyncMeshTopology({
                 <span className={css.syncLegendSwatch} data-kind="planned-address" />
                 <span>{t("remotePeers.syncMesh.legend.planned")}</span>
               </span>
-              {(hasAnySshPlanned || shownPeers.some((peer) => isSshPeer(peer))) && (
+              {(hasAnySshPeer || selectedSshCount > 0) && (
                 <span className={css.syncLegendItem}>
                   <span className={css.syncLegendSwatch} data-kind="planned-ssh" />
                   <span>{t("remotePeers.syncMesh.legend.ssh")}</span>
-                </span>
-              )}
-              {hasAnyOutboundOnly && (
-                <span className={css.syncLegendItem}>
-                  <span className={css.syncLegendArrow}>→</span>
-                  <span>{t("remotePeers.syncMesh.legend.outboundOnly")}</span>
                 </span>
               )}
             </>
           )}
         </div>
 
-        <div className={css.syncTopologyActions}>
-          {overflowCount > 0 && (
+        {overflowCount > 0 && (
+          <div className={css.syncTopologyActions}>
             <span
               className={css.topologyOverflow}
               title={t("remotePeers.topology.overflowTooltip", { count: overflowCount })}
             >
               {`+${String(overflowCount)}`}
             </span>
-          )}
-          <button
-            type="button"
-            className={css.syncTopologyActionBtn}
-            disabled={disabled || !canSelectAll}
-            onClick={onSelectAll}
-          >
-            {t("remotePeers.projectsScope.selectAll")}
-          </button>
-          <button
-            type="button"
-            className={css.syncTopologyActionBtn}
-            disabled={disabled || !canReset}
-            onClick={onReset}
-          >
-            {t("remotePeers.syncMesh.topo.reset")}
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       <div
@@ -675,7 +726,6 @@ export function SyncMeshTopology({
           width={stageWidth}
           height={stageHeight}
           viewBox={`0 0 ${String(stageWidth)} ${String(stageHeight)}`}
-          aria-hidden="true"
         >
           <defs>
             <filter id={glowFilterId} x="-20%" y="-20%" width="140%" height="140%">
@@ -688,16 +738,49 @@ export function SyncMeshTopology({
           </defs>
 
           {renderedArcs.map((arc, index) => {
-            const related =
-              hoveredNodeId === null || arc.from === hoveredNodeId || arc.to === hoveredNodeId;
-            const highlighted = hoveredNodeId !== null && related;
-            const dimmed = hoveredNodeId !== null && !related;
+            let highlighted = false;
+            let dimmed = false;
+
+            if (hoveredLink !== null) {
+              highlighted = arc.edgeKeys.includes(hoveredLink.key);
+              dimmed = !highlighted;
+            } else if (hoveredArc !== null && hoveredArc.clickableLinkKeys.length > 0) {
+              highlighted = arc.key === hoveredArc.key;
+              dimmed = !highlighted;
+            } else if (focusedNodeId !== null) {
+              if (hoveredNodeId !== null && hoveredNodeId !== focusedNodeId) {
+                const touchesPair =
+                  (arc.from === focusedNodeId && arc.to === hoveredNodeId) ||
+                  (arc.from === hoveredNodeId && arc.to === focusedNodeId);
+                highlighted = touchesPair;
+                dimmed = !touchesPair;
+              } else {
+                const touchesSource = arc.from === focusedNodeId || arc.to === focusedNodeId;
+                highlighted = touchesSource;
+                dimmed = !touchesSource;
+              }
+            } else if (hoveredNodeId !== null) {
+              const related = arc.from === hoveredNodeId || arc.to === hoveredNodeId;
+              highlighted = related;
+              dimmed = !related;
+            }
+
             const isAnimated =
               arc.kind === "planned-address" ||
               arc.kind === "planned-ssh" ||
               arc.kind === "result-added";
             const isSshArc = arc.kind === "planned-ssh" || arc.kind === "planned-ssh-warn";
             const delaySec = `${String(-((index * 0.45) % 2.2))}s`;
+            const isClickable = arc.clickableLinkKeys.length > 0 && !disabled;
+            const cancelLabel = arc.mutual
+              ? t("remotePeers.syncMesh.topo.hoverPlannedMutual", {
+                  a: labelFor(arc.from),
+                  b: labelFor(arc.to),
+                })
+              : t("remotePeers.syncMesh.topo.hoverPlannedEdge", {
+                  from: labelFor(arc.from),
+                  to: labelFor(arc.to),
+                });
 
             return (
               <g
@@ -707,6 +790,7 @@ export function SyncMeshTopology({
                 data-mutual={arc.mutual}
                 data-highlighted={highlighted}
                 data-dimmed={dimmed}
+                data-clickable={isClickable}
               >
                 <path d={arc.pathD} className={css.syncEdgeRail} />
 
@@ -744,6 +828,31 @@ export function SyncMeshTopology({
                     />
                   </g>
                 )}
+
+                {isClickable && (
+                  <path
+                    d={arc.pathD}
+                    className={css.syncEdgeHitArea}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={cancelLabel}
+                    onMouseEnter={() => setHoveredArcKey(arc.key)}
+                    onMouseLeave={() => {
+                      setHoveredArcKey((current) => (current === arc.key ? null : current));
+                    }}
+                    onClick={() => {
+                      setHoveredArcKey(null);
+                      onCancelPlannedEdge(arc.clickableLinkKeys);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setHoveredArcKey(null);
+                        onCancelPlannedEdge(arc.clickableLinkKeys);
+                      }
+                    }}
+                  />
+                )}
               </g>
             );
           })}
@@ -753,7 +862,16 @@ export function SyncMeshTopology({
           {nodeSpecs.map((spec) => {
             const box = nodeBoxes.get(spec.id);
             if (!box) return null;
+            const isSource = focusedNodeId === spec.id;
+            const isHoverEndpoint =
+              (hoveredLink !== null &&
+                (hoveredLink.from === spec.id || hoveredLink.to === spec.id)) ||
+              (hoveredArc !== null &&
+                hoveredArc.clickableLinkKeys.length > 0 &&
+                (hoveredArc.from === spec.id || hoveredArc.to === spec.id));
             const isHovered = hoveredNodeId === spec.id;
+            const isActive = isHoverEndpoint || isHovered;
+            const isDimmed = hasEdgeFocus && !isHoverEndpoint;
             const osKind = normalizeHostPlatform(spec.platform);
             const osLabel = hostPlatformLabel(spec.platform);
             const nodeTitle = spec.unavailableReason
@@ -778,23 +896,21 @@ export function SyncMeshTopology({
                 data-has-os-icon={hasLeadingOsIcon}
                 data-connected={spec.connected}
                 data-eligible={spec.eligible}
-                data-selected={spec.selected}
-                data-active={isHovered}
-                aria-pressed={spec.selected}
+                data-source={isSource}
+                data-active={isActive}
+                data-dimmed={isDimmed}
+                aria-pressed={isSource}
                 aria-label={nodeTitle}
                 title={nodeTitle}
                 disabled={disabled || !spec.eligible}
-                onClick={() => {
-                  if (spec.isLocal) onToggleLocal();
-                  else onTogglePeer(spec.id);
-                }}
-                onMouseEnter={() => onHoverNode(spec.id)}
+                onClick={() => onNodeClick(spec.id)}
+                onMouseEnter={() => setHoveredNodeId(spec.id)}
                 onMouseLeave={() => {
-                  if (hoveredNodeId === spec.id) onHoverNode(null);
+                  setHoveredNodeId((current) => (current === spec.id ? null : current));
                 }}
-                onFocus={() => onHoverNode(spec.id)}
+                onFocus={() => setHoveredNodeId(spec.id)}
                 onBlur={() => {
-                  if (hoveredNodeId === spec.id) onHoverNode(null);
+                  setHoveredNodeId((current) => (current === spec.id ? null : current));
                 }}
               >
                 {spec.isLocal ? (
@@ -812,13 +928,7 @@ export function SyncMeshTopology({
                   )
                 )}
                 <span className={css.topologyPillLabel}>{spec.label}</span>
-                {spec.isLocal ? (
-                  spec.selected && (
-                    <span className={css.syncNodeCheck} data-local="true" aria-hidden="true">
-                      <CheckMarkIcon className={css.syncNodeCheckIcon} />
-                    </span>
-                  )
-                ) : (
+                {!spec.isLocal && (
                   <span
                     className={css.topologyDotRing}
                     data-color={spec.color}
@@ -841,6 +951,7 @@ export function SyncMeshTopology({
           aria-label={t("remotePeers.topology.overflowTooltip", { count: overflowCount })}
         >
           {overflowSpecs.map((spec) => {
+            const isSource = focusedNodeId === spec.id;
             const isHovered = hoveredNodeId === spec.id;
             const osKind = normalizeHostPlatform(spec.platform);
             const osLabel = hostPlatformLabel(spec.platform);
@@ -861,20 +972,20 @@ export function SyncMeshTopology({
                 data-has-os-icon={hasLeadingOsIcon}
                 data-connected={spec.connected}
                 data-eligible={spec.eligible}
-                data-selected={spec.selected}
+                data-source={isSource}
                 data-active={isHovered}
-                aria-pressed={spec.selected}
+                aria-pressed={isSource}
                 aria-label={nodeTitle}
                 title={nodeTitle}
                 disabled={disabled || !spec.eligible}
-                onClick={() => onTogglePeer(spec.id)}
-                onMouseEnter={() => onHoverNode(spec.id)}
+                onClick={() => onNodeClick(spec.id)}
+                onMouseEnter={() => setHoveredNodeId(spec.id)}
                 onMouseLeave={() => {
-                  if (hoveredNodeId === spec.id) onHoverNode(null);
+                  setHoveredNodeId((current) => (current === spec.id ? null : current));
                 }}
-                onFocus={() => onHoverNode(spec.id)}
+                onFocus={() => setHoveredNodeId(spec.id)}
                 onBlur={() => {
-                  if (hoveredNodeId === spec.id) onHoverNode(null);
+                  setHoveredNodeId((current) => (current === spec.id ? null : current));
                 }}
               >
                 {osKind !== "unknown" && (
@@ -898,7 +1009,11 @@ export function SyncMeshTopology({
       )}
 
       <div className={css.syncTopologyFooter}>
-        <span className={css.syncTopologyStatus} role="status">
+        <span
+          className={css.syncTopologyStatus}
+          data-focused={focusedNodeId !== null}
+          role="status"
+        >
           {footerText}
         </span>
       </div>

@@ -53,6 +53,7 @@ import {
   type RemotePeerEnableRelayParams,
   type RemotePeerPairingReport,
   type RemotePeerRenameWorkspaceParams,
+  type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
@@ -676,6 +677,8 @@ export const remotePeersApi = {
     remotePeerTestResultSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.test, input)),
   syncMesh: async (input: RemotePeerSyncMeshParams) =>
     remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncMesh, input)),
+  syncLinks: async (input: RemotePeerSyncLinksParams) =>
+    remotePeerPairingReportSchema.parse(await call<unknown>(REMOTE_PEERS_METHODS.syncLinks, input)),
   enableRelay: async (input: RemotePeerEnableRelayParams) =>
     remotePeerEnableRelayResultSchema.parse(
       await call<unknown>(REMOTE_PEERS_METHODS.enableRelay, input),

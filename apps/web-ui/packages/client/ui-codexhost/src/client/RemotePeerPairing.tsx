@@ -2,21 +2,24 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Button,
+  Checkbox,
   IconLoadingOutlineRegular,
   Modal,
   SelectField,
+  type SelectFieldOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   resolveRemotePeerColor,
-  type RemotePeerBroadcastMode,
   type RemotePeerPairingReport,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
   type RemotePeerShareOriginKind,
+  type RemotePeerSyncLink,
+  type RemotePeerSyncLinkMode,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { accessTokenApi, remotePeersApi } from "./api.ts";
+import { ApiError, accessTokenApi, remotePeersApi } from "./api.ts";
 import {
   BidirectionalIcon,
   CheckMarkIcon,
@@ -25,13 +28,20 @@ import {
   LockIcon,
   PlatformOsIcon,
 } from "./RemoteHostIcon.tsx";
-import { SyncMeshTopology } from "./SyncMeshTopology.tsx";
+import { SyncMeshTopology, type PlannedMeshLink } from "./SyncMeshTopology.tsx";
 import {
   isSshPeer,
   type RemotePeerSummaryWithSsh,
   type RemotePeerTransportKindWithSsh,
 } from "./ssh-peer-contracts.ts";
-import type { TopologyNodeId } from "./topology-geometry.ts";
+import {
+  ADDRESS_CHANNEL_PREFIX,
+  SSH_CHANNEL_VALUE,
+  addressChannelValue,
+  resolveChannelChoicesAfterRelayEnable,
+  submitSyncLinksInBatches,
+} from "./sync-mesh-helpers.ts";
+import { topologyEdgeKey, type TopologyNodeId } from "./topology-geometry.ts";
 import css from "./RemotePeersPanel.module.css";
 
 export type RemotePeersTranslate = PropsLocale<"codexhostImport">["t"];
@@ -434,64 +444,22 @@ export function PairingReportBanner({
   );
 }
 
-function ModePillGroup({
-  peerName,
-  isSsh,
-  value,
-  disabled,
-  onChange,
-  t,
-}: {
-  peerName: string;
-  isSsh: boolean;
-  value: RemotePeerBroadcastMode;
-  disabled: boolean;
-  onChange: (next: RemotePeerBroadcastMode) => void;
-  t: Translate;
-}): ReactNode {
-  const options: ReadonlyArray<{
-    value: RemotePeerBroadcastMode;
-    label: string;
-    ssh?: boolean;
-  }> = isSsh
-    ? [
-        { value: "ssh", label: t("remotePeers.syncMesh.mode.ssh"), ssh: true },
-        { value: "address", label: t("remotePeers.syncMesh.mode.address") },
-        { value: "outbound-only", label: t("remotePeers.syncMesh.mode.outboundOnly") },
-      ]
-    : [
-        { value: "address", label: t("remotePeers.syncMesh.mode.address") },
-        { value: "outbound-only", label: t("remotePeers.syncMesh.mode.outboundOnly") },
-      ];
-
+function LinkArrowIcon({ className }: { className?: string }): ReactNode {
   return (
-    <div
-      className={css.syncModePills}
-      role="radiogroup"
-      aria-label={t("remotePeers.syncMesh.modeGroupLabel", { name: peerName })}
+    <svg
+      width={14}
+      height={14}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
     >
-      {options.map((option) => {
-        const active = value === option.value;
-        return (
-          <button
-            key={option.value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            className={css.syncModePill}
-            data-active={active}
-            data-mode={option.value}
-            disabled={disabled}
-            onClick={() => {
-              if (!active) onChange(option.value);
-            }}
-          >
-            {option.ssh === true && <LockIcon size={10} className={css.syncModePillIcon} />}
-            <span>{option.label}</span>
-          </button>
-        );
-      })}
-    </div>
+      <path d="M3 8h9.5m0 0L9.25 4.75M12.5 8l-3.25 3.25" />
+    </svg>
   );
 }
 
@@ -513,6 +481,35 @@ function ResultChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
       <path d="M4.25 6.25 8 10l3.75-3.75" />
     </svg>
   );
+}
+
+function SelectAllIcon(): ReactNode {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 8.5 5.25 11.25 10.5 5.25" />
+      <path d="M7.25 11.25 13.5 5.25" />
+    </svg>
+  );
+}
+
+interface CandidateLinkItem extends PlannedMeshLink {
+  fromPeer: RemotePeerSummaryWithSsh;
+  toPeer?: RemotePeerSummaryWithSsh;
+  addressOptions: readonly ShareableOriginOption[];
+  isTargetSsh: boolean;
+  sshSupportedByInitiator: boolean;
+  activeOption?: ShareableOriginOption;
+  selectedChannelValue: string;
 }
 
 export function SyncMeshModal({
@@ -556,91 +553,224 @@ export function SyncMeshModal({
   );
 
   const selfState = useShareableSelfOrigins();
-  const [includeSelf, setIncludeSelf] = useState(false);
-  const [selfInitDone, setSelfInitDone] = useState(false);
-  const [selectedSelfOrigin, setSelectedSelfOrigin] = useState<string | undefined>(undefined);
-  const [localAttention, setLocalAttention] = useState(false);
+  const hasSelfShare = selfState.origins.length > 0;
 
-  const [selectedPeerIds, setSelectedPeerIds] = useState<ReadonlySet<string>>(
-    () => new Set(readyPeers.map((peer) => peer.peerId)),
-  );
-  const [selectedPeerModes, setSelectedPeerModes] = useState<
-    ReadonlyMap<string, RemotePeerBroadcastMode>
-  >(() => new Map());
-  const [selectedPeerOrigins, setSelectedPeerOrigins] = useState<ReadonlyMap<string, string>>(
+  // Start clean: 0 links pre-selected
+  const [selectedLinkKeys, setSelectedLinkKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // Independent per-link channel choices (`"addr:<origin>"` or `"ssh"`)
+  const [linkChannelChoices, setLinkChannelChoices] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
+  const [focusedNodeId, setFocusedNodeId] = useState<TopologyNodeId | null>(null);
+  const [hoveredLinkKey, setHoveredLinkKey] = useState<string | null>(null);
+  const [pairNotice, setPairNotice] = useState<string | null>(null);
   const [enablingRelayIds, setEnablingRelayIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [relayErrors, setRelayErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const [hoveredNodeId, setHoveredNodeId] = useState<TopologyNodeId | null>(null);
+  const [relayErrors, setRelayErrors] = useState<
+    ReadonlyMap<string, { message: string; linkKey?: string }>
+  >(() => new Map());
   const [syncing, setSyncing] = useState(false);
   const [report, setReport] = useState<RemotePeerPairingReport | null>(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (selfInitDone || selfState.status === "loading") return;
-    setSelfInitDone(true);
-    setIncludeSelf(selfState.origins.length > 0);
-  }, [selfInitDone, selfState.origins.length, selfState.status]);
-
-  const hasSelfShare = selfState.origins.length > 0;
-  const effectiveSelfOrigin =
-    selfState.origins.find((item) => item.origin === selectedSelfOrigin)?.origin ??
-    selfState.origins[0]?.origin;
-  const selectedReadyPeers = useMemo(
-    () => readyPeers.filter((peer) => selectedPeerIds.has(peer.peerId)),
-    [readyPeers, selectedPeerIds],
-  );
-  const selectedReadyIds = useMemo(
-    () => selectedReadyPeers.map((peer) => peer.peerId),
-    [selectedReadyPeers],
-  );
-  const effectiveIncludeSelf = includeSelf && hasSelfShare;
-  const effectiveIncludeMesh = selectedReadyIds.length >= 2;
 
   const peerOptionsById = useMemo(
     () => new Map(enabledPeers.map((peer) => [peer.peerId, peerShareOptions(peer)])),
     [enabledPeers],
   );
 
-  const peerHasShareOrigin = useMemo(
-    () =>
-      new Map(
-        enabledPeers.map((peer) => [
-          peer.peerId,
-          (peerOptionsById.get(peer.peerId)?.length ?? 0) > 0,
-        ]),
-      ),
-    [enabledPeers, peerOptionsById],
+  const candidateLinks = useMemo<CandidateLinkItem[]>(() => {
+    const existingKeys = new Set<string>();
+    for (const peer of readyPeers) {
+      if (peer.pairedBack === true) {
+        existingKeys.add(topologyEdgeKey(peer.peerId, "local"));
+      }
+      for (const linkedPeerId of peer.linkedPeerIds ?? []) {
+        if (linkedPeerId !== peer.peerId) {
+          existingKeys.add(topologyEdgeKey(peer.peerId, linkedPeerId));
+        }
+      }
+    }
+
+    const pairs: Array<{
+      fromPeer: RemotePeerSummaryWithSsh;
+      toHost: TopologyNodeId;
+      toPeer?: RemotePeerSummaryWithSsh;
+    }> = [];
+
+    // 1. Links pointing to local host first
+    for (const peer of readyPeers) {
+      if (!existingKeys.has(topologyEdgeKey(peer.peerId, "local"))) {
+        pairs.push({ fromPeer: peer, toHost: "local" });
+      }
+    }
+
+    // 2. Peer-to-peer links grouped by unordered pair so A -> B and B -> A sit adjacent
+    for (let i = 0; i < readyPeers.length; i += 1) {
+      for (let j = i + 1; j < readyPeers.length; j += 1) {
+        const a = readyPeers[i]!;
+        const b = readyPeers[j]!;
+        if (!existingKeys.has(topologyEdgeKey(a.peerId, b.peerId))) {
+          pairs.push({ fromPeer: a, toHost: b.peerId, toPeer: b });
+        }
+        if (!existingKeys.has(topologyEdgeKey(b.peerId, a.peerId))) {
+          pairs.push({ fromPeer: b, toHost: a.peerId, toPeer: a });
+        }
+      }
+    }
+
+    return pairs.map(({ fromPeer, toHost, toPeer }) => {
+      const key = topologyEdgeKey(fromPeer.peerId, toHost);
+      const isLocalTarget = toHost === "local";
+      const addressOptions: readonly ShareableOriginOption[] = isLocalTarget
+        ? selfState.origins
+        : (peerOptionsById.get(toPeer!.peerId) ?? []);
+      const isTargetSsh = toPeer !== undefined && isSshPeer(toPeer);
+      const sshSupportedByInitiator = fromPeer.supportsSshPeerPairing !== false;
+
+      const defaultOption =
+        addressOptions.length > 0
+          ? ((!isLocalTarget && !isTargetSsh
+              ? addressOptions.find((item) => item.origin === toPeer?.origin)
+              : undefined) ?? addressOptions[0])
+          : undefined;
+
+      const explicitChoice = linkChannelChoices.get(key);
+      let resolvedMode: RemotePeerSyncLinkMode = "address";
+      let activeOption: ShareableOriginOption | undefined = defaultOption;
+
+      if (explicitChoice === SSH_CHANNEL_VALUE && isTargetSsh && sshSupportedByInitiator) {
+        resolvedMode = "ssh";
+        activeOption = undefined;
+      } else if (explicitChoice?.startsWith(ADDRESS_CHANNEL_PREFIX)) {
+        const requestedOrigin = explicitChoice.slice(ADDRESS_CHANNEL_PREFIX.length);
+        const matched = addressOptions.find((item) => item.origin === requestedOrigin);
+        if (matched !== undefined) {
+          resolvedMode = "address";
+          activeOption = matched;
+        } else if (defaultOption === undefined && isTargetSsh) {
+          resolvedMode = "ssh";
+          activeOption = undefined;
+        }
+      } else if (defaultOption === undefined && isTargetSsh) {
+        resolvedMode = "ssh";
+        activeOption = undefined;
+      }
+
+      let connectable = false;
+      let sshUnsupported = false;
+      let channelSummary = "";
+
+      if (isLocalTarget) {
+        if (selfState.status === "loading") {
+          connectable = false;
+          channelSummary = t("remotePeers.pairing.checkingSelf");
+        } else if (activeOption === undefined) {
+          connectable = false;
+          channelSummary = t("remotePeers.syncMesh.localNoShareShort");
+        } else {
+          connectable = true;
+          channelSummary = `${t(shareOriginKindLabel(activeOption))} · ${activeOption.hostLabel}`;
+        }
+      } else if (resolvedMode === "address" && activeOption !== undefined) {
+        connectable = true;
+        channelSummary = `${t(shareOriginKindLabel(activeOption))} · ${activeOption.hostLabel}`;
+      } else if (isTargetSsh) {
+        resolvedMode = "ssh";
+        sshUnsupported = !sshSupportedByInitiator;
+        connectable = sshSupportedByInitiator;
+        channelSummary = sshUnsupported
+          ? t("remotePeers.syncMesh.channel.sshUnsupportedShort")
+          : t("remotePeers.syncMesh.channel.ssh");
+      } else {
+        connectable = false;
+        channelSummary = t("remotePeers.syncMesh.channel.noAddress");
+      }
+
+      const selectedChannelValue =
+        resolvedMode === "ssh"
+          ? SSH_CHANNEL_VALUE
+          : activeOption !== undefined
+            ? addressChannelValue(activeOption.origin)
+            : "";
+
+      return {
+        key,
+        from: fromPeer.peerId,
+        to: toHost,
+        fromPeer,
+        ...(toPeer !== undefined ? { toPeer } : {}),
+        mode: resolvedMode,
+        ...(resolvedMode === "address" && activeOption !== undefined
+          ? { origin: activeOption.origin }
+          : {}),
+        channelSummary,
+        connectable,
+        ...(sshUnsupported ? { sshUnsupported: true } : {}),
+        addressOptions,
+        isTargetSsh,
+        sshSupportedByInitiator,
+        ...(activeOption !== undefined ? { activeOption } : {}),
+        selectedChannelValue,
+      };
+    });
+  }, [linkChannelChoices, peerOptionsById, readyPeers, selfState.origins, selfState.status, t]);
+
+  const connectableLinks = useMemo(
+    () => candidateLinks.filter((link) => link.connectable),
+    [candidateLinks],
+  );
+  const connectableKeySet = useMemo(
+    () => new Set(connectableLinks.map((link) => link.key)),
+    [connectableLinks],
   );
 
-  const resolvedPeerModes = useMemo(() => {
-    const map = new Map<string, RemotePeerBroadcastMode>();
+  // Drop stale selections if a link became existing or unconnectable
+  const effectiveSelectedKeys = useMemo(() => {
+    if (selectedLinkKeys.size === 0) return selectedLinkKeys;
+    let changed = false;
+    for (const key of selectedLinkKeys) {
+      if (!connectableKeySet.has(key)) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return selectedLinkKeys;
+    const next = new Set<string>();
+    for (const key of selectedLinkKeys) {
+      if (connectableKeySet.has(key)) next.add(key);
+    }
+    return next;
+  }, [connectableKeySet, selectedLinkKeys]);
+
+  const selectedConnectableLinks = useMemo(
+    () => connectableLinks.filter((link) => effectiveSelectedKeys.has(link.key)),
+    [connectableLinks, effectiveSelectedKeys],
+  );
+
+  const visibleLinks = useMemo(
+    () =>
+      focusedNodeId === null
+        ? candidateLinks
+        : candidateLinks.filter((link) => link.from === focusedNodeId || link.to === focusedNodeId),
+    [candidateLinks, focusedNodeId],
+  );
+
+  const localLabel = t("remotePeers.pairing.localHost");
+  const nodeNameById = useMemo(() => {
+    const map = new Map<TopologyNodeId, string>([["local", localLabel]]);
     for (const peer of enabledPeers) {
-      const custom = selectedPeerModes.get(peer.peerId);
-      map.set(peer.peerId, custom ?? "address");
+      map.set(peer.peerId, peer.name);
     }
     return map;
-  }, [enabledPeers, selectedPeerModes]);
-
-  const allReadySelected =
-    readyPeers.length > 0 &&
-    selectedReadyIds.length === readyPeers.length &&
-    (!hasSelfShare || includeSelf);
-
-  const isCustomized =
-    !allReadySelected ||
-    selectedPeerModes.size > 0 ||
-    selectedPeerOrigins.size > 0 ||
-    selectedSelfOrigin !== undefined;
+  }, [enabledPeers, localLabel]);
 
   const isRelayBusy = enablingRelayIds.size > 0;
-  const canSync =
-    !syncing &&
-    !isRelayBusy &&
-    selectedReadyIds.length >= 1 &&
-    (effectiveIncludeSelf || effectiveIncludeMesh);
+  const canSync = !syncing && !isRelayBusy && selectedConnectableLinks.length > 0;
+  const latestLinksStateRef = useRef({
+    candidateLinks,
+    effectiveSelectedKeys,
+  });
+  latestLinksStateRef.current = { candidateLinks, effectiveSelectedKeys };
 
   const clearStaleReport = (): void => {
     if (report !== null) {
@@ -649,64 +779,116 @@ export function SyncMeshModal({
     }
   };
 
-  const handleToggleLocal = (): void => {
+  const handleToggleLink = (linkKey: string, checked?: boolean): void => {
+    if (syncing || !connectableKeySet.has(linkKey)) return;
+    clearStaleReport();
+    setPairNotice(null);
+    setSelectedLinkKeys((current) => {
+      const next = new Set<string>();
+      for (const existing of current) {
+        if (connectableKeySet.has(existing)) next.add(existing);
+      }
+      const shouldCheck = checked ?? !next.has(linkKey);
+      if (shouldCheck) next.add(linkKey);
+      else next.delete(linkKey);
+      return next;
+    });
+  };
+
+  const handleSelectAllConnectable = (): void => {
+    if (syncing || connectableLinks.length === 0) return;
+    clearStaleReport();
+    setPairNotice(null);
+    setFocusedNodeId(null);
+    setSelectedLinkKeys(new Set(connectableLinks.map((link) => link.key)));
+  };
+
+  const handleClearSelection = (): void => {
     if (syncing) return;
-    if (!hasSelfShare) {
-      setLocalAttention(true);
+    clearStaleReport();
+    setPairNotice(null);
+    setFocusedNodeId(null);
+    setSelectedLinkKeys(new Set());
+  };
+
+  const handleCancelPlannedEdge = (linkKeys: readonly string[]): void => {
+    if (syncing || linkKeys.length === 0) return;
+    clearStaleReport();
+    setPairNotice(null);
+    setSelectedLinkKeys((current) => {
+      const next = new Set(current);
+      for (const key of linkKeys) {
+        next.delete(key);
+      }
+      return next;
+    });
+  };
+
+  const handleNodeClick = (nodeId: TopologyNodeId): void => {
+    if (syncing) return;
+    setPairNotice(null);
+    if (focusedNodeId === null) {
+      setFocusedNodeId(nodeId);
       return;
     }
-    clearStaleReport();
-    setIncludeSelf((current) => !current);
-  };
+    if (focusedNodeId === nodeId) {
+      setFocusedNodeId(null);
+      return;
+    }
 
-  const handleTogglePeer = (peerId: string): void => {
-    if (syncing) return;
+    const sourceId = focusedNodeId;
+    const targetId = nodeId;
+    const pairCandidates = candidateLinks.filter(
+      (link) =>
+        (link.from === sourceId && link.to === targetId) ||
+        (link.from === targetId && link.to === sourceId),
+    );
+    const pairConnectable = pairCandidates.filter((link) => link.connectable);
+
+    setFocusedNodeId(null);
+
+    if (pairConnectable.length === 0) {
+      if (pairCandidates.length === 0) {
+        setPairNotice(
+          t("remotePeers.syncMesh.topo.pairAlreadyConnected", {
+            source: nodeNameById.get(sourceId) ?? sourceId,
+            target: nodeNameById.get(targetId) ?? targetId,
+          }),
+        );
+      } else if (pairCandidates.some((link) => link.to === "local") && !hasSelfShare) {
+        setPairNotice(t("remotePeers.syncMesh.topo.pairLocalNoShare"));
+      } else if (pairCandidates.some((link) => link.sshUnsupported)) {
+        setPairNotice(t("remotePeers.syncMesh.topo.pairSshUnsupported"));
+      }
+      return;
+    }
+
     clearStaleReport();
-    setSelectedPeerIds((current) => {
-      const next = new Set(current);
-      if (next.has(peerId)) next.delete(peerId);
-      else next.add(peerId);
+    setSelectedLinkKeys((current) => {
+      const next = new Set<string>();
+      for (const existing of current) {
+        if (connectableKeySet.has(existing)) next.add(existing);
+      }
+      const allAlreadySelected = pairConnectable.every((link) => next.has(link.key));
+      if (allAlreadySelected) {
+        for (const link of pairConnectable) next.delete(link.key);
+      } else {
+        for (const link of pairConnectable) next.add(link.key);
+      }
       return next;
     });
   };
 
-  const handleSelectAll = (): void => {
+  const handleLinkChannelChange = (linkKey: string, value: string): void => {
     if (syncing) return;
     clearStaleReport();
-    if (hasSelfShare) setIncludeSelf(true);
-    setSelectedPeerIds(new Set(readyPeers.map((peer) => peer.peerId)));
+    setLinkChannelChoices((current) => new Map(current).set(linkKey, value));
   };
 
-  const handleReset = (): void => {
-    if (syncing || isRelayBusy) return;
-    clearStaleReport();
-    setIncludeSelf(hasSelfShare);
-    setSelectedSelfOrigin(undefined);
-    setSelectedPeerIds(new Set(readyPeers.map((peer) => peer.peerId)));
-    setSelectedPeerModes(new Map());
-    setSelectedPeerOrigins(new Map());
-    setRelayErrors(new Map());
-    setLocalAttention(false);
-  };
-
-  const handlePeerModeChange = (peerId: string, mode: RemotePeerBroadcastMode): void => {
-    if (syncing) return;
-    clearStaleReport();
-    setSelectedPeerModes((current) => {
-      const next = new Map(current);
-      if (mode === "address") next.delete(peerId);
-      else next.set(peerId, mode);
-      return next;
-    });
-  };
-
-  const handlePeerOriginChange = (peerId: string, origin: string): void => {
-    if (syncing) return;
-    clearStaleReport();
-    setSelectedPeerOrigins((current) => new Map(current).set(peerId, origin));
-  };
-
-  const handleEnableRelay = async (peer: RemotePeerSummaryWithSsh): Promise<void> => {
+  const handleEnableRelay = async (
+    peer: RemotePeerSummaryWithSsh,
+    triggerLinkKey: string,
+  ): Promise<void> => {
     if (syncing || enablingRelayIds.has(peer.peerId)) return;
     setEnablingRelayIds((current) => new Set(current).add(peer.peerId));
     setRelayErrors((current) => {
@@ -719,10 +901,10 @@ export function SyncMeshModal({
       const result = await remotePeersApi.enableRelay({ peerId: peer.peerId });
       if (!result.ok) {
         setRelayErrors((current) =>
-          new Map(current).set(
-            peer.peerId,
-            result.error ?? t("remotePeers.syncMesh.enableRelayFailed"),
-          ),
+          new Map(current).set(peer.peerId, {
+            message: result.error ?? t("remotePeers.syncMesh.enableRelayFailed"),
+            linkKey: triggerLinkKey,
+          }),
         );
         return;
       }
@@ -733,12 +915,28 @@ export function SyncMeshModal({
       onPeerUpdated?.(result.peer);
       const nextOrigin = result.relayOrigin ?? result.peer.shareOrigins?.[0]?.origin;
       if (nextOrigin !== undefined) {
-        setSelectedPeerOrigins((current) => new Map(current).set(peer.peerId, nextOrigin));
+        const nextValue = addressChannelValue(nextOrigin);
+        const { candidateLinks: latestLinks, effectiveSelectedKeys: latestSelected } =
+          latestLinksStateRef.current;
+        setLinkChannelChoices((current) =>
+          resolveChannelChoicesAfterRelayEnable({
+            currentChoices: current,
+            candidateLinks: latestLinks,
+            selectedLinkKeys: latestSelected,
+            targetPeerId: peer.peerId,
+            triggerLinkKey,
+            relayChannelValue: nextValue,
+          }),
+        );
       }
-      setSelectedPeerModes((current) => new Map(current).set(peer.peerId, "address"));
       clearStaleReport();
     } catch (cause) {
-      setRelayErrors((current) => new Map(current).set(peer.peerId, errorMessageOf(cause)));
+      setRelayErrors((current) =>
+        new Map(current).set(peer.peerId, {
+          message: errorMessageOf(cause),
+          linkKey: triggerLinkKey,
+        }),
+      );
     } finally {
       setEnablingRelayIds((current) => {
         const next = new Set(current);
@@ -752,42 +950,54 @@ export function SyncMeshModal({
     if (!canSync) return;
     setSyncing(true);
     setError(null);
+    setPairNotice(null);
+    const progress: { report: RemotePeerPairingReport | null } = { report: null };
+    const completedKeys = new Set<string>();
     try {
-      const peerModeEntries: Array<readonly [string, RemotePeerBroadcastMode]> = [];
-      const peerOriginEntries: Array<readonly [string, string]> = [];
-      if (effectiveIncludeMesh) {
-        for (const peer of selectedReadyPeers) {
-          const mode = resolvedPeerModes.get(peer.peerId) ?? "address";
-          peerModeEntries.push([peer.peerId, mode]);
-          if (mode === "address") {
-            const options = peerOptionsById.get(peer.peerId) ?? [];
-            const preferred = selectedPeerOrigins.get(peer.peerId);
-            const matched = options.find((item) => item.origin === preferred)?.origin;
-            if (matched !== undefined) {
-              peerOriginEntries.push([peer.peerId, matched]);
+      const links: RemotePeerSyncLink[] = selectedConnectableLinks.map((link) => ({
+        targetPeerId: link.from,
+        introducedHost: link.to,
+        mode: link.mode,
+        ...(link.mode === "address" && link.origin !== undefined ? { origin: link.origin } : {}),
+      }));
+      const result = await submitSyncLinksInBatches(
+        links,
+        (batch) => remotePeersApi.syncLinks(batch),
+        {
+          onBatchComplete: (accumulated, completedBatch) => {
+            progress.report = accumulated;
+            for (const link of completedBatch) {
+              completedKeys.add(topologyEdgeKey(link.targetPeerId, link.introducedHost));
             }
-          }
-        }
-      }
-
-      const result = await remotePeersApi.syncMesh({
-        peerIds: selectedReadyIds,
-        includeSelf: effectiveIncludeSelf,
-        includeMesh: effectiveIncludeMesh,
-        ...(peerModeEntries.length > 0 ? { peerModes: Object.fromEntries(peerModeEntries) } : {}),
-        ...(peerOriginEntries.length > 0
-          ? { peerOrigins: Object.fromEntries(peerOriginEntries) }
-          : {}),
-        ...(effectiveIncludeSelf && effectiveSelfOrigin !== undefined
-          ? { selfOrigin: effectiveSelfOrigin }
-          : {}),
-      });
+          },
+        },
+      );
       setReport(result);
       setDetailsExpanded(summarizePairingReport(result).tone === "error");
+      setSelectedLinkKeys(new Set());
+      setFocusedNodeId(null);
+      setHoveredLinkKey(null);
       setPeerOverrides(new Map());
       await onSynced(result);
     } catch (cause) {
-      setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
+      if (progress.report !== null && progress.report.results.length > 0) {
+        setReport(progress.report);
+        setDetailsExpanded(true);
+        setSelectedLinkKeys((current) => {
+          const remaining = new Set<string>();
+          for (const key of current) {
+            if (!completedKeys.has(key)) remaining.add(key);
+          }
+          return remaining;
+        });
+        setPeerOverrides(new Map());
+        await onSynced(progress.report).catch(() => undefined);
+      }
+      setError(
+        cause instanceof ApiError && cause.code === "gateway/not-found"
+          ? t("remotePeers.syncMesh.unsupportedHub")
+          : t("remotePeers.actionFailed", { message: errorMessageOf(cause) }),
+      );
     } finally {
       setSyncing(false);
     }
@@ -795,9 +1005,19 @@ export function SyncMeshModal({
 
   const reportSummary = report !== null ? summarizePairingReport(report) : null;
   const resolvedLocalPlatform = localPlatform ?? detectFallbackHostPlatform();
-  const showLocalConfigRow =
-    effectiveIncludeSelf || localAttention || (selfState.status === "ready" && !hasSelfShare);
-  const participatingCount = selectedReadyPeers.length + (effectiveIncludeSelf ? 1 : 0);
+  const selectedCount = selectedConnectableLinks.length;
+  const allConnectableSelected =
+    connectableLinks.length > 0 && selectedCount === connectableLinks.length;
+  const focusedNodeLabel =
+    focusedNodeId !== null ? (nodeNameById.get(focusedNodeId) ?? focusedNodeId) : null;
+
+  const connectButtonLabel = syncing
+    ? t("remotePeers.syncMesh.syncing")
+    : selectedCount === 0
+      ? t("remotePeers.syncMesh.connectIdle")
+      : selectedCount === 1
+        ? t("remotePeers.syncMesh.connectCountOne")
+        : t("remotePeers.syncMesh.connectCountMany", { count: selectedCount });
 
   return (
     <Modal
@@ -810,20 +1030,9 @@ export function SyncMeshModal({
       className={css.syncMeshModal}
       footer={
         report !== null ? (
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!canSync}
-              aria-busy={syncing}
-              onClick={() => void handleSync()}
-            >
-              {t(syncing ? "remotePeers.syncMesh.syncing" : "remotePeers.syncMesh.syncAgain")}
-            </Button>
-            <Button variant="primary" size="sm" disabled={syncing} onClick={onClose}>
-              {t("remotePeers.syncMesh.done")}
-            </Button>
-          </>
+          <Button variant="primary" size="sm" disabled={syncing} onClick={onClose}>
+            {t("remotePeers.syncMesh.done")}
+          </Button>
         ) : (
           <>
             <Button variant="outline" size="sm" disabled={syncing} onClick={onClose}>
@@ -837,7 +1046,7 @@ export function SyncMeshModal({
               aria-busy={syncing}
               onClick={() => void handleSync()}
             >
-              {t(syncing ? "remotePeers.syncMesh.syncing" : "remotePeers.syncMesh.start")}
+              {connectButtonLabel}
             </Button>
           </>
         )
@@ -850,20 +1059,16 @@ export function SyncMeshModal({
           <SyncMeshTopology
             peers={enabledPeers}
             {...(resolvedLocalPlatform ? { localPlatform: resolvedLocalPlatform } : {})}
-            hasSelfShare={hasSelfShare}
-            includeSelf={includeSelf}
-            selectedPeerIds={selectedPeerIds}
-            peerModes={resolvedPeerModes}
-            peerHasShareOrigin={peerHasShareOrigin}
+            candidateLinks={candidateLinks}
+            selectedLinkKeys={effectiveSelectedKeys}
+            focusedNodeId={focusedNodeId}
+            hoveredLinkKey={hoveredLinkKey}
+            pairNotice={pairNotice}
             report={report}
-            hoveredNodeId={hoveredNodeId}
-            onHoverNode={setHoveredNodeId}
-            onToggleLocal={handleToggleLocal}
-            onTogglePeer={handleTogglePeer}
-            onSelectAll={handleSelectAll}
-            onReset={handleReset}
-            canSelectAll={!allReadySelected && readyPeers.length > 0}
-            canReset={!isRelayBusy && isCustomized && readyPeers.length > 0}
+            onNodeClick={handleNodeClick}
+            onCancelPlannedEdge={handleCancelPlannedEdge}
+            connectableCount={connectableLinks.length}
+            selectedCount={selectedCount}
             disabled={syncing}
             t={t}
           />
@@ -927,232 +1132,319 @@ export function SyncMeshModal({
           </div>
         )}
 
-        <section
-          className={css.syncConfigSection}
-          aria-label={t("remotePeers.syncMesh.configTitle")}
-        >
-          <div className={css.syncConfigHeader}>
-            <span className={css.syncConfigTitle}>{t("remotePeers.syncMesh.configTitle")}</span>
-            <span className={css.syncConfigCount}>
-              {t("remotePeers.syncMesh.configCount", { count: participatingCount })}
-            </span>
+        <section className={css.syncLinksSection} aria-label={t("remotePeers.syncMesh.linksTitle")}>
+          <div className={css.syncLinksHeader}>
+            <div className={css.syncLinksHeaderLeft}>
+              <span className={css.syncLinksTitle}>{t("remotePeers.syncMesh.linksTitle")}</span>
+              {candidateLinks.length > 0 && (
+                <span className={css.syncLinksCount} data-active={selectedCount > 0}>
+                  {t("remotePeers.syncMesh.linksCount", {
+                    selected: selectedCount,
+                    total: candidateLinks.length,
+                  })}
+                </span>
+              )}
+              {focusedNodeLabel !== null && (
+                <button
+                  type="button"
+                  className={css.syncFilterPill}
+                  onClick={() => setFocusedNodeId(null)}
+                >
+                  <span className={css.syncFilterPillText}>
+                    {t("remotePeers.syncMesh.filterByHost", { name: focusedNodeLabel })}
+                  </span>
+                  <span className={css.syncFilterPillDivider} aria-hidden="true">
+                    ·
+                  </span>
+                  <span className={css.syncFilterPillReset}>
+                    {t("remotePeers.syncMesh.showAllLinks")}
+                  </span>
+                  <CloseIcon size={10} className={css.syncFilterPillIcon} />
+                </button>
+              )}
+            </div>
+            {candidateLinks.length > 0 && (
+              <div className={css.syncLinksHeaderActions}>
+                {allConnectableSelected ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={css.syncBulkSelectBtn}
+                    data-active="true"
+                    disabled={syncing}
+                    onClick={handleClearSelection}
+                  >
+                    {t("remotePeers.syncMesh.topo.clear")}
+                  </Button>
+                ) : (
+                  <>
+                    {selectedCount > 0 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={css.syncBulkClearBtn}
+                        disabled={syncing}
+                        onClick={handleClearSelection}
+                      >
+                        {t("remotePeers.syncMesh.topo.clear")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={<SelectAllIcon />}
+                      className={css.syncBulkSelectBtn}
+                      disabled={syncing || connectableLinks.length === 0}
+                      onClick={handleSelectAllConnectable}
+                    >
+                      {connectableLinks.length > 0
+                        ? t("remotePeers.syncMesh.topo.selectAll", {
+                            count: connectableLinks.length,
+                          })
+                        : t("remotePeers.syncMesh.topo.selectAllEmpty")}
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {readyPeers.length === 0 ? (
-            <div className={css.syncConfigEmpty}>
+            <div className={css.syncLinksEmpty}>
               <p className={css.meshEmptyHint}>{t("remotePeers.syncMesh.noReadyHosts")}</p>
             </div>
-          ) : !showLocalConfigRow && selectedReadyPeers.length === 0 ? (
-            <div className={css.syncConfigEmpty}>
+          ) : candidateLinks.length === 0 ? (
+            <div className={css.syncLinksComplete}>
+              <CheckMarkIcon className={css.syncLinksCompleteIcon} />
+              <span className={css.syncLinksCompleteText}>
+                {t("remotePeers.syncMesh.allConnected")}
+              </span>
+            </div>
+          ) : visibleLinks.length === 0 && focusedNodeLabel !== null ? (
+            <div className={css.syncLinksEmpty}>
               <p className={css.meshEmptyHint}>
-                {t("remotePeers.syncMesh.topo.emptySelectionHint")}
+                {t("remotePeers.syncMesh.noFilteredLinks", { name: focusedNodeLabel })}
               </p>
             </div>
           ) : (
-            <div className={css.syncConfigList}>
-              {showLocalConfigRow && (
-                <div
-                  className={css.syncConfigRow}
-                  data-node-id="local"
-                  data-active={hoveredNodeId === "local" || localAttention}
-                  onMouseEnter={() => setHoveredNodeId("local")}
-                  onMouseLeave={() => {
-                    if (hoveredNodeId === "local") setHoveredNodeId(null);
-                  }}
-                >
-                  <div className={css.syncConfigRowTop}>
-                    <div className={css.syncConfigIdentity}>
-                      <span className={css.syncLocalMiniBadge} aria-hidden="true">
-                        <PlatformOsIcon platform={resolvedLocalPlatform} size={11} />
-                      </span>
-                      <span className={css.syncConfigName}>
-                        {t("remotePeers.pairing.localHost")}
-                      </span>
-                    </div>
-                    {selfState.status === "loading" ? (
-                      <span className={css.syncConfigMuted}>
-                        {t("remotePeers.pairing.checkingSelf")}
-                      </span>
-                    ) : !hasSelfShare ? (
-                      <div className={css.syncLocalNoShareInline}>
-                        <span className={css.syncConfigMuted}>
-                          {t("remotePeers.syncMesh.localNoShareShort")}
-                        </span>
-                        <button
-                          type="button"
-                          className={css.inlineLinkButton}
-                          disabled={syncing}
-                          onClick={() => {
-                            onClose();
-                            onOpenShareTab();
-                          }}
-                        >
-                          {t("remotePeers.pairing.goToShare")}
-                        </button>
-                      </div>
-                    ) : selfState.origins.length === 1 ? (
-                      <ShareOriginPicker
-                        origins={selfState.origins}
-                        value={effectiveSelfOrigin}
-                        onChange={(origin) => {
-                          clearStaleReport();
-                          setSelectedSelfOrigin(origin);
-                        }}
-                        disabled={syncing}
-                        t={t}
-                      />
-                    ) : null}
-                  </div>
-                  {hasSelfShare && selfState.origins.length >= 2 && (
-                    <div className={css.syncConfigDetail}>
-                      <ShareOriginPicker
-                        origins={selfState.origins}
-                        value={effectiveSelfOrigin}
-                        onChange={(origin) => {
-                          clearStaleReport();
-                          setSelectedSelfOrigin(origin);
-                        }}
-                        disabled={syncing}
-                        t={t}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+            <div className={css.syncLinksList} role="list">
+              {visibleLinks.map((row) => {
+                const isSelected = effectiveSelectedKeys.has(row.key);
+                const isHovered = hoveredLinkKey === row.key;
+                const fromColor = resolveRemotePeerColor(row.fromPeer.hostId, row.fromPeer.color);
+                const toPeer = row.toPeer;
+                const toLabel = toPeer !== undefined ? toPeer.name : localLabel;
+                const toColor =
+                  toPeer !== undefined
+                    ? resolveRemotePeerColor(toPeer.hostId, toPeer.color)
+                    : undefined;
+                const directionLabel = t("remotePeers.pairing.direction", {
+                  target: row.fromPeer.name,
+                  introduced: toLabel,
+                });
 
-              {selectedReadyPeers.map((peer) => {
-                const sshPeer = isSshPeer(peer);
-                const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
-                const mode = resolvedPeerModes.get(peer.peerId) ?? "address";
-                const options = peerOptionsById.get(peer.peerId) ?? [];
-                const activeOrigin =
-                  selectedPeerOrigins.get(peer.peerId) ??
-                  (sshPeer ? options[0]?.origin : peer.origin);
-                const enablingRelay = enablingRelayIds.has(peer.peerId);
-                const relayError = relayErrors.get(peer.peerId);
-                const unsupportedSshTargets =
-                  sshPeer && mode === "ssh" && effectiveIncludeMesh
-                    ? selectedReadyPeers.filter(
-                        (other) =>
-                          other.peerId !== peer.peerId && other.supportsSshPeerPairing === false,
-                      )
-                    : [];
+                const totalChannelChoices = row.addressOptions.length + (row.isTargetSsh ? 1 : 0);
+                const enablingRelay = toPeer !== undefined && enablingRelayIds.has(toPeer.peerId);
+                const relayErrorEntry =
+                  toPeer !== undefined ? relayErrors.get(toPeer.peerId) : undefined;
+                const showRelayError =
+                  relayErrorEntry !== undefined &&
+                  (relayErrorEntry.linkKey === row.key ||
+                    (relayErrorEntry.linkKey === undefined &&
+                      visibleLinks.find((item) => item.to === row.to)?.key === row.key));
+
+                let channelControl: ReactNode;
+                if (row.to === "local" && selfState.status === "loading") {
+                  channelControl = (
+                    <span className={css.syncLinkMuted}>
+                      {t("remotePeers.pairing.checkingSelf")}
+                    </span>
+                  );
+                } else if (row.to === "local" && !hasSelfShare) {
+                  channelControl = (
+                    <div className={css.syncLinkLocalOff}>
+                      <span className={css.syncLinkMuted}>
+                        {t("remotePeers.syncMesh.localNoShareShort")}
+                      </span>
+                      <button
+                        type="button"
+                        className={css.inlineLinkButton}
+                        disabled={syncing}
+                        onClick={() => {
+                          onClose();
+                          onOpenShareTab();
+                        }}
+                      >
+                        {t("remotePeers.syncMesh.localGoToShare")}
+                      </button>
+                    </div>
+                  );
+                } else if (totalChannelChoices >= 2) {
+                  const selectOptions: SelectFieldOption[] = [
+                    ...row.addressOptions.map((option) => ({
+                      value: addressChannelValue(option.origin),
+                      label: t(shareOriginKindLabel(option)),
+                      description: option.hostLabel,
+                    })),
+                    ...(row.isTargetSsh
+                      ? [
+                          {
+                            value: SSH_CHANNEL_VALUE,
+                            label: t("remotePeers.syncMesh.channel.ssh"),
+                            description: row.sshSupportedByInitiator
+                              ? t("remotePeers.syncMesh.channel.sshDesc")
+                              : t("remotePeers.syncMesh.channel.sshUnsupportedShort"),
+                            icon: <LockIcon size={11} />,
+                            ...(row.sshSupportedByInitiator ? {} : { disabled: true }),
+                          },
+                        ]
+                      : []),
+                  ];
+                  channelControl = (
+                    <SelectField
+                      size="sm"
+                      align="end"
+                      className={css.syncLinkChannelSelect}
+                      ariaLabel={t("remotePeers.syncMesh.channelLabel", {
+                        from: row.fromPeer.name,
+                        to: toLabel,
+                      })}
+                      value={row.selectedChannelValue}
+                      disabled={syncing}
+                      options={selectOptions}
+                      onChange={(nextValue) => handleLinkChannelChange(row.key, nextValue)}
+                    />
+                  );
+                } else if (row.addressOptions.length === 1 && !row.isTargetSsh) {
+                  const onlyOption = row.addressOptions[0]!;
+                  channelControl = (
+                    <span className={css.syncLinkAddressTag} title={onlyOption.origin}>
+                      <span className={css.syncLinkAddressKind}>
+                        {t(shareOriginKindLabel(onlyOption))}
+                      </span>
+                      <span className={css.syncLinkAddressSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={css.syncLinkAddressHost}>{onlyOption.hostLabel}</span>
+                    </span>
+                  );
+                } else if (row.isTargetSsh && toPeer !== undefined) {
+                  channelControl = (
+                    <div className={css.syncLinkSshControls}>
+                      {row.sshUnsupported ? (
+                        <span
+                          className={css.syncLinkWarnText}
+                          title={t("remotePeers.pairing.reason.sshUnsupported")}
+                        >
+                          {t("remotePeers.syncMesh.channel.sshUnsupportedShort")}
+                        </span>
+                      ) : (
+                        <span
+                          className={css.syncLinkSshPill}
+                          title={t("remotePeers.syncMesh.channel.sshTooltip")}
+                        >
+                          <LockIcon size={10} />
+                          <span>{t("remotePeers.syncMesh.channel.ssh")}</span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className={css.syncEnableRelayBtn}
+                        disabled={syncing || enablingRelay}
+                        aria-busy={enablingRelay}
+                        onClick={() => void handleEnableRelay(toPeer, row.key)}
+                      >
+                        {enablingRelay && (
+                          <span className={css.spinner} aria-hidden="true">
+                            <IconLoadingOutlineRegular size={11} />
+                          </span>
+                        )}
+                        <span>
+                          {t(
+                            enablingRelay
+                              ? "remotePeers.syncMesh.enablingRelay"
+                              : "remotePeers.syncMesh.enableRelay",
+                          )}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                } else {
+                  channelControl = (
+                    <span className={css.syncLinkMuted}>
+                      {t("remotePeers.syncMesh.channel.noAddress")}
+                    </span>
+                  );
+                }
 
                 return (
                   <div
-                    key={peer.peerId}
-                    className={css.syncConfigRow}
-                    data-node-id={peer.peerId}
-                    data-active={hoveredNodeId === peer.peerId}
-                    onMouseEnter={() => setHoveredNodeId(peer.peerId)}
+                    key={row.key}
+                    role="listitem"
+                    className={css.syncLinkRow}
+                    data-link-key={row.key}
+                    data-selected={isSelected}
+                    data-hovered={isHovered}
+                    data-disabled={!row.connectable}
+                    onMouseEnter={() => setHoveredLinkKey(row.key)}
                     onMouseLeave={() => {
-                      if (hoveredNodeId === peer.peerId) setHoveredNodeId(null);
+                      setHoveredLinkKey((current) => (current === row.key ? null : current));
                     }}
                   >
-                    <div className={css.syncConfigRowTop}>
-                      <div className={css.syncConfigIdentity}>
-                        <span
-                          className={css.colorDot}
-                          data-color={peerColor}
-                          data-state={peer.state}
-                          aria-hidden="true"
+                    <div className={css.syncLinkMain}>
+                      <div
+                        className={css.syncLinkPair}
+                        data-clickable={row.connectable && !syncing}
+                        onClick={(event) => {
+                          if (!row.connectable || syncing) return;
+                          const target = event.target as HTMLElement | null;
+                          if (target?.closest("label, input, button")) return;
+                          handleToggleLink(row.key);
+                        }}
+                      >
+                        <Checkbox
+                          checked={isSelected}
+                          disabled={!row.connectable || syncing}
+                          label={directionLabel}
+                          className={css.syncLinkCheckbox}
+                          onChange={(checked) => handleToggleLink(row.key, checked)}
                         />
-                        <span className={css.syncConfigName}>{peer.name}</span>
-                        {sshPeer && (
-                          <span className={css.sshTransportBadge} data-transport="ssh">
-                            <LockIcon size={9} />
-                            <span>{t(TRANSPORT_LABEL.ssh)}</span>
+                        <span className={css.syncLinkEndpoint}>
+                          <span
+                            className={`${css.colorDot} ${css.syncMiniColorDot}`}
+                            data-color={fromColor}
+                            aria-hidden="true"
+                          />
+                          <span className={css.syncLinkHostName} title={row.fromPeer.name}>
+                            {row.fromPeer.name}
                           </span>
-                        )}
+                        </span>
+                        <LinkArrowIcon className={css.syncLinkArrow} />
+                        <span className={css.syncLinkEndpoint}>
+                          {toPeer === undefined ? (
+                            <span className={css.syncMiniLocalBadge} aria-hidden="true">
+                              <PlatformOsIcon platform={resolvedLocalPlatform} size={10} />
+                            </span>
+                          ) : (
+                            <span
+                              className={`${css.colorDot} ${css.syncMiniColorDot}`}
+                              data-color={toColor}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className={css.syncLinkHostName} title={toLabel}>
+                            {toLabel}
+                          </span>
+                        </span>
                       </div>
 
-                      {effectiveIncludeMesh ? (
-                        <ModePillGroup
-                          peerName={peer.name}
-                          isSsh={sshPeer}
-                          value={mode}
-                          disabled={syncing || enablingRelay}
-                          onChange={(nextMode) => handlePeerModeChange(peer.peerId, nextMode)}
-                          t={t}
-                        />
-                      ) : (
-                        <span className={css.syncConfigMuted}>
-                          {t("remotePeers.syncMesh.connectToLocalOnly")}
-                        </span>
-                      )}
+                      <div className={css.syncLinkChannel}>{channelControl}</div>
                     </div>
 
-                    {effectiveIncludeMesh && (
-                      <div className={css.syncConfigDetail}>
-                        {mode === "ssh" && (
-                          <>
-                            <div className={css.syncSshHintRow}>
-                              <LockIcon size={11} className={css.syncSshHintIcon} />
-                              <span>{t("remotePeers.syncMesh.sshModeHint")}</span>
-                            </div>
-                            {unsupportedSshTargets.length > 0 && (
-                              <p className={css.syncInlineWarn} role="status">
-                                {t("remotePeers.syncMesh.sshUnsupportedTargets", {
-                                  names: unsupportedSshTargets
-                                    .map((item) => item.name)
-                                    .join(t("remotePeers.topology.listSeparator")),
-                                })}
-                              </p>
-                            )}
-                          </>
-                        )}
-
-                        {mode === "address" && (
-                          <>
-                            {options.length > 0 ? (
-                              <ShareOriginPicker
-                                origins={options}
-                                value={activeOrigin}
-                                onChange={(origin) => handlePeerOriginChange(peer.peerId, origin)}
-                                disabled={syncing}
-                                t={t}
-                              />
-                            ) : (
-                              <div className={css.syncNoAddressRow}>
-                                <span className={css.syncConfigMuted}>
-                                  {t("remotePeers.syncMesh.noShareAddress")}
-                                </span>
-                                <button
-                                  type="button"
-                                  className={css.syncEnableRelayBtn}
-                                  disabled={syncing || enablingRelay}
-                                  aria-busy={enablingRelay}
-                                  onClick={() => void handleEnableRelay(peer)}
-                                >
-                                  {enablingRelay && (
-                                    <span className={css.spinner} aria-hidden="true">
-                                      <IconLoadingOutlineRegular size={12} />
-                                    </span>
-                                  )}
-                                  <span>
-                                    {t(
-                                      enablingRelay
-                                        ? "remotePeers.syncMesh.enablingRelay"
-                                        : "remotePeers.syncMesh.enableRelay",
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            )}
-                            {relayError !== undefined && (
-                              <p className={css.syncInlineError} role="alert">
-                                {relayError}
-                              </p>
-                            )}
-                          </>
-                        )}
-
-                        {mode === "outbound-only" && (
-                          <span className={css.syncConfigMuted}>
-                            {t("remotePeers.syncMesh.outboundOnlyModeHint")}
-                          </span>
-                        )}
-                      </div>
+                    {showRelayError && (
+                      <p className={css.syncLinkInlineError} role="alert">
+                        {relayErrorEntry.message}
+                      </p>
                     )}
                   </div>
                 );
@@ -1160,14 +1452,6 @@ export function SyncMeshModal({
             </div>
           )}
         </section>
-
-        {readyPeers.length > 0 && !canSync && !syncing && !isRelayBusy && (
-          <p className={css.hint}>
-            {selectedReadyIds.length === 1 && !effectiveIncludeSelf
-              ? t("remotePeers.syncMesh.singleHostHint")
-              : t("remotePeers.syncMesh.nothingSelected")}
-          </p>
-        )}
 
         {error !== null && (
           <p className={css.error} role="alert">

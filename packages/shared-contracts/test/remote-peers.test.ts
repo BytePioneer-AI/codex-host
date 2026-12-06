@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   REMOTE_PEER_COLORS,
+  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
+  REMOTE_PEERS_METHODS,
   defaultRemotePeerColor,
   peerDelegationHostSummarySchema,
   remotePeerAddParamsSchema,
@@ -12,6 +14,7 @@ import {
   remotePeerPairingReportSchema,
   remotePeerNodeIdSchema,
   remotePeerSummarySchema,
+  remotePeerSyncLinksParamsSchema,
   remotePeerSyncMeshParamsSchema,
   remotePeerTestResultSchema,
   remotePeerUpdateParamsSchema,
@@ -51,6 +54,28 @@ describe("remote peer host colors", () => {
     expect(remotePeerSyncMeshParamsSchema.parse({})).toEqual({});
     expect(
       remotePeerSyncMeshParamsSchema.safeParse({ peerIds: Array(65).fill("peer") }).success,
+    ).toBe(false);
+    expect(REMOTE_PEERS_METHODS.syncLinks).toBe("codexhost/remote-peers/syncLinks");
+    expect(REMOTE_PEER_SYNC_LINKS_MAX_BATCH).toBe(256);
+    expect(remotePeerSyncLinksParamsSchema.safeParse({}).success).toBe(false);
+    expect(remotePeerSyncLinksParamsSchema.parse({ links: [] })).toEqual({ links: [] });
+    expect(
+      remotePeerSyncLinksParamsSchema.safeParse({
+        links: [{ targetPeerId: "a-1", introducedHost: "a-1" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      remotePeerSyncLinksParamsSchema.safeParse({
+        links: [{ targetPeerId: "a-1", introducedHost: "local", mode: "ssh" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      remotePeerSyncLinksParamsSchema.safeParse({
+        links: Array.from({ length: REMOTE_PEER_SYNC_LINKS_MAX_BATCH + 1 }, (_, i) => ({
+          targetPeerId: `peer-${i}`,
+          introducedHost: "local",
+        })),
+      }).success,
     ).toBe(false);
     const add = {
       ...introduction,

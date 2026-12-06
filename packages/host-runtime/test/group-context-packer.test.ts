@@ -740,4 +740,79 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   );
   expect(ampMatch![0]).toContain(handoffMention);
   expect(ampMatch![0]).toContain("处理高转义行交接");
+
+  // Code-block example mentions must not count as omitted live mentions and displace a visible real handoff.
+  const codeExampleMsg = groupMessage(
+    room.roomId,
+    16,
+    `${"D".repeat(3_400)}\n真实交接：请 ${handoffMention} 审阅实现。\n${"E".repeat(1_500)}\n\`\`\`md\n示例：${handoffMention}\n\`\`\`\n${"F".repeat(600)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const codeExamplePacked = packGroupContextWithImages(room, syncedReviewer, [codeExampleMsg]);
+  const codeExampleMatch = codeExamplePacked.context.match(/<msg seq="16"[\s\S]*?<\/msg>\n/u);
+  expect(codeExampleMatch).not.toBeNull();
+  expect(codeExampleMatch![0]).toContain("真实交接");
+  expect(codeExampleMatch![0]).toContain(handoffMention);
+
+  // Drop a long non-escaped line prefix when keeping it would crowd out the post-mention handoff instruction.
+  const longPrefixLineMsg = groupMessage(
+    room.roomId,
+    17,
+    `${longAnalysis}\n${"P".repeat(704)} ${handoffMention} 修复定时器\n${"附录\n".repeat(300)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const longPrefixPacked = packGroupContextWithImages(room, syncedReviewer, [longPrefixLineMsg]);
+  const longPrefixMatch = longPrefixPacked.context.match(/<msg seq="17"[\s\S]*?<\/msg>\n/u);
+  expect(longPrefixMatch).not.toBeNull();
+  expect(Buffer.byteLength(longPrefixMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(longPrefixMatch![0]).toContain(handoffMention);
+  expect(longPrefixMatch![0]).toContain("修复定时器");
+
+  // Under a tight overall fallback budget (~512 B), never replace a head containing a complete self mention
+  // with a truncated excerpt that breaks an escape-heavy link.
+  const ampReviewer = groupMember("amprev", {
+    displayName: "&".repeat(40),
+    lastRosterVersion: 1,
+    lastMemoryVersion: 1,
+  });
+  const tightRoom = groupRoom([coder, ampReviewer], { memoryVersion: 2 });
+  const heavyLink = formatGroupMemberMentionLink(ampReviewer.displayName, ampReviewer.memberId);
+  const tightMsg = groupMessage(
+    tightRoom.roomId,
+    18,
+    `${"X".repeat(120)} ${heavyLink} head-handoff ${"Y".repeat(600)}\n${heavyLink} tail-handoff\n${"Z".repeat(600)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [ampReviewer.memberId],
+    },
+  );
+  const tightPacked = packGroupContextWithImages(tightRoom, ampReviewer, [tightMsg], {
+    memory: { version: 2, content: "M".repeat(15_200) },
+    includeMemory: true,
+  });
+  expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
+  const escapedHeavyLink = heavyLink.replaceAll("&", "&amp;");
+  expect(tightPacked.context).toContain(escapedHeavyLink);
 });

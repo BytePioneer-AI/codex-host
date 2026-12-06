@@ -82,7 +82,7 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
     "```ts",
     "@Codex1 @Codex2 ＠Codex1",
     "```",
-    `代码 \`@Codex1\` \`＠Codex2\`、普通链接 [@Codex1](https://example.com) [＠Codex2](https://example.com) 和邮箱 foo@Codex1.com foo＠Codex1.com 用户＠审查员.公司 foo@审查员.com 不变；已有 ${existing} 不重复包裹；@all @所有人 ＠all ＠所有人 @总控工程师 ＠总控工程师 不转换；@Codex1 ＠Codex2 两位说你好，请＠审查员。`,
+    `代码 \`@Codex1\` \`＠Codex2\`、普通链接 [@Codex1](https://example.com) [＠Codex2](https://example.com) 和邮箱 foo@Codex1.com foo＠Codex1.com 用户＠审查员.公司 foo@审查员.com 不变；已有 ${existing} 不重复包裹；@all @所有人 ＠all ＠所有人 @总控工程师 ＠总控工程师 不转换；[待办 @Codex1，请参考 [说明](https://example.com) ；＠Codex2 两位说你好，请＠审查员。`,
   ].join("\n");
   const members = [lead, codex1, codex2, reviewer];
   const canonical = canonicalizeAgentGroupMentions(input, members, lead.memberId);
@@ -93,7 +93,7 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
   expect(canonical).toContain(`已有 ${existing} 不重复包裹`);
   expect(canonical).toContain("@all @所有人 ＠all ＠所有人 @总控工程师 ＠总控工程师 不转换");
   expect(canonical).toContain(
-    `${formatGroupMemberMentionLink("Codex1", codex1.memberId)} ${formatGroupMemberMentionLink("Codex2", codex2.memberId)} 两位说你好，请${formatGroupMemberMentionLink("审查员", reviewer.memberId)}。`,
+    `[待办 ${formatGroupMemberMentionLink("Codex1", codex1.memberId)}，请参考 [说明](https://example.com) ；${formatGroupMemberMentionLink("Codex2", codex2.memberId)} 两位说你好，请${formatGroupMemberMentionLink("审查员", reviewer.memberId)}。`,
   );
   expect(
     parseGroupMentions({

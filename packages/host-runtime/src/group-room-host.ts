@@ -198,7 +198,7 @@ export class GroupRoomHost {
   readonly #nudged = new Set<string>();
   readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #busyRetryAttempts = new Map<string, number>();
-  readonly #transientRetryAttempts = new Map<string, number>();
+  readonly #transientRetryAttempts = new Map<string, Map<string, number>>();
   readonly #handoffPausedThreads = new Set<string>();
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
@@ -473,6 +473,7 @@ export class GroupRoomHost {
         if (wake.roomId !== roomId) continue;
         if (wake.hop > 0) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
         } else {
           wakes.set(key, { ...wake, relayGeneration: next });
         }
@@ -1788,13 +1789,37 @@ export class GroupRoomHost {
 
   #clearPending(roomId: string, clear: (wake: Wake, threadId: string) => boolean) {
     for (const [threadId, wakes] of this.#pending) {
-      for (const [key, wake] of wakes)
-        if (wake.roomId === roomId && clear(wake, threadId)) wakes.delete(key);
+      for (const [key, wake] of wakes) {
+        if (wake.roomId === roomId && clear(wake, threadId)) {
+          wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
+        }
+      }
       if (!wakes.size) {
         this.#pending.delete(threadId);
         this.#clearRetry(threadId);
       }
     }
+  }
+
+  #transientRetryAttempt(threadId: string, key: string): number {
+    return this.#transientRetryAttempts.get(threadId)?.get(key) ?? 0;
+  }
+
+  #recordTransientRetryAttempt(threadId: string, key: string, nextAttempt: number): void {
+    let byWake = this.#transientRetryAttempts.get(threadId);
+    if (!byWake) {
+      byWake = new Map();
+      this.#transientRetryAttempts.set(threadId, byWake);
+    }
+    byWake.set(key, nextAttempt);
+  }
+
+  #clearTransientRetryForWake(threadId: string, key: string): void {
+    const byWake = this.#transientRetryAttempts.get(threadId);
+    if (!byWake) return;
+    byWake.delete(key);
+    if (byWake.size === 0) this.#transientRetryAttempts.delete(threadId);
   }
 
   #clearRetry(threadId: string, resetCounts = true): void {
@@ -1928,11 +1953,13 @@ export class GroupRoomHost {
         const target = await this.#eligible(threadId, wake);
         if (!target) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         const { room, member } = target;
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         if (
@@ -1941,6 +1968,7 @@ export class GroupRoomHost {
           member.lastDeliveredSeq >= wake.triggerSeq
         ) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         await this.#pendingCompactionSync;
@@ -2012,6 +2040,7 @@ export class GroupRoomHost {
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
@@ -2056,6 +2085,7 @@ export class GroupRoomHost {
         }
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -2137,7 +2167,7 @@ export class GroupRoomHost {
         }
         const transientDelays =
           this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
-        const transientAttempt = this.#transientRetryAttempts.get(threadId) ?? 0;
+        const transientAttempt = this.#transientRetryAttempt(threadId, key);
         const retryDelayMs =
           !flight.turnId && isRetryableStartTurnError(error, claimed)
             ? transientDelays[transientAttempt]
@@ -2156,12 +2186,15 @@ export class GroupRoomHost {
             });
           }
           if (this.#pending.get(threadId)?.size && !this.#handoffPausedThreads.has(threadId)) {
-            this.#transientRetryAttempts.set(threadId, transientAttempt + 1);
+            this.#recordTransientRetryAttempt(threadId, key, transientAttempt + 1);
             this.#scheduleRetry(threadId, retryDelayMs);
             return;
           }
         }
-        if (!flight.turnId && wakes.get(key) === wake) wakes.delete(key);
+        if (!flight.turnId && wakes.get(key) === wake) {
+          wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
+        }
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) {
           this.#pending.delete(threadId);

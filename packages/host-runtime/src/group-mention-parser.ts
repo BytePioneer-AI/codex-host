@@ -14,7 +14,7 @@ function isAsciiWordChar(char: string | undefined): boolean {
   return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
 }
 
-const MARKDOWN_LINK_PATTERN = /\[[^\]\n]+\]\([^)\n]+\)/gu;
+const MARKDOWN_LINK_PATTERN = /\[[^[\]\n]+\]\([^)\n]+\)/gu;
 
 function findMarkdownLinkRanges(
   text: string,

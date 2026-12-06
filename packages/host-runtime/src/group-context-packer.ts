@@ -2,6 +2,7 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  maskGroupMentionCode,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -39,19 +40,6 @@ const suffix = "</messages>\n</codexhost_group>";
 
 function omission(room: GroupRoom, seq: number | string): string {
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
-}
-
-function truncateEscaped(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  let budget = maxBytes;
-  let excerpt = "";
-  for (const point of text) {
-    const escaped = escape(point);
-    budget -= bytes(escaped);
-    if (budget < 0) break;
-    excerpt += escaped;
-  }
-  return excerpt;
 }
 
 const LEADER_MODE_OFF_SENTENCE =
@@ -291,6 +279,7 @@ function resolveTruncatedMessageEnvelope(
 
 const MIN_HEAD_TAIL_TEXT_BUDGET_BYTES = 512;
 const MAX_TRUNCATED_TAIL_BYTES = 768;
+const MIN_HEAD_BUDGET_WITH_EXCERPT_BYTES = 64;
 const MIDDLE_OMISSION_MARKER = "\n…\n";
 const MENTION_LINK_PATTERN = /\[@[^\]\n]+\]\(group-member:\/\/([A-Za-z0-9._:%-]+)\)/gu;
 
@@ -320,7 +309,9 @@ interface MentionSpan {
 
 function collectMentionSpans(text: string): MentionSpan[] {
   const spans: MentionSpan[] = [];
-  for (const match of text.matchAll(MENTION_LINK_PATTERN)) {
+  // Mask fenced, indented, and inline code while preserving exact character offsets so code
+  // examples never masquerade as live handoff mentions.
+  for (const match of maskGroupMentionCode(text).matchAll(MENTION_LINK_PATTERN)) {
     const start = match.index ?? 0;
     const end = start + match[0].length;
     spans.push({ start, end, target: match[1] ?? "" });
@@ -407,8 +398,23 @@ function truncateTextPreservingMention(
   }
 
   const middleBytes = bytes(MIDDLE_OMISSION_MARKER);
-  const tailBudget = Math.min(MAX_TRUNCATED_TAIL_BYTES, Math.floor((maxBytes - middleBytes) / 2));
-  if (tailBudget <= 0) {
+  const maxExcerptBudget = maxBytes - middleBytes - MIN_HEAD_BUDGET_WITH_EXCERPT_BYTES;
+  if (maxExcerptBudget <= 0) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const mentionLinkBytes = bytes(escape(text.slice(omittedMention.start, omittedMention.end)));
+  if (mentionLinkBytes > maxExcerptBudget) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const defaultTailBudget = Math.min(
+    MAX_TRUNCATED_TAIL_BYTES,
+    Math.floor((maxBytes - middleBytes) / 2),
+  );
+  const tailBudget = Math.min(
+    maxExcerptBudget,
+    Math.max(defaultTailBudget, Math.min(MAX_TRUNCATED_TAIL_BYTES, mentionLinkBytes)),
+  );
+  if (tailBudget < mentionLinkBytes) {
     return `${plainHead.escaped}${truncation}`;
   }
 
@@ -422,13 +428,24 @@ function truncateTextPreservingMention(
     escapedExcerpt = escape(naturalTail.rawTail);
   } else {
     const lineStart = text.lastIndexOf("\n", omittedMention.start);
+    const nextNewline = text.indexOf("\n", omittedMention.end);
+    const lineEnd = nextNewline >= 0 ? nextNewline : text.length;
     let preferredStart = omittedMention.start;
     if (lineStart >= 0) {
-      const rawLinePrefix = text.slice(lineStart + 1, omittedMention.end);
-      const trimmedLinePrefix = rawLinePrefix.replace(/^\s+/u, "");
-      const leadingWs = rawLinePrefix.length - trimmedLinePrefix.length;
-      if (bytes(escape(trimmedLinePrefix)) <= tailBudget) {
-        preferredStart = lineStart + 1 + leadingWs;
+      const rawPrefix = text.slice(lineStart + 1, omittedMention.start);
+      const trimmedPrefix = rawPrefix.replace(/^\s+/u, "");
+      const leadingWs = rawPrefix.length - trimmedPrefix.length;
+      const prefixStart = lineStart + 1 + leadingWs;
+      const wholeLineBytes = bytes(escape(text.slice(prefixStart, lineEnd)));
+      const mentionToLineEndBytes = bytes(escape(text.slice(omittedMention.start, lineEnd)));
+      const prefixBytes = bytes(escape(trimmedPrefix));
+      const keepPrefix =
+        wholeLineBytes <= tailBudget ||
+        (mentionToLineEndBytes > tailBudget &&
+          prefixBytes <= Math.floor(tailBudget / 4) &&
+          prefixBytes + mentionLinkBytes + 128 <= tailBudget);
+      if (keepPrefix) {
+        preferredStart = prefixStart;
       }
     }
     const candidate = text.slice(preferredStart);
@@ -438,7 +455,8 @@ function truncateTextPreservingMention(
     escapedExcerpt = fitted.escaped;
   }
 
-  if (!escapedExcerpt || excerptStart <= 0) {
+  // Only replace the plain head if the selected mention link fits completely inside the excerpt.
+  if (!escapedExcerpt || excerptStart <= 0 || excerptEnd < omittedMention.end) {
     return `${plainHead.escaped}${truncation}`;
   }
   const headBudget = maxBytes - middleBytes - bytes(escapedExcerpt);

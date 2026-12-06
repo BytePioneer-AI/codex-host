@@ -8929,11 +8929,6 @@ export class AppServerHost {
         if (result.error.code === "sessionBusy") {
           throw new DelegationControlError("THREAD_BUSY", result.error.message);
         }
-        if (beforeGroupStart && result.error.retryable) {
-          throw new DelegationControlError("DELEGATION_FAILED", result.error.message, {
-            notStarted: true,
-          });
-        }
         throw new Error(result.error.message);
       }
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
@@ -9179,7 +9174,9 @@ export class AppServerHost {
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
       if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
-        if (!this.#externalThreadBusy(thread)) this.#notifyThreadIdle(thread.id);
+      }
+      if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
+        this.#notifyThreadIdle(thread.id);
       }
     }
   }

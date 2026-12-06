@@ -6586,6 +6586,7 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
       a!.threadId,
     );
     await vi.waitFor(() => expect(delivered).toHaveLength(5));
+    const countBeforeCliComplete = (await host.read({ roomId: room.roomId })).messages.length;
     activeTurns.delete(a!.threadId);
     host.turnCompleted(a!.threadId, delivered[3]!.turnId, () =>
       groupTurnFinal([
@@ -6596,9 +6597,13 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
         },
       ]),
     );
+    // Serialize behind the room lock to confirm #complete has fully settled without posting.
+    await host.update({ roomId: room.roomId, pinned: false });
     await new Promise((resolve) => setTimeout(resolve, 40));
-    const msgsAfterCli = (await host.read({ roomId: room.roomId })).messages;
-    expect(msgsAfterCli.some((m) => m.content.includes("notify @Beta via CLI"))).toBe(false);
+    expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(
+      countBeforeCliComplete,
+    );
+    expect(delivered).toHaveLength(5);
     activeTurns.delete(b!.threadId);
     host.turnCompleted(b!.threadId, delivered[4]!.turnId, () => GROUP_NO_REPLY_MARKER);
 
@@ -6609,6 +6614,7 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
       content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} ping blocked beta`,
     });
     await vi.waitFor(() => expect(delivered).toHaveLength(6));
+    const countBeforeBlockedComplete = (await host.read({ roomId: room.roomId })).messages.length;
     activeTurns.delete(a!.threadId);
     host.turnCompleted(a!.threadId, delivered[5]!.turnId, () =>
       groupTurnFinal([
@@ -6619,9 +6625,86 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
         },
       ]),
     );
+    await host.update({ roomId: room.roomId, pinned: false });
     await new Promise((resolve) => setTimeout(resolve, 40));
-    const msgsAfterBlocked = (await host.read({ roomId: room.roomId })).messages;
-    expect(msgsAfterBlocked.some((m) => m.content.includes("Waiting for"))).toBe(false);
+    expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(
+      countBeforeBlockedComplete,
+    );
+  } finally {
+    host.close();
+  }
+});
+
+it("tracks transient retry budgets per wake when two rooms share the same member Thread", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const sharedThreadId = hostThreadIdSchema.parse("shared-retry-thread");
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let roomBFailedOnce = false;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) =>
+      threadId === sharedThreadId
+        ? { threadId: sharedThreadId, harnessId: harnessIdSchema.parse("pi") }
+        : null,
+    createThread: async () => ({ threadId: sharedThreadId }),
+    startTurn: async (_threadId, context, claimWake) => {
+      if (context.includes("room-a-always-fail")) {
+        // Pre-send failure so wake A exhausts its own retry budget and gets dropped.
+        throw new Error("room A transient pre-send failure");
+      }
+      if (context.includes("room-b-fail-once") && !roomBFailedOnce) {
+        roomBFailedOnce = true;
+        throw new Error("room B transient pre-send failure");
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-shared-${++seqTurn}`;
+      delivered.push({ context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    transientRetryDelaysMs: [10],
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room: roomA } = await host.create({
+      title: "Room A",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "existing", threadId: sharedThreadId, handle: "a", displayName: "Shared" }],
+    });
+    const { room: roomB } = await host.create({
+      title: "Room B",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "existing", threadId: sharedThreadId, handle: "b", displayName: "Shared" }],
+    });
+    const memberA = roomA.members[0]!;
+    const memberB = roomB.members[0]!;
+
+    // Hold the shared Thread busy so both wakes enqueue into the same thread's pending map.
+    activeTurns.set(sharedThreadId, "external-busy-turn");
+    await host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("Shared", memberA.memberId)} room-a-always-fail`,
+    });
+    await host.post({
+      roomId: roomB.roomId,
+      content: `${formatGroupMemberMentionLink("Shared", memberB.memberId)} room-b-fail-once`,
+    });
+
+    // Release busy state: wake A exhausts its 1 retry and drops, while wake B still gets its own
+    // retry budget and delivers cleanly on its second attempt.
+    activeTurns.delete(sharedThreadId);
+    host.threadIdle(sharedThreadId);
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]!.context).toContain("room-b-fail-once");
   } finally {
     host.close();
   }

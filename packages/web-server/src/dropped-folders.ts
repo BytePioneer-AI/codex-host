@@ -94,7 +94,8 @@ export async function resolveDroppedFolder(
   signal: AbortSignal,
   search: DroppedFolderSearch = platformSearch,
 ): Promise<DroppedFolderResolveResult> {
-  const children = folder.children.map(nfc);
+  // A folder cannot list one name twice; repeats must not pad the entry count.
+  const children = [...new Set(folder.children.map(nfc))];
   const want = { ...folder, name: nfc(folder.name), children };
   if (folder.path !== undefined && (await shellPathHolds(folder.path, want)))
     return { status: "resolved", path: folder.path };

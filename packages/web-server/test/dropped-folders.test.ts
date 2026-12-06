@@ -69,6 +69,11 @@ it("picks a dropped folder only when its first level singles it out", async (t) 
     status: "resolved",
     path: join(home, "a/Payload"),
   });
+  // A repeated name cannot pad the count up to the folder's real entries.
+  assert.notDeepEqual(await shell("Payload", ["main.c", "main.c"], join(home, "a/Payload"), []), {
+    status: "resolved",
+    path: join(home, "a/Payload"),
+  });
   await mkdir(join(home, "g"));
   await symlink(join(home, "d/twin"), join(home, "g/twin"));
   assert.deepEqual(await shell("twin", ["x.txt"], join(home, "g/twin"), [join(home, "c/twin")]), {

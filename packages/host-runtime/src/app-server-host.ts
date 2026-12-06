@@ -29,6 +29,7 @@ import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
+import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
@@ -850,16 +851,9 @@ function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
   );
 }
 
-/**
- * Codex app-server reports an unknown Thread with these messages. Any other
- * error from a Thread read is a failure to read, not proof that it is missing.
- */
-const OFFICIAL_THREAD_MISSING =
-  /no rollout found for thread id|thread not found|invalid thread id/i;
-
 function officialThreadReadError(error: Record<string, unknown>): DelegationControlError {
   const message = typeof error.message === "string" ? error.message : "";
-  return OFFICIAL_THREAD_MISSING.test(message)
+  return isOfficialThreadMissing(message)
     ? new DelegationControlError("THREAD_NOT_FOUND", message || "Official Thread was not found")
     : new DelegationControlError(
         "INTERNAL_ERROR",

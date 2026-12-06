@@ -218,6 +218,18 @@ async function pinnedPeerGetJson(
       resolve(value);
     };
 
+    // `AbortSignal.timeout()` rejects with a code-less DOMException, so a probe that never gets an
+    // answer would otherwise collapse to the generic fallback message. Tag our own deadline with
+    // the ETIMEDOUT code a socket timeout uses, and forward caller aborts or socket errors as-is.
+    const transportFailure = (err: unknown): RpcError => {
+      if (timeoutSignal.aborted && !options.signal?.aborted) {
+        return peerRequestError(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }));
+      }
+      if (signal.aborted) return peerRequestError(signal.reason);
+      if (err instanceof Error) return peerRequestError(err);
+      return new RpcError("remote/offline", "Remote peer is unreachable");
+    };
+
     const req = openPeerHttpRequest(url, {
       method: "GET",
       headers: {
@@ -230,7 +242,7 @@ async function pinnedPeerGetJson(
     });
 
     req.on("error", (err) => {
-      fail(peerRequestError(signal.aborted ? signal.reason : err));
+      fail(transportFailure(err));
     });
 
     req.on("response", (res) => {
@@ -254,10 +266,13 @@ async function pinnedPeerGetJson(
         chunks.push(buf);
       });
       res.on("error", (err) => {
-        fail(peerRequestError(signal.aborted ? signal.reason : err));
+        fail(transportFailure(err));
       });
       res.on("aborted", () => {
-        fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+        // `aborted` fires before `error` on a mid-response socket teardown, so settling here with a
+        // synthesized error would discard the cause the socket already recorded on `res.errored`
+        // (ECONNRESET, EHOSTUNREACH, ...) and hide it from probe().
+        fail(transportFailure(res.errored ?? undefined));
       });
       res.on("end", () => {
         const rawText = Buffer.concat(chunks, totalBytes).toString("utf8");

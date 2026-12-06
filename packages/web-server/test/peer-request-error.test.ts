@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { describe, it } from "node:test";
 import { PeerHostClient } from "../src/peer-host-client.ts";
 import { peerRequestFailureMessage } from "../src/peer-request-error.ts";
@@ -84,14 +84,9 @@ describe("peerRequestFailureMessage", () => {
 });
 
 describe("PeerHostClient.probe transport failures", () => {
-  it("includes the socket cause code when the manifest probe cannot connect", async (t) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+  function probeAgainst(server: Server): PeerHostClient {
     const port = (server.address() as { port: number }).port;
-    server.close();
-    await once(server, "close");
-    const peer = new PeerHostClient(
+    return new PeerHostClient(
       {
         peerId: "peer-1",
         name: "Peer 1",
@@ -104,14 +99,58 @@ describe("PeerHostClient.probe transport failures", () => {
       () => {},
       { allowLoopback: true },
     );
-    t.after(() => peer.close());
+  }
+
+  async function listen(server: Server): Promise<void> {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  }
+
+  async function assertProbeFailsWith(peer: PeerHostClient, expected: RegExp): Promise<void> {
     await assert.rejects(
       () => peer.probe(),
       (error: unknown) => {
         assert.ok(error instanceof Error);
-        assert.match(error.message, /Remote peer manifest unavailable \(ECONNREFUSED\)/);
+        assert.match(error.message, expected);
         return true;
       },
     );
+  }
+
+  it("includes the socket cause code when the manifest probe cannot connect", async (t) => {
+    const server = createServer();
+    await listen(server);
+    const peer = probeAgainst(server);
+    server.close();
+    await once(server, "close");
+    t.after(() => peer.close());
+    await assertProbeFailsWith(peer, /Remote peer manifest unavailable \(ECONNREFUSED\)/);
+  });
+
+  it("keeps the cause code when the manifest response is truncated mid-body", async (t) => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"nodeId":"');
+      setTimeout(() => res.socket?.destroy(), 30);
+    });
+    await listen(server);
+    t.after(() => server.close());
+    const peer = probeAgainst(server);
+    t.after(() => peer.close());
+    // `aborted` fires before `error`; the recorded socket cause must survive that ordering. The
+    // exact code varies by platform (ECONNRESET / EPIPE), so assert that one is surfaced at all.
+    await assertProbeFailsWith(peer, /Remote peer manifest unavailable \([A-Z0-9_]+\)$/);
+  });
+
+  it("reports a deadline hit as ETIMEDOUT instead of a bare fallback", async (t) => {
+    const server = createServer(() => {});
+    await listen(server);
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const peer = probeAgainst(server);
+    t.after(() => peer.close());
+    await assertProbeFailsWith(peer, /Remote peer manifest unavailable \(ETIMEDOUT\)/);
   });
 });

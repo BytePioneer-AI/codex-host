@@ -120,28 +120,43 @@ struct Shell {
     downloads: Arc<download::DownloadManager>,
 }
 
-fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
-    let shell = app.state::<Shell>();
-    let view = shell.view.lock().unwrap();
-    match classify(url, view.last_login.as_ref()) {
+fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+    match classify(url, last_login) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
-        Navigation::Web | Navigation::WebPreviewResource if !matches!(view.page, Page::Web) => {
+        Navigation::Web | Navigation::WebPreviewResource if !matches!(page, Page::Web) => {
             Navigation::Block
         }
+        // Only allow the bundled page that matches the active shell state so
+        // WebView history back navigation cannot strand a Web window on
+        // onboarding.html or loading.html.
+        Navigation::Embedded => match (page, url.path()) {
+            (Page::Onboarding, ONBOARDING) | (Page::Loading(_, _), LOADING) => Navigation::Embedded,
+            _ => Navigation::Block,
+        },
         decision => decision,
     }
 }
 
-/// If the main window's top-level frame ever navigates to a bare preview resource
-/// (for example via a same-frame media link or drag-drop), restore the live Web
-/// shell so the user can never be trapped on an unclosable full-window image.
+fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
+    let shell = app.state::<Shell>();
+    let view = shell.view.lock().unwrap();
+    allow_navigation(&view.page, view.last_login.as_ref(), url)
+}
+
+/// If the main window's top-level frame ever lands on a bare preview resource
+/// or a stale bundled page while the shell is in `Page::Web`, restore the live
+/// Web shell so the user is never trapped on an unclosable image or dead
+/// onboarding screen.
 fn main_page_recovery_url(page: &Page, last_login: Option<&Url>, loaded_url: &Url) -> Option<Url> {
     if !matches!(page, Page::Web) {
         return None;
     }
     let login = last_login?;
-    if classify(loaded_url, Some(login)) == Navigation::WebPreviewResource {
+    if matches!(
+        classify(loaded_url, Some(login)),
+        Navigation::WebPreviewResource | Navigation::Embedded
+    ) {
         Some(login.clone())
     } else {
         None
@@ -486,6 +501,12 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     if shell.launcher.is_stopping() {
         return;
     }
+    let current_url = if route.is_none() {
+        app.get_webview_window(MAIN)
+            .and_then(|window| window.url().ok())
+    } else {
+        None
+    };
     let mut view = shell.view.lock().unwrap();
     let begin = matches!(view.page, Page::Dormant)
         || (matches!(view.page, Page::Onboarding) && route.is_some());
@@ -504,6 +525,8 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         } else {
             view.pending_route = Some(route.to_owned());
         }
+    } else if let Some(current_url) = current_url.as_ref() {
+        target = main_page_recovery_url(&view.page, view.last_login.as_ref(), current_url);
     }
     drop(view);
     if begin {
@@ -1468,9 +1491,11 @@ mod tests {
     use url::Url;
 
     use super::{
-        Page, Status, authorize_web_command, desktop_shell_user_agent, main_page_recovery_url,
-        parse_window_theme, permission_response,
+        Navigation, ONBOARDING, Page, Status, allow_navigation, authorize_web_command,
+        desktop_shell_user_agent, embedded, main_page_recovery_url, parse_window_theme,
+        permission_response,
     };
+    use crate::navigation::LOADING;
 
     #[test]
     fn desktop_shell_user_agent_keeps_platform_and_shell_token() {
@@ -1573,6 +1598,47 @@ mod tests {
     }
 
     #[test]
+    fn allows_embedded_navigation_only_for_matching_shell_page() {
+        let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        let spa = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
+        let onboarding = embedded(ONBOARDING);
+        let loading = embedded(LOADING);
+
+        assert_eq!(
+            allow_navigation(&Page::Onboarding, None, &onboarding),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(&Page::Onboarding, None, &loading),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Loading(Status::Starting, None), None, &loading),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(&Page::Loading(Status::Starting, None), None, &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &spa),
+            Navigation::Web
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&login), &loading),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            Navigation::Block
+        );
+    }
+
+    #[test]
     fn restores_main_window_if_top_level_frame_lands_on_bare_preview_resource() {
         let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
         let spa = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
@@ -1580,6 +1646,8 @@ mod tests {
             Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee").unwrap();
         let api_image =
             Url::parse("http://127.0.0.1:4400/api/file?path=%2Ftmp%2Fdemo.png").unwrap();
+        let onboarding = embedded(ONBOARDING);
+        let loading = embedded(LOADING);
 
         assert_eq!(main_page_recovery_url(&Page::Web, Some(&login), &spa), None);
         assert_eq!(
@@ -1591,7 +1659,19 @@ mod tests {
             Some(login.clone())
         );
         assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &onboarding),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), &loading),
+            Some(login.clone())
+        );
+        assert_eq!(
             main_page_recovery_url(&Page::Onboarding, Some(&login), &blob),
+            None
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), &onboarding),
             None
         );
     }

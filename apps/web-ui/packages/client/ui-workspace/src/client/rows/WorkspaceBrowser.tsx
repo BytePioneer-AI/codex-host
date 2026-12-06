@@ -125,7 +125,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
-import { canMoveSessionToProject } from "../session-actions/MoveThreadProject.tsx";
+import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
   ensureWorkspaceVisibleInHostScope,
@@ -405,6 +405,8 @@ type SessionTreeProps = Pick<
     workspaces: readonly WorkspaceView[];
     /** Complete unfiltered Workspaces in Host order for cross-host drag-reorder anchor resolution. */
     allWorkspaces?: readonly WorkspaceView[];
+    /** Host project membership, without tree-linked roots, for project-move targets. */
+    projectWorkspaces?: readonly WorkspaceView[];
     /** Per Workspace, the projected roots that are there only through a descendant. */
     linkedRoots: ReadonlyMap<string, ReadonlySet<SessionId>>;
     /** Browser-projected order for Sessions outside every Workspace. */
@@ -508,6 +510,7 @@ function SessionTree({
   open,
   workspaces,
   allWorkspaces = workspaces,
+  projectWorkspaces,
   linkedRoots,
   ungroupedSessionIds,
   rowState,
@@ -664,22 +667,32 @@ function SessionTree({
   });
   // A Thread dragged out of a Codex section can also land on a project.
   const sectionInteraction = sectionDrag.interaction;
-  const sectionRowDrag = useMemo<SectionDragInteraction | undefined>(
-    () =>
-      moveSessionToProject === undefined || sectionInteraction === undefined
-        ? sectionInteraction
-        : {
-            ...sectionInteraction,
-            startFromSection: (sessionId, sectionId) => {
-              if (nativeThreadIds.has(sessionId)) setProjectDrag({ sessionId, over: null });
-              sectionInteraction.startFromSection(sessionId, sectionId);
-            },
-            end: () => {
-              setProjectDrag(null);
-              sectionInteraction.end();
-            },
+  const sectionRowDrag: SectionDragInteraction | undefined =
+    moveSessionToProject === undefined || sectionInteraction === undefined
+      ? sectionInteraction
+      : {
+          ...sectionInteraction,
+          startFromSection: (sessionId, sectionId) => {
+            if (nativeThreadIds.has(sessionId)) setProjectDrag({ sessionId, over: null });
+            sectionInteraction.startFromSection(sessionId, sectionId);
           },
-    [moveSessionToProject, nativeThreadIds, sectionInteraction],
+          end: () => {
+            setProjectDrag(null);
+            sectionInteraction.end();
+          },
+        };
+  // Resolved once per drag from the Host membership: a tree-linked root shown
+  // under another project still belongs to its own.
+  const projectDragSessionId = projectDrag?.sessionId;
+  const projectDropTargets = useMemo(
+    () =>
+      projectDragSessionId === undefined
+        ? undefined
+        : projectMoveTargets(
+            { items: projectWorkspaces ?? allWorkspaces, threadSections: nativeSections },
+            projectDragSessionId,
+          ),
+    [allWorkspaces, nativeSections, projectDragSessionId, projectWorkspaces],
   );
   const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
   useNativeDragAcceptance(workspaceDrag !== null || drag !== null);
@@ -1067,15 +1080,7 @@ function SessionTree({
     // Hovering a project group, nested or not, settles on that group: it accepts the
     // dragged Thread only when it is a different local Codex project.
     const projectDropTarget =
-      projectDrag !== null &&
-      workspaceId !== undefined &&
-      canMoveSessionToProject(
-        { items: allWorkspaces, threadSections: nativeSections },
-        projectDrag.sessionId,
-        workspaceId,
-      )
-        ? workspaceId
-        : null;
+      workspaceId !== undefined && projectDropTargets?.has(workspaceId) ? workspaceId : null;
     const workspaceDragProps =
       workspaceId === undefined || (sectioned && !canMoveToSection)
         ? undefined
@@ -3868,6 +3873,7 @@ function WorkspaceBrowserContent({
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}
               moveSessionToProject={moveSessionToProject}
+              projectWorkspaces={storedWorkspaces}
               revealSessionId={revealSessionId}
               onSessionRevealed={acknowledgeSessionReveal}
               hostScopeFiltered={hostScopeFiltered}

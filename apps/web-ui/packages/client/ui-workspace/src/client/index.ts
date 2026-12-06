@@ -91,12 +91,11 @@ import { createSectionMoveCoordinator } from "./rows/section-dnd.ts";
 import {
   MoveThreadProjectDialog,
   MoveThreadProjectMenuItem,
-  createProjectMoveCoordinator,
-  sessionThreadSectionId,
   type ThreadProjectMenuInjected,
   type ThreadProjectMoveInjected,
   type ThreadProjectMoveRequest,
 } from "./session-actions/MoveThreadProject.tsx";
+import { createProjectMoveCoordinator, ProjectMoveError } from "./session-actions/project-move.ts";
 import {
   ManageThreadSectionDialog,
   type ThreadSectionManageInjected,
@@ -361,6 +360,7 @@ export function apply(ctx: Context): void {
       });
     },
     onUnknown: () => notify({ kind: "sectionMoveUnknown" }),
+    isBusy: (sessionId) => projectMoveCoordinator.isMoving(sessionId),
   });
   const threadSectionMenu = (): ThreadSectionMenuInjected => ({
     hooks: {
@@ -386,17 +386,27 @@ export function apply(ctx: Context): void {
   // A project move is the Thread's Codex `projectId`; the Host persists it before the
   // Workspace stream re-lists the Thread under its new project.
   const threadProjectMove = createSnapshotStore<ThreadProjectMoveRequest | null>(null);
-  const projectMoveCoordinator = createProjectMoveCoordinator(async (sessionId, workspaceId) => {
-    const sectionId = sessionThreadSectionId(workspaces.list.getSnapshot(), sessionId);
-    await workspaces.insertSessionBefore(workspaceId, sessionId);
-    // A Codex section lists the Thread ahead of its project; take it out to show it there.
-    if (sectionId !== undefined && workspaces.moveSessionToSection)
-      await workspaces.moveSessionToSection(sessionId, null, undefined, sectionId);
+  const projectMoveCoordinator = createProjectMoveCoordinator({
+    placement: () => workspaces.list.getSnapshot(),
+    assign: (sessionId, workspaceId) => workspaces.insertSessionBefore(workspaceId, sessionId),
+    leaveSection: async (sessionId, sectionId) =>
+      workspaces.moveSessionToSection?.(sessionId, null, undefined, sectionId),
+    isBusy: (sessionId) => sectionMoveCoordinator.isMoving(sessionId),
+    isTreeChild: (sessionId) =>
+      (sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.threadTreeParent ?? null) !==
+      null,
   });
+  const moveProjectAndReport = async (sessionId: SessionId, workspaceId: WorkspaceId) => {
+    const outcome = await projectMoveCoordinator.move(sessionId, workspaceId);
+    if (outcome === "sectionUnknown")
+      notify({ kind: "projectMoveFailed", stage: "unknown", message: "" });
+    return outcome;
+  };
   const moveSessionToProject = (sessionId: SessionId, workspaceId: WorkspaceId): void => {
-    projectMoveCoordinator.move(sessionId, workspaceId).catch((reason: unknown) => {
+    moveProjectAndReport(sessionId, workspaceId).catch((reason: unknown) => {
       notify({
         kind: "projectMoveFailed",
+        stage: reason instanceof ProjectMoveError ? reason.stage : "assign",
         message: reason instanceof Error ? reason.message : String(reason),
       });
     });
@@ -416,7 +426,7 @@ export function apply(ctx: Context): void {
       movingProjectSessions: projectMoveCoordinator.movingSessionIds,
     },
     dismiss: () => threadProjectMove.set(null),
-    move: (sessionId, workspaceId) => projectMoveCoordinator.move(sessionId, workspaceId),
+    move: moveProjectAndReport,
   });
   const threadSectionManage = createSnapshotStore<ThreadSectionManageRequest | null>(null);
   const threadSectionManageDialog = (): ThreadSectionManageInjected => ({

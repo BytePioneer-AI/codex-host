@@ -476,7 +476,12 @@ export type RowToast =
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
   | { kind: "sectionMoveFailed"; message: string }
-  | { kind: "projectMoveFailed"; message: string };
+  | {
+      kind: "projectMoveFailed";
+      /** See ProjectMoveError; `unknown` means the section write was not confirmed. */
+      stage: "unavailable" | "assign" | "section" | "unknown";
+      message: string;
+    };
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number };

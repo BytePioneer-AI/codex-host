@@ -14,6 +14,7 @@ import {
 } from "react";
 import type {
   DraftResponseAnnotationInput,
+  GroupKey,
   NodeKey,
   RenderEntry,
   RenderMessageImages,
@@ -258,7 +259,12 @@ export function ChatView({
 }: ChatViewSlotProps) {
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
-  const groupedEntries = useConversation((snapshot) => snapshot.views.grouped("chat")?.entries);
+  const groupedView = useConversation((snapshot) => snapshot.views.grouped("chat"));
+  const groupedEntries = groupedView?.entries;
+  const resolveGroupMembers = useCallback(
+    (groupKey: GroupKey) => groupedView?.groupSource(groupKey).getSnapshot()?.members,
+    [groupedView],
+  );
   const entries = useMemo<readonly RenderEntry[]>(
     () => groupedEntries ?? order.map((key) => ({ kind: "node", key: key as NodeKey })),
     [groupedEntries, order],
@@ -504,13 +510,21 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
-  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+  const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
+  const handleBeforeTailPrepend = useCallback(() => {
+    beforeTailPrependRef.current?.();
+  }, []);
+  const releaseTailBound = visibleSubmissions.length > 0 || steeringId !== null;
+  const { visibleEntries, tailStartIndex, tailEndIndex, tailHydrating, flushTailHydration } =
     useTailFirstHydration({
       sessionId,
       entries,
       nodeStore,
       chatScroll,
       viewRequest,
+      resolveGroupMembers,
+      onBeforePrepend: handleBeforeTailPrepend,
+      releaseTailBound,
     });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
@@ -518,8 +532,10 @@ export function ChatView({
     order,
     renderedCount: visibleEntries.length,
     tailStartIndex,
+    tailEndIndex,
     tailHydrating,
     onFlushTailHydration: flushTailHydration,
+    beforeTailPrependRef,
     firstSeq,
     lastKey,
     running,

@@ -29,6 +29,7 @@ export class ChatReading {
   private probeFrame: number | null = null;
   private sampled: ((sample: ReadingSample) => void) | null = null;
   private pendingMovedByReader = false;
+  private tailBounded = false;
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -36,7 +37,10 @@ export class ChatReading {
     private state: ChatReadingState,
     private readonly onChange: (state: ChatReadingState) => void,
     private readonly follow: ScrollFollow,
-  ) {}
+    tailBounded = false,
+  ) {
+    this.tailBounded = tailBounded;
+  }
 
   /**
    * Expose pending reader ownership to navigation and resize handlers.
@@ -59,6 +63,15 @@ export class ChatReading {
    */
   setStore(store: PositionStore): void {
     this.store = store;
+  }
+
+  /**
+   * Inform reading policy when progressive hydration still has unmounted rows
+   * below the rendered window so the temporary bottom edge is never mistaken
+   * for the live transcript floor.
+   */
+  setTailBounded(bounded: boolean): void {
+    this.tailBounded = bounded;
   }
 
   /**
@@ -103,7 +116,7 @@ export class ChatReading {
     const landing = this.viewport.restore(saved);
     if (landing === null) return;
     this.cancelPending();
-    const following = this.follow.nearBottom(landing.metrics);
+    const following = !this.tailBounded && this.follow.nearBottom(landing.metrics);
     this.commit(
       landing,
       following,
@@ -123,7 +136,7 @@ export class ChatReading {
    */
   acceptNavigation(landing: ViewportLanding): void {
     this.cancelPending();
-    const following = this.follow.nearBottom(landing.metrics);
+    const following = !this.tailBounded && this.follow.nearBottom(landing.metrics);
     this.commit(
       landing,
       following,
@@ -148,7 +161,7 @@ export class ChatReading {
     const movedByReader = scroll.movedByReader || this.pendingMovedByReader;
     if (
       (!movedByReader && this.state.followingTail) ||
-      (movedByReader && scroll.metrics.top >= scroll.metrics.floor)
+      (!this.tailBounded && movedByReader && scroll.metrics.top >= scroll.metrics.floor)
     ) {
       this.followTail();
       this.sampled?.({ position: null, movedByReader, followingTail: true });
@@ -219,9 +232,10 @@ export class ChatReading {
     if (this.pending) return;
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
-    const activeTurn = this.follow.nearBottom(scroll.metrics)
-      ? this.viewport.latestTurn
-      : this.viewport.readVisibleTurn(scroll.metrics);
+    const activeTurn =
+      !this.tailBounded && this.follow.nearBottom(scroll.metrics)
+        ? this.viewport.latestTurn
+        : this.viewport.readVisibleTurn(scroll.metrics);
     this.publish({ ...this.state, initialized: true, activeTurn });
   };
 
@@ -232,16 +246,17 @@ export class ChatReading {
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
-    const followingTail = this.follow.sample(scroll.metrics, movedByReader);
+    const followingTail = !this.tailBounded && this.follow.sample(scroll.metrics, movedByReader);
     let position: ChatScrollPosition | null = null;
     if (!movedByReader && followingTail) this.followTail();
     else {
       position = followingTail ? null : this.viewport.capturePosition();
       this.viewport.acknowledge(scroll.metrics);
       if (followingTail || position !== null) this.store.save(position);
-      const activeTurn = this.follow.nearBottom(scroll.metrics)
-        ? this.viewport.latestTurn
-        : this.viewport.readVisibleTurn(scroll.metrics);
+      const activeTurn =
+        !this.tailBounded && this.follow.nearBottom(scroll.metrics)
+          ? this.viewport.latestTurn
+          : this.viewport.readVisibleTurn(scroll.metrics);
       this.publish({ initialized: true, followingTail, activeTurn });
     }
     this.sampled?.({ position, movedByReader, followingTail });
@@ -260,20 +275,24 @@ export function useChatReading(
   store: PositionStore,
   initialTurn: number | null,
   displayReady = false,
+  tailBounded = false,
 ): { reading: ChatReading; state: ChatReadingState } {
   const [state, setState] = useState<ChatReadingState>(() => {
     const saved = store.read();
     return {
       initialized: displayReady && saved === null,
-      followingTail: saved === null,
+      followingTail: saved === null && !tailBounded,
       activeTurn: initialTurn,
     };
   });
   const follow = useScrollFollow(state.followingTail, FOLLOW_THRESHOLD + 1);
-  const [reading] = useState(() => new ChatReading(viewport, store, state, setState, follow));
+  const [reading] = useState(
+    () => new ChatReading(viewport, store, state, setState, follow, tailBounded),
+  );
   useLayoutEffect(() => {
     reading.setStore(store);
-  }, [reading, store]);
+    reading.setTailBounded(tailBounded);
+  }, [reading, store, tailBounded]);
   useLayoutEffect(
     () => () => {
       reading.dispose();

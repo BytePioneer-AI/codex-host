@@ -745,4 +745,71 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
       viewport.detach();
     }
   });
+
+  it("never misclassifies a tail-bounded mid-history restore as followingTail and reuses cached viewport width on same-scroller reattach", () => {
+    const viewport = new ChatViewport();
+    viewport.attach(dom.list, dom.column);
+    const saved: ChatScrollPosition = { anchorKey: "node-4", anchorTop: 10, scrollTop: 890 };
+    const save = vi.fn();
+    let latestState: ChatReadingState = {
+      initialized: false,
+      followingTail: false,
+      activeTurn: null,
+    };
+    const reading = new ChatReading(
+      viewport,
+      { read: () => saved, save },
+      latestState,
+      (next) => {
+        latestState = next;
+      },
+      new ScrollFollow(false, 25),
+      true,
+    );
+    try {
+      // Simulate partial mid-history DOM whose temporary floor is right next to the restored anchor.
+      dom.setScrollHeight(1490); // floor = 890
+      reading.restore();
+      expect(latestState.followingTail).toBe(false);
+      expect(save).not.toHaveBeenCalledWith(null);
+
+      // Scrolling to the temporary floor while tailBounded stays true must not snap to followTail.
+      dom.setScrollTop(890);
+      reading.onScroll({
+        metrics: { top: 890, floor: 890, height: 600 },
+        movedByReader: true,
+        towardStart: false,
+      });
+      expect(latestState.followingTail).toBe(false);
+      expect(save).not.toHaveBeenCalledWith(null);
+
+      // Once tail hydration reaches the live end, reaching the real floor resumes followTail.
+      reading.setTailBounded(false);
+      reading.onScroll({
+        metrics: { top: 890, floor: 890, height: 600 },
+        movedByReader: true,
+        towardStart: false,
+      });
+      expect(latestState.followingTail).toBe(true);
+      expect(save).toHaveBeenCalledWith(null);
+
+      // Detach and reattach a fresh list inside the same resident scroller: seeds width without reading clientWidth.
+      viewport.detach();
+      const nextList = document.createElement("div");
+      const nextColumn = document.createElement("div");
+      nextList.append(nextColumn);
+      dom.scroller.prepend(nextList);
+      const clientWidthSpy = vi.fn(() => 800);
+      Object.defineProperty(nextList, "clientWidth", {
+        configurable: true,
+        get: clientWidthSpy,
+      });
+      viewport.attach(nextList, nextColumn);
+      expect(clientWidthSpy).not.toHaveBeenCalled();
+      expect(nextList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("800px");
+    } finally {
+      reading.dispose();
+      viewport.detach();
+    }
+  });
 });

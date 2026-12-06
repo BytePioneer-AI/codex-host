@@ -1,5 +1,4 @@
 import type { ConversationSlotProps } from "../contract/slots.ts";
-import { conversationPhase } from "../contract/snapshot.ts";
 import { ConversationWidthControls } from "./ConversationWidthControls.tsx";
 import css from "./ConversationRoot.module.css";
 
@@ -13,13 +12,25 @@ const CONTENT_SLOTS = { widthControls: ConversationWidthControls };
 export function ConversationMainPanel(props: ConversationSlotProps) {
   const { sessionId, useSession, useSessions, useConversation, renderSlot, renderFactorySlot } =
     props;
-  const session = useSession((s) => s);
-  const conversation = useConversation((s) => s);
+  // Select discrete scalars instead of whole session/conversation snapshots so
+  // streaming chunks and event appends never re-render the top-level shell.
+  const openState = useSession((s) => s.openState);
+  const sessionBlank = useSession((s) => s.blank);
+  const awaitingFirstTurn = useSession((s) => s.awaitingFirstTurn);
+  const running = useSession((s) => s.running);
+  const promptAttempted = useSession((s) => s.promptAttempted);
+  const parentAvailabilityPending = useSession(
+    (s) => s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable === undefined,
+  );
+  const hasActiveTargets = useConversation((s) => s.activeTargets.size > 0);
   const shellPhase =
-    session === undefined || conversation === undefined
+    openState === undefined || hasActiveTargets === undefined
       ? "blank"
-      : conversationPhase(session, conversation);
-  const openState = session?.openState;
+      : hasActiveTargets || (!sessionBlank && !awaitingFirstTurn) || running
+        ? "active"
+        : promptAttempted
+          ? "engaging"
+          : "blank";
   const summaryBlank = useSessions((s) =>
     sessionId === undefined ? undefined : s.byId[sessionId]?.blank,
   );
@@ -36,13 +47,10 @@ export function ConversationMainPanel(props: ConversationSlotProps) {
   // A restored continuable subagent waits for a Host summary to establish
   // parent availability. This keeps the composer
   // hidden instead of briefly rendering the parent-offline takeover.
-  const parentAvailabilityPending =
-    session?.subagent?.address.mode === "continuable" &&
-    session.subagent.parentAvailable === undefined;
   const settling =
     sessionId !== undefined &&
     ((shellPhase === "blank" && openState === "loading" && summaryBlank !== true) ||
-      parentAvailabilityPending);
+      parentAvailabilityPending === true);
   const hero =
     sessionId === undefined ||
     (shellPhase === "blank" && (openState === "open" || summaryBlank === true));

@@ -7,7 +7,10 @@ import type {
   ConversationViewsProps,
   InputZone,
 } from "../contract/slots.ts";
-import { publishConversationWidths } from "./ConversationWidthControls.tsx";
+import {
+  applyInitialConversationWidths,
+  publishConversationWidths,
+} from "./ConversationWidthControls.tsx";
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
@@ -39,7 +42,10 @@ function ConversationWidthBootstrap({ enabled }: { readonly enabled: boolean }) 
   useLayoutEffect(() => {
     if (!enabled) return;
     const body = probeRef.current?.parentElement;
-    if (body instanceof HTMLDivElement) {
+    if (
+      body instanceof HTMLDivElement &&
+      body.style.getPropertyValue("--dsh-conversation-column-width") === ""
+    ) {
       publishConversationWidths(body);
     }
   }, [enabled]);
@@ -75,7 +81,15 @@ export function ConversationContent(props: ConversationContentProps) {
   const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
+  const hasWidthControls = WidthControls !== NoConversationWidthControls;
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const setBodyNode = useCallback(
+    (el: HTMLDivElement | null): void => {
+      bodyRef.current = el;
+      if (hasWidthControls) applyInitialConversationWidths(el);
+    },
+    [hasWidthControls],
+  );
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
   );
@@ -107,12 +121,32 @@ export function ConversationContent(props: ConversationContentProps) {
     seatObserver.current = null;
     const scroller = seat?.parentElement ?? null;
     if (seat === null || scroller === null) return;
-    seatObserver.current = new ResizeObserver(() => {
-      scroller.style.setProperty("--dsh-composer-height", `${seat.offsetHeight}px`);
-      scroller.style.setProperty(
-        "--dsh-conversation-viewport-height",
-        `${scroller.clientHeight}px`,
-      );
+    const setVarIfChanged = (name: string, px: number): void => {
+      const next = `${Math.round(px)}px`;
+      if (scroller.style.getPropertyValue(name) !== next) {
+        scroller.style.setProperty(name, next);
+      }
+    };
+    seatObserver.current = new ResizeObserver((entries) => {
+      let sawSeat = false;
+      let sawScroller = false;
+      for (const entry of entries) {
+        if (entry.target === seat) {
+          sawSeat = true;
+          const height = entry.borderBoxSize?.[0]?.blockSize ?? seat.offsetHeight;
+          setVarIfChanged("--dsh-composer-height", height);
+        } else if (entry.target === scroller) {
+          sawScroller = true;
+          const height = entry.contentBoxSize?.[0]?.blockSize ?? scroller.clientHeight;
+          setVarIfChanged("--dsh-conversation-viewport-height", height);
+        }
+      }
+      if (!sawSeat && entries.length === 0) {
+        setVarIfChanged("--dsh-composer-height", seat.offsetHeight);
+      }
+      if (!sawScroller && entries.length === 0) {
+        setVarIfChanged("--dsh-conversation-viewport-height", scroller.clientHeight);
+      }
     });
     seatObserver.current.observe(seat);
     seatObserver.current.observe(scroller);
@@ -312,14 +346,14 @@ export function ConversationContent(props: ConversationContentProps) {
 
   return (
     <div
-      ref={bodyRef}
+      ref={setBodyNode}
       className={clsx(css.body, props.variant === "embedded" && css.embeddedBody)}
       data-conversation-content=""
       data-conversation-session={sessionId}
       data-conversation-region="chat"
       data-content-phase={phase}
     >
-      <ConversationWidthBootstrap enabled={WidthControls !== NoConversationWidthControls} />
+      <ConversationWidthBootstrap enabled={hasWidthControls} />
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}
         {composerSeat}

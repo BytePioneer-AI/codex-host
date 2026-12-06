@@ -32,7 +32,9 @@ interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotation
   readonly nodeKey: string;
   /** Optional node key targeted by an active response-annotation jump so folded process seats auto-expand. */
   readonly revealNodeKey?: string | undefined;
-  /** True when an ancestor collapsed group already waited for deferred searchable hydration. */
+  /** True when an ancestor collapsed group currently hides this member from view. */
+  readonly hiddenByAncestor?: boolean | undefined;
+  /** True only for a single lead member piggybacking on a freshly idle-hydrated parent group. */
   readonly deferParentHydrated?: boolean | undefined;
   /** A replaced Builder must rebind keyed hooks even when references and keys survive. */
   readonly nodeStore: ChatNodeStore;
@@ -255,6 +257,7 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey,
   revealNodeKey,
+  hiddenByAncestor,
   deferParentHydrated,
   groupPart,
   nodeStore,
@@ -357,16 +360,17 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     if (processMember) setOpen(true);
   }, [processMember, setOpen]);
   const wrapperRef = useSearchableHidden(processHidden, revealProcess);
+  const deferredHidden = processHidden || (searchableHidden && hiddenByAncestor === true);
   const searchableReady = useDeferredSearchableMount(
-    processHidden,
+    deferredHidden,
     wrapperRef,
     deferParentHydrated === true,
   );
-  const [mountedWhileVisible, setMountedWhileVisible] = useState(!processHidden);
-  if (!processHidden && !mountedWhileVisible) {
+  const [mountedWhileVisible, setMountedWhileVisible] = useState(!deferredHidden);
+  if (!deferredHidden && !mountedWhileVisible) {
     setMountedWhileVisible(true);
   }
-  const shouldRenderSlot = !processHidden || searchableReady || mountedWhileVisible;
+  const shouldRenderSlot = !deferredHidden || searchableReady || mountedWhileVisible;
   useLayoutEffect(() => {
     if (revealNodeKey === nodeKey && foldable && !processOpen) {
       setOpen(true);

@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import type { ConversationSessionSlotProps } from "../contract/slots.ts";
-import { conversationPhase } from "../contract/snapshot.ts";
 import { resolveActiveView } from "../view-selection.ts";
 import css from "./ConversationRoot.module.css";
 
@@ -28,8 +27,12 @@ export function DefaultConversationViews({
   const inspectCall = useInspectCall((value) => value);
   const selectedId = useStore((s) => s.view);
   const active = resolveActiveView(tabs, selectedId);
-  const session = useSession((s) => s);
-  const conversation = useConversation((s) => s);
+  // Select only the booleans that determine blank-hero suppression so streaming
+  // conversation updates never re-render this view wrapper.
+  const sessionBlank = useSession((s) => s.blank);
+  const running = useSession((s) => s.running);
+  const promptAttempted = useSession((s) => s.promptAttempted);
+  const hasActiveTargets = useConversation((s) => s.activeTargets.size > 0);
   const viewRequest = useStore((s) => s.viewRequest ?? null);
 
   useEffect(() => {
@@ -46,7 +49,7 @@ export function DefaultConversationViews({
     [onRevealResponseAnnotation, openView],
   );
 
-  if (session.blank && conversationPhase(session, conversation) === "blank") return null;
+  if (sessionBlank && !hasActiveTargets && !running && !promptAttempted) return null;
   const viewId = view ?? active?.id;
   return (
     <div className={css.viewArea}>

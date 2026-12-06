@@ -48,7 +48,7 @@ import css from "./ChatGroupSeat.module.css";
 
 type SeatProps = Omit<
   ComponentProps<typeof ChatNodeSeat>,
-  "nodeKey" | "groupPart" | "deferParentHydrated"
+  "nodeKey" | "groupPart" | "hiddenByAncestor" | "deferParentHydrated"
 >;
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey;
@@ -118,18 +118,21 @@ function useStableLiveProcessTitle(desired: LiveProcessTitle, active: boolean): 
 
 const GroupMembers = memo(function GroupMembers({
   members,
-  deferParentHydrated,
+  hiddenByAncestor,
+  hydrateFirstMemberWithParent,
   ...props
 }: SeatProps & {
   readonly members: readonly NodeReference[];
-  readonly deferParentHydrated?: boolean | undefined;
+  readonly hiddenByAncestor?: boolean | undefined;
+  readonly hydrateFirstMemberWithParent?: boolean | undefined;
 }) {
-  return members.map((member) => (
+  return members.map((member, index) => (
     <ChatNodeSeat
       {...props}
       key={chatRenderKey(member)}
       nodeKey={member.key}
-      deferParentHydrated={deferParentHydrated}
+      hiddenByAncestor={hiddenByAncestor}
+      deferParentHydrated={hydrateFirstMemberWithParent === true && index === 0}
       {...(member.groupPart === undefined ? {} : { groupPart: member.groupPart })}
     />
   ));
@@ -214,7 +217,7 @@ const ChatGroupBody = memo(function ChatGroupBody({
   closed,
   grouped,
   outerHidden,
-  deferParentHydrated,
+  outerHydrated,
   open,
   setOpen,
   ...props
@@ -225,7 +228,7 @@ const ChatGroupBody = memo(function ChatGroupBody({
   readonly closed: boolean | undefined;
   readonly grouped: boolean;
   readonly outerHidden: boolean;
-  readonly deferParentHydrated?: boolean | undefined;
+  readonly outerHydrated?: boolean | undefined;
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
 }) {
@@ -241,7 +244,7 @@ const ChatGroupBody = memo(function ChatGroupBody({
   const searchableReady = useDeferredSearchableMount(
     grouped && !open,
     bodyRef,
-    deferParentHydrated === true,
+    outerHydrated === true,
   );
   const desiredMounted = !outerHidden && (!grouped || open || everOpened);
   const [mountedWhileVisible, setMountedWhileVisible] = useState(desiredMounted);
@@ -249,8 +252,9 @@ const ChatGroupBody = memo(function ChatGroupBody({
     setMountedWhileVisible(true);
   }
   const shouldMountMembers = desiredMounted || searchableReady || mountedWhileVisible;
-  const membersDeferredHydrated =
-    deferParentHydrated === true || (grouped && !open && searchableReady);
+  const membersHiddenByAncestor = outerHidden || (grouped && !open);
+  const hydrateFirstMemberWithParent =
+    membersHiddenByAncestor && (outerHydrated === true || (grouped && !open && searchableReady));
   useLayoutEffect(() => {
     if (desiredMounted || !mountedWhileVisible || searchableHidden) return;
     const element = bodyRef.current;
@@ -309,7 +313,8 @@ const ChatGroupBody = memo(function ChatGroupBody({
             <GroupMembers
               {...props}
               members={members}
-              deferParentHydrated={membersDeferredHydrated}
+              hiddenByAncestor={membersHiddenByAncestor}
+              hydrateFirstMemberWithParent={hydrateFirstMemberWithParent}
             />
           </div>
         ) : null}
@@ -426,7 +431,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
           closed={closed}
           grouped={grouped}
           outerHidden={outerHidden}
-          deferParentHydrated={outerHidden && outerSearchableReady}
+          outerHydrated={outerHidden && outerSearchableReady}
           open={open}
           setOpen={setOpen}
         />

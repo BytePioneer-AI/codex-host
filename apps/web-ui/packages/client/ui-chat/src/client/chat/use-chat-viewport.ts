@@ -68,6 +68,13 @@ const READING_INTENTS = [
 ] as const;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
+/**
+ * Per-scrollport width cache so switching threads inside the resident
+ * `[data-conversation-scroll]` seeds `--dsh-chat-viewport-width` without
+ * forcing a synchronous `clientWidth` layout read during mount.
+ */
+const lastViewportWidthByScroller = new WeakMap<HTMLElement, number>();
+
 /** Owns one Chat scrollport's DOM operations, event listeners, and size observer. */
 export class ChatViewport {
   private elements: ViewportElements | null = null;
@@ -91,15 +98,28 @@ export class ChatViewport {
     const composer = scroller.querySelector<HTMLElement>("[data-composer-seat]");
     const elements = { list, column, scroller, composer };
     this.elements = elements;
-    this.syncViewportWidth();
+    const cachedWidth = lastViewportWidthByScroller.get(scroller);
+    if (cachedWidth !== undefined && cachedWidth > 0) {
+      this.applyViewportWidth(cachedWidth);
+    } else {
+      this.syncViewportWidth();
+    }
     scroller.addEventListener("scroll", this.onScroll, { passive: true });
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
     if (typeof ResizeObserver !== "undefined") {
-      this.observer = new ResizeObserver(() => {
+      this.observer = new ResizeObserver((entries) => {
         if (this.elements !== elements) return;
-        this.syncViewportWidth();
+        let measuredWidth: number | undefined;
+        for (const entry of entries) {
+          if (entry.target !== list) continue;
+          const size = entry.contentBoxSize?.[0];
+          if (size !== undefined && size.inlineSize > 0) {
+            measuredWidth = Math.round(size.inlineSize);
+          }
+        }
+        this.syncViewportWidth(measuredWidth);
         this.invalidate();
         this.events?.resize();
       });
@@ -128,13 +148,26 @@ export class ChatViewport {
     this.observation = { top: 0, landing: null };
   }
 
-  private syncViewportWidth(): void {
+  private applyViewportWidth(width: number): void {
+    const elements = this.elements;
+    if (elements === null || width <= 0) return;
+    lastViewportWidthByScroller.set(elements.scroller, width);
+    if (width !== this.viewportWidth) {
+      this.viewportWidth = width;
+      const next = `${width}px`;
+      if (elements.list.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
+        elements.list.style.setProperty("--dsh-chat-viewport-width", next);
+      }
+    }
+  }
+
+  private syncViewportWidth(measuredWidth?: number): void {
     const list = this.elements?.list;
     if (list === undefined) return;
-    const width = list.clientWidth;
-    if (width > 0 && width !== this.viewportWidth) {
-      this.viewportWidth = width;
-      list.style.setProperty("--dsh-chat-viewport-width", `${width}px`);
+    const width =
+      measuredWidth !== undefined && measuredWidth > 0 ? measuredWidth : list.clientWidth;
+    if (width > 0) {
+      this.applyViewportWidth(width);
     }
   }
 

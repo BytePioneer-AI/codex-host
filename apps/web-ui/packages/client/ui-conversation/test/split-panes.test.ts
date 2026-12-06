@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -893,6 +893,131 @@ describe("ConversationPanel drag non-interception and edge affordance", () => {
     expect(result.dataTransfer.dropEffect).toBe("move");
     expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
     expect(host.querySelector("[data-split-edge-hint]")).toBeNull();
+  });
+
+  it("isolates session/workspace catalog updates from ConversationPanel renders while keeping drag resolution fresh", () => {
+    dom = new JSDOM("<!doctype html><html><body><div id='host'></div></body></html>", {
+      url: "http://localhost",
+    });
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("Element", dom.window.Element);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("Node", dom.window.Node);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(dom.window, "innerWidth", { value: 1200, configurable: true });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const listeners = new Set<() => void>();
+    let sessionsSnapshot: { byId: Record<string, unknown> } = {
+      byId: {
+        [S1]: {
+          id: S1,
+          displayTitle: "Session One",
+          title: "Session One",
+          blank: false,
+          retainedBy: { mainView: 1 },
+          projectionValues: { threadReference: { hostId: "local", threadId: S1 } },
+        },
+      },
+    };
+    const workspaceSnapshot = {
+      focusedPaneId: "pane-1",
+      panes: [
+        {
+          id: "pane-1",
+          sessionId: S1,
+          weight: 1,
+          focused: true,
+          reference: undefined,
+        },
+      ],
+    };
+    const renderSlotSpy = vi.fn(() =>
+      createElement(
+        "div",
+        { "data-phase": "active" },
+        createElement("header", { "data-conversation-header": "" }),
+        createElement("div", { "data-conversation-content": "" }),
+      ),
+    );
+    const useSessionsStore = <T>(selector: (list: typeof sessionsSnapshot) => T): T =>
+      selector(
+        useSyncExternalStore(
+          (cb) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+          () => sessionsSnapshot,
+        ),
+      );
+
+    const host = dom.window.document.getElementById("host")!;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(ConversationPanel as never, {
+          SessionProvider: ({ children }: { children: unknown }) => children,
+          renderSlot: renderSlotSpy,
+          useSessions: useSessionsStore,
+          useWorkspaces: (selector: (list: unknown) => unknown) =>
+            selector({ archivedSessionIds: [] }),
+          useSplitWorkspace: (selector: (snap: unknown) => unknown) => selector(workspaceSnapshot),
+          splitActions: {
+            focusPane: vi.fn(),
+            openInSplit: vi.fn(),
+            closePane: vi.fn(),
+            resizeAdjacent: vi.fn(),
+            equalizeWeights: vi.fn(),
+            setMaxPanes: vi.fn(),
+            mountReference: () => () => {},
+            isReferenceAlive: () => true,
+          },
+          t: (key: string) => key,
+        }),
+      );
+    });
+
+    const rendersAfterMount = renderSlotSpy.mock.calls.length;
+    const workspaceEl = host.querySelector<HTMLElement>("[data-split-workspace]")!;
+    Object.defineProperty(workspaceEl, "clientWidth", { value: 1000, configurable: true });
+    const paneEl = host.querySelector<HTMLElement>("[data-split-pane-id='pane-1']")!;
+    paneEl.getBoundingClientRect = () => rect(200, 0, 1000, 800) as DOMRect;
+    const headerEl = host.querySelector<HTMLElement>("[data-conversation-header]")!;
+    headerEl.getBoundingClientRect = () => rect(200, 0, 1000, 50) as DOMRect;
+
+    // Publishing a new session into the catalog must not re-render ConversationPanel or its slot.
+    act(() => {
+      sessionsSnapshot = {
+        byId: {
+          ...sessionsSnapshot.byId,
+          [S2]: {
+            id: S2,
+            displayTitle: "Session Two",
+            title: "Session Two",
+            blank: false,
+            retainedBy: {},
+            projectionValues: { threadReference: { hostId: "local", threadId: S2 } },
+          },
+        },
+      };
+      for (const listener of listeners) listener();
+    });
+    expect(renderSlotSpy).toHaveBeenCalledTimes(rendersAfterMount);
+
+    // Drag resolution still sees the newly published session via the isolated bridge.
+    let rightResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      rightResult = dispatchThreadDrag(dom!, paneEl, "dragover", 1120, 300, S2);
+    });
+    expect(rightResult.event.defaultPrevented).toBe(true);
+    expect(host.querySelector("[data-split-drop-preview='split-right']")).not.toBeNull();
   });
 });
 

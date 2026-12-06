@@ -12,6 +12,8 @@ const WHEEL_DELTA_LINE = 1;
 const WHEEL_DELTA_PAGE = 2;
 const FALLBACK_WHEEL_LINE_PX = 16;
 
+let lastObservedColumnWidth: number | null = null;
+
 /** Read a valid persisted width preference, or null when absent or corrupt. */
 function readWidthPreference(): number | null {
   const raw = localStorage.getItem(WIDTH_PREF_KEY);
@@ -136,6 +138,8 @@ function WidthHandle(props: {
 
 /** Write `--dsh-conversation-column-width` and `--dsh-chat-user-width` onto the Conversation body. */
 export function publishConversationWidths(body: HTMLDivElement, column = body.offsetWidth): void {
+  if (column <= 0) return;
+  lastObservedColumnWidth = column;
   // The axis registers these inputs without inheritance, so they belong on the body that derives from them.
   const nextColumn = `${column}px`;
   if (body.style.getPropertyValue("--dsh-conversation-column-width") !== nextColumn) {
@@ -152,6 +156,12 @@ export function publishConversationWidths(body: HTMLDivElement, column = body.of
       body.style.setProperty("--dsh-chat-user-width", nextUser);
     }
   }
+}
+
+/** Seed cached width CSS variables on mount so remounted Conversation avoids a second layout pass. */
+export function applyInitialConversationWidths(body: HTMLDivElement | null): void {
+  if (body === null || lastObservedColumnWidth === null) return;
+  publishConversationWidths(body, lastObservedColumnWidth);
 }
 
 /**
@@ -192,7 +202,9 @@ export function ConversationWidthControls({
       }
     });
     observer.observe(body, { box: "border-box" });
-    publishWidths(body, body.offsetWidth);
+    if (body.style.getPropertyValue("--dsh-conversation-column-width") === "") {
+      publishWidths(body, body.offsetWidth);
+    }
     return () => {
       observer.disconnect();
     };

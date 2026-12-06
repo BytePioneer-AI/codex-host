@@ -444,6 +444,7 @@ const runtime: DesktopSurfacesRuntime = {
     shadowRoot.append(mountNode, portalNode);
 
     const { stores, release } = acquireSharedStores(adapter);
+    const releaseHarnessCatalog = stores.retainHarnessCatalog();
     const root = createRoot(mountNode);
     root.render(
       <PortalContainerProvider container={portalNode}>
@@ -466,6 +467,7 @@ const runtime: DesktopSurfacesRuntime = {
       },
       unmount(): void {
         unsubScheme();
+        releaseHarnessCatalog();
         root.unmount();
         release();
         shadowRoot.replaceChildren();

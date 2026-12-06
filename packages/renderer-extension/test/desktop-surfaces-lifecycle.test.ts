@@ -63,6 +63,280 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     delete window.__codexhostDesktopSurfacesV1;
     document.body.innerHTML = "";
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("defers Harness inspection until a surface subscribes, uses background priority, and streams ready Harnesses", async () => {
+    setupCodexDesktopDom();
+    type Adapter = Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2];
+    type HarnessItems = Awaited<
+      Parameters<Parameters<Adapter["subscribeHarnessCatalog"]>[0]["onRequest"]>[0]
+    >;
+
+    const ready = {
+      status: "ready",
+      catalog: {
+        models: [{ ref: { id: "example-model" }, label: "Example model" }],
+        thinkingOptions: [],
+      },
+    } as const;
+    const inspection = Promise.withResolvers<typeof ready>();
+    const listHarnessPlugins = vi.fn(async () => ({
+      plugins: [
+        { id: "antigravity", name: "Antigravity CLI" },
+        { id: "claude-code", name: "Claude Code" },
+      ],
+    }));
+    const inspectHarness = vi.fn(
+      async ({ harnessId }: { harnessId: string }, _options?: unknown) =>
+        harnessId === "antigravity" ? inspection.promise : ready,
+    );
+
+    let activeRequest: Promise<HarnessItems> | undefined;
+    let latestItems: HarnessItems = [];
+    let resolved = false;
+    let resets = 0;
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        const unsubscribe = adapter.subscribeHarnessCatalog({
+          onRequest(request) {
+            activeRequest = request;
+            resolved = false;
+            void request.then((items) => {
+              if (activeRequest !== request) return;
+              latestItems = items;
+              resolved = true;
+            });
+          },
+          onProgress(request, items) {
+            if (activeRequest !== request) return;
+            latestItems = items;
+          },
+          onReset() {
+            activeRequest = undefined;
+            latestItems = [];
+            resolved = false;
+            resets += 1;
+          },
+        });
+        return { unmount: unsubscribe };
+      },
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
+    let client: Client = null;
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => client,
+      getLocale: () => "en-US",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+    try {
+      vi.useFakeTimers();
+      client = { listHarnessPlugins, inspectHarness } as unknown as Client;
+      lifecycle.syncHarnessCatalogClient();
+      lifecycle.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Sidebar mount + Host connect alone must not trigger bulk Harness inspection at startup.
+      expect(listHarnessPlugins).not.toHaveBeenCalled();
+      expect(inspectHarness).not.toHaveBeenCalled();
+
+      // Opening Roles subscribes and inspects plugins at background priority.
+      expect(lifecycle.open("roles")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(listHarnessPlugins).toHaveBeenCalledTimes(1);
+      expect(inspectHarness).toHaveBeenCalledWith(
+        { harnessId: "antigravity" },
+        { priority: "background" },
+      );
+      expect(inspectHarness).toHaveBeenCalledWith(
+        { harnessId: "claude-code" },
+        { priority: "background" },
+      );
+      expect(resolved).toBe(false);
+      expect(latestItems.filter((item) => item.installed !== false)).toMatchObject([
+        { id: "codex" },
+        { id: "claude-code", models: [{ id: "example-model" }] },
+      ]);
+
+      inspection.resolve(ready);
+      await vi.waitFor(() => {
+        expect(resolved).toBe(true);
+        expect(latestItems.filter((item) => item.installed !== false).map(({ id }) => id)).toEqual([
+          "codex",
+          "antigravity",
+          "claude-code",
+        ]);
+      });
+      expect(resets).toBe(0);
+    } finally {
+      lifecycle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries failed Harness catalog queries on reopen and isolates cache and progress per Host client", async () => {
+    setupCodexDesktopDom();
+    type Adapter = Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2];
+    type HarnessItems = Awaited<
+      Parameters<Parameters<Adapter["subscribeHarnessCatalog"]>[0]["onRequest"]>[0]
+    >;
+
+    const ready = {
+      status: "ready",
+      catalog: {
+        models: [{ ref: { id: "example-model" }, label: "Example model" }],
+        thinkingOptions: [],
+      },
+    } as const;
+
+    let activeRequest: Promise<HarnessItems> | undefined;
+    let latestItems: HarnessItems = [];
+    let resolved = false;
+    let resets = 0;
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        const unsubscribe = adapter.subscribeHarnessCatalog({
+          onRequest(request) {
+            activeRequest = request;
+            resolved = false;
+            void request.then((items) => {
+              if (activeRequest !== request) return;
+              latestItems = items;
+              resolved = true;
+            });
+          },
+          onProgress(request, items) {
+            if (activeRequest !== request) return;
+            latestItems = items;
+          },
+          onReset() {
+            activeRequest = undefined;
+            latestItems = [];
+            resolved = false;
+            resets += 1;
+          },
+        });
+        return { unmount: unsubscribe };
+      },
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    let pluginAttempts = 0;
+    let antigravityAttempts = 0;
+    const clientA = {
+      listHarnessPlugins: vi.fn(async () => {
+        pluginAttempts += 1;
+        if (pluginAttempts === 1) throw new Error("plugins warming up");
+        return {
+          plugins: [
+            { id: "antigravity", name: "Antigravity CLI" },
+            { id: "claude-code", name: "Claude Code" },
+          ],
+        };
+      }),
+      inspectHarness: vi.fn(async ({ harnessId }: { harnessId: string }) => {
+        if (harnessId === "antigravity") {
+          antigravityAttempts += 1;
+          if (antigravityAttempts === 1) throw new Error("transient inspection failure");
+        }
+        return ready;
+      }),
+    };
+
+    type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
+    let client: Client = clientA as unknown as Client;
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => client,
+      getLocale: () => "en-US",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+    try {
+      // Attempt 1: listHarnessPlugins fails -> only Codex is returned and result is NOT cached.
+      lifecycle.open("roles");
+      await vi.waitFor(() => expect(resolved).toBe(true));
+      expect(latestItems.map(({ id }) => id)).toEqual(["codex"]);
+
+      // Attempt 2 on same client: listHarnessPlugins succeeds, antigravity fails -> not cached.
+      lifecycle.close();
+      lifecycle.open("roles");
+      await vi.waitFor(() => expect(resolved).toBe(true));
+      expect(latestItems.filter((item) => item.installed !== false).map(({ id }) => id)).toEqual([
+        "codex",
+        "claude-code",
+      ]);
+
+      // Attempt 3 on same client: retries and caches the healthy result.
+      lifecycle.close();
+      lifecycle.open("roles");
+      await vi.waitFor(() => expect(resolved).toBe(true));
+      expect(latestItems.filter((item) => item.installed !== false).map(({ id }) => id)).toEqual([
+        "codex",
+        "antigravity",
+        "claude-code",
+      ]);
+
+      // Attempt 4 within TTL hits cache without re-querying.
+      lifecycle.close();
+      lifecycle.open("roles");
+      await vi.waitFor(() => expect(resolved).toBe(true));
+      expect(clientA.listHarnessPlugins).toHaveBeenCalledTimes(3);
+
+      // Reconnecting to clientB clears clientA options immediately and never leaks them into progress.
+      const clientBInspect = Promise.withResolvers<typeof ready>();
+      const clientB = {
+        sendDesktopSurfaceRequest: vi.fn(async () => ({
+          data: [{ id: "gpt-5.4", displayName: "GPT-5.4" }],
+        })),
+        listHarnessPlugins: vi.fn(async () => ({ plugins: [{ id: "zcode", name: "ZCode" }] })),
+        inspectHarness: vi.fn(() => clientBInspect.promise),
+      };
+      client = clientB as unknown as Client;
+      lifecycle.syncHarnessCatalogClient();
+      expect(resolved).toBe(false);
+      expect(latestItems.map(({ id }) => id)).toEqual(["codex"]);
+
+      await vi.waitFor(() =>
+        expect(latestItems).toMatchObject([{ id: "codex", models: [{ id: "gpt-5.4" }] }]),
+      );
+      expect(latestItems.map(({ id }) => id)).toEqual(["codex"]);
+
+      // Disconnect while open resets listeners; reconnecting while closed stays lazy.
+      client = null;
+      lifecycle.syncHarnessCatalogClient();
+      expect(resets).toBe(1);
+
+      // Resolving retired clientB inspection after disconnect must not re-publish stale items.
+      clientBInspect.resolve(ready);
+      await Promise.resolve();
+      expect(latestItems).toEqual([]);
+
+      lifecycle.close();
+      const clientC = {
+        listHarnessPlugins: vi.fn(async () => ({ plugins: [{ id: "pi", name: "Pi" }] })),
+        inspectHarness: vi.fn(async () => ready),
+      };
+      client = clientC as unknown as Client;
+      lifecycle.syncHarnessCatalogClient();
+      expect(clientC.listHarnessPlugins).not.toHaveBeenCalled();
+
+      lifecycle.open("roles");
+      await vi.waitFor(() => {
+        expect(resolved).toBe(true);
+        expect(latestItems.filter((item) => item.installed !== false).map(({ id }) => id)).toEqual([
+          "codex",
+          "pi",
+        ]);
+      });
+    } finally {
+      lifecycle.dispose();
+    }
   });
 
   it("embeds Group Chats in the Thread sidebar, opens Roles/Groups strictly inside Main pane, starts Role threads, and dismisses on native sidebar clicks", async () => {

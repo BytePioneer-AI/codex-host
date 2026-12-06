@@ -252,6 +252,16 @@ impl WindowsLaunchAttemptState {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn should_reclassify_unmanaged_conflict(
+    windows_direct: bool,
+    interactive: bool,
+    spawn_windows_direct: bool,
+    current_installation_running: bool,
+) -> bool {
+    !windows_direct && interactive && (!spawn_windows_direct || current_installation_running)
+}
+
 const USAGE: &str = "usage:
   codexhost
   codexhost --help
@@ -1717,10 +1727,15 @@ fn launch_gui(
         );
         match result {
             Err(error)
-                if !windows_direct
-                    && interactive
-                    && (error.downcast_ref::<UnmanagedDesktopConflict>().is_some()
-                        || error.to_string() == UNMANAGED_DESKTOP_MESSAGE) =>
+                if (error.downcast_ref::<UnmanagedDesktopConflict>().is_some()
+                    || error.to_string() == UNMANAGED_DESKTOP_MESSAGE)
+                    && should_reclassify_unmanaged_conflict(
+                        windows_direct,
+                        interactive,
+                        launch_state.spawn_windows_direct,
+                        desktop_root_process_ids_for_installation(&installation)
+                            .is_ok_and(|pids| !pids.is_empty()),
+                    ) =>
             {
                 continue;
             }
@@ -2780,6 +2795,22 @@ mod tests {
 
         let explicit_direct = super::WindowsLaunchAttemptState::new(true, &store_electron);
         assert!(explicit_direct.spawn_windows_direct);
+
+        assert!(super::should_reclassify_unmanaged_conflict(
+            false, true, false, false
+        ));
+        assert!(super::should_reclassify_unmanaged_conflict(
+            false, true, true, true
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            false, true, true, false
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            true, true, true, true
+        ));
+        assert!(!super::should_reclassify_unmanaged_conflict(
+            false, false, false, true
+        ));
 
         fs::remove_dir_all(root).expect("remove launch state fixture");
     }

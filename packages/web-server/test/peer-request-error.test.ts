@@ -74,7 +74,10 @@ describe("peerRequestFailureMessage", () => {
       [Object.assign(new Error("first"), { code: "EHOSTUNREACH" })],
       "fetch failed",
     );
-    assert.equal(peerRequestFailureMessage(error, FALLBACK), `${FALLBACK} (EHOSTUNREACH)`);
+    assert.equal(
+      withPlatform("linux", () => peerRequestFailureMessage(error, FALLBACK)),
+      `${FALLBACK} (EHOSTUNREACH)`,
+    );
   });
 
   it("surfaces EPERM as a recognized cause code", () => {

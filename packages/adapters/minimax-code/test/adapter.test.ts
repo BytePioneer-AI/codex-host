@@ -531,115 +531,123 @@ test.each([
   });
 });
 
-// This case waits out the 5s Question-readiness window before the native ingress completes.
-// CI runs the suite in parallel, so the default 5s test budget races that window exactly.
-test("correlates validated native questions without text and with reused model tool IDs", async () => {
-  const session = value(await adapter.open({ kind: "create", cwd }));
-  const outputs = session.outputs[Symbol.asyncIterator]();
-  value(await session.execute(start("question")));
-  const question = await nextMatching(outputs, (output) => output.kind === "interaction");
-  if (question.kind !== "interaction" || question.interaction.type !== "question")
-    throw new Error("Expected Question");
-  const { interactionId } = question.interaction;
-  const respond = (answers: Record<string, string[]>, id = interactionId) =>
-    session.execute({
-      type: "interaction.respond",
-      interactionId: id,
-      response: { type: "question", answers },
+test.each(["before", "after"])(
+  "correlates validated native questions without text and with reused model tool IDs (tool update %s form)",
+  async (order) => {
+    // The tool update may reach the consumer before the form; exercise both wire orders.
+    if (order === "before") await writeFile(join(cwd, "question-update-before-form"), "");
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    value(await session.execute(start("question")));
+    const isToolUpdate = (output: HarnessOutput) =>
+      output.kind === "event" &&
+      output.event.type === "item.updated" &&
+      output.event.update.type === "output.replace";
+    let sawToolUpdate = false;
+    const question = await nextMatching(outputs, (output) => {
+      if (isToolUpdate(output)) sawToolUpdate = true;
+      return output.kind === "interaction";
     });
-  expect(await respond({ choice: ["invalid"] })).toMatchObject({
-    ok: false,
-    error: { code: "invalidRequest" },
-  });
-  const answered = respond({ choice: ["b"], extras: ["a", "custom"], text: ["fixture"] });
-  expect(await respond({ choice: ["a"] })).toMatchObject({
-    ok: false,
-    error: { code: "sessionBusy" },
-  });
-  const toolUpdate = await Promise.race([
-    nextMatching(
-      outputs,
-      (output) =>
-        output.kind === "event" &&
-        output.event.type === "item.updated" &&
-        output.event.update.type === "output.replace",
-    ),
-    answered.then((result) => {
-      value(result);
-    }),
-  ]);
-  if (!toolUpdate)
-    throw new Error("Question response was accepted before native Turn ingress completed");
-  const db = new DatabaseSync(join(data, "v2", "sqlite", "runtime-state.sqlite"));
-  try {
-    db.prepare(
-      "UPDATE local_runtime_turn_ingress SET status = 'completed' WHERE session_id = ? AND turn_id = ?",
-    ).run(nativeSessionId, "answered-question");
-  } finally {
-    db.close();
-  }
-  // Simulate a delayed poll waking after its deadline with the native Turn already ready.
-  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 6_000);
-  try {
-    value(await answered);
-  } finally {
-    clock.mockRestore();
-  }
-  expect(await respond({ choice: ["b"] })).toMatchObject({
-    ok: false,
-    error: { code: "invalidState" },
-  });
-  const result = await completed(outputs);
-  expect(result.outcome.status).toBe("succeeded");
-  expect(result.nativeTurnRef?.nativeTurnKey).toBe("answered-question");
-  expect(result.items).toContainEqual(
-    expect.objectContaining({
-      event: { type: "interaction.closed", turnId, interactionId, reason: "responded" },
-    }),
-  );
-  const answer = JSON.stringify({
-    action: "accept",
-    content: { choice: "b", extras: ["a"], extras__other: "custom", text: "fixture" },
-  });
-  const questionTool = expect.objectContaining({
-    type: "toolExecution",
-    toolName: "ask_user",
-    output: { content: [{ type: "text", text: answer }] },
-  });
-  expect(result.items).toContainEqual(
-    expect.objectContaining({
-      event: expect.objectContaining({
-        type: "item.completed",
-        snapshot: expect.objectContaining({ item: questionTool }),
-      }),
-    }),
-  );
-  const respondToNext = async (input: string) => {
-    value(await session.execute(start(input)));
-    const next = await nextMatching(outputs, (output) => output.kind === "interaction");
-    if (next.kind !== "interaction" || next.interaction.type !== "question")
+    if (question.kind !== "interaction" || question.interaction.type !== "question")
       throw new Error("Expected Question");
-    value(await respond({ choice: ["a"] }, next.interaction.interactionId));
-    return completed(outputs);
-  };
-  const next = await respondToNext("question again");
-  expect(next.outcome.status).toBe("succeeded");
-  expect(next.nativeTurnRef?.nativeTurnKey).toBe("answered-question again");
-  const { nativeRef } = session.initialState;
-  if (!nativeRef) throw new Error("Expected durable Session ref");
-  await expect(session.readSnapshot()).resolves.toMatchObject({
-    ok: true,
-    value: {
-      turns: [
-        { nativeTurnRef: result.nativeTurnRef, items: [{ item: questionTool }] },
-        { nativeTurnRef: next.nativeTurnRef },
-      ],
-    },
-  });
-  const conflict = await respondToNext("question conflict");
-  expect(conflict.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
-  expect(conflict.nativeTurnRef).toBeUndefined();
-}, 30_000);
+    const { interactionId } = question.interaction;
+    const respond = (answers: Record<string, string[]>, id = interactionId) =>
+      session.execute({
+        type: "interaction.respond",
+        interactionId: id,
+        response: { type: "question", answers },
+      });
+    expect(await respond({ choice: ["invalid"] })).toMatchObject({
+      ok: false,
+      error: { code: "invalidRequest" },
+    });
+    const answered = respond({ choice: ["b"], extras: ["a", "custom"], text: ["fixture"] });
+    expect(await respond({ choice: ["a"] })).toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy" },
+    });
+    if (!sawToolUpdate) {
+      const toolUpdate = await Promise.race([
+        nextMatching(outputs, isToolUpdate),
+        answered.then((result) => {
+          value(result);
+        }),
+      ]);
+      if (!toolUpdate)
+        throw new Error("Question response was accepted before native Turn ingress completed");
+    }
+    const db = new DatabaseSync(join(data, "v2", "sqlite", "runtime-state.sqlite"));
+    try {
+      db.prepare(
+        "UPDATE local_runtime_turn_ingress SET status = 'completed' WHERE session_id = ? AND turn_id = ?",
+      ).run(nativeSessionId, "answered-question");
+    } finally {
+      db.close();
+    }
+    // Simulate a delayed poll waking after its deadline with the native Turn already ready.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 6_000);
+    try {
+      value(await answered);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await respond({ choice: ["b"] })).toMatchObject({
+      ok: false,
+      error: { code: "invalidState" },
+    });
+    const result = await completed(outputs);
+    expect(result.outcome.status).toBe("succeeded");
+    expect(result.nativeTurnRef?.nativeTurnKey).toBe("answered-question");
+    expect(result.items).toContainEqual(
+      expect.objectContaining({
+        event: { type: "interaction.closed", turnId, interactionId, reason: "responded" },
+      }),
+    );
+    const answer = JSON.stringify({
+      action: "accept",
+      content: { choice: "b", extras: ["a"], extras__other: "custom", text: "fixture" },
+    });
+    const questionTool = expect.objectContaining({
+      type: "toolExecution",
+      toolName: "ask_user",
+      output: { content: [{ type: "text", text: answer }] },
+    });
+    expect(result.items).toContainEqual(
+      expect.objectContaining({
+        event: expect.objectContaining({
+          type: "item.completed",
+          snapshot: expect.objectContaining({ item: questionTool }),
+        }),
+      }),
+    );
+    const respondToNext = async (input: string) => {
+      value(await session.execute(start(input)));
+      const next = await nextMatching(outputs, (output) => output.kind === "interaction");
+      if (next.kind !== "interaction" || next.interaction.type !== "question")
+        throw new Error("Expected Question");
+      value(await respond({ choice: ["a"] }, next.interaction.interactionId));
+      return completed(outputs);
+    };
+    const next = await respondToNext("question again");
+    expect(next.outcome.status).toBe("succeeded");
+    expect(next.nativeTurnRef?.nativeTurnKey).toBe("answered-question again");
+    const { nativeRef } = session.initialState;
+    if (!nativeRef) throw new Error("Expected durable Session ref");
+    await expect(session.readSnapshot()).resolves.toMatchObject({
+      ok: true,
+      value: {
+        turns: [
+          { nativeTurnRef: result.nativeTurnRef, items: [{ item: questionTool }] },
+          { nativeTurnRef: next.nativeTurnRef },
+        ],
+      },
+    });
+    const conflict = await respondToNext("question conflict");
+    expect(conflict.outcome).toMatchObject({ status: "failed", error: { code: "protocolError" } });
+    expect(conflict.nativeTurnRef).toBeUndefined();
+  },
+  30_000,
+);
 
 test("preserves valid ACP command hints in the native observation", () => {
   expect(

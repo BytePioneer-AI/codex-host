@@ -474,7 +474,9 @@ if (process.argv.includes("--version")) {
             kind: "other",
           });
           const rawOutput = openQuestion(input);
-          if (input !== "question") questionUpdate(rawOutput);
+          const updateBeforeForm =
+            input !== "question" || existsSync("question-update-before-form");
+          if (updateBeforeForm) questionUpdate(rawOutput);
           send({
             method: "elicitation/create",
             id: "question",
@@ -505,7 +507,7 @@ if (process.argv.includes("--version")) {
               },
             },
           });
-          if (input === "question") questionUpdate(rawOutput);
+          if (!updateBeforeForm) questionUpdate(rawOutput);
           break;
         }
         journal(`other-${input}`, `other-output-${input}`, input);

@@ -66,6 +66,7 @@ export interface NavigationVisibilityStore {
   readonly store: ObservableSnapshot<ReadonlySet<string>>;
   toggle: (id: string) => void;
   setVisible: (id: string, visible: boolean) => void;
+  reset: () => void;
   syncFromStorage: () => void;
 }
 
@@ -94,6 +95,9 @@ export function createNavigationVisibilityStore(): NavigationVisibilityStore {
       if (visible) next.delete(id);
       else next.add(id);
       update(next);
+    },
+    reset: () => {
+      update(new Set());
     },
     syncFromStorage: () => {
       const next = new Set(readHiddenEntries());

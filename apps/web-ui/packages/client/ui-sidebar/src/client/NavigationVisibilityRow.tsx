@@ -1,15 +1,16 @@
 /** Appearance → Sidebar and sessions row for toggling global sidebar navigation entries. */
 import type { ReactNode } from "react";
-import { Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { IconCheckOutlineMedium } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { SidebarNavigationEntry, SidebarPanelMetadata } from "./contract/slots.ts";
 import css from "./NavigationVisibilityRow.module.css";
 
-/** Injected reactive sources and toggle action for the Appearance settings row. */
+/** Injected reactive sources and toggle actions for the Appearance settings row. */
 export interface NavigationVisibilityRowInjected {
   setEntryVisible: (id: string, visible: boolean) => void;
+  resetEntries: () => void;
   hooks: {
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>;
     primaryActions: ObservableSnapshot<readonly SidebarNavigationEntry[]>;
@@ -17,8 +18,23 @@ export interface NavigationVisibilityRowInjected {
   };
 }
 
+function UncheckedGlyph() {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 16 16"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="4.75" stroke="currentColor" strokeWidth="1.25" />
+    </svg>
+  );
+}
+
 /**
- * Render per-entry visibility switches for all registered global sidebar
+ * Render compact multi-select toggle pills for all registered global sidebar
  * navigation entries inside Appearance → Sidebar and sessions.
  */
 export function NavigationVisibilityRow({
@@ -26,6 +42,7 @@ export function NavigationVisibilityRow({
   usePrimaryActions,
   useHiddenEntries,
   setEntryVisible,
+  resetEntries,
   t,
 }: PropsRuntime<"settings.general.item"> &
   PropsLocale<"sidebar"> &
@@ -37,26 +54,39 @@ export function NavigationVisibilityRow({
 
   if (entries.length === 0) return null;
 
+  const hasHidden = entries.some(({ id }) => hiddenEntries.has(id));
+
   return (
     <div className={css.section}>
       <div className={css.header}>
-        <div className={css.title}>{t("panels.settings.title")}</div>
-        <div className={css.description}>{t("panels.settings.description")}</div>
+        <div className={css.headerText}>
+          <div className={css.title}>{t("panels.settings.title")}</div>
+          <div className={css.description}>{t("panels.settings.description")}</div>
+        </div>
+        {hasHidden && (
+          <button type="button" className={css.resetButton} onClick={resetEntries}>
+            {t("panels.settings.reset")}
+          </button>
+        )}
       </div>
-      <div className={css.list} role="group" aria-label={t("panels.settings.title")}>
+      <div className={css.pills} role="group" aria-label={t("panels.settings.title")}>
         {entries.map(({ id, label }) => {
           const visible = !hiddenEntries.has(id);
           return (
-            <div className={css.entry} key={id}>
-              <span className={css.entryLabel}>{label}</span>
-              <Switch
-                checked={visible}
-                label={label}
-                onChange={(next) => {
-                  setEntryVisible(id, next);
-                }}
-              />
-            </div>
+            <button
+              key={id}
+              type="button"
+              className={css.pill}
+              aria-pressed={visible}
+              onClick={() => {
+                setEntryVisible(id, !visible);
+              }}
+            >
+              <span className={css.pillIcon} aria-hidden="true">
+                {visible ? <IconCheckOutlineMedium size={13} /> : <UncheckedGlyph />}
+              </span>
+              <span className={css.pillLabel}>{label}</span>
+            </button>
           );
         })}
       </div>

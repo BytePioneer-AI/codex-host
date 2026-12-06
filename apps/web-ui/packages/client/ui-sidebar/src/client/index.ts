@@ -149,6 +149,7 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
         inject: (): NavigationVisibilityRowInjected => ({
           setEntryVisible: visibility.setVisible,
+          resetEntries: visibility.reset,
           hooks: {
             panels: panels.store,
             primaryActions: primaryActions.store,

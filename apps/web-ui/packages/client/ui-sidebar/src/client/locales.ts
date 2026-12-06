@@ -9,8 +9,8 @@ export const zh = {
   "panels.label": "全局面板",
   "panels.customizeHeading": "在侧边栏显示",
   "panels.settings.title": "侧边栏导航入口",
-  "panels.settings.description":
-    "选择「新会话」下方显示的全局入口；隐藏后仍可从设置或插件中心进入。桌面端也可右键点击侧边栏顶部导航区快速切换。",
+  "panels.settings.description": "选择在侧边栏展示的全局入口，可随时在此或右键侧边栏顶部恢复。",
+  "panels.settings.reset": "重置默认",
 } satisfies Record<string, string>;
 
 /** The sidebar namespace key union. */
@@ -26,5 +26,6 @@ export const en = {
   "panels.customizeHeading": "Show in sidebar",
   "panels.settings.title": "Sidebar navigation entries",
   "panels.settings.description":
-    "Choose which global entries stay visible below New Session. Hidden entries remain reachable from Settings or Plugins; on desktop you can also right-click the top sidebar navigation area.",
+    "Choose which global entries stay visible in the sidebar. Restore hidden entries here or by right-clicking the top sidebar navigation area.",
+  "panels.settings.reset": "Reset defaults",
 } satisfies Record<SidebarKey, string>;

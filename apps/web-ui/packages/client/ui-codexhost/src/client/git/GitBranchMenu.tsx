@@ -19,6 +19,7 @@ import css from "./GitBranchMenu.module.css";
 
 export interface GitBranchMenuProps {
   readonly status: WebGitStatusResult | undefined;
+  readonly activeRepoName?: string;
   readonly branches: WebGitBranchesResult | undefined;
   readonly branchesLoading: boolean;
   readonly branchesError: string | undefined;
@@ -36,6 +37,7 @@ export interface GitBranchMenuProps {
 
 export function GitBranchMenu({
   status,
+  activeRepoName,
   branches,
   branchesLoading,
   branchesError,
@@ -139,10 +141,16 @@ export function GitBranchMenu({
     }
   };
 
+  const branchTooltip = activeRepoName
+    ? `${activeRepoName} · ${t("branch.switchTitle")}`
+    : t("branch.switchTitle");
+  const pullTooltip = activeRepoName ? `${t("branch.pull")} · ${activeRepoName}` : t("branch.pull");
+  const pushTooltip = activeRepoName ? `${t("branch.push")} · ${activeRepoName}` : t("branch.push");
+
   return (
     <div className={css.bar} ref={containerRef}>
       <div className={css.branchPickerWrap}>
-        <Tooltip portal side="bottom" label={t("branch.switchTitle")}>
+        <Tooltip portal side="bottom" label={branchTooltip}>
           <button
             type="button"
             className={open ? `${css.branchButton} ${css.branchButtonOpen}` : css.branchButton}
@@ -152,6 +160,14 @@ export function GitBranchMenu({
             onClick={() => setOpen((prev) => !prev)}
           >
             <GitBranchIcon size={14} className={css.branchIcon} />
+            {activeRepoName && (
+              <>
+                <span className={css.activeRepoName}>{activeRepoName}</span>
+                <span className={css.branchSep} aria-hidden="true">
+                  ·
+                </span>
+              </>
+            )}
             <span className={css.branchName}>{branchLabel}</span>
             <ChevronDownIcon size={12} className={css.chevron} />
           </button>
@@ -285,12 +301,12 @@ export function GitBranchMenu({
           </Tooltip>
         )}
 
-        <Tooltip portal side="bottom" label={t("branch.pull")}>
+        <Tooltip portal side="bottom" label={pullTooltip}>
           <button
             type="button"
             className={css.syncButton}
             disabled={!canWrite || isBusy}
-            aria-label={t("branch.pull")}
+            aria-label={pullTooltip}
             onClick={onPull}
           >
             <PullIcon size={14} className={busyAction === "pull" ? css.pulse : undefined} />
@@ -300,12 +316,12 @@ export function GitBranchMenu({
           </button>
         </Tooltip>
 
-        <Tooltip portal side="bottom" label={t("branch.push")}>
+        <Tooltip portal side="bottom" label={pushTooltip}>
           <button
             type="button"
             className={css.syncButton}
             disabled={!canWrite || isBusy}
-            aria-label={t("branch.push")}
+            aria-label={pushTooltip}
             onClick={onPush}
           >
             <PushIcon

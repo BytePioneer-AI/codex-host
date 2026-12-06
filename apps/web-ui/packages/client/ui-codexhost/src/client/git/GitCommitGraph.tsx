@@ -23,7 +23,9 @@ const MID_Y = ROW_HEIGHT / 2;
 const LANE_SPACING = 12;
 const PAD_X = 11;
 const STROKE_WIDTH = 1.75;
-const MAX_INLINE_REFS = 2;
+const MAX_INLINE_REFS_WIDE = 2;
+const MAX_INLINE_REFS_NARROW = 1;
+const NARROW_GRAPH_WIDTH = 360;
 
 const LANE_COLORS: readonly string[] = Array.from(
   { length: GRAPH_COLOR_COUNT },
@@ -107,19 +109,39 @@ function splitFilePath(path: string): { name: string; dir: string } {
   return { name: path.slice(idx + 1), dir: path.slice(0, idx) };
 }
 
-function normalizeDisplayRefs(refs: readonly GitCommitRef[]): readonly GitCommitRef[] {
-  if (refs.length === 0) return refs;
+interface DisplayCommitRef {
+  readonly kind: GitCommitRef["kind"];
+  readonly label: string;
+  readonly title: string;
+}
+
+function normalizeDisplayRefs(
+  refs: readonly GitCommitRef[],
+  headFallbackLabel: string,
+): readonly DisplayCommitRef[] {
+  if (refs.length === 0) return [];
   const hasHead = refs.some((r) => r.kind === "head");
   const firstBranch = refs.find((r) => r.kind === "branch");
   const mergedHeadBranch = hasHead && firstBranch ? firstBranch.name : undefined;
-  const collapsed = mergedHeadBranch
+
+  const collapsed: DisplayCommitRef[] = mergedHeadBranch
     ? [
-        { kind: "head" as const, name: `HEAD → ${mergedHeadBranch}` },
-        ...refs.filter(
-          (r) => r.kind !== "head" && !(r.kind === "branch" && r.name === mergedHeadBranch),
-        ),
+        {
+          kind: "head",
+          label: mergedHeadBranch,
+          title: `HEAD → ${mergedHeadBranch}`,
+        },
+        ...refs
+          .filter((r) => r.kind !== "head" && !(r.kind === "branch" && r.name === mergedHeadBranch))
+          .map((r): DisplayCommitRef => ({ kind: r.kind, label: r.name, title: r.name })),
       ]
-    : [...refs];
+    : refs.map((r): DisplayCommitRef => {
+        if (r.kind === "head") {
+          const text = r.name || headFallbackLabel;
+          return { kind: "head", label: text, title: text };
+        }
+        return { kind: r.kind, label: r.name, title: r.name };
+      });
 
   const priority: Readonly<Record<GitCommitRef["kind"], number>> = {
     head: 0,
@@ -377,6 +399,7 @@ const CommitDetailFlow = memo(function CommitDetailFlow({
 interface CommitGraphRowItemProps {
   readonly row: GraphCommitRow;
   readonly railWidth: number;
+  readonly maxInlineRefs: number;
   readonly expanded: boolean;
   readonly nowMs: number;
   readonly labels: GitCommitGraphLabels;
@@ -386,6 +409,7 @@ interface CommitGraphRowItemProps {
 const CommitGraphRowItem = memo(function CommitGraphRowItem({
   row,
   railWidth,
+  maxInlineRefs,
   expanded,
   nowMs,
   labels,
@@ -396,9 +420,13 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
   const dotColor = laneColor(row.colorIndex);
   const timeText = formatRelativeDate(commit.authoredAt, nowMs, labels);
   const fullDate = formatFullDate(commit.authoredAt);
-  const displayRefs = useMemo(() => normalizeDisplayRefs(commit.refs), [commit.refs]);
-  const visibleRefs = displayRefs.slice(0, MAX_INLINE_REFS);
-  const overflowCount = Math.max(0, displayRefs.length - visibleRefs.length);
+  const displayRefs = useMemo(
+    () => normalizeDisplayRefs(commit.refs, labels.headRef),
+    [commit.refs, labels.headRef],
+  );
+  const visibleRefs = displayRefs.slice(0, maxInlineRefs);
+  const hiddenRefs = displayRefs.slice(maxInlineRefs);
+  const overflowCount = hiddenRefs.length;
 
   const rowTooltip = `${commit.shortSha} · ${commit.authorName} · ${fullDate}\n${commit.subject}`;
 
@@ -472,17 +500,22 @@ const CommitGraphRowItem = memo(function CommitGraphRowItem({
             <span className={css.refs}>
               {visibleRefs.map((ref) => (
                 <span
-                  key={`${ref.kind}:${ref.name}`}
+                  key={`${ref.kind}:${ref.title}`}
                   className={css.refPill}
                   data-kind={ref.kind}
-                  title={ref.name}
+                  title={ref.title}
                 >
-                  <span className={css.refPillText}>
-                    {ref.kind === "head" ? ref.name || labels.headRef : ref.name}
-                  </span>
+                  <span className={css.refPillText}>{ref.label}</span>
                 </span>
               ))}
-              {overflowCount > 0 && <span className={css.refOverflow}>+{overflowCount}</span>}
+              {overflowCount > 0 && (
+                <span
+                  className={css.refOverflow}
+                  title={hiddenRefs.map((ref) => ref.title).join(", ")}
+                >
+                  +{overflowCount}
+                </span>
+              )}
             </span>
           )}
           <span className={css.time}>{timeText}</span>
@@ -520,6 +553,25 @@ export function GitCommitGraph({
   const layout = useMemo(() => computeGitGraphLayout(commits), [commits]);
   const railWidth = Math.max(24, PAD_X * 2 + Math.max(0, layout.maxLanes - 1) * LANE_SPACING);
   const nowMs = useMemo(() => Date.now(), [commits]);
+  const rootRef = useRef<HTMLElement | null>(null);
+  const [isNarrow, setIsNarrow] = useState(false);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const update = (width: number): void => {
+      if (width > 0) setIsNarrow(width <= NARROW_GRAPH_WIDTH);
+    };
+    update(Math.round(el.getBoundingClientRect().width));
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      update(Math.round(entries[0]?.contentRect.width ?? 0));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [commits.length]);
+
+  const maxInlineRefs = isNarrow ? MAX_INLINE_REFS_NARROW : MAX_INLINE_REFS_WIDE;
 
   if (loading && commits.length === 0) {
     return (
@@ -562,7 +614,7 @@ export function GitCommitGraph({
   }
 
   return (
-    <section className={css.root}>
+    <section ref={rootRef} className={css.root}>
       <div className={css.list} role="list">
         {layout.rows.map((row) => {
           const sha = row.commit.sha;
@@ -572,6 +624,7 @@ export function GitCommitGraph({
               <CommitGraphRowItem
                 row={row}
                 railWidth={railWidth}
+                maxInlineRefs={maxInlineRefs}
                 expanded={isExpanded}
                 nowMs={nowMs}
                 labels={labels}

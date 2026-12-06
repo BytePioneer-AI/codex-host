@@ -146,15 +146,20 @@
 
 .refPillText {
   display: block;
-  max-width: 112px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .refPill[data-kind="head"] {
+  flex: 0 0 auto;
   background: var(--dsw-alias-state-business-primary);
   color: #ffffff;
+}
+
+.refPill[data-kind="head"] .refPillText {
+  max-width: 112px;
 }
 
 .refPill[data-kind="branch"] {

@@ -1179,13 +1179,15 @@ export function GitDiffView({
             )}
           </div>
           {!compactHeader && (
-            <span className={css.statusBadge} data-status={diff.status}>
-              {statusLetter(diff.status, labels)}
-            </span>
+            <>
+              <span className={css.statusBadge} data-status={diff.status}>
+                {statusLetter(diff.status, labels)}
+              </span>
+              <span className={css.scopeText}>
+                {formatScopeLabel(diff.scope, diff.commitSha, labels)}
+              </span>
+            </>
           )}
-          <span className={css.scopeText}>
-            {formatScopeLabel(diff.scope, diff.commitSha, labels)}
-          </span>
         </div>
 
         <div className={css.headerRight}>

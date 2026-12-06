@@ -58,6 +58,7 @@ export interface GitSourceControlProps {
   readonly busyAction: GitBusyAction | undefined;
   readonly busyRepoRoot: string | undefined;
   readonly canAddRepo: boolean;
+  readonly keyboardNavDisabled?: boolean;
   readonly t: TranslateNS<"codexhostGit">;
   readonly onFileViewModeChange: (mode: GitFileViewMode) => void;
   readonly onToggleRepoExpanded: (repoRoot: string) => void;
@@ -93,7 +94,54 @@ export interface GitSourceControlProps {
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform ?? "");
 const COMMIT_SHORTCUT_LABEL = isMac ? "⌘↵" : "Ctrl+↵";
 const MIN_COMMIT_TEXTAREA_HEIGHT = 32;
+const MIN_COMPACT_COMMIT_TEXTAREA_HEIGHT = 30;
 const MAX_COMMIT_TEXTAREA_HEIGHT = 112;
+
+interface NavigableFileItem {
+  readonly key: string;
+  readonly repoRoot: string | undefined;
+  readonly scope: "staged" | "unstaged";
+  readonly entry: GitFileEntry;
+}
+
+function makeFileNavKey(
+  repoRoot: string | undefined,
+  scope: "staged" | "unstaged",
+  filePath: string,
+): string {
+  return `${repoRoot ?? ""}\0${scope}\0${filePath}`;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable || target.closest('[contenteditable="true"]') !== null;
+}
+
+function collectVisibleTreeFiles(
+  nodes: readonly FileTreeNode[],
+  repoRoot: string | undefined,
+  scope: "staged" | "unstaged",
+  collapsedDirs: ReadonlySet<string>,
+  out: NavigableFileItem[],
+): void {
+  for (const node of nodes) {
+    if (node.kind === "file") {
+      out.push({
+        key: makeFileNavKey(repoRoot, scope, node.entry.path),
+        repoRoot,
+        scope,
+        entry: node.entry,
+      });
+      continue;
+    }
+    const dirKey = `${repoRoot ?? ""}:${scope}:dir:${node.path}`;
+    if (!collapsedDirs.has(dirKey)) {
+      collectVisibleTreeFiles(node.children, repoRoot, scope, collapsedDirs, out);
+    }
+  }
+}
 
 interface FileTreeDirNode {
   readonly kind: "dir";
@@ -288,6 +336,7 @@ interface RepoCommitComposerProps {
   readonly isClean: boolean;
   readonly compact?: boolean;
   readonly t: TranslateNS<"codexhostGit">;
+  readonly onActivate?: () => void;
   readonly onChangeMessage: (value: string) => void;
   readonly onCommit: (
     message: string,
@@ -304,11 +353,13 @@ function RepoCommitComposer({
   isClean,
   compact = false,
   t,
+  onActivate,
   onChangeMessage,
   onCommit,
   onDraftWithAi,
 }: RepoCommitComposerProps): ReactNode {
   const [commitMenuOpen, setCommitMenuOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const commitMenuRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
@@ -316,13 +367,11 @@ function RepoCommitComposer({
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const minHeight = compact ? MIN_COMPACT_COMMIT_TEXTAREA_HEIGHT : MIN_COMMIT_TEXTAREA_HEIGHT;
     el.style.height = "auto";
-    const nextHeight = Math.max(
-      MIN_COMMIT_TEXTAREA_HEIGHT,
-      Math.min(MAX_COMMIT_TEXTAREA_HEIGHT, el.scrollHeight),
-    );
+    const nextHeight = Math.max(minHeight, Math.min(MAX_COMMIT_TEXTAREA_HEIGHT, el.scrollHeight));
     el.style.height = `${nextHeight}px`;
-  }, [message]);
+  }, [message, compact]);
 
   useEffect(() => {
     if (!commitMenuOpen) return;
@@ -343,6 +392,8 @@ function RepoCommitComposer({
 
   const trimmedMessage = message.trim();
   const canCommit = canWrite && !isBusy && trimmedMessage.length > 0 && hasStaged;
+  const showSplitButton =
+    !compact || focused || trimmedMessage.length > 0 || hasStaged || commitMenuOpen;
 
   const submitCommit = async (options?: {
     readonly amend?: boolean;
@@ -367,7 +418,18 @@ function RepoCommitComposer({
   };
 
   return (
-    <div className={compact ? `${css.commitBox} ${css.commitBoxCompact}` : css.commitBox}>
+    <div
+      className={compact ? `${css.commitBox} ${css.commitBoxCompact}` : css.commitBox}
+      onFocus={() => {
+        setFocused(true);
+        onActivate?.();
+      }}
+      onBlur={(event) => {
+        const nextTarget = event.relatedTarget;
+        if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
+        setFocused(false);
+      }}
+    >
       <div className={css.commitInputCard}>
         <textarea
           ref={textareaRef}
@@ -398,56 +460,61 @@ function RepoCommitComposer({
         </Tooltip>
       </div>
 
-      <div
-        className={css.splitButton}
-        data-ready={canCommit ? "true" : "false"}
-        ref={commitMenuRef}
-      >
-        <button
-          type="button"
-          className={css.commitPrimary}
-          disabled={!canCommit}
-          onClick={() => void submitCommit()}
+      {showSplitButton && (
+        <div
+          className={css.splitButton}
+          data-ready={canCommit ? "true" : "false"}
+          ref={commitMenuRef}
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
         >
-          <CheckIcon size={13} className={css.commitCheckIcon} />
-          <span>{t("commit.button")}</span>
-        </button>
-        <span className={css.splitDivider} aria-hidden="true" />
-        <button
-          type="button"
-          className={css.commitChevron}
-          aria-label={t("commit.more")}
-          aria-expanded={commitMenuOpen}
-          disabled={!canWrite || isBusy}
-          onClick={() => setCommitMenuOpen((prev) => !prev)}
-        >
-          <ChevronDownIcon size={13} />
-        </button>
+          <button
+            type="button"
+            className={css.commitPrimary}
+            disabled={!canCommit}
+            onClick={() => void submitCommit()}
+          >
+            <CheckIcon size={13} className={css.commitCheckIcon} />
+            <span>{t("commit.button")}</span>
+          </button>
+          <span className={css.splitDivider} aria-hidden="true" />
+          <button
+            type="button"
+            className={css.commitChevron}
+            aria-label={t("commit.more")}
+            aria-expanded={commitMenuOpen}
+            disabled={!canWrite || isBusy}
+            onClick={() => setCommitMenuOpen((prev) => !prev)}
+          >
+            <ChevronDownIcon size={13} />
+          </button>
 
-        {commitMenuOpen && (
-          <div className={css.commitMenu} role="menu">
-            <button
-              type="button"
-              role="menuitem"
-              className={css.commitMenuItem}
-              disabled={!canCommit}
-              onClick={() => void submitCommit({ push: true })}
-            >
-              {t("commit.commitAndPush")}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={css.commitMenuItem}
-              disabled={!canWrite || isBusy}
-              onClick={() => void submitCommit({ amend: true })}
-            >
-              <span>{t("commit.amend")}</span>
-              <span className={css.commitMenuHint}>{t("commit.amendHint")}</span>
-            </button>
-          </div>
-        )}
-      </div>
+          {commitMenuOpen && (
+            <div className={css.commitMenu} role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                className={css.commitMenuItem}
+                disabled={!canCommit}
+                onClick={() => void submitCommit({ push: true })}
+              >
+                {t("commit.commitAndPush")}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={css.commitMenuItem}
+                disabled={!canWrite || isBusy}
+                onClick={() => void submitCommit({ amend: true })}
+              >
+                <span>{t("commit.amend")}</span>
+                <span className={css.commitMenuHint}>{t("commit.amendHint")}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -468,6 +535,7 @@ export function GitSourceControl({
   busyAction,
   busyRepoRoot,
   canAddRepo,
+  keyboardNavDisabled = false,
   t,
   onFileViewModeChange,
   onToggleRepoExpanded,
@@ -489,10 +557,200 @@ export function GitSourceControl({
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const fileRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const normalizedFilter = filterQuery.trim().toLowerCase();
   const isMultiRepo = repos.length >= 2;
   const hasAnyRepo = repos.length > 0 || status?.isGitRepo === true;
+
+  const navigableFiles = useMemo<readonly NavigableFileItem[]>(() => {
+    if (!hasAnyRepo) return [];
+    const result: NavigableFileItem[] = [];
+
+    const appendRepoFiles = (
+      repoRoot: string | undefined,
+      repoStatus: WebGitStatusResult | undefined,
+    ): void => {
+      if (!repoStatus || !repoStatus.isGitRepo) return;
+      const stagedKey = `${repoRoot ?? ""}:staged`;
+      if (repoStatus.staged.length > 0 && !collapsedGroups.has(stagedKey)) {
+        const filteredStaged = normalizedFilter
+          ? repoStatus.staged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
+          : repoStatus.staged;
+        if (fileViewMode === "tree") {
+          collectVisibleTreeFiles(
+            buildFileTree(filteredStaged),
+            repoRoot,
+            "staged",
+            collapsedDirs,
+            result,
+          );
+        } else {
+          for (const entry of filteredStaged) {
+            result.push({
+              key: makeFileNavKey(repoRoot, "staged", entry.path),
+              repoRoot,
+              scope: "staged",
+              entry,
+            });
+          }
+        }
+      }
+
+      const unstagedKey = `${repoRoot ?? ""}:unstaged`;
+      if (repoStatus.unstaged.length > 0 && !collapsedGroups.has(unstagedKey)) {
+        const filteredUnstaged = normalizedFilter
+          ? repoStatus.unstaged.filter((item) => item.path.toLowerCase().includes(normalizedFilter))
+          : repoStatus.unstaged;
+        if (fileViewMode === "tree") {
+          collectVisibleTreeFiles(
+            buildFileTree(filteredUnstaged),
+            repoRoot,
+            "unstaged",
+            collapsedDirs,
+            result,
+          );
+        } else {
+          for (const entry of filteredUnstaged) {
+            result.push({
+              key: makeFileNavKey(repoRoot, "unstaged", entry.path),
+              repoRoot,
+              scope: "unstaged",
+              entry,
+            });
+          }
+        }
+      }
+    };
+
+    if (isMultiRepo) {
+      const expandedSet = new Set(expandedRepos);
+      for (const repo of repos) {
+        if (!expandedSet.has(repo.repoRoot)) continue;
+        appendRepoFiles(repo.repoRoot, statusByRepo[repo.repoRoot]);
+      }
+    } else {
+      const singleRoot = repos[0]?.repoRoot ?? status?.repoRoot;
+      const singleStatus = (singleRoot ? statusByRepo[singleRoot] : undefined) ?? status;
+      appendRepoFiles(singleRoot, singleStatus);
+    }
+
+    return result;
+  }, [
+    hasAnyRepo,
+    isMultiRepo,
+    repos,
+    expandedRepos,
+    statusByRepo,
+    status,
+    collapsedGroups,
+    collapsedDirs,
+    fileViewMode,
+    normalizedFilter,
+  ]);
+
+  const navStateRef = useRef({
+    navigableFiles,
+    selectedTarget,
+    onSelectFile,
+    keyboardNavDisabled,
+    hasPendingDiscard: pendingDiscard !== null,
+  });
+  navStateRef.current = {
+    navigableFiles,
+    selectedTarget,
+    onSelectFile,
+    keyboardNavDisabled,
+    hasPendingDiscard: pendingDiscard !== null,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing
+      ) {
+        return;
+      }
+
+      const current = navStateRef.current;
+      if (
+        current.keyboardNavDisabled ||
+        current.hasPendingDiscard ||
+        current.navigableFiles.length === 0
+      ) {
+        return;
+      }
+      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+        return;
+      }
+
+      // Skip when any menu/listbox/modal dialog or Git popover is open.
+      if (document.querySelector('[role="menu"], [role="listbox"], [aria-modal="true"]')) {
+        return;
+      }
+      const workbenchRoot = rootRef.current?.closest("[data-git-layout]");
+      const activeEl = document.activeElement;
+      if (
+        activeEl instanceof Element &&
+        activeEl !== document.body &&
+        activeEl !== document.documentElement &&
+        (!workbenchRoot || !workbenchRoot.contains(activeEl))
+      ) {
+        return;
+      }
+      if (workbenchRoot?.querySelector('[role="dialog"]')) {
+        return;
+      }
+
+      const files = current.navigableFiles;
+      const sel = current.selectedTarget;
+      const currentIndex =
+        sel && sel.scope !== "commit"
+          ? files.findIndex((item) => {
+              const matchesRepo =
+                item.repoRoot === undefined ||
+                sel.repoRoot === undefined ||
+                item.repoRoot === sel.repoRoot;
+              return item.scope === sel.scope && item.entry.path === sel.path && matchesRepo;
+            })
+          : -1;
+
+      const nextIndex =
+        event.key === "ArrowDown"
+          ? currentIndex === -1
+            ? 0
+            : Math.min(files.length - 1, currentIndex + 1)
+          : currentIndex === -1
+            ? files.length - 1
+            : Math.max(0, currentIndex - 1);
+
+      event.preventDefault();
+      if (nextIndex === currentIndex) return;
+
+      const nextItem = files[nextIndex]!;
+      const wasRowFocused =
+        document.activeElement instanceof HTMLElement &&
+        rootRef.current?.contains(document.activeElement) === true &&
+        document.activeElement.getAttribute("role") === "button";
+
+      current.onSelectFile(nextItem.scope, nextItem.entry, nextItem.repoRoot);
+      const nextEl = fileRowRefs.current.get(nextItem.key);
+      nextEl?.scrollIntoView({ block: "nearest" });
+      if (wasRowFocused) {
+        nextEl?.focus({ preventScroll: true });
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const setRepoMessage = (repoKey: string, value: string): void => {
     setMessagesByRepo((prev) => (prev[repoKey] === value ? prev : { ...prev, [repoKey]: value }));
@@ -619,10 +877,16 @@ export function GitSourceControl({
       selectedTarget?.scope === scope && selectedTarget.path === entry.path && targetMatchesRepo;
     const isUntracked = entry.status === "untracked";
     const rowPaddingLeft = depth > 0 ? 10 + depth * 14 : undefined;
+    const navKey = makeFileNavKey(repoRoot, scope, entry.path);
 
     return (
       <div
         key={`${repoRoot ?? ""}:${scope}:${entry.path}`}
+        ref={(el) => {
+          const map = fileRowRefs.current;
+          if (el) map.set(navKey, el);
+          else map.delete(navKey);
+        }}
         className={selected ? `${css.fileRow} ${css.fileRowSelected}` : css.fileRow}
         style={rowPaddingLeft !== undefined ? { paddingLeft: `${rowPaddingLeft}px` } : undefined}
         role="button"
@@ -1003,7 +1267,7 @@ export function GitSourceControl({
   if (isMultiRepo) {
     const expandedSet = new Set(expandedRepos);
     return (
-      <div className={css.root}>
+      <div ref={rootRef} className={css.root}>
         <div className={css.multiFilterWrap}>{renderFilterBar()}</div>
         {renderDiscardBanner()}
 
@@ -1113,18 +1377,23 @@ export function GitSourceControl({
 
                 {isExpanded && (
                   <div className={css.repoBody}>
-                    <RepoCommitComposer
-                      message={messagesByRepo[repo.repoRoot] ?? ""}
-                      canWrite={canWrite}
-                      isBusy={isRepoBusy || isBusyGlobal}
-                      hasStaged={hasStaged}
-                      isClean={isClean}
-                      compact
-                      t={t}
-                      onChangeMessage={(val) => setRepoMessage(repo.repoRoot, val)}
-                      onCommit={(msg, opts) => onCommit(msg, { ...opts, repoRoot: repo.repoRoot })}
-                      onDraftWithAi={() => onDraftCommitMessageWithAi(repo)}
-                    />
+                    {repoStatus && !isClean && (
+                      <RepoCommitComposer
+                        message={messagesByRepo[repo.repoRoot] ?? ""}
+                        canWrite={canWrite}
+                        isBusy={isRepoBusy || isBusyGlobal}
+                        hasStaged={hasStaged}
+                        isClean={isClean}
+                        compact
+                        t={t}
+                        onActivate={() => onActivateRepo(repo.repoRoot)}
+                        onChangeMessage={(val) => setRepoMessage(repo.repoRoot, val)}
+                        onCommit={(msg, opts) =>
+                          onCommit(msg, { ...opts, repoRoot: repo.repoRoot })
+                        }
+                        onDraftWithAi={() => onDraftCommitMessageWithAi(repo)}
+                      />
+                    )}
                     {repoStatus ? (
                       renderRepoChangeGroups(repo.repoRoot, repoStatus, true)
                     ) : (
@@ -1154,7 +1423,7 @@ export function GitSourceControl({
   const singleMsgKey = singleRoot ?? "__default__";
 
   return (
-    <div className={css.root}>
+    <div ref={rootRef} className={css.root}>
       {!canWrite && (
         <div className={css.readOnlyBanner}>{singleStatus.reason || t("state.readOnlyBanner")}</div>
       )}

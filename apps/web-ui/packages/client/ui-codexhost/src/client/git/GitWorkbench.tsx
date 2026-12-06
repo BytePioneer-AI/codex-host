@@ -784,6 +784,8 @@ export function GitWorkbench({
     : undefined;
 
   const activeTargetKey = state.selectedTarget ? diffTargetKey(state.selectedTarget) : undefined;
+  const activeRepoName =
+    isMultiRepo && state.activeRepoRoot ? repoByRoot.get(state.activeRepoRoot)?.name : undefined;
 
   const renderNoticeBar = (): ReactNode => {
     if (!state.notice) return null;
@@ -818,6 +820,7 @@ export function GitWorkbench({
     >
       <GitBranchMenu
         status={state.status}
+        activeRepoName={activeRepoName}
         branches={state.branches}
         branchesLoading={state.branchesLoading}
         branchesError={state.branchesError}
@@ -882,6 +885,7 @@ export function GitWorkbench({
           busyAction={state.busyAction}
           busyRepoRoot={state.busyRepoRoot}
           canAddRepo={canAddRepo}
+          keyboardNavDisabled={!isVisible || addRepoOpen}
           t={t}
           onFileViewModeChange={(mode) => store.setFileViewMode(mode)}
           onToggleRepoExpanded={(repoRoot) => store.toggleRepoExpanded(sessionId, repoRoot)}
@@ -910,7 +914,9 @@ export function GitWorkbench({
                 ariaLabel={t("repos.selectPlaceholder")}
                 leadingIcon={<RepoIcon size={13} />}
                 size="sm"
+                portal={false}
                 className={css.commitsRepoSelect}
+                menuClassName={css.commitsRepoMenu}
               />
             </div>
           )}

@@ -29,6 +29,16 @@
   padding: 4px 10px 6px;
 }
 
+.commitBoxCompact .commitInput {
+  min-height: 30px;
+  padding: 5px 30px 5px 9px;
+}
+
+.commitBoxCompact .aiDraftIconButton {
+  top: 3px;
+  right: 3px;
+}
+
 .multiFilterWrap {
   padding-top: 8px;
 }
@@ -63,7 +73,15 @@
 }
 
 .repoSection[data-repo-active="true"] > .repoHeader {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader .repoIcon {
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .repoToggle {

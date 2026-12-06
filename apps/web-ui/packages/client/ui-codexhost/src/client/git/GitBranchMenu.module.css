@@ -50,7 +50,26 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.activeRepoName {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 48%;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.branchSep {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+  opacity: 0.7;
+}
+
 .branchName {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;

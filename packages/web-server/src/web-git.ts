@@ -1500,12 +1500,31 @@ export class WebGit {
     }
   }
 
-  async status(
+  status(sessionId: string, signal?: AbortSignal, repoPath?: string): Promise<WebGitStatusResult> {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
+    }
+    const flightKey = `${sessionId}\0${repoPath ?? ""}`;
+    const existing = this.statusInFlight.get(flightKey);
+    if (existing) return existing;
+
+    // Shared in-flight promise is registered synchronously before any async repo resolution and
+    // decoupled from one caller's signal so concurrent calls deduplicate deterministically and
+    // cancelling one request does not abort other callers for the same session & repository.
+    const task = this.resolveAndComputeStatus(sessionId, repoPath).finally(() => {
+      if (this.statusInFlight.get(flightKey) === task) {
+        this.statusInFlight.delete(flightKey);
+      }
+    });
+    this.statusInFlight.set(flightKey, task);
+    return task;
+  }
+
+  private async resolveAndComputeStatus(
     sessionId: string,
-    signal?: AbortSignal,
     repoPath?: string,
   ): Promise<WebGitStatusResult> {
-    const resolved = await this.resolveRepoRoot(sessionId, repoPath, signal);
+    const resolved = await this.resolveRepoRoot(sessionId, repoPath);
     if (resolved.kind === "remote") return emptyStatus("remote-unsupported");
     if (resolved.kind === "invalid-repo") {
       throw new RpcError(
@@ -1515,20 +1534,7 @@ export class WebGit {
     }
     if (resolved.kind === "not-repo") return emptyStatus(resolved.reason);
 
-    const { repoRoot } = resolved;
-    const flightKey = `${sessionId}\0${repoRoot}`;
-    const existing = this.statusInFlight.get(flightKey);
-    if (existing) return existing;
-
-    // Shared in-flight promise is intentionally decoupled from one caller's signal so cancelling
-    // one request does not abort concurrent deduplicated callers for the same session & repository.
-    const task = this.computeStatus(repoRoot).finally(() => {
-      if (this.statusInFlight.get(flightKey) === task) {
-        this.statusInFlight.delete(flightKey);
-      }
-    });
-    this.statusInFlight.set(flightKey, task);
-    return task;
+    return this.computeStatus(resolved.repoRoot);
   }
 
   private async computeStatus(repoRoot: string): Promise<WebGitStatusResult> {

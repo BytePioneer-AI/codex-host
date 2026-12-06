@@ -8,17 +8,27 @@ import {
   type ImageLoader,
   type MessageImageLabels,
 } from "../../ui-attachment/src/MessageImage.tsx";
-import type { GroupKey, NodeKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {
+  GroupKey,
+  NodeKey,
+  RenderEntry,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { ChatGroupSeat } from "../src/client/chat/ChatGroupSeat.tsx";
 import { ChatNodeSeat } from "../src/client/chat/ChatNodeSeat.tsx";
 import {
+  SEARCHABLE_HYDRATION_CHUNK_SIZE,
   SEARCHABLE_HYDRATION_DELAY_MS,
   isSearchableHiddenSupported,
   setSearchableHiddenSupportedForTest,
   useDeferredSearchableMount,
 } from "../src/client/chat/searchable-hidden.ts";
 import {
+  TAIL_HYDRATION_ANCHOR_AFTER,
+  TAIL_HYDRATION_ANCHOR_BEFORE,
+  TAIL_HYDRATION_BATCH_SIZE,
+  computeInitialHydrationWindow,
   computeInitialTailStartIndex,
+  findSavedAnchorIndex,
   useTailFirstHydration,
 } from "../src/client/chat/tail-hydration.ts";
 import { ChatNavigation } from "../src/client/chat/use-chat-navigation.ts";
@@ -1065,6 +1075,423 @@ describe("chat seat empty observer and lazy image reads", () => {
       setSearchableHiddenSupportedForTest(undefined);
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCaf;
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("mounts a bounded bidirectional window around a saved mid-history anchor and expands in fixed-size rAF batches", async () => {
+    const entries = Array.from({ length: 120 }, (_, index) =>
+      index === 60
+        ? { kind: "group" as const, key: "grp-60" as GroupKey }
+        : { kind: "node" as const, key: `n-${index}` as NodeKey },
+    );
+    const nodes = new Map<string, ChatNode>(
+      entries
+        .filter((entry): entry is { kind: "node"; key: NodeKey } => entry.kind === "node")
+        .map((entry, index) => [
+          entry.key,
+          {
+            key: entry.key,
+            kind: index % 4 === 0 ? "user" : "assistant-step",
+            anchorSeq: index + 1,
+            location: { kind: "turn", turn: { turn: Math.floor(index / 4) + 1, status: "closed" } },
+            data: { seq: index + 1 },
+          } as unknown as ChatNode,
+        ]),
+    );
+    const nodeStore = {
+      get: (key: string) => nodes.get(key),
+      subscribe: () => () => {},
+    } as unknown as ChatNodeStore;
+    // Top-level visible group headers use a bounded bidirectional window, whereas
+    // collapsed-by-default group member anchors and missing anchors fall back to full mount
+    // so raw full-layout scrollTop is never applied to a sliced transcript.
+    expect(
+      computeInitialHydrationWindow(entries, nodeStore, {
+        savedScroll: { anchorKey: "group:grp-60", anchorTop: 12, scrollTop: 3200 },
+        hasChatViewRequest: false,
+      }),
+    ).toEqual({
+      startIndex: 60 - TAIL_HYDRATION_ANCHOR_BEFORE,
+      endIndex: 60 + TAIL_HYDRATION_ANCHOR_AFTER,
+    });
+    expect(
+      computeInitialHydrationWindow(entries, nodeStore, {
+        savedScroll: { anchorKey: "member-inside-60", anchorTop: 12, scrollTop: 3200 },
+        hasChatViewRequest: false,
+      }),
+    ).toEqual({ startIndex: 0, endIndex: null });
+    expect(
+      computeInitialHydrationWindow(entries, nodeStore, {
+        savedScroll: { anchorKey: "missing-anchor", anchorTop: 0, scrollTop: 1000 },
+        hasChatViewRequest: false,
+      }),
+    ).toEqual({ startIndex: 0, endIndex: null });
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    const beforePrepend = vi.fn();
+    function WindowProbe({
+      sessionId,
+      releaseTailBound = false,
+    }: {
+      sessionId: string;
+      releaseTailBound?: boolean;
+    }) {
+      const { visibleEntries, tailStartIndex, tailEndIndex, tailHydrating } = useTailFirstHydration(
+        {
+          sessionId,
+          entries,
+          nodeStore,
+          chatScroll: {
+            read: () => ({ anchorKey: "n-50", anchorTop: 24, scrollTop: 2800 }),
+            save: () => {},
+          },
+          viewRequest: null,
+          onBeforePrepend: beforePrepend,
+          releaseTailBound,
+        },
+      );
+      return createElement("div", {
+        "data-start": String(tailStartIndex),
+        "data-end": tailEndIndex === null ? "null" : String(tailEndIndex),
+        "data-count": String(visibleEntries.length),
+        "data-hydrating": String(tailHydrating),
+      });
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(createElement(WindowProbe, { sessionId: "mid-1" }));
+      });
+      const el = host.firstElementChild!;
+      expect(el.getAttribute("data-start")).toBe(String(50 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(el.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      expect(el.getAttribute("data-count")).toBe(
+        String(TAIL_HYDRATION_ANCHOR_BEFORE + TAIL_HYDRATION_ANCHOR_AFTER),
+      );
+      expect(el.getAttribute("data-hydrating")).toBe("true");
+
+      // Step 1: expands upward by exactly TAIL_HYDRATION_BATCH_SIZE and notifies beforePrepend.
+      const firstTick = rafQueue.shift()!;
+      await act(async () => {
+        firstTick(16);
+      });
+      expect(beforePrepend).toHaveBeenCalledTimes(1);
+      expect(el.getAttribute("data-start")).toBe(
+        String(50 - TAIL_HYDRATION_ANCHOR_BEFORE - TAIL_HYDRATION_BATCH_SIZE),
+      );
+      expect(el.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+
+      // Drain all remaining frames: expands upward to 0 first, then downward by fixed batches to 120.
+      let steps = 1;
+      while (rafQueue.length > 0) {
+        const next = rafQueue.shift()!;
+        steps += 1;
+        await act(async () => {
+          next(steps * 16);
+        });
+      }
+      expect(el.getAttribute("data-start")).toBe("0");
+      expect(el.getAttribute("data-end")).toBe("null");
+      expect(el.getAttribute("data-count")).toBe("120");
+      expect(el.getAttribute("data-hydrating")).toBe("false");
+      // 42 above -> 3 prepend frames, 58 below -> 4 append frames => 7 bounded frames total.
+      expect(steps).toBe(7);
+
+      // Releasing the lower tail bound (e.g. user submits new input) exposes the live tail immediately.
+      rafQueue.length = 0;
+      await act(async () => {
+        root.render(createElement(WindowProbe, { sessionId: "mid-2", releaseTailBound: false }));
+      });
+      expect(el.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      await act(async () => {
+        root.render(createElement(WindowProbe, { sessionId: "mid-2", releaseTailBound: true }));
+      });
+      expect(el.getAttribute("data-end")).toBe("null");
+
+      // Exact anchor matching prefers a node's response entry over an earlier reasoning entry sharing the same key.
+      const splitEntries: RenderEntry[] = [
+        { kind: "node", key: "split-node" as NodeKey, groupPart: "reasoning" },
+        { kind: "node", key: "split-node" as NodeKey, groupPart: "response" },
+      ];
+      expect(findSavedAnchorIndex(splitEntries, "split-node")).toBe(1);
+      expect(findSavedAnchorIndex(splitEntries, JSON.stringify(["split-node", "reasoning"]))).toBe(
+        0,
+      );
+
+      // History prepend while a bounded mid-history window is open shifts [start, end) by the prepend delta
+      // so the saved reading anchor stays mounted, hydrationPriorityRef controls "end" vs "all" priority,
+      // and a directly appended durable user node releases the lower bound without local submissions.
+      const hydrationPriorityRef: { current: "end" | "all" | null } = { current: "end" };
+      const DynamicWindowProbe = ({
+        sid,
+        currentEntries,
+        lastKey = "n-119",
+        lastIsUser = false,
+      }: {
+        readonly sid: string;
+        readonly currentEntries: readonly RenderEntry[];
+        readonly lastKey?: string | null;
+        readonly lastIsUser?: boolean;
+      }) => {
+        const res = useTailFirstHydration({
+          sessionId: sid,
+          entries: currentEntries,
+          nodeStore,
+          chatScroll: {
+            read: () => ({ anchorKey: "n-50", anchorTop: 0, scrollTop: 2500 }),
+            save: () => {},
+          },
+          viewRequest: null,
+          hydrationPriorityRef,
+          lastKey,
+          lastIsUser,
+        });
+        return createElement("div", {
+          "data-dyn-probe": "",
+          "data-start": String(res.tailStartIndex),
+          "data-end": res.tailEndIndex === null ? "null" : String(res.tailEndIndex),
+          "data-has-anchor": String(
+            res.visibleEntries.some((entry) => entry.kind === "node" && entry.key === "n-50"),
+          ),
+        });
+      };
+      rafQueue.length = 0;
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, { sid: "mid-prepend", currentEntries: entries }),
+        );
+      });
+      const dynEl = host.querySelector("[data-dyn-probe]")!;
+      expect(dynEl.getAttribute("data-start")).toBe(String(50 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      expect(dynEl.getAttribute("data-has-anchor")).toBe("true");
+
+      // Prepend 20 older entries before mid-0 while bounded hydration is active.
+      const prependedEntries: RenderEntry[] = [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          kind: "node" as const,
+          key: `older-${i}` as NodeKey,
+        })),
+        ...entries,
+      ];
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, {
+            sid: "mid-prepend",
+            currentEntries: prependedEntries,
+          }),
+        );
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(70 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(70 + TAIL_HYDRATION_ANCHOR_AFTER));
+      expect(dynEl.getAttribute("data-has-anchor")).toBe("true");
+
+      // While hydrationPriorityRef.current === "end", the next rAF expands endIndex instead of startIndex.
+      const prioritizedFrame = rafQueue.shift()!;
+      await act(async () => {
+        prioritizedFrame(16);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(70 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(
+        String(70 + TAIL_HYDRATION_ANCHOR_AFTER + TAIL_HYDRATION_BATCH_SIZE),
+      );
+      // Clearing hydrationPriorityRef resumes normal startIndex prepends on the next frame.
+      hydrationPriorityRef.current = null;
+      const normalFrame = rafQueue.shift()!;
+      await act(async () => {
+        normalFrame(32);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(
+        String(70 - TAIL_HYDRATION_ANCHOR_BEFORE - TAIL_HYDRATION_BATCH_SIZE),
+      );
+
+      // Direct append of a durable user node (e.g. submitted from another client) immediately
+      // releases the bounded tail on render without needing visibleSubmissions or steeringId.
+      const withDirectUser: RenderEntry[] = [
+        ...prependedEntries,
+        { kind: "node" as const, key: "u-remote" as NodeKey },
+      ];
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, {
+            sid: "mid-prepend",
+            currentEntries: withDirectUser,
+            lastKey: "u-remote",
+            lastIsUser: true,
+          }),
+        );
+      });
+      expect(dynEl.getAttribute("data-end")).toBe("null");
+
+      // Requesting "all" priority releases the full window in one rAF for hidden-anchor fallback.
+      rafQueue.length = 0;
+      hydrationPriorityRef.current = "all";
+      await act(async () => {
+        root.render(createElement(DynamicWindowProbe, { sid: "mid-all", currentEntries: entries }));
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(50 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      const releaseAllFrame = rafQueue.shift()!;
+      await act(async () => {
+        releaseAllFrame(16);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe("0");
+      expect(dynEl.getAttribute("data-end")).toBe("null");
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("caps collapsed multi-member ChatGroupSeat idle hydration per slice instead of mounting all members at once, while still flushing all members on Cmd+F", async () => {
+    vi.useFakeTimers();
+    (document.body as { onbeforematch?: unknown }).onbeforematch = null;
+    expect(isSearchableHiddenSupported()).toBe(true);
+
+    const closedTurn = {
+      turn: 3,
+      status: "closed",
+      end: { seq: 40, data: { reason: { kind: "completed" }, finalAssistantStep: 2 } },
+      data: { get: () => undefined },
+    };
+    const memberKeys = Array.from({ length: 12 }, (_, idx) => `bulk-tool-${idx}` as NodeKey);
+    const nodes = new Map<string, ChatNode>(
+      memberKeys.map((key, idx) => [
+        key,
+        {
+          key,
+          kind: "tool-call",
+          anchorSeq: 10 + idx,
+          location: { kind: "step", turn: closedTurn },
+          data: { root: { name: "bash" } },
+        } as unknown as ChatNode,
+      ]),
+    );
+    const processInfo = {
+      turn: 3,
+      turnStarted: true,
+      turnClosed: true,
+      hasInterleavedInput: false,
+      hasExternalProcess: true,
+      compactAnswer: false,
+      spec: { turn: 3, processStartSeq: 9, answerStep: 2, inlineReasoning: false },
+    };
+    const groupRecord = {
+      members: memberKeys.map((key) => ({ kind: "node" as const, key })),
+      data: {
+        turn: 3,
+        closed: true,
+        summary: {
+          counts: [{ kind: "commands" as const, count: memberKeys.length }],
+          running: undefined,
+          runningDetail: undefined,
+          preparing: false,
+        },
+      },
+    };
+    const seatProps = {
+      nodeStore: {
+        get: (k: string) => nodes.get(k),
+        subscribe: () => () => {},
+        turnDataSource: () => ({ getSnapshot: () => [], subscribe: () => () => {} }),
+      } as unknown as ChatNodeStore,
+      useChatNode: (<T>(key: string, selector?: (node: ChatNode | undefined) => T) =>
+        selector ? selector(nodes.get(key)) : nodes.get(key)) as ChatViewSlotProps["useChatNode"],
+      useChatNodeProcess: (() => processInfo) as unknown as ChatViewSlotProps["useChatNodeProcess"],
+      usePresentation: (<T>(
+        selector: (policy: {
+          foldCompletedTurns: boolean;
+          stepGrouping: "history";
+          liveProcessDetail: boolean;
+        }) => T,
+      ) =>
+        selector({
+          foldCompletedTurns: true,
+          stepGrouping: "history",
+          liveProcessDetail: false,
+        })) as unknown as ChatViewSlotProps["usePresentation"],
+      useStore: (<T>(selector: (state: unknown) => T) =>
+        selector({ turnProcesses: [] })) as unknown as ChatViewSlotProps["useStore"],
+      actions: { setTurnProcessOpen: vi.fn() } as unknown as ChatViewSlotProps["actions"],
+      cwd: "/workspace",
+      openFile: vi.fn(),
+      openSkill: vi.fn(),
+      inspectCall: vi.fn(),
+      forkAt: vi.fn(),
+      handoffAt: undefined,
+      loadTurnDiffs: undefined,
+      messageEditing: { draft: null } as unknown as ChatViewSlotProps["messageEditing"],
+      loadImage: vi.fn() as unknown as ChatViewSlotProps["loadImage"],
+      renderMessageImages: vi.fn(),
+      fileMentions: (() => undefined) as unknown as ChatViewSlotProps["fileMentions"],
+      renderSlot: ((_slot: string, owner: { node: ChatNode }) =>
+        createElement(
+          "div",
+          { "data-slot": "conversation.chat.node" },
+          createElement("span", { "data-bulk-rendered": owner.node.key }, owner.node.key),
+        )) as unknown as ChatViewSlotProps["renderSlot"],
+      t: ((key: string) => key) as ChatViewSlotProps["t"],
+    };
+    const useChatGroup = (<T>(
+      _key: GroupKey,
+      selector: (group: typeof groupRecord | undefined) => T,
+    ) => selector(groupRecord)) as unknown as ChatViewSlotProps["useChatGroup"];
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ChatGroupSeat, {
+            ...seatProps,
+            groupKey: "grp-bulk" as GroupKey,
+            useChatGroup,
+          }),
+        );
+      });
+      expect(host.querySelectorAll("[data-bulk-rendered]").length).toBe(0);
+
+      // First idle wave hydrates the group shell + at most 1 lead member (never all 12 at once).
+      await act(async () => {
+        vi.advanceTimersByTime(SEARCHABLE_HYDRATION_DELAY_MS + 20);
+      });
+      expect(host.querySelectorAll("[data-bulk-rendered]").length).toBe(1);
+
+      // Next idle slice hydrates at most SEARCHABLE_HYDRATION_CHUNK_SIZE additional members.
+      await act(async () => {
+        vi.advanceTimersByTime(20);
+      });
+      expect(host.querySelectorAll("[data-bulk-rendered]").length).toBe(
+        1 + SEARCHABLE_HYDRATION_CHUNK_SIZE,
+      );
+
+      // Cmd+F synchronously hydrates every remaining member immediately.
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }),
+      );
+      expect(host.querySelectorAll("[data-bulk-rendered]").length).toBe(12);
+    } finally {
+      vi.useRealTimers();
       await act(async () => {
         root.unmount();
       });

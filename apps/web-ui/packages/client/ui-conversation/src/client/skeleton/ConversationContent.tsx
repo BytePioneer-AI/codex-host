@@ -7,7 +7,10 @@ import type {
   ConversationViewsProps,
   InputZone,
 } from "../contract/slots.ts";
-import { publishConversationWidths } from "./ConversationWidthControls.tsx";
+import {
+  applyInitialConversationWidths,
+  publishConversationWidths,
+} from "./ConversationWidthControls.tsx";
 import { HeroShell, WorkspaceChip, workspaceLabel } from "./EmptyHero.tsx";
 import { ThreadReferenceDropTarget } from "./ThreadReferenceDropTarget.tsx";
 import { trackTranscriptSelectionDrag } from "./transcript-selection-drag.ts";
@@ -39,7 +42,11 @@ function ConversationWidthBootstrap({ enabled }: { readonly enabled: boolean }) 
   useLayoutEffect(() => {
     if (!enabled) return;
     const body = probeRef.current?.parentElement;
-    if (body instanceof HTMLDivElement) {
+    if (
+      body instanceof HTMLDivElement &&
+      body.style.getPropertyValue("--dsh-conversation-column-width") === "" &&
+      !applyInitialConversationWidths(body)
+    ) {
       publishConversationWidths(body);
     }
   }, [enabled]);
@@ -75,6 +82,7 @@ export function ConversationContent(props: ConversationContentProps) {
   const splitContext = useSplitPaneContext();
   const Views = useFactorySlot("views", ConversationSessionView);
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
+  const hasWidthControls = WidthControls !== NoConversationWidthControls;
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
@@ -107,12 +115,19 @@ export function ConversationContent(props: ConversationContentProps) {
     seatObserver.current = null;
     const scroller = seat?.parentElement ?? null;
     if (seat === null || scroller === null) return;
+    const setVarIfChanged = (name: string, px: number): void => {
+      const next = `${Math.round(px)}px`;
+      if (scroller.style.getPropertyValue(name) !== next) {
+        scroller.style.setProperty(name, next);
+      }
+    };
     seatObserver.current = new ResizeObserver(() => {
-      scroller.style.setProperty("--dsh-composer-height", `${seat.offsetHeight}px`);
-      scroller.style.setProperty(
-        "--dsh-conversation-viewport-height",
-        `${scroller.clientHeight}px`,
-      );
+      // Batch reads before writes inside the post-layout ResizeObserver tick
+      // so padding-box height matches clientHeight (including phone top inset).
+      const composerHeight = seat.offsetHeight;
+      const viewportHeight = scroller.clientHeight;
+      setVarIfChanged("--dsh-composer-height", composerHeight);
+      setVarIfChanged("--dsh-conversation-viewport-height", viewportHeight);
     });
     seatObserver.current.observe(seat);
     seatObserver.current.observe(scroller);
@@ -319,7 +334,7 @@ export function ConversationContent(props: ConversationContentProps) {
       data-conversation-region="chat"
       data-content-phase={phase}
     >
-      <ConversationWidthBootstrap enabled={WidthControls !== NoConversationWidthControls} />
+      <ConversationWidthBootstrap enabled={hasWidthControls} />
       <div className={css.scrollBody} data-conversation-scroll="">
         {sessionId === undefined ? null : <Views />}
         {composerSeat}

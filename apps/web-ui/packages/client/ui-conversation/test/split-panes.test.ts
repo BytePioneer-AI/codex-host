@@ -1,10 +1,15 @@
-import { act, createElement } from "react";
+import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { ConversationPanel } from "../src/client/skeleton/ConversationPanel.tsx";
+import {
+  ConversationWidthControls,
+  applyInitialConversationWidths,
+  publishConversationWidths,
+} from "../src/client/skeleton/ConversationWidthControls.tsx";
 import { shouldAutoFocusSplitPane } from "../src/client/split/context.ts";
 import { SplitPaneController } from "../src/client/split/controller.ts";
 import {
@@ -893,6 +898,182 @@ describe("ConversationPanel drag non-interception and edge affordance", () => {
     expect(result.dataTransfer.dropEffect).toBe("move");
     expect(host.querySelector("[data-split-drop-preview]")).toBeNull();
     expect(host.querySelector("[data-split-edge-hint]")).toBeNull();
+  });
+
+  it("isolates session/workspace catalog updates from ConversationPanel renders while keeping drag resolution fresh", () => {
+    dom = new JSDOM("<!doctype html><html><body><div id='host'></div></body></html>", {
+      url: "http://localhost",
+    });
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("Element", dom.window.Element);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("Node", dom.window.Node);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(dom.window, "innerWidth", { value: 1200, configurable: true });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const listeners = new Set<() => void>();
+    let sessionsSnapshot: { byId: Record<string, unknown> } = {
+      byId: {
+        [S1]: {
+          id: S1,
+          displayTitle: "Session One",
+          title: "Session One",
+          blank: false,
+          retainedBy: { mainView: 1 },
+          projectionValues: { threadReference: { hostId: "local", threadId: S1 } },
+        },
+      },
+    };
+    const workspaceSnapshot = {
+      focusedPaneId: "pane-1",
+      panes: [
+        {
+          id: "pane-1",
+          sessionId: S1,
+          weight: 1,
+          focused: true,
+          reference: undefined,
+        },
+      ],
+    };
+    const renderSlotSpy = vi.fn(() =>
+      createElement(
+        "div",
+        { "data-phase": "active" },
+        createElement("header", { "data-conversation-header": "" }),
+        createElement("div", { "data-conversation-content": "" }),
+      ),
+    );
+    const useSessionsStore = <T>(selector: (list: typeof sessionsSnapshot) => T): T =>
+      selector(
+        useSyncExternalStore(
+          (cb) => {
+            listeners.add(cb);
+            return () => listeners.delete(cb);
+          },
+          () => sessionsSnapshot,
+        ),
+      );
+
+    const host = dom.window.document.getElementById("host")!;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(ConversationPanel as never, {
+          SessionProvider: ({ children }: { children: unknown }) => children,
+          renderSlot: renderSlotSpy,
+          useSessions: useSessionsStore,
+          useWorkspaces: (selector: (list: unknown) => unknown) =>
+            selector({ archivedSessionIds: [] }),
+          useSplitWorkspace: (selector: (snap: unknown) => unknown) => selector(workspaceSnapshot),
+          splitActions: {
+            focusPane: vi.fn(),
+            openInSplit: vi.fn(),
+            closePane: vi.fn(),
+            resizeAdjacent: vi.fn(),
+            equalizeWeights: vi.fn(),
+            setMaxPanes: vi.fn(),
+            mountReference: () => () => {},
+            isReferenceAlive: () => true,
+          },
+          t: (key: string) => key,
+        }),
+      );
+    });
+
+    const rendersAfterMount = renderSlotSpy.mock.calls.length;
+    const workspaceEl = host.querySelector<HTMLElement>("[data-split-workspace]")!;
+    Object.defineProperty(workspaceEl, "clientWidth", { value: 1000, configurable: true });
+    const paneEl = host.querySelector<HTMLElement>("[data-split-pane-id='pane-1']")!;
+    paneEl.getBoundingClientRect = () => rect(200, 0, 1000, 800) as DOMRect;
+    const headerEl = host.querySelector<HTMLElement>("[data-conversation-header]")!;
+    headerEl.getBoundingClientRect = () => rect(200, 0, 1000, 50) as DOMRect;
+
+    // Publishing a new session into the catalog must not re-render ConversationPanel or its slot.
+    act(() => {
+      sessionsSnapshot = {
+        byId: {
+          ...sessionsSnapshot.byId,
+          [S2]: {
+            id: S2,
+            displayTitle: "Session Two",
+            title: "Session Two",
+            blank: false,
+            retainedBy: {},
+            projectionValues: { threadReference: { hostId: "local", threadId: S2 } },
+          },
+        },
+      };
+      for (const listener of listeners) listener();
+    });
+    expect(renderSlotSpy).toHaveBeenCalledTimes(rendersAfterMount);
+
+    // Drag resolution still sees the newly published session via the isolated bridge.
+    let rightResult!: ReturnType<typeof dispatchThreadDrag>;
+    act(() => {
+      rightResult = dispatchThreadDrag(dom!, paneEl, "dragover", 1120, 300, S2);
+    });
+    expect(rightResult.event.defaultPrevented).toBe(true);
+    expect(host.querySelector("[data-split-drop-preview='split-right']")).not.toBeNull();
+  });
+
+  it("seeds remounted Conversation column width from cache without reading offsetWidth when ResizeObserver is present", () => {
+    dom = new JSDOM("<!doctype html><html><body><div id='host'></div></body></html>", {
+      url: "http://localhost",
+    });
+    vi.stubGlobal("window", dom.window);
+    vi.stubGlobal("document", dom.window.document);
+    vi.stubGlobal("localStorage", dom.window.localStorage);
+    vi.stubGlobal("HTMLElement", dom.window.HTMLElement);
+    vi.stubGlobal("HTMLDivElement", dom.window.HTMLDivElement);
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+    const firstBody = dom.window.document.createElement("div");
+    publishConversationWidths(firstBody, 1180);
+
+    // Fresh remounted body: cache seeds --dsh-conversation-column-width without reading offsetWidth.
+    const remountBody = dom.window.document.createElement("div");
+    const offsetWidthSpy = vi.fn(() => 900);
+    Object.defineProperty(remountBody, "offsetWidth", {
+      configurable: true,
+      get: offsetWidthSpy,
+    });
+    dom.window.document.body.append(remountBody);
+    const host = dom.window.document.getElementById("host")!;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(ConversationWidthControls as never, {
+          container: remountBody,
+          containerRef: { current: remountBody },
+          phase: "active",
+          t: (key: string) => key,
+        }),
+      );
+    });
+    expect(offsetWidthSpy).not.toHaveBeenCalled();
+    expect(remountBody.style.getPropertyValue("--dsh-conversation-column-width")).toBe("1180px");
+
+    // Without ResizeObserver, applyInitialConversationWidths declines the cache so caller re-measures.
+    vi.stubGlobal("ResizeObserver", undefined);
+    const unobservableBody = dom.window.document.createElement("div");
+    expect(applyInitialConversationWidths(unobservableBody)).toBe(false);
+    expect(unobservableBody.style.getPropertyValue("--dsh-conversation-column-width")).toBe("");
   });
 });
 

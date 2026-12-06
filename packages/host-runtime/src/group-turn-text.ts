@@ -4,6 +4,15 @@ function isItem(item: unknown): item is JsonObject {
   return typeof item === "object" && item !== null && !Array.isArray(item);
 }
 
+/** True when a Turn contains follow-up user messages (e.g. a private native steer). */
+export function isSteeredGroupTurn(items: readonly unknown[]): boolean {
+  let userMessages = 0;
+  for (const item of items) {
+    if (isItem(item) && item.type === "userMessage" && ++userMessages > 1) return true;
+  }
+  return false;
+}
+
 /** Use only public-facing assistant items, not reasoning, commentary, or tool items. */
 export function groupFinalText(items: readonly unknown[]): string | undefined {
   let final: string | undefined;

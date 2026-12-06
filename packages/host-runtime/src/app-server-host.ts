@@ -3865,6 +3865,7 @@ export class AppServerHost {
       await this.#questions.closeWhere((request) => request.threadId === params.threadId);
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
+      this.#groups.releaseFlights((threadId) => threadId === params.threadId);
       return;
     }
     if (
@@ -9152,8 +9153,10 @@ export class AppServerHost {
         return;
       }
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
-      if (this.#externalQueue.pause(thread.id, "failed"))
+      if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
+        if (!this.#externalThreadBusy(thread)) this.#notifyThreadIdle(thread.id);
+      }
     }
   }
 
@@ -9253,6 +9256,14 @@ export class AppServerHost {
         const deleted = this.#externalQueue.delete(thread.id, itemId);
         if (deleted) await this.#publishExternalQueue(thread.id);
         await this.#writer.json(rpcEnvelope(request, { result: { deleted } }));
+        if (
+          deleted &&
+          !this.#externalThreadBusy(thread) &&
+          (!this.#externalQueue.canStartAutomatically(thread.id) ||
+            this.#externalQueue.isPaused(thread.id))
+        ) {
+          this.#notifyThreadIdle(thread.id);
+        }
         return;
       }
       if (request.method === "thread/queue/start") {
@@ -10008,6 +10019,7 @@ export class AppServerHost {
       if (!turn) {
         // A concurrent native-history read may already have installed this Turn.
         this.clientEvents.changed(thread.id, "turn/completed");
+        if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
         return;
       }
       const threadId = thread.id;
@@ -10033,6 +10045,7 @@ export class AppServerHost {
         await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
       }
       await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
+      if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {

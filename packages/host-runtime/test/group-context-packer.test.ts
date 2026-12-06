@@ -2,6 +2,7 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  formatGroupMemberMentionLink,
   parseGroupContextMessage,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
@@ -623,4 +624,64 @@ it("explains in context guidance when the current group leader is muted without 
   expect(midRoom).toContain(
     "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.</leader_mode>",
   );
+});
+
+it("preserves trailing @mention handoff instructions when truncating oversized messages and clarifies wake-time <activity> guidance", () => {
+  const reviewer = groupMember("reviewer", { displayName: "Reviewer", lastRosterVersion: 0 });
+  const coder = groupMember("coder", { displayName: "Coder" });
+  const room = groupRoom([coder, reviewer]);
+  const handoffMention = formatGroupMemberMentionLink("Reviewer", reviewer.memberId);
+  const longAnalysis = "详细代码分析与改动说明。".repeat(300); // > 9 KiB UTF-8
+  const tailInstruction = `最后请 ${handoffMention} 重点复核并发锁与重试边界，通过后推进合并。`;
+  const messages = [
+    groupMessage(room.roomId, 12, `${longAnalysis}\n${tailInstruction}`, {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    }),
+  ];
+
+  const packed = packGroupContextWithImages(room, reviewer, messages);
+  expect(packed.context).toContain("Write plain @Name (no backticks)");
+  expect(packed.context).toContain(
+    "<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it).",
+  );
+  const msgMatch = packed.context.match(/<msg seq="12"[\s\S]*?<\/msg>\n/u);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain(handoffMention);
+  expect(msgMatch![0]).toContain("重点复核并发锁与重试边界");
+  expect(msgMatch![0]).toContain(
+    `… [truncated; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 12 --to 12 --format text]</msg>`,
+  );
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Also verify mid-tail mention followed by a long appendix still preserves the mention targeted at self.
+  const midMentionMsg = groupMessage(
+    room.roomId,
+    13,
+    `${longAnalysis}\n请 ${handoffMention} 接手修复重试定时器。\n${"附注日志行\n".repeat(120)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const syncedReviewer = { ...reviewer, lastRosterVersion: room.rosterVersion };
+  const midPacked = packGroupContextWithImages(room, syncedReviewer, [midMentionMsg]);
+  const midMatch = midPacked.context.match(/<msg seq="13"[\s\S]*?<\/msg>\n/u);
+  expect(midMatch).not.toBeNull();
+  expect(Buffer.byteLength(midMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(midMatch![0]).toContain(handoffMention);
+  expect(midMatch![0]).toContain("接手修复重试定时器");
 });

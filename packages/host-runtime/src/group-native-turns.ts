@@ -2,11 +2,22 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import { hostThreadIdSchema, parseRoleModelRef } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import { groupFinalText } from "./group-turn-text.js";
+import { groupFinalText, isSteeredGroupTurn } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
+import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { roleInstructions } from "./role-threads.js";
 
 export class GroupWakeSuperseded extends Error {}
+
+const OFFICIAL_FINAL_READ_RETRY_DELAYS_MS = [50, 150] as const;
+
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
 
 type Request = (method: string, params: JsonObject, beforeSend?: () => void) => Promise<JsonObject>;
 const object = (value: unknown): value is JsonObject =>
@@ -77,26 +88,74 @@ export async function startOfficialGroupTurn(input: {
   return turn.id;
 }
 
-export async function readOfficialGroupFinal(request: Request, threadId: string, turn: JsonObject) {
+async function requestFinalWithRetry(
+  request: Request,
+  method: string,
+  params: JsonObject,
+  retryDelaysMs: readonly number[],
+): Promise<JsonObject> {
+  for (let attempt = 0; ; attempt++) {
+    const delayMs = retryDelaysMs[attempt];
+    try {
+      const reply = await request(method, params);
+      if (
+        object(reply.error) &&
+        reply.error.code !== -32601 &&
+        !isOfficialThreadMissing(reply.error.message) &&
+        delayMs !== undefined
+      ) {
+        await waitMs(delayMs);
+        continue;
+      }
+      return reply;
+    } catch (error) {
+      if (delayMs === undefined) throw error;
+      await waitMs(delayMs);
+    }
+  }
+}
+
+export async function readOfficialGroupFinal(
+  request: Request,
+  threadId: string,
+  turn: JsonObject,
+  retryDelaysMs: readonly number[] = OFFICIAL_FINAL_READ_RETRY_DELAYS_MS,
+) {
   if (turn.status !== "completed" || typeof turn.id !== "string") return undefined;
   if (
     (turn.itemsView === undefined || turn.itemsView === "full") &&
     Array.isArray(turn.items) &&
     turn.items.length
-  )
-    return groupFinalText(turn.items);
+  ) {
+    if (isSteeredGroupTurn(turn.items)) return undefined;
+    const inlineText = groupFinalText(turn.items);
+    if (inlineText !== undefined) return inlineText;
+    if (turn.itemsView === "full") return undefined;
+  }
   const items: unknown[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
   do {
-    const reply = await request("thread/items/list", {
-      threadId,
-      turnId: turn.id,
-      limit: 100,
-      ...(cursor ? { cursor } : {}),
-    });
+    const reply = await requestFinalWithRetry(
+      request,
+      "thread/items/list",
+      {
+        threadId,
+        turnId: turn.id,
+        limit: 100,
+        ...(cursor ? { cursor } : {}),
+      },
+      retryDelaysMs,
+    );
     if (object(reply.error) && reply.error.code === -32601) {
-      const { thread } = result(await request("thread/read", { threadId, includeTurns: true }));
+      const { thread } = result(
+        await requestFinalWithRetry(
+          request,
+          "thread/read",
+          { threadId, includeTurns: true },
+          retryDelaysMs,
+        ),
+      );
       const exact =
         object(thread) && Array.isArray(thread.turns)
           ? thread.turns.find((item) => object(item) && item.id === turn.id)

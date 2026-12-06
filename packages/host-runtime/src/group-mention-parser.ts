@@ -54,7 +54,7 @@ export function canonicalizeAgentGroupMentions(
 
   tokenList.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(${tokenList.map((token) => escapeRegex(token)).join("|")})`,
+    `(?<![A-Za-z0-9_+./@＠-])[@＠](${tokenList.map((token) => escapeRegex(token)).join("|")})`,
     "giu",
   );
 

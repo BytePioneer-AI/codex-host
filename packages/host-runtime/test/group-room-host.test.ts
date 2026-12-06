@@ -70,6 +70,7 @@ import {
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
+import { readOfficialGroupFinal } from "../src/group-native-turns.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
@@ -5993,6 +5994,278 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
     params: {
       threadId: codexMember!.threadId,
       input: [{ type: "text", text: expect.stringContaining("now unblocked") }],
+    },
+  });
+});
+
+it("retries unattributed THREAD_BUSY and transient startTurn failures with backoff, skips permanent errors, and cancels retries on stop", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const diagnosed: unknown[] = [];
+  let seqTurn = 0;
+  let alphaMode: "busy_once" | "transient_once" | "permanent" | "busy_forever" | "ok" = "busy_once";
+  let alphaAttempts = 0;
+  let onBusyForeverAttempt: (() => void) | undefined;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-retry-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      alphaAttempts += 1;
+      if (alphaMode === "busy_once") {
+        if (!claimWake()) return null;
+        alphaMode = "ok";
+        throw new DelegationControlError("THREAD_BUSY", "transient sessionBusy without activeTurn");
+      }
+      if (alphaMode === "transient_once") {
+        if (!claimWake()) return null;
+        alphaMode = "ok";
+        throw new DelegationControlError("DELEGATION_FAILED", "transient RPC hiccup");
+      }
+      if (alphaMode === "permanent") {
+        if (!claimWake()) return null;
+        throw new DelegationControlError("THREAD_NOT_FOUND", "member thread missing");
+      }
+      if (alphaMode === "busy_forever") {
+        if (!claimWake()) return null;
+        onBusyForeverAttempt?.();
+        throw new DelegationControlError("THREAD_BUSY", "still busy");
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-retry-${++seqTurn}`;
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    busyRetryDelaysMs: [15, 120],
+    transientRetryDelaysMs: [15, 30],
+    changed: () => {},
+    diagnose: (error) => {
+      diagnosed.push(error);
+    },
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const [a] = room.members;
+
+    // 1. THREAD_BUSY when activeTurn is already empty recovers automatically via backoff retry.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} recover busy`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]!.context).toContain("recover busy");
+    host.turnCompleted(a!.threadId, delivered[0]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 2. Transient DELEGATION_FAILED logs diagnosis and retries into delivery.
+    alphaMode = "transient_once";
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} recover transient`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    expect(delivered[1]!.context).toContain("recover transient");
+    expect(diagnosed).toHaveLength(1);
+    host.turnCompleted(a!.threadId, delivered[1]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 3. Permanent THREAD_NOT_FOUND does not retry.
+    alphaMode = "permanent";
+    const attemptsBeforePermanent = alphaAttempts;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} permanent fail`,
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    expect(alphaAttempts).toBe(attemptsBeforePermanent + 1);
+    expect(delivered).toHaveLength(2);
+
+    // 4. stop() cancels scheduled backoff retries cleanly.
+    alphaMode = "busy_forever";
+    let sawFirstStopAttempt: (() => void) | undefined;
+    const firstStopAttempt = new Promise<void>((resolve) => {
+      sawFirstStopAttempt = resolve;
+    });
+    onBusyForeverAttempt = () => {
+      sawFirstStopAttempt?.();
+      sawFirstStopAttempt = undefined;
+    };
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} stop cancels retry`,
+    });
+    await firstStopAttempt;
+    await host.stop({ roomId: room.roomId });
+    alphaMode = "ok";
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(delivered).toHaveLength(2);
+  } finally {
+    host.close();
+  }
+});
+
+it("falls back to thread/items/list when official turn/completed carries non-final inline items and retries transient read failures", async () => {
+  const calls: string[] = [];
+  let listFailures = 1;
+  const text = await readOfficialGroupFinal(
+    async (method) => {
+      calls.push(method);
+      if (method === "thread/items/list") {
+        if (listFailures-- > 0) {
+          return { error: { code: -32603, message: "temporary sqlite lock" } };
+        }
+        return {
+          result: {
+            data: [
+              { item: { type: "userMessage", content: [{ type: "text", text: "prompt" }] } },
+              {
+                item: {
+                  type: "agentMessage",
+                  phase: "final_answer",
+                  text: "@Reviewer please verify",
+                },
+              },
+            ],
+          },
+        };
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+    "official-thread-1",
+    {
+      id: "turn-1",
+      status: "completed",
+      items: [{ type: "userMessage", content: [{ type: "text", text: "prompt" }] }],
+    },
+    [5, 10],
+  );
+  expect(text).toBe("@Reviewer please verify");
+  expect(calls).toEqual(["thread/items/list", "thread/items/list"]);
+
+  // Steered turns (multiple user messages inline) stay private without querying history.
+  const steeredCalls: string[] = [];
+  const steered = await readOfficialGroupFinal(
+    async (method) => {
+      steeredCalls.push(method);
+      return { result: { data: [] } };
+    },
+    "official-thread-1",
+    {
+      id: "turn-2",
+      status: "completed",
+      items: [
+        { type: "userMessage", content: [{ type: "text", text: "group prompt" }] },
+        { type: "userMessage", content: [{ type: "text", text: "private steer" }] },
+      ],
+    },
+    [5],
+  );
+  expect(steered).toBeUndefined();
+  expect(steeredCalls).toEqual([]);
+
+  // -32601 falls back immediately to thread/read without burning retries on thread/items/list.
+  const fallbackCalls: string[] = [];
+  const fallbackText = await readOfficialGroupFinal(
+    async (method) => {
+      fallbackCalls.push(method);
+      if (method === "thread/items/list") {
+        return { error: { code: -32601, message: "Method not found" } };
+      }
+      return {
+        result: {
+          thread: {
+            turns: [
+              {
+                id: "turn-3",
+                items: [{ type: "agentMessage", phase: "final_answer", text: "legacy read ok" }],
+              },
+            ],
+          },
+        },
+      };
+    },
+    "official-thread-1",
+    { id: "turn-3", status: "completed", items: [] },
+    [5, 10],
+  );
+  expect(fallbackText).toBe("legacy read ok");
+  expect(fallbackCalls).toEqual(["thread/items/list", "thread/read"]);
+});
+
+it("releases official Codex group flights on thread/closed so subsequent group relays are not permanently blocked", async () => {
+  const { fixture, create, post, nativeReply } = await setup();
+  const creating = create([
+    { kind: "existing", threadId: "official-close-thread", handle: "codex", displayName: "Codex" },
+  ]);
+  await nativeReply("thread/read", {
+    thread: { id: "official-close-thread", preview: "existing", cwd: "/synthetic" },
+  });
+  const room = await creating;
+  const [codexMember] = room.members;
+
+  // First group wake starts an official Turn on codexMember.
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Codex", codexMember!.memberId)} round 1`,
+  );
+  let req = await readJsonLine(fixture.official.stdin);
+  if (req.method === "thread/resume") {
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(req),
+      result: { thread: { id: codexMember!.threadId, status: { type: "idle" } } },
+    });
+    req = await readJsonLine(fixture.official.stdin);
+  }
+  expect(req.method).toBe("turn/start");
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(req),
+    result: { turn: { id: "official-turn-lost", status: "inProgress" } },
+  });
+  writeRequest(fixture.official.stdout, {
+    method: "turn/started",
+    params: {
+      threadId: codexMember!.threadId,
+      turn: { id: "official-turn-lost", status: "inProgress" },
+    },
+  });
+  await fixture.collector.waitFor((msg) => msg.method === "turn/started");
+
+  // Native thread closes before turn/completed arrives -> Host must release the in-flight slot.
+  writeRequest(fixture.official.stdout, {
+    method: "thread/closed",
+    params: { threadId: codexMember!.threadId },
+  });
+  await fixture.collector.waitFor((msg) => msg.method === "thread/closed");
+
+  // A subsequent wake must dispatch cleanly instead of remaining wedged behind the stale flight.
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Codex", codexMember!.memberId)} round 2`,
+  );
+  let req2 = await readJsonLine(fixture.official.stdin);
+  if (req2.method === "thread/resume") {
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(req2),
+      result: { thread: { id: codexMember!.threadId, status: { type: "idle" } } },
+    });
+    req2 = await readJsonLine(fixture.official.stdin);
+  }
+  expect(req2).toMatchObject({
+    method: "turn/start",
+    params: {
+      threadId: codexMember!.threadId,
+      input: [{ type: "text", text: expect.stringContaining("round 2") }],
     },
   });
 });

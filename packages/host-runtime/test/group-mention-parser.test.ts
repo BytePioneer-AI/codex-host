@@ -82,14 +82,14 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
     "```ts",
     "@Codex1 @Codex2 ＠Codex1",
     "```",
-    `代码 \`@Codex1\` \`＠Codex2\`、普通链接 [@Codex1](https://example.com) [＠Codex2](https://example.com) [[＠Codex2] 说明](https://example.com) [＠Codex2](<https://example.com/(>) [＠Codex2](https://example.com "(") 和邮箱 foo@Codex1.com foo＠Codex1.com 用户＠审查员.公司 foo@审查员.com 不变；已有 ${existing} 不重复包裹；@all @所有人 ＠all ＠所有人 @总控工程师 ＠总控工程师 不转换；\\[@Codex1\\](https://example.com) [待办 @Codex1，请参考 [说明](https://example.com)](https://other.example) ；＠Codex2 两位说你好，请＠审查员。`,
+    `代码 \`@Codex1\` \`＠Codex2\`、普通链接 [@Codex1](https://example.com) [＠Codex2](https://example.com) [＠Codex2]() [[＠Codex2] 说明](https://example.com) [＠Codex2](<https://example.com/(>) [＠Codex2](https://example.com "(") 和邮箱 foo@Codex1.com foo＠Codex1.com 用户＠审查员.公司 foo@审查员.com 不变；已有 ${existing} 不重复包裹；@all @所有人 ＠all ＠所有人 @总控工程师 ＠总控工程师 不转换；\\[@Codex1\\](https://example.com) [待办 @Codex1，请参考 [说明](https://example.com)](https://other.example) ；＠Codex2 两位说你好，请＠审查员。`,
   ].join("\n");
   const members = [lead, codex1, codex2, reviewer];
   const canonical = canonicalizeAgentGroupMentions(input, members, lead.memberId);
   expect(canonical).toContain("```ts\n@Codex1 @Codex2 ＠Codex1\n```");
   expect(canonical).toContain("`@Codex1` `＠Codex2`");
   expect(canonical).toContain(
-    '[@Codex1](https://example.com) [＠Codex2](https://example.com) [[＠Codex2] 说明](https://example.com) [＠Codex2](<https://example.com/(>) [＠Codex2](https://example.com "(")',
+    '[@Codex1](https://example.com) [＠Codex2](https://example.com) [＠Codex2]() [[＠Codex2] 说明](https://example.com) [＠Codex2](<https://example.com/(>) [＠Codex2](https://example.com "(")',
   );
   expect(canonical).toContain("foo@Codex1.com foo＠Codex1.com 用户＠审查员.公司 foo@审查员.com");
   expect(canonical).toContain(`已有 ${existing} 不重复包裹`);
@@ -106,6 +106,27 @@ it("canonicalizes plain @displayName/@handle in Agent prose into group-member://
     }),
   ).toEqual({
     memberIds: [codex1.memberId, codex2.memberId, reviewer.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+
+  const emptyDestCanonical = canonicalizeAgentGroupMentions(
+    "[＠Codex2]() [＠Codex2]( ) 请 ＠Codex1 跟进",
+    members,
+    lead.memberId,
+  );
+  expect(emptyDestCanonical).toBe(
+    `[＠Codex2]() [＠Codex2]( ) 请 ${formatGroupMemberMentionLink("Codex1", codex1.memberId)} 跟进`,
+  );
+  expect(
+    parseGroupMentions({
+      content: emptyDestCanonical,
+      senderType: "agent",
+      senderMemberId: lead.memberId,
+      members,
+    }),
+  ).toEqual({
+    memberIds: [codex1.memberId],
     mentionAll: false,
     addressed: true,
   });

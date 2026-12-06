@@ -25,7 +25,8 @@ function isEscapedAt(text: string, index: number): boolean {
 function scanInlineLinkCloseParen(text: string, openParenIndex: number): number {
   let j = openParenIndex + 1;
   while (j < text.length && (text[j] === " " || text[j] === "\t")) j += 1;
-  if (j >= text.length || text[j] === "\n" || text[j] === ")") return -1;
+  if (j >= text.length || text[j] === "\n") return -1;
+  if (text[j] === ")") return j;
 
   // 1. Link destination: either `<...>` (angle-bracketed) or bare destination with balanced parens.
   if (text[j] === "<") {
@@ -114,9 +115,9 @@ function findMarkdownLinkRanges(
     }
     if (ch === "]" && !isEscapedAt(text, i) && openBrackets.length > 0) {
       const opener = openBrackets.pop()!;
-      if (!opener.active || i <= opener.index + 1 || text[i + 1] !== "(") continue;
+      if (!opener.active || text[i + 1] !== "(") continue;
       const closeParen = scanInlineLinkCloseParen(text, i + 1);
-      if (closeParen > i + 2) {
+      if (closeParen >= i + 2) {
         ranges.push({
           start: opener.isImage ? opener.index - 1 : opener.index,
           end: closeParen + 1,

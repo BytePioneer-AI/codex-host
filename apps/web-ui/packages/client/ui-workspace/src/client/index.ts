@@ -95,7 +95,11 @@ import {
   type ThreadProjectMoveInjected,
   type ThreadProjectMoveRequest,
 } from "./session-actions/MoveThreadProject.tsx";
-import { createProjectMoveCoordinator, ProjectMoveError } from "./session-actions/project-move.ts";
+import {
+  createProjectMoveCoordinator,
+  ProjectMoveError,
+  sessionHasThreadTreeParent,
+} from "./session-actions/project-move.ts";
 import {
   ManageThreadSectionDialog,
   type ThreadSectionManageInjected,
@@ -389,12 +393,14 @@ export function apply(ctx: Context): void {
   const projectMoveCoordinator = createProjectMoveCoordinator({
     placement: () => workspaces.list.getSnapshot(),
     assign: (sessionId, workspaceId) => workspaces.insertSessionBefore(workspaceId, sessionId),
-    leaveSection: async (sessionId, sectionId) =>
-      workspaces.moveSessionToSection?.(sessionId, null, undefined, sectionId),
+    leaveSection: (sessionId, sectionId) => {
+      if (!workspaces.moveSessionToSection)
+        return Promise.reject(new Error("Section moves are unavailable"));
+      return workspaces.moveSessionToSection(sessionId, null, undefined, sectionId);
+    },
     isBusy: (sessionId) => sectionMoveCoordinator.isMoving(sessionId),
     isTreeChild: (sessionId) =>
-      (sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.threadTreeParent ?? null) !==
-      null,
+      sessionHasThreadTreeParent(sessions.list.getSnapshot().byId[sessionId]?.projectionValues),
   });
   const moveProjectAndReport = async (sessionId: SessionId, workspaceId: WorkspaceId) => {
     const outcome = await projectMoveCoordinator.move(sessionId, workspaceId);
@@ -415,6 +421,7 @@ export function apply(ctx: Context): void {
     hooks: {
       nativeThreads: nativeThreadIds,
       projectWorkspace: workspaces.list,
+      projectSessions: sessions.list,
       movingProjectSessions: projectMoveCoordinator.movingSessionIds,
     },
     requestMove: (request) => threadProjectMove.set(request),

@@ -21,6 +21,16 @@ export interface ProjectPlacement {
   readonly threadSections?: readonly WorkspaceThreadSection[];
 }
 
+/**
+ * Host-recorded delegation parent, even when that parent row is not loaded.
+ * Display-tree depth is not enough: an orphaned child is shown as a root row.
+ */
+export function sessionHasThreadTreeParent(
+  projectionValues: { readonly threadTreeParent?: string | null } | null | undefined,
+): boolean {
+  return (projectionValues?.threadTreeParent ?? null) !== null;
+}
+
 /** The Codex section listing the Session; it lists its Threads ahead of their project. */
 export function sessionThreadSectionId(
   placement: ProjectPlacement,

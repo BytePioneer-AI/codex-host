@@ -7,6 +7,7 @@ import {
   SelectField,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type {
   WorkspaceId,
   WorkspaceSnapshot,
@@ -20,6 +21,7 @@ import {
   localProjectWorkspaces,
   ProjectMoveError,
   projectMoveTargets,
+  sessionHasThreadTreeParent,
   type ProjectMoveOutcome,
 } from "./project-move.ts";
 
@@ -31,6 +33,7 @@ export interface ThreadProjectMenuInjected {
   hooks: {
     nativeThreads: HostObservable<ReadonlySet<SessionId>>;
     projectWorkspace: HostObservable<WorkspaceSnapshot>;
+    projectSessions: HostObservable<SessionListState>;
     movingProjectSessions: HostObservable<ReadonlySet<SessionId>>;
   };
   requestMove: (request: ThreadProjectMoveRequest) => void;
@@ -39,24 +42,28 @@ export interface ThreadProjectMenuInjected {
 export function MoveThreadProjectMenuItem(props: SessionMenuItemProps<ThreadProjectMenuInjected>) {
   const {
     sessionId,
-    threadTreeChild,
     useMenuOpenState,
     useNativeThreads,
     useProjectWorkspace,
+    useProjectSessions,
     useMovingProjectSessions,
     requestMove,
     t,
   } = props;
   const [, setMenuOpen] = useMenuOpenState();
   const nativeThread = useNativeThreads((threads) => threads.has(sessionId));
-  // A display-tree descendant follows its root's project, as in Codex Desktop.
+  // Same parent check as submit: a delegated child whose parent is not loaded
+  // still has threadTreeParent, even though the row is shown as a root.
+  const treeChild = useProjectSessions((snapshot) =>
+    sessionHasThreadTreeParent(snapshot.byId[sessionId]?.projectionValues),
+  );
   const available = useProjectWorkspace(
     (snapshot) =>
       !snapshot.archivedSessionIds.includes(sessionId) &&
       projectMoveTargets(snapshot, sessionId).size > 0,
   );
   const moving = useMovingProjectSessions((ids) => ids.has(sessionId));
-  if (!nativeThread || threadTreeChild || !available) return null;
+  if (!nativeThread || treeChild || !available) return null;
   return (
     <MenuItemButton
       icon={<IconFolderOpenOutlineRegular />}
@@ -110,7 +117,10 @@ function MoveProjectForm({
   const inFlight = useMovingProjectSessions((ids) => ids.has(sessionId));
   const [choice, setChoice] = useState<WorkspaceId>();
   const [moving, setMoving] = useState(false);
-  const [failed, setFailed] = useState<ProjectMoveError["stage"]>();
+  const [failed, setFailed] = useState<{
+    stage: ProjectMoveError["stage"];
+    message: string;
+  }>();
   const pending = useRef(false);
   const busy = moving || inFlight;
   // A destination that disappears while the dialog is open falls back to no choice.
@@ -127,7 +137,14 @@ function MoveProjectForm({
     try {
       if ((await move(sessionId, target)) !== "skipped") dismiss();
     } catch (error) {
-      setFailed(error instanceof ProjectMoveError ? error.stage : "assign");
+      setFailed(
+        error instanceof ProjectMoveError
+          ? { stage: error.stage, message: error.message }
+          : {
+              stage: "assign",
+              message: error instanceof Error ? error.message : String(error),
+            },
+      );
     } finally {
       pending.current = false;
       setMoving(false);
@@ -165,13 +182,11 @@ function MoveProjectForm({
       />
       {failed && (
         <div className={css.renameError} role="alert">
-          {t(
-            failed === "section"
-              ? "project.sectionLeaveFailed"
-              : failed === "unavailable"
-                ? "project.unavailable"
-                : "project.moveFailed",
-          )}
+          {failed.stage === "unavailable"
+            ? t("project.unavailable")
+            : failed.stage === "section"
+              ? t("project.sectionLeaveFailed", { message: failed.message })
+              : t("project.moveFailed", { message: failed.message })}
         </div>
       )}
     </Modal>

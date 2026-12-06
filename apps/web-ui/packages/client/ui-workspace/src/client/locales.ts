@@ -187,10 +187,10 @@ export const zh = {
   "menu.moveToSection": "移动到分区",
   "menu.moveToProject": "移到项目",
   "project.destination": "目标项目",
-  "project.moveFailed": "无法移到该项目。请刷新后重试。",
+  "project.moveFailed": "无法移到该项目：{message} 请刷新后重试。",
   "toast.projectMoveFailed": "移到项目未完成：{message}",
   "project.unavailable": "这个会话或项目现在不能移动。请刷新后重试。",
-  "project.sectionLeaveFailed": "已加入项目，但会话还留在原分区里。请重试。",
+  "project.sectionLeaveFailed": "已加入项目，但会话还留在原分区里：{message} 请重试。",
   "toast.projectMoveIncomplete": "已加入项目，但会话还留在原分区里：{message}",
   "toast.projectMoveUnknown": "已加入项目，还没确认是否移出原分区。请刷新后查看。",
   "menu.removeFromSection": "移回无分区",
@@ -504,11 +504,11 @@ export const en = {
   "menu.moveToSection": "Move to section",
   "menu.moveToProject": "Move to project",
   "project.destination": "Destination project",
-  "project.moveFailed": "Could not move to that project. Refresh and try again.",
+  "project.moveFailed": "Could not move to that project: {message} Refresh and try again.",
   "toast.projectMoveFailed": "Could not move to project: {message}",
   "project.unavailable": "This session or project can no longer be moved. Refresh and try again.",
   "project.sectionLeaveFailed":
-    "Added to the project, but the session is still in its section. Try again.",
+    "Added to the project, but the session is still in its section: {message} Try again.",
   "toast.projectMoveIncomplete":
     "Added to the project, but the session is still in its section: {message}",
   "toast.projectMoveUnknown":

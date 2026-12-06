@@ -8,6 +8,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   createProjectMoveCoordinator,
   projectMoveTargets,
+  sessionHasThreadTreeParent,
   type ProjectMoveSteps,
 } from "../src/client/session-actions/project-move.ts";
 
@@ -75,6 +76,28 @@ describe("project move", () => {
       createProjectMoveCoordinator(s).move(sid("t"), wid("codex-project:b")),
     ).rejects.toMatchObject({ stage: "section", message: "offline" });
     expectEqual(writes, ["assign t codex-project:b"]);
+  });
+
+  it("treats an unavailable section-move method as a section-stage failure after the project write", async () => {
+    const { writes, steps: s } = steps({
+      leaveSection: async () => {
+        throw new Error("Section moves are unavailable");
+      },
+    });
+    await expect(
+      createProjectMoveCoordinator(s).move(sid("t"), wid("codex-project:b")),
+    ).rejects.toMatchObject({
+      stage: "section",
+      message: "Section moves are unavailable",
+    });
+    expectEqual(writes, ["assign t codex-project:b"]);
+  });
+
+  it("uses the Host parent projection, not display-tree depth, for tree-child eligibility", () => {
+    expect(sessionHasThreadTreeParent({ threadTreeParent: "missing-parent" })).toBe(true);
+    expect(sessionHasThreadTreeParent({ threadTreeParent: null })).toBe(false);
+    expect(sessionHasThreadTreeParent({})).toBe(false);
+    expect(sessionHasThreadTreeParent(undefined)).toBe(false);
   });
 
   it("surfaces an unconfirmed section write instead of claiming success", async () => {

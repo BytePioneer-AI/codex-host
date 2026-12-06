@@ -784,8 +784,8 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   expect(longPrefixMatch![0]).toContain(handoffMention);
   expect(longPrefixMatch![0]).toContain("修复定时器");
 
-  // Under a tight overall fallback budget (~512 B), never replace a head containing a complete self mention
-  // with a truncated excerpt that breaks an escape-heavy link.
+  // Under a tight overall fallback budget (~512-516 B where default floor((B - 5) / 2) = 253 B < 256 B link),
+  // reallocating the excerpt budget keeps the complete escape-heavy tail link instead of breaking it.
   const ampReviewer = groupMember("amprev", {
     displayName: "&".repeat(40),
     lastRosterVersion: 1,
@@ -806,13 +806,22 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
       mentionedMemberIds: [ampReviewer.memberId],
     },
   );
+  // Size the memory payload so the single-message fallback text budget lands strictly in [512, 516] bytes
+  // (where floor((budget - 5) / 2) < 256 bytes, exercising the expanded excerpt budget path).
   const tightPacked = packGroupContextWithImages(tightRoom, ampReviewer, [tightMsg], {
-    memory: { version: 2, content: "M".repeat(15_200) },
+    memory: { version: 2, content: "M".repeat(15_217) },
     includeMemory: true,
   });
   expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
     GROUP_CONTEXT_MAX_BYTES,
   );
   const escapedHeavyLink = heavyLink.replaceAll("&", "&amp;");
-  expect(tightPacked.context).toContain(escapedHeavyLink);
+  const tightMsgMatch = tightPacked.context.match(/<msg seq="18"[^>]*>([\s\S]*?)<\/msg>\n/u);
+  expect(tightMsgMatch).not.toBeNull();
+  const tightBody = tightMsgMatch![1]!.split("\n… [truncated;")[0]!;
+  // Body budget is 513 B (< 517 B so default floor((B - 5) / 2) = 254 B < 256 B link),
+  // and head stops cleanly before an "&amp;" entity boundary (~509 B emitted).
+  expect(Buffer.byteLength(tightBody, "utf8")).toBeGreaterThanOrEqual(505);
+  expect(Buffer.byteLength(tightBody, "utf8")).toBeLessThan(517);
+  expect(tightPacked.context).toContain(`\n…\n${escapedHeavyLink}`);
 });

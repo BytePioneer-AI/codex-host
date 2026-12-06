@@ -14,15 +14,52 @@ function isAsciiWordChar(char: string | undefined): boolean {
   return char !== undefined && /[A-Za-z0-9_/-]/u.test(char);
 }
 
-const MARKDOWN_LINK_PATTERN = /\[[^[\]\n]+\]\([^)\n]+\)/gu;
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
 
 function findMarkdownLinkRanges(
   text: string,
 ): Array<{ readonly start: number; readonly end: number }> {
   const ranges: Array<{ readonly start: number; readonly end: number }> = [];
-  for (const match of text.matchAll(MARKDOWN_LINK_PATTERN)) {
-    const start = match.index ?? 0;
-    ranges.push({ start, end: start + match[0].length });
+  const openBrackets: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\n") {
+      openBrackets.length = 0;
+      continue;
+    }
+    if (ch === "[" && !isEscapedAt(text, i)) {
+      openBrackets.push(i);
+      continue;
+    }
+    if (ch === "]" && !isEscapedAt(text, i) && openBrackets.length > 0) {
+      const start = openBrackets.pop()!;
+      if (i <= start + 1 || text[i + 1] !== "(") continue;
+      let depth = 1;
+      let closeParen = -1;
+      for (let j = i + 2; j < text.length; j++) {
+        const inner = text[j];
+        if (inner === "\n") break;
+        if (inner === "(" && !isEscapedAt(text, j)) {
+          depth += 1;
+        } else if (inner === ")" && !isEscapedAt(text, j)) {
+          depth -= 1;
+          if (depth === 0) {
+            closeParen = j;
+            break;
+          }
+        }
+      }
+      if (closeParen > i + 2) {
+        ranges.push({ start, end: closeParen + 1 });
+        i = closeParen;
+      }
+    }
   }
   return ranges;
 }

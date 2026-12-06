@@ -1641,6 +1641,7 @@ export class AppServerHost {
       : undefined;
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      environment: this.#options.environment ?? process.env,
       allocateDefaultCwd: (prompt) =>
         allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),

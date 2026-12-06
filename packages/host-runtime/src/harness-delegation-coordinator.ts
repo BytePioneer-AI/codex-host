@@ -351,7 +351,12 @@ export class HarnessDelegationCoordinator {
     };
     if (input.worktree !== undefined || input.base !== undefined) {
       return startWithDelegationWorktree(
-        { cwd: input.cwd, branch: input.worktree, base: input.base },
+        {
+          cwd: input.cwd,
+          branch: input.worktree,
+          base: input.base,
+          environment: this.#environment,
+        },
         (cwd) => this.#startResolved({ ...resolved, ...(cwd ? { cwd } : {}) }, role),
       );
     }

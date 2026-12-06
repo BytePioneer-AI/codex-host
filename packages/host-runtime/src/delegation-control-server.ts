@@ -255,7 +255,12 @@ function sendToMailbox(
 
 /** The delegation routes shared by the Host control server and the external client listener. */
 export async function routeDelegationRequest(
-  handlers: { api: DelegationControlApi; watchApi?: DelegationWatchApi; inventory?: HostInventory },
+  handlers: {
+    api: DelegationControlApi;
+    watchApi?: DelegationWatchApi;
+    inventory?: HostInventory;
+    environment?: NodeJS.ProcessEnv;
+  },
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
@@ -326,6 +331,7 @@ export async function routeDelegationRequest(
           cwd: start.cwd as string | undefined,
           branch: worktree as string | undefined,
           base: base as string | undefined,
+          environment: handlers.environment,
         },
         (cwd) => dispatch({ ...start, ...(cwd !== undefined ? { cwd } : {}) }),
       );
@@ -441,6 +447,7 @@ export async function startDelegationControlServer(input: {
   api: DelegationControlApi;
   watchApi?: DelegationWatchApi;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
     void (async () => {

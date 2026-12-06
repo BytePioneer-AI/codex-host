@@ -695,7 +695,7 @@ export class GroupRoomHost {
     }
     const [inspection, autoInitGitSupported] = await Promise.all([
       inspectGitWorkingTree(cwd, { ceilingDirectory }),
-      canAutoInitGitDirectory(cwd, { ceilingDirectory }),
+      canAutoInitGitDirectory(cwd, { ceilingDirectory, environment: this.options.environment }),
     ]);
     return {
       isGitRepo: inspection.isGitRepo,

@@ -12,10 +12,12 @@ import {
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
 } from "../src/delegation-types.js";
+import { delegationWorktreeTarget, managedWorktreesRoot } from "../src/delegation-worktree.js";
 
 const execFileAsync = promisify(execFile);
 let temporary: string;
 let repository: string;
+let worktreeEnv: NodeJS.ProcessEnv;
 
 async function git(...args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", repository, ...args]);
@@ -46,6 +48,7 @@ async function invoke(options: string[], responseStatus = 200) {
   const code = await runDelegationCli({
     arguments: ["delegate", "start", "--harness", "pi", "--task", "test", ...options],
     environment: {
+      ...worktreeEnv,
       [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
       [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
     },
@@ -63,12 +66,13 @@ async function invoke(options: string[], responseStatus = 200) {
   };
 }
 
-function worktreePath(branch: string): string {
-  return path.join(temporary, "repository.worktrees", branch);
+async function worktreePath(branch: string, repo = repository): Promise<string> {
+  return (await delegationWorktreeTarget(repo, branch, worktreeEnv)).path;
 }
 
 beforeEach(async () => {
   temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), "delegation-worktree-")));
+  worktreeEnv = { CODEXHOST_DATA_DIR: path.join(temporary, "codexhost-data") };
   repository = path.join(temporary, "repository");
   await mkdir(repository);
   await git("init", "-b", "main");
@@ -100,10 +104,12 @@ describe("delegate start --worktree", () => {
         "--format",
         format,
       ]);
-      const expected = worktreePath("feature-review");
+      const expected = await worktreePath("feature-review");
       expect({ code, error }).toEqual({ code: 0, error: undefined });
       expect(result.worktree).toEqual({ path: expected, branch: "feature/review", base });
       expect(result.cwd).toBe(expected);
+      expect(expected.startsWith(`${managedWorktreesRoot(worktreeEnv)}${path.sep}`)).toBe(true);
+      await expect(readFile(path.join(temporary, "repository.worktrees"))).rejects.toThrow();
       expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
         harnessId: "pi",
         task: "test",
@@ -139,11 +145,12 @@ describe("delegate start --worktree", () => {
     const { code, result } = await invoke(["--worktree", "detached-child"]);
     expect(code).toBe(0);
     expect(result.worktree.base).toBe(base);
-    expect(result.cwd).toBe(worktreePath("detached-child"));
+    expect(result.cwd).toBe(await worktreePath("detached-child"));
   });
 
   it("uses the main repository location and linked source checkout's HEAD", async () => {
-    const source = worktreePath("source");
+    const source = await worktreePath("source");
+    await mkdir(path.dirname(source), { recursive: true });
     await git("worktree", "add", "-b", "source", source);
     await writeFile(path.join(source, "tracked.txt"), "linked commit\n");
     await git("-C", source, "commit", "-am", "linked");
@@ -157,10 +164,52 @@ describe("delegate start --worktree", () => {
     ]);
     expect(code).toBe(0);
     expect(result.worktree).toEqual({
-      path: worktreePath("linked-child"),
+      path: await worktreePath("linked-child"),
       branch: "linked-child",
       base,
     });
+  });
+
+  it("isolates distinct repositories sharing the same basename under separate managed buckets", async () => {
+    const repoA = path.join(temporary, "team-a", "app");
+    const repoB = path.join(temporary, "team-b", "app");
+    for (const dir of [repoA, repoB]) {
+      await mkdir(dir, { recursive: true });
+      await execFileAsync("git", ["-C", dir, "init", "-b", "main"]);
+      await execFileAsync("git", ["-C", dir, "config", "user.name", "Worktree Test"]);
+      await execFileAsync("git", ["-C", dir, "config", "user.email", "worktree@example.invalid"]);
+      await execFileAsync("git", ["-C", dir, "config", "commit.gpgsign", "false"]);
+      await writeFile(path.join(dir, "tracked.txt"), `${dir}\n`);
+      await execFileAsync("git", ["-C", dir, "add", "."]);
+      await execFileAsync("git", ["-C", dir, "commit", "-m", "init"]);
+    }
+    const resA = await invoke(["--cwd", repoA, "--worktree", "shared-branch"]);
+    const resB = await invoke(["--cwd", repoB, "--worktree", "shared-branch"]);
+    expect(resA.code).toBe(0);
+    expect(resB.code).toBe(0);
+    expect(resA.result.worktree.path).toBe(await worktreePath("shared-branch", repoA));
+    expect(resB.result.worktree.path).toBe(await worktreePath("shared-branch", repoB));
+    expect(resA.result.worktree.path).not.toBe(resB.result.worktree.path);
+  });
+
+  it("rejects creating a nested worktree from a polluted *.worktrees container", async () => {
+    const container = path.join(temporary, "repository.worktrees");
+    await mkdir(container, { recursive: true });
+    await execFileAsync("git", ["-C", container, "init", "-b", "main"]);
+    await execFileAsync("git", ["-C", container, "config", "user.name", "Worktree Test"]);
+    await execFileAsync("git", [
+      "-C",
+      container,
+      "config",
+      "user.email",
+      "worktree@example.invalid",
+    ]);
+    await execFileAsync("git", ["-C", container, "config", "commit.gpgsign", "false"]);
+    await execFileAsync("git", ["-C", container, "commit", "--allow-empty", "-m", "polluted"]);
+    const { code, error, fetchImpl } = await invoke(["--cwd", container, "--worktree", "nested"]);
+    expect(code).toBe(1);
+    expect(error.message).toContain("worktree container directory");
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("rejects an existing branch without overwriting it", async () => {
@@ -175,13 +224,14 @@ describe("delegate start --worktree", () => {
     expect(code).toBe(1);
     expect(error.message).toContain("branch already exists");
     expect(await git("rev-parse", "existing")).toBe(base);
-    await expect(readFile(path.join(worktreePath("existing"), ".git"))).rejects.toThrow();
+    await expect(readFile(path.join(await worktreePath("existing"), ".git"))).rejects.toThrow();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("rejects an existing sanitized directory without touching its contents", async () => {
-    await mkdir(worktreePath("feature-review"), { recursive: true });
-    const marker = path.join(worktreePath("feature-review"), "keep.txt");
+    const existingTarget = await worktreePath("feature-review");
+    await mkdir(existingTarget, { recursive: true });
+    const marker = path.join(existingTarget, "keep.txt");
     await writeFile(marker, "keep");
     const { code, error, fetchImpl } = await invoke([
       "--cwd",
@@ -221,7 +271,8 @@ describe("delegate start --worktree", () => {
   );
 
   it.each(["rebase-merge", "rebase-apply"])("rejects %s in a linked checkout", async (state) => {
-    const source = worktreePath("source");
+    const source = await worktreePath("source");
+    await mkdir(path.dirname(source), { recursive: true });
     await git("worktree", "add", "-b", "source", source);
     const statePath = await git(
       "-C",
@@ -303,16 +354,17 @@ describe("delegate start --worktree", () => {
         ["--cwd", repository, "--worktree", "child"],
         responseStatus,
       );
+      const expectedChild = await worktreePath("child");
       expect(code).toBe(1);
       expect(result).toBeUndefined();
       expect(error.code).toBe(errorCode);
       expect(error.details.worktreeRetained).toBe(true);
       expect(error.details.worktree).toEqual({
-        path: worktreePath("child"),
+        path: expectedChild,
         branch: "child",
         base: await git("rev-parse", "HEAD"),
       });
-      expect(error.message).toContain(worktreePath("child"));
+      expect(error.message).toContain(expectedChild);
     },
   );
 
@@ -323,7 +375,7 @@ describe("delegate start --worktree", () => {
     expect(error.code).toBe("INVALID_ARGUMENT");
     expect(error.message).toContain("Cannot create worktree branch 'topic'");
     expect(error.details?.worktreeRetained).not.toBe(true);
-    await expect(mkdir(worktreePath("topic"))).resolves.toBeUndefined();
+    await expect(mkdir(await worktreePath("topic"))).resolves.toBeUndefined();
     expect(await git("branch", "--list", "topic")).toBe("");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -344,7 +396,7 @@ describe("delegate start --worktree", () => {
     expect(code).toBe(1);
     expect(error.details.worktreeRetained).toBe(true);
     expect(error.details.worktree).toEqual({
-      path: worktreePath("checkout-fails"),
+      path: await worktreePath("checkout-fails"),
       branch: "checkout-fails",
       base,
     });
@@ -364,7 +416,7 @@ describe("delegate start --worktree", () => {
     const { code } = await invoke(["--cwd", repository, "--worktree", "no-hooks"]);
     expect(code).toBe(0);
     await expect(
-      readFile(path.join(worktreePath("no-hooks"), "post-checkout-ran")),
+      readFile(path.join(await worktreePath("no-hooks"), "post-checkout-ran")),
     ).rejects.toThrow();
   });
 

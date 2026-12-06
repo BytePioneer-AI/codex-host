@@ -181,6 +181,7 @@ export function externalClientRouter(handlers: {
   watchApi?: DelegationWatchApi;
   events?: ClientEventLog;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): ExternalClientRouter {
   return async (call, route, body) => {
     if (call.scope !== "dispatch" && !READ_ROUTES.has(route))

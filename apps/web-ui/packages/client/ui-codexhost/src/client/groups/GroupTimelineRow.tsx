@@ -403,7 +403,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           />
         </div>
         <div className={css.agentFooter}>
-          <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom">
+          <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom" portal>
             <button
               type="button"
               className={css.msgActionBtn}

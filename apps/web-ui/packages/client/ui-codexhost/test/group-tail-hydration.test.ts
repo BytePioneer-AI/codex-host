@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import type { GroupMessage } from "@codexhost/shared-contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { GroupTimeline } from "../src/client/groups/GroupTimeline.tsx";
+import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
+import { GroupStore } from "../src/client/groups/store.ts";
 import {
   computeGroupInitialWindow,
   computeGroupTailStartIndex,
@@ -169,6 +173,156 @@ describe("useGroupTailHydration", () => {
       expect(beforePrependCount).toBe(1);
       expect(host.querySelectorAll("[data-seq]").length).toBe(80);
     } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("reports non-tail restore to parent on mount and does not jump to bottom when hydrating an existing trailing user message", async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      rafQueue.delete(id);
+    };
+
+    const room: GroupRoom = {
+      roomId: "room-1",
+      title: "Perf Room",
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      lastSeq: 100,
+      members: [
+        {
+          memberId: "m-1",
+          threadId: "thread-m-1",
+          handle: "agent",
+          displayName: "Agent",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 100,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    };
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.activeRoomId = room.roomId;
+      draft.listStatus = "ready";
+    });
+    store.saveScrollState(room.roomId, {
+      scrollTop: 500,
+      followingTail: false,
+      anchorSeq: 50,
+      anchorOffsetTop: 20,
+    });
+
+    const t = ((key: GroupsLocaleKey) =>
+      groupsEn[key] ?? String(key)) as TranslateNS<"codexhostGroups">;
+
+    // Build seq 1..100 where the existing trailing message (seq 100) is a user message.
+    const cachedMessages = makeMessages(100);
+    cachedMessages[99] = {
+      ...cachedMessages[99]!,
+      senderType: "user",
+      senderMemberId: undefined,
+      senderName: undefined,
+      content: "Earlier user message at seq 100",
+    };
+
+    const onFollowingTailChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const renderTimeline = (msgs: readonly GroupMessage[]) =>
+      createElement(GroupTimeline, {
+        room,
+        messages: msgs,
+        hasMore: false,
+        loadingOlder: false,
+        harnessLabelOf: (id) => id,
+        groupStore: store,
+        onLoadEarlier: () => {},
+        onJumpThread: () => {},
+        onReply: () => {},
+        onFollowingTailChange,
+        t,
+      });
+
+    try {
+      await act(async () => {
+        root.render(renderTimeline(cachedMessages));
+      });
+      // Initial non-tail restore must report `false` to parent immediately.
+      expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+      onFollowingTailChange.mockClear();
+
+      const scroller = host.querySelector<HTMLDivElement>("[data-group-timeline-scroll]")!;
+      Object.defineProperty(scroller, "scrollHeight", { value: 4000, configurable: true });
+      Object.defineProperty(scroller, "clientHeight", { value: 500, configurable: true });
+      scroller.scrollTop = 500;
+
+      // Drain every rAF hydration batch so existing user message seq=100 mounts at the tail.
+      let guard = 0;
+      while (rafQueue.size > 0 && guard < 30) {
+        guard += 1;
+        const [id, cb] = [...rafQueue.entries()][0]!;
+        rafQueue.delete(id);
+        await act(async () => {
+          cb(guard * 16);
+        });
+      }
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(100);
+      expect(scroller.scrollTop).toBe(500);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
+
+      // Appending a genuinely new user message (seq=101) should scroll to bottom and resume tail follow.
+      const withNewUser: GroupMessage[] = [
+        ...cachedMessages,
+        {
+          roomId: "room-1",
+          seq: 101,
+          messageId: "msg-101",
+          senderType: "user",
+          content: "Fresh user message",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:00.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(renderTimeline(withNewUser));
+      });
+      expect(scroller.scrollTop).toBe(4000);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(onFollowingTailChange).toHaveBeenCalledWith(true);
+    } finally {
+      store.dispose();
       await act(async () => {
         root.unmount();
       });

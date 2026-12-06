@@ -152,7 +152,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   const stickToBottomRef = useRef(!hasSavedNonTailScroll);
   const pendingLiveScrollRef = useRef(false);
-  const reportedFollowingTailRef = useRef(!hasSavedNonTailScroll);
+  const reportedFollowingTailRef = useRef<boolean | null>(null);
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
 
@@ -222,7 +222,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
   const closePreviewImage = useCallback(() => setPreviewImage(null), []);
   const lastFirstSeqRef = useRef<number>(visibleMessages[0]?.seq ?? 0);
-  const lastSeqRef = useRef<number>(visibleMessages[visibleMessages.length - 1]?.seq ?? 0);
+  const lastFullSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
   const imageLabels = useMemo(
@@ -485,13 +485,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     const el = scrollRef.current;
     if (!el) return;
     const firstSeq = visibleMessages[0]?.seq ?? 0;
-    const latestMessage = visibleMessages[visibleMessages.length - 1];
-    const latestSeq = latestMessage?.seq ?? 0;
+    const fullLatestMessage = messages[messages.length - 1];
+    const fullLatestSeq = fullLatestMessage?.seq ?? 0;
 
     if (hydratedRoomRef.current !== room.roomId) {
       if (visibleMessages.length === 0) {
         lastFirstSeqRef.current = 0;
-        lastSeqRef.current = 0;
+        lastFullSeqRef.current = fullLatestSeq;
         headAnchorRef.current = null;
         syncFollowingTailAttr(stickToBottomRef.current);
         if (pendingLiveScrollRef.current) {
@@ -504,6 +504,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
       hydratedRoomRef.current = room.roomId;
       pendingLiveScrollRef.current = false;
+      reportedFollowingTailRef.current = null;
       const saved = groupStore.getScrollState(room.roomId);
       if (saved !== undefined && !saved.followingTail) {
         let restoredByAnchor = false;
@@ -536,17 +537,19 @@ export const GroupTimeline = memo(function GroupTimeline({
         reportFollowingTail(true);
       }
       lastFirstSeqRef.current = firstSeq;
-      lastSeqRef.current = latestSeq;
+      lastFullSeqRef.current = fullLatestSeq;
       headAnchorRef.current = null;
       return;
     }
 
     const prependedOlder =
       firstSeq > 0 && lastFirstSeqRef.current > 0 && firstSeq < lastFirstSeqRef.current;
-    const appendedNew = latestSeq > lastSeqRef.current;
+    const appendedNew = fullLatestSeq > lastFullSeqRef.current;
+    const appendedUserAtTail =
+      appendedNew && fullLatestMessage?.senderType === "user" && tailEndIndexRef.current === null;
 
     if (prependedOlder) {
-      if (stickToBottomRef.current || (appendedNew && latestMessage?.senderType === "user")) {
+      if (stickToBottomRef.current || appendedUserAtTail) {
         el.scrollTop = el.scrollHeight;
         lastScrollTopRef.current = el.scrollTop;
         stickToBottomRef.current = true;
@@ -575,7 +578,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     } else if (
       appendedNew &&
       tailEndIndexRef.current === null &&
-      (stickToBottomRef.current || latestMessage?.senderType === "user")
+      (stickToBottomRef.current || fullLatestMessage?.senderType === "user")
     ) {
       el.scrollTop = el.scrollHeight;
       lastScrollTopRef.current = el.scrollTop;
@@ -592,8 +595,23 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
 
     lastFirstSeqRef.current = firstSeq;
-    lastSeqRef.current = latestSeq;
-  }, [room.roomId, visibleMessages, groupStore, reportFollowingTail, syncFollowingTailAttr]);
+    // Defer advancing lastFullSeqRef only if a brand-new user message arrived while the tail slice
+    // is not yet mounted, so once the tail hydrates it still scrolls down to that new user message.
+    if (!(
+      appendedNew &&
+      fullLatestMessage?.senderType === "user" &&
+      tailEndIndexRef.current !== null
+    )) {
+      lastFullSeqRef.current = fullLatestSeq;
+    }
+  }, [
+    room.roomId,
+    messages,
+    visibleMessages,
+    groupStore,
+    reportFollowingTail,
+    syncFollowingTailAttr,
+  ]);
 
   const flushTailHydrationForUpwardRead = useCallback((): boolean => {
     if (!tailHydratingRef.current) return false;

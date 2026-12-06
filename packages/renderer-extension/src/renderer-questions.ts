@@ -20,6 +20,7 @@ export interface QuestionContext {
     sendRequest(method: string, params: unknown, options?: RendererRequestOptions): unknown;
   };
   active?: boolean;
+  isThreadRunning?: () => boolean | Promise<boolean>;
 }
 function same(a: QuestionContext | null, b: QuestionContext | null): boolean {
   return (
@@ -39,6 +40,8 @@ export function installRendererQuestions(
   let inFlight = false;
   let pendingRefresh = false;
   let revision = 0;
+  let runningProbeSeq = 0;
+  let threadRunning = false;
   let context: QuestionContext | null = null;
   let card: ReturnType<typeof createQuestionCard> | null = null;
   let cardKey: string | null = null;
@@ -58,7 +61,10 @@ export function installRendererQuestions(
     cardKey = null;
   };
   const pollDelayMs = (): number =>
-    card !== null || context?.active === true || Date.now() - lastActivityAt < ACTIVITY_WINDOW_MS
+    card !== null ||
+    context?.active === true ||
+    threadRunning ||
+    Date.now() - lastActivityAt < ACTIVITY_WINDOW_MS
       ? ACTIVE_POLL_MS
       : IDLE_POLL_MS;
   const clearPollTimer = (): void => {
@@ -85,17 +91,64 @@ export function installRendererQuestions(
   const markActive = (): void => {
     lastActivityAt = Date.now();
   };
-  const refresh = async () => {
-    if (disposed) return;
-    const next = readContext();
+  const applyThreadRunning = (
+    running: boolean,
+    probeSeq: number,
+    expectedRevision: number,
+    owner: QuestionContext,
+  ): void => {
+    if (
+      disposed ||
+      probeSeq !== runningProbeSeq ||
+      revision !== expectedRevision ||
+      !same(owner, context)
+    )
+      return;
+    if (threadRunning === running) return;
+    threadRunning = running;
+    if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
+  };
+  const probeThreadRunning = (owner: QuestionContext, expectedRevision: number): void => {
+    const probeSeq = ++runningProbeSeq;
+    if (!owner.isThreadRunning) {
+      applyThreadRunning(false, probeSeq, expectedRevision, owner);
+      return;
+    }
+    try {
+      const result = owner.isThreadRunning();
+      if (typeof result === "boolean") {
+        applyThreadRunning(result, probeSeq, expectedRevision, owner);
+      } else {
+        void Promise.resolve(result).then(
+          (running) => applyThreadRunning(running === true, probeSeq, expectedRevision, owner),
+          () => applyThreadRunning(false, probeSeq, expectedRevision, owner),
+        );
+      }
+    } catch {
+      applyThreadRunning(false, probeSeq, expectedRevision, owner);
+    }
+  };
+  const syncContext = (next: QuestionContext | null): boolean => {
     if (!same(context, next)) {
       clear();
       context = next;
+      threadRunning = false;
+      runningProbeSeq++;
       revision++;
       markActive();
-    } else if (next) {
-      context = next;
+      return true;
     }
+    if (next) {
+      const becameActive =
+        Boolean(context?.active) !== Boolean(next.active) && next.active === true;
+      context = next;
+      if (becameActive) markActive();
+    }
+    return false;
+  };
+  const refresh = async () => {
+    if (disposed) return;
+    syncContext(readContext());
     const current = context;
     if (!current || inFlight || unsupported.has(current.route)) {
       if (!disposed && scheduledDelayMs !== pollDelayMs()) schedulePoll();
@@ -103,6 +156,7 @@ export function installRendererQuestions(
     }
     const startedRevision = revision;
     inFlight = true;
+    probeThreadRunning(current, startedRevision);
     try {
       const raw = await current.route.sendRequest(
         THREAD_QUESTIONS_LIST_METHOD,
@@ -163,7 +217,11 @@ export function installRendererQuestions(
       inFlight = false;
       if (!disposed && pendingRefresh) {
         pendingRefresh = false;
-        void refresh();
+        if (window.document?.visibilityState !== "hidden") {
+          void refresh();
+        } else if (scheduledDelayMs !== pollDelayMs()) {
+          schedulePoll();
+        }
       } else if (!disposed && scheduledDelayMs !== pollDelayMs()) {
         schedulePoll();
       }
@@ -185,13 +243,16 @@ export function installRendererQuestions(
     window.addEventListener("focus", onVisibilityOrFocus);
   }
   schedulePoll();
-  void refresh();
+  if (window.document?.visibilityState !== "hidden") {
+    void refresh();
+  }
   return {
     refresh,
     notifyActivity() {
       if (disposed) return;
       markActive();
       schedulePoll();
+      if (window.document?.visibilityState === "hidden") return;
       if (inFlight) {
         pendingRefresh = true;
         return;
@@ -199,25 +260,36 @@ export function installRendererQuestions(
       void refresh();
     },
     refreshContext() {
+      if (disposed) return;
       // Streaming DOM mutations must not turn the background poll into a request per token.
       const next = readContext();
-      if (!same(context, next) || (card && !card.root.isConnected)) {
+      const changed = syncContext(next);
+      const disconnected = card !== null && !card.root.isConnected;
+      if (changed || disconnected) {
+        if (disconnected) clear();
+        if (!context || unsupported.has(context.route)) {
+          if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
+          return;
+        }
+        if (window.document?.visibilityState === "hidden") {
+          if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
+          return;
+        }
         if (inFlight) {
           pendingRefresh = true;
+          if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
           return;
         }
         void refresh();
         return;
       }
-      if (next && Boolean(context?.active) !== Boolean(next.active)) {
-        context = next;
-        if (next.active) markActive();
-        if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
-      }
+      if (scheduledDelayMs !== pollDelayMs()) schedulePoll();
     },
     dispose() {
       disposed = true;
       pendingRefresh = false;
+      threadRunning = false;
+      runningProbeSeq++;
       clearPollTimer();
       if (typeof doc?.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityOrFocus);

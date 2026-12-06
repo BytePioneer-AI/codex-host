@@ -4,6 +4,10 @@ import {
 } from "./renderer-harness-preferences.js";
 import { createRemoteConnectionsControl } from "./remote-connections-control.js";
 import { installRendererQuestions } from "./renderer-questions.js";
+import {
+  readNativeManagerThreadRunning,
+  readRendererThreadRunning,
+} from "./renderer-thread-running.js";
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
@@ -4296,7 +4300,11 @@ export function installRendererBindingProbe(
           threadId,
           composer: mounted.composer,
           route: route.manager,
-          ...(controller.isSubmissionPending(mounted.composer) ? { active: true } : {}),
+          ...(controller.isSubmissionPending(mounted.composer) ||
+          readNativeManagerThreadRunning(route.manager, threadId) === true
+            ? { active: true }
+            : {}),
+          isThreadRunning: () => readRendererThreadRunning(window, route.manager, hostId, threadId),
         }
       : null;
   });

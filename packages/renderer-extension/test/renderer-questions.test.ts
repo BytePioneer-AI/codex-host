@@ -3,6 +3,10 @@ import { JSDOM } from "jsdom";
 import type { ThreadQuestion } from "@codexhost/shared-contracts";
 import { THREAD_QUESTIONS_LIST_METHOD } from "@codexhost/shared-contracts";
 import { installRendererQuestions, type QuestionContext } from "../src/renderer-questions.js";
+import {
+  readNativeManagerThreadRunning,
+  readRendererThreadRunning,
+} from "../src/renderer-thread-running.js";
 
 function createTestEnvironment(initialVisibility: DocumentVisibilityState = "visible") {
   const dom = new JSDOM("<!doctype html><html><body><div id='composer'></div></body></html>");
@@ -36,14 +40,15 @@ function makeContext(
   composer: Element,
   threadId: string,
   sendRequest: ReturnType<typeof vi.fn>,
-  active?: boolean,
+  options?: Pick<QuestionContext, "active" | "isThreadRunning">,
 ): QuestionContext {
   return {
     hostId: "local",
     threadId,
     composer,
     route: { sendRequest },
-    ...(active !== undefined ? { active } : {}),
+    ...(options?.active !== undefined ? { active: options.active } : {}),
+    ...(options?.isThreadRunning !== undefined ? { isThreadRunning: options.isThreadRunning } : {}),
   };
 }
 
@@ -159,6 +164,176 @@ describe("installRendererQuestions", () => {
     second.resolve({ questions: [] });
     await vi.advanceTimersByTimeAsync(0);
     expect(sendRequest).toHaveBeenCalledTimes(3);
+  });
+
+  it("defers a queued pending refresh if the window becomes hidden before the in-flight request completes", async () => {
+    vi.useFakeTimers();
+    const { win, composer, setVisibility, focus } = createTestEnvironment("visible");
+    const first = Promise.withResolvers<{ questions: ThreadQuestion[] }>();
+    const sendRequest = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ questions: [] });
+    const current = makeContext(composer, "thread-1", sendRequest);
+
+    const control = installRendererQuestions(win, () => current);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    // Queue a wake refresh while request #1 is in flight, then hide the window before #1 settles.
+    focus();
+    setVisibility("hidden", false);
+    first.resolve({ questions: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    // Becoming visible again triggers the deferred refresh immediately.
+    setVisibility("visible", true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+
+    control.dispose();
+  });
+
+  it("immediately clears a stale card on thread switch during an in-flight request and refreshes the new thread", async () => {
+    vi.useFakeTimers();
+    const { win, composer } = createTestEnvironment("visible");
+    const inFlightA = Promise.withResolvers<{ questions: ThreadQuestion[] }>();
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ questions: [sampleQuestion("q-a")] })
+      .mockReturnValueOnce(inFlightA.promise)
+      .mockResolvedValueOnce({ questions: [sampleQuestion("q-b")] });
+    let current = makeContext(composer, "thread-a", sendRequest);
+
+    const control = installRendererQuestions(win, () => current);
+    await vi.advanceTimersByTimeAsync(0);
+    const cardA = composer.previousElementSibling;
+    expect(cardA?.getAttribute("data-codexhost-question")).toBe("q-a");
+    expect(cardA?.isConnected).toBe(true);
+
+    // Start a second poll for thread-a that remains in flight when the user switches to thread-b.
+    await vi.advanceTimersByTimeAsync(750);
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+
+    current = makeContext(composer, "thread-b", sendRequest);
+    control.refreshContext();
+
+    // Thread-a's card must be invalidated immediately, without waiting for request #2 to settle.
+    expect(cardA?.isConnected).toBe(false);
+    expect(composer.previousElementSibling).toBeNull();
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+
+    // When thread-a's stale response arrives, it must not resurrect q-a; instead thread-b refreshes.
+    inFlightA.resolve({ questions: [sampleQuestion("q-a")] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(3);
+    expect(sendRequest).toHaveBeenLastCalledWith(
+      THREAD_QUESTIONS_LIST_METHOD,
+      { threadId: "thread-b" },
+      { priority: "background", timeoutMs: 5000 },
+    );
+    const cardB = composer.previousElementSibling;
+    expect(cardB?.getAttribute("data-codexhost-question")).toBe("q-b");
+    expect(cardB?.isConnected).toBe(true);
+
+    control.dispose();
+  });
+
+  it("keeps 750ms polling past 15s while a locked thread has an in-progress turn via RPC execution state", async () => {
+    vi.useFakeTimers();
+    const { win, composer } = createTestEnvironment("visible");
+    let executionState: { inProgress: boolean; activeTurnId: string | null } = {
+      inProgress: true,
+      activeTurnId: "turn-running",
+    };
+    let disposedResults = 0;
+    const rpcManager = {
+      getThreadExecutionState: vi.fn((threadId: string) => {
+        expect(threadId).toBe("thread-locked");
+        const result = Promise.resolve(executionState) as Promise<typeof executionState> & {
+          [Symbol.dispose](): void;
+        };
+        result[Symbol.dispose] = () => {
+          disposedResults += 1;
+        };
+        return result;
+      }),
+    };
+    (win as unknown as { __codexhostRpcSteeringV1?: unknown }).__codexhostRpcSteeringV1 = {
+      controller: {
+        forHost: (hostId: string) => (hostId === "local" ? rpcManager : null),
+      },
+    };
+
+    let pendingQuestions: ThreadQuestion[] = [];
+    const sendRequest = vi.fn(async () => ({ questions: pendingQuestions }));
+    const mainProcessRoute = { kind: "main-process-rpc" as const, sendRequest };
+    // Locked thread: context.active is unset (isSubmissionPending is false).
+    const current = makeContext(composer, "thread-locked", sendRequest, {
+      isThreadRunning: () =>
+        readRendererThreadRunning(win, mainProcessRoute, "local", "thread-locked"),
+    });
+
+    const control = installRendererQuestions(win, () => current);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    // Advance past the 15_000ms activity window; running turn must stay on 750ms polling.
+    await vi.advanceTimersByTimeAsync(15_000);
+    const callsAt15s = sendRequest.mock.calls.length;
+    expect(callsAt15s).toBe(21);
+
+    await vi.advanceTimersByTimeAsync(750);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAt15s + 1);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAt15s + 2);
+
+    // A question emitted after >15s of tool execution appears within a single 750ms tick.
+    pendingQuestions = [sampleQuestion("q-late")];
+    await vi.advanceTimersByTimeAsync(750);
+    const mountedCard = composer.previousElementSibling;
+    expect(mountedCard?.getAttribute("data-codexhost-question")).toBe("q-late");
+    expect(mountedCard?.isConnected).toBe(true);
+
+    // Once the question clears and the turn finishes, polling throttles back to 10_000ms.
+    pendingQuestions = [];
+    executionState = { inProgress: false, activeTurnId: null };
+    await vi.advanceTimersByTimeAsync(750);
+    expect(mountedCard?.isConnected).toBe(false);
+    const callsAfterTurnComplete = sendRequest.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAfterTurnComplete);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendRequest).toHaveBeenCalledTimes(callsAfterTurnComplete + 1);
+    expect(disposedResults).toBeGreaterThan(0);
+
+    control.dispose();
+  });
+
+  it("detects in-progress turns on legacy native managers via submissionHost", () => {
+    let activeTurnId: string | null = "turn-1";
+    let pendingStart = false;
+    const manager = {
+      getTurnCoordinator: () => ({
+        options: {
+          submissionHost: {
+            getActiveTurnId: (threadId: string) => (threadId === "thread-1" ? activeTurnId : null),
+            hasPendingTurnStart: (threadId: string) =>
+              threadId === "thread-1" ? pendingStart : false,
+          },
+        },
+      }),
+    };
+
+    expect(readNativeManagerThreadRunning(manager, "thread-1")).toBe(true);
+    expect(readNativeManagerThreadRunning(manager, "other-thread")).toBe(false);
+
+    activeTurnId = null;
+    expect(readNativeManagerThreadRunning(manager, "thread-1")).toBe(false);
+
+    pendingStart = true;
+    expect(readNativeManagerThreadRunning(manager, "thread-1")).toBe(true);
   });
 
   it("polls at 750ms while active or real question card is mounted, and throttles to 10000ms when idle", async () => {

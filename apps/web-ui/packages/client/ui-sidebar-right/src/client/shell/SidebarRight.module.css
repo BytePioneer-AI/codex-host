@@ -76,9 +76,9 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
-  transform: translateX(var(--dsh-rightbar-phone-x));
   visibility: var(--dsh-rightbar-phone-visibility);
   transition: none;
+  will-change: transform;
 }
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */

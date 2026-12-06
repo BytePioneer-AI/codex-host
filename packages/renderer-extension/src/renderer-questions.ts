@@ -37,6 +37,7 @@ export function installRendererQuestions(
 ) {
   let disposed = false;
   let inFlight = false;
+  let pendingRefresh = false;
   let revision = 0;
   let context: QuestionContext | null = null;
   let card: ReturnType<typeof createQuestionCard> | null = null;
@@ -160,11 +161,20 @@ export function installRendererQuestions(
       if (revision === startedRevision && same(current, context)) clear();
     } finally {
       inFlight = false;
-      if (!disposed && scheduledDelayMs !== pollDelayMs()) schedulePoll();
+      if (!disposed && pendingRefresh) {
+        pendingRefresh = false;
+        void refresh();
+      } else if (!disposed && scheduledDelayMs !== pollDelayMs()) {
+        schedulePoll();
+      }
     }
   };
   const onVisibilityOrFocus = (): void => {
     if (disposed || window.document?.visibilityState === "hidden") return;
+    if (inFlight) {
+      pendingRefresh = true;
+      return;
+    }
     void refresh();
   };
   const doc = window.document;
@@ -182,12 +192,20 @@ export function installRendererQuestions(
       if (disposed) return;
       markActive();
       schedulePoll();
+      if (inFlight) {
+        pendingRefresh = true;
+        return;
+      }
       void refresh();
     },
     refreshContext() {
       // Streaming DOM mutations must not turn the background poll into a request per token.
       const next = readContext();
       if (!same(context, next) || (card && !card.root.isConnected)) {
+        if (inFlight) {
+          pendingRefresh = true;
+          return;
+        }
         void refresh();
         return;
       }
@@ -199,6 +217,7 @@ export function installRendererQuestions(
     },
     dispose() {
       disposed = true;
+      pendingRefresh = false;
       clearPollTimer();
       if (typeof doc?.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityOrFocus);

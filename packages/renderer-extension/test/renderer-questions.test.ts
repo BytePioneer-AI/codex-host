@@ -1,79 +1,39 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
 import type { ThreadQuestion } from "@codexhost/shared-contracts";
 import { THREAD_QUESTIONS_LIST_METHOD } from "@codexhost/shared-contracts";
-
-const createdCards = vi.hoisted(
-  () =>
-    [] as Array<{
-      root: { isConnected: boolean; remove: ReturnType<typeof vi.fn> };
-      readAnswers: ReturnType<typeof vi.fn>;
-      dispose: ReturnType<typeof vi.fn>;
-      submit: (answers: Record<string, string[]>, cancelled: boolean) => Promise<void>;
-    }>,
-);
-
-vi.mock("../src/renderer-question-card.js", () => ({
-  createQuestionCard: vi.fn(
-    (
-      _document: Document,
-      _question: ThreadQuestion,
-      submit: (answers: Record<string, string[]>, cancelled: boolean) => Promise<void>,
-    ) => {
-      const card = {
-        root: { isConnected: true, remove: vi.fn() },
-        readAnswers: vi.fn(() => ({})),
-        dispose: vi.fn(() => {
-          card.root.isConnected = false;
-        }),
-        submit,
-      };
-      createdCards.push(card);
-      return card;
-    },
-  ),
-}));
-
 import { installRendererQuestions, type QuestionContext } from "../src/renderer-questions.js";
 
-function createTestWindow(initialVisibility: DocumentVisibilityState = "visible") {
-  const windowEvents = new EventTarget();
-  const documentEvents = new EventTarget();
+function createTestEnvironment(initialVisibility: DocumentVisibilityState = "visible") {
+  const dom = new JSDOM("<!doctype html><html><body><div id='composer'></div></body></html>");
+  const win = dom.window as unknown as Window;
+  const doc = dom.window.document;
+  const composer = doc.getElementById("composer")!;
   let visibilityState = initialVisibility;
-  const composerDocument = {} as Document;
-
-  const doc = {
-    get visibilityState() {
-      return visibilityState;
-    },
-    addEventListener: documentEvents.addEventListener.bind(documentEvents),
-    removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
-    dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents),
-  };
-
-  const win = {
-    document: doc,
-    setTimeout,
-    clearTimeout,
-    addEventListener: windowEvents.addEventListener.bind(windowEvents),
-    removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
-    dispatchEvent: windowEvents.dispatchEvent.bind(windowEvents),
-  } as unknown as Window;
+  Object.defineProperty(doc, "visibilityState", {
+    configurable: true,
+    get: () => visibilityState,
+  });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("HTMLInputElement", dom.window.HTMLInputElement);
 
   return {
+    dom,
     win,
-    composerDocument,
+    doc,
+    composer,
     setVisibility(next: DocumentVisibilityState, dispatch = true) {
       visibilityState = next;
-      if (dispatch) doc.dispatchEvent(new Event("visibilitychange"));
+      if (dispatch) doc.dispatchEvent(new dom.window.Event("visibilitychange"));
     },
     focus() {
-      win.dispatchEvent(new Event("focus"));
+      win.dispatchEvent(new dom.window.Event("focus"));
     },
   };
 }
 
 function makeContext(
-  composerDocument: Document,
+  composer: Element,
   threadId: string,
   sendRequest: ReturnType<typeof vi.fn>,
   active?: boolean,
@@ -81,10 +41,7 @@ function makeContext(
   return {
     hostId: "local",
     threadId,
-    composer: {
-      ownerDocument: composerDocument,
-      before: vi.fn(),
-    } as unknown as Element,
+    composer,
     route: { sendRequest },
     ...(active !== undefined ? { active } : {}),
   };
@@ -112,15 +69,15 @@ function sampleQuestion(interactionId = "q-1"): ThreadQuestion {
 describe("installRendererQuestions", () => {
   afterEach(() => {
     vi.useRealTimers();
-    createdCards.length = 0;
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
   it("checks immediately on mount and on thread switch", async () => {
     vi.useFakeTimers();
-    const { win, composerDocument } = createTestWindow("visible");
+    const { win, composer } = createTestEnvironment("visible");
     const sendRequest = vi.fn(async () => ({ questions: [] }));
-    let current = makeContext(composerDocument, "thread-1", sendRequest);
+    let current = makeContext(composer, "thread-1", sendRequest);
 
     const control = installRendererQuestions(win, () => current);
     await Promise.resolve();
@@ -131,8 +88,7 @@ describe("installRendererQuestions", () => {
       { priority: "background", timeoutMs: 5000 },
     );
 
-    // Switch thread and trigger refreshContext
-    current = makeContext(composerDocument, "thread-2", sendRequest);
+    current = makeContext(composer, "thread-2", sendRequest);
     control.refreshContext();
     await Promise.resolve();
     expect(sendRequest).toHaveBeenCalledTimes(2);
@@ -147,9 +103,9 @@ describe("installRendererQuestions", () => {
 
   it("skips timer polls while hidden and refreshes immediately when becoming visible", async () => {
     vi.useFakeTimers();
-    const { win, composerDocument, setVisibility } = createTestWindow("visible");
+    const { win, composer, setVisibility } = createTestEnvironment("visible");
     const sendRequest = vi.fn(async () => ({ questions: [] }));
-    const current = makeContext(composerDocument, "thread-1", sendRequest);
+    const current = makeContext(composer, "thread-1", sendRequest);
 
     const control = installRendererQuestions(win, () => current);
     await Promise.resolve();
@@ -159,12 +115,10 @@ describe("installRendererQuestions", () => {
     await vi.advanceTimersByTimeAsync(25_000);
     expect(sendRequest).toHaveBeenCalledTimes(1);
 
-    // Returning to visible immediately triggers a refresh
     setVisibility("visible", true);
     await Promise.resolve();
     expect(sendRequest).toHaveBeenCalledTimes(2);
 
-    // After dispose, visibilitychange/focus listeners no longer trigger refreshes
     control.dispose();
     setVisibility("hidden", false);
     setVisibility("visible", true);
@@ -172,12 +126,47 @@ describe("installRendererQuestions", () => {
     expect(sendRequest).toHaveBeenCalledTimes(2);
   });
 
-  it("polls at 750ms while active or question card open, and throttles to 10000ms when idle", async () => {
+  it("coalesces visibility/focus refreshes arriving during an in-flight request and skips them after dispose", async () => {
     vi.useFakeTimers();
-    const { win, composerDocument } = createTestWindow("visible");
+    const { win, composer, setVisibility, focus } = createTestEnvironment("visible");
+    const first = Promise.withResolvers<{ questions: ThreadQuestion[] }>();
+    const sendRequest = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ questions: [] });
+    const current = makeContext(composer, "thread-1", sendRequest);
+
+    const control = installRendererQuestions(win, () => current);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    // Multiple wake events while request #1 is in flight coalesce into a single follow-up refresh
+    setVisibility("visible", true);
+    focus();
+    setVisibility("visible", true);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    first.resolve({ questions: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+
+    // If disposed while a request is in flight, a queued refresh must not run on completion
+    const second = Promise.withResolvers<{ questions: ThreadQuestion[] }>();
+    sendRequest.mockReturnValueOnce(second.promise);
+    control.notifyActivity();
+    expect(sendRequest).toHaveBeenCalledTimes(3);
+    focus();
+    control.dispose();
+    second.resolve({ questions: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendRequest).toHaveBeenCalledTimes(3);
+  });
+
+  it("polls at 750ms while active or real question card is mounted, and throttles to 10000ms when idle", async () => {
+    vi.useFakeTimers();
+    const { win, composer } = createTestEnvironment("visible");
     let pendingQuestions: ThreadQuestion[] = [];
     const sendRequest = vi.fn(async () => ({ questions: pendingQuestions }));
-    let current = makeContext(composerDocument, "thread-1", sendRequest);
+    let current = makeContext(composer, "thread-1", sendRequest);
 
     const control = installRendererQuestions(win, () => current);
     await Promise.resolve();
@@ -208,36 +197,37 @@ describe("installRendererQuestions", () => {
     await vi.advanceTimersByTimeAsync(750);
     expect(sendRequest).toHaveBeenCalledTimes(callsAt15s + 3);
 
-    // Clear active flag and let idle window expire; open a question card -> keeps 750ms polling
+    // Clear active flag and open a real question card -> verify mounted DOM node and 750ms polling
     current = { ...current, active: false };
     control.refreshContext();
     pendingQuestions = [sampleQuestion("q-open")];
     await vi.advanceTimersByTimeAsync(15_000);
+    const mountedCard = composer.previousElementSibling;
+    expect(mountedCard?.getAttribute("data-codexhost-question")).toBe("q-open");
+    expect(mountedCard?.isConnected).toBe(true);
     const callsWithCard = sendRequest.mock.calls.length;
-    expect(createdCards.length).toBeGreaterThan(0);
 
     await vi.advanceTimersByTimeAsync(750);
     expect(sendRequest).toHaveBeenCalledTimes(callsWithCard + 1);
 
     control.dispose();
+    expect(mountedCard?.isConnected).toBe(false);
   });
 
   it("notifyActivity immediately refreshes and restores the 750ms fast polling window", async () => {
     vi.useFakeTimers();
-    const { win, composerDocument } = createTestWindow("visible");
+    const { win, composer } = createTestEnvironment("visible");
     const sendRequest = vi.fn(async () => ({ questions: [] }));
-    const current = makeContext(composerDocument, "thread-1", sendRequest);
+    const current = makeContext(composer, "thread-1", sendRequest);
 
     const control = installRendererQuestions(win, () => current);
     await Promise.resolve();
 
-    // Advance into idle throttling (past 15_000ms)
     await vi.advanceTimersByTimeAsync(15_000);
     const callsBeforeIdleWait = sendRequest.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(sendRequest).toHaveBeenCalledTimes(callsBeforeIdleWait);
 
-    // notifyActivity triggers an immediate refresh and resets the 750ms polling window
     control.notifyActivity();
     await Promise.resolve();
     expect(sendRequest).toHaveBeenCalledTimes(callsBeforeIdleWait + 1);

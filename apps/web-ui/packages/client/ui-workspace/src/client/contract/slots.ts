@@ -429,6 +429,8 @@ export type WorkspaceBrowserInjected = {
   requestManageThreadSection?: (request: ThreadSectionManageRequest) => void;
   /** Move a session into, within, or out of a custom section under a per-session in-flight lock. */
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
+  /** Move a Thread into a local Codex project (dropping its row on the project); failures raise a notice. */
+  moveSessionToProject?: (sessionId: SessionId, workspaceId: WorkspaceId) => void;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
 };
@@ -473,7 +475,13 @@ export type RowToast =
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
-  | { kind: "sectionMoveFailed"; message: string };
+  | { kind: "sectionMoveFailed"; message: string }
+  | {
+      kind: "projectMoveFailed";
+      /** See ProjectMoveError; `unknown` means the section write was not confirmed. */
+      stage: "unavailable" | "assign" | "section" | "unknown";
+      message: string;
+    };
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number };

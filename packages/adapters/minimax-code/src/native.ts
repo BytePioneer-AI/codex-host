@@ -3,10 +3,18 @@ import { harnessIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessError, HarnessErrorCode, HarnessResult } from "@codexhost/harness-adapter";
 
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
+const SEMVER_VERSION =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
 export function supportsCliVersion(version: string): boolean {
-  return /^0[.](?:7[.][1-9]\d*|8[.](?:0|[1-9]\d*))(?:\+[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?$/u.test(
-    version,
-  );
+  const match = SEMVER_VERSION.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major > 0) return true;
+  if (minor > 7) return true;
+  return minor === 7 && patch >= 1;
 }
 
 export function isSessionId(value: unknown): value is string {

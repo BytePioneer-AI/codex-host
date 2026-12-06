@@ -51,10 +51,7 @@ async function verifiedCli(
 ): Promise<string> {
   const version = await cliVersion(invocation, env, cwd);
   if (!supportsCliVersion(version))
-    throw new MiniMaxError(
-      "unsupported",
-      "MiniMax Code requires a stable 0.7.x or 0.8.x CLI (0.7.1 or later)",
-    );
+    throw new MiniMaxError("unsupported", "MiniMax Code requires CLI version 0.7.1 or later");
   return version;
 }
 

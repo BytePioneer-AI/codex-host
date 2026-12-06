@@ -1,6 +1,6 @@
 # MiniMax Code Harness
 
-Codexhost 主发行包预装 MiniMax Code Harness 插件，不包含原生 CLI。插件启动官方 `mcode acp`，每个打开的 Session 使用一个 ACP v1 子进程。支持从 `0.7.1` 起的 `0.7.x` 和全部 `0.8.x` 正式版；CLI 版本须与 ACP 握手报告一致，握手协议和历史数据库结构也须通过校验。[能力与验证记录](../../../packages/adapters/minimax-code/CAPABILITIES.md)
+Codexhost 主发行包预装 MiniMax Code Harness 插件，不包含原生 CLI。插件启动官方 `mcode acp`，每个打开的 Session 使用一个 ACP v1 子进程。支持 `0.7.1` 及以上版本（不设版本上限）；CLI 版本须与 ACP 握手报告一致，握手协议和历史数据库结构也须通过校验。[能力与验证记录](../../../packages/adapters/minimax-code/CAPABILITIES.md)
 
 ## 安装与连接
 

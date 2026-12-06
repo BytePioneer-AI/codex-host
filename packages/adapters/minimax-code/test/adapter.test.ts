@@ -819,11 +819,12 @@ test.each([
   ["0.8.3", true],
   ["0.8.4", true],
   ["0.8.3+build.1", true],
+  ["0.8.0-beta.1", true],
+  ["0.9.0", true],
+  ["1.0.0", true],
   ["0.7.0", false],
-  ["0.8.0-beta.1", false],
   ["0.8.01", false],
-  ["0.9.0", false],
-])("checks stable CLI version %s", (version, supported) => {
+])("checks minimum CLI version %s", (version, supported) => {
   expect(supportsCliVersion(version)).toBe(supported);
 });
 

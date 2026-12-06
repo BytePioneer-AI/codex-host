@@ -297,19 +297,60 @@ it("routes group-originated completions to roomId, suppresses silent [[NO_REPLY]
   assert.equal(f.messages.length, 0);
   assert.equal(online.length, 0);
 
-  // Missing turnId in turnsPage must not fall back to an older completed turn.
-  const seqMissing = ++f.host.sequence;
+  // Legacy group-turn-notification missing turnId AND failed must not fall back to an older turn.
+  const seqMissingLegacy = ++f.host.sequence;
   f.emit({
     type: "group-turn-notification",
-    cursor: { epoch: f.host.epoch, sequence: seqMissing },
+    cursor: { epoch: f.host.epoch, sequence: seqMissingLegacy },
     threadId: f.row.id,
-    turnId: "missing-turn",
+    turnId: "missing-legacy-turn",
     roomId: "room-abc",
     silent: false,
   });
   await delay(0);
   assert.equal(f.messages.length, 0);
   assert.equal(online.length, 0);
+
+  // Replayed group-turn-notification whose turnId scrolled past the 5-turn turnsPage still
+  // generates exact completed/failed notifications from event.failed and deduplicates by turnId.
+  const seqOverflowDone = ++f.host.sequence;
+  f.emit({
+    type: "group-turn-notification",
+    cursor: { epoch: f.host.epoch, sequence: seqOverflowDone },
+    threadId: f.row.id,
+    turnId: "overflow-turn-done",
+    roomId: "room-abc",
+    silent: false,
+    failed: false,
+  });
+  const seqOverflowDoneDup = ++f.host.sequence;
+  f.emit({
+    type: "group-turn-notification",
+    cursor: { epoch: f.host.epoch, sequence: seqOverflowDoneDup },
+    threadId: f.row.id,
+    turnId: "overflow-turn-done",
+    roomId: "room-abc",
+    silent: false,
+    failed: false,
+  });
+  const seqOverflowFailed = ++f.host.sequence;
+  f.emit({
+    type: "group-turn-notification",
+    cursor: { epoch: f.host.epoch, sequence: seqOverflowFailed },
+    threadId: f.row.id,
+    turnId: "overflow-turn-failed",
+    roomId: "room-abc",
+    silent: false,
+    failed: true,
+  });
+  await delay(0);
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.messages[0]?.kind, "turn");
+  assert.equal(f.messages[0]?.body, "已回复");
+  assert.equal(f.messages[1]?.kind, "error");
+  assert.equal(f.messages[1]?.body, "运行失败");
+  f.messages.length = 0;
+  online.length = 0;
 
   // Non-silent group reply attaches mapped remote roomId and `./?room=...` URL.
   f.row.turns.push({ id: "turn-2", status: "completed", items: [] });

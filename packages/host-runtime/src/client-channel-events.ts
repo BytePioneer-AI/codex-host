@@ -35,11 +35,7 @@ export class ClientChannelEvents {
       threadId,
       method,
       ...(classification?.kind === "pending" ? { groupNotificationPending: true } : {}),
-      ...(classification?.kind === "resolved"
-        ? classification.silent
-          ? { groupNotificationSuppressed: true }
-          : { groupRoomId: classification.roomId }
-        : {}),
+      ...(classification?.kind === "resolved" ? { groupNotificationSuppressed: true } : {}),
     };
     this.publish(event);
   }
@@ -48,6 +44,7 @@ export class ClientChannelEvents {
     turnId: string;
     roomId?: string;
     silent: boolean;
+    failed?: boolean;
   }): void {
     this.publish({
       type: "group-turn-notification",
@@ -56,6 +53,7 @@ export class ClientChannelEvents {
       turnId: input.turnId,
       ...(input.roomId !== undefined ? { roomId: input.roomId } : {}),
       silent: input.silent,
+      ...(input.failed !== undefined ? { failed: input.failed } : {}),
     });
   }
   projectsChanged(): void {

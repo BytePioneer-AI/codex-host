@@ -6447,6 +6447,7 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
           turnId: groupReplyTurn,
           roomId: room.roomId,
           silent: false,
+          failed: false,
         }),
       );
     });
@@ -6492,7 +6493,7 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
     expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
     expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
 
-    // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId.
+    // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId and failed: true.
     events.length = 0;
     await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} fail now`);
     const failedTurn = await started(piMember.threadId, directTurn);
@@ -6510,10 +6511,100 @@ it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 
           turnId: failedTurn,
           roomId: room.roomId,
           silent: false,
+          failed: true,
         }),
       );
     });
   } finally {
     stop();
+  }
+});
+
+it("treats a concurrent CLI group post finishing during finalText() as non-silent even when finalText returns [[NO_REPLY]]", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-race-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-race-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const turn = delivered[0]!;
+
+    // Hold saveGroupRoom inside postFromCli while turnCompleted + finalText() run concurrently.
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+
+    const cliPostPromise = host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI while finalText was awaited" },
+      [],
+      a.threadId,
+    );
+    await saveStarted.promise;
+
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn.turnId, async () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseSave.resolve();
+    await cliPostPromise;
+
+    await vi.waitFor(() => {
+      expect(notifications).toContainEqual({
+        threadId: a.threadId,
+        turnId: turn.turnId,
+        roomId: room.roomId,
+        silent: false,
+        failed: false,
+      });
+    });
+  } finally {
+    await host.close();
   }
 });

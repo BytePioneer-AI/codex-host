@@ -89,6 +89,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     readonly turnId: string;
     readonly roomId?: string;
     readonly silent: boolean;
+    readonly failed?: boolean;
   }): void;
   diagnose(error: unknown): void;
 }
@@ -2157,17 +2158,29 @@ export class GroupRoomHost {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         if (!flight.turnId) {
           this.#flights.delete(threadId);
-          for (const earlyTurnId of flight.early.keys()) {
-            this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+          for (const [earlyTurnId, early] of flight.early) {
+            this.#recordTurnNotification(
+              threadId,
+              earlyTurnId,
+              undefined,
+              false,
+              early.details?.status === "failed",
+            );
           }
           flight.early.clear();
         }
       }
       if (flight.turnId) {
         const early = flight.early.get(flight.turnId);
-        for (const earlyTurnId of flight.early.keys()) {
+        for (const [earlyTurnId, earlyItem] of flight.early) {
           if (earlyTurnId !== flight.turnId) {
-            this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+            this.#recordTurnNotification(
+              threadId,
+              earlyTurnId,
+              undefined,
+              false,
+              earlyItem.details?.status === "failed",
+            );
           }
         }
         flight.early.clear();
@@ -2200,6 +2213,7 @@ export class GroupRoomHost {
     turnId: string,
     roomId: string | undefined,
     silent: boolean,
+    failed = false,
   ): void {
     if (roomId !== undefined) {
       const key = roomThreadKey(threadId, turnId);
@@ -2215,6 +2229,7 @@ export class GroupRoomHost {
       turnId,
       ...(roomId !== undefined ? { roomId } : {}),
       silent,
+      failed,
     });
   }
 
@@ -2222,8 +2237,14 @@ export class GroupRoomHost {
     for (const [threadId, flight] of this.#flights) {
       if (flight.completing || !predicate(threadId)) continue;
       this.#flights.delete(threadId);
-      for (const earlyTurnId of flight.early.keys()) {
-        this.#recordTurnNotification(threadId, earlyTurnId, undefined, false);
+      for (const [earlyTurnId, early] of flight.early) {
+        this.#recordTurnNotification(
+          threadId,
+          earlyTurnId,
+          undefined,
+          false,
+          early.details?.status === "failed",
+        );
       }
       flight.early.clear();
       this.threadIdle(threadId);
@@ -2255,7 +2276,13 @@ export class GroupRoomHost {
       .catch((error: unknown) => {
         this.options.diagnose(error);
         if (!notified && !this.#closed) {
-          this.#recordTurnNotification(threadId, turnId, flight.wake.roomId, false);
+          this.#recordTurnNotification(
+            threadId,
+            turnId,
+            flight.wake.roomId,
+            false,
+            details?.status === "failed",
+          );
         }
       })
       .finally(() => {
@@ -2312,10 +2339,10 @@ export class GroupRoomHost {
   ) {
     const { roomId, memberId, hop } = flight.wake;
     const hasCliPost = flight.cliPostedContents.length > 0;
-    const emit = (silent: boolean) => {
+    const emit = (silent: boolean, failed = false) => {
       if (this.#closed) return;
       markNotified();
-      this.#recordTurnNotification(threadId, turnId, roomId, silent);
+      this.#recordTurnNotification(threadId, turnId, roomId, silent, failed);
     };
     if (details?.status === "failed") {
       if (flight.interrupted) {
@@ -2332,7 +2359,7 @@ export class GroupRoomHost {
         rawReason: details.errorMessage,
         flight,
       });
-      emit(false);
+      emit(false, true);
       return;
     }
     if (details?.status === "interrupted" || details?.status === "cancelled") {
@@ -2341,11 +2368,11 @@ export class GroupRoomHost {
     }
     const content = await finalText();
     if (this.#closed) return;
-    if (!content?.trim() || isGroupNoReply(content)) {
-      emit(!hasCliPost);
-      return;
-    }
     const posted = await this.#lock(roomId, async () => {
+      const hasCliPost = flight.cliPostedContents.length > 0;
+      if (!content?.trim() || isGroupNoReply(content)) {
+        return hasCliPost;
+      }
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
         return hasCliPost;
       }
@@ -2355,7 +2382,7 @@ export class GroupRoomHost {
       );
       if (!room || !sender) return hasCliPost;
       if (
-        flight.cliPostedContents.length > 0 &&
+        hasCliPost &&
         flight.cliPostedContents.includes(
           normalizeComparableGroupText(content, room.members, sender.memberId),
         )

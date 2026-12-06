@@ -753,7 +753,25 @@ it("forwards roomId from push payload and routes notification clicks back to the
   });
   await clickDone;
   assert.deepEqual(JSON.parse(JSON.stringify(postedMessages)), [
-    { type: "codexhost/open-room", roomId: "room-42" },
+    { type: "codexhost/open-session", sessionId: "session-1", roomId: "room-42" },
+  ]);
+  assert.equal(openedUrls.length, 0);
+
+  // 1:1 notification click posts codexhost/open-session without roomId.
+  postedMessages.length = 0;
+  let directClickDone: Promise<void> | undefined;
+  onClick({
+    notification: {
+      data: { url: "./?session=session-2", sessionId: "session-2" },
+      close() {},
+    },
+    waitUntil(promise: Promise<void>) {
+      directClickDone = promise;
+    },
+  });
+  await directClickDone;
+  assert.deepEqual(JSON.parse(JSON.stringify(postedMessages)), [
+    { type: "codexhost/open-session", sessionId: "session-2" },
   ]);
   assert.equal(openedUrls.length, 0);
 

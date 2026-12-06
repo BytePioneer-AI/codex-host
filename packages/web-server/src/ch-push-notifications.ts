@@ -128,17 +128,26 @@ export class ChPushNotifications {
               (value) => value.id === event.turnId && value.status !== "inProgress",
             )
           : snapshot.turnsPage.data.find((value) => value.status !== "inProgress");
-      if (event.type === "group-turn-notification" && !turn) return;
-      if (turn && (turn.status === "completed" || turn.status === "failed"))
+      const status =
+        turn !== undefined
+          ? turn.status
+          : event.type === "group-turn-notification" && event.failed !== undefined
+            ? event.failed
+              ? "failed"
+              : "completed"
+            : undefined;
+      if (status === "completed" || status === "failed") {
+        const turnId = event.type === "group-turn-notification" ? event.turnId : turn!.id;
         messages.push({
-          key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turn.id]),
+          key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turnId]),
           ...(roomId !== undefined ? { roomId } : {}),
           message: {
-            kind: turn.status === "failed" ? "error" : "turn",
+            kind: status === "failed" ? "error" : "turn",
             title,
-            body: turn.status === "failed" ? "运行失败" : "已回复",
+            body: status === "failed" ? "运行失败" : "已回复",
           },
         });
+      }
     }
     if (event.type === "changed") {
       for (const pending of snapshot.interactions)

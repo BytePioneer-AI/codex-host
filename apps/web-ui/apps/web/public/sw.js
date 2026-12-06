@@ -349,9 +349,7 @@ function offlineResponse() {
     window.addEventListener("offline", updateDescription);
     navigator.serviceWorker.addEventListener("message", (event) => {
       const { type, sessionId, roomId } = event.data;
-      if (type === "codexhost/open-room" && typeof roomId === "string" && roomId.length > 0) {
-        location.href = "./?room=" + encodeURIComponent(roomId);
-      } else if (type === "codexhost/open-session") {
+      if (type === "codexhost/open-session") {
         if (typeof roomId === "string" && roomId.length > 0) {
           location.href = "./?room=" + encodeURIComponent(roomId);
         } else if (typeof sessionId === "string") {
@@ -445,17 +443,11 @@ self.addEventListener("notificationclick", (event) => {
         if (client.url.startsWith(self.registration.scope)) {
           await client.focus();
           const roomId = event.notification.data?.roomId;
-          if (typeof roomId === "string" && roomId.length > 0) {
-            client.postMessage({
-              type: "codexhost/open-room",
-              roomId,
-            });
-          } else {
-            client.postMessage({
-              type: "codexhost/open-session",
-              sessionId: event.notification.data?.sessionId,
-            });
-          }
+          client.postMessage({
+            type: "codexhost/open-session",
+            sessionId: event.notification.data?.sessionId,
+            ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
+          });
           return;
         }
       }

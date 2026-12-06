@@ -1702,13 +1702,7 @@ export function apply(ctx: ClientContext): void {
   openFromUrl();
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (
-      data?.type === "codexhost/open-room" &&
-      typeof data.roomId === "string" &&
-      data.roomId.length > 0
-    ) {
-      openGroupRoom(data.roomId);
-    } else if (data?.type === "codexhost/open-session") {
+    if (data?.type === "codexhost/open-session") {
       if (typeof data.roomId === "string" && data.roomId.length > 0) {
         openGroupRoom(data.roomId);
       } else if (typeof data.sessionId === "string" && data.sessionId.length > 0) {

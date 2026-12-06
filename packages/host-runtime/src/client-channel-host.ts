@@ -224,7 +224,8 @@ export class ClientChannelHost {
           params.turn.id.length > 0
             ? params.turn.id
             : undefined;
-        this.clientEvents.changed(id, value.method, turnId);
+        if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
+        else this.clientEvents.changed(id, value.method);
       }
     }
   }

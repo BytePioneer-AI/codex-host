@@ -1377,9 +1377,10 @@ export class GroupStore {
     }, GROUPS_CHANGED_COALESCE_MS);
   }
 
-  isViewingRoom(roomId: string): boolean {
+  isViewingRoom(roomId: string, rooms?: readonly GroupRoom[]): boolean {
     const state = this.store.getSnapshot();
-    const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+    const targetRooms = rooms ?? state.rooms;
+    const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
     return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
   }
 
@@ -1461,7 +1462,10 @@ export class GroupStore {
     let nextLastRead: Record<string, number> | null = null;
     for (const room of sorted) {
       const recorded = prevLastRead[room.roomId];
-      if (recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq)) {
+      if (
+        recorded === undefined ||
+        (this.isViewingRoom(room.roomId, sorted) && recorded < room.lastSeq)
+      ) {
         nextLastRead ??= { ...prevLastRead };
         nextLastRead[room.roomId] = room.lastSeq;
       }

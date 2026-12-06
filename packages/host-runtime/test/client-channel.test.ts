@@ -1532,4 +1532,51 @@ describe("bounded invalidation recovery", () => {
     await receipts.run("id", { mode: "same", text: "one" }, submit);
     expect(submit).toHaveBeenCalledOnce();
   });
+  it("suppresses resolved group turn/completed changed events without attaching groupRoomId and forwards failed on group-turn-notification", () => {
+    const hub = new ClientChannelEvents(16);
+    const events: ClientChannelEvent[] = [];
+    hub.subscribe((event) => events.push(event));
+    hub.setTurnNotificationClassifier((_threadId, turnId) => {
+      if (turnId === "turn-pending") return { kind: "pending" };
+      if (turnId === "turn-resolved-visible") {
+        return { kind: "resolved", roomId: "room-1", silent: false };
+      }
+      if (turnId === "turn-resolved-silent") {
+        return { kind: "resolved", roomId: "room-1", silent: true };
+      }
+      return { kind: "none" };
+    });
+
+    hub.changed("t1", "turn/completed", "turn-pending");
+    hub.changed("t1", "turn/completed", "turn-resolved-visible");
+    hub.changed("t1", "turn/completed", "turn-resolved-silent");
+    hub.changed("t1", "turn/completed", "turn-direct");
+    hub.groupTurnNotification({
+      threadId: "t1",
+      turnId: "turn-resolved-visible",
+      roomId: "room-1",
+      silent: false,
+      failed: true,
+    });
+
+    const changed = events.filter((event) => event.type === "changed");
+    expect(changed[0]).toMatchObject({ groupNotificationPending: true });
+    expect(changed[1]).toMatchObject({ groupNotificationSuppressed: true });
+    expect(changed[1]).not.toHaveProperty("groupRoomId");
+    expect(changed[2]).toMatchObject({ groupNotificationSuppressed: true });
+    expect(changed[2]).not.toHaveProperty("groupRoomId");
+    expect(changed[3]).not.toHaveProperty("groupNotificationPending");
+    expect(changed[3]).not.toHaveProperty("groupNotificationSuppressed");
+    expect(changed[3]).not.toHaveProperty("groupRoomId");
+
+    const groupEvent = events.find((event) => event.type === "group-turn-notification");
+    expect(groupEvent).toMatchObject({
+      type: "group-turn-notification",
+      threadId: "t1",
+      turnId: "turn-resolved-visible",
+      roomId: "room-1",
+      silent: false,
+      failed: true,
+    });
+  });
 });

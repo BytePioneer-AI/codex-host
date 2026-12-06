@@ -118,6 +118,7 @@ import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
+import { WebGit } from "./web-git.ts";
 import {
   GROUP_ATTACHMENT_IMAGE_PATH,
   GROUP_ATTACHMENT_UPLOAD_PATH,
@@ -659,6 +660,13 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
+new WebGit(
+  {
+    fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
+    ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
+  },
+  { dataDir: data },
+).register(rpc);
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),

@@ -1,0 +1,311 @@
+import { z } from "zod";
+
+export const WEB_GIT_METHODS = {
+  repos: "codexhost/git/repos",
+  addRepo: "codexhost/git/addRepo",
+  removeRepo: "codexhost/git/removeRepo",
+  status: "codexhost/git/status",
+  diff: "codexhost/git/diff",
+  log: "codexhost/git/log",
+  commitFiles: "codexhost/git/commitFiles",
+  branches: "codexhost/git/branches",
+  stage: "codexhost/git/stage",
+  unstage: "codexhost/git/unstage",
+  discard: "codexhost/git/discard",
+  commit: "codexhost/git/commit",
+  push: "codexhost/git/push",
+  pull: "codexhost/git/pull",
+  checkout: "codexhost/git/checkout",
+} as const;
+
+export type WebGitMethod = (typeof WEB_GIT_METHODS)[keyof typeof WEB_GIT_METHODS];
+
+export const WEB_GIT_ERROR_CODES = {
+  invalidRequest: "git/invalid-request",
+  invalidPath: "git/invalid-path",
+  notRepo: "git/not-repo",
+  remoteUnsupported: "git/remote-unsupported",
+  commandFailed: "git/command-failed",
+  timeout: "git/timeout",
+} as const;
+
+export type WebGitErrorCode = (typeof WEB_GIT_ERROR_CODES)[keyof typeof WEB_GIT_ERROR_CODES];
+
+export const gitRepoKindSchema = z.enum(["current", "worktree", "subrepo", "manual"]);
+export type GitRepoKind = z.infer<typeof gitRepoKindSchema>;
+
+export const gitRepoDescriptorSchema = z.object({
+  repoRoot: z.string(),
+  name: z.string(),
+  displayPath: z.string(),
+  kind: gitRepoKindSchema,
+  branch: z.string().optional(),
+  detached: z.boolean().optional(),
+  headSha: z.string().optional(),
+  isMainWorktree: z.boolean().optional(),
+  canWrite: z.boolean(),
+  removable: z.boolean(),
+});
+export type GitRepoDescriptor = z.infer<typeof gitRepoDescriptorSchema>;
+
+export const webGitReposParamsSchema = z.object({
+  sessionId: z.string().min(1),
+});
+export type WebGitReposParams = z.infer<typeof webGitReposParamsSchema>;
+
+export const webGitReposResultSchema = z.object({
+  workspaceRoot: z.string().optional(),
+  repos: z.array(gitRepoDescriptorSchema),
+  defaultRepoRoot: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type WebGitReposResult = z.infer<typeof webGitReposResultSchema>;
+
+export const webGitAddRepoParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  path: z.string().min(1),
+});
+export type WebGitAddRepoParams = z.infer<typeof webGitAddRepoParamsSchema>;
+
+export const webGitRemoveRepoParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1),
+});
+export type WebGitRemoveRepoParams = z.infer<typeof webGitRemoveRepoParamsSchema>;
+
+export const gitFileStatusSchema = z.enum([
+  "added",
+  "modified",
+  "deleted",
+  "renamed",
+  "copied",
+  "untracked",
+  "conflicted",
+]);
+export type GitFileStatus = z.infer<typeof gitFileStatusSchema>;
+
+export const gitFileEntrySchema = z.object({
+  path: z.string(),
+  originalPath: z.string().optional(),
+  status: gitFileStatusSchema,
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  binary: z.boolean().optional(),
+});
+export type GitFileEntry = z.infer<typeof gitFileEntrySchema>;
+
+export const gitDiffTotalsSchema = z.object({
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+});
+export type GitDiffTotals = z.infer<typeof gitDiffTotalsSchema>;
+
+export const webGitStatusParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitStatusParams = z.infer<typeof webGitStatusParamsSchema>;
+
+export const webGitStatusResultSchema = z.object({
+  isGitRepo: z.boolean(),
+  repoRoot: z.string().optional(),
+  branch: z.string().optional(),
+  detached: z.boolean().optional(),
+  headSha: z.string().optional(),
+  upstream: z.string().optional(),
+  ahead: z.number().int().nonnegative(),
+  behind: z.number().int().nonnegative(),
+  staged: z.array(gitFileEntrySchema),
+  unstaged: z.array(gitFileEntrySchema),
+  conflicted: z.array(gitFileEntrySchema),
+  stagedTotals: gitDiffTotalsSchema,
+  unstagedTotals: gitDiffTotalsSchema,
+  canWrite: z.boolean(),
+  reason: z.string().optional(),
+});
+export type WebGitStatusResult = z.infer<typeof webGitStatusResultSchema>;
+
+export const gitDiffScopeSchema = z.enum(["staged", "unstaged", "commit"]);
+export type GitDiffScope = z.infer<typeof gitDiffScopeSchema>;
+
+export const webGitDiffParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  path: z.string(),
+  scope: gitDiffScopeSchema,
+  commitSha: z.string().min(1).optional(),
+  force: z.boolean().optional(),
+});
+export type WebGitDiffParams = z.infer<typeof webGitDiffParamsSchema>;
+
+export const webGitDiffResultSchema = z.object({
+  path: z.string(),
+  originalPath: z.string().optional(),
+  status: gitFileStatusSchema,
+  scope: gitDiffScopeSchema,
+  commitSha: z.string().optional(),
+  binary: z.boolean(),
+  tooLarge: z.boolean(),
+  totalLines: z.number().int().nonnegative(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  patch: z.string(),
+  oldContent: z.string().optional(),
+  newContent: z.string().optional(),
+  truncatedReason: z.string().optional(),
+});
+export type WebGitDiffResult = z.infer<typeof webGitDiffResultSchema>;
+
+export const gitCommitRefKindSchema = z.enum(["head", "branch", "remote", "tag"]);
+export type GitCommitRefKind = z.infer<typeof gitCommitRefKindSchema>;
+
+export const gitCommitRefSchema = z.object({
+  kind: gitCommitRefKindSchema,
+  name: z.string(),
+});
+export type GitCommitRef = z.infer<typeof gitCommitRefSchema>;
+
+export const gitCommitNodeSchema = z.object({
+  sha: z.string(),
+  shortSha: z.string(),
+  parents: z.array(z.string()),
+  subject: z.string(),
+  body: z.string().optional(),
+  authorName: z.string(),
+  authorEmail: z.string().optional(),
+  authoredAt: z.string(),
+  refs: z.array(gitCommitRefSchema),
+});
+export type GitCommitNode = z.infer<typeof gitCommitNodeSchema>;
+
+export const webGitLogParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  skip: z.number().int().min(0).optional(),
+  all: z.boolean().optional(),
+});
+export type WebGitLogParams = z.infer<typeof webGitLogParamsSchema>;
+
+export const webGitLogResultSchema = z.object({
+  commits: z.array(gitCommitNodeSchema),
+  hasMore: z.boolean(),
+});
+export type WebGitLogResult = z.infer<typeof webGitLogResultSchema>;
+
+export const webGitCommitFilesParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  sha: z.string().min(1),
+});
+export type WebGitCommitFilesParams = z.infer<typeof webGitCommitFilesParamsSchema>;
+
+export const webGitCommitFilesResultSchema = z.object({
+  sha: z.string(),
+  shortSha: z.string(),
+  subject: z.string(),
+  body: z.string().optional(),
+  authorName: z.string(),
+  authoredAt: z.string(),
+  files: z.array(gitFileEntrySchema),
+});
+export type WebGitCommitFilesResult = z.infer<typeof webGitCommitFilesResultSchema>;
+
+export const gitBranchInfoSchema = z.object({
+  name: z.string(),
+  current: z.boolean(),
+  upstream: z.string().optional(),
+  ahead: z.number().int().nonnegative().optional(),
+  behind: z.number().int().nonnegative().optional(),
+  lastCommitSha: z.string().optional(),
+});
+export type GitBranchInfo = z.infer<typeof gitBranchInfoSchema>;
+
+export const webGitBranchesParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitBranchesParams = z.infer<typeof webGitBranchesParamsSchema>;
+
+export const webGitBranchesResultSchema = z.object({
+  current: z.string().optional(),
+  detached: z.boolean(),
+  local: z.array(gitBranchInfoSchema),
+  remote: z.array(gitBranchInfoSchema),
+});
+export type WebGitBranchesResult = z.infer<typeof webGitBranchesResultSchema>;
+
+export const webGitStageParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  paths: z.array(z.string()).optional(),
+  all: z.boolean().optional(),
+});
+export type WebGitStageParams = z.infer<typeof webGitStageParamsSchema>;
+
+export const webGitUnstageParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  paths: z.array(z.string()).optional(),
+  all: z.boolean().optional(),
+});
+export type WebGitUnstageParams = z.infer<typeof webGitUnstageParamsSchema>;
+
+export const webGitDiscardParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  paths: z.array(z.string()).min(1),
+  includeUntracked: z.boolean().optional(),
+});
+export type WebGitDiscardParams = z.infer<typeof webGitDiscardParamsSchema>;
+
+export const webGitCommitParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  message: z.string(),
+  amend: z.boolean().optional(),
+});
+export type WebGitCommitParams = z.infer<typeof webGitCommitParamsSchema>;
+
+export const webGitCommitResultSchema = z.object({
+  sha: z.string(),
+  shortSha: z.string(),
+  subject: z.string(),
+});
+export type WebGitCommitResult = z.infer<typeof webGitCommitResultSchema>;
+
+export const webGitPushParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  setUpstream: z.boolean().optional(),
+});
+export type WebGitPushParams = z.infer<typeof webGitPushParamsSchema>;
+
+export const webGitPullParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+});
+export type WebGitPullParams = z.infer<typeof webGitPullParamsSchema>;
+
+export const webGitSyncResultSchema = z.object({
+  output: z.string(),
+});
+export type WebGitSyncResult = z.infer<typeof webGitSyncResultSchema>;
+
+export const webGitCheckoutParamsSchema = z.object({
+  sessionId: z.string().min(1),
+  repoPath: z.string().min(1).optional(),
+  branch: z.string().min(1),
+  create: z.boolean().optional(),
+});
+export type WebGitCheckoutParams = z.infer<typeof webGitCheckoutParamsSchema>;
+
+export const webGitCheckoutResultSchema = z.object({
+  branch: z.string(),
+});
+export type WebGitCheckoutResult = z.infer<typeof webGitCheckoutResultSchema>;
+
+export const webGitOkResultSchema = z.object({
+  ok: z.literal(true),
+});
+export type WebGitOkResult = z.infer<typeof webGitOkResultSchema>;

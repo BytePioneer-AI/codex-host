@@ -1,0 +1,1118 @@
+.root {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.readOnlyBanner {
+  margin: 8px 10px 0;
+  padding: 6px 10px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  border-radius: 6px;
+}
+
+/* ── Borderless Soft-Fill Commit Composer ────────────────────────────────── */
+
+.commitBox {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 8px;
+}
+
+.commitBoxCompact {
+  padding: 4px 10px 6px;
+}
+
+.commitBoxCompact .commitInput {
+  min-height: 30px;
+  padding: 5px 30px 5px 9px;
+}
+
+.commitBoxCompact .aiDraftIconButton {
+  top: 3px;
+  right: 3px;
+}
+
+.multiFilterWrap {
+  padding-top: 8px;
+}
+
+/* ── Stacked Flat Multi-Repo Sections ────────────────────────────────────── */
+
+.repoSection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.repoSectionSeparated {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+}
+
+.repoHeader {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  transition: background-color 110ms ease;
+}
+
+.repoHeader:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.repoSection[data-repo-active="true"] > .repoHeader .repoIcon {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.repoToggle {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.repoIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.repoName {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repoKindPill {
+  flex: 0 0 auto;
+  height: 16px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.repoBranch {
+  display: inline-flex;
+  flex: 0 3 auto;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  max-width: 112px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.repoBranchIcon {
+  flex: 0 0 auto;
+  opacity: 0.75;
+}
+
+.repoBranchText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.repoHeaderRight {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.repoQuickActions {
+  display: none;
+  gap: 1px;
+  align-items: center;
+}
+
+.repoHeader:hover .repoQuickActions,
+.repoHeader:focus-within .repoQuickActions {
+  display: inline-flex;
+}
+
+@media (hover: none) {
+  .repoQuickActions {
+    display: inline-flex;
+  }
+}
+
+.repoMiniBtn {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  height: 21px;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
+}
+
+.repoMiniBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover-accent, var(--dsw-alias-interactive-bg-hover));
+}
+
+.repoMiniBtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.miniCounter {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.repoBody {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+
+.repoCleanInline {
+  padding: 2px 12px 6px 26px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+}
+
+.commitInputCard {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  background: var(--dsw-alias-bg-base);
+  border: none;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: box-shadow 140ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .commitInputCard {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, var(--dsw-alias-bg-base));
+  box-shadow: none;
+}
+
+.commitInputCard:focus-within {
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+}
+
+.commitInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  max-height: 112px;
+  padding: 6px 32px 6px 10px;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 20px;
+  background: transparent;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+}
+
+.commitInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.commitInput:disabled {
+  opacity: 0.5;
+}
+
+.aiDraftIconButton {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.aiDraftIconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
+}
+
+.aiDraftIconButton:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* ── Borderless Soft-Fill Commit Split Button ────────────────────────────── */
+
+.splitButton {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 30px;
+  border: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, var(--dsw-alias-bg-base));
+  transition: background-color 140ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .splitButton {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, var(--dsw-alias-bg-base));
+}
+
+.splitButton[data-ready="true"] {
+  background: var(--dsw-alias-state-business-primary);
+}
+
+.commitPrimary {
+  display: inline-flex;
+  flex: 1 1 auto;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12.5px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  border-radius: 6px 0 0 6px;
+  cursor: default;
+  transition: background-color 120ms ease;
+}
+
+.splitButton[data-ready="true"] .commitPrimary {
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.splitButton[data-ready="true"] .commitPrimary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.commitCheckIcon {
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.splitDivider {
+  flex: 0 0 1px;
+  margin: 6px 0;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+}
+
+.splitButton[data-ready="true"] .splitDivider {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.commitChevron {
+  display: inline-flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 0 6px 6px 0;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.commitChevron:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.splitButton[data-ready="true"] .commitChevron {
+  color: #ffffff;
+}
+
+.splitButton[data-ready="true"] .commitChevron:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.commitChevron:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.commitMenu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 60%, transparent);
+  border-radius: 8px;
+  box-shadow: var(--dsw-shadow-lv3, 0 10px 28px rgba(0, 0, 0, 0.14));
+}
+
+.commitMenuItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.commitMenuItem:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.commitMenuItem:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.commitMenuHint {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+/* ── Discard Confirmation Banner ─────────────────────────────────────────── */
+
+.confirmBanner {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 10px 8px;
+  padding: 9px 10px;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-base));
+  border-radius: 6px;
+}
+
+.confirmText {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.confirmActions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.confirmCancel,
+.confirmDanger {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.confirmCancel {
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+}
+
+.confirmCancel:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.confirmDanger {
+  color: #fff;
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.confirmDanger:disabled {
+  opacity: 0.5;
+}
+
+/* ── Borderless Compact Filter Row ───────────────────────────────────────── */
+
+.filterRow {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  padding: 0 10px 6px;
+}
+
+.filterInputWrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.filterSearchIcon {
+  position: absolute;
+  left: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
+}
+
+.filterInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 24px 0 26px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  border: none;
+  border-radius: 6px;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.filterInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.filterInput:focus {
+  background: var(--dsw-alias-bg-base);
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .filterInput:focus {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, var(--dsw-alias-bg-base));
+}
+
+.clearFilter {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.clearFilter:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.viewModeButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.viewModeButton:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* ── Change Groups & Clean Flat / Tree File Rows ─────────────────────────── */
+
+.groupsScroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding: 2px 0 14px;
+  overflow: auto;
+}
+
+.conflictBanner {
+  margin: 2px 10px 8px;
+  padding: 8px 10px;
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary, #e67e22) 11%,
+    var(--dsw-alias-bg-base)
+  );
+  border-radius: 6px;
+}
+
+.conflictTitle {
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary, #d97706));
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.conflictHint {
+  margin: 3px 0 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.conflictList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conflictFileButton {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  padding: 4px 6px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.conflictFileButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.conflictPath {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+}
+
+.groupHeader {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px 10px 1px 6px;
+}
+
+.groupToggle {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  padding: 0 5px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 110ms ease;
+}
+
+.groupToggle:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.caret {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 140ms ease;
+}
+
+.caretCollapsed {
+  transform: rotate(-90deg);
+}
+
+.groupTitle {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.groupTotals {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-left: 2px;
+  font-family: var(--ds-font-family-code);
+  font-weight: 500;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+.groupRight {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.groupCount {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  border-radius: 999px;
+}
+
+.groupActions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  align-items: center;
+}
+
+.groupActionButton,
+.rowActionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
+}
+
+.groupActionButton:hover:not(:disabled),
+.rowActionButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover-accent, var(--dsw-alias-interactive-bg-hover));
+}
+
+.rowActionDanger:hover:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(
+    --dsw-alias-interactive-bg-hover-danger,
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent)
+  );
+}
+
+.groupActionButton:disabled,
+.rowActionButton:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.groupList {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 6px;
+}
+
+.treeBranch {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.indentGuide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l3) 55%, transparent);
+  pointer-events: none;
+}
+
+.dirRow {
+  position: relative;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 25px;
+  padding: 0 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    color 110ms ease,
+    background-color 110ms ease;
+}
+
+.dirRow:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.folderIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dirRow:hover .folderIcon {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dirName {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fileRow {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px 0 9px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 100ms ease;
+}
+
+.fileRow:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.fileRowSelected {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.fileRowSelected .fileName {
+  font-weight: 500;
+}
+
+.fileIcon {
+  flex: 0 0 auto;
+}
+
+.fileMain {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.fileName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fileDir {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fileMeta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+}
+
+.diffStats {
+  display: inline-flex;
+  gap: 3px;
+  font-family: var(--ds-font-family-code);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
+}
+
+.fileRow:hover .diffStats,
+.fileRowSelected .diffStats {
+  opacity: 0.85;
+}
+
+.statAdd {
+  color: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.statDel {
+  color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.rowActions {
+  display: inline-flex;
+  gap: 1px;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+
+.fileRow:hover .rowActions,
+.fileRow:focus-within .rowActions,
+.fileRowSelected .rowActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .rowActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.statusBadge {
+  display: inline-flex;
+  flex: 0 0 15px;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 11px;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.badgeAdded {
+  color: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.badgeModified {
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary, #d97706));
+}
+
+.badgeDeleted {
+  color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.badgeRenamed {
+  color: var(--dsw-alias-state-business-primary, #2563eb);
+}
+
+.badgeConflicted {
+  color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
+}
+
+.noMatches {
+  padding: 6px 12px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+/* ── Polished Borderless Empty & Error States ────────────────────────────── */
+
+.stateBox,
+.cleanState {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px;
+  text-align: center;
+}
+
+.stateIconBadge,
+.cleanIconBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+}
+
+.stateIconBadge {
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+.cleanIconBadge {
+  color: var(--dsw-alias-file-diff-added-marker, #16a34a);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #16a34a) 11%, transparent);
+}
+
+.stateTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.005em;
+}
+
+.stateDescription {
+  margin: 0;
+  max-width: 244px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.stateError {
+  margin: 0;
+  max-width: 280px;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.retryButton {
+  margin-top: 6px;
+  height: 28px;
+  padding: 0 12px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.retryButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.addRepoCta {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8px;
+  height: 30px;
+  padding: 0 13px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.addRepoCta:hover {
+  background: var(--dsw-alias-interactive-bg-hover-accent, var(--dsw-alias-interactive-bg-hover));
+}
+
+@media (max-width: 640px) {
+  .commitInput,
+  .filterInput {
+    font-size: 16px;
+  }
+}

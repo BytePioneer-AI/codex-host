@@ -1,6 +1,7 @@
 /** Create Group Chat & Add Members modal with flat metadata strip and two-column member picker. */
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -88,6 +89,7 @@ export interface GroupEditorModalProps {
         unmentionedPolicy: GroupUnmentionedPolicy;
         allowAgentMentions: boolean;
         maxAgentHops: number;
+        leaderMemberIndex?: number;
         members: GroupCreateMemberInput[];
       }) => Promise<unknown>)
     | undefined;
@@ -214,6 +216,9 @@ export function GroupEditorModal({
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
+  const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
+  const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
+  const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
@@ -248,6 +253,8 @@ export function GroupEditorModal({
     setTab(roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
     setSelected([]);
+    setLeaderModeEnabled(false);
+    setLeaderDraftKey(null);
     setSubmitting(false);
     setError(null);
     setExistingVisibleLimit(60);
@@ -716,6 +723,22 @@ export function GroupEditorModal({
       };
     });
 
+  const effectiveLeaderKey = useMemo(() => {
+    if (mode !== "create" || !leaderModeEnabled || selected.length === 0) return null;
+    if (leaderDraftKey !== null && selected.some((item) => item.key === leaderDraftKey)) {
+      return leaderDraftKey;
+    }
+    return selected[0]!.key;
+  }, [mode, leaderModeEnabled, leaderDraftKey, selected]);
+
+  const effectiveLeaderDraft = useMemo(
+    () =>
+      effectiveLeaderKey === null
+        ? undefined
+        : selected.find((item) => item.key === effectiveLeaderKey),
+    [effectiveLeaderKey, selected],
+  );
+
   const handleSubmit = async (): Promise<void> => {
     if (submitting) return;
     if (selected.length === 0) {
@@ -730,12 +753,17 @@ export function GroupEditorModal({
       if (mode === "create" && onCreateRoom) {
         const trimmedTitle = title.trim();
         const trimmedCwd = defaultCwd.trim();
+        const leaderIndex =
+          effectiveLeaderKey !== null
+            ? selected.findIndex((item) => item.key === effectiveLeaderKey)
+            : -1;
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
           unmentionedPolicy: "none",
           allowAgentMentions: true,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
+          ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
@@ -879,6 +907,49 @@ export function GroupEditorModal({
                 setDefaultCwd(nextCwd);
               }}
             />
+          </div>
+
+          <div
+            className={clsx(css.leaderModeBar, leaderModeEnabled && css.leaderModeBarActive)}
+            data-group-leader-bar=""
+          >
+            <div className={css.leaderModeCopy}>
+              <div className={css.leaderModeTitleRow}>
+                <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
+                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
+              </div>
+              <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
+            </div>
+            <div className={css.leaderModeControls}>
+              {leaderModeEnabled && (
+                <span
+                  className={clsx(
+                    css.leaderModeStatus,
+                    effectiveLeaderDraft === undefined && css.leaderModeStatusMuted,
+                  )}
+                  data-group-leader-current=""
+                >
+                  {effectiveLeaderDraft !== undefined
+                    ? t("editor.leaderCurrent", {
+                        name:
+                          effectiveLeaderDraft.displayName.trim() ||
+                          effectiveLeaderDraft.defaultName,
+                      })
+                    : t("editor.leaderPickHint")}
+                </span>
+              )}
+              <span data-group-leader-toggle="">
+                <Switch
+                  checked={leaderModeEnabled}
+                  label={t("editor.leaderMode")}
+                  disabled={submitting}
+                  onChange={(checked) => {
+                    setLeaderModeEnabled(checked);
+                    if (!checked) setLeaderDraftKey(null);
+                  }}
+                />
+              </span>
+            </div>
           </div>
         </div>
       )}
@@ -1184,8 +1255,16 @@ export function GroupEditorModal({
               <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
             </div>
           ) : (
-            <div className={css.rosterList}>
+            <div
+              className={css.rosterList}
+              role={mode === "create" && leaderModeEnabled ? "radiogroup" : undefined}
+              aria-label={
+                mode === "create" && leaderModeEnabled ? t("editor.leaderMode") : undefined
+              }
+            >
               {selected.map((item) => {
+                const isLeader =
+                  mode === "create" && leaderModeEnabled && effectiveLeaderKey === item.key;
                 const accent = resolveAccentHex(item.roleAccent);
                 const harnessGroup =
                   item.kind === "harness" && item.harnessId
@@ -1209,7 +1288,11 @@ export function GroupEditorModal({
                 return (
                   <div
                     key={item.key}
-                    className={clsx(css.selectedCard, isCompactCard && css.selectedCardCompact)}
+                    className={clsx(
+                      css.selectedCard,
+                      isCompactCard && css.selectedCardCompact,
+                      isLeader && css.selectedCardLeader,
+                    )}
                     style={{ ["--member-accent" as string]: accent } as CSSProperties}
                   >
                     <div
@@ -1273,6 +1356,32 @@ export function GroupEditorModal({
                           onCompositionEnd={ime.onCompositionEnd}
                           onBlur={ime.onBlur}
                         />
+                      )}
+
+                      {mode === "create" && leaderModeEnabled && (
+                        <label
+                          className={clsx(css.leaderPickBtn, isLeader && css.leaderPickBtnActive)}
+                          data-group-leader-pick={item.key}
+                        >
+                          <input
+                            type="radio"
+                            name={leaderRadioGroupName}
+                            className={css.leaderRadioInput}
+                            checked={isLeader}
+                            disabled={submitting}
+                            onChange={() => setLeaderDraftKey(item.key)}
+                          />
+                          <span
+                            className={clsx(
+                              css.leaderRadioDot,
+                              isLeader && css.leaderRadioDotChecked,
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {isLeader ? t("editor.leaderBadge") : t("editor.setAsLeader")}
+                          </span>
+                        </label>
                       )}
 
                       <button

@@ -67,6 +67,7 @@ export interface GroupComposerSendPayload {
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
+  readonly leaderMemberId?: string | null | undefined;
   readonly replyTarget: GroupMessage | null;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
@@ -239,6 +240,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 
 export function GroupComposer({
   room,
+  leaderMemberId,
   replyTarget,
   runningCount = 0,
   stoppingAll = false,
@@ -248,6 +250,8 @@ export function GroupComposer({
   onChangePolicy,
   t,
 }: GroupComposerProps): ReactNode {
+  const effectiveLeaderMemberId =
+    leaderMemberId === undefined ? room.leaderMemberId : (leaderMemberId ?? undefined);
   const [draft, setDraft] = useState<MentionDraft>({ text: "", spans: [] });
   const text = draft.text;
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -258,6 +262,7 @@ export function GroupComposer({
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionPopoverRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imeGuard = useImeGuard(room.roomId);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -388,9 +393,21 @@ export function GroupComposer({
     return items;
   }, [activeMembers, mentionMatch, allLabel]);
 
+  const activeMentionIndex =
+    mentionCandidates.length === 0 ? 0 : Math.min(mentionIndex, mentionCandidates.length - 1);
+
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionMatch?.query]);
+
+  // Focus stays in the textarea (combobox pattern), so the browser never
+  // scrolls the active option into view on keyboard moves — do it here.
+  useEffect(() => {
+    if (mentionMatch === null || mentionCandidates.length === 0) return;
+    mentionPopoverRef.current
+      ?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [mentionMatch, activeMentionIndex, mentionCandidates.length]);
 
   const insertMention = (label: string, target: string): void => {
     if (sending) return;
@@ -633,17 +650,23 @@ export function GroupComposer({
     if (mentionMatch !== null && mentionCandidates.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+        setMentionIndex(
+          (i) => (Math.min(i, mentionCandidates.length - 1) + 1) % mentionCandidates.length,
+        );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+        setMentionIndex(
+          (i) =>
+            (Math.min(i, mentionCandidates.length - 1) - 1 + mentionCandidates.length) %
+            mentionCandidates.length,
+        );
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const choice = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
+        const choice = mentionCandidates[activeMentionIndex] ?? mentionCandidates[0];
         if (choice) applyMentionChoice(choice.label, choice.target);
         return;
       }
@@ -740,6 +763,9 @@ export function GroupComposer({
                     ? `${member.displayName} · ${t("member.status.muted")}`
                     : member.displayName}
                 </span>
+                {effectiveLeaderMemberId === member.memberId && (
+                  <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                )}
               </span>
             ),
           })),
@@ -770,7 +796,7 @@ export function GroupComposer({
       <div className={css.composerInner}>
         {/* @ Name Autocomplete Floating Glass Popover */}
         {mentionMatch !== null && (
-          <div className={css.mentionPopover} role="listbox">
+          <div ref={mentionPopoverRef} className={css.mentionPopover} role="listbox">
             {mentionCandidates.length === 0 ? (
               <div
                 style={{
@@ -794,7 +820,7 @@ export function GroupComposer({
                   <button
                     type="button"
                     role="option"
-                    aria-selected={idx === mentionIndex}
+                    aria-selected={idx === activeMentionIndex}
                     style={
                       item.kind === "member"
                         ? ({
@@ -805,7 +831,7 @@ export function GroupComposer({
                     className={clsx(
                       css.mentionOption,
                       item.kind === "all" && css.mentionOptionAll,
-                      idx === mentionIndex && css.mentionOptionActive,
+                      idx === activeMentionIndex && css.mentionOptionActive,
                     )}
                     onMouseDown={(e) => {
                       e.preventDefault();
@@ -816,6 +842,9 @@ export function GroupComposer({
                       <>
                         <MemberAvatar member={item.member} size={18} />
                         <span className={css.mentionName}>{item.member.displayName}</span>
+                        {effectiveLeaderMemberId === item.member.memberId && (
+                          <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                        )}
                       </>
                     ) : (
                       <>
@@ -851,18 +880,30 @@ export function GroupComposer({
                 <span>{allLabel}</span>
               </button>
               <span className={css.quickDivider} aria-hidden="true" />
-              {activeMembers.map((member) => (
-                <button
-                  key={member.memberId}
-                  type="button"
-                  className={css.quickChip}
-                  disabled={sending}
-                  onClick={() => insertMention(member.displayName, member.memberId)}
-                >
-                  <MemberAvatar member={member} size={16} />
-                  <span>{member.displayName}</span>
-                </button>
-              ))}
+              {activeMembers.map((member) => {
+                const isLeader = effectiveLeaderMemberId === member.memberId;
+                return (
+                  <button
+                    key={member.memberId}
+                    type="button"
+                    className={clsx(css.quickChip, isLeader && css.quickChipLeader)}
+                    disabled={sending}
+                    data-group-quick-member={member.memberId}
+                    onClick={() => insertMention(member.displayName, member.memberId)}
+                  >
+                    <MemberAvatar member={member} size={16} />
+                    <span>{member.displayName}</span>
+                    {isLeader && (
+                      <span
+                        className={css.leaderBadge}
+                        data-group-composer-leader-badge={member.memberId}
+                      >
+                        {t("member.leaderBadge")}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

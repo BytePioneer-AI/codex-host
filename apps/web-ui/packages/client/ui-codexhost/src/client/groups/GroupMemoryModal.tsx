@@ -22,7 +22,7 @@ import { groupMarkdownLabels } from "./locales.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupMemoryModal.module.css";
 
-type MemoryViewMode = "edit" | "preview";
+type MemoryViewMode = "preview" | "edit";
 
 const NEAR_LIMIT_RATIO = 0.85;
 
@@ -88,11 +88,12 @@ export function GroupMemoryModal({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<MemoryViewMode>("edit");
+  const [mode, setMode] = useState<MemoryViewMode>("preview");
 
   const tabsId = useId();
-  const editTabRef = useRef<HTMLButtonElement>(null);
   const previewTabRef = useRef<HTMLButtonElement>(null);
+  const editTabRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestSeqRef = useRef(0);
   const activeRoomIdRef = useRef(roomId);
@@ -150,12 +151,29 @@ export function GroupMemoryModal({
     setLoading(false);
     setSaving(false);
     setError(null);
-    setMode("edit");
+    let focusRafId: number | null = null;
+    const panel = panelRef.current;
+    if (open && panel !== null && panel.contains(panel.ownerDocument.activeElement)) {
+      const previewTab = previewTabRef.current;
+      if (previewTab !== null && !previewTab.disabled) {
+        previewTab.focus({ preventScroll: true });
+      } else {
+        focusRafId = requestAnimationFrame(() => {
+          if (openRef.current) {
+            previewTabRef.current?.focus({ preventScroll: true });
+          }
+        });
+      }
+    }
+    setMode("preview");
     if (open) {
       void loadRoomMemory(roomId);
     }
     return () => {
       requestSeqRef.current += 1;
+      if (focusRafId !== null) {
+        cancelAnimationFrame(focusRafId);
+      }
     };
     // Intentionally reset and reload only on modal open/close or room change;
     // live roomMemoryVersion updates while open should trigger the out-of-date banner instead.
@@ -300,19 +318,34 @@ export function GroupMemoryModal({
                   e.preventDefault();
                   const nextMode: MemoryViewMode =
                     e.key === "Home"
-                      ? "edit"
+                      ? "preview"
                       : e.key === "End"
-                        ? "preview"
-                        : mode === "edit"
-                          ? "preview"
-                          : "edit";
+                        ? "edit"
+                        : mode === "preview"
+                          ? "edit"
+                          : "preview";
                   if (nextMode !== mode) {
                     setMode(nextMode);
-                    (nextMode === "edit" ? editTabRef : previewTabRef).current?.focus();
+                    (nextMode === "preview" ? previewTabRef : editTabRef).current?.focus();
                   }
                 }
               }}
             >
+              <button
+                ref={previewTabRef}
+                id={`${tabsId}-preview`}
+                type="button"
+                role="tab"
+                data-modal-autofocus
+                aria-selected={mode === "preview"}
+                aria-controls={`${tabsId}-panel`}
+                tabIndex={mode === "preview" ? 0 : -1}
+                className={css.modeTab}
+                disabled={saving}
+                onClick={() => setMode("preview")}
+              >
+                {t("memory.tabPreview")}
+              </button>
               <button
                 ref={editTabRef}
                 id={`${tabsId}-edit`}
@@ -326,20 +359,6 @@ export function GroupMemoryModal({
                 onClick={() => setMode("edit")}
               >
                 {t("memory.tabEdit")}
-              </button>
-              <button
-                ref={previewTabRef}
-                id={`${tabsId}-preview`}
-                type="button"
-                role="tab"
-                aria-selected={mode === "preview"}
-                aria-controls={`${tabsId}-panel`}
-                tabIndex={mode === "preview" ? 0 : -1}
-                className={css.modeTab}
-                disabled={saving}
-                onClick={() => setMode("preview")}
-              >
-                {t("memory.tabPreview")}
               </button>
             </div>
 
@@ -373,29 +392,13 @@ export function GroupMemoryModal({
           </div>
 
           <div
+            ref={panelRef}
             id={`${tabsId}-panel`}
             role="tabpanel"
-            aria-labelledby={mode === "edit" ? `${tabsId}-edit` : `${tabsId}-preview`}
+            aria-labelledby={mode === "preview" ? `${tabsId}-preview` : `${tabsId}-edit`}
             className={css.canvas}
           >
-            {mode === "edit" ? (
-              <textarea
-                ref={textareaRef}
-                className={css.textarea}
-                data-modal-autofocus
-                data-group-memory-textarea
-                disabled={loading || saving}
-                placeholder={loading ? t("memory.loading") : t("memory.placeholder")}
-                value={draft}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setError(null);
-                }}
-                onCompositionStart={ime.onCompositionStart}
-                onCompositionEnd={ime.onCompositionEnd}
-                onBlur={ime.onBlur}
-              />
-            ) : (
+            {mode === "preview" ? (
               <div className={css.previewSurface}>
                 {draft.trim().length > 0 ? (
                   <MarkdownText text={draft} breaks labels={mdLabels} variant="compact" />
@@ -414,6 +417,22 @@ export function GroupMemoryModal({
                   </div>
                 )}
               </div>
+            ) : (
+              <textarea
+                ref={textareaRef}
+                className={css.textarea}
+                data-group-memory-textarea
+                disabled={loading || saving}
+                placeholder={loading ? t("memory.loading") : t("memory.placeholder")}
+                value={draft}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setError(null);
+                }}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onBlur={ime.onBlur}
+              />
             )}
           </div>
 

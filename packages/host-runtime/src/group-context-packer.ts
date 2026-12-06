@@ -54,12 +54,63 @@ function truncateEscaped(text: string, maxBytes: number): string {
   return excerpt;
 }
 
-function rulesBlock(room: GroupRoom): string {
+const LEADER_MODE_OFF_SENTENCE =
+  "Leader mode is now off: you may @mention any teammate freely again.";
+
+function leaderRuleSentence(
+  room: GroupRoom,
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
+): string {
+  if (room.leaderMemberId === undefined) {
+    const lastRosterVersion = self.lastRosterVersion ?? 0;
+    if (
+      room.leaderClearedRosterVersion !== undefined &&
+      lastRosterVersion > 0 &&
+      lastRosterVersion < room.leaderClearedRosterVersion
+    ) {
+      return LEADER_MODE_OFF_SENTENCE;
+    }
+    return "";
+  }
+  const leader = room.members.find(
+    (member) => member.memberId === room.leaderMemberId && member.status !== "removed",
+  );
+  if (!leader) return "";
+  if (self.memberId !== undefined && self.memberId === leader.memberId) {
+    return (
+      `Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, ` +
+      `and synthesize results for the user.`
+    );
+  }
+  if (leader.status === "muted") {
+    return (
+      `Leader mode: ${leader.displayName} is the group leader (muted). ` +
+      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+    );
+  }
+  return (
+    `Leader mode: ${leader.displayName} is the group leader. Focus on your assigned task and report concisely; ` +
+    `only @mention @${leader.displayName} if follow-up coordination is needed—do not @mention other teammates.`
+  );
+}
+
+function rulesBlock(
+  room: GroupRoom,
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
+): string {
+  const leaderRule = leaderRuleSentence(room, self);
   return (
     `Public group chat: reply directly to the group. Write @Name ONLY when you need that teammate to act next. ` +
     `Do NOT put @ before names when quoting, thanking, reporting status, or naming later teammates—use plain names without @. ` +
     `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps (such as fix then review), only @mention the person who should act now. ` +
     `Avoid @mentioning teammates marked working, blocked, or queued in <activity>; refer to them without @ instead. ` +
+    `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise).\n`
@@ -118,14 +169,17 @@ function memoryBlock(
 
 function header(
   room: GroupRoom,
-  self: Pick<GroupMember, "displayName"> & { memberId?: string },
+  self: Pick<GroupMember, "displayName"> & {
+    memberId?: string;
+    lastRosterVersion?: number;
+  },
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room);
+    result += rulesBlock(room, self);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -136,20 +190,31 @@ function header(
     result +=
       `<member${attribute("name", member.displayName)}` +
       `${note ? attribute("note", member.note!) : ""}` +
+      `${room.leaderMemberId === member.memberId ? ' leader="true"' : ""}` +
       `${member.status === "muted" ? ' muted="true"' : ""}/>\n`;
   }
-  return `${result}</roster>\n`;
+  result += "</roster>\n";
+  if (!includeRules) {
+    const leaderRule = leaderRuleSentence(room, self);
+    if (leaderRule) {
+      result += `<leader_mode>${escape(leaderRule)}</leader_mode>\n`;
+    }
+  }
+  return result;
 }
 
 // Leave room for an omission index and the XML envelope even with a full roster.
 export function groupRosterFits(room: GroupRoom): boolean {
   const activeMembers = room.members.filter((member) => member.status !== "removed");
-  const candidates: Array<Pick<GroupMember, "displayName"> & { memberId?: string }> =
-    activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
+  const candidates: Array<
+    Pick<GroupMember, "displayName"> & { memberId?: string; lastRosterVersion?: number }
+  > = activeMembers.length > 0 ? activeMembers : [{ displayName: "member" }];
   let maxHeaderBytes = 0;
   for (const self of candidates) {
-    const headerBytes = bytes(header(room, self, true, true));
-    if (headerBytes > maxHeaderBytes) maxHeaderBytes = headerBytes;
+    const withRules = bytes(header(room, self, true, true));
+    const withoutRules = bytes(header(room, self, false, true));
+    const candidateMax = Math.max(withRules, withoutRules);
+    if (candidateMax > maxHeaderBytes) maxHeaderBytes = candidateMax;
   }
   return (
     maxHeaderBytes + bytes(omission(room, Number.MAX_SAFE_INTEGER)) + bytes(suffix) + 512 <=

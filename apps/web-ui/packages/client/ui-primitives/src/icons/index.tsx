@@ -2615,14 +2615,8 @@ const IconCompareSplitOutlineArtwork = ({
     strokeLinecap="round"
     strokeLinejoin="round"
   >
-    <path
-      d="M6 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H6C6.55228 14.5 7 14.0523 7 13.5V2.5C7 1.94772 6.55228 1.5 6 1.5Z"
-      stroke="currentColor"
-    />
-    <path
-      d="M13.5 1.5H10C9.44772 1.5 9 1.94772 9 2.5V13.5C9 14.0523 9.44772 14.5 10 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z"
-      stroke="currentColor"
-    />
+    <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.25" stroke="currentColor" />
+    <path d="M8 3V13" stroke="currentColor" />
   </svg>
 );
 

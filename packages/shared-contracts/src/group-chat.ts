@@ -143,6 +143,7 @@ export const groupRoomRemoteHostSchema = z.object({
   filePreview: z.boolean().optional(),
   memberSidebarVisibility: z.boolean().optional(),
   sharedMemory: z.boolean().optional(),
+  leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
 });
 
@@ -154,6 +155,9 @@ const groupRoomObjectSchema = z
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     unmentionedMemberId: groupMemberIdSchema.optional(),
+    leaderMemberId: groupMemberIdSchema.optional(),
+    leaderSyncedDefaultMember: z.boolean().optional(),
+    leaderClearedRosterVersion: positiveInteger.optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),
@@ -299,17 +303,29 @@ export const groupsGetResultSchema = z.object({
   messages: z.array(groupMessageSchema),
   hasMore: z.boolean(),
 });
-export const groupsCreateParamsSchema = z.strictObject({
-  ...roomEdits,
-  defaultCwd: nonblankString.optional(),
-  members: z.array(groupCreateMemberInputSchema),
-});
+export const groupsCreateParamsSchema = z
+  .strictObject({
+    ...roomEdits,
+    defaultCwd: nonblankString.optional(),
+    leaderMemberIndex: nonnegativeInteger.optional(),
+    members: z.array(groupCreateMemberInputSchema),
+  })
+  .superRefine(({ leaderMemberIndex, members }, context) => {
+    if (leaderMemberIndex !== undefined && leaderMemberIndex >= members.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["leaderMemberIndex"],
+        message: "Leader member index must reference a member in the room",
+      });
+    }
+  });
 export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
 export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
+    leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),
     relayPaused: z.boolean().optional(),
   })

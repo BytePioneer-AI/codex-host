@@ -2,7 +2,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { IconChevronDownOutlineRegular } from "./icons/index.tsx";
-import { Menu, type MenuItem } from "./Menu.tsx";
+import { Menu, type MenuEntry } from "./Menu.tsx";
 import css from "./SelectField.module.css";
 
 const EMPTY_VALUE_ID = "\0__codexhost_select_empty__";
@@ -25,6 +25,7 @@ export interface SelectFieldProps<T extends string = string> {
   readonly onChange: (value: T) => void;
   readonly placeholder?: string;
   readonly ariaLabel?: string;
+  readonly menuLabel?: string;
   readonly leadingIcon?: ReactNode;
   readonly size?: "sm" | "md";
   readonly invalid?: boolean;
@@ -44,6 +45,7 @@ export function SelectField<T extends string = string>({
   onChange,
   placeholder,
   ariaLabel,
+  menuLabel,
   leadingIcon,
   size = "md",
   invalid = false,
@@ -62,23 +64,29 @@ export function SelectField<T extends string = string>({
     [options, value],
   );
 
-  const menuItems = useMemo<MenuItem[]>(
-    () =>
-      options.map((option) => ({
-        id: toMenuId(option.value),
-        label: option.description ? (
-          <span className={css.optionStack} title={`${option.label} — ${option.description}`}>
-            <span className={css.optionTitle}>{option.label}</span>
-            <span className={css.optionDesc}>{option.description}</span>
-          </span>
-        ) : (
-          option.label
-        ),
-        ...(option.icon !== undefined ? { icon: option.icon } : {}),
-        ...(option.disabled ? { disabled: true } : {}),
-      })),
-    [options],
-  );
+  const menuItems = useMemo<MenuEntry[]>(() => {
+    const entries: MenuEntry[] = options.map((option) => ({
+      id: toMenuId(option.value),
+      label: option.description ? (
+        <span className={css.optionStack} title={`${option.label} — ${option.description}`}>
+          <span className={css.optionTitle}>{option.label}</span>
+          <span className={css.optionDesc}>{option.description}</span>
+        </span>
+      ) : (
+        option.label
+      ),
+      ...(option.icon !== undefined ? { icon: option.icon } : {}),
+      ...(option.disabled ? { disabled: true } : {}),
+    }));
+    if (menuLabel) {
+      entries.unshift({
+        type: "label",
+        id: "\0__codexhost_select_header__",
+        text: menuLabel,
+      });
+    }
+    return entries;
+  }, [menuLabel, options]);
 
   const displayLabel = selected?.label ?? placeholder ?? value;
   const displayDesc = selected?.description;

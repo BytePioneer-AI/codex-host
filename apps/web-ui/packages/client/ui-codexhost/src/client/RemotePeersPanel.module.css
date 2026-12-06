@@ -3070,6 +3070,10 @@
   max-width: 268px;
 }
 
+.syncLinkTargetHint {
+  display: none;
+}
+
 .syncLinkChannelSelect {
   width: 224px;
   max-width: 100%;
@@ -3265,11 +3269,25 @@
   }
 
   .syncLinkChannel {
+    flex-direction: column;
+    align-items: flex-start;
     justify-content: flex-start;
+    gap: 4px;
     max-width: none;
     width: 100%;
     padding-left: 23px;
     box-sizing: border-box;
+  }
+
+  .syncLinkTargetHint {
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--dsw-alias-label-tertiary);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .syncLinkChannelSelect {

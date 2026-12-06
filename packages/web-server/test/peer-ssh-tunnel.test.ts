@@ -401,7 +401,7 @@ it("allows managed SSH loopback port directly while still blocking all other loo
   const localAuth = { local: true, credential: "local", release() {} };
   const remoteAuth = { local: false, credential: "remote-token-id", release() {} };
 
-  // Remote sessions cannot invoke any of the 5 SSH management RPCs.
+  // Unauthenticated callers cannot invoke any of the 5 SSH management RPCs.
   for (const method of [
     c.REMOTE_PEERS_METHODS.listSshConfigHosts,
     c.REMOTE_PEERS_METHODS.testSsh,
@@ -409,10 +409,17 @@ it("allows managed SSH loopback port directly while still blocking all other loo
     c.REMOTE_PEERS_METHODS.installSsh,
     c.REMOTE_PEERS_METHODS.respondSshAuth,
   ]) {
-    const denied = await rpc.dispatch(method, { args: {} }, remoteAuth);
+    const denied = await rpc.dispatch(method, { args: {} });
     assert.equal(denied.ok, false);
-    if (!denied.ok) assert.equal(denied.error.code, "auth/local-required");
+    if (!denied.ok) assert.equal(denied.error.code, "auth/required");
   }
+  // Authenticated remote sessions (e.g. mobile Web UI) can invoke SSH management RPCs.
+  const remoteConfigHosts = await rpc.dispatch(
+    c.REMOTE_PEERS_METHODS.listSshConfigHosts,
+    { args: {} },
+    remoteAuth,
+  );
+  assert.equal(remoteConfigHosts.ok, true);
 
   // Ordinary HTTP add and introducePeer MUST still reject loopback addresses!
   const httpLoopbackAdd = await rpc.dispatch(

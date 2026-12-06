@@ -125,6 +125,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
+import { canMoveSessionToProject } from "../session-actions/MoveThreadProject.tsx";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
   ensureWorkspaceVisibleInHostScope,
@@ -372,6 +373,7 @@ type SessionTreeProps = Pick<
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
+  | "moveSessionToProject"
   | "setWorkspacePinned"
   | "loadMoreSessions"
   | "t"
@@ -513,6 +515,7 @@ function SessionTree({
   nativeThreadIds,
   useMovingSectionSessions,
   moveSessionToSection,
+  moveSessionToProject,
   finePointer,
   manageThreadSection,
   onLeaveArchivedOnly,
@@ -581,6 +584,11 @@ function SessionTree({
   const sessionDropCommitted = useRef(false);
   const [workspaceDrag, setWorkspaceDrag] = useState<WorkspaceDragState | null>(null);
   const workspaceDropCommitted = useRef(false);
+  // A Thread row dragged onto another local Codex project joins it, as in Codex Desktop.
+  const [projectDrag, setProjectDrag] = useState<{
+    sessionId: SessionId;
+    over: WorkspaceId | null;
+  } | null>(null);
   const treeBody = useRef<HTMLDivElement>(null);
   const workspaceToRefocus = useRef<WorkspaceId | null>(null);
   useLayoutEffect(() => {
@@ -1037,6 +1045,14 @@ function SessionTree({
         ? (workspaceDrag?.over?.half ?? null)
         : null;
     const canMoveToSection = workspaceId !== undefined && sectionProjects.has(workspaceId);
+    // Hovering a project group, nested or not, settles on that group: it accepts the
+    // dragged Thread only when it is a different local Codex project.
+    const projectDropTarget =
+      projectDrag !== null &&
+      workspaceId !== undefined &&
+      canMoveSessionToProject(allWorkspaces, projectDrag.sessionId, workspaceId)
+        ? workspaceId
+        : null;
     const workspaceDragProps =
       workspaceId === undefined || (sectioned && !canMoveToSection)
         ? undefined
@@ -1080,7 +1096,14 @@ function SessionTree({
       const canLocalReorder =
         workspaceId !== undefined && !group.remote && (node.tree?.depth ?? 0) === 0;
       const canSectionDragRow = sectionDrag.canDragRow(node, Boolean(group.remote));
-      const dragProps = canLocalReorder
+      const canProjectDragRow =
+        moveSessionToProject !== undefined &&
+        !group.remote &&
+        !node.blank &&
+        !node.archived &&
+        (node.tree?.depth ?? 0) === 0 &&
+        nativeThreadIds.has(node.id);
+      const baseDragProps = canLocalReorder
         ? {
             start: () => {
               sessionDropCommitted.current = false;
@@ -1124,11 +1147,11 @@ function SessionTree({
               sessionDropCommitted.current = false;
             },
           }
-        : canSectionDragRow
+        : canSectionDragRow || canProjectDragRow
           ? {
               canDrag: true,
               start: () => {
-                sectionDrag.startFromUnsectioned(node.id);
+                if (canSectionDragRow) sectionDrag.startFromUnsectioned(node.id);
               },
               active: false,
               marker: null,
@@ -1139,6 +1162,20 @@ function SessionTree({
               },
             }
           : undefined;
+      const dragProps =
+        baseDragProps === undefined || !canProjectDragRow
+          ? baseDragProps
+          : {
+              ...baseDragProps,
+              start: () => {
+                setProjectDrag({ sessionId: node.id, over: null });
+                baseDragProps.start();
+              },
+              end: (copied?: boolean) => {
+                setProjectDrag(null);
+                baseDragProps.end(copied);
+              },
+            };
       return (
         <SessionNodeItem
           key={node.id}
@@ -1175,10 +1212,30 @@ function SessionTree({
           css.groupSection,
           workspaceMarker === "before" && css.workspaceDropBefore,
           workspaceMarker === "after" && css.workspaceDropAfter,
+          projectDrag !== null && projectDrag.over === workspaceId && css.projectDropTarget,
         )}
+        onDragLeave={
+          projectDrag === null || projectDrag.over !== workspaceId
+            ? undefined
+            : (e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setProjectDrag((active) => active && { ...active, over: null });
+              }
+        }
         onDragOver={
           workspaceDrag === null
-            ? undefined
+            ? projectDrag === null || workspaceId === undefined
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                  if (projectDrag.over !== projectDropTarget)
+                    setProjectDrag({ ...projectDrag, over: projectDropTarget });
+                  if (projectDropTarget === null) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  sectionDrag.clearHover();
+                  if (drag?.over) setDrag({ ...drag, over: null });
+                }
             : (e) => {
                 e.preventDefault();
                 if (hoverWorkspace === undefined && parents.get(group.key) !== undefined) return;
@@ -1195,7 +1252,18 @@ function SessionTree({
         }
         onDrop={
           workspaceDrag === null
-            ? undefined
+            ? projectDrag === null || projectDropTarget === null
+              ? undefined
+              : (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  // The row's dragend must not also commit a stale local reorder.
+                  sessionDropCommitted.current = true;
+                  setDrag(null);
+                  sectionDrag.end();
+                  setProjectDrag(null);
+                  moveSessionToProject?.(projectDrag.sessionId, projectDropTarget);
+                }
             : (e) => {
                 e.preventDefault();
                 if (dropWorkspace === undefined && parents.get(group.key) !== undefined) return;
@@ -2333,6 +2401,7 @@ function WorkspaceBrowserContent({
   createWorkspace,
   requestManageThreadSection,
   moveSessionToSection,
+  moveSessionToProject,
   setScopedSessionIds,
   searchSessions,
   searchResultLimit,
@@ -3775,6 +3844,7 @@ function WorkspaceBrowserContent({
               pendingSelectedId={pendingSelectedId}
               insertWorkspaceBefore={insertWorkspaceBefore}
               moveWorkspaceToSection={moveWorkspaceToSection}
+              moveSessionToProject={moveSessionToProject}
               revealSessionId={revealSessionId}
               onSessionRevealed={acknowledgeSessionReveal}
               hostScopeFiltered={hostScopeFiltered}

@@ -152,6 +152,8 @@ function plainNoticeText(
       return t("section.outcomeUnknown");
     case "sectionMoveFailed":
       return t("toast.sectionMoveFailed", { message: toast.message });
+    case "projectMoveFailed":
+      return t("toast.projectMoveFailed", { message: toast.message });
     case "recentVisitsStorageFailed":
       return t("recent.cache.error");
     /* v8 ignore next 2 -- closed-union backstop; only reached if a notice kind is forged */

@@ -24,6 +24,7 @@ import type {
   IWorkspaces,
   SessionActivity,
   WorkspaceArchiveError,
+  WorkspaceId,
   WorkspaceSnapshot,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
@@ -87,6 +88,14 @@ import {
   type ThreadSectionMoveRequest,
 } from "./session-actions/MoveThreadSection.tsx";
 import { createSectionMoveCoordinator } from "./rows/section-dnd.ts";
+import {
+  MoveThreadProjectDialog,
+  MoveThreadProjectMenuItem,
+  createProjectMoveCoordinator,
+  type ThreadProjectMenuInjected,
+  type ThreadProjectMoveInjected,
+  type ThreadProjectMoveRequest,
+} from "./session-actions/MoveThreadProject.tsx";
 import {
   ManageThreadSectionDialog,
   type ThreadSectionManageInjected,
@@ -373,6 +382,37 @@ export function apply(ctx: Context): void {
     dismiss: () => threadSectionMove.set(null),
     move: (payload) => sectionMoveCoordinator.move(payload, { notifyOnError: false }),
   });
+  // A project move is the Thread's Codex `projectId`; the Host persists it before the
+  // Workspace stream re-lists the Thread under its new project.
+  const threadProjectMove = createSnapshotStore<ThreadProjectMoveRequest | null>(null);
+  const projectMoveCoordinator = createProjectMoveCoordinator((sessionId, workspaceId) =>
+    workspaces.insertSessionBefore(workspaceId, sessionId),
+  );
+  const moveSessionToProject = (sessionId: SessionId, workspaceId: WorkspaceId): void => {
+    projectMoveCoordinator.move(sessionId, workspaceId).catch((reason: unknown) => {
+      notify({
+        kind: "projectMoveFailed",
+        message: reason instanceof Error ? reason.message : String(reason),
+      });
+    });
+  };
+  const threadProjectMenu = (): ThreadProjectMenuInjected => ({
+    hooks: {
+      nativeThreads: nativeThreadIds,
+      projectWorkspace: workspaces.list,
+      movingProjectSessions: projectMoveCoordinator.movingSessionIds,
+    },
+    requestMove: (request) => threadProjectMove.set(request),
+  });
+  const threadProjectDialog = (): ThreadProjectMoveInjected => ({
+    hooks: {
+      threadProjectMove,
+      projectWorkspace: workspaces.list,
+      movingProjectSessions: projectMoveCoordinator.movingSessionIds,
+    },
+    dismiss: () => threadProjectMove.set(null),
+    move: (sessionId, workspaceId) => projectMoveCoordinator.move(sessionId, workspaceId),
+  });
   const threadSectionManage = createSnapshotStore<ThreadSectionManageRequest | null>(null);
   const threadSectionManageDialog = (): ThreadSectionManageInjected => ({
     hooks: { threadSectionManage },
@@ -642,6 +682,7 @@ export function apply(ctx: Context): void {
     moveSessionToSection: workspaces.moveSessionToSection
       ? (payload) => sectionMoveCoordinator.move(payload)
       : undefined,
+    moveSessionToProject,
     setScopedSessionIds: (ids) => {
       scopedSessionIdsStore.set(ids);
     },
@@ -715,6 +756,16 @@ export function apply(ctx: Context): void {
         inject: pinInjected,
       },
       PinSessionMenuItem,
+    );
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "move-to-project",
+        order: 140,
+        locale: NS,
+        inject: threadProjectMenu,
+      },
+      MoveThreadProjectMenuItem,
     );
     yield ctx.slots.register(
       {
@@ -869,6 +920,15 @@ export function apply(ctx: Context): void {
         inject: threadSectionDialog,
       },
       MoveThreadSectionDialog,
+    );
+    yield ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "workspace.move-to-project",
+        locale: NS,
+        inject: threadProjectDialog,
+      },
+      MoveThreadProjectDialog,
     );
     yield ctx.slots.register(
       {

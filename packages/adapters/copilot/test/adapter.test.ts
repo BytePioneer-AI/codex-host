@@ -220,4 +220,17 @@ describe("Copilot inspection", () => {
       await adapter.close();
     }
   });
+
+  it("reports invalidRequest instead of notInstalled when open() receives a missing cwd", async () => {
+    const adapter = new CopilotAdapter({});
+    try {
+      const missingCwd = `${process.cwd()}/__nonexistent_copilot_cwd_${Date.now()}`;
+      expect(await adapter.open({ kind: "create", cwd: missingCwd })).toMatchObject({
+        ok: false,
+        error: { code: "invalidRequest", retryable: false },
+      });
+    } finally {
+      await adapter.close();
+    }
+  });
 });

@@ -153,13 +153,29 @@ describe("Copilot error diagnostics", () => {
     expect(JSON.stringify(shimError)).not.toContain("Run copilot in a terminal");
 
     const enoentError = nativeError(
-      Object.assign(new Error("spawn C:\\missing\\copilot.exe ENOENT"), { code: "ENOENT" }),
+      Object.assign(new Error("spawn C:\\missing\\copilot.exe ENOENT"), {
+        code: "ENOENT",
+        syscall: "spawn C:\\missing\\copilot.exe",
+      }),
       "inspect.start",
     );
     expect(enoentError).toMatchObject({
       code: "notInstalled",
       retryable: false,
       stage: "inspect.start",
+    });
+
+    const statEnoentError = nativeError(
+      Object.assign(new Error("ENOENT: no such file or directory, stat '/missing-project'"), {
+        code: "ENOENT",
+        syscall: "stat",
+      }),
+      "session.create",
+    );
+    expect(statEnoentError).toMatchObject({
+      code: "nativeFailure",
+      retryable: true,
+      stage: "session.create",
     });
 
     const moduleMissingError = nativeError(

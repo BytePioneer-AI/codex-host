@@ -52,7 +52,13 @@ function diagnosticMessage(message: string, stage?: string): string {
 export function nativeError(error: unknown, stage?: string): HarnessError {
   const fields =
     error !== null && typeof error === "object"
-      ? (error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown })
+      ? (error as {
+          message?: unknown;
+          code?: unknown;
+          syscall?: unknown;
+          status?: unknown;
+          statusCode?: unknown;
+        })
       : {};
   const message =
     typeof fields.message === "string" ? fields.message : typeof error === "string" ? error : "";
@@ -95,8 +101,12 @@ export function nativeError(error: unknown, stage?: string): HarnessError {
     return result("invalidRequest", diagnosticMessage(error.message));
   if (error instanceof CopilotLaunchError)
     return result(error.code, diagnosticMessage(error.message));
+  const isSpawnEnoent =
+    nativeCode === "ENOENT" &&
+    ((typeof fields.syscall === "string" && /^spawn\b/iu.test(fields.syscall)) ||
+      /\bspawn\b/iu.test(message));
   if (
-    nativeCode === "ENOENT" ||
+    isSpawnEnoent ||
     /(?:GitHub\s+)?Copilot CLI (?:was )?not found|Cannot find module ['"]@github\/copilot['"]/iu.test(
       message,
     )

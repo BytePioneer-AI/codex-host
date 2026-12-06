@@ -77,7 +77,7 @@ async function statSignature(file: string): Promise<FileSignature | null> {
 
 async function readTextWithSignature(
   file: string,
-): Promise<{ readonly text: string; readonly sig: FileSignature } | null> {
+): Promise<{ readonly text: string; readonly sig: FileSignature | null } | null> {
   let handle;
   try {
     handle = await open(file, "r");
@@ -86,11 +86,10 @@ async function readTextWithSignature(
     throw error;
   }
   try {
-    const [stats, text] = await Promise.all([
-      handle.stat({ bigint: true }),
-      handle.readFile("utf8"),
-    ]);
-    return { text, sig: toFileSignature(stats) };
+    const before = toFileSignature(await handle.stat({ bigint: true }));
+    const text = await handle.readFile("utf8");
+    const after = toFileSignature(await handle.stat({ bigint: true }));
+    return { text, sig: sameFileSignature(before, after) ? after : null };
   } finally {
     await handle.close();
   }
@@ -274,10 +273,11 @@ export class GroupRooms {
     const separator = log.hasFile && !log.endsWithNewline ? "\n" : "";
     const line = `${separator}${JSON.stringify(parsed)}\n`;
     const lineBytes = BigInt(Buffer.byteLength(line, "utf8"));
-    const prevSize = log.sig?.size ?? 0n;
     const handle = await open(file, "a", 0o600);
+    let preWriteSig: FileSignature;
     let nextSig: FileSignature;
     try {
+      preWriteSig = toFileSignature(await handle.stat({ bigint: true }));
       await handle.writeFile(line, "utf8");
       await handle.sync();
       nextSig = toFileSignature(await handle.stat({ bigint: true }));
@@ -289,11 +289,17 @@ export class GroupRooms {
     }
 
     const currentCached = this.#messageCache.get(roomId);
-    const sizeMatches = nextSig.size === prevSize + lineBytes;
+    const baseMatches = log.hasFile
+      ? log.sig !== null && preWriteSig.ino !== 0n && sameFileSignature(preWriteSig, log.sig)
+      : preWriteSig.size === 0n;
+    const appendMatches =
+      baseMatches &&
+      nextSig.ino === preWriteSig.ino &&
+      nextSig.size === preWriteSig.size + lineBytes;
     if (currentCached !== undefined && sameFileSignature(currentCached.sig, nextSig)) {
       this.touchMessageCache(roomId, currentCached);
       this.enforceMessageCacheBudget(roomId);
-    } else if (!sizeMatches) {
+    } else if (!appendMatches) {
       this.evictMessageCache(roomId);
     } else if (log.cacheEntry !== null && currentCached === log.cacheEntry) {
       if (currentCached.messages.length + 1 > this.#maxCachedTotalMessages) {
@@ -367,7 +373,11 @@ export class GroupRooms {
     try {
       const room = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(JSON.parse(loaded.text)));
       if (room.roomId !== roomId) throw new Error("Room ID does not match filename");
-      this.storeRoomCache(roomId, loaded.sig, room);
+      if (loaded.sig !== null) {
+        this.storeRoomCache(roomId, loaded.sig, room);
+      } else {
+        this.#roomCache.delete(roomId);
+      }
       return room;
     } catch (error) {
       this.#roomCache.delete(roomId);
@@ -421,7 +431,11 @@ export class GroupRooms {
     const messages = this.parseMessages(roomId, file, loaded.text);
     const endsWithNewline = loaded.text.length === 0 || loaded.text.endsWith("\n");
     let cacheEntry: CachedMessageLog | null = null;
-    if (this.#maxCachedMessageRooms > 0 && messages.length <= this.#maxCachedTotalMessages) {
+    if (
+      loaded.sig !== null &&
+      this.#maxCachedMessageRooms > 0 &&
+      messages.length <= this.#maxCachedTotalMessages
+    ) {
       const entry: CachedMessageLog = {
         sig: loaded.sig,
         messages,

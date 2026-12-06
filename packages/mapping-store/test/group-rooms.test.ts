@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -342,6 +342,19 @@ describe("MappingStore Group Rooms", () => {
     expect(finalRead.messages.map((m) => m.seq)).toEqual(
       Array.from({ length: 15 }, (_, i) => i + 1),
     );
+
+    // Same-size atomic replacement of the message log before an append must invalidate cached text.
+    const replacedRoom = await store.saveGroupRoom(sampleRoom({ title: "Same-Size Replace" }));
+    const msg1A = { ...sampleMessage(replacedRoom.roomId, 1), content: "AAAA" };
+    await store.appendGroupMessage(msg1A);
+    const msg1B = { ...msg1A, content: "BBBB" };
+    const logPath = groupFile(`${replacedRoom.roomId}.messages.jsonl`);
+    const swapPath = `${logPath}.swap`;
+    await writeFile(swapPath, `${JSON.stringify(msg1B)}\n`);
+    await rename(swapPath, logPath);
+    await store.appendGroupMessage({ ...sampleMessage(replacedRoom.roomId, 2), content: "CCCC" });
+    const afterSwap = await store.readGroupMessages(replacedRoom.roomId);
+    expect(afterSwap.messages.map((m) => m.content)).toEqual(["BBBB", "CCCC"]);
 
     // A room whose history exceeds the total message budget is evicted cleanly without losing reads.
     const tightDir = path.join(directory, "tight-budget");

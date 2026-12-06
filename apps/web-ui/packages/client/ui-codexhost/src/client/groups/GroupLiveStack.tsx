@@ -140,7 +140,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   const liveTailSignature = liveEntries
     .map(
       (entry) =>
-        `${entry.member.memberId}:${entry.activity.phase}:${String(entry.activity.streamingText?.length ?? 0)}`,
+        `${entry.member.memberId}:${entry.activity.phase}:${entry.inGracePeriod ? "1" : "0"}:${String(entry.activity.streamingText?.length ?? 0)}`,
     )
     .join("|");
 

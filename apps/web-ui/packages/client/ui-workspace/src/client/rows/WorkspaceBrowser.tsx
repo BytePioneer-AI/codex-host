@@ -112,7 +112,7 @@ import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
-import { PinnedSection } from "./PinnedSection.tsx";
+import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
 import { SectionHeading, type SectionHeadingProps } from "./SectionHeading.tsx";
@@ -662,6 +662,25 @@ function SessionTree({
       setDrag(null);
     },
   });
+  // A Thread dragged out of a Codex section can also land on a project.
+  const sectionInteraction = sectionDrag.interaction;
+  const sectionRowDrag = useMemo<SectionDragInteraction | undefined>(
+    () =>
+      moveSessionToProject === undefined || sectionInteraction === undefined
+        ? sectionInteraction
+        : {
+            ...sectionInteraction,
+            startFromSection: (sessionId, sectionId) => {
+              if (nativeThreadIds.has(sessionId)) setProjectDrag({ sessionId, over: null });
+              sectionInteraction.startFromSection(sessionId, sectionId);
+            },
+            end: () => {
+              setProjectDrag(null);
+              sectionInteraction.end();
+            },
+          },
+    [moveSessionToProject, nativeThreadIds, sectionInteraction],
+  );
   const nativeDragActive = drag !== null || workspaceDrag !== null || sectionDrag.active;
   useNativeDragAcceptance(workspaceDrag !== null || drag !== null);
   const currentGroup =
@@ -1050,7 +1069,11 @@ function SessionTree({
     const projectDropTarget =
       projectDrag !== null &&
       workspaceId !== undefined &&
-      canMoveSessionToProject(allWorkspaces, projectDrag.sessionId, workspaceId)
+      canMoveSessionToProject(
+        { items: allWorkspaces, threadSections: nativeSections },
+        projectDrag.sessionId,
+        workspaceId,
+      )
         ? workspaceId
         : null;
     const workspaceDragProps =
@@ -1604,7 +1627,7 @@ function SessionTree({
           groupRows={sectionGroupRows}
           projectSectionDrop={projectSectionDrop}
           manageThreadSection={manageThreadSection}
-          sectionDrag={sectionDrag.interaction}
+          sectionDrag={sectionRowDrag}
           currentId={current}
           showHost={!singleRemoteHostScoped}
           onOpen={open}

@@ -92,6 +92,7 @@ import {
   MoveThreadProjectDialog,
   MoveThreadProjectMenuItem,
   createProjectMoveCoordinator,
+  sessionThreadSectionId,
   type ThreadProjectMenuInjected,
   type ThreadProjectMoveInjected,
   type ThreadProjectMoveRequest,
@@ -385,9 +386,13 @@ export function apply(ctx: Context): void {
   // A project move is the Thread's Codex `projectId`; the Host persists it before the
   // Workspace stream re-lists the Thread under its new project.
   const threadProjectMove = createSnapshotStore<ThreadProjectMoveRequest | null>(null);
-  const projectMoveCoordinator = createProjectMoveCoordinator((sessionId, workspaceId) =>
-    workspaces.insertSessionBefore(workspaceId, sessionId),
-  );
+  const projectMoveCoordinator = createProjectMoveCoordinator(async (sessionId, workspaceId) => {
+    const sectionId = sessionThreadSectionId(workspaces.list.getSnapshot(), sessionId);
+    await workspaces.insertSessionBefore(workspaceId, sessionId);
+    // A Codex section lists the Thread ahead of its project; take it out to show it there.
+    if (sectionId !== undefined && workspaces.moveSessionToSection)
+      await workspaces.moveSessionToSection(sessionId, null, undefined, sectionId);
+  });
   const moveSessionToProject = (sessionId: SessionId, workspaceId: WorkspaceId): void => {
     projectMoveCoordinator.move(sessionId, workspaceId).catch((reason: unknown) => {
       notify({

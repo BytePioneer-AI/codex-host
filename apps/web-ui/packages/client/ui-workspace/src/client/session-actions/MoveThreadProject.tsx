@@ -10,6 +10,7 @@ import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-c
 import type {
   WorkspaceId,
   WorkspaceSnapshot,
+  WorkspaceThreadSection,
   WorkspaceView,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -26,23 +27,39 @@ export function localProjectWorkspaces(items: readonly WorkspaceView[]): readonl
   return items.filter((item) => item.projectId !== undefined && item.remote === undefined);
 }
 
+export interface ProjectPlacement {
+  readonly items: readonly WorkspaceView[];
+  readonly threadSections?: readonly WorkspaceThreadSection[];
+}
+
+/** The Codex section listing the Session; it lists its Threads ahead of their project. */
+export function sessionThreadSectionId(
+  placement: ProjectPlacement,
+  sessionId: SessionId,
+): string | undefined {
+  return placement.threadSections?.find((section) => section.threadIds.includes(sessionId))?.id;
+}
+
 /** The local project currently listing the Session, if any. */
 export function currentProjectWorkspaceId(
-  items: readonly WorkspaceView[],
+  placement: ProjectPlacement,
   sessionId: SessionId,
 ): WorkspaceId | undefined {
-  return localProjectWorkspaces(items).find((item) => item.sessionIds.includes(sessionId))
+  if (sessionThreadSectionId(placement, sessionId) !== undefined) return undefined;
+  return localProjectWorkspaces(placement.items).find((item) => item.sessionIds.includes(sessionId))
     ?.workspaceId;
 }
 
 /** Whether `workspaceId` is a local project other than the one listing the Session. */
 export function canMoveSessionToProject(
-  items: readonly WorkspaceView[],
+  placement: ProjectPlacement,
   sessionId: SessionId,
   workspaceId: WorkspaceId,
 ): boolean {
-  const target = localProjectWorkspaces(items).find((item) => item.workspaceId === workspaceId);
-  return target !== undefined && !target.sessionIds.includes(sessionId);
+  return (
+    localProjectWorkspaces(placement.items).some((item) => item.workspaceId === workspaceId) &&
+    currentProjectWorkspaceId(placement, sessionId) !== workspaceId
+  );
 }
 
 export interface ProjectMoveCoordinator {
@@ -104,7 +121,9 @@ export function MoveThreadProjectMenuItem(props: SessionMenuItemProps<ThreadProj
   const available = useProjectWorkspace(
     (snapshot) =>
       !snapshot.archivedSessionIds.includes(sessionId) &&
-      localProjectWorkspaces(snapshot.items).some((item) => !item.sessionIds.includes(sessionId)),
+      localProjectWorkspaces(snapshot.items).some((item) =>
+        canMoveSessionToProject(snapshot, sessionId, item.workspaceId),
+      ),
   );
   const moving = useMovingProjectSessions((ids) => ids.has(sessionId));
   if (!nativeThread || threadTreeChild || !available) return null;
@@ -157,9 +176,7 @@ function MoveProjectForm({
       })),
     (a, b) => a.length === b.length && a.every((item, i) => shallowEqual(item, b[i])),
   );
-  const current = useProjectWorkspace((snapshot) =>
-    currentProjectWorkspaceId(snapshot.items, sessionId),
-  );
+  const current = useProjectWorkspace((snapshot) => currentProjectWorkspaceId(snapshot, sessionId));
   const inFlight = useMovingProjectSessions((ids) => ids.has(sessionId));
   const [choice, setChoice] = useState<WorkspaceId>();
   const [moving, setMoving] = useState(false);

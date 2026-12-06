@@ -86,17 +86,25 @@ function captureVisibleScrollAnchor(
 ): { readonly anchorSeq: number; readonly anchorOffsetTop: number } | undefined {
   const containerTop = el.getBoundingClientRect().top;
   const rows = el.querySelectorAll<HTMLElement>("[data-group-msg-seq]");
-  for (const row of rows) {
-    const rect = row.getBoundingClientRect();
-    if (rect.bottom > containerTop + 1) {
-      const seq = Number(row.getAttribute("data-group-msg-seq"));
-      if (Number.isFinite(seq) && seq > 0) {
-        return { anchorSeq: seq, anchorOffsetTop: rect.top - containerTop };
-      }
-      break;
+  const count = rows.length;
+  if (count === 0) return undefined;
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom > containerTop + 1) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
     }
   }
-  return undefined;
+  if (lo >= count) return undefined;
+  const row = rows[lo]!;
+  const rect = row.getBoundingClientRect();
+  if (rect.bottom <= containerTop + 1) return undefined;
+  const seq = Number(row.getAttribute("data-group-msg-seq"));
+  if (!Number.isFinite(seq) || seq <= 0) return undefined;
+  return { anchorSeq: seq, anchorOffsetTop: rect.top - containerTop };
 }
 
 function isNearBottom(el: HTMLElement): boolean {
@@ -169,7 +177,17 @@ export const GroupTimeline = memo(function GroupTimeline({
   roomIdRef.current = room.roomId;
 
   const hydratedRoomRef = useRef<string | null>(null);
-  const headAnchorRef = useRef<{ readonly seq: number; readonly top: number } | null>(null);
+  const headAnchorRef = useRef<{
+    readonly seq: number;
+    readonly top: number;
+    readonly scrollTop: number;
+    readonly userScrollDelta: number;
+  } | null>(null);
+  const pendingRestoreAnchorRef = useRef<{
+    readonly roomId: string;
+    readonly anchorSeq: number;
+    readonly anchorOffsetTop: number;
+  } | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const tailScrollTopRef = useRef<number>(0);
@@ -195,6 +213,28 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
   }, []);
 
+  const applySavedAnchor = useCallback(
+    (
+      el: HTMLDivElement,
+      anchorSeq: number,
+      anchorOffsetTop: number,
+    ): "applied" | "clamped" | "missing" => {
+      const anchorRow = el.querySelector<HTMLElement>(
+        `[data-group-msg-seq="${String(anchorSeq)}"]`,
+      );
+      if (anchorRow === null) return "missing";
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollTop > maxTop) {
+        el.scrollTop = maxTop;
+      }
+      const currentTop = anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const targetScrollTop = Math.max(0, el.scrollTop + currentTop - anchorOffsetTop);
+      el.scrollTop = Math.min(targetScrollTop, maxTop);
+      return targetScrollTop <= maxTop + 1 ? "applied" : "clamped";
+    },
+    [],
+  );
+
   const captureHeadAnchor = useCallback((el: HTMLDivElement, seq: number): void => {
     if (seq <= 0) {
       headAnchorRef.current = null;
@@ -208,6 +248,8 @@ export const GroupTimeline = memo(function GroupTimeline({
     headAnchorRef.current = {
       seq,
       top: row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+      scrollTop: el.scrollTop,
+      userScrollDelta: 0,
     };
   }, []);
 
@@ -514,10 +556,12 @@ export const GroupTimeline = memo(function GroupTimeline({
         return;
       }
       const current = scrollRef.current;
+      const domMatchesRoom =
+        current !== null &&
+        current.clientHeight > 0 &&
+        current.getAttribute("data-group-room-id") === roomId;
       const liveAnchor =
-        snapshot.followingTail || current === null || current.clientHeight === 0
-          ? undefined
-          : captureVisibleScrollAnchor(current);
+        snapshot.followingTail || !domMatchesRoom ? undefined : captureVisibleScrollAnchor(current);
       const anchor =
         liveAnchor ??
         (!snapshot.followingTail &&
@@ -567,6 +611,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const fullLatestSeq = fullLatestMessage?.seq ?? 0;
 
     if (hydratedRoomRef.current !== room.roomId) {
+      pendingRestoreAnchorRef.current = null;
       if (visibleMessages.length === 0) {
         hydratedRoomRef.current = null;
         lastFirstSeqRef.current = 0;
@@ -589,14 +634,18 @@ export const GroupTimeline = memo(function GroupTimeline({
       if (saved !== undefined && !saved.followingTail) {
         let restoredByAnchor = false;
         if (saved.anchorSeq !== undefined && saved.anchorOffsetTop !== undefined) {
-          const anchorRow = el.querySelector<HTMLElement>(
-            `[data-group-msg-seq="${String(saved.anchorSeq)}"]`,
-          );
-          if (anchorRow !== null) {
-            const currentTop =
-              anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
-            el.scrollTop = Math.max(0, el.scrollTop + currentTop - saved.anchorOffsetTop);
+          const anchorResult = applySavedAnchor(el, saved.anchorSeq, saved.anchorOffsetTop);
+          if (anchorResult === "applied") {
             restoredByAnchor = true;
+          } else if (anchorResult === "clamped") {
+            restoredByAnchor = true;
+            if (tailHydratingRef.current) {
+              pendingRestoreAnchorRef.current = {
+                roomId: room.roomId,
+                anchorSeq: saved.anchorSeq,
+                anchorOffsetTop: saved.anchorOffsetTop,
+              };
+            }
           }
         }
         if (!restoredByAnchor) {
@@ -646,8 +695,42 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     }
     const shouldScrollToUserTail = pendingUserScrollRef.current && tailEndIndexRef.current === null;
+    if (shouldScrollToUserTail) {
+      pendingRestoreAnchorRef.current = null;
+    }
 
-    if (prependedOlder) {
+    const pendingRestore = pendingRestoreAnchorRef.current;
+    if (
+      pendingRestore !== null &&
+      pendingRestore.roomId === room.roomId &&
+      !stickToBottomRef.current &&
+      !shouldScrollToUserTail
+    ) {
+      const anchorResult = applySavedAnchor(
+        el,
+        pendingRestore.anchorSeq,
+        pendingRestore.anchorOffsetTop,
+      );
+      if (anchorResult === "applied" || anchorResult === "missing" || !tailHydratingRef.current) {
+        pendingRestoreAnchorRef.current = null;
+      }
+      lastScrollTopRef.current = el.scrollTop;
+      const atBottom = tailEndIndexRef.current === null && isNearBottom(el);
+      if (!atBottom) {
+        updateFollowingTail(false);
+        groupStore.setFollowingTail(room.roomId, false);
+      } else {
+        setShowToBottom(false);
+      }
+      lastScrollSnapshotRef.current = {
+        roomId: room.roomId,
+        scrollTop: el.scrollTop,
+        followingTail: stickToBottomRef.current,
+        anchorSeq: pendingRestore.anchorSeq,
+        anchorOffsetTop: pendingRestore.anchorOffsetTop,
+      };
+      headAnchorRef.current = null;
+    } else if (prependedOlder) {
       if (stickToBottomRef.current || shouldScrollToUserTail) {
         scrollToTail(el);
         pendingUserScrollRef.current = false;
@@ -662,8 +745,9 @@ export const GroupTimeline = memo(function GroupTimeline({
           if (anchorRow !== null) {
             const currentTop =
               anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
-            const delta = currentTop - prevAnchor.top;
-            // Viewport-relative top compensation is idempotent with native overflow-anchor.
+            const delta = currentTop - (prevAnchor.top - prevAnchor.userScrollDelta);
+            // Viewport-relative top compensation (adjusted for user scroll before commit)
+            // stays idempotent with native overflow-anchor.
             if (Math.abs(delta) > 0.5) {
               el.scrollTop += delta;
               lastScrollTopRef.current = el.scrollTop;
@@ -677,10 +761,15 @@ export const GroupTimeline = memo(function GroupTimeline({
         } else {
           setShowToBottom(false);
         }
+        const nextAnchor =
+          stickToBottomRef.current || el.clientHeight === 0
+            ? undefined
+            : captureVisibleScrollAnchor(el);
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
           scrollTop: el.scrollTop,
           followingTail: stickToBottomRef.current,
+          ...(nextAnchor ?? {}),
         };
       }
       headAnchorRef.current = null;
@@ -701,21 +790,32 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     lastFirstSeqRef.current = firstSeq;
     lastFullSeqRef.current = fullLatestSeq;
-  }, [room.roomId, messages, visibleMessages, groupStore, scrollToTail, updateFollowingTail]);
+  }, [
+    room.roomId,
+    messages,
+    visibleMessages,
+    groupStore,
+    applySavedAnchor,
+    scrollToTail,
+    updateFollowingTail,
+  ]);
 
   const flushTailHydrationForUpwardRead = useCallback((): boolean => {
     if (!tailHydratingRef.current) return false;
     pendingUserScrollRef.current = false;
+    pendingRestoreAnchorRef.current = null;
     const el = scrollRef.current;
     if (el !== null) {
       const awayFromBottom = tailEndIndexRef.current !== null || !isNearBottom(el);
       updateFollowingTail(false, { awayFromBottom });
       if (hydratedRoomRef.current === room.roomId) {
         groupStore.setFollowingTail(room.roomId, false);
+        const anchor = el.clientHeight > 0 ? captureVisibleScrollAnchor(el) : undefined;
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
           scrollTop: el.scrollTop,
           followingTail: false,
+          ...(anchor ?? {}),
         };
       }
     }
@@ -812,6 +912,15 @@ export const GroupTimeline = memo(function GroupTimeline({
       return;
     }
     lastScrollTopRef.current = currentScrollTop;
+    if (Math.abs(currentScrollTop - prevScrollTop) > 1) {
+      pendingRestoreAnchorRef.current = null;
+    }
+    if (headAnchorRef.current !== null) {
+      headAnchorRef.current = {
+        ...headAnchorRef.current,
+        userScrollDelta: currentScrollTop - headAnchorRef.current.scrollTop,
+      };
+    }
     const scrolledUp =
       currentScrollTop < prevScrollTop - 2 || (stickToBottomRef.current && scrolledUpFromTail);
     if (scrolledUp || currentScrollTop < prevScrollTop) {
@@ -824,12 +933,27 @@ export const GroupTimeline = memo(function GroupTimeline({
         currentScrollTop < 600 &&
         (scrolledUp || !stickToBottomRef.current);
       const approachingHiddenBottom = tailEndIndexRef.current !== null && distanceToBottom < 600;
-      if (
-        (!followingTail && stickToBottomRef.current && scrolledUp) ||
-        approachingHiddenTop ||
-        approachingHiddenBottom
-      ) {
+      if ((!followingTail && stickToBottomRef.current && scrolledUp) || approachingHiddenTop) {
         flushTailHydrationForUpwardRead();
+        return;
+      }
+      if (approachingHiddenBottom) {
+        if (scrolledUp || currentScrollTop < prevScrollTop) {
+          flushTailHydrationForUpwardRead();
+        } else {
+          // Scrolling downward toward unmounted tail messages must flush without canceling
+          // any pending scroll-to-user-tail intent.
+          if (hydratedRoomRef.current === room.roomId) {
+            const scrollAnchor = el.clientHeight > 0 ? captureVisibleScrollAnchor(el) : undefined;
+            lastScrollSnapshotRef.current = {
+              roomId: room.roomId,
+              scrollTop: currentScrollTop,
+              followingTail: false,
+              ...(scrollAnchor ?? {}),
+            };
+          }
+          flushTailHydration();
+        }
         return;
       }
     }
@@ -842,10 +966,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     if (hydratedRoomRef.current === room.roomId) {
       groupStore.setFollowingTail(room.roomId, followingTail);
+      const scrollAnchor =
+        followingTail || el.clientHeight === 0 ? undefined : captureVisibleScrollAnchor(el);
       lastScrollSnapshotRef.current = {
         roomId: room.roomId,
         scrollTop: currentScrollTop,
         followingTail,
+        ...(scrollAnchor ?? {}),
       };
     }
     if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
@@ -857,8 +984,12 @@ export const GroupTimeline = memo(function GroupTimeline({
           return;
         }
         const current = scrollRef.current;
+        const domMatchesRoom =
+          current !== null &&
+          current.clientHeight > 0 &&
+          current.getAttribute("data-group-room-id") === roomId;
         const liveAnchor =
-          snapshot.followingTail || current === null || current.clientHeight === 0
+          snapshot.followingTail || !domMatchesRoom
             ? undefined
             : captureVisibleScrollAnchor(current);
         if (liveAnchor !== undefined) {
@@ -878,7 +1009,13 @@ export const GroupTimeline = memo(function GroupTimeline({
         });
       }, 150);
     }
-  }, [flushTailHydrationForUpwardRead, groupStore, room.roomId, updateFollowingTail]);
+  }, [
+    flushTailHydration,
+    flushTailHydrationForUpwardRead,
+    groupStore,
+    room.roomId,
+    updateFollowingTail,
+  ]);
 
   const handleScrollToBottom = useCallback((): void => {
     const el = scrollRef.current;
@@ -888,6 +1025,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       saveTimerRef.current = null;
     }
     pendingLiveScrollRef.current = false;
+    pendingRestoreAnchorRef.current = null;
     if (tailEndIndexRef.current !== null) {
       pendingUserScrollRef.current = true;
       updateFollowingTail(true);
@@ -919,6 +1057,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [flushTailHydration, groupStore, room.roomId, scrollToTail, updateFollowingTail]);
 
   const handleLoadEarlier = useCallback((): void => {
+    pendingRestoreAnchorRef.current = null;
     if (tailHydratingRef.current) {
       flushTailHydrationForUpwardRead();
     }
@@ -936,6 +1075,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           ref={scrollRef}
           className={css.timelineScroll}
           data-group-timeline-scroll=""
+          data-group-room-id={room.roomId}
           onScroll={handleScroll}
         >
           <div ref={innerRef} className={css.timelineInner}>

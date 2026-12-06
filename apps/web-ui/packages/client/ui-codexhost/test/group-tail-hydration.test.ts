@@ -140,9 +140,10 @@ describe("useGroupTailHydration", () => {
         GROUP_TAIL_HYDRATION_INITIAL_COUNT + GROUP_TAIL_HYDRATION_BATCH_SIZE,
       );
 
-      // Cmd+F flushes the remaining messages synchronously.
+      // Cmd+F flushes the remaining messages synchronously inside the event listener.
       act(() => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
+        expect(host.querySelectorAll("[data-seq]").length).toBe(80);
       });
       expect(host.querySelectorAll("[data-seq]").length).toBe(80);
       expect(host.querySelector("[data-seq]")?.getAttribute("data-seq")).toBe("1");
@@ -172,6 +173,80 @@ describe("useGroupTailHydration", () => {
       });
       expect(beforePrependCount).toBe(1);
       expect(host.querySelectorAll("[data-seq]").length).toBe(80);
+
+      // Prepending older paged messages while hydrating keeps the visible slice anchored to the same seqs.
+      const pagedWindow = makeMessages(160);
+      const laterHalf = pagedWindow.slice(80); // seq 81..160
+      await act(async () => {
+        root.render(
+          createElement(Probe, {
+            roomId: "room-paged",
+            items: laterHalf,
+            nonTail: true,
+            anchorSeq: 130,
+          }),
+        );
+      });
+      const beforePrependSeqs = [...host.querySelectorAll("[data-seq]")].map((n) =>
+        n.getAttribute("data-seq"),
+      );
+      expect(beforePrependSeqs).toContain("130");
+      await act(async () => {
+        root.render(
+          createElement(Probe, {
+            roomId: "room-paged",
+            items: pagedWindow,
+            nonTail: true,
+            anchorSeq: 130,
+          }),
+        );
+      });
+      const afterPrependSeqs = [...host.querySelectorAll("[data-seq]")].map((n) =>
+        n.getAttribute("data-seq"),
+      );
+      expect(afterPrependSeqs).toEqual(beforePrependSeqs);
+
+      // Replacing a large window with a disjoint newer window recomputes the hydration slice and keeps advancing.
+      const largeWindow = makeMessages(320);
+      await act(async () => {
+        root.render(
+          createElement(Probe, {
+            roomId: "room-disjoint",
+            items: largeWindow,
+            nonTail: false,
+          }),
+        );
+      });
+      expect(host.querySelectorAll("[data-seq]").length).toBe(GROUP_TAIL_HYDRATION_INITIAL_COUNT);
+      const disjointWindow = makeMessages(80).map((m, i) => ({
+        ...m,
+        seq: 401 + i,
+        messageId: `msg-${String(401 + i)}`,
+      }));
+      await act(async () => {
+        root.render(
+          createElement(Probe, {
+            roomId: "room-disjoint",
+            items: disjointWindow,
+            nonTail: false,
+          }),
+        );
+      });
+      expect(host.querySelectorAll("[data-seq]").length).toBe(GROUP_TAIL_HYDRATION_INITIAL_COUNT);
+      expect(host.querySelector("[data-seq]")?.getAttribute("data-seq")).toBe(
+        String(480 - GROUP_TAIL_HYDRATION_INITIAL_COUNT + 1),
+      );
+      let disjointGuard = 0;
+      while (rafQueue.size > 0 && disjointGuard < 20) {
+        disjointGuard += 1;
+        const [id, cb] = [...rafQueue.entries()][0]!;
+        rafQueue.delete(id);
+        await act(async () => {
+          cb(disjointGuard * 16);
+        });
+      }
+      expect(host.querySelectorAll("[data-seq]").length).toBe(80);
+      expect(host.querySelector("[data-seq]")?.getAttribute("data-seq")).toBe("401");
     } finally {
       await act(async () => {
         root.unmount();
@@ -706,6 +781,315 @@ describe("useGroupTailHydration", () => {
       expect(scroller.scrollTop).toBe(4200);
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
       expect(host.querySelector("[data-group-scroll-to-bottom]")).toBeNull();
+    } finally {
+      store.dispose();
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("preserves room-scoped anchor on cached room switch, retries clamped anchor restore, preserves pre-commit user scroll, and keeps pending user scroll on downward tail flush", async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      rafQueue.delete(id);
+    };
+
+    const makeRoom = (roomId: string): GroupRoom => ({
+      roomId,
+      title: roomId,
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      lastSeq: 100,
+      members: [
+        {
+          memberId: "m-1",
+          threadId: "thread-m-1",
+          handle: "agent",
+          displayName: "Agent",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 100,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    });
+
+    const roomA = makeRoom("room-a");
+    const roomB = makeRoom("room-b");
+    const roomClamped = makeRoom("room-clamped");
+    const roomDownward = makeRoom("room-downward");
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [roomA, roomB, roomClamped, roomDownward];
+      draft.activeRoomId = roomA.roomId;
+      draft.listStatus = "ready";
+    });
+    const t = ((key: GroupsLocaleKey) =>
+      groupsEn[key] ?? String(key)) as TranslateNS<"codexhostGroups">;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const rectOf = (top: number, height = 60): DOMRect =>
+      ({
+        x: 0,
+        y: top,
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 500,
+        width: 500,
+        height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const renderRoom = (room: GroupRoom, msgs: readonly GroupMessage[]) =>
+      createElement(GroupTimeline, {
+        room,
+        messages: msgs,
+        hasMore: false,
+        loadingOlder: false,
+        harnessLabelOf: (id) => id,
+        groupStore: store,
+        onLoadEarlier: () => {},
+        onJumpThread: () => {},
+        onReply: () => {},
+        t,
+      });
+
+    try {
+      // 1. Cached room switch must save room A's own anchor, never room B's newly committed DOM.
+      const msgsA = makeMessages(20).map((m) => ({ ...m, roomId: roomA.roomId }));
+      const msgsB = makeMessages(20).map((m, i) => ({
+        ...m,
+        roomId: roomB.roomId,
+        seq: 201 + i,
+        messageId: `b-${String(201 + i)}`,
+      }));
+      await act(async () => {
+        root.render(renderRoom(roomA, msgsA));
+      });
+      const scroller = host.querySelector<HTMLDivElement>("[data-group-timeline-scroll]")!;
+      let currentScrollHeight = 2000;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 500, configurable: true });
+      scroller.getBoundingClientRect = () => rectOf(0, 500);
+      // Stub row geometry for room A: row seq=12 sits at viewport top=18.
+      for (const row of host.querySelectorAll<HTMLElement>("[data-group-msg-seq]")) {
+        const seq = Number(row.getAttribute("data-group-msg-seq"));
+        const top = (seq - 12) * 80 + 18;
+        row.getBoundingClientRect = () => rectOf(top, 60);
+      }
+      // Land at bottom first (1500 = 2000 - 500) so tail high-water mark is established, then scroll up.
+      scroller.scrollTop = 1500;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      scroller.scrollTop = 900;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      // Immediately switch to cached room B before the 150ms debounce fires.
+      await act(async () => {
+        root.render(renderRoom(roomB, msgsB));
+      });
+      const savedA = store.getScrollState(roomA.roomId);
+      expect(savedA?.followingTail).toBe(false);
+      expect(savedA?.anchorSeq).toBe(12);
+      expect(savedA?.anchorOffsetTop).toBe(18);
+
+      // 2. Clamped anchor restore on short Frame-1 slice retries once later batches grow scrollHeight.
+      store.saveScrollState(roomClamped.roomId, {
+        scrollTop: 240,
+        followingTail: false,
+        anchorSeq: 59,
+        anchorOffsetTop: 20,
+      });
+      const msgsClamped = makeMessages(100).map((m) => ({
+        ...m,
+        roomId: roomClamped.roomId,
+        seq: m.seq + 9,
+        messageId: `clamped-${String(m.seq + 9)}`,
+      }));
+      // Initial Frame-1 slice only has 20px of scrollable height (520 - 500).
+      currentScrollHeight = 520;
+      const origGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function mockRect(this: Element): DOMRect {
+        if (this === scroller) return rectOf(0, 500);
+        const seqAttr = this.getAttribute("data-group-msg-seq");
+        if (seqAttr === "59") {
+          // Row 59's content position is 260, so viewport top = 260 - scrollTop.
+          return rectOf(260 - scroller.scrollTop, 60);
+        }
+        return rectOf(0, 60);
+      };
+      try {
+        await act(async () => {
+          root.render(renderRoom(roomClamped, msgsClamped));
+        });
+        expect(scroller.scrollTop).toBe(20);
+        // Next rAF hydration batch increases scrollHeight to 1200; pending anchor restore completes.
+        currentScrollHeight = 1200;
+        const nextTick = [...rafQueue.entries()][0]!;
+        rafQueue.delete(nextTick[0]);
+        await act(async () => {
+          nextTick[1](16);
+        });
+        expect(scroller.scrollTop).toBe(240);
+
+        // Drain remaining hydration batches so seq=10 is the first visible row.
+        while (rafQueue.size > 0) {
+          const [id, cb] = [...rafQueue.entries()][0]!;
+          rafQueue.delete(id);
+          await act(async () => {
+            cb(32);
+          });
+        }
+
+        // 3. User scrolling downward between head-anchor capture and prepend commit must be preserved.
+        let prependedHeightShift = 0;
+        Element.prototype.getBoundingClientRect = function mockOlderRect(this: Element): DOMRect {
+          if (this === scroller) return rectOf(0, 500);
+          const seqAttr = this.getAttribute("data-group-msg-seq");
+          if (seqAttr === "10") {
+            return rectOf(300 + prependedHeightShift - scroller.scrollTop, 60);
+          }
+          return rectOf(0, 60);
+        };
+        scroller.scrollTop = 240;
+        let loadBtnClicked = false;
+        await act(async () => {
+          root.render(
+            createElement(GroupTimeline, {
+              room: roomClamped,
+              messages: msgsClamped,
+              hasMore: true,
+              loadingOlder: false,
+              harnessLabelOf: (id) => id,
+              groupStore: store,
+              onLoadEarlier: () => {
+                loadBtnClicked = true;
+              },
+              onJumpThread: () => {},
+              onReply: () => {},
+              t,
+            }),
+          );
+        });
+        const loadBtn = host.querySelector<HTMLButtonElement>(
+          "[data-group-timeline-scroll] button",
+        )!;
+        act(() => {
+          loadBtn.click();
+        });
+        expect(loadBtnClicked).toBe(true);
+        // User scrolls downward +100px (240 -> 340) before the older page commits.
+        scroller.scrollTop = 340;
+        act(() => {
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+        // Older message seq=9 arrives and shifts content down by +300px without native overflow-anchor.
+        prependedHeightShift = 300;
+        currentScrollHeight = 1500;
+        const olderMsg: GroupMessage = {
+          roomId: roomClamped.roomId,
+          seq: 9,
+          messageId: "clamped-9",
+          senderType: "agent",
+          senderMemberId: "m-1",
+          senderName: "Agent",
+          content: "Older history message",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T09:59:00.000Z",
+        };
+        await act(async () => {
+          root.render(
+            createElement(GroupTimeline, {
+              room: roomClamped,
+              messages: [olderMsg, ...msgsClamped],
+              hasMore: false,
+              loadingOlder: false,
+              harnessLabelOf: (id) => id,
+              groupStore: store,
+              onLoadEarlier: () => {},
+              onJumpThread: () => {},
+              onReply: () => {},
+              t,
+            }),
+          );
+        });
+        // Expected scrollTop = 240 (capture) + 100 (user scroll) + 300 (prepended content) = 640.
+        expect(scroller.scrollTop).toBe(640);
+      } finally {
+        Element.prototype.getBoundingClientRect = origGetBoundingClientRect;
+      }
+
+      // 4. Downward scroll approaching unmounted tail flushes hydration without canceling pending user tail scroll.
+      store.saveScrollState(roomDownward.roomId, {
+        scrollTop: 500,
+        followingTail: false,
+        anchorSeq: 50,
+        anchorOffsetTop: 20,
+      });
+      const msgsDownward = makeMessages(100).map((m) => ({ ...m, roomId: roomDownward.roomId }));
+      currentScrollHeight = 1600;
+      await act(async () => {
+        root.render(renderRoom(roomDownward, msgsDownward));
+      });
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBeLessThan(100);
+      // New user message arrives while tail is unmounted -> sets pendingUserScrollRef.
+      const msgsDownwardWithUser: GroupMessage[] = [
+        ...msgsDownward,
+        {
+          roomId: roomDownward.roomId,
+          seq: 101,
+          messageId: "downward-user-101",
+          senderType: "user",
+          content: "Fresh user message while mid-history",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:09:00.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(renderRoom(roomDownward, msgsDownwardWithUser));
+      });
+      // Reader scrolls downward into the <600px bottom zone (scrollTop 500 -> 800; distanceToBottom = 300).
+      scroller.scrollTop = 800;
+      await act(async () => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(101);
+      expect(scroller.scrollTop).toBe(1600);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
     } finally {
       store.dispose();
       await act(async () => {

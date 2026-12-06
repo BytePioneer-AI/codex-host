@@ -94,6 +94,44 @@ interface RoomWindowState {
   readonly initialized: boolean;
   readonly startIndex: number;
   readonly endIndex: number | null;
+  readonly anchorFirstSeq: number;
+  readonly anchorEndSeq: number | null;
+  readonly listFirstSeq: number;
+  readonly listLastSeq: number;
+}
+
+function createWindowState(
+  roomId: string,
+  initialized: boolean,
+  messages: readonly GroupMessage[],
+  startIndex: number,
+  endIndex: number | null,
+): RoomWindowState {
+  if (messages.length === 0) {
+    return {
+      roomId,
+      initialized: false,
+      startIndex: 0,
+      endIndex: null,
+      anchorFirstSeq: 0,
+      anchorEndSeq: null,
+      listFirstSeq: 0,
+      listLastSeq: 0,
+    };
+  }
+  const safeStart = startIndex <= 0 ? 0 : Math.min(startIndex, messages.length - 1);
+  const safeEnd =
+    endIndex === null || endIndex >= messages.length ? null : Math.max(safeStart + 1, endIndex);
+  return {
+    roomId,
+    initialized,
+    startIndex: safeStart,
+    endIndex: safeEnd,
+    anchorFirstSeq: messages[safeStart]?.seq ?? 0,
+    anchorEndSeq: safeEnd !== null ? (messages[safeEnd]?.seq ?? null) : null,
+    listFirstSeq: messages[0]!.seq,
+    listLastSeq: messages[messages.length - 1]!.seq,
+  };
 }
 
 export function useGroupTailHydration({
@@ -106,37 +144,62 @@ export function useGroupTailHydration({
   const canUseRaf = typeof requestAnimationFrame === "function";
   const onBeforePrependRef = useRef(onBeforePrepend);
   onBeforePrependRef.current = onBeforePrepend;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
-  const computeInitial = (): {
-    readonly initialized: boolean;
-    readonly startIndex: number;
-    readonly endIndex: number | null;
-  } => {
+  const computeInitial = (): RoomWindowState => {
     if (messages.length === 0) {
-      return { initialized: false, startIndex: 0, endIndex: null };
+      return createWindowState(roomId, false, messages, 0, null);
     }
     if (!canUseRaf) {
-      return { initialized: true, startIndex: 0, endIndex: null };
+      return createWindowState(roomId, true, messages, 0, null);
     }
     const win = computeGroupInitialWindow(messages, {
       hasSavedNonTailScroll,
       savedAnchorSeq,
     });
-    return { initialized: true, startIndex: win.startIndex, endIndex: win.endIndex };
+    return createWindowState(roomId, true, messages, win.startIndex, win.endIndex);
   };
 
-  const [state, setState] = useState<RoomWindowState>(() => ({
-    roomId,
-    ...computeInitial(),
-  }));
+  const [state, setState] = useState<RoomWindowState>(() => computeInitial());
 
   let current = state;
   if (state.roomId !== roomId) {
-    current = { roomId, ...computeInitial() };
+    current = computeInitial();
     setState(current);
-  } else if (!state.initialized && messages.length > 0) {
-    current = { roomId, ...computeInitial() };
+  } else if (messages.length === 0) {
+    if (state.initialized || state.startIndex !== 0 || state.endIndex !== null) {
+      current = createWindowState(roomId, false, messages, 0, null);
+      setState(current);
+    }
+  } else if (!state.initialized) {
+    current = computeInitial();
     setState(current);
+  } else if (state.startIndex > 0 || state.endIndex !== null) {
+    const newFirstSeq = messages[0]!.seq;
+    const newLastSeq = messages[messages.length - 1]!.seq;
+    const needsRebase =
+      newFirstSeq !== state.listFirstSeq ||
+      newLastSeq < state.listLastSeq ||
+      state.startIndex >= messages.length;
+    if (needsRebase) {
+      const overlapsPrevious = newFirstSeq <= state.listLastSeq && newLastSeq >= state.listFirstSeq;
+      const shiftedStart = overlapsPrevious
+        ? messages.findIndex((msg) => msg.seq >= state.anchorFirstSeq)
+        : -1;
+      if (shiftedStart < 0) {
+        // Disjoint window replacement (or anchor no longer exists): recompute from the new list.
+        current = computeInitial();
+      } else {
+        let shiftedEnd: number | null = null;
+        if (state.endIndex !== null && state.anchorEndSeq !== null) {
+          const idx = messages.findIndex((msg) => msg.seq >= state.anchorEndSeq!);
+          shiftedEnd = idx < 0 || idx >= messages.length ? null : Math.max(shiftedStart + 1, idx);
+        }
+        current = createWindowState(roomId, true, messages, shiftedStart, shiftedEnd);
+      }
+      setState(current);
+    }
   }
 
   const effectiveStartIndex =
@@ -169,32 +232,46 @@ export function useGroupTailHydration({
       setState((prev) =>
         prev.startIndex === 0 && prev.endIndex === null
           ? prev
-          : { ...prev, startIndex: 0, endIndex: null },
+          : createWindowState(prev.roomId, prev.initialized, messagesRef.current, 0, null),
       );
     });
   }, [cancelScheduledFrame]);
 
   useEffect(() => {
     if (!tailHydrating || typeof requestAnimationFrame !== "function") return;
-    const totalLen = messages.length;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       if (startIndexRef.current > 0) {
         onBeforePrependRef.current?.();
       }
       setState((prev) => {
+        const latestMessages = messagesRef.current;
+        const totalLen = latestMessages.length;
+        if (totalLen === 0) {
+          return createWindowState(prev.roomId, false, latestMessages, 0, null);
+        }
         if (prev.startIndex > 0) {
-          return {
-            ...prev,
-            startIndex: Math.max(0, prev.startIndex - GROUP_TAIL_HYDRATION_BATCH_SIZE),
-          };
+          const nextStart = Math.max(
+            0,
+            Math.min(prev.startIndex, totalLen - 1) - GROUP_TAIL_HYDRATION_BATCH_SIZE,
+          );
+          return createWindowState(
+            prev.roomId,
+            prev.initialized,
+            latestMessages,
+            nextStart,
+            prev.endIndex,
+          );
         }
         if (prev.endIndex !== null) {
           const nextEnd = prev.endIndex + GROUP_TAIL_HYDRATION_BATCH_SIZE;
-          return {
-            ...prev,
-            endIndex: nextEnd >= totalLen ? null : nextEnd,
-          };
+          return createWindowState(
+            prev.roomId,
+            prev.initialized,
+            latestMessages,
+            0,
+            nextEnd >= totalLen ? null : nextEnd,
+          );
         }
         return prev;
       });

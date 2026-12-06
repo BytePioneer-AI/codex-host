@@ -972,6 +972,14 @@
 
 /* ==================== Timeline (Native Chat Column) ==================== */
 
+.timelineFrame {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .timelineScroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -981,6 +989,63 @@
 
 .timelineScroll[data-group-following-tail] {
   overflow-anchor: none;
+}
+
+.toBottomSlot {
+  position: absolute;
+  right: 0;
+  bottom: 10px;
+  left: 0;
+  /* Above timeline sticky code-block chrome (6) and below composer popovers (20). */
+  z-index: 8;
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: max(
+    calc(var(--dsh-composer-side-clearance, 16px) + 16px),
+    calc((100% - var(--dsh-chat-content-width, 748px)) / 2)
+  );
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.toBottom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin-top: -34px;
+  padding: 0;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  border-radius: 100px;
+  corner-shape: round;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(
+    --dsw-elevation-panel,
+    0 2px 8px rgb(0 0 0 / 12%),
+    0 0 0 0.5px var(--dsw-alias-border-l3)
+  );
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease;
+}
+
+.toBottom:hover {
+  background: var(--dsw-alias-button-floating-hover, var(--dsw-alias-interactive-bg-hover-solid));
+}
+
+@media (pointer: coarse) {
+  .toBottom {
+    width: 44px;
+    height: 44px;
+    margin-top: -44px;
+  }
 }
 
 .timelineInner {
@@ -2346,6 +2411,11 @@
 
   .timelineScroll {
     padding: 14px 12px 18px;
+  }
+
+  .toBottomSlot {
+    bottom: 10px;
+    padding-right: 12px;
   }
 
   .timelineInner {

@@ -18,7 +18,10 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  IconChevronDownOutlineRegular,
+  writeClipboard,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   GroupAvatarStack,
   PLAIN_HARNESS_ACCENT,
@@ -96,6 +99,10 @@ function captureVisibleScrollAnchor(
   return undefined;
 }
 
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
+}
+
 function pointRect(x: number, y: number): DOMRect {
   return {
     x,
@@ -145,29 +152,47 @@ export const GroupTimeline = memo(function GroupTimeline({
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const savedScroll = groupStore.getScrollState(room.roomId);
   const hasSavedNonTailScroll = savedScroll !== undefined && !savedScroll.followingTail;
 
+  const [showToBottom, setShowToBottom] = useState(false);
   const stickToBottomRef = useRef(!hasSavedNonTailScroll);
   const pendingLiveScrollRef = useRef(false);
   const pendingUserScrollRef = useRef(false);
   const reportedFollowingTailRef = useRef<boolean | null>(null);
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
+  const roomIdRef = useRef(room.roomId);
+  roomIdRef.current = room.roomId;
 
   const hydratedRoomRef = useRef<string | null>(null);
   const headAnchorRef = useRef<{ readonly seq: number; readonly top: number } | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const tailScrollTopRef = useRef<number>(0);
+  const lastScrollSnapshotRef = useRef<{
+    readonly roomId: string;
+    readonly scrollTop: number;
+    readonly followingTail: boolean;
+    readonly anchorSeq?: number | undefined;
+    readonly anchorOffsetTop?: number | undefined;
+  } | null>(null);
 
   const scrollToTail = useCallback((el: HTMLDivElement): void => {
     el.scrollTop = el.scrollHeight;
     const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
     lastScrollTopRef.current = clampedTop;
     tailScrollTopRef.current = clampedTop;
+    if (hydratedRoomRef.current === roomIdRef.current) {
+      lastScrollSnapshotRef.current = {
+        roomId: roomIdRef.current,
+        scrollTop: clampedTop,
+        followingTail: true,
+      };
+    }
   }, []);
 
   const captureHeadAnchor = useCallback((el: HTMLDivElement, seq: number): void => {
@@ -215,11 +240,20 @@ export const GroupTimeline = memo(function GroupTimeline({
     scrollRef.current?.toggleAttribute("data-group-following-tail", following);
   }, []);
 
-  const reportFollowingTail = useCallback((next: boolean): void => {
-    if (reportedFollowingTailRef.current === next) return;
-    reportedFollowingTailRef.current = next;
-    onFollowingTailChangeRef.current?.(next);
-  }, []);
+  const updateFollowingTail = useCallback(
+    (
+      next: boolean,
+      options?: { readonly forceNotify?: boolean; readonly awayFromBottom?: boolean },
+    ): void => {
+      stickToBottomRef.current = next;
+      syncFollowingTailAttr(next);
+      setShowToBottom(next ? false : (options?.awayFromBottom ?? true));
+      if (options?.forceNotify !== true && reportedFollowingTailRef.current === next) return;
+      reportedFollowingTailRef.current = next;
+      onFollowingTailChangeRef.current?.(next);
+    },
+    [syncFollowingTailAttr],
+  );
 
   const showToast = useCallback(
     (text: string) => {
@@ -475,20 +509,55 @@ export const GroupTimeline = memo(function GroupTimeline({
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      const el = scrollRef.current;
-      if (!el || hydratedRoomRef.current !== roomId) return;
-      const followingTail =
-        tailEndIndexRef.current === null &&
-        (stickToBottomRef.current ||
-          el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX);
-      const anchor = followingTail ? undefined : captureVisibleScrollAnchor(el);
+      const snapshot = lastScrollSnapshotRef.current;
+      if (snapshot === null || snapshot.roomId !== roomId || hydratedRoomRef.current !== roomId) {
+        return;
+      }
+      const current = scrollRef.current;
+      const liveAnchor =
+        snapshot.followingTail || current === null || current.clientHeight === 0
+          ? undefined
+          : captureVisibleScrollAnchor(current);
+      const anchor =
+        liveAnchor ??
+        (!snapshot.followingTail &&
+        snapshot.anchorSeq !== undefined &&
+        snapshot.anchorOffsetTop !== undefined
+          ? { anchorSeq: snapshot.anchorSeq, anchorOffsetTop: snapshot.anchorOffsetTop }
+          : undefined);
       groupStore.saveScrollState(roomId, {
-        scrollTop: el.scrollTop,
-        followingTail,
+        scrollTop: snapshot.scrollTop,
+        followingTail: snapshot.followingTail,
         ...(anchor ?? {}),
       });
     };
   }, [room.roomId, groupStore]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const innerEl = innerRef.current;
+    const observer = new ResizeObserver(() => {
+      if (el.clientHeight === 0 || hydratedRoomRef.current !== room.roomId) return;
+      if (stickToBottomRef.current && tailEndIndexRef.current === null) {
+        if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+          scrollToTail(el);
+        } else {
+          lastScrollSnapshotRef.current = {
+            roomId: room.roomId,
+            scrollTop: Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)),
+            followingTail: true,
+          };
+        }
+        return;
+      }
+      // Layout shifts alone never re-enable tail-following; only sync button visibility.
+      setShowToBottom(tailEndIndexRef.current !== null || !isNearBottom(el));
+    });
+    observer.observe(el);
+    if (innerEl !== null) observer.observe(innerEl);
+    return () => observer.disconnect();
+  }, [room.roomId, scrollToTail]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -499,16 +568,16 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     if (hydratedRoomRef.current !== room.roomId) {
       if (visibleMessages.length === 0) {
+        hydratedRoomRef.current = null;
         lastFirstSeqRef.current = 0;
         lastFullSeqRef.current = fullLatestSeq;
         pendingUserScrollRef.current = false;
         headAnchorRef.current = null;
-        syncFollowingTailAttr(stickToBottomRef.current);
+        lastScrollSnapshotRef.current = null;
+        updateFollowingTail(true, { forceNotify: true });
         if (pendingLiveScrollRef.current) {
           pendingLiveScrollRef.current = false;
-          if (stickToBottomRef.current) {
-            scrollToTail(el);
-          }
+          scrollToTail(el);
         }
         return;
       }
@@ -536,16 +605,25 @@ export const GroupTimeline = memo(function GroupTimeline({
         }
         lastScrollTopRef.current = el.scrollTop;
         tailScrollTopRef.current = el.scrollTop;
-        stickToBottomRef.current = false;
-        syncFollowingTailAttr(false);
         groupStore.setFollowingTail(room.roomId, false);
-        reportFollowingTail(false);
+        // Keep the saved non-following intent across pre-image layout; only reveal the button
+        // once the viewport is actually away from the tail (or tail messages are still unmounted).
+        updateFollowingTail(false, {
+          forceNotify: true,
+          awayFromBottom: tailEndIndexRef.current !== null || !isNearBottom(el),
+        });
+        lastScrollSnapshotRef.current = {
+          roomId: room.roomId,
+          scrollTop: el.scrollTop,
+          followingTail: false,
+          ...(saved.anchorSeq !== undefined && saved.anchorOffsetTop !== undefined
+            ? { anchorSeq: saved.anchorSeq, anchorOffsetTop: saved.anchorOffsetTop }
+            : {}),
+        };
       } else {
         scrollToTail(el);
-        stickToBottomRef.current = true;
-        syncFollowingTailAttr(true);
         groupStore.setFollowingTail(room.roomId, true);
-        reportFollowingTail(true);
+        updateFollowingTail(true, { forceNotify: true });
       }
       lastFirstSeqRef.current = firstSeq;
       lastFullSeqRef.current = fullLatestSeq;
@@ -573,10 +651,8 @@ export const GroupTimeline = memo(function GroupTimeline({
       if (stickToBottomRef.current || shouldScrollToUserTail) {
         scrollToTail(el);
         pendingUserScrollRef.current = false;
-        stickToBottomRef.current = true;
-        syncFollowingTailAttr(true);
         groupStore.setFollowingTail(room.roomId, true);
-        reportFollowingTail(true);
+        updateFollowingTail(true);
       } else {
         const prevAnchor = headAnchorRef.current;
         if (prevAnchor !== null && prevAnchor.seq === lastFirstSeqRef.current) {
@@ -594,6 +670,18 @@ export const GroupTimeline = memo(function GroupTimeline({
             }
           }
         }
+        const atBottom = tailEndIndexRef.current === null && isNearBottom(el);
+        if (!atBottom) {
+          updateFollowingTail(false);
+          groupStore.setFollowingTail(room.roomId, false);
+        } else {
+          setShowToBottom(false);
+        }
+        lastScrollSnapshotRef.current = {
+          roomId: room.roomId,
+          scrollTop: el.scrollTop,
+          followingTail: stickToBottomRef.current,
+        };
       }
       headAnchorRef.current = null;
     } else if (
@@ -602,10 +690,8 @@ export const GroupTimeline = memo(function GroupTimeline({
     ) {
       scrollToTail(el);
       pendingUserScrollRef.current = false;
-      stickToBottomRef.current = true;
-      syncFollowingTailAttr(true);
       groupStore.setFollowingTail(room.roomId, true);
-      reportFollowingTail(true);
+      updateFollowingTail(true);
     } else if (pendingLiveScrollRef.current) {
       pendingLiveScrollRef.current = false;
       if (stickToBottomRef.current && tailEndIndexRef.current === null) {
@@ -615,31 +701,27 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     lastFirstSeqRef.current = firstSeq;
     lastFullSeqRef.current = fullLatestSeq;
-  }, [
-    room.roomId,
-    messages,
-    visibleMessages,
-    groupStore,
-    reportFollowingTail,
-    scrollToTail,
-    syncFollowingTailAttr,
-  ]);
+  }, [room.roomId, messages, visibleMessages, groupStore, scrollToTail, updateFollowingTail]);
 
   const flushTailHydrationForUpwardRead = useCallback((): boolean => {
     if (!tailHydratingRef.current) return false;
     pendingUserScrollRef.current = false;
     const el = scrollRef.current;
     if (el !== null) {
-      stickToBottomRef.current = false;
-      syncFollowingTailAttr(false);
+      const awayFromBottom = tailEndIndexRef.current !== null || !isNearBottom(el);
+      updateFollowingTail(false, { awayFromBottom });
       if (hydratedRoomRef.current === room.roomId) {
         groupStore.setFollowingTail(room.roomId, false);
+        lastScrollSnapshotRef.current = {
+          roomId: room.roomId,
+          scrollTop: el.scrollTop,
+          followingTail: false,
+        };
       }
-      reportFollowingTail(false);
     }
     flushTailHydration();
     return true;
-  }, [flushTailHydration, groupStore, reportFollowingTail, room.roomId, syncFollowingTailAttr]);
+  }, [flushTailHydration, groupStore, room.roomId, updateFollowingTail]);
 
   useEffect(() => {
     if (!tailHydrating) return;
@@ -752,42 +834,89 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     }
     const wasFollowingTail = stickToBottomRef.current;
-    stickToBottomRef.current = followingTail;
+    updateFollowingTail(followingTail, { awayFromBottom: !atBottom });
     if (followingTail) {
       tailScrollTopRef.current = wasFollowingTail
         ? Math.max(tailScrollTopRef.current, currentScrollTop)
         : currentScrollTop;
     }
-    syncFollowingTailAttr(followingTail);
     if (hydratedRoomRef.current === room.roomId) {
       groupStore.setFollowingTail(room.roomId, followingTail);
+      lastScrollSnapshotRef.current = {
+        roomId: room.roomId,
+        scrollTop: currentScrollTop,
+        followingTail,
+      };
     }
-    reportFollowingTail(followingTail);
     if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
       const roomId = room.roomId;
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
+        const snapshot = lastScrollSnapshotRef.current;
+        if (snapshot === null || snapshot.roomId !== roomId || hydratedRoomRef.current !== roomId) {
+          return;
+        }
         const current = scrollRef.current;
-        if (!current || hydratedRoomRef.current !== roomId) return;
-        const nextFollowingTail =
-          tailEndIndexRef.current === null &&
-          current.scrollHeight - current.scrollTop - current.clientHeight <
-            FOLLOW_TAIL_THRESHOLD_PX;
-        const anchor = nextFollowingTail ? undefined : captureVisibleScrollAnchor(current);
+        const liveAnchor =
+          snapshot.followingTail || current === null || current.clientHeight === 0
+            ? undefined
+            : captureVisibleScrollAnchor(current);
+        if (liveAnchor !== undefined) {
+          lastScrollSnapshotRef.current = { ...snapshot, ...liveAnchor };
+        }
+        const anchor =
+          liveAnchor ??
+          (!snapshot.followingTail &&
+          snapshot.anchorSeq !== undefined &&
+          snapshot.anchorOffsetTop !== undefined
+            ? { anchorSeq: snapshot.anchorSeq, anchorOffsetTop: snapshot.anchorOffsetTop }
+            : undefined);
         groupStore.saveScrollState(roomId, {
-          scrollTop: current.scrollTop,
-          followingTail: nextFollowingTail,
+          scrollTop: snapshot.scrollTop,
+          followingTail: snapshot.followingTail,
           ...(anchor ?? {}),
         });
       }, 150);
     }
-  }, [
-    flushTailHydrationForUpwardRead,
-    groupStore,
-    reportFollowingTail,
-    room.roomId,
-    syncFollowingTailAttr,
-  ]);
+  }, [flushTailHydrationForUpwardRead, groupStore, room.roomId, updateFollowingTail]);
+
+  const handleScrollToBottom = useCallback((): void => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingLiveScrollRef.current = false;
+    if (tailEndIndexRef.current !== null) {
+      pendingUserScrollRef.current = true;
+      updateFollowingTail(true);
+      if (hydratedRoomRef.current === room.roomId) {
+        groupStore.setFollowingTail(room.roomId, true);
+        lastScrollSnapshotRef.current = {
+          roomId: room.roomId,
+          scrollTop: el.scrollHeight,
+          followingTail: true,
+        };
+        groupStore.saveScrollState(room.roomId, {
+          scrollTop: el.scrollHeight,
+          followingTail: true,
+        });
+      }
+      flushTailHydration();
+      return;
+    }
+    pendingUserScrollRef.current = false;
+    scrollToTail(el);
+    updateFollowingTail(true);
+    if (hydratedRoomRef.current === room.roomId) {
+      groupStore.setFollowingTail(room.roomId, true);
+      groupStore.saveScrollState(room.roomId, {
+        scrollTop: Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)),
+        followingTail: true,
+      });
+    }
+  }, [flushTailHydration, groupStore, room.roomId, scrollToTail, updateFollowingTail]);
 
   const handleLoadEarlier = useCallback((): void => {
     if (tailHydratingRef.current) {
@@ -802,142 +931,157 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   return (
     <>
-      <div
-        ref={scrollRef}
-        className={css.timelineScroll}
-        data-group-timeline-scroll=""
-        onScroll={handleScroll}
-      >
-        <div className={css.timelineInner}>
-          {hasMore && (
-            <div className={css.loadEarlierWrap}>
-              <button
-                type="button"
-                className={css.loadEarlierBtn}
-                disabled={loadingOlder}
-                onClick={handleLoadEarlier}
-              >
-                {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
-              </button>
-            </div>
+      <div className={css.timelineFrame}>
+        <div
+          ref={scrollRef}
+          className={css.timelineScroll}
+          data-group-timeline-scroll=""
+          onScroll={handleScroll}
+        >
+          <div ref={innerRef} className={css.timelineInner}>
+            {hasMore && (
+              <div className={css.loadEarlierWrap}>
+                <button
+                  type="button"
+                  className={css.loadEarlierBtn}
+                  disabled={loadingOlder}
+                  onClick={handleLoadEarlier}
+                >
+                  {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
+                </button>
+              </div>
+            )}
+
+            {messages.length === 0 && !effectiveHasLiveEntries && (
+              <div className={css.emptyTimeline}>
+                <GroupAvatarStack members={room.members} size="md" />
+                <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
+                <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
+              </div>
+            )}
+
+            {visibleMessages.map((msg) => {
+              const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
+              const memberVisual = msg.senderMemberId
+                ? memberVisualById.get(msg.senderMemberId)
+                : undefined;
+              const harnessId = memberVisual?.harnessId ?? "codex";
+              const resolvedThreadId = msg.senderThreadId ?? member?.threadId;
+              const messageCwd =
+                (resolvedThreadId ? cwdOfThread?.(resolvedThreadId) : undefined) ?? room.defaultCwd;
+
+              let replyToSender: string | undefined;
+              let replyToExcerpt: string | undefined;
+              if (msg.replyToSeq !== undefined) {
+                const target = messageBySeq.get(msg.replyToSeq);
+                const targetMember =
+                  target?.senderMemberId !== undefined
+                    ? memberVisualById.get(target.senderMemberId)
+                    : undefined;
+                replyToSender =
+                  target === undefined
+                    ? `#${String(msg.replyToSeq)}`
+                    : target.senderType === "user"
+                      ? t("timeline.you")
+                      : (targetMember?.displayName ??
+                        target.senderName ??
+                        `#${String(msg.replyToSeq)}`);
+                const textExcerpt = target
+                  ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
+                  : "";
+                const firstAttachment = target?.attachments?.[0];
+                replyToExcerpt =
+                  textExcerpt ||
+                  (firstAttachment
+                    ? firstAttachment.kind === "image"
+                      ? t("timeline.attachmentImage")
+                      : `${t("timeline.attachmentFile")} ${firstAttachment.name}`
+                    : "");
+              }
+
+              return (
+                <GroupTimelineRow
+                  key={msg.messageId}
+                  msg={msg}
+                  memberVisual={memberVisual}
+                  fallbackAccent={PLAIN_HARNESS_ACCENT}
+                  resolvedThreadId={resolvedThreadId}
+                  harnessLabel={harnessLabelOf(harnessId)}
+                  messageCwd={messageCwd}
+                  replyToSender={replyToSender}
+                  replyToExcerpt={replyToExcerpt}
+                  defaultCwd={room.defaultCwd}
+                  isRemoteRoom={isRemoteRoom}
+                  remoteFilePreview={remoteFilePreview}
+                  remoteProxySessionId={remoteProxySessionId}
+                  canOpenFiles={canOpenFiles}
+                  effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+                  mdLabels={mdLabels}
+                  imageLabels={imageLabels}
+                  expandCodeLabel={expandCodeLabel}
+                  collapseCodeLabel={collapseCodeLabel}
+                  onJumpThread={onJumpThread}
+                  onReply={onReply}
+                  onOpenExternalLink={openExternalLink}
+                  onOpenFileLink={invokeOpenFile}
+                  onOpenAttachmentContextMenu={openAttachmentContextMenu}
+                  onOpenContextMenu={setLinkMenu}
+                  onPreviewImage={setPreviewImage}
+                  onImageLoad={handleImageLoad}
+                  t={t}
+                />
+              );
+            })}
+
+            <GroupLiveStack
+              roomId={room.roomId}
+              liveObserver={liveObserver}
+              liveEntries={liveEntries}
+              defaultCwd={room.defaultCwd}
+              isRemoteRoom={isRemoteRoom}
+              remoteFilePreview={remoteFilePreview}
+              remoteProxySessionId={remoteProxySessionId}
+              canOpenFiles={canOpenFiles}
+              effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+              harnessLabelOf={harnessLabelOf}
+              cwdOfThread={cwdOfThread}
+              stoppingMemberIds={stoppingMemberIds}
+              onJumpThread={onJumpThread}
+              onStopMember={onStopMember}
+              mdLabels={mdLabels}
+              imageLabels={imageLabels}
+              expandCodeLabel={expandCodeLabel}
+              collapseCodeLabel={collapseCodeLabel}
+              onOpenExternalLink={openExternalLink}
+              onOpenFileLink={invokeOpenFile}
+              onOpenContextMenu={setLinkMenu}
+              scrollRef={scrollRef}
+              stickToBottomRef={stickToBottomRef}
+              pendingLiveScrollRef={pendingLiveScrollRef}
+              onScrollToTail={scrollToTail}
+              t={t}
+            />
+          </div>
+          {previewImage !== null && (
+            <GroupImageLightbox
+              image={previewImage}
+              closeLabel={t("close")}
+              onClose={closePreviewImage}
+            />
           )}
-
-          {messages.length === 0 && !effectiveHasLiveEntries && (
-            <div className={css.emptyTimeline}>
-              <GroupAvatarStack members={room.members} size="md" />
-              <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
-              <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
-            </div>
-          )}
-
-          {visibleMessages.map((msg) => {
-            const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
-            const memberVisual = msg.senderMemberId
-              ? memberVisualById.get(msg.senderMemberId)
-              : undefined;
-            const harnessId = memberVisual?.harnessId ?? "codex";
-            const resolvedThreadId = msg.senderThreadId ?? member?.threadId;
-            const messageCwd =
-              (resolvedThreadId ? cwdOfThread?.(resolvedThreadId) : undefined) ?? room.defaultCwd;
-
-            let replyToSender: string | undefined;
-            let replyToExcerpt: string | undefined;
-            if (msg.replyToSeq !== undefined) {
-              const target = messageBySeq.get(msg.replyToSeq);
-              const targetMember =
-                target?.senderMemberId !== undefined
-                  ? memberVisualById.get(target.senderMemberId)
-                  : undefined;
-              replyToSender =
-                target === undefined
-                  ? `#${String(msg.replyToSeq)}`
-                  : target.senderType === "user"
-                    ? t("timeline.you")
-                    : (targetMember?.displayName ??
-                      target.senderName ??
-                      `#${String(msg.replyToSeq)}`);
-              const textExcerpt = target
-                ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
-                : "";
-              const firstAttachment = target?.attachments?.[0];
-              replyToExcerpt =
-                textExcerpt ||
-                (firstAttachment
-                  ? firstAttachment.kind === "image"
-                    ? t("timeline.attachmentImage")
-                    : `${t("timeline.attachmentFile")} ${firstAttachment.name}`
-                  : "");
-            }
-
-            return (
-              <GroupTimelineRow
-                key={msg.messageId}
-                msg={msg}
-                memberVisual={memberVisual}
-                fallbackAccent={PLAIN_HARNESS_ACCENT}
-                resolvedThreadId={resolvedThreadId}
-                harnessLabel={harnessLabelOf(harnessId)}
-                messageCwd={messageCwd}
-                replyToSender={replyToSender}
-                replyToExcerpt={replyToExcerpt}
-                defaultCwd={room.defaultCwd}
-                isRemoteRoom={isRemoteRoom}
-                remoteFilePreview={remoteFilePreview}
-                remoteProxySessionId={remoteProxySessionId}
-                canOpenFiles={canOpenFiles}
-                effectiveHideLocalFileActions={effectiveHideLocalFileActions}
-                mdLabels={mdLabels}
-                imageLabels={imageLabels}
-                expandCodeLabel={expandCodeLabel}
-                collapseCodeLabel={collapseCodeLabel}
-                onJumpThread={onJumpThread}
-                onReply={onReply}
-                onOpenExternalLink={openExternalLink}
-                onOpenFileLink={invokeOpenFile}
-                onOpenAttachmentContextMenu={openAttachmentContextMenu}
-                onOpenContextMenu={setLinkMenu}
-                onPreviewImage={setPreviewImage}
-                onImageLoad={handleImageLoad}
-                t={t}
-              />
-            );
-          })}
-
-          <GroupLiveStack
-            roomId={room.roomId}
-            liveObserver={liveObserver}
-            liveEntries={liveEntries}
-            defaultCwd={room.defaultCwd}
-            isRemoteRoom={isRemoteRoom}
-            remoteFilePreview={remoteFilePreview}
-            remoteProxySessionId={remoteProxySessionId}
-            canOpenFiles={canOpenFiles}
-            effectiveHideLocalFileActions={effectiveHideLocalFileActions}
-            harnessLabelOf={harnessLabelOf}
-            cwdOfThread={cwdOfThread}
-            stoppingMemberIds={stoppingMemberIds}
-            onJumpThread={onJumpThread}
-            onStopMember={onStopMember}
-            mdLabels={mdLabels}
-            imageLabels={imageLabels}
-            expandCodeLabel={expandCodeLabel}
-            collapseCodeLabel={collapseCodeLabel}
-            onOpenExternalLink={openExternalLink}
-            onOpenFileLink={invokeOpenFile}
-            onOpenContextMenu={setLinkMenu}
-            scrollRef={scrollRef}
-            stickToBottomRef={stickToBottomRef}
-            pendingLiveScrollRef={pendingLiveScrollRef}
-            onScrollToTail={scrollToTail}
-            t={t}
-          />
         </div>
-        {previewImage !== null && (
-          <GroupImageLightbox
-            image={previewImage}
-            closeLabel={t("close")}
-            onClose={closePreviewImage}
-          />
+        {showToBottom && (
+          <div className={css.toBottomSlot}>
+            <button
+              type="button"
+              className={css.toBottom}
+              aria-label={t("timeline.toBottom")}
+              data-group-scroll-to-bottom=""
+              onClick={handleScrollToBottom}
+            >
+              <IconChevronDownOutlineRegular />
+            </button>
+          </div>
         )}
       </div>
       {linkMenu !== null && (

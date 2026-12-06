@@ -59,7 +59,7 @@ export class CopilotAdapter implements HarnessAdapter {
   readonly harnessId = copilotId;
   private readonly sessions = new Map<string, CopilotHarnessSession>();
   private readonly clients = new Set<CopilotClient>();
-  private readonly inspections = new Map<string, Extract<HarnessInspection, { status: "ready" }>>();
+  private readonly inspections = new Map<string, HarnessInspection>();
   private readonly inspectionsInFlight = new Map<string, Promise<HarnessInspection>>();
   private readonly inspectionTasks = new Set<Promise<HarnessInspection>>();
   private closed = false;
@@ -98,7 +98,7 @@ export class CopilotAdapter implements HarnessAdapter {
     const inspection = this.inspectCwd(cwd).then((result) => {
       if (
         !this.closed &&
-        result.status === "ready" &&
+        (result.status === "ready" || result.status === "notInstalled") &&
         this.inspectionsInFlight.get(cwd) === inspection
       )
         this.inspections.set(cwd, result);
@@ -193,7 +193,19 @@ export class CopilotAdapter implements HarnessAdapter {
     try {
       if (!path.isAbsolute(input.cwd))
         return failure("invalidRequest", "Copilot cwd must be absolute.");
-      if (!(await stat(input.cwd)).isDirectory())
+      let cwdStats: Awaited<ReturnType<typeof stat>>;
+      try {
+        cwdStats = await stat(input.cwd);
+      } catch (error) {
+        const code =
+          error !== null && typeof error === "object" && "code" in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+        if (code === "ENOENT" || code === "ENOTDIR")
+          return failure("invalidRequest", "Copilot cwd must be an existing directory.");
+        throw error;
+      }
+      if (!cwdStats.isDirectory())
         return failure("invalidRequest", "Copilot cwd must be a directory.");
       resolveCopilotExecutable({
         environment: copilotEnvironment(this.environment, input.environment),

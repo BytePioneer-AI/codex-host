@@ -633,6 +633,8 @@ describe("useGroupTailHydration", () => {
       expect(scroller.scrollTop).toBe(3640);
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
       expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+      const toBottomBtn = host.querySelector<HTMLButtonElement>("[data-group-scroll-to-bottom]");
+      expect(toBottomBtn).not.toBeNull();
 
       // Re-entering tail follow just inside the 48px threshold (47px from bottom = 3653) and then
       // edging upward 1px per frame past the threshold must also exit tail follow reliably.
@@ -642,6 +644,7 @@ describe("useGroupTailHydration", () => {
         scroller.dispatchEvent(new Event("scroll"));
       });
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).toBeNull();
       for (let step = 1; step <= 4; step += 1) {
         scroller.scrollTop = 3653 - step;
         act(() => {
@@ -650,6 +653,59 @@ describe("useGroupTailHydration", () => {
       }
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
       expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+
+      // Clicking the scroll-to-bottom button restores tail follow and hides the button.
+      const toBottomAfterEdge = host.querySelector<HTMLButtonElement>(
+        "[data-group-scroll-to-bottom]",
+      );
+      expect(toBottomAfterEdge).not.toBeNull();
+      act(() => {
+        toBottomAfterEdge!.click();
+      });
+      expect(scroller.scrollTop).toBe(4200);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).toBeNull();
+
+      // Switching to a mid-history room while its tail slice is still unmounted must show the
+      // scroll-to-bottom button, and clicking it must flush tail hydration and scroll to the true tail.
+      const midRoom: GroupRoom = { ...room, roomId: "room-mid-to-bottom", lastSeq: 100 };
+      store.store.update((draft) => {
+        draft.rooms = [room, midRoom];
+      });
+      store.saveScrollState(midRoom.roomId, {
+        scrollTop: 500,
+        followingTail: false,
+        anchorSeq: 50,
+        anchorOffsetTop: 20,
+      });
+      const midMessages = makeMessages(100).map((m) => ({ ...m, roomId: midRoom.roomId }));
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room: midRoom,
+            messages: midMessages,
+            hasMore: false,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier: () => {},
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBeLessThan(100);
+      const midToBottomBtn = host.querySelector<HTMLButtonElement>("[data-group-scroll-to-bottom]");
+      expect(midToBottomBtn).not.toBeNull();
+      await act(async () => {
+        midToBottomBtn!.click();
+      });
+      expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(100);
+      expect(scroller.scrollTop).toBe(4200);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).toBeNull();
     } finally {
       store.dispose();
       await act(async () => {

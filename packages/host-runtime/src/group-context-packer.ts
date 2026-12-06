@@ -1,6 +1,7 @@
 import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
+  GROUP_SINGLE_MESSAGE_MAX_BYTES,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -8,7 +9,7 @@ import {
 
 export interface GroupMemberActivity {
   readonly memberId: string;
-  readonly state: "working" | "queued";
+  readonly state: "working" | "blocked" | "queued";
 }
 
 export interface GroupContextMemory {
@@ -21,6 +22,7 @@ export interface PackGroupContextOptions {
   readonly includeMemory?: boolean | undefined;
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
+  readonly supersededBySelfSeq?: number | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -37,6 +39,19 @@ const suffix = "</messages>\n</codexhost_group>";
 
 function omission(room: GroupRoom, seq: number | string): string {
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
+}
+
+function truncateEscaped(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  let budget = maxBytes;
+  let excerpt = "";
+  for (const point of text) {
+    const escaped = escape(point);
+    budget -= bytes(escaped);
+    if (budget < 0) break;
+    excerpt += escaped;
+  }
+  return excerpt;
 }
 
 const LEADER_MODE_OFF_SENTENCE =
@@ -91,11 +106,13 @@ function rulesBlock(
 ): string {
   const leaderRule = leaderRuleSentence(room, self);
   return (
-    `Public group chat: reply directly to the group. Write @Name to wake a teammate. ` +
-    `Everyone you @mention in one message starts immediately in parallel. For ordered steps (such as fix then review), only @mention the person who should act now, and write later teammates' names without @. ` +
-    `Avoid @mentioning teammates already marked working or queued in <activity> unless strictly necessary; refer to them without @ instead. ` +
+    `Public group chat: reply directly to the group. Write @Name ONLY when you need that teammate to act next. ` +
+    `Do NOT put @ before names when quoting, thanking, reporting status, or naming later teammates—use plain names without @. ` +
+    `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps (such as fix then review), only @mention the person who should act now. ` +
+    `Avoid @mentioning teammates marked working, blocked, or queued in <activity>; refer to them without @ instead. ` +
     `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
+    `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise).\n`
   );
 }
@@ -114,7 +131,7 @@ function activityBlock(
     if (entry.memberId === selfMemberId) continue;
     const name = byId.get(entry.memberId);
     if (!name) continue;
-    items.push(`@${name} (${entry.state})`);
+    items.push(`${name} (${entry.state})`);
   }
   if (!items.length) return "";
   return `<activity>${escape(`busy: ${items.join(", ")}`)}</activity>\n`;
@@ -160,7 +177,7 @@ function header(
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
 ): string {
-  let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", `@${self.displayName}`)}>\n`;
+  let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
     result += rulesBlock(room, self);
   }
@@ -205,40 +222,161 @@ export function groupRosterFits(room: GroupRoom): boolean {
   );
 }
 
-function messageParts(message: GroupMessage) {
-  const from = message.senderName
-    ? `@${message.senderName}`
-    : message.senderHandle
-      ? `@${message.senderHandle}`
-      : "user";
+const MAX_TRUNCATED_FROM_BYTES = 128;
+
+function messageParts(message: GroupMessage, fromOverride?: string) {
+  const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
   return [
     `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}">`,
     "</msg>\n",
   ] as const;
 }
 
-const MAX_GROUP_TURN_IMAGES = 8;
-const MIN_MESSAGES_BUDGET_BYTES = 512;
+function truncateAttributeValue(value: string, maxEscapedBytes: number): string {
+  if (maxEscapedBytes <= 0) return "";
+  let budget = maxEscapedBytes;
+  let out = "";
+  for (const point of value) {
+    const encoded = escape(point).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`);
+    budget -= bytes(encoded);
+    if (budget < 0) break;
+    out += point;
+  }
+  return out;
+}
 
-function formatMessageBody(message: GroupMessage): string {
-  const parts: string[] = [];
-  if (message.content) parts.push(message.content);
+function perMessageTruncationSuffix(room: GroupRoom, seq: number, hasAttachments = false): string {
+  const format = hasAttachments ? "json" : "text";
+  return `\n… [truncated; run "$CODEXHOST_CLI_PATH" group read ${escape(room.roomId)} --from ${seq} --to ${seq} --format ${format}]`;
+}
+
+function formatAttachmentLines(message: GroupMessage): string[] {
+  const lines: string[] = [];
   for (const attachment of message.attachments ?? []) {
-    parts.push(
+    lines.push(
       attachment.kind === "image"
         ? `[image: ${attachment.name} path="${attachment.path}"]`
         : `[file: ${attachment.name} path="${attachment.path}" bytes="${attachment.bytes}"]`,
     );
   }
+  return lines;
+}
+
+function formatMessageBody(message: GroupMessage): string {
+  const parts: string[] = [];
+  if (message.content) parts.push(message.content);
+  parts.push(...formatAttachmentLines(message));
   return parts.join("\n");
 }
+
+function resolveTruncatedMessageEnvelope(
+  msg: GroupMessage,
+  maxBytes: number,
+  reservedBytes: number,
+): { readonly open: string; readonly close: string; readonly budget: number } | null {
+  let [open, close] = messageParts(msg);
+  let budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
+  if (budget < 0) {
+    const rawFrom = msg.senderName || msg.senderHandle || "user";
+    const clippedFrom = `${truncateAttributeValue(rawFrom, MAX_TRUNCATED_FROM_BYTES)}…`;
+    [open, close] = messageParts(msg, clippedFrom);
+    budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
+  }
+  if (budget < 0) {
+    [open, close] = messageParts(msg, "…");
+    budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
+  }
+  return budget >= 0 ? { open, close, budget } : null;
+}
+
+function serializeTruncatedMessageForBudget(
+  msg: GroupMessage,
+  maxBytes: number,
+  truncation: string,
+): string | null {
+  const envelope = resolveTruncatedMessageEnvelope(msg, maxBytes, bytes(truncation));
+  if (envelope === null) return null;
+  const attachmentLines = formatAttachmentLines(msg);
+  if (attachmentLines.length > 0) {
+    const hasText = msg.content.length > 0;
+    const keptAttachments: string[] = [];
+    let attachmentBytes = 0;
+    for (const line of attachmentLines) {
+      const escapedLine = escape(line);
+      const separatorBytes = keptAttachments.length > 0 || hasText ? 1 : 0;
+      const needed = separatorBytes + bytes(escapedLine);
+      if (attachmentBytes + needed > envelope.budget) break;
+      keptAttachments.push(escapedLine);
+      attachmentBytes += needed;
+    }
+    if (keptAttachments.length > 0) {
+      if (hasText) {
+        const attachmentTail = `\n${keptAttachments.join("\n")}`;
+        const textBudget = envelope.budget - bytes(attachmentTail);
+        return `${envelope.open}${truncateEscaped(msg.content, textBudget)}${truncation}${attachmentTail}${envelope.close}`;
+      }
+      return `${envelope.open}${keptAttachments.join("\n")}${truncation}${envelope.close}`;
+    }
+  }
+  return `${envelope.open}${truncateEscaped(formatMessageBody(msg), envelope.budget)}${truncation}${envelope.close}`;
+}
+
+function serializeMessageWithinBudget(
+  room: GroupRoom,
+  msg: GroupMessage,
+  maxBytes: number,
+): { readonly serialized: string; readonly truncated: boolean } | null {
+  const body = formatMessageBody(msg);
+  const [open, close] = messageParts(msg);
+  const full = `${open}${escape(body)}${close}`;
+  if (bytes(full) <= maxBytes) {
+    return { serialized: full, truncated: false };
+  }
+  const hasAttachments = (msg.attachments?.length ?? 0) > 0;
+  const preferredTruncation = perMessageTruncationSuffix(room, msg.seq, hasAttachments);
+  const withPreferred = serializeTruncatedMessageForBudget(msg, maxBytes, preferredTruncation);
+  if (withPreferred !== null) {
+    return { serialized: withPreferred, truncated: true };
+  }
+  const withCompactNewline = serializeTruncatedMessageForBudget(msg, maxBytes, "\n… [truncated]");
+  if (withCompactNewline !== null) {
+    return { serialized: withCompactNewline, truncated: true };
+  }
+  const withCompact = serializeTruncatedMessageForBudget(msg, maxBytes, "… [truncated]");
+  if (withCompact !== null) {
+    return { serialized: withCompact, truncated: true };
+  }
+  return null;
+}
+
+function serializeUnreadMessage(
+  room: GroupRoom,
+  msg: GroupMessage,
+): { readonly serialized: string; readonly truncated: boolean } {
+  const fitted = serializeMessageWithinBudget(room, msg, GROUP_SINGLE_MESSAGE_MAX_BYTES);
+  if (fitted !== null) return fitted;
+  const [fallbackOpen, fallbackClose] = messageParts(msg, "…");
+  return {
+    serialized: `${fallbackOpen}… [truncated]${fallbackClose}`,
+    truncated: true,
+  };
+}
+
+const MAX_GROUP_TURN_IMAGES = 8;
+const MIN_MESSAGES_BUDGET_BYTES = 512;
 
 export function packGroupContextWithImages(
   room: GroupRoom,
   member: GroupMember,
   messages: readonly GroupMessage[],
   options?: PackGroupContextOptions,
-): { context: string; imagePaths: string[]; memoryDelivered: boolean } {
+): {
+  context: string;
+  imagePaths: string[];
+  memoryDelivered: boolean;
+  packedMessageCount: number;
+  unreadMessageCount: number;
+} {
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
@@ -256,6 +394,20 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES
       ? basePrefixWithActivity
       : basePrefixWithoutActivity;
+  const rawSupersededNote =
+    options?.supersededBySelfSeq !== undefined
+      ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
+      : "";
+  const supersededNote =
+    rawSupersededNote.length > 0 &&
+    bytes(basePrefix) +
+      bytes(rawSupersededNote) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawSupersededNote
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -264,6 +416,7 @@ export function packGroupContextWithImages(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
+      bytes(supersededNote) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
@@ -274,7 +427,7 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}`;
+  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>
@@ -289,9 +442,7 @@ export function packGroupContextWithImages(
   let omittedThrough = 0;
   for (let index = unread.length - 1; index >= 0; index--) {
     const msg = unread[index]!;
-    const body = formatMessageBody(msg);
-    const [open, close] = messageParts(msg);
-    const serialized = `${open}${escape(body)}${close}`;
+    const { serialized } = serializeUnreadMessage(room, msg);
     const needed =
       bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
     if (needed <= remaining) {
@@ -302,17 +453,10 @@ export function packGroupContextWithImages(
     }
     omittedThrough = msg.seq;
     if (!packed.length) {
-      const truncation = "… [truncated]";
-      let budget = remaining - bytes(omission(room, msg.seq)) - bytes(open + close + truncation);
-      if (budget >= 0) {
-        let excerpt = "";
-        for (const point of body) {
-          const escaped = escape(point);
-          budget -= bytes(escaped);
-          if (budget < 0) break;
-          excerpt += escaped;
-        }
-        packed.push(`${open}${excerpt}${truncation}${close}`);
+      const fallbackBudget = remaining - bytes(omission(room, msg.seq));
+      const fallbackFitted = serializeMessageWithinBudget(room, msg, fallbackBudget);
+      if (fallbackFitted !== null) {
+        packed.push(fallbackFitted.serialized);
         packedMessages.push(msg);
       }
     }
@@ -335,7 +479,13 @@ export function packGroupContextWithImages(
     imagePaths.unshift(...messagePaths);
     if (imagePaths.length >= MAX_GROUP_TURN_IMAGES) break;
   }
-  return { context, imagePaths, memoryDelivered };
+  return {
+    context,
+    imagePaths,
+    memoryDelivered,
+    packedMessageCount: packedMessages.length,
+    unreadMessageCount: unread.length,
+  };
 }
 
 export function packGroupContext(

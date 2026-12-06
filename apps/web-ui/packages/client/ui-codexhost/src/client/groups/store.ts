@@ -25,7 +25,7 @@ import type {
   HarnessId,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import { groupsApi } from "./api.ts";
+import { GroupRequestError, groupsApi } from "./api.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 import {
   createLatestLeaderQueue,
@@ -104,6 +104,7 @@ export interface GroupStoreState {
   readonly loadingRoomId: string | null;
   readonly loadingOlderRoomId: string | null;
   readonly roomError: string | null;
+  readonly stopErrorByRoom: Readonly<Record<string, string>>;
   /** Optimistic per-room leader choice while a save is in-flight or queued (`null` = off). */
   readonly pendingLeaderByRoom: Readonly<Record<string, string | null>>;
   /** Latest settled leader-save error per room, retained until a new selection or retry clears it. */
@@ -198,6 +199,7 @@ export class GroupStore {
     loadingRoomId: null,
     loadingOlderRoomId: null,
     roomError: null,
+    stopErrorByRoom: {},
     pendingLeaderByRoom: {},
     leaderErrorByRoom: {},
     returnToGroupRoomId: null,
@@ -485,6 +487,60 @@ export class GroupStore {
     const { room } = await groupsApi.update(params);
     this.upsertRoom(room);
     return room;
+  }
+
+  clearStopError(roomId: string): void {
+    const current = this.store.getSnapshot().stopErrorByRoom;
+    if (!(roomId in current)) return;
+    this.store.update((draft) => {
+      const { [roomId]: _removed, ...rest } = draft.stopErrorByRoom;
+      draft.stopErrorByRoom = rest;
+    });
+  }
+
+  private setStopError(roomId: string, message: string): void {
+    this.store.update((draft) => {
+      draft.stopErrorByRoom = {
+        ...draft.stopErrorByRoom,
+        [roomId]: message,
+      };
+    });
+  }
+
+  async stopRoom(roomId: string): Promise<GroupRoom> {
+    try {
+      let room: GroupRoom;
+      try {
+        const result = await groupsApi.stop({ roomId });
+        room = result.room;
+        this.upsertRoom(room);
+      } catch (error) {
+        const unsupported =
+          (error instanceof GroupRequestError &&
+            (error.code === "rpc/method-not-found" ||
+              error.code === "gateway/not-found" ||
+              error.code === "host/method-unavailable" ||
+              (error.code === "http" && /^HTTP (?:404|405|501)\b/u.test(error.message)) ||
+              /not available|not found|unknown group room method|no handler for/iu.test(
+                error.message,
+              ))) ||
+          (error instanceof Error &&
+            /not available|not found|unknown group room method|no handler for/iu.test(
+              error.message,
+            ));
+        if (!unsupported) throw error;
+        room = await this.updateRoom({ roomId, relayPaused: true });
+      }
+      this.clearStopError(roomId);
+      return room;
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message.trim()
+          : String(error);
+      this.setStopError(roomId, message);
+      throw error;
+    }
   }
 
   /**
@@ -1071,8 +1127,10 @@ export class GroupStore {
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;
       const { [roomId]: _removedMore, ...restMore } = draft.hasMoreByRoom;
+      const { [roomId]: _removedStopError, ...restStopError } = draft.stopErrorByRoom;
       draft.messagesByRoom = restMsgs;
       draft.hasMoreByRoom = restMore;
+      draft.stopErrorByRoom = restStopError;
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);

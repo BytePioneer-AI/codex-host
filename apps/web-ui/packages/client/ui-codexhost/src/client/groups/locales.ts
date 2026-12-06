@@ -229,6 +229,14 @@ export const en = {
   "composer.stop": "Stop",
   "composer.stopAll": "Stop all ({count})",
   "composer.stopping": "Stopping…",
+  "stopRoom.failed":
+    "Couldn’t pause group relay or clear queued wakes ({message}). Active members were still asked to stop, but queued teammates may resume until stopped.",
+  "stopRoom.failedNotice": "Couldn’t stop group “{title}”: {message}",
+  "stopRoom.retry": "Retry stop",
+  "stopRoom.retrying": "Stopping…",
+  "stopRoom.dismiss": "Dismiss",
+  "stopRoom.unknownTurnSkipped":
+    "Some running members couldn’t be matched to an active Turn and were skipped to avoid aborting newer work. Stop them individually if still running.",
   "composer.attachImage": "Upload image",
   "composer.attach": "Upload file",
   "composer.uploading": "Uploading…",
@@ -594,6 +602,14 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.stop": "停止",
   "composer.stopAll": "停止全部（{count}）",
   "composer.stopping": "正在停止…",
+  "stopRoom.failed":
+    "未能暂停群聊自动接力并清空排队唤醒（{message}）。已尝试停止当前运行中的成员，但排队成员仍可能继续启动，请重试停止。",
+  "stopRoom.failedNotice": "停止群聊「{title}」失败：{message}",
+  "stopRoom.retry": "重试停止",
+  "stopRoom.retrying": "正在停止…",
+  "stopRoom.dismiss": "关闭",
+  "stopRoom.unknownTurnSkipped":
+    "部分运行中的成员未能确认当前 Turn 身份，已跳过自动中止以避免误停较新任务；如仍在运行，请在对应成员卡片单独点击停止。",
   "composer.attachImage": "上传图片",
   "composer.attach": "上传文件",
   "composer.uploading": "上传中…",

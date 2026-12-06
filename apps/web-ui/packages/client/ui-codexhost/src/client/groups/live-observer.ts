@@ -62,6 +62,11 @@ export interface GroupLiveStopGuard {
   readonly turnEpoch?: number | undefined;
 }
 
+export type GroupLiveClickTurnStatus =
+  | { readonly status: "open"; readonly turnKey: string }
+  | { readonly status: "closed" }
+  | { readonly status: "unknown" };
+
 export interface GroupLiveStopToken {
   readonly roomId: string;
   readonly memberId: string;
@@ -191,6 +196,22 @@ function latestSeqOf(messages: readonly GroupMessage[]): number {
     if (msg.seq > max) max = msg.seq;
   }
   return max;
+}
+
+export interface SessionLatestTurnInfo {
+  readonly turnKey: string;
+  readonly closed: boolean;
+}
+
+/** Read the latest turn identity and completion status from a live SessionReference. */
+export function inspectSessionLatestTurn(
+  ref: SessionReference | null,
+): SessionLatestTurnInfo | null {
+  const entries = readEventEntries(ref);
+  if (entries === null) return null;
+  const latest = inspectLatestTurn(entries);
+  if (latest === null) return null;
+  return { turnKey: latest.turnKey, closed: latest.closed };
 }
 
 function readEventEntries(ref: SessionReference | null): readonly SessionEventLikeEntry[] | null {
@@ -364,7 +385,9 @@ export class GroupLiveObserver {
               slot.suppressGrace = false;
               slot.hasSeenOpenTurn = false;
               slot.lastOpenActivity = null;
-              slot.turnEpoch += 1;
+              if (turnInfo.closed) {
+                slot.turnEpoch += 1;
+              }
               slot.settledTurnKey = turnInfo.turnKey;
               slot.settledHidden = slot.pendingKind === undefined;
               messageSettledCurrentTurn = true;
@@ -473,6 +496,51 @@ export class GroupLiveObserver {
     }
   }
 
+  /**
+   * Synchronously inspect the member's click-time Turn identity from the currently retained
+   * event source (or any already-live Session mounted elsewhere in the client) without creating
+   * a new scope or performing async session loads (preventing a later Turn from being
+   * misattributed to the click).
+   */
+  inspectMemberClickTurn(memberId: string, threadId: string): GroupLiveClickTurnStatus {
+    if (this.disposed || this.roomId === null) return { status: "unknown" };
+    const slot = this.slots.get(memberId);
+    if (slot !== undefined && slot.threadId === threadId) {
+      const latestTurn = inspectSessionLatestTurn(slot.ref);
+      if (latestTurn !== null) {
+        return latestTurn.closed
+          ? { status: "closed" }
+          : { status: "open", turnKey: latestTurn.turnKey };
+      }
+      if (slot.activity.turnClosed) return { status: "closed" };
+      if (slot.lastObservedTurnKey !== null) {
+        return { status: "open", turnKey: slot.lastObservedTurnKey };
+      }
+    }
+    const sessions = this.sessions;
+    if (sessions !== undefined && typeof sessions.retainInfo === "function") {
+      const retainedCount = sessions.retainInfo(threadId as SessionId).getSnapshot().referenceCount;
+      if (retainedCount > 0) {
+        let tempRef: SessionReference | null = null;
+        try {
+          tempRef = sessions.retain(threadId as SessionId, { source: "groupLivePreview" });
+          void tempRef.ready.catch(() => undefined);
+          const latestTurn = inspectSessionLatestTurn(tempRef);
+          if (latestTurn !== null) {
+            return latestTurn.closed
+              ? { status: "closed" }
+              : { status: "open", turnKey: latestTurn.turnKey };
+          }
+        } catch {
+          /* fall through to unknown */
+        } finally {
+          tempRef?.release();
+        }
+      }
+    }
+    return { status: "unknown" };
+  }
+
   /** Capture the current room/thread/slot/turn identity before issuing an async cancel(). */
   getMemberStopToken(memberId: string, threadId: string): GroupLiveStopToken | null {
     if (this.disposed || this.roomId === null) return null;
@@ -486,6 +554,27 @@ export class GroupLiveObserver {
       turnKey: slot.lastObservedTurnKey,
       turnEpoch: slot.turnEpoch,
     };
+  }
+
+  /**
+   * Check whether a previously captured stop token still matches the member's active turn.
+   * When clicked before initial history arrived (`turnKey === null`), loading that first open
+   * turn (`turnEpoch <= 1` and not closed) is treated as initial observation rather than replacement.
+   */
+  isMemberStopTokenCurrent(token: GroupLiveStopToken | null): boolean {
+    if (this.disposed || token === null || this.roomId !== token.roomId) return false;
+    const slot = this.slots.get(token.memberId);
+    if (slot === undefined || !slot.activeTarget) return false;
+    if (slot.threadId !== token.threadId) return false;
+    if (slot.generation !== token.slotGeneration) return false;
+    const latestTurn = inspectSessionLatestTurn(slot.ref);
+    if (slot.activity.turnClosed || latestTurn?.closed === true) return false;
+    if (token.turnKey === null) {
+      return slot.turnEpoch <= 1;
+    }
+    if (slot.turnEpoch !== token.turnEpoch) return false;
+    if (slot.lastObservedTurnKey !== token.turnKey) return false;
+    return true;
   }
 
   /** Bypass post-turn streaming grace when the user explicitly stops a member Turn. */

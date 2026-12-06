@@ -1082,6 +1082,36 @@ function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
   }
 }
 
+const OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN =
+  /requestApproval|requestUserInput|elicitation\/request|review\/request/u;
+
+function officialServerRequestThreadId(params: unknown): string | undefined {
+  if (!isRecord(params)) return undefined;
+  if (typeof params.threadId === "string" && params.threadId.length > 0) return params.threadId;
+  if (
+    isRecord(params.thread) &&
+    typeof params.thread.id === "string" &&
+    params.thread.id.length > 0
+  ) {
+    return params.thread.id;
+  }
+  if (
+    isRecord(params.turn) &&
+    typeof params.turn.threadId === "string" &&
+    params.turn.threadId.length > 0
+  ) {
+    return params.turn.threadId;
+  }
+  if (
+    isRecord(params.item) &&
+    typeof params.item.threadId === "string" &&
+    params.item.threadId.length > 0
+  ) {
+    return params.item.threadId;
+  }
+  return undefined;
+}
+
 /** Native thread/read may omit `archived` and signal archive state via the rollout path. */
 function isArchivedOfficialThread(thread: Record<string, unknown>): boolean {
   if (thread.archived === true) return true;
@@ -1171,6 +1201,7 @@ export class AppServerHost {
   readonly #officialRateLimits = new AccountRateLimits();
   #routeObservationTracker = new RequestRouteObservationTracker();
   #officialServerRequests = new Map<JsonRpcId, JsonRpcId>();
+  #officialBlockingRequests = new Map<JsonRpcId, string>();
   #nextOfficialServerRequestId = 0;
   #writer: OrderedWriter;
   readonly clientEvents = new ClientChannelEvents();
@@ -1414,6 +1445,7 @@ export class AppServerHost {
         this.#signalActiveWorkChanged();
         // A retired process can neither answer nor resolve its server requests.
         this.#officialServerRequests.clear();
+        this.#officialBlockingRequests.clear();
         this.#groups?.releaseFlights((threadId) => !this.#externalRuntime.get(threadId));
         void this.#questions.closeWhere((request) => request.harnessId === "codex");
       },
@@ -1618,6 +1650,12 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
+      isBlocked: (id) =>
+        [...this.#pendingDesktopApprovals.values()].some(({ thread }) => thread.id === id) ||
+        [...this.#pendingDesktopQuestions.values()].some(({ thread }) => thread.id === id) ||
+        [...this.#officialBlockingRequests.values()].includes(id) ||
+        this.#client.hasNativeInteractions(id) ||
+        this.#pendingDelegationQuestions(id).length > 0,
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -3299,6 +3337,7 @@ export class AppServerHost {
     const original = this.#officialServerRequests.get(requestId);
     if (original === undefined) return false;
     this.#officialServerRequests.delete(requestId);
+    this.#officialBlockingRequests.delete(requestId);
     this.#treeWatch.resolveOfficial(original);
     await this.#officialRuntime.send({ ...response, id: original });
     return true;
@@ -3384,6 +3423,12 @@ export class AppServerHost {
       if (typeof originalId === "string" || typeof originalId === "number") {
         const forwardedId = `codexhost:official:${++this.#nextOfficialServerRequestId}`;
         this.#officialServerRequests.set(forwardedId, originalId);
+        if (OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN.test(parsed.method)) {
+          const requestThreadId = officialServerRequestThreadId(parsed.params);
+          if (requestThreadId !== undefined) {
+            this.#officialBlockingRequests.set(forwardedId, requestThreadId);
+          }
+        }
         forwarded = { ...parsed, id: forwardedId };
       }
     }
@@ -3501,10 +3546,17 @@ export class AppServerHost {
     }
   }
 
+  #clearOfficialBlockingRequestsForThread(threadId: string): void {
+    for (const [requestId, trackedThreadId] of this.#officialBlockingRequests) {
+      if (trackedThreadId === threadId) this.#officialBlockingRequests.delete(requestId);
+    }
+  }
+
   #finishOfficialTurn(value: JsonValue): void {
     if (!isRecord(value) || value.method !== "turn/completed" || !isRecord(value.params)) return;
     const { threadId, turn } = value.params;
     if (typeof threadId !== "string" || !isRecord(turn)) return;
+    this.#clearOfficialBlockingRequestsForThread(threadId);
     // Run after output is flushed (or immediately for the non-rendering owner).
     // An old terminal must never clear a newer active Turn.
     if (this.#activeOfficialTurns.get(threadId) === turn.id)
@@ -3591,6 +3643,15 @@ export class AppServerHost {
     if (!isRecord(forwarded)) return forwarded;
     const params = forwarded.params;
     if (
+      (forwarded.method === "thread/closed" || forwarded.method === "thread/deleted") &&
+      isRecord(params)
+    ) {
+      const closedThreadId = officialServerRequestThreadId(params);
+      if (closedThreadId !== undefined) {
+        this.#clearOfficialBlockingRequestsForThread(closedThreadId);
+      }
+    }
+    if (
       forwarded.method === "item/tool/requestUserInput" &&
       typeof forwarded.id === "string" &&
       isRecord(params) &&
@@ -3606,6 +3667,7 @@ export class AppServerHost {
         request: params as JsonObject,
         retire: () => {
           this.#officialServerRequests.delete(requestId);
+          this.#officialBlockingRequests.delete(requestId);
         },
         respond: async (reply) => {
           if (await this.#replyToOfficialServerRequest(requestId, reply)) return;
@@ -3625,6 +3687,7 @@ export class AppServerHost {
     for (const [requestId, originalId] of this.#officialServerRequests) {
       if (originalId !== parsed.params.requestId) continue;
       this.#officialServerRequests.delete(requestId);
+      this.#officialBlockingRequests.delete(requestId);
       void this.#questions.close(requestId, false);
       return {
         ...forwarded,

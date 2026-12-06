@@ -837,6 +837,81 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* ==================== Room Stop Error Banner ==================== */
+
+.stopErrorBar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 20px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-base));
+}
+
+.stopErrorItem {
+  max-width: var(--dsh-chat-content-width, 748px);
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stopErrorInfo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.stopErrorActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stopErrorAction,
+.stopErrorDismiss {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.stopErrorAction {
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 36%, transparent);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+
+.stopErrorAction:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.stopErrorAction:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.stopErrorDismiss {
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.stopErrorDismiss:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
 /* ==================== Needs You Banner ==================== */
 
 .needsYouBar {

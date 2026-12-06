@@ -1051,6 +1051,102 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
     );
   });
 
+  it("stops a room via codexhost/groups/stop and falls back to relayPaused=true on legacy hosts", async () => {
+    const baseRoom = makeRoom("room-stop-1", "Stop Test", [{ memberId: "m-1", threadId: "t-1" }], {
+      relayPaused: false,
+    });
+    const makeStore = () =>
+      new GroupStore({
+        selectGroupPanel: () => {},
+        closeGroupPanelIfActive: () => {},
+        openNativeThread: () => {},
+        isGroupPanelActive: () => true,
+        markMemberSessionsRead: () => {},
+      });
+
+    const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    setGroupRpcTransport(async <T>(method: string, args: Record<string, unknown>) => {
+      calls.push({ method, args });
+      if (method === "codexhost/groups/stop") {
+        return {
+          room: { ...baseRoom, relayPaused: true },
+          clearedPendingMemberIds: ["m-1"],
+        } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const store = makeStore();
+    const stopped = await store.stopRoom(baseRoom.roomId);
+    expect(stopped.relayPaused).toBe(true);
+    expect(store.store.getSnapshot().rooms[0]?.relayPaused).toBe(true);
+    expect(calls).toEqual([{ method: "codexhost/groups/stop", args: { roomId: baseRoom.roomId } }]);
+
+    // Legacy host without codexhost/groups/stop falls back to codexhost/groups/update { relayPaused: true }.
+    const fallbackCalls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    setGroupRpcTransport(async <T>(method: string, args: Record<string, unknown>) => {
+      fallbackCalls.push({ method, args });
+      if (method === "codexhost/groups/stop") {
+        throw new GroupRequestError("Client method is not available", "rpc/method-not-found");
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: { ...baseRoom, relayPaused: true } } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const legacyStore = makeStore();
+    const fallbackRoom = await legacyStore.stopRoom(baseRoom.roomId);
+    expect(fallbackRoom.relayPaused).toBe(true);
+    expect(fallbackCalls).toEqual([
+      { method: "codexhost/groups/stop", args: { roomId: baseRoom.roomId } },
+      { method: "codexhost/groups/update", args: { roomId: baseRoom.roomId, relayPaused: true } },
+    ]);
+
+    // Legacy v0.35.1 gateway/not-found envelope also falls back to relayPaused: true.
+    const gatewayCalls: string[] = [];
+    setGroupRpcTransport(async <T>(method: string) => {
+      gatewayCalls.push(method);
+      if (method === "codexhost/groups/stop") {
+        throw new GroupRequestError(
+          "codexhost: no handler for codexhost/groups/stop",
+          "gateway/not-found",
+        );
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: { ...baseRoom, relayPaused: true } } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const gatewayStore = makeStore();
+    const gatewayStopped = await gatewayStore.stopRoom(baseRoom.roomId);
+    expect(gatewayStopped.relayPaused).toBe(true);
+    expect(gatewayCalls).toEqual(["codexhost/groups/stop", "codexhost/groups/update"]);
+    expect(gatewayStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBeUndefined();
+
+    // Real stop failure (e.g. HTTP 500 or remote offline) does NOT fall back, records stopErrorByRoom,
+    // and clears once a subsequent retry succeeds.
+    let shouldFail = true;
+    const retryCalls: string[] = [];
+    setGroupRpcTransport(async <T>(method: string) => {
+      retryCalls.push(method);
+      if (method === "codexhost/groups/stop") {
+        if (shouldFail) throw new GroupRequestError("HTTP 500", "http");
+        return {
+          room: { ...baseRoom, relayPaused: true },
+          clearedPendingMemberIds: [],
+        } as T;
+      }
+      throw new Error(`unexpected method ${method}`);
+    });
+    const failingStore = makeStore();
+    await expect(failingStore.stopRoom(baseRoom.roomId)).rejects.toThrow("HTTP 500");
+    expect(retryCalls).toEqual(["codexhost/groups/stop"]);
+    expect(failingStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBe("HTTP 500");
+
+    shouldFail = false;
+    await failingStore.stopRoom(baseRoom.roomId);
+    expect(failingStore.store.getSnapshot().stopErrorByRoom[baseRoom.roomId]).toBeUndefined();
+  });
+
   it("gates leader mode controls by local vs remote capability and keeps EN/ZH leader locales in sync", () => {
     vi.stubGlobal("document", { body: {} });
     expect(canConfigureGroupLeaderMode({ remote: undefined })).toBe(true);

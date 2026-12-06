@@ -128,7 +128,7 @@ export const groupMemoryHistoryEntrySchema = z.object({
   actorType: z.enum(["user", "agent", "system"]),
   actorMemberId: groupMemberIdSchema.optional(),
   actorName: z.string().optional(),
-  itemIds: z.array(groupMemoryItemIdSchema).max(64).optional(),
+  itemIds: z.array(groupMemoryItemIdSchema).max(128).optional(),
   createdAt: timestamp,
   snapshot: groupMemorySnapshotSchema,
 });

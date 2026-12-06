@@ -247,13 +247,18 @@ interface MarkdownFenceScan {
   readonly endsInsideFence: boolean;
 }
 
-/** Finds real Markdown ATX headings outside CommonMark fenced code blocks and reports unclosed EOF fences. */
+/** Finds real Markdown ATX headings outside CommonMark fenced code blocks and HTML comments, and reports unclosed EOF fences. */
 function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan {
   const headings: MarkdownHeadingLine[] = [];
   let fence: { char: "`" | "~"; length: number } | undefined;
+  let inHtmlComment = false;
   for (let index = 0; index < lines.length; index++) {
     const rawLine = lines[index]!;
     const trimmed = rawLine.trim();
+    if (inHtmlComment) {
+      if (rawLine.includes("-->")) inHtmlComment = false;
+      continue;
+    }
     const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\r]*)$/u.exec(rawLine);
     if (fence) {
       if (
@@ -263,6 +268,13 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
         !(fenceMatch[2] ?? "").trim()
       ) {
         fence = undefined;
+      }
+      continue;
+    }
+    if (/^ {0,3}<!--/u.test(rawLine)) {
+      const commentStart = rawLine.indexOf("<!--");
+      if (rawLine.indexOf("-->", commentStart + 4) === -1) {
+        inHtmlComment = true;
       }
       continue;
     }
@@ -281,6 +293,11 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
         level: headingMatch[1]!.length,
         normalized: trimmed.toLowerCase(),
       });
+    } else {
+      const commentStart = rawLine.indexOf("<!--");
+      if (commentStart !== -1 && rawLine.indexOf("-->", commentStart + 4) === -1) {
+        inHtmlComment = true;
+      }
     }
   }
   return { headings, endsInsideFence: fence !== undefined };

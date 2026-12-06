@@ -263,16 +263,15 @@ export class ExternalThreadRepository {
     private readonly diagnose?: (error: unknown) => void,
   ) {
     if (store.quarantineCorruptGroupMemoryItems) {
-      const quarantine = store.quarantineCorruptGroupMemoryItems.bind(store);
-      this.quarantineCorruptGroupMemoryItems = (id) => quarantine(id);
+      this.quarantineCorruptGroupMemoryItems = (id) =>
+        this.store.quarantineCorruptGroupMemoryItems!(id);
     }
     // Only expose rollback intent methods when the backing store implements both read and write;
     // otherwise keep both undefined so GroupMemoryController detects intent support before mutating files.
     if (store.readGroupMemoryRollbackIntent && store.writeGroupMemoryRollbackIntent) {
-      const readIntent = store.readGroupMemoryRollbackIntent.bind(store);
-      const writeIntent = store.writeGroupMemoryRollbackIntent.bind(store);
-      this.readGroupMemoryRollbackIntent = (id) => readIntent(id);
-      this.writeGroupMemoryRollbackIntent = (id, intent) => writeIntent(id, intent);
+      this.readGroupMemoryRollbackIntent = (id) => this.store.readGroupMemoryRollbackIntent!(id);
+      this.writeGroupMemoryRollbackIntent = (id, intent) =>
+        this.store.writeGroupMemoryRollbackIntent!(id, intent);
     }
   }
 

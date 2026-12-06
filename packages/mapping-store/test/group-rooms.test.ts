@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -521,33 +521,62 @@ describe("MappingStore Group Rooms", () => {
     await expect(store.readGroupMemoryItems(roomId)).resolves.toBeNull();
 
     // Legacy inline snapshots inside .memory-history.jsonl are migrated to standalone snapshot files
-    // instead of dropped when subsequent appends rewrite the index to lightweight summaries.
+    // (including repairing a corrupt pre-existing standalone file) with full notes + itemsState intact.
     const legacyRoom = await store.saveGroupRoom(sampleRoom({ title: "Legacy History Room" }));
     const legacyHistoryFile = groupFile(`${legacyRoom.roomId}.memory-history.jsonl`);
+    const v1State: GroupMemoryStoreState = {
+      ...state,
+      version: 1,
+      nextSequence: 2,
+      items: [
+        {
+          ...state.items[0]!,
+          id: "DEC-001",
+          summary: "v1 legacy item only",
+        },
+      ],
+    };
+    const v2State: GroupMemoryStoreState = {
+      ...state,
+      version: 2,
+      nextSequence: 3,
+      items: [
+        {
+          ...state.items[0]!,
+          id: "PAT-002",
+          summary: "v2 different item",
+        },
+      ],
+    };
     const legacyEntry = {
       version: 1,
       action: "add_item",
       summary: "legacy inline snapshot",
       actorType: "user",
       createdAt: timestamp,
-      snapshot: { notes: "legacy-notes-v1", itemsState: { ...state, version: 1 } },
+      snapshot: { notes: "legacy-notes-v1", itemsState: v1State },
     };
     await writeFile(legacyHistoryFile, `${JSON.stringify(legacyEntry)}\n`, "utf8");
+    // Pre-create a corrupt standalone v1.json so migration must validate and repair it from inline.
+    const legacySnapshotsDir = groupFile(`${legacyRoom.roomId}.memory-snapshots`);
+    await mkdir(legacySnapshotsDir, { recursive: true });
+    await writeFile(path.join(legacySnapshotsDir, "v1.json"), "{corrupt-v1", "utf8");
     await store.appendGroupMemoryHistory(legacyRoom.roomId, {
       version: 2,
       action: "update_notes",
       summary: "v2 after migration",
       actorType: "user",
       createdAt: timestamp,
-      snapshot: { notes: "migrated-notes-v2", itemsState: { ...state, version: 2 } },
+      snapshot: { notes: "migrated-notes-v2", itemsState: v2State },
     });
     expect(await readFile(legacyHistoryFile, "utf8")).not.toContain('"snapshot"');
-    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 1)).resolves.toMatchObject(
-      { notes: "legacy-notes-v1" },
+    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 1)).resolves.toEqual(
+      legacyEntry.snapshot,
     );
-    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 2)).resolves.toMatchObject(
-      { notes: "migrated-notes-v2" },
-    );
+    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 2)).resolves.toEqual({
+      notes: "migrated-notes-v2",
+      itemsState: v2State,
+    });
 
     // Deleting the room prunes all companion artifacts.
     expect(await store.deleteGroupRoom(legacyRoom.roomId)).toBe(true);

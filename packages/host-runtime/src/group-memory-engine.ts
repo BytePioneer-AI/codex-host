@@ -568,12 +568,24 @@ export function buildGroupReflectContext(input: {
   const omissionLine = (endSeq: number) =>
     `<![CDATA[Earlier messages (seq ${fromSeq}..${endSeq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${endSeq} --format text to inspect.]]>\n`;
 
+  const lastConsolidatedSeq = Math.max(
+    room.lastConsolidatedSeq ?? 0,
+    itemsState.lastConsolidatedSeq ?? 0,
+  );
+  const skippedGapStart = lastConsolidatedSeq + 1;
+  const skippedGapEnd = fromSeq > skippedGapStart ? fromSeq - 1 : 0;
+
   const buildInstructions = (
     focusLine: string | undefined,
     omittedThrough: number,
     truncatedSeqs: readonly number[],
   ) => {
     const missingParts: string[] = [];
+    if (skippedGapEnd >= skippedGapStart) {
+      missingParts.push(
+        `earlier unconsolidated messages skipped before --from (seq ${skippedGapStart}..${skippedGapEnd}) via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${skippedGapStart} --to ${skippedGapEnd} --format text`,
+      );
+    }
     if (omittedThrough > 0) {
       missingParts.push(
         `omitted messages (seq ${fromSeq}..${omittedThrough}) via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${omittedThrough} --format text`,

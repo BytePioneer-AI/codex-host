@@ -30,6 +30,7 @@ export const groupMemoryRollbackIntentSchema = z.object({
   notesSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   itemsSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   quarantineCorruptItems: z.boolean().optional(),
+  aborted: z.boolean().optional(),
   createdAt: z.iso.datetime(),
 });
 
@@ -490,12 +491,23 @@ export class GroupRooms {
     const evicted = evictedCount > 0 ? next.slice(0, evictedCount) : [];
     const trimmed = evictedCount > 0 ? next.slice(evictedCount) : next;
 
-    // Migrate any retained legacy inline snapshot that does not yet have a standalone snapshot file
-    // before rewriting the index to lightweight summaries.
+    // Migrate any retained legacy inline snapshot unless a valid standalone snapshot file already
+    // exists on disk; if a standalone file exists but is corrupt, repair it from the inline copy
+    // before rewriting the index to summary-only lines.
     for (const record of trimmed) {
       if (!record.inlineSnapshot) continue;
       const standaloneFile = this.memorySnapshotFile(roomId, record.summary.version);
-      if ((await statSignature(standaloneFile)) !== null) continue;
+      let standaloneValid = false;
+      const rawStandalone = await readText(standaloneFile);
+      if (rawStandalone !== null) {
+        try {
+          groupMemorySnapshotSchema.parse(JSON.parse(rawStandalone));
+          standaloneValid = true;
+        } catch (error) {
+          this.diagnose?.(`${standaloneFile}: ${String(error)}`);
+        }
+      }
+      if (standaloneValid) continue;
       await atomicWrite(standaloneFile, `${JSON.stringify(record.inlineSnapshot)}\n`);
     }
 

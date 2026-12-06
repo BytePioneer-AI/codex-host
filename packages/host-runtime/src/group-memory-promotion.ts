@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -18,10 +18,26 @@ const DEFAULT_DOC_SECTION = "## Group Learnings";
 const DEFAULT_ROLE_SECTION = "## Learned Guidelines";
 const DIFF_CONTEXT_LINES = 3;
 
+export type UpdateRoleInstructionsIfUnchanged = (input: {
+  slug: string;
+  expectedUpdatedAt: string;
+  expectedInstructions: string;
+  nextInstructions: string;
+}) => Promise<
+  | { readonly status: "updated"; readonly role: AgentRole }
+  | { readonly status: "conflict"; readonly role: AgentRole | null }
+>;
+
 export interface GroupMemoryPromotionDeps {
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly getRole?: ((slug: string) => Promise<AgentRole | null>) | undefined;
   readonly saveRole?: ((input: SaveAgentRoleInput) => Promise<AgentRole>) | undefined;
+  readonly updateRoleInstructionsIfUnchanged?: UpdateRoleInstructionsIfUnchanged | undefined;
+}
+
+export interface ComputePromotionPlanOptions {
+  /** Omit existing role instructions context when previewing for managed agent sessions. */
+  readonly redactRoleContext?: boolean | undefined;
 }
 
 export interface ComputedPromotionPlan {
@@ -34,6 +50,7 @@ export interface ComputedPromotionPlan {
   readonly diff: string;
   readonly appendedBlock: string;
   readonly nextContent: string;
+  readonly nextContentSha256: string;
   readonly existingRole?: AgentRole | undefined;
 }
 
@@ -43,9 +60,47 @@ function invalid(message: string): DelegationControlError {
   return new DelegationControlError("INVALID_ARGUMENT", message);
 }
 
+/** Serialize same-process promotions targeting the same canonical file path across rooms. */
+const promotionTargetLocks = new Map<string, Promise<unknown>>();
+
+export function withPromotionTargetLock<T>(targetKey: string, work: () => Promise<T>): Promise<T> {
+  const result = (promotionTargetLocks.get(targetKey) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(work);
+  promotionTargetLocks.set(targetKey, result);
+  const clean = () => {
+    if (promotionTargetLocks.get(targetKey) === result) {
+      promotionTargetLocks.delete(targetKey);
+    }
+  };
+  void result.then(clean, clean);
+  return result;
+}
+
 function isInsideDirectory(candidate: string, parent: string): boolean {
   const rel = path.relative(parent, candidate);
   return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
+}
+
+function hasProtectedSegment(relativePath: string): boolean {
+  return relativePath
+    .replaceAll("\\", "/")
+    .split("/")
+    .some((segment) => segment === ".." || segment === ".git");
+}
+
+function assertInsideWithoutProtectedSegments(
+  candidate: string,
+  baseReal: string,
+  displayTarget: string,
+): void {
+  if (!isInsideDirectory(candidate, baseReal)) {
+    throw invalid(`Promotion target escapes workspace directory: ${displayTarget}`);
+  }
+  const rel = path.relative(baseReal, candidate);
+  if (hasProtectedSegment(rel)) {
+    throw invalid(`Promotion target enters a protected directory: ${displayTarget}`);
+  }
 }
 
 async function resolveSafePathWithin(baseDirectory: string, relativeFile: string): Promise<string> {
@@ -57,23 +112,20 @@ async function resolveSafePathWithin(baseDirectory: string, relativeFile: string
     !normalizedRel ||
     path.isAbsolute(normalizedRel) ||
     normalizedRel.startsWith("/") ||
-    normalizedRel.split("/").some((segment) => segment === ".." || segment === ".git")
+    hasProtectedSegment(normalizedRel)
   ) {
     throw invalid(`Invalid promotion target path: ${relativeFile}`);
   }
   const baseReal = await realpath(baseDirectory).catch(() => path.resolve(baseDirectory));
   const resolved = path.resolve(baseReal, normalizedRel);
-  if (!isInsideDirectory(resolved, baseReal)) {
-    throw invalid(`Promotion target escapes workspace directory: ${relativeFile}`);
-  }
-  // Verify the deepest existing ancestor does not symlink outside the workspace.
+  assertInsideWithoutProtectedSegments(resolved, baseReal, relativeFile);
+  // Verify the deepest existing path (including the file itself if present) neither symlinks
+  // outside the workspace nor resolves into a protected directory such as `.git`.
   let probe = resolved;
   while (probe !== baseReal && probe !== path.dirname(probe)) {
     try {
       const realProbe = await realpath(probe);
-      if (!isInsideDirectory(realProbe, baseReal)) {
-        throw invalid(`Promotion target resolves outside workspace directory: ${relativeFile}`);
-      }
+      assertInsideWithoutProtectedSegments(realProbe, baseReal, relativeFile);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -89,6 +141,10 @@ function splitLines(text: string): string[] {
   const lines = normalized.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return lines;
+}
+
+function detectEol(text: string): "\r\n" | "\n" {
+  return text.includes("\r\n") ? "\r\n" : "\n";
 }
 
 /** Deterministic unified diff based on shared prefix/suffix matching (zero external deps). */
@@ -139,6 +195,21 @@ export function buildUnifiedDiff(
   return `${lines.join("\n")}\n`;
 }
 
+function buildRedactedAdditionPreview(
+  label: string,
+  heading: string,
+  appendedBlock: string,
+): string {
+  const added = [heading, "", ...splitLines(appendedBlock)];
+  const lines = [
+    `--- a/${label}`,
+    `+++ b/${label}`,
+    `@@ -0,0 +1,${added.length} @@ (existing role instructions redacted for managed agent preview)`,
+    ...added.map((line) => `+${line}`),
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
 function normalizeSectionHeading(section: string | undefined, fallback: string): string {
   const raw = section?.trim();
   if (!raw) return fallback;
@@ -161,34 +232,84 @@ function formatItemBulletBlock(room: GroupRoom, item: GroupMemoryItem): string {
   return lines.join("\n");
 }
 
+interface MarkdownHeadingLine {
+  readonly index: number;
+  readonly level: number;
+  readonly normalized: string;
+}
+
+/** Finds real Markdown ATX headings outside CommonMark fenced code blocks. */
+function findMarkdownHeadingsOutsideFences(lines: readonly string[]): MarkdownHeadingLine[] {
+  const headings: MarkdownHeadingLine[] = [];
+  let fence: { char: "`" | "~"; length: number } | undefined;
+  for (let index = 0; index < lines.length; index++) {
+    const rawLine = lines[index]!;
+    const trimmed = rawLine.trim();
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})([^\r]*)$/u.exec(rawLine);
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1]![0] === fence.char &&
+        fenceMatch[1]!.length >= fence.length &&
+        !(fenceMatch[2] ?? "").trim()
+      ) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      if (marker[0] === "~" || !rest.includes("`")) {
+        fence = { char: marker[0] as "`" | "~", length: marker.length };
+        continue;
+      }
+    }
+    const headingMatch = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/u.exec(rawLine);
+    if (headingMatch) {
+      headings.push({
+        index,
+        level: headingMatch[1]!.length,
+        normalized: trimmed.toLowerCase(),
+      });
+    }
+  }
+  return headings;
+}
+
 function insertBlockUnderSection(
   existing: string,
   heading: string,
   block: string,
   newFileTitle?: string,
 ): string {
+  const eol = detectEol(existing);
+  const blockLines = splitLines(block);
   const trimmed = existing.trimEnd();
   if (!trimmed) {
-    const titlePrefix = newFileTitle ? `${newFileTitle}\n\n` : "";
-    return `${titlePrefix}${heading}\n\n${block}\n`;
+    const titlePrefix = newFileTitle ? `${newFileTitle}${eol}${eol}` : "";
+    return `${titlePrefix}${heading}${eol}${eol}${blockLines.join(eol)}${eol}`;
   }
-  const lines = existing.replace(/\r\n?/gu, "\n").split("\n");
+  const hasTrailingNewline = existing.endsWith("\n") || existing.endsWith("\r");
+  const lines = existing.split(/\r\n|\n/u);
+  if (hasTrailingNewline && lines.at(-1) === "") lines.pop();
+
   const normalizedHeading = heading.trim().toLowerCase();
   const headingLevel = /^(#+)/u.exec(heading.trim())?.[1]?.length ?? 2;
-  const headingIndex = lines.findIndex((line) => line.trim().toLowerCase() === normalizedHeading);
-  if (headingIndex === -1) {
-    return `${trimmed}\n\n${heading}\n\n${block}\n`;
+  const headings = findMarkdownHeadingsOutsideFences(lines);
+  const target = headings.find((entry) => entry.normalized === normalizedHeading);
+  if (!target) {
+    return `${trimmed}${eol}${eol}${heading}${eol}${eol}${blockLines.join(eol)}${eol}`;
   }
-  // Find the end of this section (next heading of same or higher level).
+
   let insertAt = lines.length;
-  for (let i = headingIndex + 1; i < lines.length; i++) {
-    const match = /^(#+)\s+/u.exec(lines[i]!.trim());
-    if (match && match[1]!.length <= headingLevel) {
-      insertAt = i;
+  for (const nextHeading of headings) {
+    if (nextHeading.index > target.index && nextHeading.level <= headingLevel) {
+      insertAt = nextHeading.index;
       break;
     }
   }
-  while (insertAt > headingIndex + 1 && lines[insertAt - 1]?.trim() === "") {
+  while (insertAt > target.index + 1 && lines[insertAt - 1]?.trim() === "") {
     insertAt--;
   }
   const before = lines.slice(0, insertAt);
@@ -198,13 +319,12 @@ function insertBlockUnderSection(
   const combined = [
     ...before,
     ...(needsLeadingBlank ? [""] : []),
-    ...block.split("\n"),
+    ...blockLines,
     ...(needsTrailingBlank ? [""] : []),
     ...after,
-  ]
-    .join("\n")
-    .trimEnd();
-  return `${combined}\n`;
+  ];
+  while (combined.length > 0 && combined.at(-1) === "") combined.pop();
+  return `${combined.join(eol)}${eol}`;
 }
 
 function formatNewSkillContent(
@@ -250,16 +370,36 @@ async function readOptionalUtf8(filePath: string): Promise<{ exists: boolean; co
   }
 }
 
+async function existingFileMode(filePath: string): Promise<number | null> {
+  try {
+    const info = await stat(filePath);
+    return info.mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/**
+ * Atomically writes a promoted document while creating temp files strictly `0o600`
+ * and preserving the existing file's permissions when replacing an existing file.
+ */
 async function atomicWriteFile(filePath: string, content: string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
+  const priorMode = await existingFileMode(filePath);
   const temp = `${filePath}.tmp-${randomUUID()}`;
-  const handle = await open(temp, "wx", 0o644);
+  const handle = await open(temp, "wx", 0o600);
   try {
     try {
       await handle.writeFile(content, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
+    }
+    if (priorMode !== null) {
+      await chmod(temp, priorMode);
+    } else if (process.platform !== "win32") {
+      await chmod(temp, 0o644);
     }
     await rename(temp, filePath);
   } catch (error) {
@@ -268,11 +408,27 @@ async function atomicWriteFile(filePath: string, content: string): Promise<void>
   }
 }
 
+export async function readPromotionTargetContentSha256(
+  target: GroupMemoryPromotionTarget,
+  targetPath: string,
+  roleSlug: string | undefined,
+  deps: GroupMemoryPromotionDeps,
+): Promise<string | null> {
+  if (target === "role") {
+    if (!roleSlug || !deps.getRole) return null;
+    const role = await deps.getRole(roleSlug);
+    return role ? sha256Hex(role.instructions) : null;
+  }
+  const { exists, content } = await readOptionalUtf8(targetPath);
+  return exists ? sha256Hex(content) : null;
+}
+
 export async function computeGroupMemoryPromotionPlan(
   room: GroupRoom,
   item: GroupMemoryItem,
   params: GroupsMemoryPromotePlanParams,
   deps: GroupMemoryPromotionDeps,
+  options?: ComputePromotionPlanOptions,
 ): Promise<ComputedPromotionPlan> {
   if (params.target === "project_doc") {
     const relDoc = params.doc?.trim() || DEFAULT_PROJECT_DOC;
@@ -291,6 +447,7 @@ export async function computeGroupMemoryPromotionPlan(
       exists ? undefined : `# ${baseName}`,
     );
     const targetRef = relDoc.replaceAll("\\", "/");
+    const nextContentSha256 = sha256Hex(nextContent);
     const planHash = sha256Hex(
       JSON.stringify({
         roomId: room.roomId,
@@ -298,7 +455,7 @@ export async function computeGroupMemoryPromotionPlan(
         target: params.target,
         targetPath,
         baseSha256: sha256Hex(before),
-        nextSha256: sha256Hex(nextContent),
+        nextSha256: nextContentSha256,
       }),
     );
     const alreadyPromoted = Boolean(
@@ -316,6 +473,7 @@ export async function computeGroupMemoryPromotionPlan(
       diff: buildUnifiedDiff(targetRef, before, nextContent, exists),
       appendedBlock,
       nextContent,
+      nextContentSha256,
     };
   }
 
@@ -342,6 +500,7 @@ export async function computeGroupMemoryPromotionPlan(
       nextContent = insertBlockUnderSection(before, heading, appendedBlock);
     }
     const targetRef = `${scope}:${slug}`;
+    const nextContentSha256 = sha256Hex(nextContent);
     const planHash = sha256Hex(
       JSON.stringify({
         roomId: room.roomId,
@@ -349,7 +508,7 @@ export async function computeGroupMemoryPromotionPlan(
         target: params.target,
         targetPath,
         baseSha256: sha256Hex(before),
-        nextSha256: sha256Hex(nextContent),
+        nextSha256: nextContentSha256,
       }),
     );
     const alreadyPromoted = Boolean(
@@ -365,6 +524,7 @@ export async function computeGroupMemoryPromotionPlan(
       diff: buildUnifiedDiff(relSkill.replaceAll("\\", "/"), before, nextContent, exists),
       appendedBlock,
       nextContent,
+      nextContentSha256,
     };
   }
 
@@ -386,14 +546,16 @@ export async function computeGroupMemoryPromotionPlan(
   const nextContent = insertBlockUnderSection(before, heading, appendedBlock);
   const targetRef = `role:${role.slug}`;
   const targetPath = `roles/${role.slug}.md`;
+  const nextContentSha256 = sha256Hex(nextContent);
   const planHash = sha256Hex(
     JSON.stringify({
       roomId: room.roomId,
       itemId: item.id,
       target: params.target,
       targetPath,
+      roleUpdatedAt: role.updatedAt,
       baseSha256: sha256Hex(before),
-      nextSha256: sha256Hex(nextContent),
+      nextSha256: nextContentSha256,
     }),
   );
   const alreadyPromoted = Boolean(
@@ -406,45 +568,83 @@ export async function computeGroupMemoryPromotionPlan(
     exists: true,
     alreadyPromoted,
     planHash,
-    diff: buildUnifiedDiff(targetPath, before, nextContent, true),
+    diff: options?.redactRoleContext
+      ? buildRedactedAdditionPreview(targetPath, heading, appendedBlock)
+      : buildUnifiedDiff(targetPath, before, nextContent, true),
     appendedBlock,
     nextContent,
+    nextContentSha256,
     existingRole: role,
   };
 }
 
-export async function applyGroupMemoryPromotionPlan(
-  plan: ComputedPromotionPlan,
-  confirmHash: string,
-  deps: GroupMemoryPromotionDeps,
-): Promise<void> {
-  if (plan.planHash !== confirmHash) {
-    throw new DelegationControlError(
-      "CONFLICT",
-      "Promotion confirmation hash does not match the current target state. Re-run promote-plan to inspect the updated diff.",
-      { expectedPlanHash: plan.planHash },
-    );
-  }
-  if (plan.target === "role") {
-    if (!deps.saveRole || !plan.existingRole) {
+/**
+ * Serializes promotions by canonical target path/slug, re-reads and validates the confirmed
+ * baseline inside the target lock, and writes atomically (or updates Role instructions inside
+ * RoleStore's lock without clobbering concurrent metadata edits).
+ */
+export async function applyGroupMemoryPromotion(input: {
+  readonly room: GroupRoom;
+  readonly item: GroupMemoryItem;
+  readonly params: GroupsMemoryPromotePlanParams;
+  readonly confirmHash: string;
+  readonly deps: GroupMemoryPromotionDeps;
+  readonly beforeWrite?: (plan: ComputedPromotionPlan) => Promise<void>;
+}): Promise<ComputedPromotionPlan> {
+  const { room, item, params, confirmHash, deps } = input;
+  const initialPlan = await computeGroupMemoryPromotionPlan(room, item, params, deps);
+  const lockKey = `${initialPlan.target}:${initialPlan.targetPath}`;
+
+  return withPromotionTargetLock(lockKey, async () => {
+    const plan = await computeGroupMemoryPromotionPlan(room, item, params, deps);
+    if (plan.planHash !== confirmHash) {
       throw new DelegationControlError(
-        "UNSUPPORTED",
-        "Custom Role persistence is unavailable on this Host",
+        "CONFLICT",
+        "Promotion confirmation hash does not match the current target state. Re-run promote-plan to inspect the updated diff.",
+        { expectedPlanHash: plan.planHash },
       );
     }
-    const role = plan.existingRole;
-    await deps.saveRole({
-      slug: role.slug,
-      name: role.name,
-      avatar: role.avatar,
-      accentColor: role.accentColor,
-      description: role.description,
-      harnessId: role.harnessId,
-      ...(role.model !== undefined ? { model: role.model } : {}),
-      ...(role.thinkingOptionId !== undefined ? { thinkingOptionId: role.thinkingOptionId } : {}),
-      instructions: plan.nextContent,
-    });
-    return;
-  }
-  await atomicWriteFile(plan.targetPath, plan.nextContent);
+    await input.beforeWrite?.(plan);
+    if (plan.target === "role") {
+      if (!plan.existingRole) {
+        throw new DelegationControlError("ROLE_NOT_FOUND", `Role not found: ${params.roleSlug}`);
+      }
+      if (deps.updateRoleInstructionsIfUnchanged) {
+        const result = await deps.updateRoleInstructionsIfUnchanged({
+          slug: plan.existingRole.slug,
+          expectedUpdatedAt: plan.existingRole.updatedAt,
+          expectedInstructions: plan.existingRole.instructions,
+          nextInstructions: plan.nextContent,
+        });
+        if (result.status === "conflict") {
+          throw new DelegationControlError(
+            "CONFLICT",
+            "Role changed before promotion could be applied. Re-run promote-plan to inspect the updated diff.",
+          );
+        }
+        return plan;
+      }
+      if (!deps.saveRole) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Custom Role persistence is unavailable on this Host",
+        );
+      }
+      const role = plan.existingRole;
+      await deps.saveRole({
+        slug: role.slug,
+        name: role.name,
+        avatar: role.avatar,
+        accentColor: role.accentColor,
+        description: role.description,
+        harnessId: role.harnessId,
+        ...(role.model !== undefined ? { model: role.model } : {}),
+        ...(role.thinkingOptionId !== undefined ? { thinkingOptionId: role.thinkingOptionId } : {}),
+        instructions: plan.nextContent,
+      });
+      return plan;
+    }
+    await atomicWriteFile(plan.targetPath, plan.nextContent);
+    return plan;
+  });
 }

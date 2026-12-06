@@ -23,6 +23,8 @@ import path from "node:path";
 import {
   hostTurnIdSchema,
   type GroupMemoryHistoryEntry,
+  type GroupMemoryHistorySummary,
+  type GroupMemorySnapshot,
   type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
@@ -38,7 +40,11 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
-import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
+import {
+  GroupRooms,
+  type GroupMemoryRollbackIntent,
+  type ReadGroupMessagesOptions,
+} from "./group-rooms.js";
 import {
   MAX_PENDING_INJECTED_TEXTS,
   THREAD_METADATA_FIELDS,
@@ -1460,6 +1466,11 @@ export class MappingStore {
     return this.#groupRooms.readMemoryItems(roomId);
   }
 
+  async quarantineCorruptGroupMemoryItems(roomId: string): Promise<string | null> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.quarantineCorruptMemoryItems(roomId));
+  }
+
   async writeGroupMemoryItems(
     roomId: string,
     state: GroupMemoryStoreState | null,
@@ -1473,12 +1484,41 @@ export class MappingStore {
     return this.#groupRooms.readMemoryHistory(roomId, limit);
   }
 
+  async readGroupMemoryHistorySummaries(
+    roomId: string,
+    limit?: number,
+  ): Promise<GroupMemoryHistorySummary[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemoryHistorySummaries(roomId, limit);
+  }
+
+  async readGroupMemoryHistorySnapshot(
+    roomId: string,
+    version: number,
+  ): Promise<GroupMemorySnapshot | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemoryHistorySnapshot(roomId, version);
+  }
+
   async appendGroupMemoryHistory(
     roomId: string,
     entry: GroupMemoryHistoryEntry,
   ): Promise<GroupMemoryHistoryEntry> {
     this.#requireInitialized();
     return this.#enqueue(() => this.#groupRooms.appendMemoryHistory(roomId, entry));
+  }
+
+  async readGroupMemoryRollbackIntent(roomId: string): Promise<GroupMemoryRollbackIntent | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.readMemoryRollbackIntent(roomId);
+  }
+
+  async writeGroupMemoryRollbackIntent(
+    roomId: string,
+    intent: GroupMemoryRollbackIntent | null,
+  ): Promise<GroupMemoryRollbackIntent | null> {
+    this.#requireInitialized();
+    return this.#enqueue(() => this.#groupRooms.writeMemoryRollbackIntent(roomId, intent));
   }
 
   /** Lists all persisted handoff relationships (official Codex and External Harness Targets). */

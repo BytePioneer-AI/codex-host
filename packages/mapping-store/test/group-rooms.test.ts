@@ -18,7 +18,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GroupRooms } from "../src/group-rooms.js";
-import { MappingStore } from "../src/index.js";
+import { GroupMemoryItemsCorruptError, MappingStore } from "../src/index.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const harnessId = harnessIdSchema.parse("pi");
@@ -469,9 +469,23 @@ describe("MappingStore Group Rooms", () => {
     expect(bounded[0]?.version).toBe(6);
     expect(bounded.at(-1)?.version).toBe(GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5);
 
-    // Corrupt lines in history jsonl are ignored without losing valid snapshots.
+    // Lightweight history index stores metadata only; snapshots live per-version and prune with retention.
     const historyFile = groupFile(`${roomId}.memory-history.jsonl`);
     const rawHistory = await readFile(historyFile, "utf8");
+    expect(rawHistory).not.toContain('"snapshot"');
+    await expect(
+      readFile(groupFile(`${roomId}.memory-snapshots/v1.json`), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      store.readGroupMemoryHistorySnapshot(roomId, GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5),
+    ).resolves.toMatchObject({ notes: `notes-${GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5}` });
+    const summaries = await store.readGroupMemoryHistorySummaries(roomId, 2);
+    expect(summaries.map((entry) => entry.version)).toEqual([
+      GROUP_MEMORY_HISTORY_MAX_ENTRIES + 4,
+      GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5,
+    ]);
+
+    // Corrupt lines in history jsonl are ignored without losing valid snapshots.
     await writeFile(historyFile, `not-json\n${rawHistory}`, "utf8");
     const recovered = await store.readGroupMemoryHistory(roomId, 3);
     expect(recovered.map((entry) => entry.version)).toEqual([
@@ -480,11 +494,45 @@ describe("MappingStore Group Rooms", () => {
       GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5,
     ]);
 
-    // Deleting the room prunes both companion memory files.
+    // Rollback intent persists and clears atomically.
+    const intent = {
+      restoredFromVersion: 6,
+      targetVersion: 60,
+      notes: "rolled back notes",
+      itemsState: state,
+      notesSha256: "a".repeat(64),
+      itemsSha256: "b".repeat(64),
+      createdAt: timestamp,
+    };
+    await store.writeGroupMemoryRollbackIntent(roomId, intent);
+    await expect(store.readGroupMemoryRollbackIntent(roomId)).resolves.toEqual(intent);
+    await store.writeGroupMemoryRollbackIntent(roomId, null);
+    await expect(store.readGroupMemoryRollbackIntent(roomId)).resolves.toBeNull();
+
+    // Corrupt .memory-items.json fails closed with GroupMemoryItemsCorruptError and can be quarantined.
+    const itemsFile = groupFile(`${roomId}.memory-items.json`);
+    await writeFile(itemsFile, '{"broken": true', "utf8");
+    await expect(store.readGroupMemoryItems(roomId)).rejects.toBeInstanceOf(
+      GroupMemoryItemsCorruptError,
+    );
+    const quarantinedPath = await store.quarantineCorruptGroupMemoryItems(roomId);
+    expect(quarantinedPath).toBeTruthy();
+    expect(await readFile(quarantinedPath!, "utf8")).toBe('{"broken": true');
+    await expect(store.readGroupMemoryItems(roomId)).resolves.toBeNull();
+
+    // Re-create rollback intent and items file, then verify deleteGroupRoom prunes all companion artifacts.
+    await store.writeGroupMemoryItems(roomId, state);
+    await store.writeGroupMemoryRollbackIntent(roomId, intent);
     expect(await store.deleteGroupRoom(roomId)).toBe(true);
-    await expect(readFile(groupFile(`${roomId}.memory-items.json`))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expect(readFile(itemsFile)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(historyFile)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      readFile(groupFile(`${roomId}.memory-rollback-intent.json`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      readFile(
+        groupFile(`${roomId}.memory-snapshots/v${GROUP_MEMORY_HISTORY_MAX_ENTRIES + 5}.json`),
+      ),
+    ).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

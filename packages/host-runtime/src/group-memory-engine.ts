@@ -18,6 +18,8 @@ const STATE_HALF_LIFE_DAYS = 3;
 const STATE_HALF_LIFE_MESSAGES = 40;
 const MIN_ACTIVE_SALIENCE = 0.45;
 const NUDGE_MIN_SEQ_GAP = 12;
+const MAX_REFLECT_TITLE_BYTES = 256;
+const MAX_REFLECT_CURATOR_NAME_BYTES = 128;
 
 const KIND_PREFIX: Record<GroupMemoryItemKind, string> = {
   rule: "RUL",
@@ -49,6 +51,8 @@ export interface ProjectedGroupMemory {
   readonly omittedItems: number;
   readonly flaggedHarmfulCount: number;
   readonly promotionCandidateIds: string[];
+  /** True when active reinforced items exist but budget was too small to render even a hint. */
+  readonly budgetExhaustedWithActiveItems: boolean;
 }
 
 export function createEmptyGroupMemoryStoreState(nowIso: string): GroupMemoryStoreState {
@@ -194,6 +198,19 @@ function xmlEscapedByteLength(text: string): number {
   return total;
 }
 
+function truncatePlainForXmlEscapedBytes(text: string, maxEscapedBytes: number): string {
+  if (maxEscapedBytes <= 0) return "";
+  let budget = maxEscapedBytes;
+  let out = "";
+  for (const point of text) {
+    const pointBytes = xmlEscapedByteLength(point);
+    budget -= pointBytes;
+    if (budget < 0) break;
+    out += point;
+  }
+  return out;
+}
+
 function compactSingleLine(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
@@ -223,7 +240,13 @@ function formatProjectedItemLine(scored: GroupMemoryScoredItem): string {
 
 /**
  * Projects manual room notes + top-K reinforced items within an XML-escaped byte budget.
- * When no active reinforced items exist, returns `notes` verbatim to preserve existing behavior.
+ * - When no active reinforced items exist, returns `notes` verbatim to preserve existing behavior.
+ * - When notes alone exceed the budget while active items exist, reserves room for both the
+ *   notes readback hint and the reinforced items `group memory list` hint so active items are
+ *   never silently hidden.
+ * - When even the minimal reinforced-items hint cannot fit, returns empty content with
+ *   `budgetExhaustedWithActiveItems: true` so the packer treats memory as undelivered rather
+ *   than emitting `cleared="true"`.
  */
 export function projectGroupMemoryForContext(input: {
   readonly roomId: string;
@@ -258,6 +281,7 @@ export function projectGroupMemoryForContext(input: {
       omittedItems: 0,
       flaggedHarmfulCount,
       promotionCandidateIds: [],
+      budgetExhaustedWithActiveItems: false,
     };
   }
 
@@ -269,19 +293,50 @@ export function projectGroupMemoryForContext(input: {
       : `## Reinforced Memory (top ${shown}/${active.length})`;
   const omissionFooter = (omitted: number) =>
     `[${omitted} more item${omitted === 1 ? "" : "s"} stored; run "$CODEXHOST_CLI_PATH" group memory list ${input.roomId} or group memory get ${input.roomId} <id>]`;
+  const storedItemsFooter = `[${active.length} reinforced item${active.length === 1 ? "" : "s"} stored; run "$CODEXHOST_CLI_PATH" group memory list ${input.roomId}]`;
 
   const prefixText = trimmedNotes ? `${trimmedNotes}\n\n` : "";
   const prefixBytes = xmlEscapedByteLength(prefixText);
 
-  // Reserve space for notes; if notes alone exceed the budget, let memoryBlock truncate notes normally.
-  if (prefixBytes >= maxEscapedBytes) {
+  // If manual notes fill or exceed the budget while active reinforced items exist, clip notes
+  // to preserve both the notes readback hint and the reinforced items list hint.
+  if (trimmedNotes && prefixBytes >= maxEscapedBytes) {
+    const combinedTail = `\n… [notes truncated; run "$CODEXHOST_CLI_PATH" group memory read ${input.roomId} --format text]\n\n${storedItemsFooter}`;
+    const tailBytes = xmlEscapedByteLength(combinedTail);
+    if (tailBytes < maxEscapedBytes) {
+      const notesExcerpt = truncatePlainForXmlEscapedBytes(
+        trimmedNotes,
+        maxEscapedBytes - tailBytes,
+      );
+      return {
+        content: notesExcerpt ? `${notesExcerpt}${combinedTail}` : storedItemsFooter,
+        totalActiveItems: active.length,
+        shownItems: 0,
+        omittedItems: active.length,
+        flaggedHarmfulCount,
+        promotionCandidateIds,
+        budgetExhaustedWithActiveItems: false,
+      };
+    }
+    if (xmlEscapedByteLength(storedItemsFooter) <= maxEscapedBytes) {
+      return {
+        content: storedItemsFooter,
+        totalActiveItems: active.length,
+        shownItems: 0,
+        omittedItems: active.length,
+        flaggedHarmfulCount,
+        promotionCandidateIds,
+        budgetExhaustedWithActiveItems: false,
+      };
+    }
     return {
-      content: trimmedNotes,
+      content: "",
       totalActiveItems: active.length,
       shownItems: 0,
       omittedItems: active.length,
       flaggedHarmfulCount,
       promotionCandidateIds,
+      budgetExhaustedWithActiveItems: true,
     };
   }
 
@@ -305,15 +360,57 @@ export function projectGroupMemoryForContext(input: {
   }
 
   if (lines.length === 0) {
-    const compactNotice = omissionFooter(active.length);
+    const compactNotice = storedItemsFooter;
     const combined = trimmedNotes ? `${trimmedNotes}\n\n${compactNotice}` : compactNotice;
+    if (xmlEscapedByteLength(combined) <= maxEscapedBytes) {
+      return {
+        content: combined,
+        totalActiveItems: active.length,
+        shownItems: 0,
+        omittedItems: active.length,
+        flaggedHarmfulCount,
+        promotionCandidateIds,
+        budgetExhaustedWithActiveItems: false,
+      };
+    }
+    if (trimmedNotes) {
+      const combinedTail = `\n… [notes truncated; run "$CODEXHOST_CLI_PATH" group memory read ${input.roomId} --format text]\n\n${compactNotice}`;
+      const tailBytes = xmlEscapedByteLength(combinedTail);
+      if (tailBytes < maxEscapedBytes) {
+        const notesExcerpt = truncatePlainForXmlEscapedBytes(
+          trimmedNotes,
+          maxEscapedBytes - tailBytes,
+        );
+        return {
+          content: notesExcerpt ? `${notesExcerpt}${combinedTail}` : compactNotice,
+          totalActiveItems: active.length,
+          shownItems: 0,
+          omittedItems: active.length,
+          flaggedHarmfulCount,
+          promotionCandidateIds,
+          budgetExhaustedWithActiveItems: false,
+        };
+      }
+    }
+    if (xmlEscapedByteLength(compactNotice) <= maxEscapedBytes) {
+      return {
+        content: compactNotice,
+        totalActiveItems: active.length,
+        shownItems: 0,
+        omittedItems: active.length,
+        flaggedHarmfulCount,
+        promotionCandidateIds,
+        budgetExhaustedWithActiveItems: false,
+      };
+    }
     return {
-      content: xmlEscapedByteLength(combined) <= maxEscapedBytes ? combined : trimmedNotes,
+      content: "",
       totalActiveItems: active.length,
       shownItems: 0,
       omittedItems: active.length,
       flaggedHarmfulCount,
       promotionCandidateIds,
+      budgetExhaustedWithActiveItems: true,
     };
   }
 
@@ -328,6 +425,7 @@ export function projectGroupMemoryForContext(input: {
     omittedItems: omitted,
     flaggedHarmfulCount,
     promotionCandidateIds,
+    budgetExhaustedWithActiveItems: false,
   };
 }
 
@@ -410,6 +508,19 @@ const xmlEscape = (text: string) =>
 const xmlAttr = (name: string, value: string) =>
   ` ${name}="${xmlEscape(value).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`)}"`;
 
+function truncateAttrValue(value: string, maxEscapedBytes: number): string {
+  if (maxEscapedBytes <= 0) return "";
+  let budget = maxEscapedBytes;
+  let out = "";
+  for (const point of value) {
+    const encoded = xmlEscape(point).replace(/\r|\n|\t/gu, (c) => `&#${c.charCodeAt(0)};`);
+    budget -= utf8Bytes(encoded);
+    if (budget < 0) return `${out}…`;
+    out += point;
+  }
+  return out;
+}
+
 function truncateForXmlBytes(text: string, maxBytes: number): string {
   if (maxBytes <= 0) return "";
   let budget = maxBytes;
@@ -424,7 +535,7 @@ function truncateForXmlBytes(text: string, maxBytes: number): string {
 }
 
 /**
- * Builds a bounded <= 16 KiB reflection & consolidation wake envelope for a designated room curator.
+ * Builds a strictly <= 16 KiB reflection & consolidation wake envelope for a designated room curator.
  * Uses the standard `<codexhost_group>` + `<messages>` structure so message parsers handle it seamlessly.
  */
 export function buildGroupReflectContext(input: {
@@ -455,20 +566,63 @@ export function buildGroupReflectContext(input: {
   );
   const candidates = active.filter((entry) => entry.promotionCandidate);
 
-  const open = `<codexhost_group${xmlAttr("room", room.title)}${xmlAttr("you", curator.displayName)}>\n`;
-  const instructions = [
-    `<reflect_task room_id="${xmlEscape(room.roomId)}" from_seq="${fromSeq}" to_seq="${room.lastSeq}">`,
-    `Self-improvement consolidation pass: review recent group messages (seq ${fromSeq}..${room.lastSeq}) and existing reinforced memory.`,
-    ...(focus?.trim() ? [`Focus: ${xmlEscape(focus.trim())}`] : []),
-    `Actions (use "$CODEXHOST_CLI_PATH" group memory ...):`,
-    `1. Capture durable corrections, decisions, root-cause errors, or reusable patterns via: group memory add ${room.roomId} --kind <rule|decision|correction|error|pattern|state> --summary "..." [--detail "..."] [--source-seq ...] [--related ...] [--supersedes ...]`,
-    `2. Reinforce proven items (--signal helpful) or flag disproven ones (--signal harmful) via: group memory reinforce ${room.roomId} <id> --signal helpful|harmful`,
-    `3. Supersede outdated conclusions (group memory supersede ${room.roomId} <oldId> --by <newId>) and archive finished/stale state items (group memory archive ${room.roomId} <id>).`,
-    `4. Mark consolidation complete: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`,
-    `5. For high-value promotion candidates, NEVER edit project docs/skills/roles directly—run group memory promote-plan ${room.roomId} <id> --target <project_doc|skill|role> ... to preview a diff and ask the human to confirm.`,
-    `6. Post one concise summary of what changed (include ${GROUP_NO_REPLY_MARKER} so no teammates are woken unnecessarily).`,
-    `</reflect_task>\n`,
-  ].join("\n");
+  const safeTitle = truncateAttrValue(room.title, MAX_REFLECT_TITLE_BYTES);
+  const safeCurator = truncateAttrValue(curator.displayName, MAX_REFLECT_CURATOR_NAME_BYTES);
+  const open = `<codexhost_group${xmlAttr("room", safeTitle)}${xmlAttr("you", safeCurator)}>\n`;
+  const messagesOpen = "<messages>\n";
+  const suffix = "</messages>\n</codexhost_group>";
+
+  const omissionLine = (endSeq: number) =>
+    `<![CDATA[Earlier messages (seq ${fromSeq}..${endSeq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${endSeq} --format text to inspect.]]>\n`;
+
+  const buildInstructions = (focusLine: string | undefined, omittedThrough: number) => {
+    const step4 =
+      omittedThrough > 0
+        ? `4. Earlier messages (seq ${fromSeq}..${omittedThrough}) were omitted above—read them via "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${omittedThrough} --format text BEFORE advancing consolidation; once every contiguous message through seq ${room.lastSeq} is reviewed, run: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`
+        : `4. Mark consolidation complete: group memory consolidate ${room.roomId} --through-seq ${room.lastSeq}`;
+    return [
+      `<reflect_task room_id="${xmlEscape(room.roomId)}" from_seq="${fromSeq}" to_seq="${room.lastSeq}">`,
+      `Self-improvement consolidation pass: review recent group messages (seq ${fromSeq}..${room.lastSeq}) and existing reinforced memory.`,
+      ...(focusLine ? [focusLine] : []),
+      `Actions (use "$CODEXHOST_CLI_PATH" group memory ...):`,
+      `1. Capture durable corrections, decisions, root-cause errors, or reusable patterns via: group memory add ${room.roomId} --kind <rule|decision|correction|error|pattern|state> --summary "..." [--detail "..."] [--source-seq ...] [--related ...] [--supersedes ...]`,
+      `2. Reinforce proven items (--signal helpful) or flag disproven ones (--signal harmful) via: group memory reinforce ${room.roomId} <id> --signal helpful|harmful`,
+      `3. Supersede outdated conclusions (group memory supersede ${room.roomId} <oldId> --by <newId>) and archive finished/stale state items (group memory archive ${room.roomId} <id>).`,
+      step4,
+      `5. For high-value promotion candidates, NEVER edit project docs/skills/roles directly—run group memory promote-plan ${room.roomId} <id> --target <project_doc|skill|role> ... to preview a diff and ask the human to confirm.`,
+      `6. Post one concise summary of what changed (include ${GROUP_NO_REPLY_MARKER} so no teammates are woken unnecessarily).`,
+      `</reflect_task>\n`,
+    ].join("\n");
+  };
+
+  // Reserve worst-case instruction length (with omitted-history step 4) + omission banner before budgeting focus.
+  const worstCaseOmissionBytes = utf8Bytes(omissionLine(Math.max(fromSeq, room.lastSeq)));
+  const worstCaseInstructionsWithoutFocus = buildInstructions(
+    undefined,
+    Math.max(fromSeq, room.lastSeq),
+  );
+  const baseOverhead =
+    utf8Bytes(open) +
+    utf8Bytes(worstCaseInstructionsWithoutFocus) +
+    worstCaseOmissionBytes +
+    utf8Bytes(messagesOpen) +
+    utf8Bytes(suffix);
+
+  let focusLine: string | undefined;
+  const trimmedFocus = focus?.trim();
+  if (trimmedFocus) {
+    const maxFocusLineBudget = Math.max(0, GROUP_CONTEXT_MAX_BYTES - baseOverhead - 1_024);
+    const focusPrefix = "Focus: ";
+    const bodyBudget = maxFocusLineBudget - utf8Bytes(focusPrefix) - 4;
+    if (bodyBudget > 0) {
+      const escapedFocus = xmlEscape(trimmedFocus);
+      const bounded =
+        utf8Bytes(escapedFocus) <= bodyBudget
+          ? escapedFocus
+          : `${truncateForXmlBytes(trimmedFocus, bodyBudget)}…`;
+      focusLine = `${focusPrefix}${bounded}`;
+    }
+  }
 
   const memorySummaryLines: string[] = [];
   if (notes.trim()) {
@@ -503,14 +657,17 @@ export function buildGroupReflectContext(input: {
     );
   }
 
-  const suffix = "</messages>\n</codexhost_group>";
-  const messagesOpen = "<messages>\n";
   const nonSystem = messages.filter((msg) => msg.senderType !== "system");
-  const baseFixedBytes =
-    utf8Bytes(open) + utf8Bytes(instructions) + utf8Bytes(messagesOpen) + utf8Bytes(suffix);
+  const worstCaseWithFocus = buildInstructions(focusLine, Math.max(fromSeq, room.lastSeq));
+  const fixedWorstCaseBytes =
+    utf8Bytes(open) +
+    utf8Bytes(worstCaseWithFocus) +
+    worstCaseOmissionBytes +
+    utf8Bytes(messagesOpen) +
+    utf8Bytes(suffix);
   const maxSnapshotBudget = Math.max(
     0,
-    Math.min(4_096, GROUP_CONTEXT_MAX_BYTES - baseFixedBytes - 1_024),
+    Math.min(4_096, GROUP_CONTEXT_MAX_BYTES - fixedWorstCaseBytes - 1_024),
   );
   const rawSnapshot = memorySummaryLines.join("\n");
   let snapshotBlock = "";
@@ -528,37 +685,43 @@ export function buildGroupReflectContext(input: {
     }
   }
 
-  const prefix = `${open}${instructions}${snapshotBlock}`;
-  const omissionLine = (endSeq: number) =>
-    `<![CDATA[Earlier messages (seq ${fromSeq}..${endSeq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from ${fromSeq} --to ${endSeq} --format text to inspect.]]>\n`;
+  // Reserve omission-line bytes upfront whenever packing cannot fit all messages, guaranteeing
+  // the final envelope never exceeds GROUP_CONTEXT_MAX_BYTES.
   let remaining =
-    GROUP_CONTEXT_MAX_BYTES - utf8Bytes(prefix) - utf8Bytes(messagesOpen) - utf8Bytes(suffix);
+    GROUP_CONTEXT_MAX_BYTES -
+    utf8Bytes(open) -
+    utf8Bytes(worstCaseWithFocus) -
+    utf8Bytes(snapshotBlock) -
+    worstCaseOmissionBytes -
+    utf8Bytes(messagesOpen) -
+    utf8Bytes(suffix);
   const packed: string[] = [];
   let omittedThrough = 0;
 
   for (let i = nonSystem.length - 1; i >= 0; i--) {
     const msg = nonSystem[i]!;
-    const from = msg.senderName || msg.senderHandle || "user";
+    const from = truncateAttrValue(msg.senderName || msg.senderHandle || "user", 128);
     const msgOpen = `<msg seq="${msg.seq}"${xmlAttr("from", from)} sender_type="${msg.senderType}">`;
     const msgClose = "</msg>\n";
     const singleCap = Math.min(GROUP_SINGLE_MESSAGE_MAX_BYTES, remaining);
+    if (singleCap <= utf8Bytes(msgOpen) + utf8Bytes(msgClose)) {
+      omittedThrough = msg.seq;
+      break;
+    }
     const full = `${msgOpen}${xmlEscape(msg.content)}${msgClose}`;
     let serialized: string;
-    if (utf8Bytes(full) <= GROUP_SINGLE_MESSAGE_MAX_BYTES) {
+    if (utf8Bytes(full) <= singleCap) {
       serialized = full;
     } else {
       const truncSuffix = `\n… [truncated; run "$CODEXHOST_CLI_PATH" group read ${xmlEscape(room.roomId)} --from ${msg.seq} --to ${msg.seq} --format text]`;
-      const bodyCap = Math.max(
-        0,
-        Math.min(GROUP_SINGLE_MESSAGE_MAX_BYTES, singleCap) -
-          utf8Bytes(msgOpen) -
-          utf8Bytes(msgClose) -
-          utf8Bytes(truncSuffix),
-      );
+      const bodyCap = singleCap - utf8Bytes(msgOpen) - utf8Bytes(msgClose) - utf8Bytes(truncSuffix);
+      if (bodyCap <= 0) {
+        omittedThrough = msg.seq;
+        break;
+      }
       serialized = `${msgOpen}${truncateForXmlBytes(msg.content, bodyCap)}${truncSuffix}${msgClose}`;
     }
-    const omissionBytes = i > 0 ? utf8Bytes(omissionLine(nonSystem[i - 1]!.seq)) : 0;
-    if (utf8Bytes(serialized) + omissionBytes <= remaining) {
+    if (utf8Bytes(serialized) <= remaining) {
       packed.push(serialized);
       remaining -= utf8Bytes(serialized);
       continue;
@@ -567,5 +730,12 @@ export function buildGroupReflectContext(input: {
     break;
   }
 
-  return `${prefix}${omittedThrough > 0 ? omissionLine(omittedThrough) : ""}${messagesOpen}${packed.reverse().join("")}${suffix}`;
+  const instructions = buildInstructions(focusLine, omittedThrough);
+  const omissionBanner = omittedThrough > 0 ? omissionLine(omittedThrough) : "";
+  const envelope = `${open}${instructions}${snapshotBlock}${omissionBanner}${messagesOpen}${packed.reverse().join("")}${suffix}`;
+  if (utf8Bytes(envelope) <= GROUP_CONTEXT_MAX_BYTES) {
+    return envelope;
+  }
+  // Extreme fallback: drop snapshot and messages to stay strictly within GROUP_CONTEXT_MAX_BYTES.
+  return `${open}${buildInstructions(undefined, omittedThrough)}${omissionBanner}${messagesOpen}${suffix}`;
 }

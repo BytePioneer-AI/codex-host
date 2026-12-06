@@ -62,7 +62,6 @@ export const GROUP_CLI_MEMORY_READ_ROUTES = [
   GROUP_CLI_MEMORY_ITEMS_LIST,
   GROUP_CLI_MEMORY_ITEM_GET,
   GROUP_CLI_MEMORY_HISTORY,
-  GROUP_CLI_MEMORY_PROMOTE_PLAN,
 ] as const;
 
 export const GROUP_CLI_MEMORY_EXTENDED_ROUTES = [
@@ -258,7 +257,37 @@ function formatReflect(result: GroupsReflectResult): string {
   return `Queued reflection for ${result.room.roomId} with ${result.curatorDisplayName} (seq ${result.fromSeq}..${result.toSeq}, messages=${result.messageCount}, activeItems=${result.activeItemCount}, flaggedHarmful=${result.flaggedHarmfulCount}, promotionCandidates=${result.promotionCandidateCount})`;
 }
 
-function formatPromotePlan(result: GroupsMemoryPromotePlanResult): string {
+function quoteShellArg(value: string): string {
+  return /^[A-Za-z0-9_./:-]+$/u.test(value) ? value : JSON.stringify(value);
+}
+
+function formatPromotePlan(
+  result: GroupsMemoryPromotePlanResult,
+  options: {
+    doc?: string | undefined;
+    skillSlug?: string | undefined;
+    scope?: string | undefined;
+    roleSlug?: string | undefined;
+    section?: string | undefined;
+  },
+): string {
+  const commandParts = [
+    "codexhost",
+    "group",
+    "memory",
+    "promote-apply",
+    result.roomId,
+    result.itemId,
+    "--target",
+    result.target,
+    ...(options.doc !== undefined ? ["--doc", quoteShellArg(options.doc)] : []),
+    ...(options.skillSlug !== undefined ? ["--skill-slug", quoteShellArg(options.skillSlug)] : []),
+    ...(options.scope !== undefined ? ["--scope", quoteShellArg(options.scope)] : []),
+    ...(options.roleSlug !== undefined ? ["--role-slug", quoteShellArg(options.roleSlug)] : []),
+    ...(options.section !== undefined ? ["--section", quoteShellArg(options.section)] : []),
+    "--confirm-hash",
+    result.planHash,
+  ];
   return [
     `target: ${result.target} (${result.targetRef})`,
     `path: ${result.targetPath}${result.exists ? "" : " (new file)"}`,
@@ -267,7 +296,7 @@ function formatPromotePlan(result: GroupsMemoryPromotePlanResult): string {
     "---",
     result.diff.trimEnd() || "(no diff)",
     "---",
-    `Human confirmation command: codexhost group memory promote-apply ${result.roomId} ${result.itemId} --target ${result.target} --confirm-hash ${result.planHash}`,
+    `Human confirmation command: ${commandParts.join(" ")}`,
   ].join("\n");
 }
 
@@ -488,7 +517,10 @@ export async function runGroupMemoryExtendedCli(input: {
         ? await resolveCliTextInput(options, "--detail", input.stdin)
         : undefined;
     const summary = options.get("--summary");
-    const tags = subcommand === "edit" ? splitCsv(options.get("--tags")) : undefined;
+    const tags =
+      subcommand === "edit" && options.has("--tags")
+        ? (splitCsv(options.get("--tags")) ?? [])
+        : undefined;
     const note = options.get("--note");
     const parsed = groupsMemoryItemTransitionParamsSchema.safeParse({
       roomId: roomId.data,
@@ -624,7 +656,17 @@ export async function runGroupMemoryExtendedCli(input: {
       const result = groupsMemoryPromotePlanResultSchema.parse(
         await input.request(GROUP_CLI_MEMORY_PROMOTE_PLAN, { ...parsed.data, ...caller }),
       );
-      return renderOutput(format, result, formatPromotePlan(result));
+      return renderOutput(
+        format,
+        result,
+        formatPromotePlan(result, {
+          doc: parsed.data.doc,
+          skillSlug: parsed.data.skillSlug,
+          scope: parsed.data.scope,
+          roleSlug: parsed.data.roleSlug,
+          section: parsed.data.section,
+        }),
+      );
     }
 
     const confirmHash = options.get("--confirm-hash");

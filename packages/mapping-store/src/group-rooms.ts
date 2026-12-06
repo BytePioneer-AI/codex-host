@@ -3,19 +3,51 @@ import type { BigIntStats } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
+import { z } from "zod";
 import {
   GROUP_MEMORY_HISTORY_MAX_ENTRIES,
   groupMemoryHistoryEntrySchema,
+  groupMemoryHistorySummarySchema,
+  groupMemorySnapshotSchema,
   groupMemoryStoreStateSchema,
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
   normalizeGroupRoomMaxAgentHops,
   type GroupMemoryHistoryEntry,
+  type GroupMemoryHistorySummary,
+  type GroupMemorySnapshot,
   type GroupMemoryStoreState,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
+
+export const groupMemoryRollbackIntentSchema = z.object({
+  restoredFromVersion: z.int().nonnegative(),
+  targetVersion: z.int().nonnegative(),
+  notes: z.string(),
+  itemsState: groupMemoryStoreStateSchema,
+  notesSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  itemsSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  createdAt: z.iso.datetime(),
+});
+
+export type GroupMemoryRollbackIntent = z.infer<typeof groupMemoryRollbackIntentSchema>;
+
+export class GroupMemoryItemsCorruptError extends Error {
+  readonly code = "GROUP_MEMORY_ITEMS_CORRUPT";
+
+  constructor(
+    readonly filePath: string,
+    cause: unknown,
+  ) {
+    super(
+      `Corrupt group memory items file (${filePath}): ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+    this.name = "GroupMemoryItemsCorruptError";
+  }
+}
 
 export interface ReadGroupMessagesOptions {
   fromSeq?: number;
@@ -245,6 +277,8 @@ export class GroupRooms {
     await rm(this.memoryFile(roomId), { force: true });
     await rm(this.memoryItemsFile(roomId), { force: true });
     await rm(this.memoryHistoryFile(roomId), { force: true });
+    await rm(this.memorySnapshotsDir(roomId), { recursive: true, force: true });
+    await rm(this.memoryRollbackIntentFile(roomId), { force: true });
     this.#roomCache.delete(roomId);
     this.evictMessageCache(roomId);
     return deleted;
@@ -275,7 +309,23 @@ export class GroupRooms {
       return groupMemoryStoreStateSchema.parse(JSON.parse(raw));
     } catch (error) {
       this.diagnose?.(`${file}: ${String(error)}`);
-      return null;
+      throw new GroupMemoryItemsCorruptError(file, error);
+    }
+  }
+
+  async quarantineCorruptMemoryItems(roomId: string): Promise<string | null> {
+    const file = this.memoryItemsFile(roomId);
+    const stamp = new Date().toISOString().replaceAll(":", "-").replaceAll(".", "-");
+    const backup = path.join(
+      this.directory,
+      `${groupRoomIdSchema.parse(roomId)}.memory-items.corrupt-${stamp}-${randomUUID().slice(0, 8)}.json`,
+    );
+    try {
+      await rename(file, backup);
+      return backup;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
   }
 
@@ -297,23 +347,71 @@ export class GroupRooms {
     return JSON.parse(serialized) as GroupMemoryStoreState;
   }
 
-  async readMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
+  async readMemoryHistorySummaries(
+    roomId: string,
+    limit?: number,
+  ): Promise<GroupMemoryHistorySummary[]> {
     const file = this.memoryHistoryFile(roomId);
     const raw = await readText(file);
     if (raw === null) return [];
-    const entries: GroupMemoryHistoryEntry[] = [];
+    const entries: GroupMemoryHistorySummary[] = [];
     const lines = raw.split("\n");
     if (lines.at(-1) === "") lines.pop();
     for (const [index, line] of lines.entries()) {
       if (!line.trim()) continue;
       try {
-        entries.push(groupMemoryHistoryEntrySchema.parse(JSON.parse(line)));
+        const parsedJson: unknown = JSON.parse(line);
+        entries.push(groupMemoryHistorySummarySchema.parse(parsedJson));
       } catch (error) {
         this.diagnose?.(`${file}:${index + 1}: ${String(error)}`);
       }
     }
     if (limit !== undefined && entries.length > limit) {
       return entries.slice(entries.length - Math.max(0, limit));
+    }
+    return entries;
+  }
+
+  async readMemoryHistorySnapshot(
+    roomId: string,
+    version: number,
+  ): Promise<GroupMemorySnapshot | null> {
+    const snapshotFile = this.memorySnapshotFile(roomId, version);
+    const rawSnapshot = await readText(snapshotFile);
+    if (rawSnapshot !== null) {
+      try {
+        return groupMemorySnapshotSchema.parse(JSON.parse(rawSnapshot));
+      } catch (error) {
+        this.diagnose?.(`${snapshotFile}: ${String(error)}`);
+        return null;
+      }
+    }
+    // Backward compatibility: fall back to legacy inline snapshots stored inside .memory-history.jsonl.
+    const file = this.memoryHistoryFile(roomId);
+    const rawLog = await readText(file);
+    if (rawLog === null) return null;
+    const lines = rawLog.split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const line = lines[index];
+      if (!line?.trim()) continue;
+      try {
+        const entry = groupMemoryHistoryEntrySchema.parse(JSON.parse(line));
+        if (entry.version === version) return entry.snapshot;
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  async readMemoryHistory(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]> {
+    const summaries = await this.readMemoryHistorySummaries(roomId, limit);
+    const entries: GroupMemoryHistoryEntry[] = [];
+    for (const summary of summaries) {
+      const snapshot = await this.readMemoryHistorySnapshot(roomId, summary.version);
+      if (snapshot === null) continue;
+      entries.push({ ...summary, snapshot });
     }
     return entries;
   }
@@ -327,15 +425,66 @@ export class GroupRooms {
     }
     const parsed = groupMemoryHistoryEntrySchema.parse(entry);
     const canonical = JSON.parse(JSON.stringify(parsed)) as GroupMemoryHistoryEntry;
-    const existing = await this.readMemoryHistory(roomId);
-    const next = [...existing, canonical];
-    const trimmed =
-      next.length > GROUP_MEMORY_HISTORY_MAX_ENTRIES
-        ? next.slice(next.length - GROUP_MEMORY_HISTORY_MAX_ENTRIES)
-        : next;
+    const { snapshot, ...summary } = canonical;
+
+    const snapshotsDir = this.memorySnapshotsDir(roomId);
+    await mkdir(snapshotsDir, { recursive: true });
+    await atomicWrite(
+      this.memorySnapshotFile(roomId, canonical.version),
+      `${JSON.stringify(snapshot)}\n`,
+    );
+
+    const existing = await this.readMemoryHistorySummaries(roomId);
+    const next = [...existing, summary];
+    const evictedCount = Math.max(0, next.length - GROUP_MEMORY_HISTORY_MAX_ENTRIES);
+    const evicted = evictedCount > 0 ? next.slice(0, evictedCount) : [];
+    const trimmed = evictedCount > 0 ? next.slice(evictedCount) : next;
     const text = `${trimmed.map((item) => JSON.stringify(item)).join("\n")}\n`;
     await atomicWrite(this.memoryHistoryFile(roomId), text);
+
+    if (evicted.length > 0) {
+      const retainedVersions = new Set(trimmed.map((item) => item.version));
+      await Promise.all(
+        evicted
+          .filter((item) => !retainedVersions.has(item.version))
+          .map((item) =>
+            rm(this.memorySnapshotFile(roomId, item.version), { force: true }).catch(
+              () => undefined,
+            ),
+          ),
+      );
+    }
     return structuredClone(canonical);
+  }
+
+  async readMemoryRollbackIntent(roomId: string): Promise<GroupMemoryRollbackIntent | null> {
+    const file = this.memoryRollbackIntentFile(roomId);
+    const raw = await readText(file);
+    if (raw === null) return null;
+    try {
+      return groupMemoryRollbackIntentSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      this.diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  async writeMemoryRollbackIntent(
+    roomId: string,
+    intent: GroupMemoryRollbackIntent | null,
+  ): Promise<GroupMemoryRollbackIntent | null> {
+    if ((await this.getCachedRoom(roomId)) === null) {
+      throw new Error(`Group Room not found: ${roomId}`);
+    }
+    const file = this.memoryRollbackIntentFile(roomId);
+    if (intent === null) {
+      await rm(file, { force: true });
+      return null;
+    }
+    const parsed = groupMemoryRollbackIntentSchema.parse(intent);
+    const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+    await atomicWrite(file, serialized);
+    return JSON.parse(serialized) as GroupMemoryRollbackIntent;
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
@@ -610,5 +759,23 @@ export class GroupRooms {
 
   private memoryHistoryFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory-history.jsonl`);
+  }
+
+  private memorySnapshotsDir(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory-snapshots`);
+  }
+
+  private memorySnapshotFile(roomId: string, version: number): string {
+    if (!Number.isSafeInteger(version) || version < 0) {
+      throw new Error(`Invalid group memory snapshot version: ${version}`);
+    }
+    return path.join(this.memorySnapshotsDir(roomId), `v${version}.json`);
+  }
+
+  private memoryRollbackIntentFile(roomId: string): string {
+    return path.join(
+      this.directory,
+      `${groupRoomIdSchema.parse(roomId)}.memory-rollback-intent.json`,
+    );
   }
 }

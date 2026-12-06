@@ -165,6 +165,11 @@ function memoryBlock(
         nowMs: memory.nowMs,
       })
     : undefined;
+  // Never emit `cleared="true"` when active reinforced items exist but could not fit the budget;
+  // returning "" marks memory undelivered so Host retries on a subsequent wake with headroom.
+  if (projected?.budgetExhaustedWithActiveItems) {
+    return "";
+  }
   const effectiveContent = projected ? projected.content : memory.content;
   const trimmed = effectiveContent.trim();
   if (!trimmed) {

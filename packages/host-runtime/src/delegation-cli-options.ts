@@ -12,6 +12,7 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--detail",
   "--focus",
   "--section",
+  "--tags",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([

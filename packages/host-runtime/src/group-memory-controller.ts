@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import {
+  GroupMemoryItemsCorruptError,
+  type GroupMemoryRollbackIntent,
+} from "@codexhost/mapping-store";
+import {
   GROUP_MEMORY_MAX_ITEMS,
   groupMemoryStoreStateSchema,
   groupUtf8ByteLength,
@@ -8,7 +12,10 @@ import {
   type GroupMember,
   type GroupMemoryHistoryAction,
   type GroupMemoryHistoryEntry,
+  type GroupMemoryHistorySummary,
   type GroupMemoryItem,
+  type GroupMemoryPromotionTarget,
+  type GroupMemorySnapshot,
   type GroupMemoryStoreState,
   type GroupRoom,
   type GroupsMemoryConsolidateParams,
@@ -45,9 +52,12 @@ import {
   scoreGroupMemoryItem,
 } from "./group-memory-engine.js";
 import {
-  applyGroupMemoryPromotionPlan,
+  applyGroupMemoryPromotion,
   computeGroupMemoryPromotionPlan,
+  readPromotionTargetContentSha256,
+  type ComputePromotionPlanOptions,
   type GroupMemoryPromotionDeps,
+  type UpdateRoleInstructionsIfUnchanged,
 } from "./group-memory-promotion.js";
 
 export interface GroupMemoryActor {
@@ -60,15 +70,29 @@ export interface GroupMemoryPersistence {
   readGroupMemory(roomId: string): Promise<string>;
   writeGroupMemory(roomId: string, content: string): Promise<string>;
   readGroupMemoryItems?(roomId: string): Promise<GroupMemoryStoreState | null>;
+  quarantineCorruptGroupMemoryItems?(roomId: string): Promise<string | null>;
   writeGroupMemoryItems?(
     roomId: string,
     state: GroupMemoryStoreState | null,
   ): Promise<GroupMemoryStoreState | null>;
   readGroupMemoryHistory?(roomId: string, limit?: number): Promise<GroupMemoryHistoryEntry[]>;
+  readGroupMemoryHistorySummaries?(
+    roomId: string,
+    limit?: number,
+  ): Promise<GroupMemoryHistorySummary[]>;
+  readGroupMemoryHistorySnapshot?(
+    roomId: string,
+    version: number,
+  ): Promise<GroupMemorySnapshot | null>;
   appendGroupMemoryHistory?(
     roomId: string,
     entry: GroupMemoryHistoryEntry,
   ): Promise<GroupMemoryHistoryEntry>;
+  readGroupMemoryRollbackIntent?(roomId: string): Promise<GroupMemoryRollbackIntent | null>;
+  writeGroupMemoryRollbackIntent?(
+    roomId: string,
+    intent: GroupMemoryRollbackIntent | null,
+  ): Promise<GroupMemoryRollbackIntent | null>;
 }
 
 export interface GroupMemoryControllerDeps {
@@ -76,6 +100,7 @@ export interface GroupMemoryControllerDeps {
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly getRole?: ((slug: string) => Promise<AgentRole | null>) | undefined;
   readonly saveRole?: ((input: SaveAgentRoleInput) => Promise<AgentRole>) | undefined;
+  readonly updateRoleInstructionsIfUnchanged?: UpdateRoleInstructionsIfUnchanged | undefined;
   readonly saveRoom: (room: GroupRoom) => Promise<GroupRoom>;
   readonly diagnose: (error: unknown) => void;
   readonly now?: (() => string) | undefined;
@@ -87,12 +112,46 @@ export interface ReconciledGroupMemory {
   readonly itemsState: GroupMemoryStoreState | null;
 }
 
+interface PendingAppliedPromotion {
+  readonly target: GroupMemoryPromotionTarget;
+  readonly paramsSignature: string;
+  readonly targetRef: string;
+  readonly targetPath: string;
+  readonly roleSlug?: string | undefined;
+  readonly planHash: string;
+  readonly nextContentSha256: string;
+}
+
+const MAX_PENDING_APPLIED_PROMOTIONS = 128;
+
+function promotionParamsSignature(params: GroupsMemoryPromotePlanParams): string {
+  return JSON.stringify({
+    target: params.target,
+    doc: params.doc ?? null,
+    skillSlug: params.skillSlug ?? null,
+    scope: params.scope ?? null,
+    roleSlug: params.roleSlug ?? null,
+    section: params.section ?? null,
+  });
+}
+
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const itemsStateHash = (state: GroupMemoryStoreState | null): string =>
   state === null
     ? sha256Hex("")
     : sha256Hex(JSON.stringify(groupMemoryStoreStateSchema.parse(state)));
+
+function maxSequenceInItems(items: readonly GroupMemoryItem[]): number {
+  let maxSeq = 0;
+  for (const item of items) {
+    const match = /-([0-9]+)$/u.exec(item.id);
+    if (!match?.[1]) continue;
+    const num = Number(match[1]);
+    if (Number.isSafeInteger(num) && num > maxSeq) maxSeq = num;
+  }
+  return maxSeq;
+}
 
 function normalizeTags(tags: readonly string[] | undefined): string[] {
   if (!tags?.length) return [];
@@ -120,6 +179,21 @@ function dedupeIds(values: readonly string[] | undefined, max: number): string[]
   return out.length > 0 ? out : undefined;
 }
 
+function wouldCreateSupersedeCycle(
+  byId: ReadonlyMap<string, GroupMemoryItem>,
+  sourceId: string,
+  replacementId: string,
+): boolean {
+  const visited = new Set<string>([sourceId]);
+  let cursor: string | undefined = replacementId;
+  while (cursor !== undefined) {
+    if (visited.has(cursor)) return true;
+    visited.add(cursor);
+    cursor = byId.get(cursor)?.supersededBy;
+  }
+  return false;
+}
+
 export function memberActor(member: GroupMember | undefined): GroupMemoryActor {
   if (!member) return { actorType: "user" };
   return {
@@ -135,6 +209,8 @@ export function memberActor(member: GroupMember | undefined): GroupMemoryActor {
  * All methods assume the caller holds the per-room lock in GroupRoomHost.
  */
 export class GroupMemoryController {
+  readonly #pendingAppliedPromotions = new Map<string, PendingAppliedPromotion>();
+
   constructor(private readonly deps: GroupMemoryControllerDeps) {}
 
   #now(): string {
@@ -146,24 +222,160 @@ export class GroupMemoryController {
       environment: this.deps.environment,
       getRole: this.deps.getRole,
       saveRole: this.deps.saveRole,
+      updateRoleInstructionsIfUnchanged: this.deps.updateRoleInstructionsIfUnchanged,
     };
   }
 
+  #pendingPromotionKey(roomId: string, itemId: string, confirmHash: string): string {
+    return `${roomId}:${itemId}:${confirmHash}`;
+  }
+
+  #rememberPendingPromotion(key: string, entry: PendingAppliedPromotion): void {
+    this.#pendingAppliedPromotions.delete(key);
+    this.#pendingAppliedPromotions.set(key, entry);
+    while (this.#pendingAppliedPromotions.size > MAX_PENDING_APPLIED_PROMOTIONS) {
+      const oldest = this.#pendingAppliedPromotions.keys().next().value;
+      if (oldest === undefined) break;
+      this.#pendingAppliedPromotions.delete(oldest);
+    }
+  }
+
+  clearRoomPendingPromotions(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of this.#pendingAppliedPromotions.keys()) {
+      if (key.startsWith(prefix)) this.#pendingAppliedPromotions.delete(key);
+    }
+  }
+
+  async #completePendingRollbackIntentLocked(room: GroupRoom): Promise<GroupRoom> {
+    if (
+      !this.deps.store.readGroupMemoryRollbackIntent ||
+      !this.deps.store.writeGroupMemoryRollbackIntent ||
+      !this.deps.store.writeGroupMemoryItems
+    ) {
+      return room;
+    }
+    const intent = await this.deps.store.readGroupMemoryRollbackIntent(room.roomId);
+    if (!intent) return room;
+
+    await this.deps.store.writeGroupMemory(room.roomId, intent.notes);
+    await this.deps.store.writeGroupMemoryItems(room.roomId, intent.itemsState);
+    room.memoryVersion = Math.max(room.memoryVersion, intent.targetVersion);
+    room.memorySha256 = intent.notesSha256;
+    room.memoryItemsSha256 = intent.itemsSha256;
+    if (intent.itemsState.lastConsolidatedSeq > 0) {
+      room.lastConsolidatedSeq = intent.itemsState.lastConsolidatedSeq;
+    } else {
+      delete room.lastConsolidatedSeq;
+    }
+    const saved = await this.deps.saveRoom(room);
+    await this.deps.store.writeGroupMemoryRollbackIntent(saved.roomId, null);
+    return saved;
+  }
+
+  async #reconcileNotesOnlyLocked(room: GroupRoom): Promise<{ room: GroupRoom; content: string }> {
+    const recoveredRoom = await this.#completePendingRollbackIntentLocked(room);
+    const content = await this.deps.store.readGroupMemory(recoveredRoom.roomId);
+    const actualNotesSha256 = sha256Hex(content);
+    const notesDiverged =
+      (recoveredRoom.memorySha256 !== undefined &&
+        recoveredRoom.memorySha256 !== actualNotesSha256) ||
+      (recoveredRoom.memorySha256 === undefined &&
+        recoveredRoom.memoryVersion === 0 &&
+        content.length > 0);
+    if (!notesDiverged) return { room: recoveredRoom, content };
+    const previousVersion = recoveredRoom.memoryVersion;
+    const previousSha256 = recoveredRoom.memorySha256;
+    recoveredRoom.memoryVersion = previousVersion + 1;
+    recoveredRoom.memorySha256 = actualNotesSha256;
+    try {
+      const saved = await this.deps.saveRoom(recoveredRoom);
+      return { room: saved, content };
+    } catch (error) {
+      recoveredRoom.memoryVersion = previousVersion;
+      if (previousSha256 === undefined) delete recoveredRoom.memorySha256;
+      else recoveredRoom.memorySha256 = previousSha256;
+      throw error;
+    }
+  }
+
+  async #readItemsStrict(roomId: string): Promise<GroupMemoryStoreState | null> {
+    if (!this.deps.store.readGroupMemoryItems) return null;
+    try {
+      return await this.deps.store.readGroupMemoryItems(roomId);
+    } catch (error) {
+      if (
+        error instanceof GroupMemoryItemsCorruptError ||
+        (typeof error === "object" &&
+          error !== null &&
+          (error as { code?: unknown }).code === "GROUP_MEMORY_ITEMS_CORRUPT")
+      ) {
+        throw new DelegationControlError(
+          "CONFLICT",
+          `Structured room memory file is corrupt and will not be overwritten automatically. Repair it on disk or run "codexhost group memory rollback ${roomId}" to restore a prior snapshot.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Reconciles both notes and structured items strictly; rejects corrupt/unreadable items files
+   * instead of treating them as empty and overwriting valid entries on disk.
+   */
   async reconcileLocked(room: GroupRoom): Promise<ReconciledGroupMemory> {
+    const recoveredRoom = await this.#completePendingRollbackIntentLocked(room);
     const [content, itemsState] = await Promise.all([
-      this.deps.store.readGroupMemory(room.roomId),
-      this.deps.store.readGroupMemoryItems
-        ? this.deps.store.readGroupMemoryItems(room.roomId)
-        : Promise.resolve(null),
+      this.deps.store.readGroupMemory(recoveredRoom.roomId),
+      this.#readItemsStrict(recoveredRoom.roomId),
     ]);
+    return this.#reconcileLoadedPairLocked(recoveredRoom, content, itemsState);
+  }
+
+  /**
+   * Wake-path reconciliation: if `.memory-items.json` is corrupt or unreadable, logs a diagnostic
+   * and degrades to delivering `.memory.md` notes so normal group turns stay unblocked.
+   */
+  async reconcileForWakeLocked(room: GroupRoom): Promise<ReconciledGroupMemory> {
+    const recoveredRoom = await this.#completePendingRollbackIntentLocked(room);
+    const content = await this.deps.store.readGroupMemory(recoveredRoom.roomId);
+    let itemsState: GroupMemoryStoreState | null = null;
+    let itemsReadable = true;
+    if (this.deps.store.readGroupMemoryItems) {
+      try {
+        itemsState = await this.deps.store.readGroupMemoryItems(recoveredRoom.roomId);
+      } catch (error) {
+        itemsReadable = false;
+        this.deps.diagnose(error);
+      }
+    }
+    if (!itemsReadable) {
+      const notesOnly = await this.#reconcileLoadedPairLocked(
+        recoveredRoom,
+        content,
+        null,
+        /* skipItemsReconcile */ true,
+      );
+      return { room: notesOnly.room, content: notesOnly.content, itemsState: null };
+    }
+    return this.#reconcileLoadedPairLocked(recoveredRoom, content, itemsState);
+  }
+
+  async #reconcileLoadedPairLocked(
+    room: GroupRoom,
+    content: string,
+    itemsState: GroupMemoryStoreState | null,
+    skipItemsReconcile = false,
+  ): Promise<ReconciledGroupMemory> {
     const actualNotesSha256 = sha256Hex(content);
     const notesDiverged =
       (room.memorySha256 !== undefined && room.memorySha256 !== actualNotesSha256) ||
       (room.memorySha256 === undefined && room.memoryVersion === 0 && content.length > 0);
-    const actualItemsSha256 = itemsStateHash(itemsState);
+    const actualItemsSha256 = skipItemsReconcile ? undefined : itemsStateHash(itemsState);
     const itemsDiverged =
-      (room.memoryItemsSha256 !== undefined && room.memoryItemsSha256 !== actualItemsSha256) ||
-      (room.memoryItemsSha256 === undefined && itemsState !== null);
+      !skipItemsReconcile &&
+      ((room.memoryItemsSha256 !== undefined && room.memoryItemsSha256 !== actualItemsSha256) ||
+        (room.memoryItemsSha256 === undefined && itemsState !== null));
     if (!notesDiverged && !itemsDiverged) {
       return { room, content, itemsState };
     }
@@ -175,8 +387,8 @@ export class GroupMemoryController {
     if (notesDiverged || room.memorySha256 !== undefined) {
       room.memorySha256 = actualNotesSha256;
     }
-    if (itemsDiverged || itemsState !== null) {
-      room.memoryItemsSha256 = actualItemsSha256;
+    if (!skipItemsReconcile && (itemsDiverged || itemsState !== null)) {
+      room.memoryItemsSha256 = actualItemsSha256!;
       if (itemsState !== null && itemsState.lastConsolidatedSeq > (room.lastConsolidatedSeq ?? 0)) {
         room.lastConsolidatedSeq = itemsState.lastConsolidatedSeq;
       }
@@ -196,6 +408,33 @@ export class GroupMemoryController {
     }
   }
 
+  async #readHistorySummaries(
+    roomId: string,
+    limit?: number,
+  ): Promise<GroupMemoryHistorySummary[]> {
+    if (this.deps.store.readGroupMemoryHistorySummaries) {
+      return this.deps.store.readGroupMemoryHistorySummaries(roomId, limit);
+    }
+    if (this.deps.store.readGroupMemoryHistory) {
+      const entries = await this.deps.store.readGroupMemoryHistory(roomId, limit);
+      return entries.map(({ snapshot: _snapshot, ...summary }) => summary);
+    }
+    return [];
+  }
+
+  async #readHistorySnapshot(roomId: string, version: number): Promise<GroupMemorySnapshot | null> {
+    if (this.deps.store.readGroupMemoryHistorySnapshot) {
+      return this.deps.store.readGroupMemoryHistorySnapshot(roomId, version);
+    }
+    if (this.deps.store.readGroupMemoryHistory) {
+      const entries = await this.deps.store.readGroupMemoryHistory(roomId);
+      for (let index = entries.length - 1; index >= 0; index--) {
+        if (entries[index]!.version === version) return entries[index]!.snapshot;
+      }
+    }
+    return null;
+  }
+
   async #recordHistoryBestEffort(input: {
     roomId: string;
     previousVersion: number;
@@ -209,12 +448,12 @@ export class GroupMemoryController {
     actor: GroupMemoryActor;
     itemIds?: string[] | undefined;
   }): Promise<void> {
-    if (!this.deps.store.appendGroupMemoryHistory || !this.deps.store.readGroupMemoryHistory) {
+    if (!this.deps.store.appendGroupMemoryHistory) {
       return;
     }
     const nowIso = this.#now();
     try {
-      const existing = await this.deps.store.readGroupMemoryHistory(input.roomId, 1);
+      const existing = await this.#readHistorySummaries(input.roomId, 1);
       if (existing.length === 0) {
         const baselineItems = input.previousItemsState ?? createEmptyGroupMemoryStoreState(nowIso);
         await this.deps.store.appendGroupMemoryHistory(input.roomId, {
@@ -319,8 +558,9 @@ export class GroupMemoryController {
     return { room: saved, itemsState: stampedState };
   }
 
+  /** Notes read stays independent of `.memory-items.json` health/I/O errors. */
   async readNotesLocked(room: GroupRoom): Promise<GroupsReadMemoryResult> {
-    const { room: reconciled, content } = await this.reconcileLocked(room);
+    const { room: reconciled, content } = await this.#reconcileNotesOnlyLocked(room);
     return {
       roomId: reconciled.roomId,
       memoryVersion: reconciled.memoryVersion,
@@ -329,6 +569,7 @@ export class GroupMemoryController {
     };
   }
 
+  /** Notes update stays independent of `.memory-items.json` health and never overwrites items. */
   async updateNotesLocked(
     room: GroupRoom,
     input: Pick<GroupsUpdateMemoryParams, "content" | "expectedVersion">,
@@ -338,11 +579,8 @@ export class GroupMemoryController {
     if (groupUtf8ByteLength(input.content) > maxBytes) {
       throw invalid(`Shared room memory must be at most ${maxBytes} UTF-8 bytes`);
     }
-    const {
-      room: reconciled,
-      content: previousContent,
-      itemsState: previousItemsState,
-    } = await this.reconcileLocked(room);
+    const { room: reconciled, content: previousContent } =
+      await this.#reconcileNotesOnlyLocked(room);
     if (input.expectedVersion !== undefined && reconciled.memoryVersion !== input.expectedVersion) {
       throw new DelegationControlError(
         "CONFLICT",
@@ -371,18 +609,34 @@ export class GroupMemoryController {
       throw error;
     }
 
-    await this.#recordHistoryBestEffort({
-      roomId: saved.roomId,
-      previousVersion,
-      previousNotes: previousContent,
-      previousItemsState,
-      nextVersion: saved.memoryVersion,
-      nextNotes: normalized,
-      nextItemsState: previousItemsState ?? createEmptyGroupMemoryStoreState(this.#now()),
-      action: "update_notes",
-      summary: normalized.length === 0 ? "Cleared shared room notes" : "Updated shared room notes",
-      actor,
-    });
+    // Best-effort history recording: skip recording if items state cannot be read safely so a
+    // corrupt items file never gets snapshot as empty.
+    let itemsForHistory: GroupMemoryStoreState | null | undefined;
+    if (this.deps.store.readGroupMemoryItems) {
+      try {
+        itemsForHistory = await this.deps.store.readGroupMemoryItems(saved.roomId);
+      } catch (error) {
+        itemsForHistory = undefined;
+        this.deps.diagnose(error);
+      }
+    } else {
+      itemsForHistory = null;
+    }
+    if (itemsForHistory !== undefined) {
+      await this.#recordHistoryBestEffort({
+        roomId: saved.roomId,
+        previousVersion,
+        previousNotes: previousContent,
+        previousItemsState: itemsForHistory,
+        nextVersion: saved.memoryVersion,
+        nextNotes: normalized,
+        nextItemsState: itemsForHistory ?? createEmptyGroupMemoryStoreState(this.#now()),
+        action: "update_notes",
+        summary:
+          normalized.length === 0 ? "Cleared shared room notes" : "Updated shared room notes",
+        actor,
+      });
+    }
 
     return {
       room: saved,
@@ -475,7 +729,13 @@ export class GroupMemoryController {
     }
     const supersedes = dedupeIds(params.supersedes, 16);
     for (const oldId of supersedes ?? []) {
-      if (!byId.has(oldId)) throw invalid(`Superseded memory item not found: ${oldId}`);
+      const oldItem = byId.get(oldId);
+      if (!oldItem) throw invalid(`Superseded memory item not found: ${oldId}`);
+      if (oldItem.status === "superseded") {
+        throw invalid(
+          `Memory item ${oldId} is already superseded by ${oldItem.supersededBy ?? "another item"}`,
+        );
+      }
     }
 
     const id = formatGroupMemoryItemId(params.kind, baseState.nextSequence);
@@ -502,7 +762,6 @@ export class GroupMemoryController {
       updatedAt: nowIso,
     };
 
-    // Maintain bidirectional links for related recurring issues and supersession chains.
     for (const relId of relatedIds ?? []) {
       const target = byId.get(relId)!;
       const merged = dedupeIds([...(target.relatedIds ?? []), id], 32);
@@ -609,7 +868,8 @@ export class GroupMemoryController {
     } = await this.reconcileLocked(room);
     if (!previousItemsState) throw invalid(`Memory item not found: ${params.itemId}`);
     const nextState = structuredClone(previousItemsState);
-    const item = nextState.items.find((entry) => entry.id === params.itemId);
+    const byId = new Map(nextState.items.map((entry) => [entry.id, entry]));
+    const item = byId.get(params.itemId);
     if (!item) throw invalid(`Memory item not found: ${params.itemId}`);
 
     const nowIso = this.#now();
@@ -619,9 +879,19 @@ export class GroupMemoryController {
 
     switch (params.action) {
       case "supersede": {
-        const replacement = nextState.items.find((entry) => entry.id === params.supersededById);
+        const replacement = params.supersededById ? byId.get(params.supersededById) : undefined;
         if (!replacement) {
           throw invalid(`Replacement memory item not found: ${params.supersededById}`);
+        }
+        if (replacement.status === "superseded" || replacement.status === "archived") {
+          throw invalid(
+            `Replacement memory item ${replacement.id} is ${replacement.status} and cannot supersede ${item.id}`,
+          );
+        }
+        if (wouldCreateSupersedeCycle(byId, item.id, replacement.id)) {
+          throw invalid(
+            `Cannot supersede ${item.id} with ${replacement.id} because it would create a supersession cycle`,
+          );
         }
         item.status = "superseded";
         item.supersededBy = replacement.id;
@@ -773,11 +1043,8 @@ export class GroupMemoryController {
     room: GroupRoom,
     params: GroupsMemoryHistoryParams,
   ): Promise<GroupsMemoryHistoryResult> {
-    const { room: reconciled } = await this.reconcileLocked(room);
-    const raw = this.deps.store.readGroupMemoryHistory
-      ? await this.deps.store.readGroupMemoryHistory(reconciled.roomId, params.limit)
-      : [];
-    const entries = raw.map(({ snapshot: _snapshot, ...summary }) => summary);
+    const { room: reconciled } = await this.#reconcileNotesOnlyLocked(room);
+    const entries = await this.#readHistorySummaries(reconciled.roomId, params.limit);
     return {
       roomId: reconciled.roomId,
       memoryVersion: reconciled.memoryVersion,
@@ -790,51 +1057,105 @@ export class GroupMemoryController {
     params: GroupsMemoryRollbackParams,
     actor: GroupMemoryActor,
   ): Promise<GroupsMemoryRollbackResult> {
-    if (!this.deps.store.readGroupMemoryHistory || !this.deps.store.writeGroupMemoryItems) {
+    if (
+      (!this.deps.store.readGroupMemoryHistorySummaries &&
+        !this.deps.store.readGroupMemoryHistory) ||
+      !this.deps.store.writeGroupMemoryItems
+    ) {
       throw new DelegationControlError(
         "UNSUPPORTED",
         "Group memory history rollback is unavailable on this Host",
       );
     }
-    const {
-      room: reconciled,
-      content: previousNotes,
-      itemsState: previousItemsState,
-    } = await this.reconcileLocked(room);
-    const history = await this.deps.store.readGroupMemoryHistory(reconciled.roomId);
-    if (history.length === 0) {
+
+    // Reconcile notes first; tolerate a corrupt items file during rollback so rollback can
+    // quarantine the corrupt file and restore a clean snapshot.
+    const { room: notesReconciled, content: previousNotes } =
+      await this.#reconcileNotesOnlyLocked(room);
+    let previousItemsState: GroupMemoryStoreState | null = null;
+    let itemsCorrupt = false;
+    if (this.deps.store.readGroupMemoryItems) {
+      try {
+        previousItemsState = await this.deps.store.readGroupMemoryItems(notesReconciled.roomId);
+      } catch (error) {
+        if (
+          error instanceof GroupMemoryItemsCorruptError ||
+          (typeof error === "object" &&
+            error !== null &&
+            (error as { code?: unknown }).code === "GROUP_MEMORY_ITEMS_CORRUPT")
+        ) {
+          itemsCorrupt = true;
+        } else {
+          throw error;
+        }
+      }
+    }
+    const reconciled = itemsCorrupt
+      ? notesReconciled
+      : (await this.#reconcileLoadedPairLocked(notesReconciled, previousNotes, previousItemsState))
+          .room;
+
+    const summaries = await this.#readHistorySummaries(reconciled.roomId);
+    if (summaries.length === 0) {
       throw invalid("No memory history snapshots available for rollback");
     }
 
-    let targetEntry: GroupMemoryHistoryEntry | undefined;
+    let targetSummary: GroupMemoryHistorySummary | undefined;
     if (params.targetVersion !== undefined) {
-      for (let index = history.length - 1; index >= 0; index--) {
-        if (history[index]!.version === params.targetVersion) {
-          targetEntry = history[index]!;
+      for (let index = summaries.length - 1; index >= 0; index--) {
+        if (summaries[index]!.version === params.targetVersion) {
+          targetSummary = summaries[index]!;
           break;
         }
       }
-      if (!targetEntry) {
+      if (!targetSummary) {
         throw invalid(`Memory snapshot for version ${params.targetVersion} was not found`);
       }
     } else {
       const steps = params.steps ?? 1;
-      const targetIndex = history.length - 1 - steps;
+      const prior = summaries.filter((entry) => entry.version < reconciled.memoryVersion);
+      const targetIndex = prior.length - steps;
       if (targetIndex < 0) {
         throw invalid(
-          `Cannot roll back ${steps} step(s); only ${Math.max(0, history.length - 1)} prior snapshot(s) exist`,
+          `Cannot roll back ${steps} step(s); only ${prior.length} prior snapshot(s) exist before v${reconciled.memoryVersion}`,
         );
       }
-      targetEntry = history[targetIndex]!;
+      targetSummary = prior[targetIndex]!;
     }
 
-    const restoredNotes = targetEntry.snapshot.notes;
+    const targetSnapshot = await this.#readHistorySnapshot(
+      reconciled.roomId,
+      targetSummary.version,
+    );
+    if (!targetSnapshot) {
+      throw invalid(`Snapshot payload for version ${targetSummary.version} is unavailable`);
+    }
+
+    const restoredNotes = targetSnapshot.notes;
     const maxBytes = resolveGroupMemoryMaxBytes(reconciled);
     if (groupUtf8ByteLength(restoredNotes) > maxBytes) {
       throw invalid(
-        `Snapshot v${targetEntry.version} notes exceed the current room memory limit (${maxBytes} bytes)`,
+        `Snapshot v${targetSummary.version} notes exceed the current room memory limit (${maxBytes} bytes)`,
       );
     }
+
+    // Preserve the high-water mark for item ID sequences so rolled-back IDs are never reused.
+    let highWaterNextSequence = Math.max(
+      targetSnapshot.itemsState.nextSequence,
+      previousItemsState?.nextSequence ?? 1,
+      maxSequenceInItems(targetSnapshot.itemsState.items) + 1,
+    );
+    for (const summary of summaries) {
+      for (const id of summary.itemIds ?? []) {
+        const match = /-([0-9]+)$/u.exec(id);
+        if (!match?.[1]) continue;
+        const num = Number(match[1]);
+        if (Number.isSafeInteger(num) && num + 1 > highWaterNextSequence) {
+          highWaterNextSequence = num + 1;
+        }
+      }
+    }
+
     const nowIso = this.#now();
     const previousVersion = reconciled.memoryVersion;
     const previousSha256 = reconciled.memorySha256;
@@ -842,33 +1163,71 @@ export class GroupMemoryController {
     const previousConsolidated = reconciled.lastConsolidatedSeq;
     const nextVersion = previousVersion + 1;
     const restoredItems: GroupMemoryStoreState = {
-      ...structuredClone(targetEntry.snapshot.itemsState),
+      ...structuredClone(targetSnapshot.itemsState),
       version: nextVersion,
+      nextSequence: highWaterNextSequence,
       updatedAt: nowIso,
     };
+    const nextNotesSha256 = sha256Hex(restoredNotes);
+    const nextItemsSha256 = itemsStateHash(restoredItems);
 
-    await this.deps.store.writeGroupMemory(reconciled.roomId, restoredNotes);
-    try {
-      await this.deps.store.writeGroupMemoryItems(reconciled.roomId, restoredItems);
-    } catch (error) {
-      await this.deps.store.writeGroupMemory(reconciled.roomId, previousNotes).catch((err) => {
-        this.deps.diagnose(err);
+    if (itemsCorrupt && this.deps.store.quarantineCorruptGroupMemoryItems) {
+      await this.deps.store.quarantineCorruptGroupMemoryItems(reconciled.roomId);
+    }
+
+    // Persist rollback intent before touching either file so a mid-rollback crash completes
+    // the full snapshot atomically on the next reconcile instead of leaving mixed files.
+    if (this.deps.store.writeGroupMemoryRollbackIntent) {
+      await this.deps.store.writeGroupMemoryRollbackIntent(reconciled.roomId, {
+        restoredFromVersion: targetSummary.version,
+        targetVersion: nextVersion,
+        notes: restoredNotes,
+        itemsState: restoredItems,
+        notesSha256: nextNotesSha256,
+        itemsSha256: nextItemsSha256,
+        createdAt: nowIso,
       });
-      throw error;
     }
 
-    reconciled.memoryVersion = nextVersion;
-    reconciled.memorySha256 = sha256Hex(restoredNotes);
-    reconciled.memoryItemsSha256 = itemsStateHash(restoredItems);
-    if (restoredItems.lastConsolidatedSeq > 0) {
-      reconciled.lastConsolidatedSeq = restoredItems.lastConsolidatedSeq;
-    } else {
-      delete reconciled.lastConsolidatedSeq;
-    }
-
-    let saved: GroupRoom;
     try {
-      saved = await this.deps.saveRoom(reconciled);
+      await this.deps.store.writeGroupMemory(reconciled.roomId, restoredNotes);
+      await this.deps.store.writeGroupMemoryItems(reconciled.roomId, restoredItems);
+      reconciled.memoryVersion = nextVersion;
+      reconciled.memorySha256 = nextNotesSha256;
+      reconciled.memoryItemsSha256 = nextItemsSha256;
+      if (restoredItems.lastConsolidatedSeq > 0) {
+        reconciled.lastConsolidatedSeq = restoredItems.lastConsolidatedSeq;
+      } else {
+        delete reconciled.lastConsolidatedSeq;
+      }
+      const saved = await this.deps.saveRoom(reconciled);
+      if (this.deps.store.writeGroupMemoryRollbackIntent) {
+        await this.deps.store.writeGroupMemoryRollbackIntent(saved.roomId, null);
+      }
+
+      await this.#recordHistoryBestEffort({
+        roomId: saved.roomId,
+        previousVersion,
+        previousNotes,
+        previousItemsState,
+        nextVersion: saved.memoryVersion,
+        nextNotes: restoredNotes,
+        nextItemsState: restoredItems,
+        action: "rollback",
+        summary: `Rolled back memory to snapshot v${targetSummary.version}`,
+        actor,
+      });
+
+      const activeItemCount = rankGroupMemoryItems(restoredItems.items, {
+        roomLastSeq: saved.lastSeq,
+      }).filter((entry) => entry.effectiveActive).length;
+
+      return {
+        room: saved,
+        memoryVersion: saved.memoryVersion,
+        restoredFromVersion: targetSummary.version,
+        activeItemCount,
+      };
     } catch (error) {
       reconciled.memoryVersion = previousVersion;
       if (previousSha256 === undefined) delete reconciled.memorySha256;
@@ -877,45 +1236,32 @@ export class GroupMemoryController {
       else reconciled.memoryItemsSha256 = previousItemsSha256;
       if (previousConsolidated === undefined) delete reconciled.lastConsolidatedSeq;
       else reconciled.lastConsolidatedSeq = previousConsolidated;
-      await this.deps.store.writeGroupMemory(reconciled.roomId, previousNotes).catch((err) => {
-        this.deps.diagnose(err);
-      });
-      await this.deps.store
-        .writeGroupMemoryItems(reconciled.roomId, previousItemsState)
-        .catch((err) => {
+      if (!itemsCorrupt) {
+        let restoredBoth = true;
+        await this.deps.store.writeGroupMemory(reconciled.roomId, previousNotes).catch((err) => {
+          restoredBoth = false;
           this.deps.diagnose(err);
         });
+        await this.deps.store
+          .writeGroupMemoryItems(reconciled.roomId, previousItemsState)
+          .catch((err) => {
+            restoredBoth = false;
+            this.deps.diagnose(err);
+          });
+        if (restoredBoth && this.deps.store.writeGroupMemoryRollbackIntent) {
+          await this.deps.store
+            .writeGroupMemoryRollbackIntent(reconciled.roomId, null)
+            .catch((err) => this.deps.diagnose(err));
+        }
+      }
       throw error;
     }
-
-    await this.#recordHistoryBestEffort({
-      roomId: saved.roomId,
-      previousVersion,
-      previousNotes,
-      previousItemsState,
-      nextVersion: saved.memoryVersion,
-      nextNotes: restoredNotes,
-      nextItemsState: restoredItems,
-      action: "rollback",
-      summary: `Rolled back memory to snapshot v${targetEntry.version}`,
-      actor,
-    });
-
-    const activeItemCount = rankGroupMemoryItems(restoredItems.items, {
-      roomLastSeq: saved.lastSeq,
-    }).filter((entry) => entry.effectiveActive).length;
-
-    return {
-      room: saved,
-      memoryVersion: saved.memoryVersion,
-      restoredFromVersion: targetEntry.version,
-      activeItemCount,
-    };
   }
 
   async planPromotionLocked(
     room: GroupRoom,
     params: GroupsMemoryPromotePlanParams,
+    options?: ComputePromotionPlanOptions,
   ): Promise<GroupsMemoryPromotePlanResult> {
     const { room: reconciled, itemsState } = await this.reconcileLocked(room);
     const item = itemsState?.items.find((entry) => entry.id === params.itemId);
@@ -925,6 +1271,7 @@ export class GroupMemoryController {
       item,
       params,
       this.#promotionDeps(),
+      options,
     );
     return {
       roomId: reconciled.roomId,
@@ -955,20 +1302,68 @@ export class GroupMemoryController {
     const item = nextState.items.find((entry) => entry.id === params.itemId);
     if (!item) throw invalid(`Memory item not found: ${params.itemId}`);
 
-    const plan = await computeGroupMemoryPromotionPlan(
-      reconciled,
-      item,
-      params,
-      this.#promotionDeps(),
-    );
-    await applyGroupMemoryPromotionPlan(plan, params.confirmHash, this.#promotionDeps());
+    const pendingKey = this.#pendingPromotionKey(reconciled.roomId, item.id, params.confirmHash);
+    const paramsSig = promotionParamsSignature(params);
+    const pending = this.#pendingAppliedPromotions.get(pendingKey);
+    const promoDeps = this.#promotionDeps();
+
+    let appliedTarget: {
+      readonly target: GroupMemoryPromotionTarget;
+      readonly targetRef: string;
+      readonly targetPath: string;
+      readonly planHash: string;
+    };
+
+    const runFreshApply = async () =>
+      applyGroupMemoryPromotion({
+        room: reconciled,
+        item,
+        params,
+        confirmHash: params.confirmHash,
+        deps: promoDeps,
+        beforeWrite: async (computed) => {
+          this.#rememberPendingPromotion(pendingKey, {
+            target: computed.target,
+            paramsSignature: paramsSig,
+            targetRef: computed.targetRef,
+            targetPath: computed.targetPath,
+            ...(params.roleSlug !== undefined ? { roleSlug: params.roleSlug } : {}),
+            planHash: computed.planHash,
+            nextContentSha256: computed.nextContentSha256,
+          });
+        },
+      });
+
+    // Recover cleanly if a previous attempt wrote the external target but failed before persisting
+    // the room's promotion provenance record.
+    if (pending && pending.target === params.target && pending.paramsSignature === paramsSig) {
+      const liveSha = await readPromotionTargetContentSha256(
+        pending.target,
+        pending.targetPath,
+        pending.roleSlug,
+        promoDeps,
+      );
+      if (liveSha === pending.nextContentSha256) {
+        appliedTarget = {
+          target: pending.target,
+          targetRef: pending.targetRef,
+          targetPath: pending.targetPath,
+          planHash: pending.planHash,
+        };
+      } else {
+        this.#pendingAppliedPromotions.delete(pendingKey);
+        appliedTarget = await runFreshApply();
+      }
+    } else {
+      appliedTarget = await runFreshApply();
+    }
 
     const nowIso = this.#now();
     const record = {
-      target: plan.target,
-      ref: plan.targetRef,
+      target: appliedTarget.target,
+      ref: appliedTarget.targetRef,
       at: nowIso,
-      planHash: plan.planHash,
+      planHash: appliedTarget.planHash,
     };
     const existingPromotions = item.promotedTo ?? [];
     item.promotedTo = [...existingPromotions, record].slice(-32);
@@ -983,19 +1378,20 @@ export class GroupMemoryController {
       previousItemsState,
       nextItemsState: nextState,
       action: "promote_apply",
-      summary: `Promoted ${item.id} to ${plan.target} (${plan.targetRef})`,
+      summary: `Promoted ${item.id} to ${appliedTarget.target} (${appliedTarget.targetRef})`,
       actor,
       itemIds: [item.id],
     });
+    this.#pendingAppliedPromotions.delete(pendingKey);
 
     return {
       room: committed.room,
       memoryVersion: committed.room.memoryVersion,
       itemId: item.id,
-      target: plan.target,
-      targetRef: plan.targetRef,
-      targetPath: plan.targetPath,
-      planHash: plan.planHash,
+      target: appliedTarget.target,
+      targetRef: appliedTarget.targetRef,
+      targetPath: appliedTarget.targetPath,
+      planHash: appliedTarget.planHash,
       applied: true,
       item,
     };

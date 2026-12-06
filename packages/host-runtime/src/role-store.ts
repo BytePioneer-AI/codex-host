@@ -560,6 +560,40 @@ export class RoleStore {
     });
   }
 
+  /**
+   * Conditionally updates only a Role's `instructions` inside the RoleStore write lock
+   * when both `updatedAt` and `instructions` still match the reviewed baseline.
+   */
+  async updateInstructionsIfUnchanged(input: {
+    slug: string;
+    expectedUpdatedAt: string;
+    expectedInstructions: string;
+    nextInstructions: string;
+  }): Promise<
+    | { readonly status: "updated"; readonly role: AgentRole }
+    | { readonly status: "conflict"; readonly role: AgentRole | null }
+  > {
+    const slug = roleSlugSchema.parse(input.slug);
+    await this.#initialize();
+    return this.#locked(async () => {
+      const current = await this.#read(slug);
+      if (
+        !current ||
+        current.updatedAt !== input.expectedUpdatedAt ||
+        current.instructions !== input.expectedInstructions
+      ) {
+        return { status: "conflict", role: current };
+      }
+      const updated = agentRoleSchema.parse({
+        ...current,
+        instructions: input.nextInstructions,
+        updatedAt: new Date().toISOString(),
+      });
+      await this.#write(updated);
+      return { status: "updated", role: updated };
+    });
+  }
+
   async delete(slug: string): Promise<boolean> {
     slug = roleSlugSchema.parse(slug);
     await this.#initialize();

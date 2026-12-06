@@ -1696,6 +1696,8 @@ export class AppServerHost {
         allocateProjectlessWorkspace(this.#options.environment ?? process.env, prompt),
       getRole: (slug) => this.#roles.get(slug),
       saveRole: (input) => this.#roles.save(input),
+      updateRoleInstructionsIfUnchanged: (input) =>
+        this.#roles.updateInstructionsIfUnchanged(input),
       getThread: (id) => this.#getGroupThread(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       startTurn: (id, context, claimWake, imagePaths) =>

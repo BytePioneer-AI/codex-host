@@ -71,6 +71,7 @@ import { DelegationControlError } from "./delegation-types.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { GroupMemoryController, memberActor } from "./group-memory-controller.js";
+import type { UpdateRoleInstructionsIfUnchanged } from "./group-memory-promotion.js";
 import {
   buildGroupReflectContext,
   computeGroupImprovementHint,
@@ -104,15 +105,22 @@ export type GroupRoomStore = Pick<
     Pick<
       MappingStore,
       | "readGroupMemoryItems"
+      | "quarantineCorruptGroupMemoryItems"
       | "writeGroupMemoryItems"
       | "readGroupMemoryHistory"
+      | "readGroupMemoryHistorySummaries"
+      | "readGroupMemoryHistorySnapshot"
       | "appendGroupMemoryHistory"
+      | "readGroupMemoryRollbackIntent"
+      | "writeGroupMemoryRollbackIntent"
     >
   >;
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
   saveRole?: (input: SaveAgentRoleInput) => Promise<AgentRole>;
+  updateRoleInstructionsIfUnchanged?: UpdateRoleInstructionsIfUnchanged;
+  reflectRetryDelaysMs?: readonly number[];
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
     threadId: string,
@@ -157,6 +165,7 @@ interface PublishOptions {
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
+const DEFAULT_REFLECT_RETRY_DELAYS_MS = [250, 1_000] as const;
 const now = () => new Date().toISOString();
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
@@ -165,10 +174,15 @@ const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
   return trimmed.length > 0 ? trimmed : fallback;
 };
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
+const reflectWakeKey = (roomId: string, memberId: string) =>
+  `${roomMemberKey(roomId, memberId)}:reflect`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) =>
   `${roomId}:${relayGeneration}:${epoch}`;
-const wakeKey = (wake: Wake) => roomMemberKey(wake.roomId, wake.memberId);
+const wakeKey = (wake: Wake) =>
+  wake.reflect
+    ? reflectWakeKey(wake.roomId, wake.memberId)
+    : roomMemberKey(wake.roomId, wake.memberId);
 function normalizeComparableGroupText(
   text: string,
   members: readonly GroupMember[],
@@ -227,6 +241,8 @@ export class GroupRoomHost {
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
   readonly #lastHintedSeqByRoom = new Map<string, number>();
+  readonly #reflectRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #reflectRetryAttempts = new Map<string, number>();
   readonly #memory: GroupMemoryController;
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
@@ -242,6 +258,7 @@ export class GroupRoomHost {
       environment: options.environment,
       getRole: options.getRole,
       saveRole: options.saveRole,
+      updateRoleInstructionsIfUnchanged: options.updateRoleInstructionsIfUnchanged,
       saveRoom: (room) => this.#save(room),
       diagnose: (error) => options.diagnose(error),
       now,
@@ -250,6 +267,11 @@ export class GroupRoomHost {
 
   close(): void {
     this.#closed = true;
+    for (const timer of this.#reflectRetryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.#reflectRetryTimers.clear();
+    this.#reflectRetryAttempts.clear();
     this.#pending.clear();
     this.#flights.clear();
     this.#handoffPausedThreads.clear();
@@ -829,8 +851,10 @@ export class GroupRoomHost {
   ): Promise<GroupsMemoryPromotePlanResult> {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      this.#authorizeMember(room, callerThreadId, "read");
-      return this.#memory.planPromotionLocked(room, input);
+      this.#authorizeMember(room, callerThreadId, "write");
+      return this.#memory.planPromotionLocked(room, input, {
+        redactRoleContext: callerThreadId !== undefined,
+      });
     });
   }
 
@@ -1224,6 +1248,7 @@ export class GroupRoomHost {
       this.#purgeRoomBindingGenerations(roomId);
       this.#purgeRoomCompaction(roomId);
       this.#lastHintedSeqByRoom.delete(roomId);
+      this.#memory.clearRoomPendingPromotions(roomId);
       if (deleted) this.options.changed(roomId);
       return { deleted };
     });
@@ -1594,18 +1619,23 @@ export class GroupRoomHost {
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
             this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
             this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
-            let migratedWake: Wake | undefined = matchingFlight
-              ? { ...matchingFlight.wake, memberId: member.memberId }
-              : undefined;
+            const migratedWakes = new Map<string, Wake>();
+            const recordMigratedWake = (candidateWake: Wake) => {
+              const cloned: Wake = { ...candidateWake, memberId: member.memberId };
+              const slotKey = wakeKey(cloned);
+              const existing = migratedWakes.get(slotKey);
+              if (!existing || this.#preferWake(cloned, existing)) {
+                migratedWakes.set(slotKey, cloned);
+              }
+            };
+            if (matchingFlight) recordMigratedWake(matchingFlight.wake);
             for (const [wakeThreadId, wakes] of this.#pending) {
               for (const wake of wakes.values()) {
                 if (
                   wake.roomId === saved.roomId &&
                   (wakeThreadId === previousThreadId || wake.memberId === member.memberId)
                 ) {
-                  if (!migratedWake || this.#preferWake(wake, migratedWake)) {
-                    migratedWake = { ...wake, memberId: member.memberId };
-                  }
+                  recordMigratedWake(wake);
                 }
               }
             }
@@ -1614,12 +1644,14 @@ export class GroupRoomHost {
               (wake, wakeThreadId) =>
                 wakeThreadId === previousThreadId || wake.memberId === member.memberId,
             );
-            if (migratedWake && member.status === "active") {
-              const nextWake: Wake =
-                migratedWake.hop === 0
-                  ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
-                  : migratedWake;
-              this.#enqueue(member.threadId, nextWake);
+            if (member.status === "active") {
+              for (const migratedWake of migratedWakes.values()) {
+                const nextWake: Wake =
+                  migratedWake.hop === 0
+                    ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
+                    : migratedWake;
+                this.#enqueue(member.threadId, nextWake);
+              }
             }
             return {
               ok: true,
@@ -2016,17 +2048,65 @@ export class GroupRoomHost {
         activities.push({ memberId: member.memberId, state: "working" });
         continue;
       }
-      if (this.#pending.get(member.threadId)?.has(roomMemberKey(room.roomId, member.memberId))) {
+      const pendingForThread = this.#pending.get(member.threadId);
+      if (
+        pendingForThread?.has(roomMemberKey(room.roomId, member.memberId)) ||
+        pendingForThread?.has(reflectWakeKey(room.roomId, member.memberId))
+      ) {
         activities.push({ memberId: member.memberId, state: "queued" });
       }
     }
     return activities;
   }
 
+  #clearReflectRetry(key: string): void {
+    const timer = this.#reflectRetryTimers.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#reflectRetryTimers.delete(key);
+    }
+    this.#reflectRetryAttempts.delete(key);
+  }
+
+  #scheduleReflectRetry(threadId: string, key: string, wake: Wake, error: unknown): void {
+    this.options.diagnose(error);
+    const wakes = this.#pending.get(threadId);
+    if (this.#closed || wakes?.get(key) !== wake) {
+      this.#clearReflectRetry(key);
+      return;
+    }
+    const delays = this.options.reflectRetryDelaysMs ?? DEFAULT_REFLECT_RETRY_DELAYS_MS;
+    const attempt = this.#reflectRetryAttempts.get(key) ?? 0;
+    const delayMs = error instanceof DelegationControlError ? undefined : delays[attempt];
+    if (delayMs === undefined) {
+      this.#clearReflectRetry(key);
+      wakes.delete(key);
+      if (!wakes.size && this.#pending.get(threadId) === wakes) {
+        this.#pending.delete(threadId);
+      }
+      return;
+    }
+    this.#reflectRetryAttempts.set(key, attempt + 1);
+    const existingTimer = this.#reflectRetryTimers.get(key);
+    if (existingTimer !== undefined) clearTimeout(existingTimer);
+    const timer = setTimeout(() => {
+      if (this.#reflectRetryTimers.get(key) === timer) {
+        this.#reflectRetryTimers.delete(key);
+      }
+      if (!this.#closed) this.threadIdle(threadId);
+    }, delayMs);
+    timer.unref?.();
+    this.#reflectRetryTimers.set(key, timer);
+  }
+
   #clearPending(roomId: string, clear: (wake: Wake, threadId: string) => boolean) {
     for (const [threadId, wakes] of this.#pending) {
-      for (const [key, wake] of wakes)
-        if (wake.roomId === roomId && clear(wake, threadId)) wakes.delete(key);
+      for (const [key, wake] of wakes) {
+        if (wake.roomId === roomId && clear(wake, threadId)) {
+          wakes.delete(key);
+          this.#clearReflectRetry(key);
+        }
+      }
       if (!wakes.size) this.#pending.delete(threadId);
     }
   }
@@ -2042,7 +2122,19 @@ export class GroupRoomHost {
     const key = wakeKey(wake);
     const old = wakes.get(key);
     if (!old) {
+      if (wake.reflect) this.#clearReflectRetry(key);
       wakes.set(key, wake);
+    } else if (wake.reflect && old.reflect) {
+      this.#clearReflectRetry(key);
+      const winner = this.#preferWake(wake, old) ? wake : old;
+      const mergedFocus = wake.reflect.focus ?? old.reflect.focus;
+      wakes.set(key, {
+        ...winner,
+        reflect: {
+          fromSeq: Math.min(old.reflect.fromSeq, wake.reflect.fromSeq),
+          ...(mergedFocus !== undefined ? { focus: mergedFocus } : {}),
+        },
+      });
     } else {
       const winner = this.#preferWake(wake, old) ? wake : old;
       const mergedTriggerSeq =
@@ -2053,11 +2145,9 @@ export class GroupRoomHost {
             : wake.triggerSeq === undefined
               ? old.triggerSeq
               : Math.max(old.triggerSeq, wake.triggerSeq);
-      const mergedReflect = wake.reflect ?? old.reflect;
       wakes.set(key, {
         ...winner,
         ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
-        ...(mergedReflect !== undefined ? { reflect: mergedReflect } : {}),
       });
     }
     this.#pending.set(threadId, wakes);
@@ -2121,160 +2211,197 @@ export class GroupRoomHost {
       if (this.#handoffPausedThreads.has(threadId)) return;
       if (this.options.activeTurn(threadId)) return;
       const wakes = this.#pending.get(threadId);
-      const next = wakes?.entries().next().value;
-      if (!wakes || !next) return;
-      const [key, wake] = next;
-      const prepared = await this.#lock(wake.roomId, async () => {
-        if (wakes.get(key) !== wake || this.#closed) return null;
-        const target = await this.#eligible(threadId, wake);
-        if (!target) {
-          wakes.delete(key);
-          return null;
-        }
-        const { room, member } = target;
-        if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
-          wakes.delete(key);
-          return null;
-        }
-        if (
-          wake.hop > 0 &&
-          wake.triggerSeq !== undefined &&
-          member.lastDeliveredSeq >= wake.triggerSeq
-        ) {
-          wakes.delete(key);
-          return null;
-        }
-        await this.#pendingCompactionSync;
-        if (!this.#compactionIndexLoaded && this.#unresolvedCompactions.size > 0) {
-          await this.#ensureCompactionIndex();
-        }
-        if (!this.#compactionIndexLoaded) {
-          this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
-        }
-        const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
-          fromSeq: member.lastDeliveredSeq + 1,
-        });
-        let latestSelfSeq = 0;
-        let latestUnreadOtherSeq = 0;
-        for (const msg of messages) {
-          if (msg.senderType === "system") continue;
-          if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
-            if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
-          } else if (msg.seq > latestUnreadOtherSeq) {
-            latestUnreadOtherSeq = msg.seq;
+      let next: [string, Wake] | undefined;
+      if (wakes) {
+        for (const entry of wakes.entries()) {
+          if (!this.#reflectRetryTimers.has(entry[0])) {
+            next = entry;
+            break;
           }
         }
-        const supersededBySelfSeq =
-          wake.hop > 0 &&
-          wake.triggerSeq !== undefined &&
-          latestSelfSeq > 0 &&
-          latestUnreadOtherSeq > 0 &&
-          latestUnreadOtherSeq < latestSelfSeq
-            ? latestSelfSeq
-            : undefined;
-        let activeRoom = room;
-        let activeMember = member;
-        let memoryContent: string | undefined;
-        let memoryItemsState: GroupMemoryStoreState | null | undefined;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
+      }
+      if (!wakes || !next) return;
+      const [key, wake] = next;
+      let prepared: {
+        room: GroupRoom;
+        member: GroupMember;
+        context: string;
+        imagePaths: string[];
+        bindingGeneration: number;
+        compactedToken: number;
+        memoryDelivered: boolean;
+        isReflect: boolean;
+        sentImprovementHint: boolean;
+      } | null;
+      try {
+        prepared = await this.#lock(wake.roomId, async () => {
+          if (wakes.get(key) !== wake || this.#closed) return null;
+          const target = await this.#eligible(threadId, wake);
+          if (!target) {
+            wakes.delete(key);
+            this.#clearReflectRetry(key);
+            return null;
+          }
+          const { room, member } = target;
+          if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
+            wakes.delete(key);
+            return null;
+          }
+          if (
+            wake.hop > 0 &&
+            wake.triggerSeq !== undefined &&
+            member.lastDeliveredSeq >= wake.triggerSeq
+          ) {
+            wakes.delete(key);
+            return null;
+          }
+          await this.#pendingCompactionSync;
+          if (!this.#compactionIndexLoaded && this.#unresolvedCompactions.size > 0) {
+            await this.#ensureCompactionIndex();
+          }
+          if (!this.#compactionIndexLoaded) {
+            this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
+          }
+          const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
+          if (wake.reflect) {
             const reconciled = await this.#memory.reconcileLocked(room);
-            activeRoom = reconciled.room;
-            activeMember =
+            const activeRoom = reconciled.room;
+            const activeMember =
               activeRoom.members.find(
                 (m) =>
                   m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
               ) ?? member;
-            memoryContent = reconciled.content;
-            memoryItemsState = reconciled.itemsState;
-            break;
-          } catch (error) {
-            this.options.diagnose(error);
-            memoryContent = undefined;
-            memoryItemsState = undefined;
-          }
-        }
-        const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
-        const compactionKey = roomThreadKey(wake.roomId, threadId);
-        const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
-        const compacted = compactedToken > 0;
-        if (wake.reflect) {
-          const { messages: reflectMessages } = await this.options.store.readGroupMessages(
-            wake.roomId,
-            {
+            const { messages: reflectMessages } = await this.options.store.readGroupMessages(
+              wake.roomId,
+              {
+                fromSeq: wake.reflect.fromSeq,
+                ...(activeRoom.lastSeq > 0 ? { toSeq: activeRoom.lastSeq } : {}),
+              },
+            );
+            const reflectContext = buildGroupReflectContext({
+              room: activeRoom,
+              curator: activeMember,
+              messages: reflectMessages,
+              notes: reconciled.content,
+              itemsState: reconciled.itemsState ?? createEmptyGroupMemoryStoreState(now()),
               fromSeq: wake.reflect.fromSeq,
-              ...(activeRoom.lastSeq > 0 ? { toSeq: activeRoom.lastSeq } : {}),
-            },
-          );
-          const reflectContext = buildGroupReflectContext({
-            room: activeRoom,
-            curator: activeMember,
-            messages: reflectMessages,
-            notes: memoryContent ?? "",
-            itemsState: memoryItemsState ?? createEmptyGroupMemoryStoreState(now()),
-            fromSeq: wake.reflect.fromSeq,
-            focus: wake.reflect.focus,
+              focus: wake.reflect.focus,
+            });
+            return {
+              room: activeRoom,
+              member: activeMember,
+              context: reflectContext,
+              imagePaths: [] as string[],
+              bindingGeneration,
+              compactedToken: 0,
+              memoryDelivered: false,
+              isReflect: true,
+              sentImprovementHint: false,
+            };
+          }
+          const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
+            fromSeq: member.lastDeliveredSeq + 1,
           });
+          let latestSelfSeq = 0;
+          let latestUnreadOtherSeq = 0;
+          for (const msg of messages) {
+            if (msg.senderType === "system") continue;
+            if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
+              if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
+            } else if (msg.seq > latestUnreadOtherSeq) {
+              latestUnreadOtherSeq = msg.seq;
+            }
+          }
+          const supersededBySelfSeq =
+            wake.hop > 0 &&
+            wake.triggerSeq !== undefined &&
+            latestSelfSeq > 0 &&
+            latestUnreadOtherSeq > 0 &&
+            latestUnreadOtherSeq < latestSelfSeq
+              ? latestSelfSeq
+              : undefined;
+          let activeRoom = room;
+          let activeMember = member;
+          let memoryContent: string | undefined;
+          let memoryItemsState: GroupMemoryStoreState | null | undefined;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const reconciled = await this.#memory.reconcileForWakeLocked(room);
+              activeRoom = reconciled.room;
+              activeMember =
+                activeRoom.members.find(
+                  (m) =>
+                    m.memberId === wake.memberId &&
+                    m.threadId === threadId &&
+                    m.status !== "removed",
+                ) ?? member;
+              memoryContent = reconciled.content;
+              memoryItemsState = reconciled.itemsState;
+              break;
+            } catch (error) {
+              this.options.diagnose(error);
+              memoryContent = undefined;
+              memoryItemsState = undefined;
+            }
+          }
+          const compactionKey = roomThreadKey(wake.roomId, threadId);
+          const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
+          const compacted = compactedToken > 0;
+          const memoryUnavailable = memoryContent === undefined;
+          const includeMemory =
+            !memoryUnavailable &&
+            (compacted ||
+              activeMember.lastRosterVersion === 0 ||
+              activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+          const improvementHint = computeGroupImprovementHint({
+            room: activeRoom,
+            member: activeMember,
+            itemsState: memoryItemsState,
+            compacted,
+            lastHintedSeq: this.#lastHintedSeqByRoom.get(wake.roomId) ?? 0,
+          });
+          const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
+            ...(memoryContent !== undefined
+              ? {
+                  memory: {
+                    version: activeRoom.memoryVersion,
+                    content: memoryContent,
+                    ...(memoryItemsState ? { itemsState: memoryItemsState } : {}),
+                  },
+                }
+              : {}),
+            includeMemory,
+            forceRules: compacted,
+            activities: this.#roomActivities(activeRoom),
+            ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+            ...(improvementHint !== undefined ? { improvementHint } : {}),
+          });
+          const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
+          if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
+            wakes.delete(key);
+            return null;
+          }
+          const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
           return {
             room: activeRoom,
             member: activeMember,
-            context: reflectContext,
-            imagePaths: [] as string[],
+            context: packed.context,
+            imagePaths: packed.imagePaths,
             bindingGeneration,
-            compactedToken: 0,
-            memoryDelivered: false,
-            isReflect: true,
-            sentImprovementHint: false,
+            compactedToken,
+            memoryDelivered,
+            isReflect: false,
+            sentImprovementHint:
+              improvementHint !== undefined && packed.context.includes("<improvement_hint>"),
           };
-        }
-        const memoryUnavailable = memoryContent === undefined;
-        const includeMemory =
-          !memoryUnavailable &&
-          (compacted ||
-            activeMember.lastRosterVersion === 0 ||
-            activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const improvementHint = computeGroupImprovementHint({
-          room: activeRoom,
-          member: activeMember,
-          itemsState: memoryItemsState,
-          compacted,
-          lastHintedSeq: this.#lastHintedSeqByRoom.get(wake.roomId) ?? 0,
         });
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
-          ...(memoryContent !== undefined
-            ? {
-                memory: {
-                  version: activeRoom.memoryVersion,
-                  content: memoryContent,
-                  ...(memoryItemsState ? { itemsState: memoryItemsState } : {}),
-                },
-              }
-            : {}),
-          includeMemory,
-          forceRules: compacted,
-          activities: this.#roomActivities(activeRoom),
-          ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
-          ...(improvementHint !== undefined ? { improvementHint } : {}),
-        });
-        const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
-        if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
-          wakes.delete(key);
-          return null;
+      } catch (error) {
+        if (wake.reflect) {
+          this.#scheduleReflectRetry(threadId, key, wake, error);
+          continue;
         }
-        const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
-        return {
-          room: activeRoom,
-          member: activeMember,
-          context: packed.context,
-          imagePaths: packed.imagePaths,
-          bindingGeneration,
-          compactedToken,
-          memoryDelivered,
-          isReflect: false,
-          sentImprovementHint:
-            improvementHint !== undefined && packed.context.includes("<improvement_hint>"),
-        };
-      });
+        throw error;
+      }
       if (!prepared) {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         continue;
@@ -2313,6 +2440,7 @@ export class GroupRoomHost {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }
         wakes.delete(key);
+        this.#clearReflectRetry(key);
         claimed = true;
         return true;
       };
@@ -2325,40 +2453,39 @@ export class GroupRoomHost {
         );
         if (!turnId) continue;
         flight.turnId = turnId;
-        await this.#lock(wake.roomId, async () => {
-          if (
-            this.#memberBindingGeneration(wake.roomId, wake.memberId) !== prepared.bindingGeneration
-          ) {
-            return;
-          }
-          const room = await this.options.store.getGroupRoom(wake.roomId);
-          const member = room?.members.find(
-            (m) =>
-              m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
-          );
-          if (!room || !member) return;
-          if (prepared.isReflect) {
-            member.lastDeliveredSeq = Math.max(member.lastDeliveredSeq, prepared.room.lastSeq);
-          } else {
+        if (!prepared.isReflect) {
+          await this.#lock(wake.roomId, async () => {
+            if (
+              this.#memberBindingGeneration(wake.roomId, wake.memberId) !==
+              prepared.bindingGeneration
+            ) {
+              return;
+            }
+            const room = await this.options.store.getGroupRoom(wake.roomId);
+            const member = room?.members.find(
+              (m) =>
+                m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
+            );
+            if (!room || !member) return;
             member.lastDeliveredSeq = prepared.room.lastSeq;
             member.lastRosterVersion = prepared.room.rosterVersion;
             if (prepared.memoryDelivered) {
               member.lastMemoryVersion = prepared.room.memoryVersion;
             }
-          }
-          if (prepared.sentImprovementHint) {
-            this.#lastHintedSeqByRoom.set(wake.roomId, prepared.room.lastSeq);
-          }
-          await this.options.store.saveGroupRoom(room);
-          const compactionKey = roomThreadKey(wake.roomId, threadId);
-          if (
-            prepared.memoryDelivered &&
-            prepared.compactedToken > 0 &&
-            this.#compactedRoomThreads.get(compactionKey) === prepared.compactedToken
-          ) {
-            this.#compactedRoomThreads.delete(compactionKey);
-          }
-        });
+            if (prepared.sentImprovementHint) {
+              this.#lastHintedSeqByRoom.set(wake.roomId, prepared.room.lastSeq);
+            }
+            await this.options.store.saveGroupRoom(room);
+            const compactionKey = roomThreadKey(wake.roomId, threadId);
+            if (
+              prepared.memoryDelivered &&
+              prepared.compactedToken > 0 &&
+              this.#compactedRoomThreads.get(compactionKey) === prepared.compactedToken
+            ) {
+              this.#compactedRoomThreads.delete(compactionKey);
+            }
+          });
+        }
       } catch (error) {
         if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
           if (claimed)
@@ -2373,7 +2500,10 @@ export class GroupRoomHost {
             });
           return;
         }
-        if (wakes.get(key) === wake) wakes.delete(key);
+        if (wakes.get(key) === wake) {
+          wakes.delete(key);
+          this.#clearReflectRetry(key);
+        }
         this.options.diagnose(error);
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);

@@ -42,6 +42,8 @@ it("packs only unread public messages from other Threads and includes rules and 
   expect(context).toContain(
     "Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget).",
   );
+  expect(context).toContain("use a non-blocking/daemon schedule and finish this turn");
+  expect(context).toContain(`"$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..."`);
   expect(context).toContain("<roster>\n");
   expect(context).toContain('<member name="pi"/>');
   expect(context).toContain(
@@ -57,6 +59,8 @@ it("packs only unread public messages from other Threads and includes rules and 
   const followUp = packGroupContext(room, { ...self, lastRosterVersion: 1 }, messages);
   expect(followUp).not.toContain("<roster");
   expect(followUp).not.toContain("Public group chat:");
+  expect(followUp).not.toContain("non-blocking/daemon schedule");
+  expect(followUp).not.toContain(`group post ${room.roomId}`);
   expect(followUp).not.toContain("room_id=");
 });
 
@@ -254,6 +258,10 @@ it("renders teammate activity, shared room memory, cleared memory, truncation, a
   expect(rulesOnly.context).toContain("Public group chat:");
   expect(rulesOnly.context).toContain("[[NO_REPLY]]");
   expect(rulesOnly.context).toContain(`group memory read|update ${room.roomId}`);
+  expect(rulesOnly.context).toContain("use a non-blocking/daemon schedule and finish this turn");
+  expect(rulesOnly.context).toContain(
+    `"$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..."`,
+  );
   expect(rulesOnly.context).not.toContain("<roster>");
   expect(rulesOnly.context).not.toContain("<memory");
 

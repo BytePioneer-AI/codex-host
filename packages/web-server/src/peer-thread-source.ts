@@ -1,12 +1,15 @@
 import { z } from "zod";
 import {
+  clientThreadSectionsSchema,
   harnessCommandCatalogSchema,
   REMOTE_PEER_ID_PATTERN,
   remotePeerHostId,
   skillsListResultSchema,
+  THREAD_SECTION_CAPABILITY,
   threadCommandExecuteParamsSchema,
   threadCommandExecuteResultSchema,
   threadOwnershipSchema,
+  type ClientThreadSections,
   type HarnessCommandCatalog,
   type SkillsListParams,
   type SkillsListResult,
@@ -61,6 +64,7 @@ export interface PeerThreadSourceOptions {
   onThreadConfigurationChanged?: (threadId: string) => void;
   onUsageChanged?: (threadId: string) => void;
   onCatalogInspectionChanged?: () => void;
+  onSectionsChanged?: () => void | Promise<void>;
   onSkillsChanged?: () => void;
   onConnection(online: boolean): void;
   onReset?: (epoch: string, full: boolean) => void;
@@ -164,6 +168,27 @@ export class PeerThreadSource {
     if (!this.closed) this.forgetDeleted(threadId);
   }
 
+  /** Read the complete custom section snapshot owned by this Peer Host. */
+  async readThreadSections(): Promise<ClientThreadSections> {
+    if (this.closed) throw new RpcError("remote/offline", "Remote peer host client is closed");
+    const epoch = this.host.manifestEpoch();
+    const snapshot = clientThreadSectionsSchema.parse(
+      await this.host.request("codexhost/thread/sections/list", {
+        [THREAD_SECTION_CAPABILITY]: true,
+        requireComplete: true,
+      }),
+    );
+    if (this.closed) throw new RpcError("remote/offline", "Remote peer host client is closed");
+    if (snapshot.complete === false)
+      throw new RpcError("remote/sections-incomplete", "Complete Peer sections are unavailable.");
+    if (epoch !== this.host.manifestEpoch())
+      throw new RpcError(
+        "remote/connection-changed",
+        "Remote peer changed while reading sections.",
+      );
+    return snapshot;
+  }
+
   private invalidateTree(nextEpoch: string | undefined, clearKnownArchived = false): void {
     this.treeGeneration++;
     this.listGeneration++;
@@ -231,15 +256,18 @@ export class PeerThreadSource {
         usage: (threadId) => {
           options.onUsageChanged?.(threadId);
         },
-        catalog: async (reason) => {
-          if (
+        catalog: async (reason, requireSections) => {
+          const skipCatalog =
             reason === "hello" &&
             this.epoch !== undefined &&
-            (this.listedForEpoch === this.epoch || this.inFlightListEpoch === this.epoch)
-          ) {
-            return;
-          }
-          await options.onCatalogChanged();
+            (this.listedForEpoch === this.epoch || this.inFlightListEpoch === this.epoch);
+          await Promise.all([
+            requireSections ? options.onSectionsChanged?.() : undefined,
+            skipCatalog ? undefined : options.onCatalogChanged(),
+          ]);
+        },
+        sections: async () => {
+          await options.onSectionsChanged?.();
         },
         archived: (threadId, archived) => {
           this.setArchived(threadId, archived);

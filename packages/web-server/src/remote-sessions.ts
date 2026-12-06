@@ -18,6 +18,7 @@ import {
   remoteSessionOperationSchema,
   remoteSessionRequestBytes,
   sameHarnessModelRef,
+  THREAD_SECTION_CAPABILITY,
   threadInspectionSchema,
   threadRoleSnapshotSchema,
   threadUsageInspectionSchema,
@@ -82,7 +83,7 @@ import {
 } from "./transport.ts";
 import { toolOutputRecords, toolOutputSink } from "./tool-output.ts";
 import { followRemoteHistory } from "./remote-history-follow.ts";
-import type { Workspaces } from "./workspaces.ts";
+import type { ThreadSectionView, Workspaces } from "./workspaces.ts";
 import { applyUsageProjections } from "./usage-projection.ts";
 import {
   remoteWorkspaceGroups,
@@ -101,7 +102,9 @@ import {
 } from "./remote-session-list.ts";
 
 const PREFIX = "web-remote:";
+const REMOTE_THREAD_SECTION_PREFIX = "remote-thread-section:";
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
+const PEER_SECTION_RETRY_MAX_DELAY_MS = 30_000;
 const hostsSchema = z.array(
   z.object({
     hostId: z.string().min(1),
@@ -130,6 +133,37 @@ const pageSchema = z.object({
 });
 export function remoteSessionId(hostId: string, threadId: string): string {
   return PREFIX + Buffer.from(JSON.stringify([hostId, threadId])).toString("base64url");
+}
+export function remoteThreadSectionId(hostId: string, sectionId: string): string {
+  return (
+    REMOTE_THREAD_SECTION_PREFIX +
+    Buffer.from(JSON.stringify([hostId, sectionId])).toString("base64url")
+  );
+}
+function projectPeerThreadSections(
+  hostId: string,
+  snapshot: Awaited<ReturnType<PeerThreadSource["readThreadSections"]>>,
+): Array<Omit<ThreadSectionView, "workspaceIds">> {
+  return snapshot.sections.map(({ id, name, appearance, threads }) => {
+    const threadIds = [
+      ...new Set(
+        threads.flatMap((thread) =>
+          typeof thread.id === "string" && thread.id.length > 0 && thread.archived !== true
+            ? [remoteSessionId(hostId, thread.id)]
+            : [],
+        ),
+      ),
+    ];
+    return {
+      id: remoteThreadSectionId(hostId, id),
+      hostId,
+      name,
+      threadIds,
+      ...(snapshot[THREAD_SECTION_CAPABILITY] === true && appearance !== undefined
+        ? { appearance }
+        : {}),
+    };
+  });
 }
 export function remoteSessionIdentity(
   id: string,
@@ -188,6 +222,7 @@ export interface RemotePeerProvider {
   onThreadConfigurationChanged?: (hostId: string, threadId: string) => void;
   onUsageChanged?: (hostId: string, threadId: string) => void;
   onCatalogInspectionChanged?: (hostId: string) => void;
+  onSectionsChanged?: (hostId: string) => void | Promise<void>;
   onSkillsChanged?: (hostId: string) => void;
   onConnection?: (hostId: string, online: boolean) => void;
   onReset?: (hostId: string, epoch: string, full: boolean) => void;
@@ -268,6 +303,25 @@ export class RemoteSessions {
   private hosts = new Map<string, RemoteWorkspaceHost>();
   private peerArchivedIds = new Map<string, Set<string>>();
   private peerPinnedIds = new Map<string, string[]>();
+  private readonly peerSectionReads = new Map<
+    string,
+    {
+      source: PeerThreadSource;
+      epoch: string | undefined;
+      promise?: Promise<void>;
+      refreshAfter?: boolean;
+      confirmed: boolean;
+    }
+  >();
+  private readonly peerSectionRetries = new Map<
+    string,
+    {
+      source: PeerThreadSource;
+      epoch: string | undefined;
+      attempts: number;
+      timer?: NodeJS.Timeout;
+    }
+  >();
   private controls = new Set<StreamSink>();
   private pending = new Map<string, { sessionId: string; cancel(): void }>();
   private peerInteractions = new Map<
@@ -301,6 +355,7 @@ export class RemoteSessions {
     onThreadConfigurationChanged: (hostId: string, threadId: string) => void;
     onUsageChanged: (hostId: string, threadId: string) => void;
     onCatalogInspectionChanged: (hostId: string) => void;
+    onSectionsChanged: (hostId: string) => Promise<void>;
     onSkillsChanged: (hostId: string) => void;
     onConnection: (hostId: string, online: boolean) => void;
     onReset: (hostId: string, epoch: string, full: boolean) => void;
@@ -329,6 +384,7 @@ export class RemoteSessions {
         this.handlePeerConfigurationChanged(hostId, threadId),
       onUsageChanged: (hostId, threadId) => this.handlePeerUsageChanged(hostId, threadId),
       onCatalogInspectionChanged: (hostId) => this.handlePeerCatalogInspectionChanged(hostId),
+      onSectionsChanged: (hostId) => this.handlePeerSectionsChanged(hostId),
       onSkillsChanged: () => this.handlePeerSkillsChanged(),
       onConnection: (hostId, online) => this.handlePeerConnection(hostId, online),
       onReset: (hostId, epoch, full) => this.handlePeerReset(hostId, epoch, full),
@@ -339,6 +395,7 @@ export class RemoteSessions {
       peers.onThreadConfigurationChanged ??= this.peerHandlers.onThreadConfigurationChanged;
       peers.onUsageChanged ??= this.peerHandlers.onUsageChanged;
       peers.onCatalogInspectionChanged ??= this.peerHandlers.onCatalogInspectionChanged;
+      peers.onSectionsChanged ??= this.peerHandlers.onSectionsChanged;
       peers.onSkillsChanged ??= this.peerHandlers.onSkillsChanged;
       peers.onConnection ??= this.peerHandlers.onConnection;
       peers.onReset ??= this.peerHandlers.onReset;
@@ -510,8 +567,162 @@ export class RemoteSessions {
     if (this.closed) return;
     this.events.emit("codexhost/skills/changed");
   }
+  private async handlePeerSectionsChanged(hostId: string): Promise<void> {
+    await this.refreshPeerSections(hostId, undefined, true).catch(() => undefined);
+  }
+  private clearPeerSectionRetry(hostId: string, resetAttempts = true): void {
+    const retry = this.peerSectionRetries.get(hostId);
+    if (!retry) return;
+    if (retry.timer) clearTimeout(retry.timer);
+    if (resetAttempts) this.peerSectionRetries.delete(hostId);
+    else delete retry.timer;
+  }
+  private schedulePeerSectionRetry(
+    hostId: string,
+    source: PeerThreadSource,
+    epoch: string | undefined,
+  ): void {
+    const peer = this.peerEndpoint(hostId);
+    if (
+      this.closed ||
+      this.peers?.source(hostId) !== source ||
+      source.host.manifestEpoch() !== epoch ||
+      this.hosts.get(hostId)?.online === false ||
+      (peer !== undefined && peer.state !== "connected")
+    )
+      return;
+    let retry = this.peerSectionRetries.get(hostId);
+    if (retry && (retry.source !== source || retry.epoch !== epoch)) {
+      this.clearPeerSectionRetry(hostId);
+      retry = undefined;
+    }
+    if (!retry) {
+      retry = { source, epoch, attempts: 0 };
+      this.peerSectionRetries.set(hostId, retry);
+    }
+    if (retry.timer) return;
+    const delay = Math.min(
+      PEER_CATALOG_REFRESH_MIN_INTERVAL_MS * 2 ** retry.attempts,
+      PEER_SECTION_RETRY_MAX_DELAY_MS,
+    );
+    if (delay < PEER_SECTION_RETRY_MAX_DELAY_MS) retry.attempts += 1;
+    retry.timer = setTimeout(() => {
+      if (this.peerSectionRetries.get(hostId) !== retry) return;
+      delete retry.timer;
+      const peer = this.peerEndpoint(hostId);
+      if (
+        this.closed ||
+        this.peers?.source(hostId) !== source ||
+        source.host.manifestEpoch() !== epoch ||
+        this.hosts.get(hostId)?.online === false ||
+        (peer !== undefined && peer.state !== "connected")
+      ) {
+        this.clearPeerSectionRetry(hostId, false);
+        return;
+      }
+      void this.refreshPeerSections(hostId, source, true, true).catch(() => undefined);
+    }, delay);
+    retry.timer.unref();
+  }
+  /** Keep confirmed Peer sections through outages; clear them only when ownership disappears. */
+  private refreshPeerSections(
+    hostId: string,
+    source: PeerThreadSource | undefined = this.peers?.source(hostId),
+    force = false,
+    fromRetry = false,
+  ): Promise<void> {
+    if (this.closed || !hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) return Promise.resolve();
+    if (!source) {
+      this.clearPeerSectionRetry(hostId);
+      this.peerSectionReads.delete(hostId);
+      this.workspaces?.removeRemoteThreadSections(hostId);
+      return Promise.resolve();
+    }
+    const epoch = source.host.manifestEpoch();
+    const previous = this.peerSectionReads.get(hostId);
+    if (previous && (previous.source !== source || previous.epoch !== epoch))
+      this.clearPeerSectionRetry(hostId);
+    if (previous && previous.source !== source) {
+      this.peerSectionReads.delete(hostId);
+      this.workspaces?.removeRemoteThreadSections(hostId);
+    }
+    if (!fromRetry) this.clearPeerSectionRetry(hostId);
+    if (previous?.source === source && previous.epoch === epoch) {
+      if (previous.promise) {
+        if (!force) return previous.promise;
+        previous.refreshAfter = true;
+        return previous.promise
+          .catch(() => undefined)
+          .then(() => {
+            if (!previous.refreshAfter || this.peerSectionReads.get(hostId) !== previous) return;
+            previous.refreshAfter = false;
+            return this.refreshPeerSections(hostId, source, true);
+          });
+      }
+      if (!force && previous.confirmed) return Promise.resolve();
+    }
+
+    const entry: {
+      source: PeerThreadSource;
+      epoch: string | undefined;
+      promise?: Promise<void>;
+      refreshAfter?: boolean;
+      confirmed: boolean;
+    } = { source, epoch, confirmed: false };
+    this.peerSectionReads.set(hostId, entry);
+    const promise = (async () => {
+      try {
+        const snapshot = await source.readThreadSections();
+        if (
+          this.closed ||
+          this.peerSectionReads.get(hostId) !== entry ||
+          this.peers?.source(hostId) !== source ||
+          source.host.manifestEpoch() !== epoch
+        )
+          return;
+        this.clearPeerSectionRetry(hostId);
+        this.workspaces?.setRemoteThreadSections(
+          hostId,
+          projectPeerThreadSections(hostId, snapshot),
+        );
+        entry.confirmed = true;
+      } catch (error) {
+        if (isMethodUnavailableError(error)) {
+          if (
+            !this.closed &&
+            this.peerSectionReads.get(hostId) === entry &&
+            this.peers?.source(hostId) === source &&
+            source.host.manifestEpoch() === epoch
+          ) {
+            // A legacy Peer has no sections RPC. Do not retain sections from a previous owner.
+            this.clearPeerSectionRetry(hostId);
+            this.workspaces?.setRemoteThreadSections(hostId, []);
+            entry.confirmed = true;
+          }
+          return;
+        }
+        if (
+          this.peerSectionReads.get(hostId) === entry &&
+          this.peers?.source(hostId) === source &&
+          source.host.manifestEpoch() === epoch
+        ) {
+          this.schedulePeerSectionRetry(hostId, source, epoch);
+        }
+        throw error;
+      } finally {
+        if (this.peerSectionReads.get(hostId) === entry) delete entry.promise;
+      }
+    })();
+    entry.promise = promise;
+    return promise;
+  }
   private handlePeerConnection(hostId: string, online: boolean): void {
-    if (this.closed || online) return;
+    if (this.closed) return;
+    if (online) {
+      void this.refreshPeerSections(hostId, undefined, true).catch(() => undefined);
+      return;
+    }
+    this.clearPeerSectionRetry(hostId, false);
     const pendingLookup = this.pendingPeerLookups.get(hostId);
     if (pendingLookup) {
       this.pendingPeerLookups.delete(hostId);
@@ -532,6 +743,9 @@ export class RemoteSessions {
   }
   private handlePeerReset(hostId: string, epoch: string, full: boolean): void {
     if (this.closed) return;
+    this.clearPeerSectionRetry(hostId);
+    this.peerSectionReads.delete(hostId);
+    void this.refreshPeerSections(hostId, undefined, true).catch(() => undefined);
     const synced = this.syncedPeerSources.get(hostId);
     if (synced && (full || synced.epoch !== epoch)) {
       this.syncedPeerSources.delete(hostId);
@@ -915,8 +1129,15 @@ export class RemoteSessions {
     const peerSource = this.peers?.source(hostId);
     if (!peerSource) {
       this.syncedPeerSources.delete(hostId);
+      this.clearPeerSectionRetry(hostId);
+      this.peerSectionReads.delete(hostId);
+      this.workspaces?.removeRemoteThreadSections(hostId);
       this.queueHostRefresh(hostId);
       return;
+    }
+    if (this.peerSectionReads.get(hostId)?.source !== peerSource) {
+      // Never show a previous pairing's section data while the replacement Peer reconnects.
+      void this.refreshPeerSections(hostId, peerSource, true).catch(() => undefined);
     }
     const synced = this.syncedPeerSources.get(hostId);
     const sameSynced = synced !== undefined && synced.source === peerSource;
@@ -1003,6 +1224,13 @@ export class RemoteSessions {
     }
     const previousHosts = this.hosts;
     this.hosts = new Map(hosts.map((host) => [host.hostId, host]));
+    for (const hostId of this.peerSectionReads.keys()) {
+      if (!this.hosts.has(hostId) || !this.peers?.source(hostId)) {
+        this.clearPeerSectionRetry(hostId);
+        this.peerSectionReads.delete(hostId);
+        this.workspaces?.removeRemoteThreadSections(hostId);
+      }
+    }
     for (const [hostId, lookup] of peerLookups) {
       if (!this.hosts.get(hostId)?.online || !this.peers?.source(hostId)) lookup.resolve(false);
     }
@@ -1623,6 +1851,8 @@ export class RemoteSessions {
         this.schedulePeerTreeRetry(host.hostId);
         return "failed";
       }
+      // Fetch Host-owned sections independently so a slow optional read cannot stall Thread lists.
+      void this.refreshPeerSections(host.hostId, source).catch(() => undefined);
       this.peerTreeRetryAttempts.delete(host.hostId);
       this.syncedPeerSources.set(host.hostId, {
         source,
@@ -4121,6 +4351,11 @@ export class RemoteSessions {
     this.peerResetRevisions.clear();
     this.syncedPeerSources.clear();
     this.inFlightPeerSources.clear();
+    for (const retry of this.peerSectionRetries.values()) {
+      if (retry.timer) clearTimeout(retry.timer);
+    }
+    this.peerSectionRetries.clear();
+    this.peerSectionReads.clear();
     this.followLifetime.abort();
     if (this.peers) {
       if (this.peers.onThreadChanged === this.peerHandlers.onThreadChanged)
@@ -4135,6 +4370,8 @@ export class RemoteSessions {
         delete this.peers.onUsageChanged;
       if (this.peers.onCatalogInspectionChanged === this.peerHandlers.onCatalogInspectionChanged)
         delete this.peers.onCatalogInspectionChanged;
+      if (this.peers.onSectionsChanged === this.peerHandlers.onSectionsChanged)
+        delete this.peers.onSectionsChanged;
       if (this.peers.onSkillsChanged === this.peerHandlers.onSkillsChanged)
         delete this.peers.onSkillsChanged;
       if (this.peers.onConnection === this.peerHandlers.onConnection)

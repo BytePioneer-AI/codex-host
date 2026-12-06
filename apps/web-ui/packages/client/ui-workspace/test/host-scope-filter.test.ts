@@ -982,6 +982,7 @@ describe("filterThreadSectionsByHostScope", () => {
     { id: "sec-local-1", threadIds: ["t1" as SessionId, "t2" as SessionId] },
     { id: "sec-local-2", threadIds: ["t3" as SessionId] },
   ];
+  const remoteSections = sections.map((section) => ({ ...section, hostId: "remote-a" }));
   const remoteWorkspaces = [
     makeWorkspace({
       id: "ws-r1",
@@ -1006,9 +1007,24 @@ describe("filterThreadSectionsByHostScope", () => {
     );
   });
 
+  it("keeps only sections owned by the selected Host that have a visible row", () => {
+    const local = sections[0]!;
+    const office = remoteSections[0]!;
+    const lab = { ...office, hostId: "remote-b" };
+    assert.deepEqual(
+      filterThreadSectionsByHostScope(
+        [local, office, lab, remoteSections[1]!],
+        remoteScope,
+        remoteWorkspaces,
+        new Set<SessionId>(["t1" as SessionId]),
+      ),
+      [office],
+    );
+  });
+
   it("hides sections whose sessions are all outside a narrowed host scope", () => {
     const result = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["r1" as SessionId]),
@@ -1021,7 +1037,7 @@ describe("filterThreadSectionsByHostScope", () => {
 
   it("keeps sections with at least one visible session under the scope", () => {
     const result = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["t1" as SessionId]),
@@ -1034,7 +1050,7 @@ describe("filterThreadSectionsByHostScope", () => {
 
   it("treats pinned sessions as not keeping a section visible", () => {
     const result = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["t3" as SessionId]),
@@ -1048,7 +1064,7 @@ describe("filterThreadSectionsByHostScope", () => {
 
   it("hides sections whose only sessions are archived unless the archive filter shows them", () => {
     const hidden = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["t3" as SessionId]),
@@ -1059,7 +1075,7 @@ describe("filterThreadSectionsByHostScope", () => {
       [],
     );
     const shown = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["t3" as SessionId]),
@@ -1137,7 +1153,7 @@ describe("filterThreadSectionsByHostScope", () => {
 
   it("keeps pinned-and-archived sections visible when the archive filter shows them", () => {
     const result = filterThreadSectionsByHostScope(
-      sections,
+      remoteSections,
       remoteScope,
       remoteWorkspaces,
       new Set<SessionId>(["t3" as SessionId]),

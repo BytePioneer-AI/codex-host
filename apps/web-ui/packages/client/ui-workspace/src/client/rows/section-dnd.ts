@@ -15,11 +15,16 @@ import type { ArchivedFilter } from "../tree.ts";
 /** Reserved built-in Pinned section ID in the native app-server protocol. */
 export const PINNED_THREAD_SECTION_ID = "01984de2-8f74-7c91-a3b2-5c5e937cf318";
 
-/** True when a section is a user-manageable custom section rather than the built-in Pinned section. */
+/** Only local, non-Pinned sections support mutations from this sidebar. */
 export function isManageableCustomSection(
-  section: Pick<WorkspaceThreadSection, "id"> | null | undefined,
+  section: Pick<WorkspaceThreadSection, "id" | "hostId"> | null | undefined,
 ): boolean {
-  return section != null && section.id.length > 0 && section.id !== PINNED_THREAD_SECTION_ID;
+  return (
+    section != null &&
+    section.hostId === undefined &&
+    section.id.length > 0 &&
+    section.id !== PINNED_THREAD_SECTION_ID
+  );
 }
 
 /** Authoritative move request dispatched to the Host/Web section move RPC. */

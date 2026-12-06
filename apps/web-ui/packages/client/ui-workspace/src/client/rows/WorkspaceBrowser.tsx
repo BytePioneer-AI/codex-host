@@ -653,7 +653,10 @@ function SessionTree({
     [nativeLayout],
   );
   const sectionDrag = useSectionDrag({
-    enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    enabled:
+      finePointer &&
+      moveSessionToSection !== undefined &&
+      nativeSections.some(isManageableCustomSection),
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -710,7 +713,7 @@ function SessionTree({
   const sectionProjects = useMemo(
     () =>
       new Set(
-        moveWorkspaceToSection && nativeSections.length > 0
+        moveWorkspaceToSection && nativeSections.some((section) => section.hostId === undefined)
           ? allWorkspaces
               .filter(
                 (workspace) =>
@@ -721,7 +724,7 @@ function SessionTree({
               .map((workspace) => workspace.workspaceId)
           : [],
       ),
-    [allWorkspaces, moveWorkspaceToSection, nativeSections.length, pinnedWorkspaces],
+    [allWorkspaces, moveWorkspaceToSection, nativeSections, pinnedWorkspaces],
   );
   useEffect(() => {
     if (sectionMoveId && !sectionProjects.has(sectionMoveId)) setSectionMoveId(undefined);
@@ -1709,7 +1712,7 @@ function SessionTree({
         <MoveSectionForm
           key={sectionMoveId}
           current={nativeSectionOf.get(sectionMoveId) ?? ""}
-          sections={nativeSections}
+          sections={nativeSections.filter((section) => section.hostId === undefined)}
           move={(target) => moveWorkspaceToSection(sectionMoveId, target)}
           dismiss={() => setSectionMoveId(undefined)}
           defaultLabel={t("section.workspaces")}
@@ -1788,7 +1791,11 @@ function NativeSections({
       key={key}
       {...rowProps}
       rows={rows}
-      customSection={{ key, section, projectDrop: projectSectionDrop?.(section.id) }}
+      customSection={{
+        key,
+        section,
+        projectDrop: section.hostId === undefined ? projectSectionDrop?.(section.id) : undefined,
+      }}
       headingActions={
         manageThreadSection &&
         isManageableCustomSection(section) && (
@@ -1952,7 +1959,10 @@ function FlatList({
     [nativeLayout],
   );
   const sectionDrag = useSectionDrag({
-    enabled: finePointer && moveSessionToSection !== undefined && nativeSections.length > 0,
+    enabled:
+      finePointer &&
+      moveSessionToSection !== undefined &&
+      nativeSections.some(isManageableCustomSection),
     nativeSections,
     visibleSectionRows,
     nativeThreadIds,
@@ -2628,14 +2638,14 @@ function WorkspaceBrowserContent({
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
   );
-  const nativeSections = archivedFilter === "only" ? NO_THREAD_SECTIONS : threadSections;
+  const allNativeSections = archivedFilter === "only" ? NO_THREAD_SECTIONS : threadSections;
   const rowState = useMemo<SessionRowState>(
     () => ({
       ...orderState,
       archivedFilter,
-      sectionedSessionIds: new Set(nativeSections.flatMap((section) => section.threadIds)),
+      sectionedSessionIds: new Set(allNativeSections.flatMap((section) => section.threadIds)),
     }),
-    [orderState, archivedFilter, nativeSections],
+    [orderState, archivedFilter, allNativeSections],
   );
   const flatMemberIds = useMemo(
     () => sessionMemberIds(list, archivedSessionIds),
@@ -3048,7 +3058,7 @@ function WorkspaceBrowserContent({
   const scopedNativeSections = useMemo(
     () =>
       filterThreadSectionsByHostScope(
-        nativeSections,
+        allNativeSections,
         effectiveHostScopeFilter,
         orderedWorkspaces,
         scopedSessionIds,
@@ -3060,7 +3070,7 @@ function WorkspaceBrowserContent({
         },
       ),
     [
-      nativeSections,
+      allNativeSections,
       effectiveHostScopeFilter,
       orderedWorkspaces,
       scopedSessionIds,
@@ -3196,10 +3206,12 @@ function WorkspaceBrowserContent({
     // Grouped views also show a section's Workspaces, and their Sessions, inside it.
     const workspaceId = groupBy === "flat" ? undefined : owningWorkspace?.workspaceId;
     const section =
-      nativeSections.find(({ threadIds }) => threadIds.includes(rootId)) ??
+      allNativeSections.find(({ threadIds }) => threadIds.includes(rootId)) ??
       (workspaceId === undefined
         ? undefined
-        : nativeSections.find(({ workspaceIds }) => workspaceIds?.includes(workspaceId) === true));
+        : allNativeSections.find(
+            ({ workspaceIds }) => workspaceIds?.includes(workspaceId) === true,
+          ));
     if (section) actions.setSectionExpanded(`native-section:${section.id}`, true);
     setActivityViewOpen(false);
     setRevealSessionId(sessionId);
@@ -3573,7 +3585,7 @@ function WorkspaceBrowserContent({
           </div>
         )}
         <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
-          {wide && manageThreadSection && (
+          {wide && manageThreadSection && !singleRemoteHostScoped && (
             <Tooltip label={t("section.create.title")} side="bottom" delayMs={500}>
               <button
                 type="button"

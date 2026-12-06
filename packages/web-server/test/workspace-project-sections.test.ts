@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
+import { remoteSessionId, remoteThreadSectionId } from "../src/remote-sessions.ts";
 import { Workspaces, nativeProjectWorkspaceId, type ThreadSectionView } from "../src/workspaces.ts";
 
 const sections = ["a", "b", "c"].map((id) => ({ id, name: id, threadIds: [id + "-thread"] }));
@@ -30,29 +31,26 @@ function setup(root: string) {
       workspaces.setReferenceThreadSections(visible, projects, placement),
     move: (request: object) =>
       rpc.dispatch("workspace/moveWorkspaceToSection", { args: { request } }),
-    follow: async () => {
+    follow: async (supportsAppearance = false) => {
       const snapshots: ThreadSectionView[][] = [];
-      await follow(
-        {},
-        {
-          id: "fixture",
-          closed: false,
-          end() {},
-          onClose() {},
-          fail(code, message) {
-            throw new Error(code + " " + message);
-          },
-          push(frame) {
-            const msg = frame as {
-              type: string;
-              value?: { threadSections: ThreadSectionView[] };
-              threadSections?: ThreadSectionView[];
-            };
-            const sections = msg.value?.threadSections ?? msg.threadSections;
-            if (sections) snapshots.push(sections);
-          },
+      await follow(supportsAppearance ? { threadSectionsV1: true } : {}, {
+        id: "fixture",
+        closed: false,
+        end() {},
+        onClose() {},
+        fail(code, message) {
+          throw new Error(code + " " + message);
         },
-      );
+        push(frame) {
+          const msg = frame as {
+            type: string;
+            value?: { threadSections: ThreadSectionView[] };
+            threadSections?: ThreadSectionView[];
+          };
+          const sections = msg.value?.threadSections ?? msg.threadSections;
+          if (sections) snapshots.push(sections);
+        },
+      });
       return snapshots;
     },
   };
@@ -196,6 +194,64 @@ it("keeps the last confirmed project section through partial Desktop reads", asy
   await restarted.move({ workspaceId: two, sectionId: "c" });
   restarted.refresh({ b: ["one"] }, sections.slice(1));
   assert.equal(ownerOf(two), undefined);
+});
+
+it("keeps remote sections host-qualified and outside local section mutations", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-thread-sections-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { refresh, follow, move, workspaces } = setup(root);
+  const local = { id: "same-section", name: "Local section", threadIds: ["same-thread"] };
+  refresh({}, [local]);
+
+  const hostId = "remote-peer:peer-1";
+  const remoteId = remoteThreadSectionId(hostId, local.id);
+  workspaces.setRemoteThreadSections(hostId, [
+    {
+      id: remoteId,
+      name: "Peer section",
+      threadIds: [remoteSessionId(hostId, "same-thread")],
+    },
+  ]);
+
+  const frames = await follow();
+  assert.deepEqual(frames.at(-1), [
+    local,
+    {
+      id: remoteId,
+      hostId,
+      name: "Peer section",
+      threadIds: [remoteSessionId(hostId, "same-thread")],
+    },
+  ]);
+  assert.equal(workspaces.hasThreadSection(local.id), true);
+  assert.equal(workspaces.hasThreadSection(remoteId), false);
+  const moveRemoteProject = await move({ workspaceId: one, sectionId: remoteId });
+  assert.equal(moveRemoteProject.ok, false);
+
+  workspaces.removeRemoteThreadSections(hostId);
+  assert.deepEqual(frames.at(-1), [local]);
+});
+
+it("ignores section removal for non-Peer hosts", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-thread-sections-removal-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { workspaces } = setup(root);
+
+  assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-ssh:desktop"));
+  assert.doesNotThrow(() => workspaces.removeRemoteThreadSections("remote-control:desktop"));
+});
+
+it("passes Peer section appearance to capable viewers even when the local Host lacks it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-section-appearance-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { workspaces, follow } = setup(root);
+  const hostId = "remote-peer:peer-1";
+  const section = { id: remoteThreadSectionId(hostId, "section"), name: "Peer", threadIds: [] };
+  const appearance = { icon: "star", color: "blue" };
+  workspaces.setRemoteThreadSections(hostId, [{ ...section, appearance }]);
+
+  assert.deepEqual((await follow(true)).at(-1), [{ ...section, hostId, appearance }]);
+  assert.deepEqual((await follow()).at(-1), [{ ...section, hostId }]);
 });
 
 it("allows moving a project into sections absent from Desktop renderer metadata", async (t) => {

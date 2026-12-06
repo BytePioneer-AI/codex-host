@@ -11,6 +11,7 @@
   - 为事件流读取设置 45 秒空闲读超时（服务端每 15 秒发送心跳换行），半开断连时自动中止并走指数退避重连。
 - **节点作用域 Harness 图标**：本机新增 `GET /harness-icons/peer/<peerId>/<harnessId>` 与 `GET /harness-icons/peer/<peerId>/presentation.json`（从对应 Peer 缓存目录提供并设置 `Content-Security-Policy: sandbox; default-src 'none'`），Codex 始终使用本机图标，远端离线或缺失时退回通用图标。
 - **同节点委派树**：侧栏按 `threadReference.hostId` 对同一 Peer 内的父子委派建树（含祖先补齐与归档级联），跨主机关系保持顶层平铺；Codex Desktop 远程会话保持原有兼容路径。
+- **远端自定义分区**：选择一台已配对的主机时，侧栏显示该主机提供的会话分区。远端分区在当前界面只读，可展开并打开会话。重命名、删除和移动会话需在分区所属主机上完成。
 
 ## 接口与持久化
 

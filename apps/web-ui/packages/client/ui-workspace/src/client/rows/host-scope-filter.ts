@@ -354,6 +354,7 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
 export function filterThreadSectionsByHostScope<
   T extends {
     readonly id: string;
+    readonly hostId?: string;
     readonly threadIds: readonly SessionId[];
     readonly workspaceIds?: readonly string[];
   },
@@ -371,7 +372,11 @@ export function filterThreadSectionsByHostScope<
   },
 ): T[] {
   const effective = reconcileHostScopeFilter(state, workspaces);
-  if (visibleSessionIds === null) return [...sections];
+  const owned =
+    effective.selectedHost === "all"
+      ? sections
+      : sections.filter((section) => (section.hostId ?? "local") === effective.selectedHost);
+  if (visibleSessionIds === null) return [...owned];
   const narrowed =
     effective.selectedHost !== "all" && effective.selectedHost !== "local"
       ? true
@@ -380,12 +385,12 @@ export function filterThreadSectionsByHostScope<
         : deriveAvailableHosts(workspaces).some(
             (host) => effective.perHost[host.key]?.mode === "selected",
           );
-  if (!narrowed) return [...sections];
+  if (!narrowed) return [...owned];
   const pinned = options?.pinnedSessionIds;
   const archived = options?.archivedSessionIds;
   const archivedFilter = options?.archivedFilter;
   const visibleWorkspaces = options?.visibleWorkspaceIds;
-  return sections.filter((section) => {
+  return owned.filter((section) => {
     if (
       visibleWorkspaces !== undefined &&
       (section.workspaceIds ?? []).some((id) => visibleWorkspaces.has(id))

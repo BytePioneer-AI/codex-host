@@ -1,6 +1,6 @@
 # MiniMax Code Harness
 
-Codexhost 主发行包预装 MiniMax Code Harness 插件，不包含原生 CLI。插件启动官方 `mcode acp`，每个打开的 Session 使用一个 ACP v1 子进程。支持 `0.7.x` 正式版（不低于 `0.7.1`）；CLI 版本须与 ACP 握手报告一致，握手协议和历史数据库结构也须通过校验。[能力与验证记录](../../../packages/adapters/minimax-code/CAPABILITIES.md)
+Codexhost 主发行包预装 MiniMax Code Harness 插件，不包含原生 CLI。插件启动官方 `mcode acp`，每个打开的 Session 使用一个 ACP v1 子进程。支持从 `0.7.1` 起的 `0.7.x` 和全部 `0.8.x` 正式版；CLI 版本须与 ACP 握手报告一致，握手协议和历史数据库结构也须通过校验。[能力与验证记录](../../../packages/adapters/minimax-code/CAPABILITIES.md)
 
 ## 安装与连接
 
@@ -10,7 +10,7 @@ Codexhost 主发行包预装 MiniMax Code Harness 插件，不包含原生 CLI�
 
 ## Session 与 Turn 身份
 
-实时 Turn 的原生身份来自当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。插件按 `(session_id, msg_id)` 精确查询只读 SQLite journal。提问结合 Session 与原生请求 ID 核对请求表和 journal 中的 `ask_user` 工具结果。所有已观察 ID 必须指向同一原生 `turn_id`，并由原生 ingress 确认相应终态。普通 Prompt 和经 Model 执行的 Skill 即使成功，也必须能唯一关联 journal Turn，否则报协议错误。原生失败和取消保留各自的结果，缺少关联证据时省略 Turn ref。
+实时 Turn 的原生身份来自当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。插件按 `(session_id, msg_id)` 精确查询只读 SQLite journal。提问结合 Session 与原生请求 ID 核对请求表和 journal 中的 `ask_user` 工具结果。默认要求所有已观察 ID 指向同一原生 Turn。`0.8.x` 的 Prompt 响应可在 `_meta["minimax-code/turn"]` 声明初始 `turnId` 和有序的 `continuationTurnIds`。此时所有消息和提问都必须属于这条链，初始 Turn 须有用户输入，各段须由 ingress 确认完成，末段须匹配 Prompt 终态。完成事件引用初始 Turn，快照按 journal 分别呈现各段。非法声明或链外证据会产生 `protocolError`。普通 Prompt 和经 Model 执行的 Skill 即使成功，也必须能唯一关联 journal Turn，否则报协议错误。原生失败和取消保留各自的结果，缺少关联证据时省略 Turn ref。
 
 历史快照从已验证的 Session 目录和 journal 读取，使用相同的原生 `turn_id`。journal 能保留已从 `messages.jsonl` 压缩移除的 Turn。插件检查规范数据根、workspace、目录、manifest 和 SQLite schema。数据根沿用 `MINIMAX_DATA_DIR`、`MAVIS_DATA_DIR` 或 `~/.minimax`。恢复前验证已知 Turn refs 及顺序，再调用原生 `session/load`，抑制历史回放通知。
 
@@ -22,11 +22,15 @@ Composer 的目录来自 MiniMax Code 为当前原生 Session 发送的 ACP `ava
 
 ## 能力边界
 
-Model、Thinking 和权限模式来自原生广告与设置回执。权限模式仅作用于当前子进程。连接页与 Session 均使用原生 ACP 广告的选项。MiniMax Code `0.7.1` 的 ACP 可以广告 M4 等 Model 的空变体和 Thinking 变体。原生拒绝空变体并返回 `Invalid model reasoning` 时，插件仅在有唯一的已广告非空变体时尝试该变体。
+Model、Thinking 和权限模式来自原生广告与设置回执。权限模式仅作用于当前子进程。连接页与 Session 均使用原生 ACP 广告的选项。插件兼容旧版 `m:…` 和 `0.8.3+` 的 `<providerId>/<modelId>[#<variant>]`，Model ID 可含斜线。插件核对选项附带的 `_meta["minimax-code/model"]`。切到强制思考 Model 时使用其单项，切到同时广告 `#none-thinking` 和 `#thinking` 的 Model 时先选空变体；已选中的 Model 保留当前变体。原生拒绝空变体并返回 `Invalid model reasoning` 时，插件仅在有唯一的已广告非空变体时尝试该变体。
+
+从 `0.7.8` 起，普通 Prompt 中形如 `Model replacement: requested …, served by ….` 的无 ID 文本会作为实时提示显示。提示不参与 journal 身份关联，其他普通无 ID 文本仍会触发协议错误。
 
 插件支持文本与思考、ACP 工具输出、命令结果、ACP diff 和标准 `session/request_permission`。隔离实机验证了原生 `ask` 规则触发的 shell 审批及 Allow once 响应。快照从 journal 读取原生 shell 的输出和退出码，并保留有可验证统一 diff 的原生 `edit` patch。其他实时 ACP diff 不一定有对应的历史 patch。
 
-原生 `ask_user` 的 ACP 表单可作为 Question 显示，并将用户答案返回给 MiniMax Code。`0.7.1` 可能在提问 Turn 完成前把答复留在原生队列。插件在发送答复前，通过当前 ACP 进程观察到的原生请求 ID 确认提问 Turn 的 ingress 已完成。等待最多 5 秒，期间继续接收 ACP 更新。超时会返回 `unavailable`，表单仍可重新提交或取消。原生接受答复后以独立 Turn 继续。该 Turn 的 Ref 通过快照可见，冷读和恢复使用同一个 Ref。
+原生 `ask_user` 的 ACP 表单可作为 Question 显示，并将用户答案返回给 MiniMax Code。`0.7.1` 可能在提问 Turn 完成前把答复留在原生队列。插件在发送答复前，通过当前 ACP 进程观察到的原生请求 ID 确认提问 Turn 的 ingress 已完成。同一 Prompt 再次提问时，仅用本段观察到的消息验证当前提问，最终归因使用整次 Prompt 的证据。等待最多 5 秒，期间继续接收 ACP 更新。超时会返回 `unavailable`，表单仍可重新提交或取消。原生接受答复后以独立 Turn 继续。该 Turn 的 Ref 通过快照可见，冷读和恢复使用同一个 Ref。
+
+原生 `local_session_busy` 和并发 Prompt 错误映射为 `sessionBusy`。原生标明 `retryable: false` 时，Host 保留该标记。
 
 会话用量来自 ACP `usage_update`。插件显示有效的已用上下文和窗口 Token 计数，以及可用的原生 USD 成本。缺失或无效的字段省略。请求级计量和全局用量统计尚未接入。
 

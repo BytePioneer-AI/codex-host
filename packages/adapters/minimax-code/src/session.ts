@@ -50,6 +50,7 @@ import {
 import { capabilities, Configuration } from "./configuration.js";
 import {
   correlatedTurn,
+  declaredTurnChain,
   readHistory,
   sessionRef,
   validateKnownTurns,
@@ -79,6 +80,8 @@ type Turn = {
   id: TurnStartCommand["turnId"];
   commandItemId?: HostItemId;
   messageIds: Set<string>;
+  segmentMessageIds: Set<string>;
+  noticeCount: number;
   questionnaireCalls: Map<string, string>;
   submittedQuestionnaires: Set<string>;
   items: Map<string, HostItemSnapshot>;
@@ -456,6 +459,8 @@ export class MiniMaxSession implements HarnessSession {
         ? { commandItemId: itemId("agentMessage", `command:${command.turnId}`) }
         : {}),
       messageIds: new Set(),
+      segmentMessageIds: new Set(),
+      noticeCount: 0,
       questionnaireCalls: new Map(),
       submittedQuestionnaires: new Set(),
       items: new Map(),
@@ -479,10 +484,12 @@ export class MiniMaxSession implements HarnessSession {
 
   async #run(turn: Turn, sessionId: string, prompt: TurnStartCommand["input"]): Promise<void> {
     let outcome: TurnOutcome;
+    let metadata: unknown;
     try {
       const response = await this.#transport.rpc(
         this.#transport.connection.prompt({ sessionId, prompt }),
       );
+      metadata = response?._meta;
       switch (response?.stopReason) {
         case "end_turn":
           outcome = { status: "succeeded" };
@@ -525,8 +532,9 @@ export class MiniMaxSession implements HarnessSession {
         : outcome.status === "cancelled"
           ? "aborted"
           : "failed";
-    if (turn.messageIds.size || turn.questionnaireCalls.size) {
-      try {
+    try {
+      const chain = declaredTurnChain(metadata);
+      if (turn.messageIds.size || turn.questionnaireCalls.size) {
         const until = Date.now() + 5_000;
         do {
           try {
@@ -537,6 +545,7 @@ export class MiniMaxSession implements HarnessSession {
               turn.messageIds,
               turn.questionnaireCalls,
               terminal,
+              chain,
             );
           } catch (error) {
             if (!(error instanceof MiniMaxError) || error.code !== "sessionNotFound") throw error;
@@ -544,10 +553,9 @@ export class MiniMaxSession implements HarnessSession {
           if (nativeTurnRef || Date.now() >= until) break;
           await delay(50);
         } while (true);
-      } catch (error) {
-        if (outcome.status === "succeeded")
-          outcome = { status: "failed", error: nativeError(error) };
       }
+    } catch (error) {
+      if (outcome.status === "succeeded") outcome = { status: "failed", error: nativeError(error) };
     }
     const ephemeral =
       outcome.status === "succeeded" &&
@@ -667,14 +675,21 @@ export class MiniMaxSession implements HarnessSession {
     }
     if (!REALTIME_KINDS.has(kind)) return;
     const turn = this.#active;
-    if (
-      kind === "agent_message_chunk" &&
-      update.messageId === undefined &&
-      turn?.commandItemId &&
-      !turn.settled
-    ) {
-      this.#textUpdate(turn, turn.commandItemId, "agentMessage", update.content);
-      return;
+    if (kind === "agent_message_chunk" && update.messageId === undefined) {
+      const content = record(update.content);
+      const isReplacement =
+        content?.type === "text" &&
+        typeof content.text === "string" &&
+        /^Model replacement: requested .+, served by .+\.$/u.test(content.text);
+      if (!turn || turn.settled) {
+        if (isReplacement) return;
+      } else if (turn.commandItemId || isReplacement) {
+        const key =
+          turn.commandItemId ??
+          itemId("modelReplacement", String(++turn.noticeCount) + ":" + turn.id);
+        this.#textUpdate(turn, key, "agentMessage", content);
+        return;
+      }
     }
     const textKind = kind === "agent_message_chunk" || kind === "agent_thought_chunk";
     const id = textKind ? update.messageId : update.toolCallId;
@@ -694,6 +709,7 @@ export class MiniMaxSession implements HarnessSession {
     const reusedNativeTool = !textKind && (toolName === "ask_user" || toolName === "task");
     if (this.#pastNotifications.has(notificationKey) && !reusedNativeTool) return;
     if (textKind) {
+      if (!turn.messageIds.has(id)) turn.segmentMessageIds.add(id);
       turn.messageIds.add(id);
       const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
       this.#textUpdate(turn, itemId(type, id), type, update.content);
@@ -856,7 +872,7 @@ export class MiniMaxSession implements HarnessSession {
             this.root,
             this.cwd,
             sessionId,
-            turn.messageIds,
+            turn.segmentMessageIds,
             new Map([call]),
             "completed",
           );
@@ -916,6 +932,7 @@ export class MiniMaxSession implements HarnessSession {
             const requestId = await this.#waitForQuestionnaire(turn, sessionId, abort.signal);
             abort.signal.throwIfAborted();
             turn.submittedQuestionnaires.add(requestId);
+            turn.segmentMessageIds.clear();
           }
           resolve(answer);
         },

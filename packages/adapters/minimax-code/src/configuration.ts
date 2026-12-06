@@ -10,42 +10,81 @@ import {
   type HarnessPermissionModeCatalog,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
-import { MiniMaxError, nativeId } from "./native.js";
+import { MiniMaxError, nativeId, record } from "./native.js";
 
 const permissionIds = new Set(["default", "auto", "bypassPermissions"]);
 type ConfigId = "model" | "thinkingEffort" | "permissionMode";
-type Choice = { value: string; name: string };
+type Choice = { value: string; name: string; _meta?: unknown };
 
 function modelRef(provider: unknown, model: unknown): HarnessModelRef | undefined {
   if (!nativeId(provider) || provider.includes("/") || !nativeId(model)) return;
   return harnessModelRefSchema.safeParse({ id: `${provider}/${model}` }).data;
 }
 
-export function decodeAcpModelValue(value: string): HarnessModelRef | undefined {
-  const parts = value.split(":");
-  const [prefix, provider, model, kind] = parts;
-  if (
-    prefix !== "m" ||
-    !provider ||
-    !model ||
-    !((kind === "u" && parts.length === 4) || (kind === "v" && parts.length === 5))
-  )
-    return;
-  try {
-    return modelRef(decodeURIComponent(provider), decodeURIComponent(model));
-  } catch {
-    return;
+type ModelOption = { value: string; ref: HarnessModelRef; variant: string | undefined };
+
+function decodeModelOption(value: string, metadata?: unknown): ModelOption | undefined {
+  let provider: string, model: string, variant: string | undefined;
+  if (value.startsWith("m:")) {
+    const [, p, m, kind, v, ...extra] = value.split(":");
+    if (
+      !p ||
+      !m ||
+      extra.length ||
+      !((kind === "u" && v === undefined) || (kind === "v" && v !== undefined))
+    )
+      return;
+    try {
+      provider = decodeURIComponent(p);
+      model = decodeURIComponent(m);
+      variant = v === undefined ? undefined : decodeURIComponent(v);
+    } catch {
+      return;
+    }
+  } else {
+    const slash = value.indexOf("/");
+    if (slash < 1) return;
+    provider = value.slice(0, slash);
+    const rest = value.slice(slash + 1);
+    const hash = rest.lastIndexOf("#");
+    model = hash < 0 ? rest : rest.slice(0, hash);
+    if (hash >= 0) {
+      const suffix = rest.slice(hash + 1);
+      if (!nativeId(suffix)) return;
+      variant = suffix === "none-thinking" ? "" : suffix;
+    }
   }
+  const ref = modelRef(provider, model);
+  if (!ref) return;
+  if (metadata != null) {
+    const meta = record(metadata);
+    if (!meta) return;
+    if ("minimax-code/model" in meta) {
+      const info = record(meta["minimax-code/model"]);
+      if (
+        info?.providerId !== provider ||
+        info.modelId !== model ||
+        (info.variant !== undefined &&
+          (typeof info.variant !== "string" || (variant !== undefined && info.variant !== variant)))
+      )
+        return;
+    }
+  }
+  return { value, ref, variant };
 }
 
-function modelChoices(choices: Choice[]): Map<string, { model: HarnessModel; wire: string[] }> {
-  const models = new Map<string, { model: HarnessModel; wire: string[] }>();
-  for (const { value, name } of choices) {
-    const ref = decodeAcpModelValue(value);
-    if (!ref) throw new MiniMaxError("protocolError", "Invalid MiniMax Code model option");
-    const group = models.get(ref.id);
-    if (group) group.wire.push(value);
-    else models.set(ref.id, { model: { ref, label: name }, wire: [value] });
+export function decodeAcpModelValue(value: string): HarnessModelRef | undefined {
+  return decodeModelOption(value)?.ref;
+}
+
+function modelChoices(choices: Choice[]) {
+  const models = new Map<string, { model: HarnessModel; wire: ModelOption[] }>();
+  for (const choice of choices) {
+    const entry = decodeModelOption(choice.value, choice._meta);
+    if (!entry) throw new MiniMaxError("protocolError", "Invalid MiniMax Code model option");
+    const group = models.get(entry.ref.id);
+    if (group) group.wire.push(entry);
+    else models.set(entry.ref.id, { model: { ref: entry.ref, label: choice.name }, wire: [entry] });
   }
   return models;
 }
@@ -101,7 +140,11 @@ export class Configuration {
           ) {
             throw new MiniMaxError("protocolError", "Invalid MiniMax Code configuration choice");
           }
-          choices.push({ value: choice.value, name: choice.name.slice(0, 256) });
+          choices.push({
+            value: choice.value,
+            name: choice.name.slice(0, 256),
+            _meta: choice._meta,
+          });
         }
       }
       const allowed =
@@ -177,11 +220,10 @@ export class Configuration {
   }
 
   modelVariantFallback(value: string): string | undefined {
-    if (!value.endsWith(":v:")) return;
-    const ref = decodeAcpModelValue(value);
-    const wire = ref && this.#models.get(ref.id)?.wire;
-    if (wire?.length === 2)
-      return wire.find((entry) => !entry.endsWith(":v:") && entry.split(":")[3] === "v");
+    const entry = decodeModelOption(value);
+    if (entry?.variant !== "") return;
+    const wire = this.#models.get(entry.ref.id)?.wire;
+    if (wire?.length === 2) return wire.find(({ variant }) => variant)?.value;
   }
 
   select(id: "model", ref: HarnessModelRef): string;
@@ -195,11 +237,11 @@ export class Configuration {
     } else if (!ref.serviceTier) {
       if (this.state.effectiveModel?.id === ref.id) return option.current;
       const wire = this.#models.get(ref.id)?.wire;
-      if (wire?.length === 1 && wire[0] !== undefined) return wire[0];
-      const unvaried = wire?.find((value) => value.split(":")[3] === "u");
-      if (unvaried) return unvaried;
-      const bare = wire?.find((value) => value.endsWith(":v:"));
-      if (wire?.length === 2 && bare) return bare;
+      if (wire?.length === 1) return wire[0]!.value;
+      const unvaried = wire?.filter(({ variant }) => variant === undefined);
+      if (unvaried?.length === 1) return unvaried[0]!.value;
+      const bare = wire?.filter(({ variant }) => variant === "");
+      if (wire?.length === 2 && bare?.length === 1) return bare[0]!.value;
     }
     throw new MiniMaxError(
       "invalidRequest",

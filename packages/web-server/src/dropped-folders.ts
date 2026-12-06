@@ -10,7 +10,7 @@
 import { execFile } from "node:child_process";
 import { lstat, opendir, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import {
   DROPPED_FOLDER_MAX_CANDIDATES,
   DROPPED_FOLDER_RESOLVE_METHOD,
@@ -94,8 +94,11 @@ export async function resolveDroppedFolder(
   signal: AbortSignal,
   search: DroppedFolderSearch = platformSearch,
 ): Promise<DroppedFolderResolveResult> {
-  const children = folder.children.map(nfc);
+  // A folder cannot list one name twice; repeats must not pad the entry count.
+  const children = [...new Set(folder.children.map(nfc))];
   const want = { ...folder, name: nfc(folder.name), children };
+  if (folder.path !== undefined && (await shellPathHolds(folder.path, want)))
+    return { status: "resolved", path: folder.path };
   const seen = new Set<string>();
   const matches: Match[] = [];
   let verified = 0;
@@ -142,6 +145,23 @@ export async function resolveDroppedFolder(
     await consider(scan.found);
   }
   return decide(matches, { incomplete, partialRead: !folder.complete });
+}
+
+/**
+ * Whether the path a Desktop shell's drop hook reported passes the same test
+ * a searched candidate must: a real folder (not a link) with the dropped name,
+ * outside dependency and system trees, whose first level matches what the
+ * page read. Any page on this machine can send a path, so it earns no trust of its own.
+ */
+async function shellPathHolds(path: string, folder: Folder): Promise<boolean> {
+  if (!isAbsolute(path) || nfc(basename(path)) !== folder.name || isNoise(path)) return false;
+  try {
+    if (!(await lstat(path)).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  const match = await verify(path, folder);
+  return typeof match === "object" && (match.exact || !folder.complete);
 }
 
 /** Whether a path runs through a folder users never drop from (dependencies, trash, VCS internals). */

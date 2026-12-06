@@ -1,7 +1,11 @@
 mod download;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod drop_paths;
 mod extension_window;
 mod instance;
 mod launcher;
+#[cfg(target_os = "linux")]
+mod linux_file_drop;
 mod navigation;
 mod notifications;
 mod preview_window;
@@ -9,6 +13,8 @@ mod readiness;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+#[cfg(target_os = "windows")]
+mod windows_file_drop;
 mod zoom;
 
 use std::sync::mpsc::{self, Sender};
@@ -1347,6 +1353,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if install.is_err() {
                     eprintln!("CodexHost: could not enable macOS file drop staging");
                 }
+            }
+            // Dropped folders' absolute paths (macOS reports them from the hook above).
+            #[cfg(target_os = "linux")]
+            if window
+                .with_webview(|webview| linux_file_drop::install(&webview.inner()))
+                .is_err()
+            {
+                eprintln!("CodexHost: could not watch dropped folder paths");
+            }
+            #[cfg(target_os = "windows")]
+            if window
+                .with_webview(|webview| {
+                    if let Err(error) = windows_file_drop::install(&webview.controller()) {
+                        eprintln!("CodexHost: could not answer dropped folder paths: {error}");
+                    }
+                })
+                .is_err()
+            {
+                eprintln!("CodexHost: could not answer dropped folder paths");
             }
             let initial_scale = app.state::<Shell>().zoom.lock().unwrap().scale();
             if let Err(error) = window.set_zoom(initial_scale) {

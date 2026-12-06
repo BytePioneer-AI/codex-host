@@ -330,6 +330,90 @@ function __codexhostDesktopShellInit(config) {
         };
       },
     });
+
+    // Absolute paths of folders dropped from the desktop, for a loopback Web
+    // page only (its Host runs on this machine). The Host checks each path.
+    if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
+      const nfc = (value) => String(value).normalize("NFC");
+      let folderPath;
+      if (isWindows) {
+        // WebView2 reports a dropped File's path through
+        // postMessageWithAdditionalObjects; the shell answers by request id.
+        const pendingPaths = new Map();
+        let nextPathRequest = 0;
+        const settlePath = (id, path) => {
+          const settle = pendingPaths.get(id);
+          if (settle === undefined) return;
+          pendingPaths.delete(id);
+          settle(typeof path === "string" ? path : "");
+        };
+        window.__codexhostSettleDroppedPath = settlePath;
+        // The shell answers from the File alone; the Host checks the name and contents.
+        folderPath = (file) =>
+          new Promise((resolve) => {
+            const webview = window.chrome?.webview;
+            if (
+              !(file instanceof File) ||
+              typeof webview?.postMessageWithAdditionalObjects !== "function"
+            ) {
+              resolve("");
+              return;
+            }
+            const id = ++nextPathRequest;
+            pendingPaths.set(id, resolve);
+            setTimeout(() => settlePath(id, ""), 5000);
+            try {
+              webview.postMessageWithAdditionalObjects(
+                JSON.stringify({ codexhostDroppedPath: id }),
+                [file],
+              );
+            } catch {
+              settlePath(id, "");
+            }
+          });
+      } else {
+        // The macOS and Linux drop hooks report the dragged entries before
+        // WebKit dispatches the page's drop event (the script and the drop
+        // travel in order to the same web process); they answer only that
+        // event. The Host checks that each path is the dropped folder.
+        let reported = [];
+        let dropping = false;
+        window.__codexhostReportDroppedPaths = (entries) => {
+          reported = Array.isArray(entries)
+            ? entries
+                .filter(
+                  (entry) =>
+                    typeof entry?.name === "string" &&
+                    typeof entry?.path === "string" &&
+                    entry.path.length > 0 &&
+                    entry.path.length <= 4096 &&
+                    !/[\u0000-\u001f\u007f]/u.test(entry.path),
+                )
+                .slice(0, 256)
+                .map((entry) => ({ name: nfc(entry.name), path: entry.path }))
+            : [];
+        };
+        window.addEventListener(
+          "drop",
+          () => {
+            dropping = true;
+            setTimeout(() => {
+              dropping = false;
+              reported = [];
+            }, 0);
+          },
+          true,
+        );
+        folderPath = (file) => {
+          if (!dropping || !(file instanceof File)) return Promise.resolve("");
+          // A name two dropped entries share cannot say which one this File is.
+          const named = reported.filter((entry) => entry.name === nfc(file.name));
+          return Promise.resolve(named.length === 1 ? named[0].path : "");
+        };
+      }
+      // Files keep uploading as before: only folders get a path.
+      window.__DSH_HOST_PATHS__ = Object.freeze({ pathFor: () => "", folderPath });
+    }
   }
 
   if (isEmbeddedPage) {

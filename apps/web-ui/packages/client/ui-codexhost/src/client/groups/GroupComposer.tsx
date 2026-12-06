@@ -258,6 +258,7 @@ export function GroupComposer({
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionPopoverRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imeGuard = useImeGuard(room.roomId);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -388,9 +389,21 @@ export function GroupComposer({
     return items;
   }, [activeMembers, mentionMatch, allLabel]);
 
+  const activeMentionIndex =
+    mentionCandidates.length === 0 ? 0 : Math.min(mentionIndex, mentionCandidates.length - 1);
+
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionMatch?.query]);
+
+  // Focus stays in the textarea (combobox pattern), so the browser never
+  // scrolls the active option into view on keyboard moves — do it here.
+  useEffect(() => {
+    if (mentionMatch === null || mentionCandidates.length === 0) return;
+    mentionPopoverRef.current
+      ?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest" });
+  }, [mentionMatch, activeMentionIndex, mentionCandidates.length]);
 
   const insertMention = (label: string, target: string): void => {
     if (sending) return;
@@ -633,17 +646,23 @@ export function GroupComposer({
     if (mentionMatch !== null && mentionCandidates.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+        setMentionIndex(
+          (i) => (Math.min(i, mentionCandidates.length - 1) + 1) % mentionCandidates.length,
+        );
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+        setMentionIndex(
+          (i) =>
+            (Math.min(i, mentionCandidates.length - 1) - 1 + mentionCandidates.length) %
+            mentionCandidates.length,
+        );
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const choice = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
+        const choice = mentionCandidates[activeMentionIndex] ?? mentionCandidates[0];
         if (choice) applyMentionChoice(choice.label, choice.target);
         return;
       }
@@ -770,7 +789,7 @@ export function GroupComposer({
       <div className={css.composerInner}>
         {/* @ Name Autocomplete Floating Glass Popover */}
         {mentionMatch !== null && (
-          <div className={css.mentionPopover} role="listbox">
+          <div ref={mentionPopoverRef} className={css.mentionPopover} role="listbox">
             {mentionCandidates.length === 0 ? (
               <div
                 style={{
@@ -794,7 +813,7 @@ export function GroupComposer({
                   <button
                     type="button"
                     role="option"
-                    aria-selected={idx === mentionIndex}
+                    aria-selected={idx === activeMentionIndex}
                     style={
                       item.kind === "member"
                         ? ({
@@ -805,7 +824,7 @@ export function GroupComposer({
                     className={clsx(
                       css.mentionOption,
                       item.kind === "all" && css.mentionOptionAll,
-                      idx === mentionIndex && css.mentionOptionActive,
+                      idx === activeMentionIndex && css.mentionOptionActive,
                     )}
                     onMouseDown={(e) => {
                       e.preventDefault();

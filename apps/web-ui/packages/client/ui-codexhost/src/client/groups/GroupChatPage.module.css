@@ -1399,6 +1399,7 @@
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+  scroll-margin-block: 4px;
 }
 
 .mentionOptionAll {

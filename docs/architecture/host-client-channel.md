@@ -39,6 +39,7 @@ Web / App → Web 网关 → 客户端通道 ───────────�
 
 - Rust 管理脱离前台进程树的服务监督进程、就绪通知与正常退出时的子进程清理。后台及监管者使用 Host 数据目录作为工作目录。就绪文件记录进程身份与运行入口，不是会话索引或认证凭据。
 - 同一 Host 数据目录中的 `host ensure`、`host stop`、`host restart` 共用 `shared-host-lifecycle.lock` 操作锁。`ensure` 持锁后重新检查后台是否可用；正常并发启动时，后续调用等待并复用已就绪的后台。`restart` 持锁完成停止、清理、启动和就绪确认。等待操作锁超过约 40 秒会报忙且不执行操作；启动就绪超时则表示启动结果未知，不会因此终止可能已在执行任务的后台。
+- 客户端在 `host ensure` 返回后通过 `/v1/events` 的 `hello` 确认后台就绪，单次探测 5 秒。连接被拒、认证失败或 epoch 不符立即报错；连接被接受但超时未返回 `hello` 视为后台繁忙，继续探测至多 60 秒，不让 Desktop 协议前端因后台短暂饱和而退出。
 - 锁由生命周期操作进程持有，操作结束或进程退出后释放，锁文件保留；监管进程不持有该锁。它不是后台整个存活期的所有权锁，也不锁原生 Harness home 或阻止其他进程写入同一原生会话。串行化仅覆盖使用该锁、针对同一数据目录的生命周期入口，不覆盖绕过入口或不支持该锁的旧客户端。Mapping Store 保留自身的存储锁。
 - Node 后台拥有唯一生产 Mapping Store、插件注册表和 `SharedThreadOwner`。Desktop 协议前端复用同一存储对象和原生 Codex scope/account control，不通过另一份数据库或存储 RPC 合并状态。
 - 官方 Codex 延迟启动：连接 Web 本身不启动 Desktop 或 stock Codex；查询包含原生 Threads 的主列表时按需启动 stock Codex；原生置顶操作与完整置顶查询也可按需启动 stock Codex，但不启动 Desktop 窗口。官方程序优先使用 Desktop 自带版本，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。Desktop 启动上下文保存到 `<data>/official-startup-v1.json`；Web 先启动时使用记录，没有记录时使用基线 `-c features.code_mode_host=true`。Desktop 连接只向独立 Host 传递 `CODEXHOST_*` 与 Desktop 的 app tools 管道 `CODEX_APP_TOOLS_PIPE_PATH`（`codex_app` MCP，如 `automation_update`）；管道只在内存中随本次接入生效，不写入启动记录。Desktop 接入参数或 app tools 管道不同时，空闲后台替换一次，有活动 Turn 则保留并记录诊断，不排队等待。后台不会安装 CLI、切换账号或自动登录。

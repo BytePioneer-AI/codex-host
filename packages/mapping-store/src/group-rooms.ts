@@ -30,7 +30,6 @@ export const groupMemoryRollbackIntentSchema = z.object({
   notesSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   itemsSha256: z.string().regex(/^[0-9a-f]{64}$/u),
   quarantineCorruptItems: z.boolean().optional(),
-  aborted: z.boolean().optional(),
   createdAt: z.iso.datetime(),
 });
 
@@ -379,14 +378,14 @@ export class GroupRooms {
     version: number,
   ): Promise<GroupMemorySnapshot | null> {
     const snapshotFile = this.memorySnapshotFile(roomId, version);
-    const rawSnapshot = await readText(snapshotFile);
-    if (rawSnapshot !== null) {
-      try {
+    try {
+      const rawSnapshot = await readText(snapshotFile);
+      if (rawSnapshot !== null) {
         return groupMemorySnapshotSchema.parse(JSON.parse(rawSnapshot));
-      } catch (error) {
-        this.diagnose?.(`${snapshotFile}: ${String(error)}`);
-        return null;
       }
+    } catch (error) {
+      // Log and fall through to check for a valid legacy inline snapshot in `.memory-history.jsonl`.
+      this.diagnose?.(`${snapshotFile}: ${String(error)}`);
     }
     // Backward compatibility: fall back to legacy inline snapshots stored inside .memory-history.jsonl.
     const file = this.memoryHistoryFile(roomId);
@@ -492,26 +491,39 @@ export class GroupRooms {
     const trimmed = evictedCount > 0 ? next.slice(evictedCount) : next;
 
     // Migrate any retained legacy inline snapshot unless a valid standalone snapshot file already
-    // exists on disk; if a standalone file exists but is corrupt, repair it from the inline copy
-    // before rewriting the index to summary-only lines.
+    // exists on disk; if a standalone file is corrupt or unreadable, repair it or keep the inline
+    // snapshot in the index so appending newer history never stalls or drops legacy snapshots.
+    const indexLines: string[] = [];
     for (const record of trimmed) {
-      if (!record.inlineSnapshot) continue;
+      if (!record.inlineSnapshot) {
+        indexLines.push(JSON.stringify(record.summary));
+        continue;
+      }
       const standaloneFile = this.memorySnapshotFile(roomId, record.summary.version);
       let standaloneValid = false;
-      const rawStandalone = await readText(standaloneFile);
-      if (rawStandalone !== null) {
-        try {
+      try {
+        const rawStandalone = await readText(standaloneFile);
+        if (rawStandalone !== null) {
           groupMemorySnapshotSchema.parse(JSON.parse(rawStandalone));
           standaloneValid = true;
-        } catch (error) {
-          this.diagnose?.(`${standaloneFile}: ${String(error)}`);
         }
+      } catch (error) {
+        this.diagnose?.(`${standaloneFile}: ${String(error)}`);
       }
-      if (standaloneValid) continue;
-      await atomicWrite(standaloneFile, `${JSON.stringify(record.inlineSnapshot)}\n`);
+      if (standaloneValid) {
+        indexLines.push(JSON.stringify(record.summary));
+        continue;
+      }
+      try {
+        await atomicWrite(standaloneFile, `${JSON.stringify(record.inlineSnapshot)}\n`);
+        indexLines.push(JSON.stringify(record.summary));
+      } catch (error) {
+        this.diagnose?.(`${standaloneFile}: ${String(error)}`);
+        indexLines.push(JSON.stringify({ ...record.summary, snapshot: record.inlineSnapshot }));
+      }
     }
 
-    const text = `${trimmed.map((item) => JSON.stringify(item.summary)).join("\n")}\n`;
+    const text = `${indexLines.join("\n")}\n`;
     await atomicWrite(historyFile, text);
 
     if (evicted.length > 0) {

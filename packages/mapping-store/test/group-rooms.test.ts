@@ -557,10 +557,14 @@ describe("MappingStore Group Rooms", () => {
       snapshot: { notes: "legacy-notes-v1", itemsState: v1State },
     };
     await writeFile(legacyHistoryFile, `${JSON.stringify(legacyEntry)}\n`, "utf8");
-    // Pre-create a corrupt standalone v1.json so migration must validate and repair it from inline.
+    // Pre-create a corrupt standalone v1.json: reading v1 before migration must fall back to the
+    // inline snapshot, and subsequent append must validate and repair v1.json from inline.
     const legacySnapshotsDir = groupFile(`${legacyRoom.roomId}.memory-snapshots`);
     await mkdir(legacySnapshotsDir, { recursive: true });
     await writeFile(path.join(legacySnapshotsDir, "v1.json"), "{corrupt-v1", "utf8");
+    await expect(store.readGroupMemoryHistorySnapshot(legacyRoom.roomId, 1)).resolves.toEqual(
+      legacyEntry.snapshot,
+    );
     await store.appendGroupMemoryHistory(legacyRoom.roomId, {
       version: 2,
       action: "update_notes",
@@ -577,6 +581,30 @@ describe("MappingStore Group Rooms", () => {
       notes: "migrated-notes-v2",
       itemsState: v2State,
     });
+
+    // If a standalone path for a legacy inline snapshot is unreadable (e.g. EISDIR), appending a
+    // newer snapshot must retain the inline copy in the index and succeed without stalling.
+    const unreadableRoom = await store.saveGroupRoom(sampleRoom({ title: "Unreadable Snap Room" }));
+    const unreadableHistoryFile = groupFile(`${unreadableRoom.roomId}.memory-history.jsonl`);
+    const unreadableSnapsDir = groupFile(`${unreadableRoom.roomId}.memory-snapshots`);
+    await mkdir(path.join(unreadableSnapsDir, "v1.json"), { recursive: true });
+    await writeFile(unreadableHistoryFile, `${JSON.stringify(legacyEntry)}\n`, "utf8");
+    await store.appendGroupMemoryHistory(unreadableRoom.roomId, {
+      version: 2,
+      action: "update_notes",
+      summary: "v2 succeeds despite unreadable v1.json",
+      actorType: "user",
+      createdAt: timestamp,
+      snapshot: { notes: "v2-notes", itemsState: v2State },
+    });
+    await expect(store.readGroupMemoryHistorySnapshot(unreadableRoom.roomId, 1)).resolves.toEqual(
+      legacyEntry.snapshot,
+    );
+    await expect(store.readGroupMemoryHistorySnapshot(unreadableRoom.roomId, 2)).resolves.toEqual({
+      notes: "v2-notes",
+      itemsState: v2State,
+    });
+    expect(await store.deleteGroupRoom(unreadableRoom.roomId)).toBe(true);
 
     // Deleting the room prunes all companion artifacts.
     expect(await store.deleteGroupRoom(legacyRoom.roomId)).toBe(true);

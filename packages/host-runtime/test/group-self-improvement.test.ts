@@ -1006,6 +1006,47 @@ it("enforces CLI scoping and human-only two-step diff confirmation when promotin
     ]);
     expect(htmlCommentPlan.code, htmlCommentPlan.error).toBe(0);
 
+    // Inline code containing `<!--` must not open an HTML comment and hide subsequent headings,
+    // while an actual unclosed HTML comment at EOF must be rejected so promoted items stay visible.
+    await writeFile(
+      path.join(workspaceDir, "INLINE_COMMENT_CODE.md"),
+      "# Doc\n\nUse `<!--` to open a comment.\n\n## Group Learnings\n\n- Existing entry\n",
+    );
+    const inlineCodeCommentPlan = await cli(environment, [
+      "group",
+      "memory",
+      "promote-plan",
+      roomId,
+      "COR-001",
+      "--target",
+      "project_doc",
+      "--doc",
+      "INLINE_COMMENT_CODE.md",
+    ]);
+    expect(inlineCodeCommentPlan.code, inlineCodeCommentPlan.error).toBe(0);
+    const inlineCodePlanParsed = groupsMemoryPromotePlanResultSchema.parse(
+      JSON.parse(inlineCodeCommentPlan.output),
+    );
+    expect(inlineCodePlanParsed.diff).not.toContain("+## Group Learnings");
+
+    await writeFile(
+      path.join(workspaceDir, "UNCLOSED_COMMENT.md"),
+      "# Doc\n\n<!-- unclosed comment at EOF\n",
+    );
+    const unclosedCommentPlan = await cli(environment, [
+      "group",
+      "memory",
+      "promote-plan",
+      roomId,
+      "COR-001",
+      "--target",
+      "project_doc",
+      "--doc",
+      "UNCLOSED_COMMENT.md",
+    ]);
+    expect(unclosedCommentPlan.code).not.toBe(0);
+    expect(unclosedCommentPlan.error).toContain("unclosed HTML comment");
+
     // 4. Stale confirmation hash is rejected with CONFLICT if the target file changed since preview.
     // Also verify CRLF preservation, 0600 mode preservation, and ignoring headings inside fenced code blocks.
     const lessonsPath = path.join(workspaceDir, "LESSONS.md");
@@ -1516,6 +1557,33 @@ it("protects memory integrity across long member names, supersede cycles, corrup
     );
     expect(readAfterNewerCommit.content).toBe("# Post-rollback newer note\n");
     expect(readAfterNewerCommit.memoryVersion).toBe(recoveredFromCorrupt.memoryVersion + 1);
+    expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).toBeNull();
+
+    // If saveRoom fails after rollback intent is persisted, caller receives an explicit
+    // pending-rollback error (distinct from "restored old state") and the next access finishes it.
+    const originalSaveForPending = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    const versionBeforePendingRollback = (await fixture.mappingStore.getGroupRoom(roomId))!
+      .memoryVersion;
+    let failRollbackSaveOnce = true;
+    fixture.mappingStore.saveGroupRoom = async (room) => {
+      if (failRollbackSaveOnce) {
+        failRollbackSaveOnce = false;
+        throw new Error("simulated saveRoom crash during rollback");
+      }
+      return originalSaveForPending(room);
+    };
+    try {
+      await expect(call(GROUPS_MEMORY_ROLLBACK_METHOD, { roomId, steps: 1 })).rejects.toThrow(
+        /rollback remains pending/iu,
+      );
+    } finally {
+      fixture.mappingStore.saveGroupRoom = originalSaveForPending;
+    }
+    expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).not.toBeNull();
+    const afterPendingReplay = groupsReadMemoryResultSchema.parse(
+      await call(GROUPS_READ_MEMORY_METHOD, { roomId }),
+    );
+    expect(afterPendingReplay.memoryVersion).toBe(versionBeforePendingRollback + 1);
     expect(await fixture.mappingStore.readGroupMemoryRollbackIntent(roomId)).toBeNull();
 
     // Unreconciled disk write to .memory-items.json advances version before expectedVersion check on updateNotes.

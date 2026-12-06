@@ -247,7 +247,6 @@ export function memberActor(member: GroupMember | undefined): GroupMemoryActor {
  */
 export class GroupMemoryController {
   readonly #pendingAppliedPromotions = new Map<string, PendingAppliedPromotion>();
-  readonly #abortedRollbackIntentKeys = new Set<string>();
 
   constructor(private readonly deps: GroupMemoryControllerDeps) {}
 
@@ -283,16 +282,6 @@ export class GroupMemoryController {
     for (const key of this.#pendingAppliedPromotions.keys()) {
       if (key.startsWith(prefix)) this.#pendingAppliedPromotions.delete(key);
     }
-    for (const key of this.#abortedRollbackIntentKeys) {
-      if (key.startsWith(prefix)) this.#abortedRollbackIntentKeys.delete(key);
-    }
-  }
-
-  #rollbackIntentKey(
-    roomId: string,
-    intent: Pick<GroupMemoryRollbackIntent, "targetVersion" | "createdAt">,
-  ): string {
-    return `${roomId}:${intent.targetVersion}:${intent.createdAt}`;
   }
 
   async #completePendingRollbackIntentLocked(room: GroupRoom): Promise<GroupRoom> {
@@ -306,18 +295,11 @@ export class GroupMemoryController {
     const intent = await this.deps.store.readGroupMemoryRollbackIntent(room.roomId);
     if (!intent) return room;
 
-    const intentKey = this.#rollbackIntentKey(room.roomId, intent);
-    // If this intent was already committed (room reached or passed targetVersion) or explicitly
-    // aborted after compensation, NEVER replay its older payload over newer committed state—only
-    // clean up the stale intent file.
-    if (
-      room.memoryVersion >= intent.targetVersion ||
-      intent.aborted === true ||
-      this.#abortedRollbackIntentKeys.has(intentKey)
-    ) {
+    // If this intent was already committed (room reached or passed targetVersion), NEVER replay
+    // its older payload over newer committed state—only clean up the stale intent file.
+    if (room.memoryVersion >= intent.targetVersion) {
       try {
         await this.deps.store.writeGroupMemoryRollbackIntent(room.roomId, null);
-        this.#abortedRollbackIntentKeys.delete(intentKey);
       } catch (error) {
         this.deps.diagnose(error);
       }
@@ -1385,39 +1367,31 @@ export class GroupMemoryController {
       else reconciled.memoryNextSequence = previousNextSequence;
       if (previousConsolidated === undefined) delete reconciled.lastConsolidatedSeq;
       else reconciled.lastConsolidatedSeq = previousConsolidated;
+      // When rollback intent persistence is enabled, the persisted intent is an authoritative
+      // roll-forward WAL: never undo-write old files while leaving an unremovable intent behind
+      // (which would silently flip back to the rollback on restart). Instead, report the pending
+      // outcome explicitly so the caller knows the next memory access will finish v<nextVersion>.
+      if (hasRollbackIntentSupport) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new DelegationControlError(
+          "INTERNAL_ERROR",
+          `Rollback intent for v${nextVersion} was recorded, but committing it failed (${detail}). The rollback remains pending and will finish automatically on the next memory operation.`,
+          {
+            rollbackPending: true,
+            targetVersion: nextVersion,
+            restoredFromVersion: targetSummary.version,
+          },
+        );
+      }
       if (!itemsCorrupt) {
-        let restoredBoth = true;
         await this.deps.store.writeGroupMemory(reconciled.roomId, previousNotes).catch((err) => {
-          restoredBoth = false;
           this.deps.diagnose(err);
         });
         await this.deps.store
           .writeGroupMemoryItems(reconciled.roomId, previousItemsState)
           .catch((err) => {
-            restoredBoth = false;
             this.deps.diagnose(err);
           });
-        if (restoredBoth && hasRollbackIntentSupport) {
-          const cleared = await this.deps.store.writeGroupMemoryRollbackIntent!(
-            reconciled.roomId,
-            null,
-          ).then(
-            () => true,
-            (err) => {
-              this.deps.diagnose(err);
-              return false;
-            },
-          );
-          if (!cleared) {
-            this.#abortedRollbackIntentKeys.add(
-              this.#rollbackIntentKey(reconciled.roomId, rollbackIntent),
-            );
-            await this.deps.store.writeGroupMemoryRollbackIntent!(reconciled.roomId, {
-              ...rollbackIntent,
-              aborted: true,
-            }).catch((err) => this.deps.diagnose(err));
-          }
-        }
       }
       throw error;
     }

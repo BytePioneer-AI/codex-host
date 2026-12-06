@@ -245,9 +245,47 @@ interface MarkdownHeadingLine {
 interface MarkdownFenceScan {
   readonly headings: MarkdownHeadingLine[];
   readonly endsInsideFence: boolean;
+  readonly endsInsideHtmlComment: boolean;
 }
 
-/** Finds real Markdown ATX headings outside CommonMark fenced code blocks and HTML comments, and reports unclosed EOF fences. */
+/** Replaces CommonMark inline code spans with spaces so literal `<!--` inside backticks is ignored. */
+function maskInlineCodeSpans(line: string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "`") {
+      let tickLen = 1;
+      while (i + tickLen < line.length && line[i + tickLen] === "`") tickLen++;
+      const delim = "`".repeat(tickLen);
+      let search = i + tickLen;
+      let closeIdx = -1;
+      while (search < line.length) {
+        const idx = line.indexOf(delim, search);
+        if (idx === -1) break;
+        const prevIsTick = idx > 0 && line[idx - 1] === "`";
+        const nextIsTick = idx + tickLen < line.length && line[idx + tickLen] === "`";
+        if (!prevIsTick && !nextIsTick) {
+          closeIdx = idx;
+          break;
+        }
+        search = idx + 1;
+      }
+      if (closeIdx !== -1) {
+        out += " ".repeat(closeIdx + tickLen - i);
+        i = closeIdx + tickLen;
+        continue;
+      }
+      out += delim;
+      i += tickLen;
+      continue;
+    }
+    out += line[i]!;
+    i++;
+  }
+  return out;
+}
+
+/** Finds real Markdown ATX headings outside CommonMark fenced code blocks and HTML comments, and reports unclosed EOF fences/comments. */
 function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan {
   const headings: MarkdownHeadingLine[] = [];
   let fence: { char: "`" | "~"; length: number } | undefined;
@@ -294,13 +332,14 @@ function scanMarkdownOutsideFences(lines: readonly string[]): MarkdownFenceScan 
         normalized: trimmed.toLowerCase(),
       });
     } else {
-      const commentStart = rawLine.indexOf("<!--");
-      if (commentStart !== -1 && rawLine.indexOf("-->", commentStart + 4) === -1) {
+      const unmasked = maskInlineCodeSpans(rawLine);
+      const commentStart = unmasked.lastIndexOf("<!--");
+      if (commentStart !== -1 && unmasked.indexOf("-->", commentStart + 4) === -1) {
         inHtmlComment = true;
       }
     }
   }
-  return { headings, endsInsideFence: fence !== undefined };
+  return { headings, endsInsideFence: fence !== undefined, endsInsideHtmlComment: inHtmlComment };
 }
 
 function insertBlockUnderSection(
@@ -322,12 +361,17 @@ function insertBlockUnderSection(
 
   const normalizedHeading = heading.trim().toLowerCase();
   const headingLevel = /^(#+)/u.exec(heading.trim())?.[1]?.length ?? 2;
-  const { headings, endsInsideFence } = scanMarkdownOutsideFences(lines);
+  const { headings, endsInsideFence, endsInsideHtmlComment } = scanMarkdownOutsideFences(lines);
   const target = headings.find((entry) => entry.normalized === normalizedHeading);
   if (!target) {
     if (endsInsideFence) {
       throw invalid(
         "Target Markdown document ends inside an unclosed fenced code block; close the fence before promoting into it.",
+      );
+    }
+    if (endsInsideHtmlComment) {
+      throw invalid(
+        "Target Markdown document ends inside an unclosed HTML comment; close the comment before promoting into it.",
       );
     }
     return `${trimmed}${eol}${eol}${heading}${eol}${eol}${blockLines.join(eol)}${eol}`;
@@ -343,6 +387,11 @@ function insertBlockUnderSection(
   if (insertAt === lines.length && endsInsideFence) {
     throw invalid(
       "Target Markdown section ends inside an unclosed fenced code block; close the fence before promoting into it.",
+    );
+  }
+  if (insertAt === lines.length && endsInsideHtmlComment) {
+    throw invalid(
+      "Target Markdown section ends inside an unclosed HTML comment; close the comment before promoting into it.",
     );
   }
   while (insertAt > target.index + 1 && lines[insertAt - 1]?.trim() === "") {

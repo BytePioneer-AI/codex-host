@@ -56,6 +56,7 @@ export interface PeerEndpointOptions {
   attachments?: boolean;
   workspaceFiles?: boolean;
   officePreview?: boolean;
+  terminals?: boolean;
   delegation?: boolean;
   peerPairing?: boolean;
   extensionUpdateTracking?: boolean;
@@ -84,6 +85,7 @@ export async function peerEndpoint(
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
+      ...(options?.terminals ? { terminals: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
       ...(options?.peerPairing ? { peerPairing: 1, sshPeerPairing: 1 } : {}),
       ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),

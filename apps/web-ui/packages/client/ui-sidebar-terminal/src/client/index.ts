@@ -167,7 +167,7 @@ export function apply(ctx: Context): void {
               hooks: { shortcuts: ctx.shortcuts.catalog },
               loadShells: (signal) => ctx.webTerminals.launchShells(sessionId, signal),
               selectShell: (path) => {
-                ctx.webTerminals.selectShell(path);
+                ctx.webTerminals.selectShell(path, sessionId);
               },
             }),
           },

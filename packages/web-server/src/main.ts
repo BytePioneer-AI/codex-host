@@ -73,6 +73,12 @@ import {
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { isLocalConnection, RequestTrust } from "./request-trust.ts";
+import {
+  attachPeerTerminalsMux,
+  parsePeerWorkspaceTerminalScope,
+  servePeerTerminalsRpc,
+} from "./peer-terminals-http.ts";
+import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -398,11 +404,31 @@ const sessions = new ChSessions(
   (path, action) => openWorkspaceFile(launcher, path, action),
   sharedWorkspaceSearchCache,
 );
+const resolveLocalTerminalWorkspaceRoot = (scopeId: string): string | undefined => {
+  const peerWorkspace = parsePeerWorkspaceTerminalScope(scopeId);
+  if (peerWorkspace !== undefined) {
+    const match = workspaces
+      .list()
+      .find((w) => !w.remote && w.workspaceId === peerWorkspace.workspaceId);
+    return match?.path;
+  }
+  return sessions.terminalWorkspaceRoot(scopeId);
+};
+const ensureLocalTerminalWorkspaceRoot = async (
+  scopeId: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> => {
+  const existing = resolveLocalTerminalWorkspaceRoot(scopeId);
+  if (existing !== undefined) return existing;
+  if (parsePeerWorkspaceTerminalScope(scopeId) !== undefined) return undefined;
+  await sessions.ensureLocalWorkspaceRoot(scopeId, signal);
+  return sessions.terminalWorkspaceRoot(scopeId);
+};
 // The right Sidebar's DSH backend runs in this process; a failure disables the
 // panel without taking Web down.
 const dsh = await DshWebServices.open({
   workspaceRoot: resolve(values.workspace as string),
-  threadWorkspace: (id) => sessions.terminalWorkspaceRoot(id),
+  threadWorkspace: resolveLocalTerminalWorkspaceRoot,
   fileWorkspace: (id) => sessions.fileWorkspaceRoot(id),
   ensureFileWorkspace: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   ...(RELEASE_WEB
@@ -648,14 +674,17 @@ peerManager.onChange = (hostId) => {
 };
 peerManager.onPeerRemoved = (hostId) => {
   workspaces.removeRemoteHostOrder(hostId);
+  remoteTerminals.dropPeer(hostId);
 };
 remoteSessions.install(rpc, streams);
 const remoteWorkspaceFiles = new RemotePeerWorkspaceFiles(remoteSessions);
+const remoteTerminals = new RemotePeerTerminals(remoteSessions);
 sessions.setRemoteFileSearch((sessionId, query, signal) =>
   remoteWorkspaceFiles.searchFiles(sessionId, query, signal),
 );
 streams.setFallback((endpoint, args, sink) => {
   if (remoteWorkspaceFiles.handleStream(endpoint, args, sink)) return true;
+  if (remoteTerminals.handleStream(endpoint, args, sink)) return true;
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
@@ -931,9 +960,20 @@ const server = createWebServer((request, response) => {
       };
       const peerAttachmentsAvailable = Boolean(files && images);
       const peerWorkspaceFilesAvailable = Boolean(dsh);
+      const peerTerminalsAvailable =
+        Boolean(dsh) && process.env.CODEXHOST_DISABLE_PEER_TERMINALS !== "1";
       const peerDelegationAvailable =
         process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
         chHost.realtime?.peerDelegationSupported?.() === true;
+      if (peerRoute === "terminals/rpc") {
+        await servePeerTerminalsRpc(request, response, {
+          enabled: peerTerminalsAvailable,
+          ...(dsh ? { dsh } : {}),
+          resolveTerminalWorkspaceRoot: (scopeId, signal) =>
+            ensureLocalTerminalWorkspaceRoot(scopeId, signal),
+        });
+        return;
+      }
       if (peerRoute === "delegation") {
         await servePeerDelegation(request, response, {
           enabled: peerDelegationAvailable,
@@ -995,6 +1035,7 @@ const server = createWebServer((request, response) => {
             attachments: peerAttachmentsAvailable,
             workspaceFiles: peerWorkspaceFilesAvailable,
             officePreview: peerWorkspaceFilesAvailable,
+            terminals: peerTerminalsAvailable,
             delegation: peerDelegationAvailable,
             peerPairing: peerPairingEnabled(),
             extensionUpdateTracking: true,
@@ -1087,6 +1128,7 @@ const server = createWebServer((request, response) => {
       const body = await readBody(request, response);
       if (body === undefined) return;
       if (await remoteWorkspaceFiles.handleApiRequest(request, body, response)) return;
+      if (await remoteTerminals.handleApiRequest(request, body, response)) return;
       if (dsh && (await dsh.handleApiRequest(request, body, response))) return;
       let listTiming: SessionListTiming | undefined;
       let listOk = false;
@@ -1311,6 +1353,22 @@ server.on("upgrade", (request, socket, head) => {
     wss.handleUpgrade(request, socket, head, (ws) =>
       streams.attach(ws, trust.relaySockets.has(request.socket), upgradeLocal),
     );
+  } else if (path === "/api/peer/v1/terminals/mux") {
+    const peerTerminalsEnabled =
+      Boolean(dsh) && process.env.CODEXHOST_DISABLE_PEER_TERMINALS !== "1";
+    if (!peerTerminalsEnabled || !dsh) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) =>
+      attachPeerTerminalsMux(ws, {
+        enabled: true,
+        dsh,
+        resolveTerminalWorkspaceRoot: (scopeId, signal) =>
+          ensureLocalTerminalWorkspaceRoot(scopeId, signal),
+      }),
+    );
   } else {
     void (pluginRuntime?.upgrade(request, socket, head) ?? Promise.resolve(false))
       .then((handled) => {
@@ -1415,6 +1473,7 @@ function shutdown(exitCode = 0): Promise<void> {
       pushNotifications?.close();
       await sessions.close();
       sharedWorkspaceSearchCache.close();
+      remoteTerminals.close();
       remoteSessions.close();
       await preferences?.close();
       groups.close();

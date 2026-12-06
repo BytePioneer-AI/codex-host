@@ -263,7 +263,9 @@ export function AppFrame({
     : layoutInfo.sidebar === 0
       ? SIDEBAR_DEFAULT
       : layoutInfo.sidebar;
-  const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO;
+  const rightbarPreference =
+    layoutInfo.rightbar ??
+    (layoutInfo.rightbarDefault === "min" ? RIGHTBAR_MIN : viewport * RIGHTBAR_DEFAULT_RATIO);
   // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
   // the Windows caption row; neither platform keeps an icon rail.
   const darwin = document.documentElement.dataset.platform === "darwin";

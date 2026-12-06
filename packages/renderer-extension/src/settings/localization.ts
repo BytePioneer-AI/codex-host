@@ -59,7 +59,6 @@ export interface RendererSettingsMessages {
   readonly desktopShellFailed: string;
   readonly loadedSessions: {
     title: string;
-    description: string;
     columns: readonly string[];
     empty: string;
     failed: string;
@@ -386,8 +385,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   desktopShellFailed: "The CodexHost window could not be opened",
   loadedSessions: {
     title: "Loaded sessions",
-    description:
-      "Local external Harnesses and shared-Host Codex sessions. Refreshes every 10 seconds without waking sessions or resetting activity. Released sessions disappear from this list.",
     columns: ["Session", "Harness", "State", "Since last activity", "Release constraint"],
     empty: "No loaded sessions.",
     failed: "Could not load session status.",
@@ -782,8 +779,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   desktopShellFailed: "CodexHost 窗口打开失败",
   loadedSessions: {
     title: "已加载会话",
-    description:
-      "显示本地外部 Harness 及共享 Host 上的原生 Codex 会话。每 10 秒刷新，不唤醒会话、不重置活动时间。释放后的会话从列表移除。",
     columns: ["会话", "Harness", "状态", "距最后活动", "暂不能释放的原因"],
     empty: "暂无已加载会话。",
     failed: "无法加载会话状态。",

@@ -44,6 +44,11 @@ export interface WorktreeTargetResolutionOptions {
   isWritable?: ((dir: string) => Promise<boolean>) | undefined;
 }
 
+export interface WorktreeGuardOptions {
+  /** Optional `stat` override for deterministic cross-volume guard tests. */
+  statDir?: ((dir: string) => Promise<VolumeStatInfo | undefined>) | undefined;
+}
+
 type StatDirFn = (dir: string) => Promise<VolumeStatInfo | undefined>;
 
 async function defaultStatDir(dir: string): Promise<VolumeStatInfo | undefined> {
@@ -226,7 +231,7 @@ async function isSharedTempDirectory(
   return false;
 }
 
-async function probeWindowsDirectoryWrite(dir: string): Promise<boolean> {
+export async function probeDirectoryWrite(dir: string): Promise<boolean> {
   const probe = path.join(dir, `.codexhost-probe-${randomBytes(6).toString("hex")}`);
   try {
     await mkdir(probe);
@@ -256,7 +261,7 @@ async function isCandidatePathWritable(
         return false;
       }
       if (options?.verifyWrite && (options.platform ?? process.platform) === "win32") {
-        return probeWindowsDirectoryWrite(current);
+        return probeDirectoryWrite(current);
       }
       return true;
     }
@@ -343,6 +348,8 @@ export async function delegationWorktreeTarget(
   }
 
   for (const candidate of candidates) {
+    const realParentKey = normalizePathKey(await resolveRealPathBestEffort(candidate.parent));
+    if (isSameOrWithin(realParentKey, mainKey)) continue;
     if (await isCandidatePathWritable(candidate.parent, options)) {
       return candidate;
     }
@@ -369,7 +376,8 @@ function pathSegments(resolvedPath: string): string[] {
   const root = path.parse(resolvedPath).root;
   const remainder = resolvedPath.slice(root.length);
   if (!remainder) return [];
-  return remainder.split(/[\\/]+/u).filter(Boolean);
+  const separator = process.platform === "win32" ? /[\\/]+/u : /\/+/u;
+  return remainder.split(separator).filter(Boolean);
 }
 
 function isWorktreesNamedSegment(segment: string): boolean {
@@ -430,11 +438,68 @@ function isWithinConventionalManagedPool(resolvedPath: string): boolean {
   return false;
 }
 
-async function isVolumeRootManagedParent(resolvedPath: string): Promise<boolean> {
+async function isVolumeRootManagedParent(
+  resolvedPath: string,
+  statDir: StatDirFn = defaultStatDir,
+): Promise<boolean> {
   if (path.basename(resolvedPath).toLowerCase() !== VOLUME_MANAGED_DIR_NAME) return false;
   const parent = path.dirname(resolvedPath);
   if (parent === resolvedPath) return false;
-  return isVolumeMountRoot(parent);
+  return isVolumeMountRoot(parent, statDir);
+}
+
+/**
+ * Collect configured managed roots plus auto per-volume / fallback pool roots reachable from `cwd`
+ * so symlinked volume pools (e.g. `/mnt/data/.codexhost/worktrees -> /mnt/data/pool`) protect
+ * their realpath roots and buckets as well as their lexical spellings.
+ */
+async function collectManagedPoolsForPath(
+  cwd: string,
+  environment: NodeJS.ProcessEnv,
+  statDir: StatDirFn,
+): Promise<{ poolRoots: string[]; volumeManagedParents: string[] }> {
+  const poolRoots = configuredManagedWorktreesRoots(environment);
+  const volumeManagedParents: string[] = [];
+  const seenPools = new Set(poolRoots.map((root) => normalizePathKey(root)));
+  const seenParents = new Set<string>();
+
+  const addPool = (root: string): void => {
+    const key = normalizePathKey(root);
+    if (seenPools.has(key)) return;
+    seenPools.add(key);
+    poolRoots.push(root);
+  };
+  const addVolumeParent = (dir: string): void => {
+    const key = normalizePathKey(dir);
+    if (seenParents.has(key)) return;
+    seenParents.add(key);
+    volumeManagedParents.push(dir);
+  };
+
+  const probePaths = new Set<string>([path.resolve(cwd), await resolveRealPathBestEffort(cwd)]);
+  for (const probe of probePaths) {
+    const nearest = await statNearestExisting(probe, statDir);
+    if (!nearest) continue;
+    const volumeRoot = await findVolumeMountRoot(nearest.path, statDir);
+    const volumeParent = path.join(volumeRoot, VOLUME_MANAGED_DIR_NAME);
+    addVolumeParent(volumeParent);
+    addPool(path.join(volumeParent, MANAGED_WORKTREES_DIR_NAME));
+  }
+
+  for (const probe of probePaths) {
+    let ancestor = path.dirname(probe);
+    for (let depth = 0; depth < 3; depth += 1) {
+      const fallbackPool = path.join(ancestor, FALLBACK_MANAGED_WORKTREES_DIR_NAME);
+      if (await lstat(fallbackPool).catch(() => undefined)) {
+        addPool(fallbackPool);
+      }
+      const next = path.dirname(ancestor);
+      if (next === ancestor) break;
+      ancestor = next;
+    }
+  }
+
+  return { poolRoots, volumeManagedParents };
 }
 
 /** Read a `.git` gitfile (`gitdir: <target>`) and return its resolved target path. */
@@ -492,7 +557,9 @@ async function readLinkedWorktreeInfo(dir: string): Promise<LinkedWorktreeInfo |
     }
   }
 
-  if (/[\\/]\.git[\\/]modules[\\/]/iu.test(resolvedGitDir)) return undefined;
+  const modulesPattern =
+    process.platform === "win32" ? /[\\/]\.git[\\/]modules[\\/]/iu : /\/\.git\/modules\//iu;
+  if (modulesPattern.test(resolvedGitDir)) return undefined;
   const worktreesDir = path.dirname(resolvedGitDir);
   if (path.basename(worktreesDir).toLowerCase() !== "worktrees") return undefined;
   const commonGitDir = path.dirname(worktreesDir);
@@ -573,16 +640,27 @@ async function hasExternalChildLinkedWorktree(dir: string): Promise<boolean> {
 export async function isWorktreeContainerDirectory(
   cwd: string,
   environment: NodeJS.ProcessEnv = process.env,
+  options?: WorktreeGuardOptions,
 ): Promise<boolean> {
   if (!path.isAbsolute(cwd)) return false;
+  const statDir = options?.statDir ?? defaultStatDir;
   const candidates = await pathKeyVariants(cwd);
-  const managedRootKeySets = await Promise.all(
-    configuredManagedWorktreesRoots(environment).map((root) => pathKeyVariants(root)),
+  const { poolRoots, volumeManagedParents } = await collectManagedPoolsForPath(
+    cwd,
+    environment,
+    statDir,
   );
+  const [managedRootKeySets, volumeParentKeySets] = await Promise.all([
+    Promise.all(poolRoots.map((root) => pathKeyVariants(root))),
+    Promise.all(volumeManagedParents.map((dir) => pathKeyVariants(dir))),
+  ]);
 
   for (const candidate of candidates) {
     if (isConventionalManagedPoolContainer(candidate)) return true;
-    if (await isVolumeRootManagedParent(candidate)) return true;
+    if (await isVolumeRootManagedParent(candidate, statDir)) return true;
+    for (const parentKeys of volumeParentKeySets) {
+      if (parentKeys.has(candidate)) return true;
+    }
     for (const rootKeys of managedRootKeySets) {
       for (const rootKey of rootKeys) {
         const depth = relativeDepthWithin(candidate, rootKey);
@@ -608,23 +686,34 @@ export async function isWorktreeContainerDirectory(
 export async function isProtectedAutoInitDirectory(
   cwd: string,
   environment: NodeJS.ProcessEnv = process.env,
+  options?: WorktreeGuardOptions,
 ): Promise<boolean> {
   if (!path.isAbsolute(cwd)) return true;
+  const statDir = options?.statDir ?? defaultStatDir;
   const candidates = await pathKeyVariants(cwd);
 
   for (const candidate of candidates) {
     if (path.parse(candidate).root === candidate) return true;
     if (hasWorktreesNamedSegment(candidate)) return true;
     if (isWithinConventionalManagedPool(candidate)) return true;
-    if (await isVolumeRootManagedParent(candidate)) return true;
+    if (await isVolumeRootManagedParent(candidate, statDir)) return true;
   }
 
   const dataDir = codexhostDataDirectory(environment);
   const explicitRoot = explicitWorktreesRoot(environment);
-  const managedRootKeySets = await Promise.all(
-    configuredManagedWorktreesRoots(environment).map((root) => pathKeyVariants(root)),
+  const { poolRoots, volumeManagedParents } = await collectManagedPoolsForPath(
+    cwd,
+    environment,
+    statDir,
   );
+  const [managedRootKeySets, volumeParentKeySets] = await Promise.all([
+    Promise.all(poolRoots.map((root) => pathKeyVariants(root))),
+    Promise.all(volumeManagedParents.map((dir) => pathKeyVariants(dir))),
+  ]);
   for (const candidate of candidates) {
+    for (const parentKeys of volumeParentKeySets) {
+      if (parentKeys.has(candidate)) return true;
+    }
     for (const rootKeys of managedRootKeySets) {
       for (const rootKey of rootKeys) {
         if (isSameOrWithin(candidate, rootKey)) return true;
@@ -659,6 +748,6 @@ export async function isProtectedAutoInitDirectory(
   for (const candidate of candidates) {
     if (protectedKeys.has(candidate)) return true;
   }
-  if (await isWorktreeContainerDirectory(cwd, environment)) return true;
+  if (await isWorktreeContainerDirectory(cwd, environment, options)) return true;
   return false;
 }

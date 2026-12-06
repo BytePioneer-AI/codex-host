@@ -11,8 +11,10 @@ import {
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
   normalizePathKey,
+  probeDirectoryWrite,
   type DelegationWorktreeTarget,
   type VolumeStatInfo,
+  type WorktreeGuardOptions,
   type WorktreeTargetResolutionOptions,
 } from "./delegation-worktree-paths.js";
 
@@ -24,6 +26,7 @@ export {
   managedWorktreesRoot,
   type DelegationWorktreeTarget,
   type VolumeStatInfo,
+  type WorktreeGuardOptions,
   type WorktreeTargetResolutionOptions,
 };
 
@@ -363,7 +366,11 @@ function disabledHooksPath(root: string): string {
   return path.join(root, ".git", "HEAD", "codexhost-no-hooks");
 }
 
-async function assertWritableDirectory(dir: string, label: string): Promise<void> {
+async function assertWritableDirectory(
+  dir: string,
+  label: string,
+  options?: { verifyWrite?: boolean | undefined },
+): Promise<void> {
   let info;
   try {
     info = await stat(dir);
@@ -376,6 +383,9 @@ async function assertWritableDirectory(dir: string, label: string): Promise<void
   try {
     await access(dir, fsConstants.W_OK | fsConstants.X_OK);
   } catch {
+    throw invalid(`${label} is not writable: ${dir}`);
+  }
+  if (options?.verifyWrite && !(await probeDirectoryWrite(dir))) {
     throw invalid(`${label} is not writable: ${dir}`);
   }
 }
@@ -399,12 +409,15 @@ async function preflightWorktreeTarget(parent: string, targetPath: string): Prom
       await assertWritableDirectory(
         current,
         current === parent ? "Worktrees parent directory" : "Parent directory for worktrees",
+        { verifyWrite: true },
       );
       return;
     }
     const ancestor = path.dirname(current);
     if (ancestor === current) {
-      await assertWritableDirectory(current, "Parent directory for worktrees");
+      await assertWritableDirectory(current, "Parent directory for worktrees", {
+        verifyWrite: true,
+      });
       return;
     }
     current = ancestor;
@@ -628,8 +641,9 @@ async function createWorktreeWithAutoInit(
     throw invalid(`--worktree cwd is not an existing directory: ${input.cwd}`);
   }
 
-  const realCwd = await realpath(input.cwd).catch(() => path.resolve(input.cwd));
-  if (await isWorktreeContainerDirectory(realCwd, input.environment)) {
+  const resolvedCwd = path.resolve(input.cwd);
+  const realCwd = await realpath(input.cwd).catch(() => resolvedCwd);
+  if (await isWorktreeContainerDirectory(resolvedCwd, input.environment)) {
     throw invalid(
       `Refusing to auto-initialize Git or create a nested worktree in worktree container directory: ${input.cwd}`,
     );
@@ -650,7 +664,7 @@ async function createWorktreeWithAutoInit(
       if (parseGitMaybeBool(acrossRaw) === undefined) {
         throw invalid(`Invalid GIT_DISCOVERY_ACROSS_FILESYSTEM value: ${acrossRaw}`);
       }
-      if (await isProtectedAutoInitDirectory(realCwd, input.environment)) {
+      if (await isProtectedAutoInitDirectory(resolvedCwd, input.environment)) {
         throw invalid(`Refusing to auto-initialize Git in protected directory: ${input.cwd}`);
       }
       const isBare = await git(realCwd, ["rev-parse", "--is-bare-repository"], { env }).catch(

@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -18,6 +28,7 @@ import {
   isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
+  startWithDelegationWorktree,
   type VolumeStatInfo,
 } from "../src/delegation-worktree.js";
 
@@ -236,6 +247,41 @@ describe("delegate start --worktree", () => {
     );
     expect(sibling.code).toBe(0);
     expect(path.dirname(sibling.result.worktree.path as string)).toBe(target.parent);
+
+    // Unwritable explicit override fails preflight BEFORE writing an initial commit into an unborn repo and never falls back.
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      const roExplicitRoot = path.join(temporary, "ro-explicit-worktrees");
+      const unbornRepo = path.join(temporary, "unborn-explicit");
+      await mkdir(roExplicitRoot, { recursive: true });
+      await mkdir(unbornRepo, { recursive: true });
+      await execFileAsync("git", ["-C", unbornRepo, "init", "-q"]);
+      await chmod(roExplicitRoot, 0o555);
+      try {
+        await expect(
+          startWithDelegationWorktree(
+            {
+              cwd: unbornRepo,
+              branch: "should-not-commit",
+              autoInitGit: true,
+              environment: {
+                ...worktreeEnv,
+                [CODEXHOST_WORKTREES_DIR_ENV]: roExplicitRoot,
+              },
+            },
+            async (wtCwd) => ({ cwd: wtCwd }),
+          ),
+        ).rejects.toThrow(/not writable/i);
+        const commits = (
+          await execFileAsync("git", ["-C", unbornRepo, "rev-list", "--all", "--max-count=1"])
+        ).stdout.trim();
+        expect(commits).toBe("");
+        await expect(lstat(managedWorktreesRoot(worktreeEnv))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        await chmod(roExplicitRoot, 0o755);
+      }
+    }
   });
 
   it("routes cross-volume repos to a per-volume hidden pool with parent and data-dir fallbacks, reusing container guards", async () => {
@@ -367,6 +413,87 @@ describe("delegate start --worktree", () => {
       expect(await isProtectedAutoInitDirectory(poolTarget.parent, worktreeEnv)).toBe(true);
       expect(await isProtectedAutoInitDirectory(stray, worktreeEnv)).toBe(true);
       expect(await isWorktreeContainerDirectory(poolTarget.path, worktreeEnv)).toBe(false);
+    }
+
+    // 8. Symlinked candidates pointing inside the source repo are skipped; symlinked volume pools protect their realpath roots/buckets.
+    if (process.platform !== "win32") {
+      // 8a. Symlinked `<extVol>/.codexhost/worktrees -> <extVol>/pool` must protect `<extVol>/pool` and its bucket while allowing depth-2 linked checkouts.
+      const symVol = path.join(temporary, "sym-ext-vol");
+      const symPoolReal = path.join(symVol, "pool");
+      await mkdir(path.join(symVol, ".codexhost"), { recursive: true });
+      await mkdir(symPoolReal, { recursive: true });
+      await symlink(symPoolReal, path.join(symVol, ".codexhost", "worktrees"));
+      const symVolStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
+        const info = await lstat(dir).catch(() => undefined);
+        if (!info) return undefined;
+        const onSymVol = dir === symVol || dir.startsWith(`${symVol}${path.sep}`);
+        return { dev: onSymVol ? 303n : 101n, mode: 0o040755 };
+      };
+      const symBucket = path.join(symPoolReal, "app-bucket");
+      const symCheckout = path.join(symBucket, "linked-leaf");
+      const symStray = path.join(symBucket, "stray-dir");
+      await mkdir(symBucket, { recursive: true });
+      await execFileAsync("git", [
+        "-C",
+        extRepo,
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "sym-leaf",
+        symCheckout,
+      ]);
+      await mkdir(symStray, { recursive: true });
+
+      expect(
+        await isWorktreeContainerDirectory(symPoolReal, worktreeEnv, { statDir: symVolStat }),
+      ).toBe(true);
+      expect(
+        await isWorktreeContainerDirectory(symBucket, worktreeEnv, { statDir: symVolStat }),
+      ).toBe(true);
+      expect(
+        await isProtectedAutoInitDirectory(symPoolReal, worktreeEnv, { statDir: symVolStat }),
+      ).toBe(true);
+      expect(
+        await isProtectedAutoInitDirectory(symStray, worktreeEnv, { statDir: symVolStat }),
+      ).toBe(true);
+      expect(
+        await isWorktreeContainerDirectory(symCheckout, worktreeEnv, { statDir: symVolStat }),
+      ).toBe(false);
+
+      // 8b. Symlinked volume/parent candidates pointing inside the source repo must be skipped.
+      const escapeVol = path.join(temporary, "escape-vol");
+      const escapeProjects = path.join(escapeVol, "projects");
+      const escapeRepo = path.join(escapeProjects, "app");
+      const insideRepoTarget = path.join(escapeRepo, "trapped");
+      await mkdir(insideRepoTarget, { recursive: true });
+      await symlink(insideRepoTarget, path.join(escapeVol, ".codexhost"));
+      const escapeStat = async (dir: string): Promise<VolumeStatInfo | undefined> => {
+        const info = await lstat(dir).catch(() => undefined);
+        if (!info) return undefined;
+        const onEscapeVol = dir === escapeVol || dir.startsWith(`${escapeVol}${path.sep}`);
+        return { dev: onEscapeVol ? 404n : 101n, mode: 0o040755 };
+      };
+      const skippedVol = await delegationWorktreeTarget(escapeRepo, "feat-escape", worktreeEnv, {
+        statDir: escapeStat,
+        isWritable: async () => true,
+      });
+      expect(skippedVol.root).toBe(path.join(escapeProjects, ".codexhost-worktrees"));
+
+      // If parent bucket is also symlinked inside the repo, skip it and fall back to default data dir.
+      await mkdir(skippedVol.root, { recursive: true });
+      await symlink(insideRepoTarget, skippedVol.parent);
+      const skippedBoth = await delegationWorktreeTarget(escapeRepo, "feat-escape", worktreeEnv, {
+        statDir: escapeStat,
+        isWritable: async () => true,
+      });
+      expect(skippedBoth.root).toBe(managedWorktreesRoot(worktreeEnv));
+
+      // 8c. POSIX directories with backslashes in their names must not be split as Windows separators.
+      const backslashRepo = path.join(temporary, "team\\.codexhost\\worktrees");
+      await mkdir(backslashRepo, { recursive: true });
+      expect(await isWorktreeContainerDirectory(backslashRepo, worktreeEnv)).toBe(false);
+      expect(await isProtectedAutoInitDirectory(backslashRepo, worktreeEnv)).toBe(false);
     }
   });
 

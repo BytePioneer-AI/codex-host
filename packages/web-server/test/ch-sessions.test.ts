@@ -1464,10 +1464,14 @@ it("resolves an existing unbound draft summary without native reads, then follow
     [{ id: canonical, blank: false }],
   );
   assert.deepEqual(
-    host.requests.map((req) => ({ method: req.method, threadId: req.params.threadId })),
+    host.requests.map((req) => ({
+      method: req.method,
+      threadId: req.params.threadId,
+      ...(req.params.threadIds ? { threadIds: req.params.threadIds } : {}),
+    })),
     [
       { method: "codexhost/thread/tree/read", threadId: undefined },
-      { method: "codexhost/thread/inspect", threadId: canonical },
+      { method: "codexhost/thread/ownership/list", threadId: undefined, threadIds: [canonical] },
       { method: "thread/read", threadId: canonical },
     ],
   );

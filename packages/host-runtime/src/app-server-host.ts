@@ -112,6 +112,7 @@ import {
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
+import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
 import { normalizeDesktopTitleMcp } from "./native-title-mcp.js";
@@ -262,6 +263,13 @@ import {
   type ExternalThreadLocation,
   type ExternalThreadResolution,
 } from "./external-thread-runtime.js";
+import {
+  NativeThreadIdleRelease,
+  isNativeThreadActivityMethod,
+  nativeThreadIdFromParams,
+  observeOfficialOutputForIdleRelease,
+  observeOfficialResponseForIdleRelease,
+} from "./native-thread-idle-release.js";
 import { ExternalSessionReleaseError } from "./external-thread-lifecycle.js";
 import {
   ExternalSteerError,
@@ -1206,6 +1214,7 @@ export class AppServerHost {
   #writer: OrderedWriter;
   readonly clientEvents = new ClientChannelEvents();
   readonly #client: ClientChannelHost;
+  readonly #nativeIdleRelease: NativeThreadIdleRelease | undefined;
   readonly #desktopControl: DesktopControlRequests;
   readonly hostExtensions: HostExtensionManager | undefined;
   readonly #threadRouting: DesktopThreadRouting;
@@ -1377,6 +1386,14 @@ export class AppServerHost {
               readThreadHandoff: (threadId: string) => this.#repository.getThreadHandoff(threadId),
               readThreadRoleSnapshot: (threadId: string) =>
                 this.#repository.getOfficialRoleSnapshot(threadId),
+              runThreadOperation: <T>(
+                threadId: string,
+                operation: () => Promise<T>,
+                options?: { touch?: boolean },
+              ) =>
+                this.#nativeIdleRelease
+                  ? this.#nativeIdleRelease.runOperation(threadId, operation, options)
+                  : operation(),
             },
           }
         : {}),
@@ -1441,6 +1458,7 @@ export class AppServerHost {
         this.#announcedOfficialThreadIds.clear();
         this.#treeWatch?.resetOfficial();
         this.#client.resetNativeSession();
+        this.#nativeIdleRelease?.reset();
         for (const listener of this.#nativeSettingsNotifications) listener(null);
         this.#signalActiveWorkChanged();
         // A retired process can neither answer nor resolve its server requests.
@@ -1583,6 +1601,38 @@ export class AppServerHost {
           ![...this.#pendingDesktopQuestions.values()].some((pending) => pending.thread === thread),
       },
     });
+    this.#nativeIdleRelease = this.#options.externalOnly
+      ? new NativeThreadIdleRelease({
+          queue: this.#desktopRequests,
+          isRunning: (threadId) =>
+            this.#activeOfficialTurns.has(threadId) ||
+            this.#pendingOfficialDelegationThreads.has(threadId) ||
+            [...this.#pendingOfficialTurnStarts.values()].some(
+              (pending) => pending.threadId === threadId,
+            ) ||
+            this.#officialRuntimeScope.owner.hasPendingTurnStart(threadId) ||
+            this.#officialRuntimeScope.owner.hasActiveTurn(threadId),
+          canRelease: (threadId) =>
+            !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
+            this.#client.nativeChannel().interactions(threadId).length === 0 &&
+            this.#pendingDelegationQuestions(threadId).length === 0,
+          mustStaySubscribed: (threadId) => this.#nativeThreadNeedsSubscription(threadId),
+          unsubscribe: async (threadId) => {
+            const response = await this.#officialRuntime.unsubscribeIdleThread(threadId);
+            if (isRecord(response.error)) {
+              throw new Error(
+                typeof response.error.message === "string"
+                  ? response.error.message
+                  : "Official Thread unsubscribe failed",
+              );
+            }
+          },
+          onUnsubscribed: (threadId) => {
+            this.#client.observeNativeThreadUnsubscribed(threadId);
+          },
+          diagnose: (error) => this.#diagnose(error),
+        })
+      : undefined;
     this.#delegationCoordinator = new HarnessDelegationCoordinator({
       adapters: this.#externalAdapters,
       environment: this.#options.environment ?? process.env,
@@ -1906,7 +1956,10 @@ export class AppServerHost {
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
       pluginDescriptors: () => this.#pluginDescriptors,
-      listLoadedSessions: () => this.#externalRuntime.idleRelease.list(),
+      listLoadedSessions: () => [
+        ...this.#externalRuntime.idleRelease.list(),
+        ...(this.#nativeIdleRelease?.list() ?? []),
+      ],
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
       inspectHarnessAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh),
@@ -2009,6 +2062,7 @@ export class AppServerHost {
     this.#options.sharedThreads?.close();
     this.#externalRuntime.close();
     this.#externalRuntime.idleRelease.disable();
+    this.#nativeIdleRelease?.disable();
     this.#pluginLoadAbort.abort();
     this.#externalSteering.close();
     this.#signalActiveWorkChanged();
@@ -2114,9 +2168,9 @@ export class AppServerHost {
   #applyHarnessPreferences(snapshot: HarnessPreferenceSnapshot): void {
     if (snapshot.scope !== "external" || snapshot.revision < this.#appliedPreferenceRevision)
       return;
-    this.#externalRuntime.idleRelease.configure(
-      snapshot.values.idleRelease ?? DEFAULT_IDLE_RELEASE_SETTINGS,
-    );
+    const idleRelease = snapshot.values.idleRelease ?? DEFAULT_IDLE_RELEASE_SETTINGS;
+    this.#externalRuntime.idleRelease.configure(idleRelease);
+    this.#nativeIdleRelease?.configure(idleRelease);
     this.#appliedPreferenceRevision = snapshot.revision;
   }
 
@@ -2236,6 +2290,8 @@ export class AppServerHost {
       await this.#desktopRequests.drain();
       this.#externalRuntime.idleRelease.stop();
       await this.#externalRuntime.idleRelease.drain();
+      this.#nativeIdleRelease?.stop();
+      await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
       const threads = this.#externalRuntime.values();
       await Promise.allSettled(threads.map(({ session }) => session.close()));
@@ -2500,6 +2556,10 @@ export class AppServerHost {
     return this.#client.clientSnapshot(threadId, options);
   }
 
+  followNativeThread(threadId: string): (() => void) | undefined {
+    return this.#nativeIdleRelease?.follow(threadId);
+  }
+
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }> {
     return this.#client.respondClient(input);
   }
@@ -2699,6 +2759,7 @@ export class AppServerHost {
     this.#desktopInputEnded = true;
     clearTimeout(this.#sectionReconcileTimer);
     this.#externalRuntime.idleRelease.disable();
+    this.#nativeIdleRelease?.disable();
     // Cancel loading and ephemeral cold-read waits before draining requests that may wait on them.
     this.#pluginLoadAbort.abort();
     this.#externalRuntime.close();
@@ -3408,6 +3469,9 @@ export class AppServerHost {
       this.#observeOfficialUsage(input.value, Date.now());
       await this.#observeDeletedProject(input.value);
       this.#client.observeNativeMessage(input.value);
+      if (this.#nativeIdleRelease) {
+        observeOfficialOutputForIdleRelease(this.#nativeIdleRelease, input.value);
+      }
       // Native children created through Delegation still have a native owner
       // and lifecycle. Their rendering stays on the GUI's native connection.
       await this.#observeOfficialTurnLifecycle(input.value);
@@ -3593,13 +3657,59 @@ export class AppServerHost {
     refresh = true,
     beforeSend?: () => void,
   ): Promise<JsonObject> {
-    if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
-    const options = this.#observedSessionUsage.requestOptions(method, params);
-    return this.#officialRuntime.request(
-      method,
-      options ? { ...params, ...options } : params,
-      beforeSend,
-    );
+    const run = async (): Promise<JsonObject> => {
+      if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
+      const options = this.#observedSessionUsage.requestOptions(method, params);
+      const response = await this.#officialRuntime.request(
+        method,
+        options ? { ...params, ...options } : params,
+        beforeSend,
+      );
+      if (this.#nativeIdleRelease) {
+        observeOfficialResponseForIdleRelease(
+          this.#nativeIdleRelease,
+          method,
+          params,
+          response,
+          (threadId) => this.#client.observeNativeThreadUnsubscribed(threadId),
+        );
+      }
+      return response;
+    };
+    const threadId = nativeThreadIdFromParams(params);
+    if (this.#nativeIdleRelease && threadId) {
+      return this.#nativeIdleRelease.runOperation(threadId, run, {
+        touch: isNativeThreadActivityMethod(method),
+      });
+    }
+    return run();
+  }
+
+  async #nativeThreadNeedsSubscription(threadId: string): Promise<boolean> {
+    // A new Thread has an anticipated rollout path before it has recoverable history.
+    const turns = await this.#officialRuntime.request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "notLoaded",
+    });
+    if (
+      isRecord(turns.error) &&
+      turns.error.code === -32600 &&
+      typeof turns.error.message === "string" &&
+      turns.error.message.includes("is not materialized yet")
+    )
+      return true;
+    if (!isRecord(turns.result) || !Array.isArray(turns.result.data))
+      throw new Error("Codex did not return the latest Turn");
+    const latest = turns.result.data[0];
+    if (!isRecord(latest)) return false;
+    if (latest.status === "inProgress" || latest.status === "running") return true;
+    if (nativeQueuePauseReason(latest.status) === null) return false;
+    const queue = await this.#officialRuntime.request("thread/queue/list", { threadId, limit: 1 });
+    if (!isRecord(queue.result) || !Array.isArray(queue.result.data))
+      throw new Error("Codex did not return the Thread queue");
+    return queue.result.data.length > 0;
   }
 
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
@@ -3980,17 +4090,21 @@ export class AppServerHost {
       const location = await this.#locateExternalThread(threadId);
       if (location.kind === "official") {
         const owner = this.#officialRuntimeScope.owner;
-        return await startOfficialGroupTurn({
-          threadId,
-          context,
-          imagePaths,
-          beforeSend,
-          request: (method, params, beforeSend) =>
-            this.#requestOfficial(method, params, true, beforeSend),
-          knowsThread: this.#officialRuntime.knowsThread(threadId),
-          isBusy: () =>
-            owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
-        });
+        const start = () =>
+          startOfficialGroupTurn({
+            threadId,
+            context,
+            imagePaths,
+            beforeSend,
+            request: (method, params, beforeSend) =>
+              this.#requestOfficial(method, params, true, beforeSend),
+            knowsThread: this.#officialRuntime.knowsThread(threadId),
+            isBusy: () =>
+              owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
+          });
+        return await (this.#nativeIdleRelease
+          ? this.#nativeIdleRelease.runOperation(threadId, start, { waitForUnsubscribe: true })
+          : start());
       }
       return await this.#desktopRequests.run(threadId, () =>
         this.#externalRuntime.idleRelease.runOperation(threadId, async () => {

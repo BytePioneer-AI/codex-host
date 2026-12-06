@@ -2,6 +2,7 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ChHostClient } from "./ch-host-client.ts";
 
 const DEFAULT_DEBOUNCE_MS = 100;
+const FOLLOW_RETRY_MS = 1000;
 
 export interface ChRealtimeOptions {
   /** Debounce interval for streaming followed-thread refreshes (defaults to 100ms). */
@@ -29,10 +30,16 @@ function isUrgentThreadChange(method: string): boolean {
   );
 }
 
+interface FollowedThread {
+  count: number;
+  controller: AbortController;
+  ready?: Promise<void>;
+}
+
 /** Coalesce invalidations, not tokens. Only followed Threads read bounded absolute
  * state; a change arriving during a read schedules another reconciliation. */
 export class ChRealtime {
-  private watched = new Map<string, number>();
+  private watched = new Map<string, FollowedThread>();
   private dirty = new Set<string>();
   private urgent = new Set<string>();
   private running = new Set<string>();
@@ -44,7 +51,7 @@ export class ChRealtime {
   private online = false;
   private readonly unsubscribe: () => void;
   constructor(
-    host: NonNullable<ChHostClient["realtime"]>,
+    private readonly host: NonNullable<ChHostClient["realtime"]>,
     private readonly callbacks: {
       thread: (id: string) => Promise<unknown>;
       interaction?: (id: string) => void | Promise<unknown>;
@@ -64,18 +71,46 @@ export class ChRealtime {
       DEFAULT_DEBOUNCE_MS,
       options.threadDebounceMs ?? DEFAULT_DEBOUNCE_MS,
     );
-    this.unsubscribe = host.subscribe((event) => this.receive(event));
+    this.unsubscribe = this.host.subscribe((event) => this.receive(event));
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
   }
   follow(id: string): () => void {
-    this.watched.set(id, (this.watched.get(id) ?? 0) + 1);
+    let watched = this.watched.get(id);
+    if (!watched) {
+      watched = { count: 0, controller: new AbortController() };
+      this.watched.set(id, watched);
+    }
+    watched.count++;
     return () => {
-      const count = (this.watched.get(id) ?? 1) - 1;
-      if (count) this.watched.set(id, count);
-      else this.watched.delete(id);
+      if (--watched.count === 0 && this.watched.get(id) === watched) {
+        watched.controller.abort();
+        this.watched.delete(id);
+      }
     };
+  }
+  waitForFollow(id: string): Promise<void> | undefined {
+    const watched = this.watched.get(id);
+    if (this.online && watched && this.host.followThread) {
+      if (watched.ready) return watched.ready;
+      const invalidate = () => {
+        if (this.watched.get(id) !== watched || watched.ready !== ready) return false;
+        delete watched.ready;
+        return true;
+      };
+      const ready = this.host
+        .followThread(id, watched.controller.signal, () => {
+          // A live view must not stay unregistered until some unrelated change re-reads it.
+          if (invalidate()) this.schedule(id, FOLLOW_RETRY_MS);
+        })
+        .catch((error: unknown) => {
+          invalidate();
+          throw error;
+        });
+      watched.ready = ready;
+      return ready;
+    }
   }
   private receive(event: HostClientUpdate): void {
     if (this.closed) return;
@@ -86,6 +121,7 @@ export class ChRealtime {
         for (const timer of this.timers.values()) clearTimeout(timer.handle);
         this.timers.clear();
         this.urgent.clear();
+        for (const watched of this.watched.values()) delete watched.ready;
       }
       return;
     }
@@ -108,9 +144,11 @@ export class ChRealtime {
         if (this.online && this.watched.has(event.threadId)) this.callbacks.usage(event.threadId);
         return;
       }
+      if (event.method === "thread/closed") return;
       if (event.method === "thread/archived" || event.method === "thread/unarchived")
         this.callbacks.archived?.(event.threadId, event.method === "thread/archived");
       if (event.method === "thread/deleted") {
+        this.watched.get(event.threadId)?.controller.abort();
         this.watched.delete(event.threadId);
         this.dirty.delete(event.threadId);
         this.urgent.delete(event.threadId);
@@ -201,6 +239,7 @@ export class ChRealtime {
     this.unsubscribe();
     for (const timer of this.timers.values()) clearTimeout(timer.handle);
     this.timers.clear();
+    for (const watched of this.watched.values()) watched.controller.abort();
     this.watched.clear();
     this.dirty.clear();
     this.urgent.clear();

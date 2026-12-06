@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { installRendererSidebarProjectPagination } from "../src/renderer-sidebar-project-pagination.js";
+import {
+  installRendererSidebarProjectPagination,
+  readRememberProjectSidebarPages,
+  setRememberProjectSidebarPages,
+} from "../src/renderer-sidebar-project-pagination.js";
+import { createAppearanceSettingsPage } from "../src/settings/appearance-page.js";
+import { rendererSettingsMessages } from "../src/settings/localization.js";
 
 it("restores a project's full list after reopening and respects a later choice to show fewer", async () => {
   const sidebar = document.createElement("div");
@@ -49,6 +55,7 @@ it("restores a project's full list after reopening and respects a later choice t
   header.onkeydown = toggle;
   render(false, true, 3);
   const stop = installRendererSidebarProjectPagination();
+  let unmountSettings: (() => void) | undefined;
   try {
     pageReadyAt = performance.now() + 300;
     header.click();
@@ -94,8 +101,49 @@ it("restores a project's full list after reopening and respects a later choice t
     await vi.advanceTimersByTimeAsync(1_500);
     expect(pageClicks).toBe(2);
     expect(count).toBe(1);
+
+    const settings = document.createElement("div");
+    document.body.append(settings);
+    unmountSettings = createAppearanceSettingsPage(rendererSettingsMessages("zh-CN")).mount({
+      content: settings,
+      signal: new AbortController().signal,
+      runLatest: async () => {},
+    });
+    const remember = settings.querySelector<HTMLInputElement>(
+      'input[id^="codexhost-remember-project-sidebar-pages-"]',
+    )!;
+    expect(remember.checked).toBe(true);
+    render(false, true, 3);
+    header.click();
+    header.click();
+    await Promise.resolve();
+    expect(count).toBe(1);
+    const clicksBeforeDisable = pageClicks;
+    remember.click();
+    expect(readRememberProjectSidebarPages(window)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(pageClicks).toBe(clicksBeforeDisable);
+
+    pageReadyAt = 0;
+    sidebar.querySelector("button")!.click();
+    expect(count).toBe(2);
+    header.click();
+    header.click();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(count).toBe(1);
+
+    remember.click();
+    expect(readRememberProjectSidebarPages(window)).toBe(true);
+    render(false, true, 2);
+    pageReadyAt = 0;
+    header.click();
+    header.click();
+    await vi.advanceTimersByTimeAsync(350);
+    expect(count).toBe(2);
   } finally {
+    unmountSettings?.();
     stop();
+    setRememberProjectSidebarPages(window, true);
     vi.useRealTimers();
   }
 });

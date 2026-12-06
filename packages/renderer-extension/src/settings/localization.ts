@@ -95,6 +95,8 @@ export interface RendererSettingsMessages {
   readonly idleReleaseFailed: string;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
+  readonly rememberProjectSidebarPagesTitle: string;
+  readonly rememberProjectSidebarPagesDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
   readonly showGroupChatsInSidebarDescription: string;
   readonly pageUnavailable: string;
@@ -434,6 +436,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "Sync failed, try again",
   reasoningSoftWrapTitle: "Wrap thinking text",
   reasoningSoftWrapDescription: "Wrap long lines in thinking blocks. Shell output is unaffected.",
+  rememberProjectSidebarPagesTitle: "Remember expanded project chat lists",
+  rememberProjectSidebarPagesDescription:
+    "Restore the previous list length when reopening a project. Turn off to start with the short list.",
   showGroupChatsInSidebarTitle: "Show Group Chats in sidebar",
   showGroupChatsInSidebarDescription:
     "Display the Group Chats section in the left sidebar (synced with Web).",
@@ -828,6 +833,9 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseFailed: "同步失败，请重试",
   reasoningSoftWrapTitle: "换行显示思考文本",
   reasoningSoftWrapDescription: "思考块中的长行自动换行，不影响 Shell 输出。",
+  rememberProjectSidebarPagesTitle: "记住项目会话列表的展开状态",
+  rememberProjectSidebarPagesDescription:
+    "重新展开项目时恢复上次「展开显示」的列表长度。关闭后，每次重新展开都从短列表开始。",
   showGroupChatsInSidebarTitle: "在侧边栏显示群聊",
   showGroupChatsInSidebarDescription: "在左侧会话列表中显示「群聊」分组（与 Web 端同步）。",
   pageUnavailable: "页面不可用",

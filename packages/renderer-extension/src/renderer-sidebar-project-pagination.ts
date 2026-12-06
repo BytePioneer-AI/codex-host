@@ -10,6 +10,18 @@ const SHOW_MORE_LABEL = /^(展开显示|show more|show all)$/iu;
 const NEXT_PAGE_DELAY_MS = 350;
 const restoringButtons = new WeakSet<Element>();
 
+const REMEMBER_PROJECT_PAGES_KEY = "codexhost.remember-project-sidebar-pages.v1";
+export const REMEMBER_PROJECT_PAGES_CHANGE = "codexhost:remember-project-sidebar-pages-changed";
+
+export function readRememberProjectSidebarPages(view: Window): boolean {
+  return view.localStorage.getItem(REMEMBER_PROJECT_PAGES_KEY) !== "false";
+}
+
+export function setRememberProjectSidebarPages(view: Window, enabled: boolean): void {
+  view.localStorage.setItem(REMEMBER_PROJECT_PAGES_KEY, String(enabled));
+  view.dispatchEvent(new Event(REMEMBER_PROJECT_PAGES_CHANGE));
+}
+
 export function isSidebarProjectPaginationRestore(target: Element): boolean {
   return restoringButtons.has(target);
 }
@@ -31,10 +43,12 @@ function projectRows(list: HTMLElement): ExpandedProject | undefined {
 export function installRendererSidebarProjectPagination(doc = document): () => void {
   const view = doc.defaultView;
   if (!view) return () => {};
-  const expanded = new WeakMap<Element, Map<string, ExpandedProject>>();
+  let rememberPages = readRememberProjectSidebarPages(view);
+  let expanded = new WeakMap<Element, Map<string, ExpandedProject>>();
   const pending = new Map<Element, () => void>();
 
   const onToggle = (event: Event): void => {
+    if (!rememberPages) return;
     if (event.defaultPrevented || !(event.target instanceof view.Element)) return;
     if (
       event instanceof view.KeyboardEvent &&
@@ -122,9 +136,22 @@ export function installRendererSidebarProjectPagination(doc = document): () => v
     });
   };
 
+  const syncPreference = () => {
+    rememberPages = readRememberProjectSidebarPages(view);
+    if (rememberPages) return;
+    expanded = new WeakMap();
+    for (const stop of pending.values()) stop();
+  };
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === REMEMBER_PROJECT_PAGES_KEY || event.key === null) syncPreference();
+  };
+  view.addEventListener(REMEMBER_PROJECT_PAGES_CHANGE, syncPreference);
+  view.addEventListener("storage", onStorage);
   doc.addEventListener("click", onToggle, true);
   doc.addEventListener("keydown", onToggle, true);
   return () => {
+    view.removeEventListener(REMEMBER_PROJECT_PAGES_CHANGE, syncPreference);
+    view.removeEventListener("storage", onStorage);
     doc.removeEventListener("click", onToggle, true);
     doc.removeEventListener("keydown", onToggle, true);
     for (const stop of pending.values()) stop();

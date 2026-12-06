@@ -5,6 +5,11 @@ import {
   writeRendererHarnessPreferences,
 } from "../renderer-harness-preferences.js";
 import {
+  REMEMBER_PROJECT_PAGES_CHANGE,
+  readRememberProjectSidebarPages,
+  setRememberProjectSidebarPages,
+} from "../renderer-sidebar-project-pagination.js";
+import {
   REASONING_SOFT_WRAP_CHANGE_EVENT,
   readReasoningTranscriptSoftWrap,
   setReasoningTranscriptSoftWrap,
@@ -105,6 +110,29 @@ export function createAppearanceSettingsPage(
       row.item.append(toggle);
       card.append(row.item);
 
+      const projectPagesId = preferenceId("remember-project-sidebar-pages");
+      const projectPagesRow = createPreferenceItem(document, {
+        title: messages.rememberProjectSidebarPagesTitle,
+        description: messages.rememberProjectSidebarPagesDescription,
+        controlId: projectPagesId,
+      });
+      const projectPagesToggle = createPreferenceSwitch(
+        document,
+        projectPagesId,
+        projectPagesRow.description.id,
+      );
+      const syncProjectPages = () => {
+        projectPagesToggle.checked = readRememberProjectSidebarPages(ownerWindow);
+      };
+      syncProjectPages();
+      projectPagesToggle.addEventListener("change", () => {
+        setRememberProjectSidebarPages(ownerWindow, projectPagesToggle.checked);
+      });
+      ownerWindow.addEventListener(REMEMBER_PROJECT_PAGES_CHANGE, syncProjectPages);
+      ownerWindow.addEventListener("storage", syncProjectPages);
+      projectPagesRow.item.append(projectPagesToggle);
+      card.append(projectPagesRow.item);
+
       const groupChatsId = preferenceId("show-group-chats-sidebar");
       const groupChatsRow = createPreferenceItem(document, {
         title: messages.showGroupChatsInSidebarTitle,
@@ -143,6 +171,8 @@ export function createAppearanceSettingsPage(
       );
       return () => {
         ownerWindow.removeEventListener(REASONING_SOFT_WRAP_CHANGE_EVENT, sync);
+        ownerWindow.removeEventListener(REMEMBER_PROJECT_PAGES_CHANGE, syncProjectPages);
+        ownerWindow.removeEventListener("storage", syncProjectPages);
         ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncGroupChats);
         disposeIdleRelease();
       };

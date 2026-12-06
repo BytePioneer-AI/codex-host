@@ -11,6 +11,7 @@ export const REMOTE_PEERS_METHODS = {
   reconnect: "codexhost/remote-peers/reconnect",
   test: "codexhost/remote-peers/test",
   syncMesh: "codexhost/remote-peers/syncMesh",
+  syncLinks: "codexhost/remote-peers/syncLinks",
   enableRelay: "codexhost/remote-peers/enableRelay",
   listDirs: "codexhost/remote-peers/listDirs",
   createDir: "codexhost/remote-peers/createDir",
@@ -273,6 +274,13 @@ export const remotePeerSyncLinkSchema = z
   });
 export type RemotePeerSyncLink = z.infer<typeof remotePeerSyncLinkSchema>;
 
+export const REMOTE_PEER_SYNC_LINKS_MAX_BATCH = 256;
+
+export const remotePeerSyncLinksParamsSchema = z.object({
+  links: z.array(remotePeerSyncLinkSchema).max(REMOTE_PEER_SYNC_LINKS_MAX_BATCH),
+});
+export type RemotePeerSyncLinksParams = z.infer<typeof remotePeerSyncLinksParamsSchema>;
+
 export const remotePeerSyncMeshParamsSchema = z.object({
   peerIds: z.array(remotePeerIdSchema).max(64).optional(),
   includeSelf: z.boolean().optional(),
@@ -280,7 +288,6 @@ export const remotePeerSyncMeshParamsSchema = z.object({
   selfOrigin: z.string().min(1).max(2048).optional(),
   peerOrigins: z.record(remotePeerIdSchema, z.string().min(1).max(2048)).optional(),
   peerModes: z.record(remotePeerIdSchema, remotePeerBroadcastModeSchema).optional(),
-  links: z.array(remotePeerSyncLinkSchema).max(256).optional(),
 });
 export type RemotePeerSyncMeshParams = z.infer<typeof remotePeerSyncMeshParamsSchema>;
 

@@ -852,7 +852,7 @@ export class PeerHostManager {
   }
 
   private syncMesh(
-    params: c.RemotePeerSyncMeshParams,
+    params: c.RemotePeerSyncMeshParams & { links?: readonly c.RemotePeerSyncLink[] | undefined },
     anchor?: PeerHostClient,
     signal?: AbortSignal,
   ) {
@@ -1058,6 +1058,7 @@ export class PeerHostManager {
       "remove",
       "test",
       "syncMesh",
+      "syncLinks",
       "enableRelay",
       "listSshConfigHosts",
       "testSsh",
@@ -1295,6 +1296,10 @@ export class PeerHostManager {
             undefined,
             ctx.signal,
           );
+        if (action === "syncLinks") {
+          const { links } = c.remotePeerSyncLinksParamsSchema.parse(input);
+          return this.syncMesh({ links }, undefined, ctx.signal);
+        }
         if (action === "enableRelay")
           return this.enableRelay(
             c.remotePeerEnableRelayParamsSchema.parse(input).peerId,

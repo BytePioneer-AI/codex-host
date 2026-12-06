@@ -2607,10 +2607,36 @@ it("pairs only explicitly requested links with per-link origins and validates li
   const ab = await a.add(b.connection);
   const ac = await a.add(c.connection);
 
+  // Explicit links use dedicated syncLinks RPC so legacy v0.36.0 Hubs reject instead of running full-mesh sync.
+  const nonLocalDenied = await a.rpc.dispatch(
+    methods.syncLinks,
+    { args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: "local" }] } },
+    { ...pairingAuth, local: false },
+  );
+  assert.equal(nonLocalDenied.ok, false);
+  assert.equal(nonLocalDenied.error.code, "auth/local-required");
+
+  // Simulate a legacy v0.36.0 Hub registry that only has syncMesh and not syncLinks:
+  // explicit syncLinks requests fail cleanly with gateway/not-found without pairing anything.
+  const legacyRpc = new RpcRegistry();
+  let legacySyncMeshCalls = 0;
+  legacyRpc.register(methods.syncMesh, () => {
+    legacySyncMeshCalls += 1;
+    return { results: [] };
+  });
+  const legacyRejected = await legacyRpc.dispatch(
+    methods.syncLinks,
+    { args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: "local" }] } },
+    pairingAuth,
+  );
+  assert.equal(legacyRejected.ok, false);
+  assert.equal(legacyRejected.error.code, "gateway/not-found");
+  assert.equal(legacySyncMeshCalls, 0);
+
   // Explicit links: B->A (LAN), C->A (Relay), C->B (alt origin, with duplicate), and unknown peer.
   // Notably B->C is omitted and must not be created.
   const reply = await a.rpc.dispatch(
-    methods.syncMesh,
+    methods.syncLinks,
     {
       args: {
         links: [
@@ -2652,23 +2678,38 @@ it("pairs only explicitly requested links with per-link origins and validates li
   );
 
   // Empty links list is a no-op.
-  const empty = await a.rpc.dispatch(methods.syncMesh, { args: { links: [] } }, pairingAuth);
+  const empty = await a.rpc.dispatch(methods.syncLinks, { args: { links: [] } }, pairingAuth);
   assert.ok(empty.ok);
   assert.deepEqual(remotePeerPairingReportSchema.parse(empty.value).results, []);
 
-  // Schema rejects self-links and local SSH mode.
+  // Schema rejects missing links, self-links, local SSH mode, and oversized (>256) batches.
+  const missingLinks = await a.rpc.dispatch(methods.syncLinks, { args: {} }, pairingAuth);
+  assert.equal(missingLinks.ok, false);
   const selfLink = await a.rpc.dispatch(
-    methods.syncMesh,
+    methods.syncLinks,
     { args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: ab.peer.peerId }] } },
     pairingAuth,
   );
   assert.equal(selfLink.ok, false);
   const localSsh = await a.rpc.dispatch(
-    methods.syncMesh,
+    methods.syncLinks,
     { args: { links: [{ targetPeerId: ab.peer.peerId, introducedHost: "local", mode: "ssh" }] } },
     pairingAuth,
   );
   assert.equal(localSsh.ok, false);
+  const oversized = await a.rpc.dispatch(
+    methods.syncLinks,
+    {
+      args: {
+        links: Array.from({ length: 257 }, (_, i) => ({
+          targetPeerId: `peer-${i}`,
+          introducedHost: "local",
+        })),
+      },
+    },
+    pairingAuth,
+  );
+  assert.equal(oversized.ok, false);
 });
 
 it("pairs two Hosts on add, forms a three-Host mesh, and immediately translates links with the refreshed manifests", async (t) => {

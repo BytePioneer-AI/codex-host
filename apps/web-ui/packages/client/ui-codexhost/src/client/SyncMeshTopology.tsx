@@ -117,8 +117,6 @@ export function SyncMeshTopology({
   report,
   onNodeClick,
   onCancelPlannedEdge,
-  onSelectAllConnectable,
-  onClearSelection,
   connectableCount,
   selectedCount,
   disabled,
@@ -134,8 +132,6 @@ export function SyncMeshTopology({
   report: RemotePeerPairingReport | null;
   onNodeClick: (nodeId: TopologyNodeId) => void;
   onCancelPlannedEdge: (linkKeys: readonly string[]) => void;
-  onSelectAllConnectable: () => void;
-  onClearSelection: () => void;
   connectableCount: number;
   selectedCount: number;
   disabled: boolean;
@@ -656,8 +652,6 @@ export function SyncMeshTopology({
   ]);
 
   const showResultLegend = report !== null;
-  const canSelectAll = !disabled && connectableCount > 0 && selectedCount < connectableCount;
-  const canClear = !disabled && selectedCount > 0;
 
   // Determine active focus scope for node highlighting/dimming
   const hasEdgeFocus =
@@ -710,34 +704,16 @@ export function SyncMeshTopology({
           )}
         </div>
 
-        <div className={css.syncTopologyActions}>
-          {overflowCount > 0 && (
+        {overflowCount > 0 && (
+          <div className={css.syncTopologyActions}>
             <span
               className={css.topologyOverflow}
               title={t("remotePeers.topology.overflowTooltip", { count: overflowCount })}
             >
               {`+${String(overflowCount)}`}
             </span>
-          )}
-          <button
-            type="button"
-            className={css.syncTopologyActionBtn}
-            disabled={!canSelectAll}
-            onClick={onSelectAllConnectable}
-          >
-            {connectableCount > 0
-              ? t("remotePeers.syncMesh.topo.selectAll", { count: connectableCount })
-              : t("remotePeers.syncMesh.topo.selectAllEmpty")}
-          </button>
-          <button
-            type="button"
-            className={css.syncTopologyActionBtn}
-            disabled={!canClear}
-            onClick={onClearSelection}
-          >
-            {t("remotePeers.syncMesh.topo.clear")}
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       <div

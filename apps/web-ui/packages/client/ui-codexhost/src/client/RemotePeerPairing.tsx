@@ -19,7 +19,7 @@ import {
   type RemotePeerSyncLinkMode,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { accessTokenApi, remotePeersApi } from "./api.ts";
+import { ApiError, accessTokenApi, remotePeersApi } from "./api.ts";
 import {
   BidirectionalIcon,
   CheckMarkIcon,
@@ -34,6 +34,13 @@ import {
   type RemotePeerSummaryWithSsh,
   type RemotePeerTransportKindWithSsh,
 } from "./ssh-peer-contracts.ts";
+import {
+  ADDRESS_CHANNEL_PREFIX,
+  SSH_CHANNEL_VALUE,
+  addressChannelValue,
+  resolveChannelChoicesAfterRelayEnable,
+  submitSyncLinksInBatches,
+} from "./sync-mesh-helpers.ts";
 import { topologyEdgeKey, type TopologyNodeId } from "./topology-geometry.ts";
 import css from "./RemotePeersPanel.module.css";
 
@@ -476,11 +483,23 @@ function ResultChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
   );
 }
 
-const SSH_CHANNEL_VALUE = "ssh";
-const ADDRESS_CHANNEL_PREFIX = "addr:";
-
-function addressChannelValue(origin: string): string {
-  return `${ADDRESS_CHANNEL_PREFIX}${origin}`;
+function SelectAllIcon(): ReactNode {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 8.5 5.25 11.25 10.5 5.25" />
+      <path d="M7.25 11.25 13.5 5.25" />
+    </svg>
+  );
 }
 
 interface CandidateLinkItem extends PlannedMeshLink {
@@ -747,6 +766,11 @@ export function SyncMeshModal({
 
   const isRelayBusy = enablingRelayIds.size > 0;
   const canSync = !syncing && !isRelayBusy && selectedConnectableLinks.length > 0;
+  const latestLinksStateRef = useRef({
+    candidateLinks,
+    effectiveSelectedKeys,
+  });
+  latestLinksStateRef.current = { candidateLinks, effectiveSelectedKeys };
 
   const clearStaleReport = (): void => {
     if (report !== null) {
@@ -892,15 +916,18 @@ export function SyncMeshModal({
       const nextOrigin = result.relayOrigin ?? result.peer.shareOrigins?.[0]?.origin;
       if (nextOrigin !== undefined) {
         const nextValue = addressChannelValue(nextOrigin);
-        setLinkChannelChoices((current) => {
-          const next = new Map(current);
-          for (const link of candidateLinks) {
-            if (link.to === peer.peerId) {
-              next.set(link.key, nextValue);
-            }
-          }
-          return next;
-        });
+        const { candidateLinks: latestLinks, effectiveSelectedKeys: latestSelected } =
+          latestLinksStateRef.current;
+        setLinkChannelChoices((current) =>
+          resolveChannelChoicesAfterRelayEnable({
+            currentChoices: current,
+            candidateLinks: latestLinks,
+            selectedLinkKeys: latestSelected,
+            targetPeerId: peer.peerId,
+            triggerLinkKey,
+            relayChannelValue: nextValue,
+          }),
+        );
       }
       clearStaleReport();
     } catch (cause) {
@@ -924,6 +951,8 @@ export function SyncMeshModal({
     setSyncing(true);
     setError(null);
     setPairNotice(null);
+    const progress: { report: RemotePeerPairingReport | null } = { report: null };
+    const completedKeys = new Set<string>();
     try {
       const links: RemotePeerSyncLink[] = selectedConnectableLinks.map((link) => ({
         targetPeerId: link.from,
@@ -931,7 +960,18 @@ export function SyncMeshModal({
         mode: link.mode,
         ...(link.mode === "address" && link.origin !== undefined ? { origin: link.origin } : {}),
       }));
-      const result = await remotePeersApi.syncMesh({ links });
+      const result = await submitSyncLinksInBatches(
+        links,
+        (batch) => remotePeersApi.syncLinks(batch),
+        {
+          onBatchComplete: (accumulated, completedBatch) => {
+            progress.report = accumulated;
+            for (const link of completedBatch) {
+              completedKeys.add(topologyEdgeKey(link.targetPeerId, link.introducedHost));
+            }
+          },
+        },
+      );
       setReport(result);
       setDetailsExpanded(summarizePairingReport(result).tone === "error");
       setSelectedLinkKeys(new Set());
@@ -940,7 +980,24 @@ export function SyncMeshModal({
       setPeerOverrides(new Map());
       await onSynced(result);
     } catch (cause) {
-      setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
+      if (progress.report !== null && progress.report.results.length > 0) {
+        setReport(progress.report);
+        setDetailsExpanded(true);
+        setSelectedLinkKeys((current) => {
+          const remaining = new Set<string>();
+          for (const key of current) {
+            if (!completedKeys.has(key)) remaining.add(key);
+          }
+          return remaining;
+        });
+        setPeerOverrides(new Map());
+        await onSynced(progress.report).catch(() => undefined);
+      }
+      setError(
+        cause instanceof ApiError && cause.code === "gateway/not-found"
+          ? t("remotePeers.syncMesh.unsupportedHub")
+          : t("remotePeers.actionFailed", { message: errorMessageOf(cause) }),
+      );
     } finally {
       setSyncing(false);
     }
@@ -949,6 +1006,8 @@ export function SyncMeshModal({
   const reportSummary = report !== null ? summarizePairingReport(report) : null;
   const resolvedLocalPlatform = localPlatform ?? detectFallbackHostPlatform();
   const selectedCount = selectedConnectableLinks.length;
+  const allConnectableSelected =
+    connectableLinks.length > 0 && selectedCount === connectableLinks.length;
   const focusedNodeLabel =
     focusedNodeId !== null ? (nodeNameById.get(focusedNodeId) ?? focusedNodeId) : null;
 
@@ -1008,8 +1067,6 @@ export function SyncMeshModal({
             report={report}
             onNodeClick={handleNodeClick}
             onCancelPlannedEdge={handleCancelPlannedEdge}
-            onSelectAllConnectable={handleSelectAllConnectable}
-            onClearSelection={handleClearSelection}
             connectableCount={connectableLinks.length}
             selectedCount={selectedCount}
             disabled={syncing}
@@ -1079,6 +1136,14 @@ export function SyncMeshModal({
           <div className={css.syncLinksHeader}>
             <div className={css.syncLinksHeaderLeft}>
               <span className={css.syncLinksTitle}>{t("remotePeers.syncMesh.linksTitle")}</span>
+              {candidateLinks.length > 0 && (
+                <span className={css.syncLinksCount} data-active={selectedCount > 0}>
+                  {t("remotePeers.syncMesh.linksCount", {
+                    selected: selectedCount,
+                    total: candidateLinks.length,
+                  })}
+                </span>
+              )}
               {focusedNodeLabel !== null && (
                 <button
                   type="button"
@@ -1099,12 +1164,48 @@ export function SyncMeshModal({
               )}
             </div>
             {candidateLinks.length > 0 && (
-              <span className={css.syncLinksCount}>
-                {t("remotePeers.syncMesh.linksCount", {
-                  selected: selectedCount,
-                  total: candidateLinks.length,
-                })}
-              </span>
+              <div className={css.syncLinksHeaderActions}>
+                {allConnectableSelected ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={css.syncBulkSelectBtn}
+                    data-active="true"
+                    disabled={syncing}
+                    onClick={handleClearSelection}
+                  >
+                    {t("remotePeers.syncMesh.topo.clear")}
+                  </Button>
+                ) : (
+                  <>
+                    {selectedCount > 0 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={css.syncBulkClearBtn}
+                        disabled={syncing}
+                        onClick={handleClearSelection}
+                      >
+                        {t("remotePeers.syncMesh.topo.clear")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={<SelectAllIcon />}
+                      className={css.syncBulkSelectBtn}
+                      disabled={syncing || connectableLinks.length === 0}
+                      onClick={handleSelectAllConnectable}
+                    >
+                      {connectableLinks.length > 0
+                        ? t("remotePeers.syncMesh.topo.selectAll", {
+                            count: connectableLinks.length,
+                          })
+                        : t("remotePeers.syncMesh.topo.selectAllEmpty")}
+                    </Button>
+                  </>
+                )}
+              </div>
             )}
           </div>
 

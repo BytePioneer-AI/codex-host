@@ -617,6 +617,8 @@ export const en = {
   "remotePeers.syncMesh.topo.selectAll": "Select all ({count})",
   "remotePeers.syncMesh.topo.selectAllEmpty": "Select all",
   "remotePeers.syncMesh.topo.clear": "Clear",
+  "remotePeers.syncMesh.unsupportedHub":
+    "This Host version does not support explicit link pairing. Upgrade Host or reload the page.",
   "remotePeers.syncMesh.topo.sourceSelected":
     "“{name}” selected — click another host to toggle links, or click again to cancel",
   "remotePeers.syncMesh.topo.pairToggleHint": "Click “{target}” to toggle links with “{source}”",
@@ -2273,9 +2275,11 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.syncMesh.legend.planned": "本次新增",
   "remotePeers.syncMesh.legend.ssh": "SSH 互通",
   "remotePeers.syncMesh.legend.connected": "已连通",
-  "remotePeers.syncMesh.topo.selectAll": "全选可连 ({count})",
-  "remotePeers.syncMesh.topo.selectAllEmpty": "全选可连",
-  "remotePeers.syncMesh.topo.clear": "清空",
+  "remotePeers.syncMesh.topo.selectAll": "全选 ({count})",
+  "remotePeers.syncMesh.topo.selectAllEmpty": "全选",
+  "remotePeers.syncMesh.topo.clear": "取消全选",
+  "remotePeers.syncMesh.unsupportedHub":
+    "当前 Host 版本暂不支持按连线互通，请升级 Host 或刷新页面后重试。",
   "remotePeers.syncMesh.topo.sourceSelected":
     "已选「{name}」，再点另一台主机以勾选连线，再次点击取消",
   "remotePeers.syncMesh.topo.pairToggleHint": "点击「{target}」切换与「{source}」之间的连线",

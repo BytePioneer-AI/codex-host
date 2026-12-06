@@ -161,6 +161,14 @@ export const GroupTimeline = memo(function GroupTimeline({
   const headAnchorRef = useRef<{ readonly seq: number; readonly top: number } | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
+  const tailScrollTopRef = useRef<number>(0);
+
+  const scrollToTail = useCallback((el: HTMLDivElement): void => {
+    el.scrollTop = el.scrollHeight;
+    const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
+    lastScrollTopRef.current = clampedTop;
+    tailScrollTopRef.current = clampedTop;
+  }, []);
 
   const captureHeadAnchor = useCallback((el: HTMLDivElement, seq: number): void => {
     if (seq <= 0) {
@@ -416,9 +424,9 @@ export const GroupTimeline = memo(function GroupTimeline({
   const handleImageLoad = useCallback(() => {
     const el = scrollRef.current;
     if (el && stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
+      scrollToTail(el);
     }
-  }, []);
+  }, [scrollToTail]);
 
   const memberById = useMemo(
     () => new Map(room.members.map((m) => [m.memberId, m])),
@@ -499,7 +507,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         if (pendingLiveScrollRef.current) {
           pendingLiveScrollRef.current = false;
           if (stickToBottomRef.current) {
-            el.scrollTop = el.scrollHeight;
+            scrollToTail(el);
           }
         }
         return;
@@ -527,13 +535,13 @@ export const GroupTimeline = memo(function GroupTimeline({
           el.scrollTop = Math.min(saved.scrollTop, maxTop);
         }
         lastScrollTopRef.current = el.scrollTop;
+        tailScrollTopRef.current = el.scrollTop;
         stickToBottomRef.current = false;
         syncFollowingTailAttr(false);
         groupStore.setFollowingTail(room.roomId, false);
         reportFollowingTail(false);
       } else {
-        el.scrollTop = el.scrollHeight;
-        lastScrollTopRef.current = el.scrollTop;
+        scrollToTail(el);
         stickToBottomRef.current = true;
         syncFollowingTailAttr(true);
         groupStore.setFollowingTail(room.roomId, true);
@@ -563,8 +571,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     if (prependedOlder) {
       if (stickToBottomRef.current || shouldScrollToUserTail) {
-        el.scrollTop = el.scrollHeight;
-        lastScrollTopRef.current = el.scrollTop;
+        scrollToTail(el);
         pendingUserScrollRef.current = false;
         stickToBottomRef.current = true;
         syncFollowingTailAttr(true);
@@ -593,8 +600,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       shouldScrollToUserTail ||
       (appendedNew && tailEndIndexRef.current === null && stickToBottomRef.current)
     ) {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
+      scrollToTail(el);
       pendingUserScrollRef.current = false;
       stickToBottomRef.current = true;
       syncFollowingTailAttr(true);
@@ -603,8 +609,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     } else if (pendingLiveScrollRef.current) {
       pendingLiveScrollRef.current = false;
       if (stickToBottomRef.current && tailEndIndexRef.current === null) {
-        el.scrollTop = el.scrollHeight;
-        lastScrollTopRef.current = el.scrollTop;
+        scrollToTail(el);
       }
     }
 
@@ -616,6 +621,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     visibleMessages,
     groupStore,
     reportFollowingTail,
+    scrollToTail,
     syncFollowingTailAttr,
   ]);
 
@@ -708,20 +714,26 @@ export const GroupTimeline = memo(function GroupTimeline({
   const handleScroll = useCallback((): void => {
     const el = scrollRef.current;
     if (!el) return;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (tailScrollTopRef.current > maxScrollTop) {
+      tailScrollTopRef.current = maxScrollTop;
+    }
     const prevScrollTop = lastScrollTopRef.current;
     const currentScrollTop = el.scrollTop;
-    lastScrollTopRef.current = currentScrollTop;
-    const scrolledUp = currentScrollTop < prevScrollTop - 2;
-    if (scrolledUp) {
-      pendingUserScrollRef.current = false;
-    }
-    const distanceToBottom = el.scrollHeight - currentScrollTop - el.clientHeight;
+    const distanceToBottom = maxScrollTop - currentScrollTop;
     const atBottom =
       tailEndIndexRef.current === null && distanceToBottom < FOLLOW_TAIL_THRESHOLD_PX;
+    const scrolledUpFromTail = currentScrollTop < tailScrollTopRef.current - 2;
     // Ignore programmatic scroll notifications or async content growth (e.g. Mermaid/image height)
-    // that did not move scrollTop upward away from the tail.
-    if (stickToBottomRef.current && !atBottom && !scrolledUp) {
+    // that did not move scrollTop upward relative to the tail high-water mark.
+    if (stickToBottomRef.current && !atBottom && !scrolledUpFromTail) {
       return;
+    }
+    lastScrollTopRef.current = currentScrollTop;
+    const scrolledUp =
+      currentScrollTop < prevScrollTop - 2 || (stickToBottomRef.current && scrolledUpFromTail);
+    if (scrolledUp || currentScrollTop < prevScrollTop) {
+      pendingUserScrollRef.current = false;
     }
     const followingTail = atBottom;
     if (tailHydratingRef.current) {
@@ -739,7 +751,13 @@ export const GroupTimeline = memo(function GroupTimeline({
         return;
       }
     }
+    const wasFollowingTail = stickToBottomRef.current;
     stickToBottomRef.current = followingTail;
+    if (followingTail) {
+      tailScrollTopRef.current = wasFollowingTail
+        ? Math.max(tailScrollTopRef.current, currentScrollTop)
+        : currentScrollTop;
+    }
     syncFollowingTailAttr(followingTail);
     if (hydratedRoomRef.current === room.roomId) {
       groupStore.setFollowingTail(room.roomId, followingTail);
@@ -910,6 +928,7 @@ export const GroupTimeline = memo(function GroupTimeline({
             scrollRef={scrollRef}
             stickToBottomRef={stickToBottomRef}
             pendingLiveScrollRef={pendingLiveScrollRef}
+            onScrollToTail={scrollToTail}
             t={t}
           />
         </div>

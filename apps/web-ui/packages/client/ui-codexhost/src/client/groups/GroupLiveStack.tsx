@@ -80,6 +80,7 @@ export interface GroupLiveStackProps {
   readonly scrollRef: RefObject<HTMLDivElement | null>;
   readonly stickToBottomRef: MutableRefObject<boolean>;
   readonly pendingLiveScrollRef?: MutableRefObject<boolean>;
+  readonly onScrollToTail?: ((el: HTMLDivElement) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -108,6 +109,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   scrollRef,
   stickToBottomRef,
   pendingLiveScrollRef,
+  onScrollToTail,
   t,
 }: GroupLiveStackProps): ReactNode {
   const subscribe = useCallback(
@@ -157,8 +159,19 @@ export const GroupLiveStack = memo(function GroupLiveStack({
       return;
     }
     if (pendingLiveScrollRef !== undefined) pendingLiveScrollRef.current = false;
-    el.scrollTop = el.scrollHeight;
-  }, [liveEntries.length, liveTailSignature, scrollRef, stickToBottomRef, pendingLiveScrollRef]);
+    if (onScrollToTail) {
+      onScrollToTail(el);
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [
+    liveEntries.length,
+    liveTailSignature,
+    onScrollToTail,
+    scrollRef,
+    stickToBottomRef,
+    pendingLiveScrollRef,
+  ]);
 
   // Keep tail-following readers pinned when settled live content grows asynchronously
   // (e.g. Mermaid SVG rendering or workspace images loading during grace).
@@ -171,12 +184,16 @@ export const GroupLiveStack = memo(function GroupLiveStack({
       const el = scrollRef.current;
       if (!el) return;
       if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
-        el.scrollTop = el.scrollHeight;
+        if (onScrollToTail) {
+          onScrollToTail(el);
+        } else {
+          el.scrollTop = el.scrollHeight;
+        }
       }
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasLiveEntries, scrollRef, stickToBottomRef]);
+  }, [hasLiveEntries, onScrollToTail, scrollRef, stickToBottomRef]);
 
   if (liveEntries.length === 0) return null;
 

@@ -522,4 +522,140 @@ describe("useGroupTailHydration", () => {
       host.remove();
     }
   });
+
+  it("exits tail-follow when scrolling upward by 2px per frame past the 48px threshold while still ignoring async scrollHeight growth", async () => {
+    const room: GroupRoom = {
+      roomId: "room-trackpad",
+      title: "Trackpad Room",
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      lastSeq: 10,
+      members: [
+        {
+          memberId: "m-1",
+          threadId: "thread-m-1",
+          handle: "agent",
+          displayName: "Agent",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 10,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    };
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.activeRoomId = room.roomId;
+      draft.listStatus = "ready";
+    });
+    const t = ((key: GroupsLocaleKey) =>
+      groupsEn[key] ?? String(key)) as TranslateNS<"codexhostGroups">;
+    const messages = makeMessages(10).map((m) => ({ ...m, roomId: room.roomId }));
+    const onFollowingTailChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(GroupTimeline, {
+            room,
+            messages,
+            hasMore: false,
+            loadingOlder: false,
+            harnessLabelOf: (id) => id,
+            groupStore: store,
+            onLoadEarlier: () => {},
+            onJumpThread: () => {},
+            onReply: () => {},
+            onFollowingTailChange,
+            t,
+          }),
+        );
+      });
+      expect(onFollowingTailChange).toHaveBeenCalledWith(true);
+      onFollowingTailChange.mockClear();
+
+      const scroller = host.querySelector<HTMLDivElement>("[data-group-timeline-scroll]")!;
+      let currentScrollHeight = 4000;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 500, configurable: true });
+
+      // Simulate landing at the bottom (3500 = 4000 - 500).
+      scroller.scrollTop = 3500;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+
+      // Async Mermaid/image height growth increases scrollHeight without moving scrollTop upward:
+      // must keep following tail.
+      currentScrollHeight = 4200;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(false);
+
+      // Re-pin to the new bottom (3700 = 4200 - 500), then slowly scroll upward 2px per frame
+      // (simulating a 120Hz trackpad) across the 48px threshold.
+      scroller.scrollTop = 3700;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      for (let step = 1; step <= 30; step += 1) {
+        scroller.scrollTop = 3700 - step * 2;
+        act(() => {
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+      }
+      expect(scroller.scrollTop).toBe(3640);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+
+      // Re-entering tail follow just inside the 48px threshold (47px from bottom = 3653) and then
+      // edging upward 1px per frame past the threshold must also exit tail follow reliably.
+      onFollowingTailChange.mockClear();
+      scroller.scrollTop = 3653;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      for (let step = 1; step <= 4; step += 1) {
+        scroller.scrollTop = 3653 - step;
+        act(() => {
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+      }
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).toHaveBeenCalledWith(false);
+    } finally {
+      store.dispose();
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
 });

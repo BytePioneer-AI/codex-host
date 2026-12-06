@@ -496,6 +496,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
     if (hydratedRoomRef.current !== room.roomId) {
       if (messages.length === 0) {
+        hydratedRoomRef.current = null;
         lastFirstSeqRef.current = 0;
         lastSeqRef.current = 0;
         headAnchorRef.current = null;

@@ -17,6 +17,30 @@ import { promisify } from "node:util";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const fsMockState = vi.hoisted(() => ({
+  denyMkdirUnder: undefined as string | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const nodePath = await import("node:path");
+  return {
+    ...actual,
+    mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
+      const denyRoot = fsMockState.denyMkdirUnder;
+      if (denyRoot) {
+        const target = nodePath.resolve(String(args[0]));
+        if (target === denyRoot || target.startsWith(`${denyRoot}${nodePath.sep}`)) {
+          throw Object.assign(new Error(`EACCES: permission denied, mkdir '${target}'`), {
+            code: "EACCES",
+          });
+        }
+      }
+      return actual.mkdir(...args);
+    }) as typeof actual.mkdir,
+  };
+});
+
 import { runDelegationCli } from "../src/delegation-cli.js";
 import {
   DELEGATION_RUNTIME_ENDPOINT_ENV,
@@ -105,6 +129,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  fsMockState.denyMkdirUnder = undefined;
   vi.restoreAllMocks();
   await rm(temporary, { recursive: true, force: true });
 });
@@ -281,6 +306,40 @@ describe("delegate start --worktree", () => {
       } finally {
         await chmod(roExplicitRoot, 0o755);
       }
+    }
+
+    // Even when `access(W_OK | X_OK)` succeeds (e.g. Windows ACL denial), preflight's directory write probe
+    // must reject BEFORE creating an initial commit in an unborn repo and must never fall back.
+    const aclExplicitRoot = path.join(temporary, "acl-explicit-worktrees");
+    const aclUnbornRepo = path.join(temporary, "unborn-acl-explicit");
+    await mkdir(aclExplicitRoot, { recursive: true });
+    await mkdir(aclUnbornRepo, { recursive: true });
+    await execFileAsync("git", ["-C", aclUnbornRepo, "init", "-q"]);
+    fsMockState.denyMkdirUnder = path.resolve(aclExplicitRoot);
+    try {
+      await expect(
+        startWithDelegationWorktree(
+          {
+            cwd: aclUnbornRepo,
+            branch: "should-not-commit-acl",
+            autoInitGit: true,
+            environment: {
+              ...worktreeEnv,
+              [CODEXHOST_WORKTREES_DIR_ENV]: aclExplicitRoot,
+            },
+          },
+          async (wtCwd) => ({ cwd: wtCwd }),
+        ),
+      ).rejects.toThrow(/not writable/i);
+      const commits = (
+        await execFileAsync("git", ["-C", aclUnbornRepo, "rev-list", "--all", "--max-count=1"])
+      ).stdout.trim();
+      expect(commits).toBe("");
+      await expect(lstat(managedWorktreesRoot(worktreeEnv))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      fsMockState.denyMkdirUnder = undefined;
     }
   });
 

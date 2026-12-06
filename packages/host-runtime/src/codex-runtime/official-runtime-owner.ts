@@ -30,6 +30,7 @@ export interface OfficialClientSession {
   configure(params: JsonObject): void;
   initialize(params: JsonObject): Promise<JsonObject>;
   request(method: string, params: JsonObject, beforeSend?: () => void): Promise<JsonObject>;
+  unsubscribeIdleThread(threadId: string): Promise<JsonObject>;
   knowsThread(threadId: string): boolean;
   send(value: JsonObject): Promise<void>;
   close(): void;
@@ -352,6 +353,8 @@ export class OfficialRuntimeOwner {
       initialize: (params) => this.#initialize(client, params),
       request: (method, params, beforeSend) =>
         this.#request(client, method, structuredClone(params), beforeSend),
+      unsubscribeIdleThread: (threadId) =>
+        this.#request(client, "thread/unsubscribe", { threadId }, undefined, true),
       knowsThread: (threadId) => client.threads.has(threadId),
       send: (value) => this.#send(client, structuredClone(value)),
       close: () => {
@@ -463,6 +466,7 @@ export class OfficialRuntimeOwner {
     method: string,
     params: JsonObject,
     beforeSend?: () => void,
+    waitForReply = false,
   ): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
@@ -478,7 +482,7 @@ export class OfficialRuntimeOwner {
       const snapshotOrdinal = this.#snapshotOrdinal(method, params);
       beforeSend?.();
       if (turnStart) client.pendingTurnStarts.add(turnStart);
-      response = await runtime.request(method, forwarded);
+      response = await runtime.request(method, forwarded, waitForReply);
       if (
         !this.#clients.has(client) ||
         client.runtime !== runtime ||

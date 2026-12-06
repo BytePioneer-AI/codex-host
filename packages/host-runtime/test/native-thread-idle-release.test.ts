@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClientChannel } from "@codexhost/desktop-control";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { IDLE_RELEASE_SETTINGS_METHOD, LOADED_SESSIONS_METHOD } from "@codexhost/shared-contracts";
+import {
+  GROUPS_CREATE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  IDLE_RELEASE_SETTINGS_METHOD,
+  LOADED_SESSIONS_METHOD,
+  formatGroupMemberMentionLink,
+  groupsCreateResultSchema,
+  groupsGetResultSchema,
+  groupsPostMessageResultSchema,
+} from "@codexhost/shared-contracts";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
@@ -66,59 +76,70 @@ describe("native Thread idle release", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("unsubscribes idle Threads at threshold, respects active/background guards, and ignores read-only touches", async () => {
-    const queue = new DesktopRequestQueue();
-    let running = false;
-    let releasable = true;
-    const unsubscribe = vi.fn(async () => undefined);
-    const onUnsubscribed = vi.fn();
-    const idle = new NativeThreadIdleRelease({
-      queue,
-      isRunning: () => running,
-      canRelease: () => releasable,
-      unsubscribe,
-      onUnsubscribed,
-      diagnose: vi.fn(),
-    });
-    idle.configure({ enabled: true, timeoutMinutes: 10 });
-    idle.track("native-1", "First title");
+  it.each([10, 30])(
+    "unsubscribes at the configured %i-minute threshold and respects activity guards",
+    async (timeoutMinutes) => {
+      const queue = new DesktopRequestQueue();
+      let running = false;
+      let releasable = true;
+      const unsubscribe = vi.fn(async () => undefined);
+      const onUnsubscribed = vi.fn();
+      const idle = new NativeThreadIdleRelease({
+        queue,
+        isRunning: () => running,
+        canRelease: () => releasable,
+        unsubscribe,
+        onUnsubscribed,
+        diagnose: vi.fn(),
+      });
+      idle.configure({ enabled: true, timeoutMinutes });
+      idle.track("native-1", "First title");
 
-    await vi.advanceTimersByTimeAsync(5 * MINUTE);
-    // Read-only operations must not reset the inactivity clock.
-    await idle.runOperation("native-1", async () => "read", { touch: false });
-    expect(isNativeThreadActivityMethod("thread/read")).toBe(false);
-    expect(isNativeThreadActivityMethod("thread/turns/list")).toBe(false);
-    expect(isNativeThreadActivityMethod("turn/start")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      // Read-only operations must not reset the inactivity clock.
+      await idle.runOperation("native-1", async () => "read", { touch: false });
+      expect(isNativeThreadActivityMethod("thread/read")).toBe(false);
+      expect(isNativeThreadActivityMethod("thread/turns/list")).toBe(false);
+      expect(isNativeThreadActivityMethod("turn/start")).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(4 * MINUTE);
-    expect(idle.list()[0]).toMatchObject({
-      threadId: "native-1",
-      state: "idle",
-      reason: "timeout",
-      inactiveMs: 9 * MINUTE,
-    });
-    expect(unsubscribe).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync((timeoutMinutes - 6) * MINUTE);
+      expect(idle.list()[0]).toMatchObject({
+        threadId: "native-1",
+        state: "idle",
+        reason: "timeout",
+        inactiveMs: (timeoutMinutes - 1) * MINUTE,
+      });
+      expect(unsubscribe).not.toHaveBeenCalled();
 
-    // Running Turn blocks release past threshold.
-    running = true;
-    await vi.advanceTimersByTimeAsync(2 * MINUTE);
-    expect(unsubscribe).not.toHaveBeenCalled();
-    expect(idle.list()[0]).toMatchObject({ state: "running", reason: "operation" });
-    running = false;
+      // Running Turn blocks release past threshold.
+      running = true;
+      await vi.advanceTimersByTimeAsync(2 * MINUTE);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      expect(idle.list()[0]).toMatchObject({ state: "running", reason: "operation" });
+      running = false;
 
-    // Pending interaction / background guard blocks release.
-    releasable = false;
-    await vi.advanceTimersByTimeAsync(MINUTE);
-    expect(unsubscribe).not.toHaveBeenCalled();
-    expect(idle.list()[0]).toMatchObject({ state: "busy", reason: "background" });
+      // Pending interaction / background guard blocks release.
+      releasable = false;
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      expect(idle.list()[0]).toMatchObject({ state: "busy", reason: "background" });
 
-    releasable = true;
-    await vi.advanceTimersByTimeAsync(MINUTE);
-    expect(unsubscribe).toHaveBeenCalledExactlyOnceWith("native-1");
-    expect(onUnsubscribed).toHaveBeenCalledExactlyOnceWith("native-1");
-    expect(idle.list()).toEqual([]);
-    idle.stop();
-  });
+      releasable = true;
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith("native-1");
+      expect(onUnsubscribed).toHaveBeenCalledExactlyOnceWith("native-1");
+      expect(idle.list()).toEqual([]);
+      idle.track("native-2");
+      const unfollow = idle.follow("native-2");
+      await vi.advanceTimersByTimeAsync(timeoutMinutes * MINUTE);
+      unfollow();
+      await vi.advanceTimersByTimeAsync(timeoutMinutes * MINUTE - 1);
+      expect(unsubscribe).not.toHaveBeenCalledWith("native-2");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(unsubscribe).toHaveBeenCalledWith("native-2");
+      idle.stop();
+    },
+  );
 
   it("serializes incoming NativeClientChannel operations behind an in-flight idle unsubscribe and resumes cleanly", async () => {
     const queue = new DesktopRequestQueue();
@@ -333,7 +354,7 @@ describe("native Thread idle release", () => {
     idle.stop();
   });
 
-  it("invalidates local subscription cache on unsubscribe timeout and preserves a newer track()", async () => {
+  it("invalidates the original subscription only on confirmation and preserves a newer track()", async () => {
     const queue = new DesktopRequestQueue();
     const slowUnsubA = deferred();
     const slowUnsubB = deferred();
@@ -355,23 +376,22 @@ describe("native Thread idle release", () => {
 
     await vi.advanceTimersByTimeAsync(5 * MINUTE + 1_000);
     await idle.drain();
-    expect(onUnsubscribed).toHaveBeenCalledWith("native-a");
-    expect(onUnsubscribed).toHaveBeenCalledWith("native-b");
+    expect(onUnsubscribed).not.toHaveBeenCalled();
     expect(diagnose).toHaveBeenCalled();
 
     // Thread B is re-tracked before its late unsubscribe resolves; Thread A stays idle.
     idle.track("native-b", "Re-tracked B");
     slowUnsubA.resolve();
     slowUnsubB.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
+    expect(onUnsubscribed).toHaveBeenCalledExactlyOnceWith("native-a");
     expect(idle.has("native-a")).toBe(false);
     expect(idle.has("native-b")).toBe(true);
     idle.stop();
   });
 
-  it("does not repeat a timed-out unsubscribe until it settles or the Thread is resumed", async () => {
+  it("holds incoming work behind a late unsubscribe failure while unrelated Threads stay available", async () => {
     const queue = new DesktopRequestQueue();
     const stuck = deferred();
     const unsubscribe = vi.fn(() => stuck.promise);
@@ -396,15 +416,20 @@ describe("native Thread idle release", () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
     expect(idle.list()).toMatchObject([{ threadId: "native-stuck", state: "closing" }]);
 
-    // A resume starts a new tracking state, which may be released again once idle.
-    idle.track("native-stuck");
-    expect(idle.list()).toMatchObject([{ threadId: "native-stuck", state: "idle" }]);
-    await vi.advanceTimersByTimeAsync(6 * MINUTE);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await idle.drain();
-    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    const wake = vi.fn(async () => idle.touch("native-stuck"));
+    const waiting = idle.runOperation("native-stuck", wake, { waitForUnsubscribe: true });
+    const send = vi.fn(async () => {});
+    const foreground = idle.runOperation("native-stuck", send);
+    const foregroundReply = expect(foreground).rejects.toThrow("request was not sent");
+    await idle.runOperation("other", async () => undefined);
+    expect(wake).not.toHaveBeenCalled();
+    stuck.reject(new Error("Native Codex refused to unsubscribe"));
+    await waiting;
+    await foregroundReply;
+    expect(send).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledTimes(1);
+    expect(idle.list()).toMatchObject([{ threadId: "native-stuck", state: "idle", inactiveMs: 0 }]);
     idle.stop();
-    stuck.resolve();
   });
 });
 
@@ -416,8 +441,12 @@ describe("AppServerHost native idle release wiring", () => {
     for (const close of cleanup.splice(0).reverse()) await close();
   });
 
-  async function sharedNativeThread() {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  async function sharedNativeThread(unsubscribe?: Promise<void>) {
+    vi.useFakeTimers({
+      toFake: unsubscribe
+        ? ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"]
+        : ["setInterval", "clearInterval", "Date"],
+    });
     vi.setSystemTime(0);
     const fixture = createFixture({ externalOnly: true, desktopConnected: () => true });
     cleanup.push(() => stopFixture(fixture));
@@ -432,7 +461,7 @@ describe("AppServerHost native idle release wiring", () => {
       status: { type: "idle" },
       turns: [],
     };
-    let turns: JsonObject[] = [];
+    let turns: JsonObject[] | null = [];
     let queued: JsonObject[] = [];
     let loaded = false;
     let buffer = "";
@@ -445,12 +474,33 @@ describe("AppServerHost native idle release wiring", () => {
         const method = String(req.method ?? "");
         if (!("id" in req)) continue;
         methods.push(method);
-        if (method === "thread/resume") loaded = true;
+        if (method === "thread/resume" || method === "thread/start") loaded = true;
+        if (method === "thread/unsubscribe" && unsubscribe) {
+          void unsubscribe.then(() => {
+            loaded = false;
+            writeRequest(fixture.official.stdout, {
+              id: req.id,
+              result: { status: "unsubscribed" },
+            });
+          });
+          continue;
+        }
         if (method === "thread/unsubscribe") loaded = false;
-        if (method === "thread/queue/list" && !loaded) {
+        if ((method === "thread/queue/list" || method === "turn/start") && !loaded) {
           writeRequest(fixture.official.stdout, {
             id: req.id,
             error: { code: -32600, message: "Thread is not loaded" },
+          });
+          continue;
+        }
+        if (method === "thread/turns/list" && turns === null) {
+          writeRequest(fixture.official.stdout, {
+            id: req.id,
+            error: {
+              code: -32600,
+              message:
+                "thread native-e2e is not materialized yet; thread/turns/list is unavailable before the first user message",
+            },
           });
           continue;
         }
@@ -468,7 +518,7 @@ describe("AppServerHost native idle release wiring", () => {
         const result: JsonObject =
           method === "initialize"
             ? { userAgent: "codex-fixture" }
-            : method === "thread/resume"
+            : method === "thread/resume" || method === "thread/start"
               ? { thread, model: "gpt-5.4" }
               : method === "thread/read"
                 ? { thread }
@@ -499,7 +549,7 @@ describe("AppServerHost native idle release wiring", () => {
       fixture,
       methods,
       thread,
-      setTurns: (data: JsonObject[]) => {
+      setTurns: (data: JsonObject[] | null) => {
         turns = data;
       },
       setQueue: (data: JsonObject[]) => {
@@ -512,6 +562,55 @@ describe("AppServerHost native idle release wiring", () => {
       },
     };
   }
+
+  it.each([0, 30_001])(
+    "resumes a group member after its idle unsubscribe settles (%i ms)",
+    async (delay) => {
+      const release = deferred();
+      const { fixture, methods } = await sharedNativeThread(release.promise);
+      const threadId = "native-e2e";
+      await fixture.host.clientSnapshot(threadId);
+      const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+        defaultCwd: "/synthetic",
+        members: [{ kind: "existing", threadId, handle: "member" }],
+      });
+      if ("error" in created) throw new Error(created.error.message);
+      const { room } = groupsCreateResultSchema.parse(created.result);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
+      await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+
+      // Let the group resolve this member's owner while the official unsubscribe is in flight.
+      const lookup = vi.spyOn(fixture.mappingStore, "getThread");
+      let wakeSeq: number;
+      try {
+        const post = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+          roomId: room.roomId,
+          content: formatGroupMemberMentionLink("member", room.members[0]!.memberId) + " wake",
+        });
+        if ("error" in post) throw new Error(post.error.message);
+        wakeSeq = groupsPostMessageResultSchema.parse(post.result).message.seq;
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledWith(threadId));
+        await new Promise<void>((done) => setImmediate(done));
+        await vi.advanceTimersByTimeAsync(delay);
+        expect(methods.slice(methods.indexOf("thread/unsubscribe") + 1)).not.toContain(
+          "turn/start",
+        );
+      } finally {
+        lookup.mockRestore();
+        release.resolve();
+      }
+      await vi.waitFor(async () => {
+        const reply = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, {
+          roomId: room.roomId,
+        });
+        if ("error" in reply) throw new Error(reply.error.message);
+        expect(groupsGetResultSchema.parse(reply.result).room.members[0]?.lastDeliveredSeq).toBe(
+          wakeSeq,
+        );
+      });
+      expect(methods.slice(-2)).toEqual(["thread/resume", "turn/start"]);
+    },
+  );
 
   it("unsubscribes idle native Threads on externalOnly Host using idleRelease settings and re-resumes on next turn", async () => {
     const { fixture, methods } = await sharedNativeThread();
@@ -555,6 +654,23 @@ describe("AppServerHost native idle release wiring", () => {
     expect(reply).toMatchObject({ result: { turn: { id: "turn-2" } } });
     expect(methods).toEqual(["thread/resume", "turn/start"]);
   });
+  it("keeps a new Thread recoverable before its first persisted history, including an empty queue", async () => {
+    const { fixture, methods, setTurns, loadedSessions } = await sharedNativeThread();
+    setTurns(null);
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "codex" }],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await loadedSessions();
+    expect(methods).not.toContain("thread/unsubscribe");
+    // A materialized Thread can have an empty history, for example after injecting context.
+    setTurns([]);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await vi.waitFor(() => expect(methods).toContain("thread/unsubscribe"));
+  });
+
   it.each([undefined, "explicit-model"])(
     "forks after idle unsubscribe with Model override %s",
     async (model) => {

@@ -1610,16 +1610,15 @@ export class AppServerHost {
             [...this.#pendingOfficialTurnStarts.values()].some(
               (pending) => pending.threadId === threadId,
             ) ||
+            this.#officialRuntimeScope.owner.hasPendingTurnStart(threadId) ||
             this.#officialRuntimeScope.owner.hasActiveTurn(threadId),
           canRelease: (threadId) =>
             !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
             this.#client.nativeChannel().interactions(threadId).length === 0 &&
             this.#pendingDelegationQuestions(threadId).length === 0,
-          hasPausedQueue: (threadId) => this.#hasPausedNativeQueue(threadId),
+          mustStaySubscribed: (threadId) => this.#nativeThreadNeedsSubscription(threadId),
           unsubscribe: async (threadId) => {
-            const response = await this.#officialRuntime.request("thread/unsubscribe", {
-              threadId,
-            });
+            const response = await this.#officialRuntime.unsubscribeIdleThread(threadId);
             if (isRecord(response.error)) {
               throw new Error(
                 typeof response.error.message === "string"
@@ -3686,22 +3685,31 @@ export class AppServerHost {
     return run();
   }
 
-  async #hasPausedNativeQueue(threadId: string): Promise<boolean> {
-    const queue = await this.#officialRuntime.request("thread/queue/list", { threadId, limit: 1 });
-    if (!isRecord(queue.result) || !Array.isArray(queue.result.data))
-      throw new Error("Codex did not return the Thread queue");
-    if (!queue.result.data.length) return false;
-
+  async #nativeThreadNeedsSubscription(threadId: string): Promise<boolean> {
+    // A new Thread has an anticipated rollout path before it has recoverable history.
     const turns = await this.#officialRuntime.request("thread/turns/list", {
       threadId,
       limit: 1,
       sortDirection: "desc",
       itemsView: "notLoaded",
     });
+    if (
+      isRecord(turns.error) &&
+      turns.error.code === -32600 &&
+      typeof turns.error.message === "string" &&
+      turns.error.message.includes("is not materialized yet")
+    )
+      return true;
     if (!isRecord(turns.result) || !Array.isArray(turns.result.data))
       throw new Error("Codex did not return the latest Turn");
     const latest = turns.result.data[0];
-    return isRecord(latest) && nativeQueuePauseReason(latest.status) !== null;
+    if (!isRecord(latest)) return false;
+    if (latest.status === "inProgress" || latest.status === "running") return true;
+    if (nativeQueuePauseReason(latest.status) === null) return false;
+    const queue = await this.#officialRuntime.request("thread/queue/list", { threadId, limit: 1 });
+    if (!isRecord(queue.result) || !Array.isArray(queue.result.data))
+      throw new Error("Codex did not return the Thread queue");
+    return queue.result.data.length > 0;
   }
 
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
@@ -4082,17 +4090,21 @@ export class AppServerHost {
       const location = await this.#locateExternalThread(threadId);
       if (location.kind === "official") {
         const owner = this.#officialRuntimeScope.owner;
-        return await startOfficialGroupTurn({
-          threadId,
-          context,
-          imagePaths,
-          beforeSend,
-          request: (method, params, beforeSend) =>
-            this.#requestOfficial(method, params, true, beforeSend),
-          knowsThread: this.#officialRuntime.knowsThread(threadId),
-          isBusy: () =>
-            owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
-        });
+        const start = () =>
+          startOfficialGroupTurn({
+            threadId,
+            context,
+            imagePaths,
+            beforeSend,
+            request: (method, params, beforeSend) =>
+              this.#requestOfficial(method, params, true, beforeSend),
+            knowsThread: this.#officialRuntime.knowsThread(threadId),
+            isBusy: () =>
+              owner.hasPendingTurnStart(threadId) || this.#hasLiveActiveOfficialTurn(threadId),
+          });
+        return await (this.#nativeIdleRelease
+          ? this.#nativeIdleRelease.runOperation(threadId, start, { waitForUnsubscribe: true })
+          : start());
       }
       return await this.#desktopRequests.run(threadId, () =>
         this.#externalRuntime.idleRelease.runOperation(threadId, async () => {

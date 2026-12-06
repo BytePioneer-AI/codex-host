@@ -10,6 +10,10 @@ GUI、Web 和其他 App 的共享外部 Threads 由一个独立后台中的 `App
 
 共享服务（`externalOnly`）上的原生 Codex 订阅跟随外部会话同一份 `idleRelease` 配置。空闲达到阈值后，Host 仅在没有活动 Turn、待处理交互、在途操作、暂停队列或 Web 关注时发送 `thread/unsubscribe`。最新 Turn 页发现的进行中 Turn 由官方 Runtime Owner 纳入运行态，原生审批按连接跟踪，包含仅由 Desktop 渲染的请求。达到阈值时原生队列用有界只读 RPC 确认，退订前再次判断是否满足条件。只读元数据与历史请求不刷新空闲计时。退订清理共享服务连接的订阅与配置缓存，下次发送或打开会话时重新 `thread/resume`。该连接上已加载的原生 Codex 会话通过 `codexhost/sessions/loaded/list`（`harnessId: "codex"`）呈现。仅表示内存卸载的 `thread/status/changed`（`notLoaded`）与 `thread/closed` 不触发 Web 拉取快照。Desktop 直连会话的订阅仍由 Desktop 自身管理。
 
+最后一个 Web 关注关闭后，Host 重新计算闲置时长。例如设为 30 分钟，达到阈值后的下一次扫描会检查是否可退订，扫描间隔为 60 秒。官方 app-server 收到最后一个订阅的退订后，按自己的空闲宽限期卸载线程并回收 MCP，持久化历史和归档状态保持原值。
+
+首条消息前的原生草稿可能只有预分配的文件路径。官方历史接口报告尚未持久化时，Host 保留订阅。退订在途时，加载清单显示 `closing`。30 秒仍未收到回执，Host 释放请求队列，向等待该 Thread 的前台请求返回“尚未发送，可重试”。后续请求在同一退订结算前也会得到这个错误。已接受的群聊唤醒等到官方回复或连接结束，在发送 Turn 前重新核实订阅和唤醒是否仍有效。其他 Thread 可以继续执行。
+
 `codexhost/thread/archive/confirm {threadId}` 只读确认原生 Codex Thread 的归档成员关系，客户端通道与 Desktop/CDP 使用同一入口。Host 先确认归属，再直接查询官方 `thread/list {archived:true}`，不聚合外部目录或读取正文，不执行归档或恢复。每页最多 100 条，最多 10 页，整个确认查询限时 10 秒；命中立即停止，游标循环、读取失败、预算耗尽或原生后端换代均不能确认。返回 `{confirmed:true}` 仅表示查询确认归档；`false` 表示无法确认，不代表线程存在或未归档。此接口不改变原生 `thread/archive` 的透传语义。
 
 原生命令／文件审批和提问可由 Web 回答。MCP 的空字段表单以确认审批呈现，保留 `message`、风险提示与工具参数，不投影为空问题列表；带 `codex_approval_kind: "mcp_tool_call"` 的请求只提供原生 `_meta.persist` 声明的会话／永久授权范围，普通空表单只提供单次允许与拒绝。审批响应在认领请求前校验 action、空 content 与授权范围，不自动批准，也不接受未声明的持久化权限。审批严格保留原生可选 decision；Web 使用代次限定的不透明请求 ID，服务端再映射到官方 ID，旧页面不能回答重启后复用编号的新请求。首次有效回应后删除待处理项，不自动重放结果未知的响应。未支持的原生权限授予请求不转换成通用允许／拒绝；Web 提问卡片没有密码输入契约，因此含 `isSecret` 的提问也不降级成明文字段。对 Web 不能回答的官方请求，有 Desktop 连接时交由 Desktop；没有 Desktop 连接时立即返回错误并投影原因，不让 Turn 悬挂。

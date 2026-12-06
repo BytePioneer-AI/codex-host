@@ -6,6 +6,7 @@ import {
   type LoadedSession,
 } from "@codexhost/shared-contracts";
 import type { DesktopRequestQueue } from "./desktop-request-queue.js";
+import { ClientChannelRequestError } from "./client-channel-error.js";
 
 const CHECK_INTERVAL_MS = 60_000;
 const UNSUBSCRIBE_TIMEOUT_MS = 30_000;
@@ -80,12 +81,9 @@ export class NativeThreadIdleRelease {
   readonly #threads = new Map<string, TrackedNativeThread>();
   readonly #followers = new Map<string, number>();
   readonly #operations = new Map<string, number>();
-  readonly #closing = new Map<string, Promise<void>>();
+  readonly #closing = new Map<string, { settled: Promise<void>; deadline: Promise<void> }>();
   readonly #pending = new Set<Promise<unknown>>();
   readonly #scheduled = new Set<string>();
-  /** Tracking states whose timed-out unsubscribe is still in flight; a resume replaces the
-   * state, so this only stops repeating the same unsubscribe, never a later release. */
-  readonly #unsettled = new WeakSet<TrackedNativeThread>();
   /** Nothing is released until the Host applies the saved or default preference. */
   #settings: IdleReleaseSettings = { ...DEFAULT_IDLE_RELEASE_SETTINGS, enabled: false };
   #timer: NodeJS.Timeout | undefined;
@@ -95,7 +93,7 @@ export class NativeThreadIdleRelease {
     private readonly options: {
       isRunning(threadId: string): boolean;
       canRelease(threadId: string): boolean;
-      hasPausedQueue?(threadId: string): Promise<boolean>;
+      mustStaySubscribed?(threadId: string): Promise<boolean>;
       unsubscribe(threadId: string): Promise<void>;
       onUnsubscribed?(threadId: string): void;
       queue: DesktopRequestQueue;
@@ -151,6 +149,7 @@ export class NativeThreadIdleRelease {
 
   reset(): void {
     this.#threads.clear();
+    this.#closing.clear();
   }
 
   has(threadId: string): boolean {
@@ -161,10 +160,18 @@ export class NativeThreadIdleRelease {
   async runOperation<T>(
     threadId: string | undefined,
     operation: () => Promise<T>,
-    options?: { touch?: boolean },
+    options?: { touch?: boolean; waitForUnsubscribe?: boolean },
   ): Promise<T> {
     if (threadId) {
-      while (this.#closing.has(threadId)) await this.#closing.get(threadId);
+      let closing;
+      while ((closing = this.#closing.get(threadId))) {
+        await (options?.waitForUnsubscribe ? closing.settled : closing.deadline);
+        if (this.#closing.get(threadId) === closing)
+          throw new ClientChannelRequestError(
+            -32078,
+            "Codex is still confirming the idle unsubscribe. This request was not sent. Retry after the Thread finishes closing.",
+          );
+      }
     }
     const touch = options?.touch ?? true;
     if (threadId) this.#operations.set(threadId, (this.#operations.get(threadId) ?? 0) + 1);
@@ -191,7 +198,7 @@ export class NativeThreadIdleRelease {
       let status: LoadedSession["state"] = "idle";
       let reason: LoadedSession["reason"] = "none";
       // A timed-out unsubscribe is still in flight until it settles.
-      if (this.#closing.has(threadId) || this.#unsettled.has(state)) {
+      if (this.#closing.has(threadId)) {
         status = "closing";
       } else if (this.options.isRunning(threadId)) {
         status = "running";
@@ -224,7 +231,6 @@ export class NativeThreadIdleRelease {
       !this.#stopped &&
       this.#settings.enabled &&
       !!state &&
-      !this.#unsettled.has(state) &&
       !this.#closing.has(threadId) &&
       !this.#operations.has(threadId) &&
       !this.#followers.has(threadId) &&
@@ -242,17 +248,11 @@ export class NativeThreadIdleRelease {
         .run(threadId, async () => {
           // Requests, Turns, or settings may have changed while this candidate was queued.
           if (!this.#eligible(threadId)) return;
-          if (this.options.hasPausedQueue) {
-            if (await this.options.hasPausedQueue(threadId)) return;
+          if (this.options.mustStaySubscribed) {
+            if (await this.options.mustStaySubscribed(threadId)) return;
             if (!this.#eligible(threadId)) return;
           }
-          const closing = this.#release(threadId);
-          this.#closing.set(threadId, closing);
-          try {
-            await closing;
-          } finally {
-            this.#closing.delete(threadId);
-          }
+          await this.#release(threadId);
         })
         .catch(this.options.diagnose)
         .finally(() => this.#scheduled.delete(threadId));
@@ -265,50 +265,36 @@ export class NativeThreadIdleRelease {
     const state = this.#threads.get(threadId);
     if (!state) return;
     let timeout: NodeJS.Timeout | undefined;
-    let timedOut = false;
-    const timeoutMs = this.options.unsubscribeTimeoutMs ?? UNSUBSCRIBE_TIMEOUT_MS;
-    const unsubscribing = this.options.unsubscribe(threadId);
-    const settleUnsubscribed = () => {
-      const current = this.#threads.get(threadId);
-      if (!current || current === state) {
-        if (current === state) this.#threads.delete(threadId);
-        this.options.onUnsubscribed?.(threadId);
-      }
-    };
+    const settlement = Promise.resolve()
+      .then(() => this.options.unsubscribe(threadId))
+      .then(() => {
+        if (this.#closing.get(threadId)?.settled !== settlement) return;
+        const current = this.#threads.get(threadId);
+        if (!current || current === state) {
+          this.#threads.delete(threadId);
+          this.options.onUnsubscribed?.(threadId);
+        }
+      })
+      .catch(this.options.diagnose)
+      .finally(() => {
+        if (this.#closing.get(threadId)?.settled === settlement) this.#closing.delete(threadId);
+      });
+    // At the deadline free the queue and answer foreground callers. A group wake can wait for the receipt.
+    const deadline = Promise.race([
+      settlement,
+      new Promise<void>((resolve) => {
+        timeout = setTimeout(() => {
+          this.options.diagnose(new Error("Official Thread unsubscribe timed out"));
+          resolve();
+        }, this.options.unsubscribeTimeoutMs ?? UNSUBSCRIBE_TIMEOUT_MS);
+        timeout.unref();
+      }),
+    ]);
+    this.#closing.set(threadId, { settled: settlement, deadline });
     try {
-      await Promise.race([
-        unsubscribing,
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => {
-            timedOut = true;
-            reject(new Error("Official Thread unsubscribe timed out"));
-          }, timeoutMs);
-          timeout.unref();
-        }),
-      ]);
-      settleUnsubscribed();
-    } catch (error) {
-      if (timedOut) {
-        // Subscription state is now uncertain; invalidate local subscription caches so
-        // the next operation re-subscribes, and still drop idle tracking if the in-flight
-        // unsubscribe completes before any newer track() replaces this state.
-        this.options.onUnsubscribed?.(threadId);
-        this.#unsettled.add(state);
-        void unsubscribing
-          .then(
-            () => {
-              if (this.#threads.get(threadId) === state) {
-                this.#threads.delete(threadId);
-                this.options.onUnsubscribed?.(threadId);
-              }
-            },
-            (lateError) => this.options.diagnose(lateError),
-          )
-          .finally(() => this.#unsettled.delete(state));
-      }
-      this.options.diagnose(error);
+      await deadline;
     } finally {
-      if (timeout) clearTimeout(timeout);
+      clearTimeout(timeout);
     }
   }
 

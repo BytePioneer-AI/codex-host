@@ -79,9 +79,9 @@ export class CodexRuntime {
     return writeJsonFrame(this.connection.stdin, value);
   }
 
-  request(method: string, params: JsonObject): Promise<JsonObject> {
+  request(method: string, params: JsonObject, waitForReply = false): Promise<JsonObject> {
     if (this.#closing) return Promise.reject(new Error("Official runtime is closing"));
-    return this.broker.request(method, params);
+    return this.broker.request(method, params, waitForReply);
   }
 
   /** Shared sockets must be stopped by their listener owner, not by this client. */

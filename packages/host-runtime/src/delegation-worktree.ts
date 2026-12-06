@@ -1,10 +1,34 @@
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, lstat, mkdir, realpath, rm, rmdir, stat } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 
 import { DelegationControlError } from "./delegation-types.js";
+import {
+  CODEXHOST_WORKTREES_DIR_ENV,
+  delegationWorktreeTarget,
+  isProtectedAutoInitDirectory,
+  isWorktreeContainerDirectory,
+  managedWorktreesRoot,
+  normalizePathKey,
+  probeDirectoryWrite,
+  type DelegationWorktreeTarget,
+  type VolumeStatInfo,
+  type WorktreeGuardOptions,
+  type WorktreeTargetResolutionOptions,
+} from "./delegation-worktree-paths.js";
+
+export {
+  CODEXHOST_WORKTREES_DIR_ENV,
+  delegationWorktreeTarget,
+  isProtectedAutoInitDirectory,
+  isWorktreeContainerDirectory,
+  managedWorktreesRoot,
+  type DelegationWorktreeTarget,
+  type VolumeStatInfo,
+  type WorktreeGuardOptions,
+  type WorktreeTargetResolutionOptions,
+};
 
 const INITIAL_WORKTREE_COMMIT_MESSAGE = "chore: initial empty commit for worktree";
 const autoInitLocks = new Map<string, Promise<unknown>>();
@@ -142,51 +166,17 @@ export async function inspectGitWorkingTree(
 }
 
 /**
- * Guard against auto-initializing Git at filesystem roots, user home, or OS temp roots
- * (comparing both resolved and realpath forms to catch symlinks like macOS `/tmp -> /private/tmp`).
- */
-export async function isProtectedAutoInitDirectory(cwd: string): Promise<boolean> {
-  if (!path.isAbsolute(cwd)) return true;
-  const candidates = new Set<string>([normalizePathKey(cwd)]);
-  const realCwd = await realpath(cwd).catch(() => undefined);
-  if (realCwd) candidates.add(normalizePathKey(realCwd));
-
-  for (const candidate of candidates) {
-    if (path.parse(candidate).root === candidate) return true;
-  }
-
-  const protectedRaw = [
-    os.homedir(),
-    os.tmpdir(),
-    process.env.HOME,
-    process.env.USERPROFILE,
-    process.env.TMPDIR,
-    process.env.TEMP,
-    process.env.TMP,
-    ...(process.platform === "win32" ? [] : ["/tmp", "/var/tmp"]),
-  ];
-  const protectedKeys = new Set<string>();
-  for (const entry of protectedRaw) {
-    if (!entry || !path.isAbsolute(entry)) continue;
-    protectedKeys.add(normalizePathKey(entry));
-    const real = await realpath(entry).catch(() => undefined);
-    if (real) protectedKeys.add(normalizePathKey(real));
-  }
-  for (const candidate of candidates) {
-    if (protectedKeys.has(candidate)) return true;
-  }
-  return false;
-}
-
-/**
  * Fast read-only check whether a directory is eligible for Git auto-init (rejecting protected
- * roots, `.git` internal dirs, and bare repositories).
+ * roots, worktree containers, `.git` internal dirs, and bare repositories).
  */
 export async function canAutoInitGitDirectory(
   cwd: string,
-  options?: { ceilingDirectory?: string | undefined },
+  options?: {
+    ceilingDirectory?: string | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
+  },
 ): Promise<boolean> {
-  if (await isProtectedAutoInitDirectory(cwd)) return false;
+  if (await isProtectedAutoInitDirectory(cwd, options?.environment)) return false;
   const env = await buildGitEnv(options?.ceilingDirectory);
   const isBare = await runGit(cwd, ["rev-parse", "--is-bare-repository"], {
     timeoutMs: 3_000,
@@ -216,11 +206,6 @@ async function exists(file: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-}
-
-function normalizePathKey(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 async function resolveCeilingSet(env?: NodeJS.ProcessEnv): Promise<Set<string>> {
@@ -381,13 +366,11 @@ function disabledHooksPath(root: string): string {
   return path.join(root, ".git", "HEAD", "codexhost-no-hooks");
 }
 
-function worktreeParentAndPath(main: string, branch: string): { parent: string; path: string } {
-  const directory = branch.replace(/[^a-zA-Z0-9._-]/gu, "-");
-  const parent = path.join(path.dirname(main), `${path.basename(main)}.worktrees`);
-  return { parent, path: path.join(parent, directory) };
-}
-
-async function assertWritableDirectory(dir: string, label: string): Promise<void> {
+async function assertWritableDirectory(
+  dir: string,
+  label: string,
+  options?: { verifyWrite?: boolean | undefined },
+): Promise<void> {
   let info;
   try {
     info = await stat(dir);
@@ -402,16 +385,42 @@ async function assertWritableDirectory(dir: string, label: string): Promise<void
   } catch {
     throw invalid(`${label} is not writable: ${dir}`);
   }
+  if (options?.verifyWrite && !(await probeDirectoryWrite(dir))) {
+    throw invalid(`${label} is not writable: ${dir}`);
+  }
+}
+
+async function markDirectoryHiddenOnWindows(dir: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  await new Promise<void>((resolve) => {
+    execFile("attrib", ["+h", dir], { timeout: 5_000, windowsHide: true }, () => {
+      resolve();
+    });
+  });
 }
 
 async function preflightWorktreeTarget(parent: string, targetPath: string): Promise<void> {
   if (await exists(targetPath)) {
     throw invalid(`Worktree directory already exists: ${targetPath}`);
   }
-  if (await exists(parent)) {
-    await assertWritableDirectory(parent, "Worktrees parent directory");
-  } else {
-    await assertWritableDirectory(path.dirname(parent), "Parent directory for worktrees");
+  let current = parent;
+  for (;;) {
+    if (await exists(current)) {
+      await assertWritableDirectory(
+        current,
+        current === parent ? "Worktrees parent directory" : "Parent directory for worktrees",
+        { verifyWrite: true },
+      );
+      return;
+    }
+    const ancestor = path.dirname(current);
+    if (ancestor === current) {
+      await assertWritableDirectory(current, "Parent directory for worktrees", {
+        verifyWrite: true,
+      });
+      return;
+    }
+    current = ancestor;
   }
 }
 
@@ -483,7 +492,11 @@ async function createEmptyRootCommit(root: string): Promise<string> {
 
 async function resolveWorktreeBase(
   root: string,
-  input: { base?: string | undefined; autoInitGit?: boolean | undefined },
+  input: {
+    base?: string | undefined;
+    autoInitGit?: boolean | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
+  },
 ): Promise<string> {
   const ref = input.base ?? "HEAD";
   const resolved = await tryResolveCommit(root, ref);
@@ -491,7 +504,7 @@ async function resolveWorktreeBase(
   if (!input.autoInitGit || input.base !== undefined) {
     throw invalid(`Cannot resolve worktree base to a commit: ${ref}`);
   }
-  if (await isProtectedAutoInitDirectory(root)) {
+  if (await isProtectedAutoInitDirectory(root, input.environment)) {
     throw invalid(`Refusing to auto-initialize Git in protected directory: ${root}`);
   }
 
@@ -514,7 +527,12 @@ function retainedError(error: unknown, worktree: DelegationWorktree): Delegation
 
 async function checkoutWorktreeInExistingRepo(
   root: string,
-  input: { branch: string; base?: string | undefined; autoInitGit?: boolean | undefined },
+  input: {
+    branch: string;
+    base?: string | undefined;
+    autoInitGit?: boolean | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
+  },
   options: { onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void },
 ): Promise<DelegationWorktree> {
   await assertCleanGitState(root);
@@ -526,7 +544,21 @@ async function checkoutWorktreeInExistingRepo(
   const listed = await git(root, ["worktree", "list", "--porcelain", "-z"]);
   const main = listed.split("\0")[0]?.slice("worktree ".length);
   if (!main || !path.isAbsolute(main)) throw invalid("Cannot determine the main Git worktree");
-  const { parent, path: targetPath } = worktreeParentAndPath(main, input.branch);
+  if (
+    (await isWorktreeContainerDirectory(root, input.environment)) ||
+    (await isWorktreeContainerDirectory(main, input.environment))
+  ) {
+    throw invalid(
+      `Refusing to create a nested worktree from worktree container directory: ${root}`,
+    );
+  }
+  const {
+    parent,
+    path: targetPath,
+    hiddenRoot,
+  } = await delegationWorktreeTarget(main, input.branch, input.environment, {
+    verifyWrite: true,
+  });
   if (await exists(targetPath)) throw invalid(`Worktree directory already exists: ${targetPath}`);
   if (input.autoInitGit && input.base === undefined && !(await tryResolveCommit(root, "HEAD"))) {
     // Preflight parent writability before writing an initial root commit into an unborn repository.
@@ -536,11 +568,16 @@ async function checkoutWorktreeInExistingRepo(
   const base = await resolveWorktreeBase(root, {
     base: input.base,
     autoInitGit: input.autoInitGit,
+    environment: input.environment,
   });
   const worktree = { path: targetPath, branch: input.branch, base };
   // Persist/record the resolved plan BEFORE mutating the filesystem or Git refs.
   await options.onWorktreePlanned?.(worktree);
+  const hiddenRootExisted = hiddenRoot ? await exists(hiddenRoot) : true;
   await mkdir(parent, { recursive: true });
+  if (hiddenRoot && !hiddenRootExisted) {
+    await markDirectoryHiddenOnWindows(hiddenRoot);
+  }
   // Reserve the path exclusively before touching refs; never reuse an existing directory.
   try {
     await mkdir(worktree.path);
@@ -586,7 +623,12 @@ async function checkoutWorktreeInExistingRepo(
 }
 
 async function createWorktreeWithAutoInit(
-  input: { cwd: string; branch: string; ceilingDirectory?: string | undefined },
+  input: {
+    cwd: string;
+    branch: string;
+    ceilingDirectory?: string | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
+  },
   options: { onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void },
 ): Promise<DelegationWorktree> {
   let directoryStat;
@@ -599,7 +641,13 @@ async function createWorktreeWithAutoInit(
     throw invalid(`--worktree cwd is not an existing directory: ${input.cwd}`);
   }
 
-  const realCwd = await realpath(input.cwd).catch(() => path.resolve(input.cwd));
+  const resolvedCwd = path.resolve(input.cwd);
+  const realCwd = await realpath(input.cwd).catch(() => resolvedCwd);
+  if (await isWorktreeContainerDirectory(resolvedCwd, input.environment)) {
+    throw invalid(
+      `Refusing to auto-initialize Git or create a nested worktree in worktree container directory: ${input.cwd}`,
+    );
+  }
   const outcome = await withAutoInitLock(realCwd, async () => {
     const env = await buildGitEnv(input.ceilingDirectory);
     try {
@@ -616,7 +664,7 @@ async function createWorktreeWithAutoInit(
       if (parseGitMaybeBool(acrossRaw) === undefined) {
         throw invalid(`Invalid GIT_DISCOVERY_ACROSS_FILESYSTEM value: ${acrossRaw}`);
       }
-      if (await isProtectedAutoInitDirectory(realCwd)) {
+      if (await isProtectedAutoInitDirectory(resolvedCwd, input.environment)) {
         throw invalid(`Refusing to auto-initialize Git in protected directory: ${input.cwd}`);
       }
       const isBare = await git(realCwd, ["rev-parse", "--is-bare-repository"], { env }).catch(
@@ -638,10 +686,19 @@ async function createWorktreeWithAutoInit(
 
       // Preflight cwd, worktrees parent writability, and target path BEFORE writing `.git`.
       await assertWritableDirectory(realCwd, "--worktree cwd");
-      const { parent, path: targetPath } = worktreeParentAndPath(realCwd, input.branch);
+      const {
+        root: worktreesRoot,
+        parent,
+        path: targetPath,
+        hiddenRoot,
+      } = await delegationWorktreeTarget(realCwd, input.branch, input.environment, {
+        verifyWrite: true,
+      });
       await preflightWorktreeTarget(parent, targetPath);
 
       const dotGitPath = path.join(realCwd, ".git");
+      const hiddenRootExisted = hiddenRoot ? await exists(hiddenRoot) : true;
+      const rootExisted = await exists(worktreesRoot);
       const parentExisted = await exists(parent);
       let createdDotGit = false;
       let createdParent = false;
@@ -659,6 +716,9 @@ async function createWorktreeWithAutoInit(
         if (!parentExisted) {
           await mkdir(parent, { recursive: true });
           createdParent = true;
+          if (hiddenRoot && !hiddenRootExisted) {
+            await markDirectoryHiddenOnWindows(hiddenRoot);
+          }
         }
         try {
           await mkdir(worktree.path);
@@ -691,6 +751,12 @@ async function createWorktreeWithAutoInit(
           : true;
         if (createdParent) {
           await rmdir(parent).catch(() => undefined);
+          if (!rootExisted) {
+            await rmdir(worktreesRoot).catch(() => undefined);
+          }
+          if (hiddenRoot && hiddenRoot !== worktreesRoot && !hiddenRootExisted) {
+            await rmdir(hiddenRoot).catch(() => undefined);
+          }
         }
         const gitCleaned = createdDotGit
           ? await rm(dotGitPath, { recursive: true, force: true }).then(
@@ -712,7 +778,7 @@ async function createWorktreeWithAutoInit(
   if (outcome.kind === "created") return outcome.worktree;
   return checkoutWorktreeInExistingRepo(
     outcome.root,
-    { branch: input.branch, autoInitGit: true },
+    { branch: input.branch, autoInitGit: true, environment: input.environment },
     options,
   );
 }
@@ -724,6 +790,7 @@ async function createWorktree(
     base?: string | undefined;
     autoInitGit?: boolean | undefined;
     ceilingDirectory?: string | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
   },
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
@@ -756,14 +823,29 @@ async function createWorktree(
   const autoInit = input.autoInitGit === true && input.base === undefined;
   if (autoInit) {
     return createWorktreeWithAutoInit(
-      { cwd: input.cwd, branch: input.branch, ceilingDirectory: input.ceilingDirectory },
+      {
+        cwd: input.cwd,
+        branch: input.branch,
+        ceilingDirectory: input.ceilingDirectory,
+        environment: input.environment,
+      },
       options,
+    );
+  }
+  if (await isWorktreeContainerDirectory(input.cwd, input.environment)) {
+    throw invalid(
+      `Refusing to create a nested worktree from worktree container directory: ${input.cwd}`,
     );
   }
   const root = await checkRepository(input.cwd);
   return checkoutWorktreeInExistingRepo(
     root,
-    { branch: input.branch, base: input.base, autoInitGit: false },
+    {
+      branch: input.branch,
+      base: input.base,
+      autoInitGit: false,
+      environment: input.environment,
+    },
     options,
   );
 }
@@ -776,6 +858,7 @@ export async function startWithDelegationWorktree<T>(
     base?: string | undefined;
     autoInitGit?: boolean | undefined;
     ceilingDirectory?: string | undefined;
+    environment?: NodeJS.ProcessEnv | undefined;
   },
   start: (cwd: string | undefined) => Promise<T>,
   options: {
@@ -800,6 +883,7 @@ export async function startWithDelegationWorktree<T>(
       base: input.base,
       autoInitGit: input.autoInitGit,
       ceilingDirectory: input.ceilingDirectory,
+      environment: input.environment,
     },
     options.onWorktreePlanned ? { onWorktreePlanned: options.onWorktreePlanned } : {},
   );

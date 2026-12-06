@@ -25,6 +25,7 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
 };
 export interface GroupMemberThreads {
+  environment?: NodeJS.ProcessEnv | undefined;
   getRole(slug: string): Promise<AgentRole | null>;
   getThread(threadId: HostThreadId): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
@@ -127,6 +128,7 @@ export async function planGroupMember(
       startWithDelegationWorktree(
         {
           cwd: room.defaultCwd,
+          environment: threads.environment,
           ...(input.worktree
             ? {
                 branch: `codexhost-group-${memberId}`,

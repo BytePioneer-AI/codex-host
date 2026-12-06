@@ -841,7 +841,9 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
     }
   >();
   let nextSeq = 1;
+  const envB: NodeJS.ProcessEnv = { ...process.env, CODEXHOST_DATA_DIR: dataB };
   const registryB = new DelegationControlRegistry({
+    environment: envB,
     remotePeer: {
       listHosts: async () => ({ hosts: [] }),
       call: async () => {
@@ -1051,6 +1053,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
   const bridgeA = await startPeerDelegationBridge({ peerManager: managerA, dataDirectory: dataA });
   const envA: NodeJS.ProcessEnv = { ...process.env, CODEXHOST_DATA_DIR: dataA };
   const registryA = new DelegationControlRegistry({
+    environment: envA,
     remotePeer: createRemotePeerDelegationClient(envA),
     remoteWaitPollIntervalsMs: [20, 30],
   });
@@ -1059,6 +1062,7 @@ it("runs end-to-end dual-node loopback delegation (host list, start+worktree+ide
     token: controlTokenA,
     api: registryA,
     watchApi: registryA,
+    environment: envA,
   });
   const cliEnvA: NodeJS.ProcessEnv = {
     ...envA,

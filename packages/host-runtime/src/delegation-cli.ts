@@ -634,6 +634,7 @@ export async function runDelegationCli(input: {
             cwd: body.cwd ?? (worktree ? process.cwd() : undefined),
             branch: worktree,
             base,
+            environment,
           },
           (resolvedCwd) =>
             requestRuntime({

@@ -884,6 +884,7 @@ export async function dispatchPeerDelegationRequest(
     diagnose?: (error: unknown) => void;
     idempotency?: PeerStartIdempotency;
     roleHarness?: (slug: string, input: DelegationStartInput) => Promise<string | undefined>;
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<PeerDelegationResponse> {
   const parsed = peerDelegationRequestSchema.safeParse(rawParams);
@@ -1189,6 +1190,7 @@ export async function dispatchPeerDelegationRequest(
                   cwd: startRest.cwd as string,
                   branch: worktree as string | undefined,
                   base: rerunBaseSha ?? (base as string | undefined),
+                  environment: options.environment,
                 },
                 async (resolvedCwd) => {
                   const started = await api.start({

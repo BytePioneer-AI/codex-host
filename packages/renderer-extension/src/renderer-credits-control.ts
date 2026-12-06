@@ -18,6 +18,7 @@ import {
   applyRendererTriggerChipSqueezeRoot,
   applyRendererTriggerChipSqueezeTrigger,
   ensureRendererTriggerChipStyle,
+  rendererCreditsBalanceTriggerMaxWidth,
   rendererCreditsTriggerMaxWidth,
   TRIGGER_CHIP_CLASS,
 } from "./renderer-trigger-chip-style.js";
@@ -521,7 +522,9 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
   root.style.alignSelf = "center";
   root.style.height = "28px";
   root.style.verticalAlign = "middle";
-  applyRendererTriggerChipSqueezeRoot(root, rendererCreditsTriggerMaxWidth(), "40px");
+  // Percentage credits stay atomic (never ellipsizing "95%" into "9...") until
+  // the compact composer rule snaps the chip to its ring-only icon.
+  applyRendererTriggerChipSqueezeRoot(root, rendererCreditsTriggerMaxWidth(), "auto", "0 0 auto");
 
   const trigger = document.createElement("button");
   trigger.className = TRIGGER_CHIP_CLASS;
@@ -530,14 +533,14 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
   trigger.setAttribute("aria-expanded", "false");
   trigger.setAttribute("aria-label", "Account limit");
   trigger.title = "Account limit";
-  trigger.style.gap = "5px";
+  trigger.style.gap = "4px";
   applyRendererTriggerChipSqueezeTrigger(trigger);
   // Match the 28px height shared by the Model/Permission-mode/Agent triggers
   // it sits next to — a shorter box here previously threw off the row's
   // vertical alignment (visible as Credits sitting a few px lower than its
   // neighbors), whether the host lays this row out as flex or inline content.
   trigger.style.height = "28px";
-  trigger.style.padding = "0 8px";
+  trigger.style.padding = "0 6px";
   trigger.style.verticalAlign = "middle";
   trigger.style.fontSize = "12px";
   trigger.style.lineHeight = "16px";
@@ -552,6 +555,8 @@ export function mountRendererCreditsControl(composerId: string): RendererCredits
   const label = document.createElement("span");
   label.dataset.codexhostCreditsLabel = "";
   label.style.display = "inline-block";
+  label.style.flex = "0 1 auto";
+  label.style.minWidth = "0";
   label.style.maxWidth = "100%";
   label.style.overflow = "hidden";
   label.style.textOverflow = "ellipsis";
@@ -709,8 +714,21 @@ function renderRendererBalanceControl(
   const title = `${balance.label ?? messages.balance} ${messages.balance} ${formatted}`;
   const ringSlot = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-ring]");
   const label = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-label]");
-  ringSlot?.replaceChildren();
+  if (ringSlot) {
+    ringSlot.replaceChildren();
+    if (!ringSlot.hidden) ringSlot.hidden = true;
+    if (ringSlot.style && ringSlot.style.display !== "none") ringSlot.style.display = "none";
+  }
   if (label) label.textContent = formatted;
+  if (control.root.getAttribute?.("data-codexhost-credits-mode") !== "balance") {
+    control.root.setAttribute?.("data-codexhost-credits-mode", "balance");
+  }
+  applyRendererTriggerChipSqueezeRoot(
+    control.root,
+    rendererCreditsBalanceTriggerMaxWidth(),
+    "auto",
+    "0 0 auto",
+  );
   control.root.style.display = "inline-flex";
   control.trigger.setAttribute("aria-label", title);
   control.trigger.title = title;
@@ -742,6 +760,10 @@ export function renderRendererCreditsControl(
   const ringSlot = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-ring]");
   const label = control.trigger.querySelector<HTMLElement>("[data-codexhost-credits-label]");
   if (ringSlot) {
+    if (ringSlot.hidden) ringSlot.hidden = false;
+    if (ringSlot.style && ringSlot.style.display !== "inline-flex") {
+      ringSlot.style.display = "inline-flex";
+    }
     ringSlot.replaceChildren(
       createRendererUsageRing(remaining, {
         size: 14,
@@ -751,6 +773,15 @@ export function renderRendererCreditsControl(
     );
   }
   if (label) label.textContent = `${Math.round(remaining)}%`;
+  if (control.root.getAttribute?.("data-codexhost-credits-mode") !== "percent") {
+    control.root.setAttribute?.("data-codexhost-credits-mode", "percent");
+  }
+  applyRendererTriggerChipSqueezeRoot(
+    control.root,
+    rendererCreditsTriggerMaxWidth(),
+    "auto",
+    "0 0 auto",
+  );
   control.root.style.display = "inline-flex";
   control.trigger.setAttribute("aria-label", title);
   control.trigger.title = title;

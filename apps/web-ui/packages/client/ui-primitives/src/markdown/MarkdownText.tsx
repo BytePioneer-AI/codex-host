@@ -14,6 +14,7 @@
 import { memo, useMemo, useRef } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
+import { copyKatexAsTex } from "./copy-tex.ts";
 import { IncrementalMarkdownParser } from "./incremental.ts";
 import { parseGfm, parseGfmWithMath } from "./parse.ts";
 import {
@@ -285,6 +286,9 @@ export const MarkdownText = memo(function MarkdownText({
     <div
       className={clsx(css.markdown, variant === "compact" && css.compact)}
       data-markdown-variant={variant === "compact" ? variant : undefined}
+      onCopy={(event) => {
+        copyKatexAsTex(event.nativeEvent, event.currentTarget);
+      }}
     >
       {children}
     </div>

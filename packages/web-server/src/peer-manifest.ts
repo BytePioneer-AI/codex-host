@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
-import { resolve, dirname, join, relative, isAbsolute } from "node:path";
+import { resolve, dirname, join, isAbsolute } from "node:path";
 import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { Workspaces } from "./workspaces.ts";
@@ -40,35 +40,6 @@ export function resolveServerVersion(
   return "0.0.0";
 }
 
-async function resolveCanonicalPath(targetPath: string): Promise<string> {
-  const resolved = resolve(targetPath);
-  const missingTail: string[] = [];
-  let cursor = resolved;
-  for (;;) {
-    try {
-      const real = await realpath(cursor);
-      return missingTail.length ? join(real, ...missingTail.reverse()) : real;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-      const parent = dirname(cursor);
-      if (parent === cursor) return resolved;
-      const base = cursor.slice(
-        parent.endsWith("/") || parent.endsWith("\\") ? parent.length : parent.length + 1,
-      );
-      missingTail.push(base);
-      cursor = parent;
-    }
-  }
-}
-
-function isPathWithinRoot(candidate: string, root: string): boolean {
-  const normCandidate = process.platform === "win32" ? candidate.toLowerCase() : candidate;
-  const normRoot = process.platform === "win32" ? root.toLowerCase() : root;
-  const rel = relative(normRoot, normCandidate);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
 function mapFsError(error: unknown, fallback: string): PeerEndpointError {
   if (error instanceof PeerEndpointError) return error;
   if (error instanceof ZodError)
@@ -87,8 +58,14 @@ export interface PeerEndpointOptions {
   officePreview?: boolean;
   delegation?: boolean;
   peerPairing?: boolean;
+  extensionUpdateTracking?: boolean;
+  groupMemberSidebarVisibility?: boolean;
+  groupSharedMemory?: boolean;
+  groupLeaderMode?: boolean;
+  groupSharedMemoryMaxBytes?: boolean;
   nodeId?: string | undefined;
   peerNodes?: Record<string, string> | undefined;
+  getShareOrigins?: () => Promise<readonly c.RemotePeerShareOrigin[]>;
 }
 
 export async function peerEndpoint(
@@ -99,48 +76,21 @@ export async function peerEndpoint(
   rpc: RpcRegistry,
   epoch: string | undefined,
   version: string,
-  allowedRoots?: readonly string[],
   options?: PeerEndpointOptions,
 ) {
-  const collectAllowedRoots = async (): Promise<string[]> => {
-    const rawRoots = [
-      homedir(),
-      ...(allowedRoots ?? []),
-      ...workspaces
-        .list()
-        .filter((w) => !w.remote)
-        .map((w) => w.path),
-    ];
-    const canonical = new Set<string>();
-    for (const root of rawRoots) {
-      if (!root) continue;
-      try {
-        canonical.add(await resolveCanonicalPath(root));
-      } catch {
-        canonical.add(resolve(root));
-      }
-    }
-    return [...canonical];
-  };
-  const assertWithinAllowedRoots = async (
-    targetPath: string,
-    roots: readonly string[],
-    message: string,
-  ): Promise<string> => {
-    const canonical = await resolveCanonicalPath(targetPath);
-    if (!roots.some((root) => isPathWithinRoot(canonical, root))) {
-      throw new PeerEndpointError(403, message);
-    }
-    return canonical;
-  };
-  const manifest = () => {
+  const manifest = (shareOrigins?: readonly c.RemotePeerShareOrigin[]) => {
     if (!epoch) throw new PeerEndpointError(503, "Host realtime channel is not ready");
     const capabilities: c.RemotePeerCapabilities = {
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
-      ...(options?.peerPairing ? { peerPairing: 1 } : {}),
+      ...(options?.peerPairing ? { peerPairing: 1, sshPeerPairing: 1 } : {}),
+      ...(options?.extensionUpdateTracking ? { extensionUpdateTracking: 1 } : {}),
+      ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
+      ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
+      ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
+      ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
     };
     return c.remotePeerManifestSchema.parse({
       version,
@@ -150,6 +100,7 @@ export async function peerEndpoint(
       homeDir: homedir(),
       ...(options?.nodeId !== undefined ? { nodeId: options.nodeId } : {}),
       ...(options?.peerNodes !== undefined ? { peerNodes: options.peerNodes } : {}),
+      ...(shareOrigins !== undefined ? { shareOrigins } : {}),
       projects: workspaces
         .list()
         .filter((w) => !w.remote)
@@ -158,7 +109,9 @@ export async function peerEndpoint(
     });
   };
   const route = url.pathname.slice("/api/peer/v1/".length);
-  if (method === "GET" && route === "manifest") return manifest();
+  if (method === "GET" && route === "manifest") {
+    return manifest(await options?.getShareOrigins?.());
+  }
   if (route === "dirs" && method === "GET") {
     const rawPath = url.searchParams.get("path");
     if (rawPath !== null && rawPath.length > 0 && !isAbsolute(rawPath)) {
@@ -166,39 +119,22 @@ export async function peerEndpoint(
     }
     const path = resolve(rawPath !== null && rawPath.length > 0 ? rawPath : homedir());
     try {
-      const roots = await collectAllowedRoots();
-      const canonicalPath = await assertWithinAllowedRoots(
-        path,
-        roots,
-        "Directory is outside allowed roots",
-      );
-      const dirents = await readdir(canonicalPath, { withFileTypes: true });
+      const dirents = await readdir(path, { withFileTypes: true });
       const entries: { name: string; path: string; kind: "directory" }[] = [];
       for (const dirent of dirents) {
         const child = join(path, dirent.name);
-        let isDir = false;
-        if (dirent.isDirectory()) {
-          isDir = true;
-        } else if (dirent.isSymbolicLink()) {
-          const targetReal = await realpath(join(canonicalPath, dirent.name)).catch(() => null);
-          if (targetReal && roots.some((root) => isPathWithinRoot(targetReal, root))) {
-            isDir = await stat(targetReal).then(
-              (s) => s.isDirectory(),
+        const isDir =
+          dirent.isDirectory() ||
+          (dirent.isSymbolicLink() &&
+            (await stat(child).then(
+              (stats) => stats.isDirectory(),
               () => false,
-            );
-          }
-        }
+            )));
         if (isDir) entries.push({ name: dirent.name, path: child, kind: "directory" });
       }
       entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
       const candidateParent = dirname(path);
-      let parentPath: string | null = null;
-      if (candidateParent !== path) {
-        const canonicalParent = await resolveCanonicalPath(candidateParent).catch(() => null);
-        if (canonicalParent && roots.some((root) => isPathWithinRoot(canonicalParent, root))) {
-          parentPath = candidateParent;
-        }
-      }
+      const parentPath = candidateParent !== path ? candidateParent : null;
       return {
         path,
         parentPath,
@@ -224,13 +160,8 @@ export async function peerEndpoint(
       throw new PeerEndpointError(400, "Parent directory path must be absolute");
     }
     try {
-      const roots = await collectAllowedRoots();
       const resolvedParent = resolve(parentPath);
-      const canonicalParent = await assertWithinAllowedRoots(
-        resolvedParent,
-        roots,
-        "Parent directory is outside allowed roots",
-      );
+      const canonicalParent = await realpath(resolvedParent);
       const parentStats = await stat(canonicalParent);
       if (!parentStats.isDirectory())
         throw new PeerEndpointError(400, "Parent path is not a directory");
@@ -249,12 +180,7 @@ export async function peerEndpoint(
         if (!isAbsolute(p.path)) {
           throw new PeerEndpointError(400, "Workspace path must be absolute");
         }
-        const roots = await collectAllowedRoots();
-        const canonicalPath = await assertWithinAllowedRoots(
-          p.path,
-          roots,
-          "Workspace path is outside allowed roots",
-        );
+        const canonicalPath = await realpath(resolve(p.path));
         const created = await rpc.dispatch("workspace/create", { args: { path: canonicalPath } });
         if (!created.ok) throw new PeerEndpointError(400, "Workspace mutation failed");
         const workspace = workspaces.byPath(canonicalPath);

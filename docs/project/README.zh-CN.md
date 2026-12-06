@@ -51,6 +51,10 @@
 <td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
 <td>感谢 <b>VibeAPI</b> 赞助本项目！面向开发者与团队提供 Codex、Claude 等主流 AI 模型统一接入，坚持自建可溯源号池，SLA 稳定性 99.9%、缓存命中率 95%+，支持 7×24 人工技术支持与企业对公开票。<a href="https://vibeapi.cc/sign-up?aff=AOYp">前往了解 VibeAPI →</a></td>
 </tr>
+<tr>
+<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="../imgs/sponsors/mtnapi.png" alt="千山算力 API" width="145" /></a></td>
+<td>感谢 <b>千山算力</b> 赞助本项目！千山算力是一家稳定、低价的 AI 服务中转商，GPT 模型最低倍率 0.06x，支持 gpt 2.6 最新生图模型，价格最低 0.05/张，每周四限时活动，不定期开展福利，每日签到领鸡蛋，支持开票，欢迎广大用户接入。新用户注册提交工单，或者加入 QQ 群，可申请 1.00 测试额度。<a href="https://mtnapi.com/r/chosde">注册使用 →</a></td>
+</tr>
 </table>
 
 </details>
@@ -150,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # 启动桌面端（独立客户端或官方 Codex 增强模式）
 codexhost app      # 直接打开轻量独立客户端
 codexhost web      # 启动本地 Web 端
+codexhost web pair # 在服务器 / SSH 终端配置远程访问
 codexhost status   # 查看服务状态
 codexhost update   # 升级到最新版本
 codexhost shortcut install|remove|status  # 管理 macOS / Windows 桌面图标
@@ -365,6 +370,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
   <a href="https://moonshotai.github.io/kimi-code/"><img alt="Kimi Code" src="../imgs/badge-kimi.svg" /></a>
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="../imgs/badge-zcode.svg" /></a>
   <a href="../harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
+  <a href="../harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
 </p>
 
 <p align="center">
@@ -382,7 +388,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
   <tr>
     <td>
       <strong>微信交流群</strong><br />
-      <sub>扫码添加微信（备注「CodexHost」）拉你进交流群，也欢迎直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
+      <sub>扫码加入微信交流群，也可添加个人微信 <code>a28417416</code>（备注「CodexHost」）拉群，或直接提 <a href="https://github.com/BytePioneer-AI/codex-host/issues">GitHub Issue</a>：</sub>
       <ul>
         <li><sub>安装配置、远程连机与多 Agent 使用交流</sub></li>
         <li><sub>新 Agent 适配需求、功能建议与开发讨论</sub></li>
@@ -390,7 +396,7 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
       </ul>
     </td>
     <td align="center">
-      <img width="200" alt="微信二维码" src="../imgs/wechat-contact-qrcode.jpg" />
+      <img width="200" alt="微信交流群二维码" src="../imgs/wechat-group-qrcode.jpg" />
     </td>
   </tr>
 </table>

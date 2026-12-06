@@ -5,6 +5,7 @@
   background: var(--dsw-alias-markdown-code-block);
   border-radius: var(--dsw-radius-lg);
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
 }
 
 .header {

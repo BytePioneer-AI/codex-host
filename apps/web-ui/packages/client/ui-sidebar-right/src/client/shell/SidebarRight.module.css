@@ -41,7 +41,7 @@
   pointer-events: none;
 }
 
-/* Only docked Grid items slide. Their common ancestor remains untransformed,
+/* Only docked Grid items and the split owner bar slide. Their common ancestor remains untransformed,
    unclipped and without a stacking context, so fixed floating children escape. */
 .panel :global([data-dockkit-host="dock"]),
 .panel :global([data-dockkit-empty]),
@@ -76,9 +76,9 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-host="dock"]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
-  transform: translateX(var(--dsh-rightbar-phone-x));
   visibility: var(--dsh-rightbar-phone-visibility);
   transition: none;
+  will-change: transform;
 }
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */
@@ -146,11 +146,41 @@
   }
 }
 
+/* Make each right-sidebar tab strip an inline-size container so extension strip shortcuts
+   budget against the owning pane's actual width rather than the full viewport. */
+.panel :global([data-dockkit-strip]) {
+  container-type: inline-size;
+}
+
+/* Bounded horizontally-scrollable tray for extension top-strip shortcuts so built-in
+   split, fullscreen, and collapse controls always remain reachable even in narrow splits. */
+.stripActions {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  max-width: min(140px, 34vw);
+  max-width: clamp(0px, calc(100cqi - 164px), 140px);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.stripActions::-webkit-scrollbar {
+  display: none;
+}
+
+.stripActions:empty,
+.stripActions:not(:has(*)) {
+  display: none;
+}
+
 /* The geometry of a message's action row button (ui-chat MessageIconActions),
    shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
 .iconButton {
   display: inline-flex;
-  flex: none;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 28px;
@@ -217,4 +247,24 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+/* Narrow-viewport split overlay: float over the right edge with soft depth instead of collapsing splits. */
+.panel[data-sidebar-right-overlay="true"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+.panel[data-sidebar-right-overlay="true"] :global([data-dockkit-empty]) {
+  box-shadow:
+    -10px 0 28px -8px rgb(15 17 21 / 0.16),
+    -1px 0 0 0 var(--dsw-alias-border-l2);
+}
+
+:global(body[data-ds-dark-theme])
+  .panel[data-sidebar-right-overlay="true"]
+  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
+:global(body[data-ds-dark-theme])
+  .panel[data-sidebar-right-overlay="true"]
+  :global([data-dockkit-empty]) {
+  box-shadow:
+    -12px 0 32px -6px rgb(0 0 0 / 0.44),
+    -1px 0 0 0 var(--dsw-alias-border-l2);
 }

@@ -1,5 +1,6 @@
 /** Controlled configuration input shared by generated and custom forms. */
 import { useId } from "react";
+import { SelectField } from "./SelectField.tsx";
 import css from "./ConfigField.module.css";
 
 /** Field state and localized controls supplied by the owning form. */
@@ -43,23 +44,20 @@ export function ConfigField(props: ConfigFieldProps) {
         ) : null}
       </div>
       {props.choices.length > 0 ? (
-        <select
+        <SelectField
           id={id}
           value={props.value}
           disabled={props.disabled}
-          aria-invalid={props.invalid}
-          onChange={(event) => {
-            if (event.target.value === "") props.onReset();
-            else props.onChange(event.target.value);
+          invalid={props.invalid}
+          options={[
+            { value: "", label: props.labels.inherited },
+            ...props.choices.map((choice) => ({ value: choice, label: choice })),
+          ]}
+          onChange={(next) => {
+            if (next === "") props.onReset();
+            else props.onChange(next);
           }}
-        >
-          <option value="">{props.labels.inherited}</option>
-          {props.choices.map((choice) => (
-            <option key={choice} value={choice}>
-              {choice}
-            </option>
-          ))}
-        </select>
+        />
       ) : props.secret ? (
         <input
           id={id}

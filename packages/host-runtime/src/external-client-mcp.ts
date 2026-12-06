@@ -118,7 +118,7 @@ const TOOLS: Tool[] = [
   {
     name: "delegate_start",
     description:
-      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch is unsupported across hosts). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
+      "Start a task in a new Thread and return at once. Pass hostId (remote-peer:<id>) to delegate on a paired remote Peer (requires explicit cwd; worktree/base execute on the remote Host; watch=true watches from this Host and notifies the local parentThread or this client's event log). Without parentThread the work belongs to this client and cwd is required. worktree creates a new branch and isolated Git checkout on the execution Host from the required absolute cwd; base defaults to its HEAD. Returns worktree {path, branch, base}; failures after creation retain it in error details.worktree. watch=true watches the Thread after starting and returns watch (including notRegistered if registration fails); without parentThread, notifications go to this client's event log (events_poll or SSE).",
     inputSchema: {
       type: "object",
       properties: {
@@ -275,12 +275,15 @@ const TOOLS: Tool[] = [
   {
     name: "thread_list",
     description:
-      "List Threads: by workspace (cwd), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer.",
+      "List Threads: by workspace (cwd), by every workspace below a directory (cwdPrefix), by parent Thread, by the client that started them, or by reference. Pass hostId (remote-peer:<id>) to list on a paired remote Peer. Workspace rows add parentThreadId, model and thinking when available, and running rows also turnCount and turnStartedAt when Turn details are available.",
     inputSchema: {
       type: "object",
       properties: {
         hostId: hostIdProp,
         cwd: string("Absolute workspace path"),
+        cwdPrefix: string(
+          "Absolute directory; lists Threads in it or below it, across worktrees. Pages may hold fewer rows than limit",
+        ),
         parent: string("Parent Thread"),
         client: string("Client name"),
         ref: string("Reference URI"),
@@ -302,7 +305,7 @@ const TOOLS: Tool[] = [
     call: (args) => ({
       route: "/v1/thread/list",
       body: {
-        ...pick(args, ["hostId", "cwd", "client", "ref", "cursor"]),
+        ...pick(args, ["hostId", "cwd", "cwdPrefix", "client", "ref", "cursor"]),
         ...(args.parent !== undefined ? { parentThreadId: text(args, "parent") } : {}),
         limit: bounded(args, "limit", 25, 100) || 25,
         sort: args.sort ?? "created-desc",
@@ -380,7 +383,8 @@ const TOOLS: Tool[] = [
   },
   {
     name: "thread_watch",
-    description: "Record one event for this client when the Thread stops or the watch expires.",
+    description:
+      "Record one event for this client when the Thread (local or paired remote-peer:<id>) stops or the watch expires.",
     inputSchema: {
       type: "object",
       properties: { thread, hostId: hostIdProp, timeoutMs: integer("Default 29 minutes") },
@@ -393,6 +397,16 @@ const TOOLS: Tool[] = [
         timeoutMs:
           bounded(args, "timeoutMs", DEFAULT_WATCH_TIMEOUT_MS, Number.MAX_SAFE_INTEGER) || 1,
       },
+    }),
+  },
+  {
+    name: "thread_unwatch",
+    description:
+      "Remove this client's watches, or only the one on thread, so no event is recorded for them. Watches already being reported are returned in inFlight.",
+    inputSchema: { type: "object", properties: { thread } },
+    call: (args) => ({
+      route: "/v1/thread/unwatch",
+      body: args.thread === undefined ? {} : threadTarget(args),
     }),
   },
   {

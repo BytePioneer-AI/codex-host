@@ -8,6 +8,7 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
+import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
 import css from "./MenuSurface.module.css";
 
@@ -33,12 +34,13 @@ export const MenuSurface = forwardRef<HTMLDivElement, MenuSurfaceProps>(function
   const id = useId();
   const backingRef = useRef<HTMLDivElement>(null);
   const translucent = material === "translucent";
+  const portalContainer = usePortalContainer();
   useLayoutEffect(() => {
     if (!translucent || backingRef.current === null) return;
     // Nested React portals can insert the backing before its anchor. CSS anchor
     // positioning requires the anchor to precede the positioned element.
-    document.body.appendChild(backingRef.current);
-  }, [translucent]);
+    portalContainer.appendChild(backingRef.current);
+  }, [translucent, portalContainer]);
   const anchorStyle: (CSSProperties & { "--dsh-menu-anchor"?: string }) | undefined = translucent
     ? { "--dsh-menu-anchor": `--dsh-menu-${id.replaceAll(":", "")}` }
     : undefined;
@@ -63,7 +65,7 @@ export const MenuSurface = forwardRef<HTMLDivElement, MenuSurfaceProps>(function
             className={clsx(css.backing, compact && css.compact)}
             style={{ ...anchorStyle, visibility: style?.visibility }}
           />,
-          document.body,
+          portalContainer,
         )}
     </>
   );

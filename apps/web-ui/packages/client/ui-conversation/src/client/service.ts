@@ -23,7 +23,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import { NS } from "./locales.ts";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import type { SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { ObservableSnapshot, SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   ComposerAttachment,
   ComposerFileAttachment,
@@ -42,6 +42,19 @@ import type {
 } from "./contract/input.ts";
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
 import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
+
+/** Minimal read-only summary of one visible split conversation pane. */
+export interface SplitWorkspacePaneSummary {
+  readonly id: string;
+  readonly sessionId: SessionId | undefined;
+  readonly focused: boolean;
+}
+
+/** Minimal read-only summary of the visible split conversation workspace. */
+export interface SplitWorkspaceSummary {
+  readonly panes: readonly SplitWorkspacePaneSummary[];
+  readonly focusedPaneId: string;
+}
 
 /**
  * The outward conversation face (`ctx.conversation`): the scope-addressed
@@ -79,6 +92,27 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>;
+  /**
+   * Open the given session in a side-by-side split pane when viewport width allows.
+   * Optional so minimal test fakes remain compatible.
+   */
+  openSessionInSplit?(sessionId: SessionId, side?: "split-left" | "split-right"): void;
+  /**
+   * Observable maximum simultaneous split panes for the active conversation workspace.
+   * Optional so minimal test fakes remain compatible.
+   */
+  readonly splitMaxPanes?: ObservableSnapshot<number>;
+  /**
+   * Observable visible split panes for the active conversation workspace.
+   * Reflects viewport-capped visible panes matching what `ConversationPanel` renders.
+   * Optional so minimal test fakes remain compatible.
+   */
+  readonly splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
+  /**
+   * Focus the split pane currently showing `sessionId`, when present.
+   * Optional so minimal test fakes remain compatible.
+   */
+  focusSplitSession?(sessionId: SessionId): void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -176,6 +210,13 @@ export class ConversationController extends Service implements IConversation {
   private readonly foregroundRetried = new Set<DraftAttachmentId>();
   private activeFileUploads = 0;
   private readonly maxConcurrentFileUploads: number;
+  /** Observable maximum split pane capacity for the active conversation workspace. */
+  readonly splitMaxPanes?: ObservableSnapshot<number> | undefined;
+  /** Observable visible split panes for the active conversation workspace. */
+  readonly splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary> | undefined;
+  private readonly onOpenSessionInSplit?:
+    ((sessionId: SessionId, side?: "split-left" | "split-right") => void) | undefined;
+  private readonly onFocusSplitSession?: ((sessionId: SessionId) => void) | undefined;
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -190,12 +231,20 @@ export class ConversationController extends Service implements IConversation {
       input: SessionInputResolver;
       blocks: ComposerBlocks;
       maxConcurrentFileUploads: number;
+      openSessionInSplit?: (sessionId: SessionId, side?: "split-left" | "split-right") => void;
+      splitMaxPanes?: ObservableSnapshot<number>;
+      splitWorkspace?: ObservableSnapshot<SplitWorkspaceSummary>;
+      focusSplitSession?: (sessionId: SessionId) => void;
     },
   ) {
     super(ctx, "conversation");
     this.input = config.input;
     this.blocks = config.blocks;
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads;
+    this.onOpenSessionInSplit = config.openSessionInSplit;
+    this.splitMaxPanes = config.splitMaxPanes;
+    this.splitWorkspace = config.splitWorkspace;
+    this.onFocusSplitSession = config.focusSplitSession;
     ctx.effect(() => {
       if (typeof document === "undefined") return;
       const retry = (): void => {
@@ -550,7 +599,14 @@ export class ConversationController extends Service implements IConversation {
         this.fileUploads.update((draft) => {
           if (!(attachment.id in draft)) return;
           draft[attachment.id] = result.ok
-            ? { status: "ready", receiptId: result.value.receiptId, file: result.value.file }
+            ? {
+                status: "ready",
+                receiptId: result.value.receiptId,
+                file: result.value.file,
+                ...(result.value.nativePath === undefined
+                  ? {}
+                  : { nativePath: result.value.nativePath }),
+              }
             : { status: "error", message: result.error.message, transport: false };
         });
       } catch (error) {
@@ -695,6 +751,14 @@ export class ConversationController extends Service implements IConversation {
   /** Pull one older history page for the scoped Session. */
   async loadOlder(): Promise<void> {
     await this.scopedSession("loadOlder").loadOlder();
+  }
+
+  openSessionInSplit(sessionId: SessionId, side?: "split-left" | "split-right"): void {
+    this.onOpenSessionInSplit?.(sessionId, side);
+  }
+
+  focusSplitSession(sessionId: SessionId): void {
+    this.onFocusSplitSession?.(sessionId);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

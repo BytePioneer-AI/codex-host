@@ -964,6 +964,11 @@ export class CodexTurnProjector {
     return this.#completed;
   }
 
+  /** When the Turn started, in milliseconds since the epoch. */
+  get startedAtMs(): number {
+    return this.#startedAtMs;
+  }
+
   /** A completed Turn still owns detached Items that have not settled. */
   get hasOpenDetachedItems(): boolean {
     return (

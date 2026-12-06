@@ -28,6 +28,8 @@ export interface RpcContext {
   readonly afterResponse?: (callback: () => void) => void;
   /** Aborted when the caller's HTTP request closes before the RPC completes. */
   readonly signal?: AbortSignal;
+  /** Whether the HTTP request arrived on a loopback socket; absent for in-process calls. */
+  readonly loopback?: boolean;
 }
 
 export type RpcHandler = (args: Record<string, unknown>, context: RpcContext) => unknown;
@@ -66,6 +68,7 @@ export class RpcRegistry {
     relay = false,
     sessionListTiming?: SessionListTiming,
     signal?: AbortSignal,
+    loopback?: boolean,
   ): Promise<RpcResult> {
     const handler = this.handlers.get(method);
     if (handler === undefined) {
@@ -93,6 +96,7 @@ export class RpcRegistry {
           ...(auth === undefined ? {} : { auth }),
           ...(afterResponse === undefined ? {} : { afterResponse }),
           ...(signal === undefined ? {} : { signal }),
+          ...(loopback === undefined ? {} : { loopback }),
         });
       const value = this.around ? await this.around(method, args ?? {}, next) : await next();
       return { ok: true, value: value === undefined ? null : value };
@@ -128,6 +132,7 @@ export class RpcRegistry {
     relay = false,
     onSessionListTiming?: (timing: SessionListTiming, ok: boolean) => void,
     signal?: AbortSignal,
+    loopback?: boolean,
   ): Promise<string> {
     let envelope: { type?: string; rpcId?: string; method?: string; payload?: unknown };
     try {
@@ -154,6 +159,7 @@ export class RpcRegistry {
       relay,
       timing,
       signal,
+      loopback,
     );
     const serialize = () => {
       const reply = JSON.stringify({ type: "server-response", rpcId: envelope.rpcId, result });
@@ -180,6 +186,8 @@ export interface StreamSink {
   readonly id: string;
   /** Set by the accepted physical connection, never by a logical open payload. */
   readonly relay?: boolean;
+  /** True only when the accepted physical connection authenticated as a local session. */
+  readonly local?: boolean;
   readonly closed: boolean;
   /** Physical mux input; absent on output-only in-process test/application sinks. */
   readonly input?: DshStreamInput;
@@ -225,7 +233,7 @@ export class StreamRegistry {
   }
 
   /** Attach the mux protocol to one WebSocket. */
-  attach(socket: WebSocket, relay = false): void {
+  attach(socket: WebSocket, relay = false, local = false): void {
     const inputBytes = 256 * 1024;
     const streams = new Map<
       string,
@@ -281,6 +289,7 @@ export class StreamRegistry {
         const sink: StreamSink = {
           id: streamId,
           relay,
+          local,
           input: {
             items: inbox,
             window: {
@@ -391,6 +400,13 @@ export class EventHub {
 
   emit(event: string, ...args: unknown[]): void {
     for (const sink of this.sinks.values()) sink.push({ type: "emit", event, args });
+  }
+
+  /** Deliver an event strictly to local authenticated sessions (`sink.local === true`). */
+  emitLocal(event: string, ...args: unknown[]): void {
+    for (const sink of this.sinks.values()) {
+      if (sink.local === true) sink.push({ type: "emit", event, args });
+    }
   }
 
   private frameOf(waterfall: PendingWaterfall): unknown {

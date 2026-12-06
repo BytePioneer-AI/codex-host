@@ -51,6 +51,10 @@
 <td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
 <td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://vibeapi.cc/sign-up?aff=AOYp">Learn more about VibeAPI →</a></td>
 </tr>
+<tr>
+<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
+<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://mtnapi.com/r/chosde">Sign up for Mountains API →</a></td>
+</tr>
 </table>
 
 </details>
@@ -150,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # Launch desktop (standalone app or enhanced official Codex Desktop)
 codexhost app      # Open the lightweight standalone app directly
 codexhost web      # Start local Web UI
+codexhost web pair # Set up remote access on a server or over SSH
 codexhost status   # Check service status
 codexhost update   # Upgrade to the latest release
 codexhost shortcut install|remove|status  # Manage macOS/Windows desktop icon
@@ -365,6 +370,7 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
   <a href="https://moonshotai.github.io/kimi-code/"><img alt="Kimi Code" src="docs/imgs/badge-kimi.svg" /></a>
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="docs/imgs/badge-zcode.svg" /></a>
   <a href="docs/harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
+  <a href="docs/harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
 </p>
 
 <p align="center">
@@ -378,19 +384,12 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 
 ## 微信交流群
 
-- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
+- **微信交流群**：扫码加入微信交流群；也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
 - **GitHub**: Report bugs or request new agent adapters via [Issues](https://github.com/BytePioneer-AI/codex-host/issues), and share workflows or ideas in [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions).
 
-<details>
-<summary><b>查看微信交流群二维码</b></summary>
-
-<br />
-
 <p align="center">
-  <img width="210" alt="WeChat Group QR Code" src="docs/imgs/wechat-contact-qrcode.jpg" />
+  <img width="210" alt="WeChat Group QR Code" src="docs/imgs/wechat-group-qrcode.jpg" />
 </p>
-
-</details>
 
 <details>
 <summary><b>Build from Source & Development</b></summary>

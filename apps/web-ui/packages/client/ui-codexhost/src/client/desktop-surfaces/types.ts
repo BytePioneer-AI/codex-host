@@ -1,0 +1,82 @@
+/** Clean host-agnostic adapter contract for mounting React Group Chat & Roles inside Codex Desktop. */
+
+export type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
+
+export interface DesktopThreadSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly cwd: string;
+  readonly updatedAt: number;
+  readonly running: boolean;
+}
+
+export interface DesktopHarnessOption {
+  readonly id: string;
+  readonly name: string;
+  readonly installed?: boolean | undefined;
+  readonly iconDataUrl?: string | undefined;
+  readonly models?:
+    | readonly {
+        readonly id: string;
+        readonly label: string;
+        readonly description?: string | undefined;
+        readonly isDefault?: boolean | undefined;
+        readonly supportsThinking?: boolean | undefined;
+        readonly thinkingOptions?:
+          | readonly {
+              readonly id: string;
+              readonly label: string;
+              readonly isDefault?: boolean | undefined;
+            }[]
+          | undefined;
+      }[]
+    | undefined;
+}
+
+export interface DesktopGroupReturnTarget {
+  readonly roomId: string;
+  readonly title: string;
+  readonly threadId: string;
+}
+
+export interface DesktopSurfacesAdapter {
+  readonly locale: string;
+  readonly colorScheme: "light" | "dark";
+  readonly showGroupsInSidebar?: boolean | undefined;
+  subscribeLocale(listener: (locale: string) => void): () => void;
+  subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
+  subscribeShowGroupsInSidebar?(listener: (visible: boolean) => void): () => void;
+  setShowGroupsInSidebar?(visible: boolean): Promise<void>;
+  rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  listThreads(): Promise<readonly DesktopThreadSummary[]>;
+  listHarnesses(): Promise<readonly DesktopHarnessOption[]>;
+  getWorkspaceRoots(): readonly string[];
+  openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
+  startRoleThread(roleSlug: string): Promise<void>;
+  onOpenGroup?(roomId: string): void;
+  onOpenGroupModal?(): void;
+  onRolesUpdated?(): void;
+  onClose?(): void;
+}
+
+export interface DesktopSurfaceHandle {
+  openRoom?(roomId: string): void;
+  setActive?(active: boolean): void;
+  unmount(): void;
+}
+
+export interface DesktopSurfacesRuntime {
+  mount(
+    kind: DesktopSurfaceKind,
+    shadowRoot: ShadowRoot,
+    adapter: DesktopSurfacesAdapter,
+    options?: { readonly initialRoomId?: string | undefined },
+  ): DesktopSurfaceHandle;
+  mountGroupsSidebar(
+    shadowRoot: ShadowRoot,
+    adapter: DesktopSurfacesAdapter,
+    options?: { readonly isGroupMainActive?: () => boolean },
+  ): DesktopSurfaceHandle;
+  resolveRoleAvatarUrl?(avatar: string): string;
+}

@@ -24,6 +24,7 @@ import type {
   IWorkspaces,
   SessionActivity,
   WorkspaceArchiveError,
+  WorkspaceId,
   WorkspaceSnapshot,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
@@ -88,6 +89,18 @@ import {
 } from "./session-actions/MoveThreadSection.tsx";
 import { createSectionMoveCoordinator } from "./rows/section-dnd.ts";
 import {
+  MoveThreadProjectDialog,
+  MoveThreadProjectMenuItem,
+  type ThreadProjectMenuInjected,
+  type ThreadProjectMoveInjected,
+  type ThreadProjectMoveRequest,
+} from "./session-actions/MoveThreadProject.tsx";
+import {
+  createProjectMoveCoordinator,
+  ProjectMoveError,
+  sessionHasThreadTreeParent,
+} from "./session-actions/project-move.ts";
+import {
   ManageThreadSectionDialog,
   type ThreadSectionManageInjected,
   type ThreadSectionManageRequest,
@@ -130,11 +143,13 @@ export type {
   RowToast,
   ReferenceSessionInjected,
   SessionDraftReference,
+  SessionOpenOptions,
   SessionRenameTarget,
   SessionRowOwnerProps,
   UseMenuOpenState,
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
+  SidebarGroupListStatus,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -254,7 +269,28 @@ export function apply(ctx: Context): void {
     subscribe: (listener) => ctx.on("connection/reset", listener),
   };
   const pickerFlowSource = flowSource("conversation.hero.workspace.directoryFlow");
-  const openSession: WorkspaceBrowserInjected["open"] = (sessionId) => {
+  const openSession: WorkspaceBrowserInjected["open"] = (sessionId, options) => {
+    if (options?.split === true) {
+      const conversation = ctx.get("conversation");
+      const maxPanes = conversation?.splitMaxPanes?.getSnapshot() ?? 1;
+      const session = sessions.list.getSnapshot().byId[sessionId];
+      const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
+      const alreadyVisible =
+        (session?.retainedBy.mainView ?? 0) > 0 ||
+        ((session?.retainedBy as { readonly splitPane?: number } | undefined)?.splitPane ?? 0) > 0;
+      if (
+        conversation?.openSessionInSplit !== undefined &&
+        maxPanes >= 2 &&
+        !archived &&
+        session !== undefined &&
+        !session.blank &&
+        !alreadyVisible
+      ) {
+        ctx.layout.selectPanel(null);
+        conversation.openSessionInSplit(sessionId, "split-right");
+        return;
+      }
+    }
     uiWorkspace.openSession(sessionId);
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
@@ -328,6 +364,7 @@ export function apply(ctx: Context): void {
       });
     },
     onUnknown: () => notify({ kind: "sectionMoveUnknown" }),
+    isBusy: (sessionId) => projectMoveCoordinator.isMoving(sessionId),
   });
   const threadSectionMenu = (): ThreadSectionMenuInjected => ({
     hooks: {
@@ -349,6 +386,54 @@ export function apply(ctx: Context): void {
     },
     dismiss: () => threadSectionMove.set(null),
     move: (payload) => sectionMoveCoordinator.move(payload, { notifyOnError: false }),
+  });
+  // A project move is the Thread's Codex `projectId`; the Host persists it before the
+  // Workspace stream re-lists the Thread under its new project.
+  const threadProjectMove = createSnapshotStore<ThreadProjectMoveRequest | null>(null);
+  const projectMoveCoordinator = createProjectMoveCoordinator({
+    placement: () => workspaces.list.getSnapshot(),
+    assign: (sessionId, workspaceId) => workspaces.insertSessionBefore(workspaceId, sessionId),
+    leaveSection: (sessionId, sectionId) => {
+      if (!workspaces.moveSessionToSection)
+        return Promise.reject(new Error("Section moves are unavailable"));
+      return workspaces.moveSessionToSection(sessionId, null, undefined, sectionId);
+    },
+    isBusy: (sessionId) => sectionMoveCoordinator.isMoving(sessionId),
+    isTreeChild: (sessionId) =>
+      sessionHasThreadTreeParent(sessions.list.getSnapshot().byId[sessionId]?.projectionValues),
+  });
+  const moveProjectAndReport = async (sessionId: SessionId, workspaceId: WorkspaceId) => {
+    const outcome = await projectMoveCoordinator.move(sessionId, workspaceId);
+    if (outcome === "sectionUnknown")
+      notify({ kind: "projectMoveFailed", stage: "unknown", message: "" });
+    return outcome;
+  };
+  const moveSessionToProject = (sessionId: SessionId, workspaceId: WorkspaceId): void => {
+    moveProjectAndReport(sessionId, workspaceId).catch((reason: unknown) => {
+      notify({
+        kind: "projectMoveFailed",
+        stage: reason instanceof ProjectMoveError ? reason.stage : "assign",
+        message: reason instanceof Error ? reason.message : String(reason),
+      });
+    });
+  };
+  const threadProjectMenu = (): ThreadProjectMenuInjected => ({
+    hooks: {
+      nativeThreads: nativeThreadIds,
+      projectWorkspace: workspaces.list,
+      projectSessions: sessions.list,
+      movingProjectSessions: projectMoveCoordinator.movingSessionIds,
+    },
+    requestMove: (request) => threadProjectMove.set(request),
+  });
+  const threadProjectDialog = (): ThreadProjectMoveInjected => ({
+    hooks: {
+      threadProjectMove,
+      projectWorkspace: workspaces.list,
+      movingProjectSessions: projectMoveCoordinator.movingSessionIds,
+    },
+    dismiss: () => threadProjectMove.set(null),
+    move: moveProjectAndReport,
   });
   const threadSectionManage = createSnapshotStore<ThreadSectionManageRequest | null>(null);
   const threadSectionManageDialog = (): ThreadSectionManageInjected => ({
@@ -573,6 +658,12 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId);
     },
     open: openSession,
+    prewarmSession: (sessionId) => {
+      uiWorkspace.prewarmSession(sessionId);
+    },
+    cancelPrewarmSession: () => {
+      uiWorkspace.cancelPrewarmSession();
+    },
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
@@ -613,6 +704,7 @@ export function apply(ctx: Context): void {
     moveSessionToSection: workspaces.moveSessionToSection
       ? (payload) => sectionMoveCoordinator.move(payload)
       : undefined,
+    moveSessionToProject,
     setScopedSessionIds: (ids) => {
       scopedSessionIdsStore.set(ids);
     },
@@ -632,6 +724,7 @@ export function apply(ctx: Context): void {
       nativeThreads: nativeThreadIds,
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
       groupRooms: uiWorkspace.groupRooms,
+      groupListStatus: uiWorkspace.groupListStatus,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({
@@ -685,6 +778,16 @@ export function apply(ctx: Context): void {
         inject: pinInjected,
       },
       PinSessionMenuItem,
+    );
+    yield ctx.slots.register(
+      {
+        name: "sidebar.workspaces.session.menu.item",
+        id: "move-to-project",
+        order: 140,
+        locale: NS,
+        inject: threadProjectMenu,
+      },
+      MoveThreadProjectMenuItem,
     );
     yield ctx.slots.register(
       {
@@ -839,6 +942,15 @@ export function apply(ctx: Context): void {
         inject: threadSectionDialog,
       },
       MoveThreadSectionDialog,
+    );
+    yield ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "workspace.move-to-project",
+        locale: NS,
+        inject: threadProjectDialog,
+      },
+      MoveThreadProjectDialog,
     );
     yield ctx.slots.register(
       {

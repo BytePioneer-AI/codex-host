@@ -76,6 +76,11 @@
   overflow-y: auto;
 }
 
+/* Desktop shell: keep sticky group headings pinned while WKWebView bounces. */
+:global(html[data-tauri-shell]) .scrollable .viewport {
+  overscroll-behavior-y: none;
+}
+
 /* Pinned rows below the scroll region; l2 hairline (l1 is near-invisible on
  * the menu surface) mirrors the .separator spacing. */
 .footer {
@@ -85,6 +90,39 @@
   margin-top: 3px;
   padding-top: 3px;
   border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.searchRows {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.list:has(> .search) {
+  min-width: min(216px, calc(100vw - 24px));
+}
+
+.search {
+  --dsh-search-field-height: 34px;
+}
+
+.denseList .search {
+  --dsh-search-field-height: 30px;
+}
+
+.compactList .search {
+  --dsh-search-field-height: 24px;
+}
+
+.searchStatus {
+  box-sizing: border-box;
+  min-block-size: 34px;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .itemWrap {

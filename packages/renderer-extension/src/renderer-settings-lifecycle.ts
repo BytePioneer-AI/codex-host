@@ -57,10 +57,12 @@ export interface RendererSettingsLifecycleOptions {
   usageStatisticsHosts?: RendererUsageStatisticsHostsProvider;
   openImportedThread?: RendererImportedThreadOpener;
   onLocaleChange?(locale: RendererSettingsLocale): void;
+  onOpenChange?(open: boolean): void;
 }
 
 export interface RendererSettingsLifecycleControl {
   readonly locale: RendererSettingsLocale;
+  close(): void;
   refresh(): boolean;
   dispose(): void;
 }
@@ -214,6 +216,7 @@ export function installRendererSettingsLifecycle(
         if (open) {
           syncPluginPages(nextPluginPages, pluginPagesSyncGeneration);
         }
+        options.onOpenChange?.(open);
       },
     });
     const nextTrigger = installRendererSettingsRailTrigger({
@@ -457,6 +460,9 @@ export function installRendererSettingsLifecycle(
   return {
     get locale() {
       return locale;
+    },
+    close() {
+      shell?.close();
     },
     refresh() {
       const refreshed = trigger?.refresh() ?? false;

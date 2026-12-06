@@ -220,7 +220,11 @@ export class PeerThreadSource {
       if (event.type === "harness-inspection-changed" || event.type === "hello") {
         options.onCatalogInspectionChanged?.();
       }
-      if (event.type === "changed" && event.method === "codexhost/thread/configuration/updated") {
+      if (
+        event.type === "changed" &&
+        (event.method === "codexhost/thread/configuration/updated" ||
+          event.method === "thread/settings/updated")
+      ) {
         options.onThreadConfigurationChanged?.(event.threadId);
       }
       if (event.type === "hello") {
@@ -252,15 +256,15 @@ export class PeerThreadSource {
         usage: (threadId) => {
           options.onUsageChanged?.(threadId);
         },
-        catalog: async (reason) => {
-          if (
+        catalog: async (reason, requireSections) => {
+          const skipCatalog =
             reason === "hello" &&
             this.epoch !== undefined &&
-            (this.listedForEpoch === this.epoch || this.inFlightListEpoch === this.epoch)
-          ) {
-            return;
-          }
-          await options.onCatalogChanged();
+            (this.listedForEpoch === this.epoch || this.inFlightListEpoch === this.epoch);
+          await Promise.all([
+            requireSections ? options.onSectionsChanged?.() : undefined,
+            skipCatalog ? undefined : options.onCatalogChanged(),
+          ]);
         },
         sections: async () => {
           await options.onSectionsChanged?.();
@@ -275,6 +279,7 @@ export class PeerThreadSource {
           if (!online) {
             this.listedForEpoch = undefined;
             this.inFlightListEpoch = undefined;
+            for (const view of this.histories.values()) view.invalidateRefresh();
           }
           options.onConnection(online);
         },

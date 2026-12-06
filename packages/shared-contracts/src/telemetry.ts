@@ -64,6 +64,7 @@ export const TELEMETRY_OFFICIAL_HARNESSES = [
   "kiro-cli",
   "codebuddy",
   "workbuddy",
+  "workbuddy-cn",
   "devin",
   "hermes",
   "qoder",

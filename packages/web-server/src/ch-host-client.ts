@@ -21,11 +21,16 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
@@ -43,7 +48,11 @@ import {
 import { RpcError } from "./transport.ts";
 
 export interface ChHostClient {
-  request<T = unknown>(method: string, params: Record<string, unknown>): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T>;
   projects(threadIds: string[]): Promise<ChProjectSnapshot>;
   /** Shared Host native sections; returns the confirmed official and External pin order. */
   pins(change?: ChPinChange): Promise<string[]>;
@@ -79,6 +88,8 @@ export interface ChProjectSnapshot {
 }
 
 const exec = promisify(execFile);
+// Legacy --ch-cdp Desktop RPC allowlist. Voice config/transcription methods MUST stay out of
+// this set so Desktop RPC never forwards plaintext voice API keys to the official Codex app-server.
 const METHODS = new Set([
   THREAD_ARCHIVE_CONFIRM_METHOD,
   "codexhost/thread/tree/read",
@@ -142,12 +153,17 @@ const METHODS = new Set([
   GROUPS_GET_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
 ]);
 
 async function requestPins(

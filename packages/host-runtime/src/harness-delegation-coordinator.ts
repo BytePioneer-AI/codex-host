@@ -351,7 +351,12 @@ export class HarnessDelegationCoordinator {
     };
     if (input.worktree !== undefined || input.base !== undefined) {
       return startWithDelegationWorktree(
-        { cwd: input.cwd, branch: input.worktree, base: input.base },
+        {
+          cwd: input.cwd,
+          branch: input.worktree,
+          base: input.base,
+          environment: this.#environment,
+        },
         (cwd) => this.#startResolved({ ...resolved, ...(cwd ? { cwd } : {}) }, role),
       );
     }
@@ -777,7 +782,7 @@ export class HarnessDelegationCoordinator {
   async #resolveExternalThread(
     threadId: string,
     details?: { notStarted: true },
-    options?: { touch?: boolean },
+    options?: { touch?: boolean; preserveUpdatedAt?: boolean },
   ) {
     const resolution = await this.#externalRuntime.resolve(threadId, options);
     if (resolution.kind === "error") throw externalThreadError(resolution.error, details);
@@ -791,7 +796,9 @@ export class HarnessDelegationCoordinator {
   async #readExternalThread(threadId: string, includeLiveItems = false) {
     const loaded = this.#externalRuntime.get(threadId);
     if (!loaded || loaded.sessionUnavailable) {
-      const cold = await this.#externalRuntime.readCold(threadId);
+      const cold = await this.#externalRuntime.readCold(threadId, {
+        allowEphemeralRestore: true,
+      });
       if (cold.kind === "error") throw externalThreadError(cold.error);
       if (cold.kind === "official") {
         throw new DelegationControlError("THREAD_NOT_FOUND", "Thread was not found");
@@ -807,9 +814,10 @@ export class HarnessDelegationCoordinator {
     }
     const { thread, historyFresh } = await this.#resolveExternalThread(threadId, undefined, {
       touch: false,
+      preserveUpdatedAt: true,
     });
     if (!this.#externalThreadBusy(thread) && !historyFresh) {
-      const error = await this.#externalRuntime.refresh(thread);
+      const error = await this.#externalRuntime.refresh(thread, { preserveUpdatedAt: true });
       if (error?.code === -32075) throw externalThreadError(error);
       // A Harness that died cannot serve its native history, but the Host already
       // projected the terminal Turn. Report that Turn only while it is still the

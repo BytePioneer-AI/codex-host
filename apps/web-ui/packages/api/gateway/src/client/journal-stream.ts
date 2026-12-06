@@ -17,6 +17,8 @@ export type RemoteJournalFrame<Entry, Cursor, Page, Notification = never> =
       readonly page: Page;
       /** An authoritative replacement from a different journal identity. */
       readonly reset?: true;
+      /** Opening resumed the cached window with no durable record changes. */
+      readonly unchanged?: true;
     }
   | { readonly type: "entry"; readonly entry: Entry }
   | ([Notification] extends [never]
@@ -30,6 +32,8 @@ export type RemoteJournalChange<Page, Entry, Notification = never> =
       readonly page: Page;
       readonly entries: readonly Entry[];
       readonly hasMore: boolean;
+      /** True when a resumed opening confirmed the existing durable window without changes. */
+      readonly unchanged?: true;
     }
   | {
       readonly type: "prepend";
@@ -278,13 +282,13 @@ export abstract class RemoteJournalStream<
     resumed: boolean,
   ): void {
     const opening = this.opening(initial, resumed);
-    this.replaceFromOpening(opening.page, opening.cursor);
+    this.replaceFromOpening(opening.page, opening.cursor, opening.unchanged);
   }
 
   private opening(
     item: RemoteStreamItem<RemoteJournalFrame<Entry, Cursor, Page, Notification>>,
     resumed: boolean,
-  ): { readonly cursor: Cursor; readonly page: Page } {
+  ): { readonly cursor: Cursor; readonly page: Page; readonly unchanged: boolean } {
     if (item.value.type !== "opened") {
       throw protocolViolation(
         `${resumed ? "resumed " : ""}${this.options.name} emitted an entry before its opening cursor`,
@@ -303,11 +307,15 @@ export abstract class RemoteJournalStream<
     }
     this.generation = item.generation;
     item.accept();
-    return { cursor, page: item.value.page };
+    return {
+      cursor,
+      page: item.value.page,
+      unchanged: item.value.unchanged === true && item.value.reset !== true,
+    };
   }
 
   /** Publish a generation's opening page without issuing a second Remote call. */
-  private replaceFromOpening(page: Page, cursor: Cursor): void {
+  private replaceFromOpening(page: Page, cursor: Cursor, unchanged = false): void {
     this.assertPageThrough(page, cursor);
     const entries = [...this.options.entries(page)];
     this.assertPage(entries);
@@ -320,6 +328,7 @@ export abstract class RemoteJournalStream<
       page,
       entries,
       hasMore: this.options.hasMore(page),
+      ...(unchanged ? { unchanged: true } : {}),
     });
   }
 

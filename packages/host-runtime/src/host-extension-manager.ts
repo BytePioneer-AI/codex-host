@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { ExtensionBackendProcess } from "@codexhost/extension-backend";
@@ -17,27 +18,34 @@ import {
   readHostExtensionBackend,
   readHostExtensionConfiguration,
   readHostExtensionSettings,
+  readHostExtensionUpdateStatuses,
   readSeededDefaultHostExtensions,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
+  saveHostExtensionUpdateStatuses,
   uninstallHostExtension,
   updateHostExtensionConfiguration,
   writeHostExtensionSettings,
   type HostExtensionDiskInstallation,
 } from "@codexhost/harness-plugin-files";
 import {
+  HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH,
   jsonObjectSchema,
   resolveDesktopExtensionSlots,
+  tryCompareExtensionVersions,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type HostExtensionInstallSource,
   type HostExtensionListItem,
+  type HostExtensionOperationStatus,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
   type ThreadTreeSnapshot,
   type HOST_EXTENSIONS_RPC as RPC,
 } from "@codexhost/shared-contracts";
 import { errorMessage } from "./desktop-rpc.js";
+import { safeHostExtensionErrorMessage } from "./host-extension-requests.js";
 
 export interface DefaultDesktopCatalogExtension {
   readonly id: string;
@@ -50,11 +58,11 @@ export interface DefaultDesktopCatalogExtension {
 export const DEFAULT_DESKTOP_CATALOG_EXTENSIONS: readonly DefaultDesktopCatalogExtension[] =
   Object.freeze([
     Object.freeze({
-      id: "sidebar-thread-tree",
-      version: "0.1.5",
-      sha256: "d304ac624a9744492682de17ff9a1aad8cd96c228346bf9687a59b57984e15a0",
+      id: "sidebar-thread-tree-lite",
+      version: "0.1.3",
+      sha256: "341fb5e16dde83e44a2b98857177a50db9b0baa16eac6d9145ce547b63c3a424",
       downloadUrl:
-        "https://github.com/sduhantao-maker/codexhost-sidebar-thread-tree/releases/download/v0.1.5/sidebar-thread-tree.zip",
+        "https://github.com/BytePioneer-AI/codexhost-ext-sidebar-thread-tree-lite/releases/download/v0.1.3/sidebar-thread-tree-lite.zip",
     }),
   ]);
 const DISABLE_DEFAULT_EXTENSIONS_ENV = "CODEXHOST_DISABLE_DEFAULT_EXTENSIONS";
@@ -66,6 +74,68 @@ type Instance = {
   process?: ExtensionBackendProcess;
   error?: string;
 };
+type OperationRecord =
+  | {
+      readonly state: "updating";
+      readonly targetVersion?: string | undefined;
+      readonly expectedDigest: string;
+      readonly expectedActivationId?: string | undefined;
+      readonly sourceKey: string;
+      readonly startedAt: string;
+      readonly promise: Promise<HostExtensionDiskInstallation & { replaced: boolean }>;
+    }
+  | {
+      readonly state: "failed";
+      readonly targetVersion?: string | undefined;
+      readonly startedAt: string;
+      readonly updatedAt: string;
+      readonly error: string;
+      readonly interruptedByShutdown?: boolean | undefined;
+    };
+
+function boundOperationError(message: string): string {
+  const normalized = message.trim();
+  if (!normalized) return "Extension update failed";
+  if (normalized.length <= HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH) return normalized;
+  let end = HOST_EXTENSION_OPERATION_ERROR_MAX_LENGTH - 1;
+  const code = normalized.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return `${normalized.slice(0, end).trimEnd()}…`;
+}
+
+function updateSourceKey(source: HostExtensionInstallSource | undefined): string {
+  if (!source) return "auto";
+  switch (source.type) {
+    case "catalog":
+      return `catalog:${source.id}`;
+    case "github":
+      return `github:${source.repository}:${source.ref ?? ""}:${source.tag ?? ""}:${source.asset ?? ""}:${source.subpath ?? ""}`;
+    case "zip":
+      return "base64" in source
+        ? `zip:sha256:${createHash("sha256").update(source.base64).digest("hex")}`
+        : `zip:path:${source.localZipPath}`;
+    case "localDir":
+      return `localDir:${source.localDir}`;
+  }
+}
+
+function toPublicOperationStatus(record: OperationRecord): HostExtensionOperationStatus {
+  if (record.state === "updating") {
+    return {
+      state: "updating",
+      ...(record.targetVersion ? { targetVersion: record.targetVersion } : {}),
+      startedAt: record.startedAt,
+    };
+  }
+  return {
+    state: "failed",
+    ...(record.targetVersion ? { targetVersion: record.targetVersion } : {}),
+    startedAt: record.startedAt,
+    updatedAt: record.updatedAt,
+    error: boundOperationError(record.error),
+    ...(record.interruptedByShutdown ? { interruptedByShutdown: true } : {}),
+  };
+}
 
 function formatDiagnosticError(error: unknown, depth = 0): string {
   const base = errorMessage(error)
@@ -95,6 +165,7 @@ function formatDiagnosticError(error: unknown, depth = 0): string {
 /** One owner for every unified install, regardless of attached frontend sessions. */
 export class HostExtensionManager {
   readonly #instances = new Map<string, Instance>();
+  readonly #operations = new Map<string, OperationRecord>();
   readonly #activityConsumers = new Set<Instance>();
   readonly #closeController = new AbortController();
   readonly #inFlightOperations = new Set<Promise<unknown>>();
@@ -129,6 +200,14 @@ export class HostExtensionManager {
     this.diagnose(`Host extension ${method} failed: ${formatDiagnosticError(error)}`);
   }
 
+  activeOperationCount(): number {
+    let count = 0;
+    for (const operation of this.#operations.values()) {
+      if (operation.state === "updating") count += 1;
+    }
+    return count;
+  }
+
   start(): Promise<void> {
     if (this.#closing) return this.#closing;
     return (this.#startup ??= this.#serialize(async () => {
@@ -137,12 +216,53 @@ export class HostExtensionManager {
           this.diagnose(`Legacy Desktop extension migration: ${errorMessage(error)}`),
       );
       const { installations, configuration } = await discoverHostExtensions(this.dataDir);
+      await this.#hydratePersistedOperations(installations);
       await Promise.all(
         installations
           .filter(({ id }) => configuration.enabled.includes(id))
           .map((entry) => this.#startBackend(entry)),
       );
     }).catch((error: unknown) => this.diagnose(`Host extensions: ${errorMessage(error)}`)));
+  }
+
+  async #hydratePersistedOperations(
+    installations: readonly HostExtensionDiskInstallation[],
+  ): Promise<void> {
+    const persisted = await readHostExtensionUpdateStatuses(this.dataDir).catch(() => ({}));
+    if (Object.keys(persisted).length === 0) return;
+    const byId = new Map(installations.map((entry) => [entry.id, entry]));
+    const staleIds: string[] = [];
+    for (const [id, status] of Object.entries(persisted)) {
+      const installed = byId.get(id);
+      const versionCmp =
+        installed !== undefined && status.targetVersion !== undefined
+          ? tryCompareExtensionVersions(installed.manifest.version, status.targetVersion)
+          : null;
+      const alreadyUpdated =
+        installed !== undefined &&
+        status.targetVersion !== undefined &&
+        (installed.manifest.version.trim() === status.targetVersion.trim() ||
+          (versionCmp !== null && versionCmp >= 0));
+      if (!installed || alreadyUpdated) {
+        staleIds.push(id);
+        continue;
+      }
+      if (!this.#operations.has(id)) {
+        this.#operations.set(id, status);
+      }
+    }
+    if (staleIds.length > 0) {
+      await saveHostExtensionUpdateStatuses(this.dataDir, (entries) => {
+        let changed = false;
+        for (const id of staleIds) {
+          if (id in entries) {
+            delete entries[id];
+            changed = true;
+          }
+        }
+        return changed;
+      }).catch(() => undefined);
+    }
   }
 
   close(): Promise<void> {
@@ -186,7 +306,10 @@ export class HostExtensionManager {
     }));
   }
 
-  list(): Promise<HostExtensionsRpcResult<typeof RPC.list>> {
+  list(
+    options: { readonly includeOperations?: boolean | undefined } = {},
+  ): Promise<HostExtensionsRpcResult<typeof RPC.list>> {
+    const includeOperations = options.includeOperations ?? true;
     return this.#run(async () => {
       const { extensions, configuration, diagnostics } = await discoverHostExtensions(
         this.dataDir,
@@ -200,10 +323,12 @@ export class HostExtensionManager {
           if (entry.state !== "valid") return entry;
           const instance = this.#instances.get(entry.id);
           const current = instance?.activationId === entry.activationId ? instance : undefined;
+          const operation = includeOperations ? this.#operations.get(entry.id) : undefined;
           return {
             ...entry,
             backendState: !entry.manifest.backend ? "none" : (current?.state ?? "inactive"),
             ...(current?.error ? { backendError: current.error } : {}),
+            ...(operation ? { operation: toPublicOperationStatus(operation) } : {}),
           };
         }),
       };
@@ -318,6 +443,10 @@ export class HostExtensionManager {
         const installed = await this.#run(async () => {
           const committed = await staged.commit({ expectedDigest: null });
           this.#userTouchedIds.add(committed.id);
+          if (this.#operations.get(committed.id)?.state === "failed") {
+            this.#operations.delete(committed.id);
+          }
+          await this.#clearPersistedOperation(committed.id);
           try {
             const alreadyEnabled = (
               await readHostExtensionConfiguration(this.dataDir)
@@ -368,79 +497,179 @@ export class HostExtensionManager {
   }
 
   update(input: HostExtensionsRpcParams<typeof RPC.update>) {
-    return this.#trackInFlight(async () => {
-      await this.start();
-      this.#assertOpen();
-      const { id, expectedDigest, expectedActivationId } = input;
-      const location = { dataDir: this.dataDir, id };
-      const { previous, source } = await this.#run(async () => {
-        const current = await readHostExtension(location);
-        if (
-          current?.digest !== expectedDigest ||
-          (expectedActivationId !== undefined && current.activationId !== expectedActivationId)
-        )
-          throw new HostExtensionInstallConflict("Extension activation changed");
-        const provenance = current.source;
-        const resolvedSource =
-          input.source ??
-          (provenance?.type === "catalog" || provenance?.type === "github"
-            ? provenance
-            : undefined);
-        if (!resolvedSource) throw new Error("An update source is required for this installation");
-        return { previous: current, source: resolvedSource };
-      });
-      const staged = await prepareHostExtension({
-        ...location,
-        source,
-        expected: { id },
-        forceRefreshCatalog: true,
-        fallbackToCacheOnCatalogError: true,
-        signal: this.#closeController.signal,
-      });
+    if (this.#closing) {
+      return Promise.reject(new Error("Host extensions are closing"));
+    }
+    const sourceKey = updateSourceKey(input.source);
+    const existingOp = this.#operations.get(input.id);
+    if (existingOp?.state === "updating") {
+      const isSameRequest =
+        existingOp.expectedDigest === input.expectedDigest &&
+        existingOp.expectedActivationId === input.expectedActivationId &&
+        existingOp.targetVersion === input.expectedVersion &&
+        existingOp.sourceKey === sourceKey;
+      if (isSameRequest) {
+        return existingOp.promise;
+      }
+      return Promise.reject(
+        new HostExtensionInstallConflict(
+          "Another update is already in progress for this extension",
+        ),
+      );
+    }
+    const startedAt = new Date().toISOString();
+    const startedMs = Date.now();
+    const { id, expectedDigest, expectedActivationId, expectedVersion } = input;
+    const location = { dataDir: this.dataDir, id };
+    let fromVersion: string | undefined;
+    let resolvedSourceType: string | undefined = input.source?.type;
+    let catalogUrl: string | undefined;
+    let opRecord: Extract<OperationRecord, { state: "updating" }> | undefined;
+
+    const promise = this.#trackInFlight(async () => {
       try {
-        const installed = await this.#run(async () => {
-          const latest = await readHostExtension(location);
-          if (latest?.digest !== expectedDigest || latest.activationId !== previous.activationId)
+        await this.start();
+        this.#assertOpen();
+        const { previous, source } = await this.#run(async () => {
+          const current = await readHostExtension(location);
+          if (
+            current?.digest !== expectedDigest ||
+            (expectedActivationId !== undefined && current.activationId !== expectedActivationId)
+          )
             throw new HostExtensionInstallConflict("Extension activation changed");
-          const enabled = (await readHostExtensionConfiguration(this.dataDir)).enabled.includes(id);
-          this.#assertOpen();
-          await this.#stop(id);
-          let committed: Awaited<ReturnType<typeof staged.commit>> | undefined;
-          try {
-            committed = await staged.commit({
-              expectedDigest,
-              expectedActivationId: previous.activationId,
-            });
-            if (enabled && !(await this.#startBackend(committed)))
-              throw new Error("Updated extension backend could not start");
-          } catch (error) {
-            await this.#stop(id);
-            let backendRestartFailed = false;
-            try {
-              const restored = committed
-                ? await rollbackHostExtension({
-                    ...location,
-                    previous: latest,
-                    expectedActivationId: committed.activationId,
-                  })
-                : await readHostExtension(location);
-              if (enabled && restored && !(await this.#startBackend(restored)))
-                backendRestartFailed = true;
-            } finally {
-              if (committed || backendRestartFailed) this.#publish();
-            }
-            throw error;
-          }
-          this.#publish();
-          return committed;
+          const provenance = current.source;
+          const resolvedSource =
+            input.source ??
+            (provenance?.type === "catalog" || provenance?.type === "github"
+              ? provenance
+              : undefined);
+          if (!resolvedSource)
+            throw new Error("An update source is required for this installation");
+          return { previous: current, source: resolvedSource };
         });
-        if (source.type === "catalog")
-          void reportHostExtensionInstall(installed.id, resolveHostExtensionStatsUrl());
-        return installed;
-      } finally {
-        await staged.dispose();
+        fromVersion = previous.manifest.version;
+        resolvedSourceType = source.type;
+        const staged = await prepareHostExtension({
+          ...location,
+          source,
+          expected: {
+            id,
+            ...(expectedVersion ? { minVersion: expectedVersion } : {}),
+          },
+          currentVersion: previous.manifest.version,
+          forceRefreshCatalog: true,
+          fallbackToCacheOnCatalogError: true,
+          signal: this.#closeController.signal,
+        });
+        catalogUrl = staged.catalogUrl;
+        try {
+          const installed = await this.#run(async () => {
+            const latest = await readHostExtension(location);
+            if (latest?.digest !== expectedDigest || latest.activationId !== previous.activationId)
+              throw new HostExtensionInstallConflict("Extension activation changed");
+            const enabled = (await readHostExtensionConfiguration(this.dataDir)).enabled.includes(
+              id,
+            );
+            this.#assertOpen();
+            await this.#stop(id);
+            this.#assertOpen();
+            let committed: Awaited<ReturnType<typeof staged.commit>> | undefined;
+            try {
+              committed = await staged.commit({
+                expectedDigest,
+                expectedActivationId: previous.activationId,
+              });
+              if (enabled && !(await this.#startBackend(committed)))
+                throw new Error("Updated extension backend could not start");
+              this.#assertOpen();
+            } catch (error) {
+              await this.#stop(id);
+              let backendRestartFailed = false;
+              try {
+                const restored = committed
+                  ? await rollbackHostExtension({
+                      ...location,
+                      previous: latest,
+                      expectedActivationId: committed.activationId,
+                    })
+                  : await readHostExtension(location);
+                if (!this.#closing && enabled && restored && !(await this.#startBackend(restored)))
+                  backendRestartFailed = true;
+              } finally {
+                if (!this.#closing && (committed || backendRestartFailed)) this.#publish();
+              }
+              throw error;
+            }
+            if (opRecord && this.#operations.get(id) === opRecord) {
+              this.#operations.delete(id);
+            }
+            await this.#clearPersistedOperation(id);
+            this.#publish();
+            return committed;
+          });
+          this.diagnose(
+            `Host extension update succeeded (${id}): ${previous.manifest.version} -> ${installed.manifest.version} via ${catalogUrl ?? source.type} in ${Date.now() - startedMs}ms`,
+          );
+          if (source.type === "catalog")
+            void reportHostExtensionInstall(installed.id, resolveHostExtensionStatsUrl());
+          return installed;
+        } finally {
+          await staged.dispose();
+        }
+      } catch (error) {
+        const interruptedByShutdown = Boolean(
+          this.#closing || this.#closeController.signal.aborted,
+        );
+        if (error instanceof HostExtensionInstallConflict && !interruptedByShutdown) {
+          if (opRecord && this.#operations.get(id) === opRecord) {
+            this.#operations.delete(id);
+          }
+          this.diagnose(
+            `Host extension update conflict (${id}, ${fromVersion ?? "unknown"} -> ${expectedVersion ?? "latest"} via ${catalogUrl ?? resolvedSourceType ?? "unknown"}, ${Date.now() - startedMs}ms): ${formatDiagnosticError(error)}`,
+          );
+          if (!this.#closing) this.#publish();
+          throw error;
+        }
+        const updatedAt = new Date().toISOString();
+        const userError = boundOperationError(
+          interruptedByShutdown
+            ? "Extension update was interrupted when CodexHost closed"
+            : (safeHostExtensionErrorMessage(error) ?? "Extension update failed"),
+        );
+        const failedRecord: Extract<OperationRecord, { state: "failed" }> = {
+          state: "failed",
+          ...(expectedVersion ? { targetVersion: expectedVersion } : {}),
+          startedAt,
+          updatedAt,
+          error: userError,
+          ...(interruptedByShutdown ? { interruptedByShutdown: true } : {}),
+        };
+        if (opRecord && this.#operations.get(id) === opRecord) {
+          this.#operations.set(id, failedRecord);
+        }
+        await this.#persistFailedOperation(id, failedRecord);
+        this.diagnose(
+          `Host extension update failed (${id}, ${fromVersion ?? "unknown"} -> ${expectedVersion ?? "latest"} via ${catalogUrl ?? resolvedSourceType ?? "unknown"}, ${Date.now() - startedMs}ms): ${formatDiagnosticError(error)}`,
+        );
+        if (!this.#closing) this.#publish();
+        throw error;
       }
     });
+
+    if (!this.#closing) {
+      opRecord = {
+        state: "updating",
+        ...(expectedVersion ? { targetVersion: expectedVersion } : {}),
+        expectedDigest,
+        ...(expectedActivationId !== undefined ? { expectedActivationId } : {}),
+        sourceKey,
+        startedAt,
+        promise,
+      };
+      this.#operations.set(id, opRecord);
+      this.#publish();
+    }
+    return promise;
   }
 
   select(
@@ -495,6 +724,10 @@ export class HostExtensionManager {
       this.#userTouchedIds.add(id);
       try {
         const removed = await uninstallHostExtension({ dataDir: this.dataDir, ...input });
+        if (removed) {
+          this.#operations.delete(id);
+          await this.#clearPersistedOperation(id);
+        }
         if (removed && this.#defaultSeedIds.has(id)) {
           await markDefaultHostExtensionSeeded(this.dataDir, id);
         }
@@ -795,6 +1028,24 @@ export class HostExtensionManager {
       () => undefined,
     );
     return result;
+  }
+
+  async #persistFailedOperation(
+    id: string,
+    record: Extract<OperationRecord, { state: "failed" }>,
+  ): Promise<void> {
+    await saveHostExtensionUpdateStatuses(this.dataDir, (entries) => {
+      entries[id] = record;
+      return true;
+    }).catch(() => undefined);
+  }
+
+  async #clearPersistedOperation(id: string): Promise<void> {
+    await saveHostExtensionUpdateStatuses(this.dataDir, (entries) => {
+      if (!(id in entries)) return false;
+      delete entries[id];
+      return true;
+    }).catch(() => undefined);
   }
 
   #publish() {

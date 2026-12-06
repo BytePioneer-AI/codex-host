@@ -14,9 +14,11 @@ import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { deriveThreadForest, type SessionNode } from "../tree.ts";
 import { visibleThreadRows } from "../thread-tree.ts";
 import { hasExplicitTreeStyle, type ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
+import { collectHiddenGroupMemberIds } from "./sidebar-window.ts";
 
 const EMPTY_EXPANSION: Readonly<Record<string, boolean>> = {};
 const EMPTY_FOREST: readonly SessionNode[] = [];
+const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 const ThreadTreeContext = createContext<{
   t: WorkspaceBrowserProps["t"];
   forest: readonly SessionNode[];
@@ -32,6 +34,8 @@ const ThreadTreeContext = createContext<{
   reveal: (id: SessionId) => void;
   selectSidebarRow: (id: SessionId) => void;
   isSidebarSelection: (id: SessionId) => boolean;
+  prewarmSession: (id: SessionId) => void;
+  cancelPrewarmSession: () => void;
 }>({
   t: (key) => key,
   forest: EMPTY_FOREST,
@@ -47,6 +51,8 @@ const ThreadTreeContext = createContext<{
   reveal: () => {},
   selectSidebarRow: () => {},
   isSidebarSelection: () => false,
+  prewarmSession: () => {},
+  cancelPrewarmSession: () => {},
 });
 
 export function useThreadTreeView() {
@@ -64,6 +70,7 @@ export function ThreadTreeViewProvider({
     useSessions,
     useStore,
     useWorkspaces,
+    useGroupRooms,
     actions,
     useWorkspacePreferences,
     setThreadTreeCollapseStyle,
@@ -78,8 +85,14 @@ export function ThreadTreeViewProvider({
   const pinnedSessionIds = useWorkspaces((state) => state.pinnedSessionIds);
   const archivedSessionIds = useWorkspaces((state) => state.archivedSessionIds);
   const threadSections = useWorkspaces((state) => state.threadSections);
+  const groupRooms = useGroupRooms((rooms) => rooms);
   const expansion = useStore((state) => state.threadExpansion ?? EMPTY_EXPANSION);
   const archivedFilter = useStore((state) => state.archivedFilter ?? "default");
+  const hiddenGroupMemberIds = useMemo(
+    () =>
+      archivedFilter === "only" ? EMPTY_HIDDEN_MEMBER_IDS : collectHiddenGroupMemberIds(groupRooms),
+    [archivedFilter, groupRooms],
+  );
   const forest = useMemo(
     () =>
       deriveThreadForest(
@@ -97,8 +110,16 @@ export function ThreadTreeViewProvider({
               }),
         },
         new Map(),
+        hiddenGroupMemberIds,
       ),
-    [list, pinnedSessionIds, archivedSessionIds, archivedFilter, threadSections],
+    [
+      list,
+      pinnedSessionIds,
+      archivedSessionIds,
+      archivedFilter,
+      threadSections,
+      hiddenGroupMemberIds,
+    ],
   );
   const targets = useMemo(() => {
     const result = new Map<SessionId, { root: SessionNode; ancestors: string[] }>();
@@ -167,10 +188,14 @@ export function ThreadTreeViewProvider({
       reveal,
       selectSidebarRow,
       isSidebarSelection,
+      prewarmSession: browser.prewarmSession ?? (() => {}),
+      cancelPrewarmSession: browser.cancelPrewarmSession ?? (() => {}),
     }),
     [
       browser.t,
       browser.markCompletionsRead,
+      browser.prewarmSession,
+      browser.cancelPrewarmSession,
       actions,
       forest,
       expansion,

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -66,13 +66,22 @@ describe("RoleCatalogService", () => {
     }
   });
 
-  it("fetches from primary URL, caches within TTL, and refreshes on demand", async () => {
+  it("races configured URLs, caches within TTL, and refreshes on demand", async () => {
     const home = await makeHome();
     let nowMs = Date.parse("2026-12-02T15:10:00.000Z");
     const calls: string[] = [];
-    const fetchImpl: typeof fetch = async (input) => {
+    let mirrorAborted = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
       calls.push(url);
+      if (url.includes("mirror")) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            mirrorAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
       return jsonResponse(catalogDoc());
     };
 
@@ -89,16 +98,50 @@ describe("RoleCatalogService", () => {
     expect(first.roles).toEqual([SAMPLE_ROLE]);
     expect(first.stale).toBeUndefined();
     expect(first.error).toBeUndefined();
-    expect(calls).toEqual(["https://primary.example/roles.json"]);
+    expect(calls).toEqual([
+      "https://primary.example/roles.json",
+      "https://mirror.example/roles.json",
+    ]);
+    expect(mirrorAborted).toBe(true);
 
     nowMs += 30_000;
     const second = await service.getCatalog();
     expect(second.roles).toEqual([SAMPLE_ROLE]);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
 
     const refreshed = await service.getCatalog({ refresh: true });
     expect(refreshed.roles).toEqual([SAMPLE_ROLE]);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("returns the fastest valid mirror immediately when primary stalls and aborts the stalled request", async () => {
+    const home = await makeHome();
+    let primaryAborted = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("primary")) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            primaryAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return jsonResponse(catalogDoc());
+    };
+
+    const service = new RoleCatalogService({
+      codexhostHome: home,
+      urls: ["https://primary.example/roles.json", "https://fastly.example/roles.json"],
+      statsUrl: null,
+      fetchImpl,
+      timeoutMs: 60_000,
+    });
+
+    const result = await service.getCatalog();
+    expect(result.roles).toEqual([SAMPLE_ROLE]);
+    expect(result.error).toBeUndefined();
+    expect(primaryAborted).toBe(true);
   });
 
   it("falls back to mirror URL when primary fails or returns invalid schema", async () => {
@@ -247,16 +290,78 @@ describe("RoleCatalogService", () => {
     expect(postCount).toBe(5);
   });
 
-  it("materializes catalog:<file> avatars via mirror fallback into local custom avatars on save", async () => {
+  it("ignores unversioned local likes files, does not burn quota on failed POST, and awaits likes within 4s", async () => {
+    const home = await makeHome();
+    const likesFile = join(home, "roles", ".likes.json");
+    await mkdir(join(home, "roles"), { recursive: true });
+    await writeFile(likesFile, JSON.stringify({ reviewer: 5 }), "utf8");
+
+    let failLike = true;
+    const diagnostics: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/roles/likes.json")) {
+        await new Promise((resolve) => setTimeout(resolve, 2_100));
+        return jsonResponse({
+          generatedAt: "2026-12-04T10:00:00.000Z",
+          likes: { reviewer: 42 },
+        });
+      }
+      if (url.endsWith("/roles/like") && init?.method === "POST") {
+        if (failLike) {
+          return jsonResponse({ error: "Not found" }, 404);
+        }
+        return jsonResponse({ ok: true, slug: "reviewer", likes: 43 });
+      }
+      return jsonResponse(catalogDoc());
+    };
+
+    const service = new RoleCatalogService({
+      codexhostHome: home,
+      urls: ["https://primary.example/roles.json"],
+      statsUrl: "https://stats.example",
+      fetchImpl,
+      diagnose: (msg) => diagnostics.push(msg),
+    });
+
+    const catalog = await service.getCatalog();
+    expect(catalog.likes).toEqual({ reviewer: 42 });
+    expect(catalog.myLikes).toEqual({});
+
+    await expect(service.likeRole("reviewer")).rejects.toThrow("HTTP 404");
+    expect(diagnostics.some((line) => line.includes("HTTP 404"))).toBe(true);
+
+    // Local quota was not consumed by the failed 404 request; retry succeeds and writes v2 format.
+    failLike = false;
+    const retry = await service.likeRole("reviewer");
+    expect(retry).toEqual({
+      slug: "reviewer",
+      likes: 43,
+      myLikes: 1,
+      maxLikes: 5,
+    });
+    expect(JSON.parse(await readFile(likesFile, "utf8"))).toEqual({
+      version: 2,
+      likes: { reviewer: 1 },
+    });
+  });
+
+  it("materializes catalog:<file> avatars by racing mirrors and aborting stalled sources on save", async () => {
     const home = await makeHome();
     const store = new RoleStore({ directory: join(home, "roles") });
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const requested: string[] = [];
-    const fetchImpl: typeof fetch = async (input) => {
+    let stalledAborted = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
       requested.push(url);
       if (url.startsWith("https://raw.example/")) {
-        return new Response("not found", { status: 404 });
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            stalledAborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
       }
       if (url === "https://mirror.example/assets/custom-otter.png") {
         return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
@@ -268,6 +373,7 @@ describe("RoleCatalogService", () => {
       assetBaseUrls: ["https://raw.example/assets", "https://mirror.example/assets"],
       statsUrl: null,
       fetchImpl,
+      timeoutMs: 60_000,
     });
 
     const saved = await handleRoleRequest(
@@ -298,6 +404,7 @@ describe("RoleCatalogService", () => {
       "https://raw.example/assets/custom-otter.png",
       "https://mirror.example/assets/custom-otter.png",
     ]);
+    expect(stalledAborted).toBe(true);
     const stored = await readFile(join(home, "role-avatars", "catalog-custom-otter.png"));
     expect(stored.equals(pngBytes)).toBe(true);
   });

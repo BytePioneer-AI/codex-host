@@ -150,6 +150,7 @@ export function ResponseAnnotationMarks({
   );
   const [marks, setMarks] = useState(NO_MARKS);
   const rangesRef = useRef<Array<IndexedAnnotation & { range: Range }>>([]);
+  const hadActiveMarksRef = useRef(false);
   const [rangesVersion, setRangesVersion] = useState(0);
   const ownedHoverRef = useRef<DraftAttachmentId | null>(null);
   const inputActionsRef = useRef(inputActions);
@@ -167,11 +168,14 @@ export function ResponseAnnotationMarks({
   useLayoutEffect(() => {
     const host = answer.current;
     if (host === null || attached === undefined || attached.length === 0) {
+      if (!hadActiveMarksRef.current && rangesRef.current.length === 0) return;
+      hadActiveMarksRef.current = false;
       rangesRef.current = [];
       setMarks(NO_MARKS);
       setRangesVersion((version) => version + 1);
       return;
     }
+    hadActiveMarksRef.current = true;
     let clearHighlight = () => {};
     const place = () => {
       if (!host.isConnected) return;

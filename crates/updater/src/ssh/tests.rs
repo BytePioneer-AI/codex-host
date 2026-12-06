@@ -161,6 +161,192 @@ fn request() -> Request {
 }
 
 #[cfg(unix)]
+struct RestartFixture {
+    root: std::path::PathBuf,
+    home: std::path::PathBuf,
+    bin: std::path::PathBuf,
+    shell: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl RestartFixture {
+    fn new(manifest: bool, codexhost: bool) -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-ssh-restart-{}-{unique}",
+            std::process::id()
+        ));
+        let home = root.join("home");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["mkdir", "rmdir", "find", "tail", "tr", "cut"] {
+            let source = ["/bin", "/usr/bin"]
+                .iter()
+                .map(|directory| std::path::Path::new(directory).join(tool))
+                .find(|file| file.is_file())
+                .unwrap();
+            std::os::unix::fs::symlink(source, bin.join(tool)).unwrap();
+        }
+        if manifest {
+            let path = home.join(".codexhost/remote/manifest.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        executable(&bin.join("node"), "#!/bin/sh\nexit 0\n");
+        for tool in ["npm", "codex"] {
+            executable(
+                &bin.join(tool),
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n",
+            );
+        }
+        if codexhost {
+            executable(
+                &bin.join("codexhost"),
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\nif [ \"$RESTART_FAIL\" = 1 ]; then printf '%s\\n' 'shell banner' 'codexhost remote: Shared Host belongs to another install' >&2; exit 1; fi\nprintf '%s\\n' '{\"state\":\"running\"}'\n",
+            );
+        }
+        let shell = root.join("version-manager login shell");
+        executable(
+            &shell,
+            r#"#!/bin/sh
+[ "$1" = "-l" ] && [ "$2" = "-i" ] && [ "$3" = "-c" ] || exit 99
+printf 'fresh login shell\n' >> "$HOME/login"
+PATH="$FIXTURE_BIN"; export PATH
+exec /bin/sh -c "$4"
+"#,
+        );
+        Self {
+            root,
+            home,
+            bin,
+            shell,
+        }
+    }
+
+    fn run(&self, request: &Request, fail_restart: bool) -> std::process::Output {
+        let script = script(request).unwrap();
+        Command::new("/bin/sh")
+            .args(["-c", &remote_command(request, &script)])
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("SHELL", &self.shell)
+            .env("FIXTURE_BIN", &self.bin)
+            .env("RESTART_FAIL", if fail_restart { "1" } else { "0" })
+            .output()
+            .unwrap()
+    }
+
+    fn remove(self) {
+        std::fs::remove_dir_all(self.root).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_uses_the_login_shell_and_only_runs_the_fixed_remote_action() {
+    let fixture = RestartFixture::new(true, true);
+    let mut r = request();
+    r.action = "restart".into();
+
+    let result = fixture.run(&r, false);
+
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(response_state(&result.stdout).unwrap(), "installed");
+    assert_eq!(
+        std::fs::read_to_string(fixture.home.join("login")).unwrap(),
+        "fresh login shell\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.home.join("calls")).unwrap(),
+        "remote restart\n"
+    );
+    assert!(!fixture.home.join(".codexhost/ssh-setup.lock").exists());
+    fixture.remove();
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_requires_the_remote_install_and_respects_the_shared_setup_lock() {
+    let mut r = request();
+    r.action = "restart".into();
+
+    let missing_manifest = RestartFixture::new(false, true);
+    let result = missing_manifest.run(&r, false);
+    assert_eq!(result.status.code(), Some(52));
+    assert!(!missing_manifest.home.join("calls").exists());
+    assert!(
+        !missing_manifest
+            .home
+            .join(".codexhost/ssh-setup.lock")
+            .exists()
+    );
+    missing_manifest.remove();
+
+    let missing_cli = RestartFixture::new(true, false);
+    let result = missing_cli.run(&r, false);
+    assert_eq!(result.status.code(), Some(58));
+    assert!(!missing_cli.home.join("calls").exists());
+    missing_cli.remove();
+
+    let busy = RestartFixture::new(true, true);
+    let lock = busy.home.join(".codexhost/ssh-setup.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let result = busy.run(&r, false);
+    assert_eq!(result.status.code(), Some(49));
+    assert!(!busy.home.join("calls").exists());
+    assert!(lock.exists());
+    busy.remove();
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_preserves_bounded_remote_cli_failure_context_and_releases_the_lock() {
+    let fixture = RestartFixture::new(true, true);
+    let mut r = request();
+    r.action = "restart".into();
+
+    let result = fixture.run(&r, true);
+
+    assert_eq!(result.status.code(), Some(64));
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(output.contains("__CODEXHOST_SSH_RESTART_ERROR__="));
+    assert!(output.contains("codexhost remote: Shared Host belongs to another install"));
+    assert_eq!(
+        super::restart_failure_message(&result.stdout),
+        "Remote service restart failed: codexhost remote: Shared Host belongs to another install"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.home.join("calls")).unwrap(),
+        "remote restart\n"
+    );
+    assert!(!fixture.home.join(".codexhost/ssh-setup.lock").exists());
+    fixture.remove();
+}
+
+#[test]
+fn restart_failure_message_removes_controls_and_bounds_cli_detail() {
+    let output = format!(
+        "{}ignored\n{}bad\u{1b}{}",
+        "noise",
+        super::RESTART_ERROR_MARKER,
+        "x".repeat(super::MAX_RESTART_ERROR_CHARS + 100)
+    );
+    let message = super::restart_failure_message(output.as_bytes());
+    assert!(!message.chars().any(char::is_control));
+    assert_eq!(
+        message.chars().count(),
+        "Remote service restart failed: ".chars().count() + super::MAX_RESTART_ERROR_CHARS
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn repair_preserves_desktop_selection_before_uninstalling_and_keeps_legacy_arguments() {
     let root = std::env::temp_dir().join(format!("ssh-repair-session-{}", std::process::id()));

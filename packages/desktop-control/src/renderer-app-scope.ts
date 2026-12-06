@@ -24,7 +24,8 @@ export function readRendererAppScope(root: RendererHostRoot): RendererAppScope |
       seen.add(fiber);
       let hook = fiber.memoizedState;
       for (let n = 0; record(hook) && "next" in hook && n < 150; n++, hook = hook.next) {
-        const handle = record(hook.memoizedState) ? hook.memoizedState.current : null;
+        const state = hook.memoizedState;
+        const handle = Array.isArray(state) ? state[0] : record(state) ? state.current : null;
         if (
           !record(handle) ||
           !record(handle.node) ||

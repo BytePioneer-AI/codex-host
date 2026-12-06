@@ -36,7 +36,7 @@ import type { PopupDismissFace } from "./facade.ts";
 import { SessionInputShell } from "./facade.ts";
 import type { PendingDraftBuffer } from "./pending-draft.ts";
 import { reportMessageSubmission } from "./submission-analytics.ts";
-import { readConversationDraft } from "../stores.ts";
+import { readConversationDraft, writeConversationDraft } from "../stores.ts";
 
 /** Structural command face for per-session popup resolution. */
 interface CommandFace {
@@ -219,6 +219,7 @@ export class InputHub implements SessionInputResolver {
       },
       inputTriggers: () => this.controller(actx),
       popup: () => this.popup(actx),
+      events: binding.eventSource,
       inbox: session.projections.faceOf("inbox") as ObservableSnapshot<InboxState | undefined>,
       defaultSink: (text, attachmentIds, mode, signal, onRequestId) =>
         this.sink(session, text, attachmentIds, mode, signal, onRequestId),
@@ -243,6 +244,14 @@ export class InputHub implements SessionInputResolver {
           this.t("command.attachmentsUnsupported", {
             command: token.trim().replace(/^\//u, ""),
           }),
+      },
+      fallbackPersistDraft: (draft) => {
+        writeConversationDraft(binding.sessionId, draft);
+      },
+      retainSession: () => {
+        const sessions = this.sessions();
+        const target = sessions.subagentAddress?.(binding.sessionId) ?? binding.sessionId;
+        return sessions.retain(target, { source: "controllerOperation" });
       },
     });
     this.shells.set(binding, shell);

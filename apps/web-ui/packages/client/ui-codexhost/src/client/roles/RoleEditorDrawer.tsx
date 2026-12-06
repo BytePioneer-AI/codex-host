@@ -33,12 +33,13 @@ import {
   RoleBadgeGlyph,
   StateDot,
   useModalLayer,
+  usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SelectField } from "../SelectField.tsx";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
-import { RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
+import { isRoleAvatarUploadEnabled, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
 import css from "./RoleEditorDrawer.module.css";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
@@ -134,6 +135,8 @@ export function RoleEditorDrawer({
   t,
 }: RoleEditorDrawerProps): ReactNode {
   const open = target !== null;
+  const portalContainer = usePortalContainer();
+  const canUploadAvatar = isRoleAvatarUploadEnabled();
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const defaultHarnessIdRef = useRef(defaultHarnessId);
@@ -455,32 +458,36 @@ export function RoleEditorDrawer({
               <section className={css.pickerBlock}>
                 <div className={css.pickerHeader}>
                   <span className={css.pickerLabel}>{t("editor.portrait")}</span>
-                  <button
-                    type="button"
-                    className={css.uploadInline}
-                    aria-label={t("editor.uploadAria")}
-                    disabled={uploading || saving}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    {uploading ? (
-                      <>
-                        <StateDot state="ongoing" />
-                        <span>{t("editor.uploading")}</span>
-                      </>
-                    ) : (
-                      <>
-                        <IconPlusOutlineRegular size={11} />
-                        <span>{t("editor.upload")}</span>
-                      </>
-                    )}
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className={css.fileInput}
-                    onChange={(event) => void handleFileSelected(event)}
-                  />
+                  {canUploadAvatar && (
+                    <>
+                      <button
+                        type="button"
+                        className={css.uploadInline}
+                        aria-label={t("editor.uploadAria")}
+                        disabled={uploading || saving}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {uploading ? (
+                          <>
+                            <StateDot state="ongoing" />
+                            <span>{t("editor.uploading")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconPlusOutlineRegular size={11} />
+                            <span>{t("editor.upload")}</span>
+                          </>
+                        )}
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className={css.fileInput}
+                        onChange={(event) => void handleFileSelected(event)}
+                      />
+                    </>
+                  )}
                 </div>
 
                 {customAvatar !== null && (
@@ -770,6 +777,6 @@ export function RoleEditorDrawer({
         </footer>
       </div>
     </div>,
-    document.body,
+    portalContainer,
   );
 }

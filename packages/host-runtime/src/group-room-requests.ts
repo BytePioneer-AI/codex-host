@@ -4,21 +4,31 @@ import {
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
+  groupsInspectCwdParamsSchema,
   groupsListParamsSchema,
   groupsPostMessageParamsSchema,
+  groupsReadMemoryParamsSchema,
   groupsReadMessagesParamsSchema,
+  groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
+  groupsStopParamsSchema,
   groupsUpdateMemberParamsSchema,
+  groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
@@ -32,12 +42,17 @@ export type GroupRoomRpc = Pick<
   | "get"
   | "create"
   | "update"
+  | "stop"
   | "delete"
   | "addMember"
   | "removeMember"
   | "updateMember"
+  | "rebindMember"
   | "post"
   | "read"
+  | "readMemory"
+  | "updateMemory"
+  | "inspectCwd"
 >;
 
 function endpoint<T>(
@@ -61,6 +76,7 @@ const handlers = {
   [GROUPS_UPDATE_METHOD]: endpoint(groupsUpdateParamsSchema, (groups, params) =>
     groups.update(params),
   ),
+  [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
   [GROUPS_DELETE_METHOD]: endpoint(groupsDeleteParamsSchema, (groups, params) =>
     groups.delete(params),
   ),
@@ -73,11 +89,23 @@ const handlers = {
   [GROUPS_REMOVE_MEMBER_METHOD]: endpoint(groupsRemoveMemberParamsSchema, (groups, params) =>
     groups.removeMember(params),
   ),
+  [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
+    groups.rebindMember(params),
+  ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),
   ),
   [GROUPS_READ_MESSAGES_METHOD]: endpoint(groupsReadMessagesParamsSchema, (groups, params) =>
     groups.read(params),
+  ),
+  [GROUPS_READ_MEMORY_METHOD]: endpoint(groupsReadMemoryParamsSchema, (groups, params) =>
+    groups.readMemory(params),
+  ),
+  [GROUPS_UPDATE_MEMORY_METHOD]: endpoint(groupsUpdateMemoryParamsSchema, (groups, params) =>
+    groups.updateMemory(params),
+  ),
+  [GROUPS_INSPECT_CWD_METHOD]: endpoint(groupsInspectCwdParamsSchema, (groups, params) =>
+    groups.inspectCwd(params),
   ),
 };
 

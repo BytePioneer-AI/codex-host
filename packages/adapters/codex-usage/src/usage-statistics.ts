@@ -80,8 +80,161 @@ async function stamp(file: string): Promise<string> {
   if (!s.isFile()) throw new Error("Codex rollout is not a regular file");
   return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
 }
+async function dirStamp(directory: string): Promise<string> {
+  try {
+    const s = await lstat(directory, { bigint: true });
+    if (!s.isDirectory()) return "NOTDIR";
+    return `${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "ENOENT";
+    throw error;
+  }
+}
 function fingerprint(files: readonly SourceFile[], extra = ""): string {
   return createHash("sha256").update(JSON.stringify(files)).update(extra).digest("hex");
+}
+
+const DATE_BUCKET_DIR = /^\d{2,4}$/u;
+
+export interface CodexSourceDirectoryWatch {
+  readonly dir: string;
+  stamp: string;
+  readonly knownDateSubdirs: Set<string>;
+}
+
+function codexHome(environment: NodeJS.ProcessEnv): string {
+  return path.resolve(
+    environment.CODEX_HOME ||
+      path.join(environment.HOME || environment.USERPROFILE || os.homedir(), ".codex"),
+  );
+}
+
+/**
+ * Snapshot shallow directory state for the known rollout paths plus `sessions/` and
+ * `archived_sessions/` so cache-hit checks can detect newly added rollout or archive shards
+ * for the same Thread without recursively scanning unrelated sibling directories.
+ */
+export async function captureCodexSourceDirectories(
+  environment: NodeJS.ProcessEnv,
+  files: readonly string[],
+  signal: AbortSignal,
+): Promise<CodexSourceDirectoryWatch[]> {
+  const home = codexHome(environment);
+  const roots = [path.join(home, "sessions"), path.join(home, "archived_sessions")];
+  const dirs = new Set<string>(roots);
+  for (const file of files) {
+    let current = path.dirname(path.resolve(file));
+    for (let depth = 0; depth <= 4; depth++) {
+      dirs.add(current);
+      if (roots.includes(current)) break;
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+  const watches: CodexSourceDirectoryWatch[] = [];
+  for (const dir of [...dirs].sort((a, b) => a.localeCompare(b))) {
+    signal.throwIfAborted();
+    const currentStamp = await dirStamp(dir);
+    const knownDateSubdirs = new Set<string>();
+    if (currentStamp !== "ENOENT" && currentStamp !== "NOTDIR") {
+      const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "EACCES" || code === "EPERM") return [];
+        throw error;
+      });
+      for (const entry of entries) {
+        if (entry.isDirectory() && DATE_BUCKET_DIR.test(entry.name)) {
+          knownDateSubdirs.add(entry.name);
+        }
+      }
+    }
+    watches.push({ dir, stamp: currentStamp, knownDateSubdirs });
+  }
+  return watches;
+}
+
+/**
+ * Check watched directories for new rollout shards belonging to `sessionId` (or new
+ * date-bucket subdirectories that could hold shards). Only changed directories are read,
+ * and only shallowly—never descending into unrelated sibling directories.
+ */
+export async function codexSourceDirectoriesChangedForSession(
+  sessionId: string,
+  knownFiles: readonly string[],
+  watches: readonly CodexSourceDirectoryWatch[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  const known = new Set(knownFiles.map((file) => path.resolve(file)));
+  for (const watch of watches) {
+    signal.throwIfAborted();
+    let currentStamp: string;
+    try {
+      currentStamp = await dirStamp(watch.dir);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return true;
+    }
+    if (currentStamp === watch.stamp) continue;
+    if (currentStamp === "ENOENT" || currentStamp === "NOTDIR") {
+      // Directory vanished or became non-directory; fall back to full discovery if any file lived under it.
+      if (watch.stamp !== "ENOENT") return true;
+      continue;
+    }
+    let entries;
+    try {
+      entries = await readdir(watch.dir, { withFileTypes: true });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return true;
+    }
+    for (const entry of entries) {
+      if (entry.isFile()) {
+        const thread = ROLLOUT.exec(entry.name)?.[1];
+        if (thread === sessionId && !known.has(path.resolve(watch.dir, entry.name))) {
+          return true;
+        }
+      } else if (
+        entry.isDirectory() &&
+        DATE_BUCKET_DIR.test(entry.name) &&
+        !watch.knownDateSubdirs.has(entry.name)
+      ) {
+        return true;
+      }
+    }
+    watch.stamp = currentStamp;
+  }
+  return false;
+}
+
+/**
+ * Recompute a source fingerprint directly from known rollout file paths via `lstat`,
+ * avoiding recursive `~/.codex/sessions` directory walks on cache-hit validation.
+ * Returns `undefined` when any file vanished or ceased to be a regular file so callers
+ * fall back to full directory discovery.
+ */
+export async function fingerprintCodexSourceFiles(
+  files: readonly string[],
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  if (files.length === 0) return undefined;
+  try {
+    const stamped = await Promise.all(
+      files.map(async (file) => {
+        signal.throwIfAborted();
+        return { file, fingerprint: await stamp(file) };
+      }),
+    );
+    signal.throwIfAborted();
+    return fingerprint(stamped, "");
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
+}
+
+export interface CodexUsageStatisticsReader extends HarnessUsageStatisticsCapability {
+  sourceFiles(id: string): readonly string[] | undefined;
 }
 
 /** Words the user typed, skipping Codex's own environment / AGENTS.md / instruction dumps. */
@@ -317,7 +470,7 @@ export async function readCodexRollouts(
 export function createCodexUsageStatistics(
   environment: NodeJS.ProcessEnv,
   options: SessionReadOptions = {},
-): HarnessUsageStatisticsCapability {
+): CodexUsageStatisticsReader {
   const home = path.resolve(
     environment.CODEX_HOME ||
       path.join(environment.HOME || environment.USERPROFILE || os.homedir(), ".codex"),
@@ -408,6 +561,9 @@ export function createCodexUsageStatistics(
         result.push({ id, fingerprint: fingerprint(files, named ?? "") });
       }
       return result;
+    },
+    sourceFiles(id: string): readonly string[] | undefined {
+      return groups.get(id)?.files.map((entry) => entry.file);
     },
     async readSource(id, signal): Promise<HarnessUsageEntry[]> {
       signal.throwIfAborted();

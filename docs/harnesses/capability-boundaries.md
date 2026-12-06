@@ -48,6 +48,12 @@ Pi Adapter 接入 `pi-subagents`（nicobailon）的异步 Host 状态与检查�
 
 Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数据时，Composer 显示默认关闭的闪电开关。Host 自动加载随插件交付的小型 Pi 扩展，通过原生 Provider 参数设置 priority，不依赖 Provider 名称，也不改变 Thinking 或 Pi 全局配置。缺少能力事实时不显示；真实服务端速度和额度效果未作承诺。详见 [Pi Codex Fast](pi/pi-fast.md)。
 
+## OMP 的 ChatGPT Fast 开关
+
+使用 OMP 时，只有 `openai-codex` 提供的 GPT 模型、使用 ChatGPT Responses 协议且支持普通 `priority` 时，输入框旁才有 Fast 闪电。`openai` 的 API Key 模型和其他 Harness 不受这个开关影响。
+
+闪电显示下一轮的速度。回复或工具调用进行中也可以开关，以最后一次确认的选择为准；当前轮的后续模型请求保持本轮开始时的速度。开启时，CH 为当前会话的这个模型添加 `priority`；关闭后恢复 OMP 原生请求。切换不会改变推理强度或 OMP 原生速度设置，服务端实际速度和额度按账号政策结算。
+
 ## Pi 权限模式
 
 已核对本机 Pi `0.85.1` 的 RPC、get_state 和类型定义，没有原生会话权限模式目录或权限切换入口；其默认工具执行方式不等同于一个可选择的 Permission Mode。`--tools` / `--exclude-tools` 是工具装载过滤，`--approve` 是项目文件信任，均不能冒充统一的只读/询问/完全访问权限策略。
@@ -72,3 +78,7 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 ## Copilot 原生接入
 
 Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 的原生认证和配置。本机验证为 SDK 1.0.25 / CLI 1.0.102 / macOS arm64 / gh-cli；目录为空时仍保留原生 auto，不编造 Model 或 Thinking 选项。原生会话、历史派生和公共接收委派已有实测，Desktop 及剩余自主/后台矩阵尚未完成。详见 [Copilot 接入与验证边界](copilot/copilot-harness-integration.md)。
+
+## Doubao 原生接入
+
+豆包 CLI（`@bytedance/doubao-cli`）通过原生 `doubao acp serve` 接入，每个 Session 一个 ACP 进程；登录检测、模型目录分别使用只读的 `doubao auth status`、`doubao model list --json`，不创建用户 Session。`unattended-full-access` 以 `--permission-mode bypass_permissions` 启动并核对 `session/new` 返回的 `currentModeId`，未确认时再经 `session/set_mode` 确认，仍不生效则拒绝创建。原生没有 Fork、回滚、用量或账号额度出口，这些能力声明为不支持；Turn 身份取原生消息 ID。导入使用 ACP `session/list`（本设备范围），因为 `doubao --list` / `--export` 的云端会话 ID 不能直接 `session/load`。详见 [Doubao 接入](doubao/doubao-harness-integration.md)。

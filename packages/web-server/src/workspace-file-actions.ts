@@ -10,6 +10,8 @@ import { RpcError } from "./transport.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
 const MAX_DOWNLOAD_TICKETS = 256;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}/u;
 
 export interface WorkspaceDownloadGrant {
   readonly sessionId: string;
@@ -78,11 +80,13 @@ export async function openWorkspaceFile(
 ): Promise<{ opened: true }> {
   if (!launcher || !isAbsolute(launcher))
     throw new RpcError("session/open-unavailable", "The native launcher is unavailable.");
-  if (typeof path !== "string" || path.includes("\0"))
+  if (typeof path !== "string" || CONTROL_CHAR_PATTERN.test(path))
     throw new RpcError("gateway/bad-request", "An absolute path is required.");
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(path))
+    throw new RpcError("gateway/bad-request", "UNC and device paths are not supported.");
   // Markdown links can spell Windows drive paths with a leading slash.
   const nativePath = process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
-  if (!isAbsolute(nativePath))
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(nativePath) || !isAbsolute(nativePath))
     throw new RpcError("gateway/bad-request", "An absolute path is required.");
   const target = await realpath(nativePath);
   if (action === "reveal") {
@@ -154,7 +158,7 @@ export interface RemoteWorkspaceDownloadDelegate {
 export async function issueWorkspaceDownloadTicket(
   response: ServerResponse,
   body: string,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   tickets: WorkspaceDownloadTickets,
   owner?: string,
   remote?: RemoteWorkspaceDownloadDelegate,
@@ -177,8 +181,9 @@ export async function issueWorkspaceDownloadTicket(
   ) {
     return;
   }
-  const root = workspace(sessionId);
-  if (!root || !path || path.includes("\0")) {
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
+  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
     response.writeHead(404).end();
     return;
   }
@@ -203,12 +208,42 @@ export async function issueWorkspaceDownloadTicket(
   }
 }
 
+function sanitizeAsciiFallbackFilename(name: string): string {
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    const stem = name
+      .slice(0, dot)
+      .replace(/[^\x20-\x7e]/gu, "")
+      .replace(/["\\/;]/gu, "_")
+      .replace(/^[.\s_]+|[.\s_]+$/gu, "");
+    const ext = name.slice(dot + 1).replace(/[^A-Za-z0-9_-]/gu, "");
+    const safeStem = stem && !/^\.+$/u.test(stem) ? stem : "download";
+    return ext ? `${safeStem}.${ext}` : safeStem;
+  }
+  const safe = name
+    .replace(/[^\x20-\x7e]/gu, "")
+    .replace(/["\\/;]/gu, "_")
+    .trim();
+  return safe && !/^\.+$/u.test(safe) ? safe : "download";
+}
+
+/** Build an attachment Content-Disposition with both an ASCII fallback and RFC 5987 UTF-8 name. */
+export function formatAttachmentContentDisposition(fileName: string): string {
+  const clean = fileName.replace(/[\u0000-\u001f\u007f/\\]/gu, "").trim() || "download";
+  const asciiFallback = sanitizeAsciiFallbackFilename(clean);
+  const encoded = encodeURIComponent(clean).replace(
+    /[!'()*]/gu,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 /** Download bytes without preview conversion or application-level size limits. */
 export async function downloadWorkspaceFile(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
-  workspace: (sessionId: string) => string | undefined,
+  workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
   grant?: WorkspaceDownloadGrant,
   remote?: RemoteWorkspaceDownloadDelegate,
 ): Promise<void> {
@@ -218,8 +253,9 @@ export async function downloadWorkspaceFile(
   }
   const sessionId = grant ? grant.sessionId : (url.searchParams.get("sessionId") ?? "");
   const path = grant ? grant.path : url.searchParams.get("path");
-  const root = workspace(sessionId);
-  if (!root || !path || path.includes("\0")) {
+  const root = await workspace(sessionId);
+  if (response.destroyed || response.writableEnded) return;
+  if (!root || !path || CONTROL_CHAR_PATTERN.test(path) || UNC_OR_DEVICE_PATH_PATTERN.test(path)) {
     response.writeHead(404).end();
     return;
   }
@@ -230,13 +266,9 @@ export async function downloadWorkspaceFile(
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
     const name = basename(path);
-    const encoded = encodeURIComponent(name).replace(
-      /[!'()*]/gu,
-      (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
     response.writeHead(200, {
       "Content-Type": "application/octet-stream",
-      "Content-Disposition": `attachment; filename="download"; filename*=UTF-8''${encoded}`,
+      "Content-Disposition": formatAttachmentContentDisposition(name),
       "Content-Length": String(meta.size),
       "X-Content-Type-Options": "nosniff",
     });

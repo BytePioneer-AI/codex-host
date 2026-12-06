@@ -1,5 +1,5 @@
-import type { SessionNotification, ToolCallContent } from "@agentclientprotocol/sdk";
-import { createTwoFilesPatch } from "diff";
+import type { SessionNotification } from "@agentclientprotocol/sdk";
+import { acpFileChanges, groupReplayTurns } from "@codexhost/adapter-acp";
 import type {
   HostEvent,
   HostFileChange,
@@ -54,28 +54,6 @@ function devinToolName(update: {
       : undefined;
   if (typeof metaValue === "string" && metaValue.trim()) return metaValue;
   return update.title ?? update.kind ?? "Devin tool";
-}
-
-function devinFileChanges(content: ToolCallContent[]): HostFileChange[] {
-  const changes: HostFileChange[] = [];
-  let remaining = TOOL_OUTPUT_LIMIT;
-  for (const entry of content) {
-    if (entry.type !== "diff" || entry.oldText === entry.newText) continue;
-    const kind = entry.oldText == null ? "add" : "update";
-    const unifiedDiff = createTwoFilesPatch(
-      kind === "add" ? "/dev/null" : entry.path,
-      entry.path,
-      entry.oldText ?? "",
-      entry.newText,
-      undefined,
-      undefined,
-      { timeout: 100 },
-    );
-    if (unifiedDiff === undefined || unifiedDiff.length > remaining) continue;
-    changes.push({ path: entry.path, kind, unifiedDiff });
-    remaining -= unifiedDiff.length;
-  }
-  return changes;
 }
 
 export class DevinTurnOutput {
@@ -148,7 +126,7 @@ export class DevinTurnOutput {
       const { item } = tool;
       if (update.content != null) {
         // ACP content replaces the collection; status-only updates retain it.
-        tool.changes = devinFileChanges(update.content);
+        tool.changes = acpFileChanges(update.content, TOOL_OUTPUT_LIMIT);
         const text = update.content
           .flatMap((content) =>
             content.type === "content" && content.content.type === "text"
@@ -232,6 +210,12 @@ export class DevinTurnOutput {
   }
 }
 
+function requiredReplayTurnKey(notification: SessionNotification | undefined): string {
+  const key = notification && devinReplayTurnKey(notification);
+  if (!key) throw new Error("Devin replay user message has no stable native identity");
+  return key;
+}
+
 /**
  * Map a session/load replay into Host Turns. Devin tags every replayed
  * user_message_chunk with the same `cognition.ai/clientMessageId` returned as
@@ -240,36 +224,37 @@ export class DevinTurnOutput {
  */
 export function devinSnapshot(
   sessionId: string,
-  replay: SessionNotification[],
+  replay: readonly SessionNotification[],
 ): HostThreadSnapshot {
-  const groups: Array<{ key: string; text: string; events: SessionNotification[] }> = [];
   for (const notification of replay) {
     if (notification.sessionId !== sessionId) throw new Error("Devin replay session mismatch");
-    if (notification.update.sessionUpdate === "user_message_chunk") {
-      const key = devinReplayTurnKey(notification);
-      if (!key) throw new Error("Devin replay user message has no stable native identity");
-      const text =
-        notification.update.content.type === "text" ? notification.update.content.text : "";
-      const last = groups.at(-1);
-      if (last && last.key === key) last.text += text;
-      else groups.push({ key, text, events: [] });
-    } else groups.at(-1)?.events.push(notification);
+    if (notification.update.sessionUpdate === "user_message_chunk")
+      requiredReplayTurnKey(notification);
   }
-  const turns: HostTurnSnapshot[] = groups.map((group) => {
+  const groups = groupReplayTurns(
+    replay,
+    (chunk, previous) =>
+      requiredReplayTurnKey(chunk) !== requiredReplayTurnKey(previous.userChunks[0]),
+  );
+  const turns: HostTurnSnapshot[] = groups.map(({ userChunks, updates }) => {
+    const key = requiredReplayTurnKey(userChunks[0]);
+    const text = userChunks
+      .map(({ update }) => (update.content.type === "text" ? update.content.text : ""))
+      .join("");
     const items: HostItemSnapshot[] = [];
-    const output = new DevinTurnOutput(hostTurnIdSchema.parse(`history-${group.key}`), (event) => {
+    const output = new DevinTurnOutput(hostTurnIdSchema.parse(`history-${key}`), (event) => {
       if (event.type === "item.completed") items.push(event.snapshot);
     });
-    for (const event of group.events) output.update(event);
+    for (const event of updates) output.update(event);
     output.finish({ status: "succeeded" });
     return {
       nativeTurnRef: nativeTurnRefSchema.parse({
         harnessId: "devin",
         nativeSessionId: sessionId,
-        nativeTurnKey: group.key,
+        nativeTurnKey: key,
         formatVersion: 1,
       }),
-      input: [{ type: "text", text: group.text }],
+      input: [{ type: "text", text }],
       items,
       outcome: {
         status: "unknown",

@@ -16,6 +16,7 @@ const _deepseek_ai_dsh_client_file_upload_fileUploads_upload_result$schema = () 
   'name': z.string(),
   'bytes': z.number(),
 }).readonly(),
+  'nativePath': z.string().readonly().optional(),
 }))
 
 export const TYPERT_REMOTE = {

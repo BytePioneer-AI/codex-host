@@ -1,54 +1,103 @@
 .overlay {
   position: absolute;
-  inset: 0;
-  z-index: 30;
+  inset: 8px;
+  z-index: 26;
   pointer-events: none;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-tertiary) 88%, transparent);
   display: grid;
   place-items: center;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-lg, 12px);
+  border: 1.5px dashed color-mix(in srgb, var(--dsw-alias-state-business-primary) 54%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  animation: referenceDropFadeIn 130ms ease-out;
+  transition:
+    right 140ms ease,
+    bottom 140ms ease;
+}
+
+:global(body[data-ds-dark-theme]) .overlay {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 64%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+}
+
+/* Yield width + 8px gap to the standby neutral right-edge split slot and match its bottom edge
+   above the Composer so the two side-by-side dashed slots align cleanly with zero overlap. */
+:global([data-split-edge-hint-active="true"]) .overlay {
+  right: calc(var(--split-edge-hint-width, 116px) + 16px);
+  bottom: calc(var(--split-overlay-bottom, 0px) + 8px);
 }
 
 .invitation {
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  max-width: calc(100% - 40px);
+  max-width: min(460px, calc(100% - 28px));
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 94%, transparent);
+  box-shadow: 0 2px 10px -2px rgb(15 17 21 / 0.1);
+}
+
+:global(body[data-ds-dark-theme]) .invitation {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 32%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 95%, transparent);
+  box-shadow: 0 4px 14px -2px rgb(0 0 0 / 0.36);
 }
 
 .hint {
-  padding: 8px 16px;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
-  border-radius: 10px;
-  background: var(--dsw-alias-state-business-tertiary);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+  flex: none;
   color: var(--dsw-alias-label-primary);
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .preview {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  max-width: min(440px, 100%);
-  box-sizing: border-box;
-  padding: 10px 14px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-base);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
-  color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 20px;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(260px, 100%);
+  padding: 2px 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .preview svg {
   flex: none;
+  color: var(--dsw-alias-state-business-primary);
 }
 
 .title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@keyframes referenceDropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay {
+    animation: none;
+    transition: none;
+  }
 }

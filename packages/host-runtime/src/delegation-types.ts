@@ -219,7 +219,11 @@ export interface DelegationStartResult {
   next: { read: string; wait: string };
 }
 
+/** In-process marker for queued watch/mailbox delivery; never accepted from JSON requests. */
+export const AUTOMATIC_THREAD_DELIVERY = Symbol("automaticThreadDelivery");
+
 export interface ThreadSendInput {
+  [AUTOMATIC_THREAD_DELIVERY]?: true;
   callerThreadId?: string;
   hostId?: string;
   /** SSH execution Host assigned by the Registry for an authorized same-Host send. */
@@ -331,6 +335,8 @@ export interface ThreadListInput {
   callerThreadId?: string;
   hostId?: string;
   cwd?: string;
+  /** Threads whose workspace is this directory or below it, across worktrees. */
+  cwdPrefix?: string;
   parentThreadId?: string;
   /** Threads an external client started without a parent Thread. */
   client?: string;
@@ -360,6 +366,15 @@ export interface DelegationThreadListItem {
   /** Set by native rows; recency-* sorts order by it, falling back to updatedAt. */
   recencyAt?: string;
   refs?: string[];
+  /** Thread that delegated this one: the Delegation parent, else native Codex's own parent. */
+  parentThreadId?: string;
+  /** Workspace listing only: the Thread's current Model and Thinking selection. */
+  model?: string;
+  thinking?: string;
+  /** Workspace listing of a running Thread only: Turns so far, including the running one. */
+  turnCount?: number;
+  /** Workspace listing of a running Thread only: when the running Turn started. */
+  turnStartedAt?: string;
 }
 
 export interface DelegationThreadListResult {
@@ -369,6 +384,8 @@ export interface DelegationThreadListResult {
 }
 
 export interface ThreadWatchInput {
+  /** Internal caller context for 1-hop verification on remote Peer watches. */
+  callerThreadId?: string;
   hostId?: string;
   /** Thread observed until it stops. */
   threadId: string;
@@ -390,6 +407,7 @@ export type ThreadWatchOutcome =
   | "notFound";
 
 export interface ThreadWatchResult {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   /**
@@ -404,6 +422,7 @@ export interface ThreadWatchResult {
 }
 
 export interface ThreadWatchEntry {
+  hostId?: string;
   threadId: string;
   notifyThreadId: string;
   state: "watching" | "pendingDelivery" | "undeliverable";
@@ -434,6 +453,29 @@ export interface ThreadWatchListResult {
   watches: ThreadWatchEntry[];
 }
 
+/** `thread unwatch`: stop notifying a Thread, for example when a successor takes over its work. */
+export interface ThreadUnwatchInput {
+  /** Thread whose notifications are removed. */
+  notifyThreadId: string;
+  /** Only the watch on this Thread; otherwise every watch notifying `notifyThreadId`. */
+  threadId?: string;
+}
+
+export interface ThreadUnwatchResult {
+  notifyThreadId: string;
+  threadId?: string;
+  /**
+   * Watches removed, by their state then. `afterDelivery` is a mailbox message the notified
+   * Thread sent with a watch: the message is still delivered, only its watch is removed.
+   */
+  removed: {
+    threadId: string;
+    state: ThreadWatchEntry["state"] | "afterDelivery";
+  }[];
+  /** Notifications already being sent; they cannot be withdrawn. */
+  inFlight: { threadId: string }[];
+}
+
 /**
  * Opt-in, one-shot notifications when a watched Thread stops. Separate from
  * DelegationControlApi so Host sessions keep implementing only the per-Thread
@@ -442,6 +484,7 @@ export interface ThreadWatchListResult {
 export interface DelegationWatchApi {
   watch(input: ThreadWatchInput): Promise<ThreadWatchResult>;
   watches(): Promise<ThreadWatchListResult>;
+  unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult>;
   mail(input: ThreadMailInput): Promise<ThreadSendResult | ThreadSendMailboxResult>;
 }
 
@@ -496,6 +539,8 @@ export type DelegationControlErrorCode =
   | "QUESTION_NOT_PENDING"
   /** The recipient Thread's pending mailbox reached its message or size limit. */
   | "MAILBOX_FULL"
+  /** Optimistic concurrency conflict (e.g. stale expectedVersion when updating shared memory). */
+  | "CONFLICT"
   | "INTERNAL_ERROR";
 
 export class DelegationControlError extends Error {

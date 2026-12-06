@@ -18,6 +18,10 @@ export {
   readSeededDefaultHostExtensions,
 } from "./host-extension-default-seeds.js";
 export {
+  readHostExtensionUpdateStatuses,
+  saveHostExtensionUpdateStatuses,
+} from "./host-extension-update-status.js";
+export {
   desktopExtensionsStatusPath,
   hostExtensionsRoot,
   hostExtensionDataRoot,

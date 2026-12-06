@@ -1,18 +1,15 @@
-/** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live running strip. */
+/** Public Group Chat timeline: human bubbles, Morandi ambient Agent cards, system dividers, and live process awareness. */
 import {
-  useEffect,
+  memo,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
-import clsx from "clsx";
 import {
-  GROUP_MEMBER_MENTION_ALL_TARGET,
-  splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupAttachment,
   type GroupMember,
@@ -20,122 +17,401 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
-  IconCloseOutlineRegular,
-  MarkdownText,
-  StateDot,
-  Tooltip,
-} from "@deepseek-ai/dsh-client-ui-primitives";
-import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { formatAttachmentBytes, groupAttachmentImageUrl } from "./api.ts";
-import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
-import { formatMessageClock } from "./derive.ts";
+  GroupAvatarStack,
+  PLAIN_HARNESS_ACCENT,
+  resolveMemberAccent,
+} from "./GroupAvatarStack.tsx";
+import {
+  GroupImageLightbox,
+  GroupLinkMenu,
+  type GroupPreviewImageState,
+} from "./GroupLinkMenu.tsx";
+import { GroupLiveStack } from "./GroupLiveStack.tsx";
+import {
+  fileNameOfPath,
+  isInlinePreviewableImagePath,
+  isSafeGroupFilePath,
+  resolveGroupFileImageUrl,
+  type GroupLinkMenuState,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+} from "./GroupMessageMarkdown.tsx";
+import { GroupTimelineRow, type GroupTimelineMemberVisual } from "./GroupTimelineRow.tsx";
+import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import { groupMarkdownLabels } from "./locales.ts";
+import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
+
+export {
+  isSafeGroupFilePath,
+  resolveGroupFileImageUrl,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+};
 
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
-  readonly runningMembers: readonly GroupMember[];
+  readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
+  readonly liveObserver?: GroupLiveObserver | undefined;
+  readonly hasLiveEntries?: boolean | undefined;
   readonly harnessLabelOf: (harnessId: string) => string;
+  readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
+  readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
+  readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
+  readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
+  readonly onOpenFile?: GroupOpenFileHandler | undefined;
+  readonly hideLocalFileActions?: boolean | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
 
-function TimelineFileIcon(): ReactNode {
+function pointRect(x: number, y: number): DOMRect {
+  return {
+    x,
+    y,
+    top: y,
+    bottom: y,
+    left: x,
+    right: x,
+    width: 0,
+    height: 0,
+    toJSON: () => ({ x, y, top: y, bottom: y, left: x, right: x, width: 0, height: 0 }),
+  } as DOMRect;
+}
+
+function sameRoleSnapshotVisual(
+  a: GroupMember["roleSnapshot"],
+  b: GroupMember["roleSnapshot"],
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
   return (
-    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M4 2.25h5l3.25 3.25v8.25a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.25a1 1 0 0 1 1-1Z"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinejoin="round"
-      />
-      <path d="M9 2.25v3.25h3.25" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" />
-    </svg>
+    a.name === b.name &&
+    a.accentColor === b.accentColor &&
+    JSON.stringify(a.avatar) === JSON.stringify(b.avatar)
   );
 }
 
-function ReplyActionIcon(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M6.25 4.25 2.75 7.5l3.5 3.25M3.25 7.5h6.25a3.75 3.75 0 0 1 3.75 3.75v.5"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function OpenExecutionIcon(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M6.25 3.75H12.25v6M12 4 4.25 11.75"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-export function GroupTimeline({
+export const GroupTimeline = memo(function GroupTimeline({
   room,
   messages,
   hasMore,
   loadingOlder,
-  runningMembers,
+  liveEntries,
+  liveObserver,
+  hasLiveEntries,
   harnessLabelOf,
+  cwdOfThread,
   groupStore,
   onLoadEarlier,
   onJumpThread,
+  onStopMember,
+  stoppingMemberIds,
   onReply,
+  onFollowingTailChange,
+  onOpenFile,
+  hideLocalFileActions = false,
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [previewImage, setPreviewImage] = useState<{
-    readonly url: string;
-    readonly name: string;
-  } | null>(null);
+  const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
+  const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
   const stickToBottomRef = useRef(true);
+  const pendingLiveScrollRef = useRef(false);
+  const reportedFollowingTailRef = useRef(true);
+  const onFollowingTailChangeRef = useRef(onFollowingTailChange);
+  onFollowingTailChangeRef.current = onFollowingTailChange;
 
-  useEffect(() => {
-    if (!previewImage) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setPreviewImage(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage]);
+  const reportFollowingTail = useCallback((next: boolean): void => {
+    if (reportedFollowingTailRef.current === next) return;
+    reportedFollowingTailRef.current = next;
+    onFollowingTailChangeRef.current?.(next);
+  }, []);
+
+  const showToast = useCallback(
+    (text: string) => {
+      groupStore.showNotice(text);
+    },
+    [groupStore],
+  );
+
+  const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
+  const closePreviewImage = useCallback(() => setPreviewImage(null), []);
   const hydratedRoomRef = useRef<string | null>(null);
   const lastFirstSeqRef = useRef<number>(messages[0]?.seq ?? 0);
   const lastSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
-  const lastScrollHeightRef = useRef<number>(0);
+  const headAnchorRef = useRef<{ readonly seq: number; readonly top: number } | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  const captureHeadAnchor = useCallback((el: HTMLDivElement, seq: number): void => {
+    if (seq <= 0) {
+      headAnchorRef.current = null;
+      return;
+    }
+    const row = el.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`);
+    if (row === null) {
+      headAnchorRef.current = null;
+      return;
+    }
+    headAnchorRef.current = {
+      seq,
+      top: row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    };
+  }, []);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const imageLabels = useMemo(
+    () => ({
+      open: t("markdown.image.open"),
+      loading: t("markdown.image.loading"),
+      failed: t("markdown.image.failed"),
+      dialog: t("markdown.image.dialog"),
+      close: t("markdown.image.close"),
+    }),
+    [t],
+  );
+  const expandCodeLabel = useCallback(
+    (count: number) => t("markdown.codeBlock.expand", { count }),
+    [t],
+  );
+  const collapseCodeLabel = t("markdown.codeBlock.collapse");
+  const isRemoteRoom = room.remote !== undefined;
+  const remoteFilePreview = room.remote?.filePreview === true;
+  const canOpenFiles = !isRemoteRoom || remoteFilePreview;
+  const effectiveHideLocalFileActions = hideLocalFileActions || isRemoteRoom;
+  const defaultMemberThreadId = useMemo(
+    () => room.members.find((m) => m.status !== "removed")?.threadId ?? room.members[0]?.threadId,
+    [room.members],
+  );
+  const remoteProxySessionId = isRemoteRoom ? defaultMemberThreadId : undefined;
+  const openExternalLink = useCallback((href: string) => {
+    window.open(href, "_blank", "noopener,noreferrer");
+  }, []);
+  const copyText = useCallback(
+    (value: string, successText?: string) => {
+      void writeClipboard(value).then((copied) => {
+        if (!copied) {
+          showToast(t("markdown.linkMenu.copyFailed"));
+        } else if (successText) {
+          showToast(successText);
+        }
+      });
+    },
+    [showToast, t],
+  );
+  const reportOpenFileFailure = useCallback(
+    (error: unknown) => {
+      if (error instanceof GroupFileOpenTimeoutError) {
+        showToast(t("markdown.fileOpen.sidebarTimeout"));
+        return;
+      }
+      const message = error instanceof Error && error.message ? error.message : String(error);
+      showToast(t("markdown.fileOpen.failed", { message }));
+    },
+    [showToast, t],
+  );
+  const openImageLightbox = useCallback(
+    (path: string, effectiveCwd: string, threadId?: string): boolean => {
+      if (!isInlinePreviewableImagePath(path)) return false;
+      const imageUrl = resolveGroupFileImageUrl({
+        baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+        room: {
+          defaultCwd: room.defaultCwd,
+          ...(isRemoteRoom
+            ? {
+                remote: {
+                  hostId: "",
+                  displayName: "",
+                  state: "connected",
+                  ...(remoteFilePreview ? { filePreview: true } : {}),
+                },
+              }
+            : {}),
+        },
+        senderThreadId: threadId,
+        remoteProxySessionId,
+        cwd: effectiveCwd,
+        rawPath: path,
+      });
+      if (imageUrl === undefined) return false;
+      setPreviewImage({ url: imageUrl, name: fileNameOfPath(path) });
+      return true;
+    },
+    [room.defaultCwd, isRemoteRoom, remoteFilePreview, remoteProxySessionId],
+  );
+  const invokeOpenFile = useCallback(
+    (path: string, options?: GroupOpenFileOptions) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.failed", { message: t("markdown.fileOpen.invalidPath") }));
+        return;
+      }
+      const effectiveCwd = options?.cwd ?? room.defaultCwd;
+      const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
+      const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
+      if (canOpenFiles && onOpenFile !== undefined) {
+        void Promise.resolve(
+          onOpenFile(path, {
+            ...(options?.line === undefined ? {} : { line: options.line }),
+            ...(effectiveExternal ? { external: true } : {}),
+            ...(effectiveReveal ? { reveal: true } : {}),
+            threadId: options?.threadId ?? defaultMemberThreadId,
+            cwd: effectiveCwd,
+          }),
+        ).catch((error: unknown) => {
+          if (
+            !effectiveExternal &&
+            !effectiveReveal &&
+            error instanceof GroupSidebarUnavailableError &&
+            openImageLightbox(path, effectiveCwd, options?.threadId)
+          ) {
+            return;
+          }
+          reportOpenFileFailure(error);
+        });
+        return;
+      }
+      if (
+        !effectiveExternal &&
+        !effectiveReveal &&
+        openImageLightbox(path, effectiveCwd, options?.threadId)
+      ) {
+        return;
+      }
+      if (!canOpenFiles) return;
+      copyText(path, t("markdown.fileOpen.copiedFallback"));
+    },
+    [
+      room.defaultCwd,
+      effectiveHideLocalFileActions,
+      canOpenFiles,
+      onOpenFile,
+      openImageLightbox,
+      copyText,
+      defaultMemberThreadId,
+      reportOpenFileFailure,
+      showToast,
+      t,
+    ],
+  );
+  const invokeOpenFileBypassLightbox = useCallback(
+    (path: string, options?: GroupOpenFileOptions) => {
+      if (!isSafeGroupFilePath(path)) {
+        showToast(t("markdown.fileOpen.failed", { message: t("markdown.fileOpen.invalidPath") }));
+        return;
+      }
+      if (!canOpenFiles) return;
+      if (onOpenFile === undefined) {
+        copyText(path, t("markdown.fileOpen.copiedFallback"));
+        return;
+      }
+      const effectiveCwd = options?.cwd ?? room.defaultCwd;
+      const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
+      const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
+      void Promise.resolve(
+        onOpenFile(path, {
+          ...(options?.line === undefined ? {} : { line: options.line }),
+          ...(effectiveExternal ? { external: true } : {}),
+          ...(effectiveReveal ? { reveal: true } : {}),
+          threadId: options?.threadId ?? defaultMemberThreadId,
+          cwd: effectiveCwd,
+        }),
+      ).catch(reportOpenFileFailure);
+    },
+    [
+      canOpenFiles,
+      room.defaultCwd,
+      effectiveHideLocalFileActions,
+      onOpenFile,
+      copyText,
+      defaultMemberThreadId,
+      reportOpenFileFailure,
+      showToast,
+      t,
+    ],
+  );
+  const openAttachmentContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLElement>, item: GroupAttachment) => {
+      if (isRemoteRoom) return;
+      event.preventDefault();
+      setLinkMenu({
+        target: {
+          kind: "file",
+          href: item.path,
+          path: item.path,
+          position: pointRect(event.clientX, event.clientY),
+          trigger: event.currentTarget,
+        },
+        threadId: defaultMemberThreadId,
+        cwd: room.defaultCwd,
+      });
+    },
+    [isRemoteRoom, defaultMemberThreadId, room.defaultCwd],
+  );
+  const handleImageLoad = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
   const memberById = useMemo(
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
+
+  // Stabilize per-member visual identity so non-visual updates (`lastDeliveredSeq`, etc.)
+  // never break memoization of historical message rows.
+  const memberVisualCacheRef = useRef<Map<string, GroupTimelineMemberVisual>>(new Map());
+  const memberVisualById = useMemo(() => {
+    const prevCache = memberVisualCacheRef.current;
+    const nextCache = new Map<string, GroupTimelineMemberVisual>();
+    for (const member of room.members) {
+      const accent = resolveMemberAccent(member);
+      const prev = prevCache.get(member.memberId);
+      if (
+        prev !== undefined &&
+        prev.displayName === member.displayName &&
+        prev.harnessId === member.harnessId &&
+        prev.roleSlug === member.roleSlug &&
+        prev.accent === accent &&
+        sameRoleSnapshotVisual(prev.roleSnapshot, member.roleSnapshot)
+      ) {
+        nextCache.set(member.memberId, prev);
+      } else {
+        nextCache.set(member.memberId, {
+          displayName: member.displayName,
+          harnessId: member.harnessId,
+          ...(member.roleSlug !== undefined ? { roleSlug: member.roleSlug } : {}),
+          ...(member.roleSnapshot !== undefined ? { roleSnapshot: member.roleSnapshot } : {}),
+          accent,
+        });
+      }
+    }
+    memberVisualCacheRef.current = nextCache;
+    return nextCache;
+  }, [room.members]);
+
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
 
   // Persist current room scroll position on room switch or unmount.
   useLayoutEffect(() => {
     const roomId = room.roomId;
     return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       const el = scrollRef.current;
       if (!el || hydratedRoomRef.current !== roomId) return;
       groupStore.saveScrollState(roomId, {
@@ -156,22 +432,33 @@ export function GroupTimeline({
       if (messages.length === 0) {
         lastFirstSeqRef.current = 0;
         lastSeqRef.current = 0;
-        lastScrollHeightRef.current = el.scrollHeight;
+        headAnchorRef.current = null;
+        if (pendingLiveScrollRef.current) {
+          pendingLiveScrollRef.current = false;
+          if (stickToBottomRef.current) {
+            el.scrollTop = el.scrollHeight;
+          }
+        }
         return;
       }
       hydratedRoomRef.current = room.roomId;
+      pendingLiveScrollRef.current = false;
       const saved = groupStore.getScrollState(room.roomId);
       if (saved !== undefined && !saved.followingTail) {
         const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
         el.scrollTop = Math.min(saved.scrollTop, maxTop);
         stickToBottomRef.current = false;
+        groupStore.setFollowingTail(room.roomId, false);
+        reportFollowingTail(false);
       } else {
         el.scrollTop = el.scrollHeight;
         stickToBottomRef.current = true;
+        groupStore.setFollowingTail(room.roomId, true);
+        reportFollowingTail(true);
       }
       lastFirstSeqRef.current = firstSeq;
       lastSeqRef.current = latestSeq;
-      lastScrollHeightRef.current = el.scrollHeight;
+      captureHeadAnchor(el, firstSeq);
       return;
     }
 
@@ -180,326 +467,224 @@ export function GroupTimeline({
     const appendedNew = latestSeq > lastSeqRef.current;
 
     if (prependedOlder) {
-      const delta = el.scrollHeight - lastScrollHeightRef.current;
-      if (delta > 0) el.scrollTop += delta;
+      const prevAnchor = headAnchorRef.current;
+      if (prevAnchor !== null && prevAnchor.seq === lastFirstSeqRef.current) {
+        const anchorRow = el.querySelector<HTMLElement>(
+          `[data-group-msg-seq="${String(prevAnchor.seq)}"]`,
+        );
+        if (anchorRow !== null) {
+          const currentTop = anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          const delta = currentTop - prevAnchor.top;
+          // Viewport-relative top compensation is idempotent with native overflow-anchor.
+          if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+        }
+      }
     } else if (appendedNew && (stickToBottomRef.current || latestMessage?.senderType === "user")) {
       el.scrollTop = el.scrollHeight;
       stickToBottomRef.current = true;
+      groupStore.setFollowingTail(room.roomId, true);
+      reportFollowingTail(true);
+    } else if (pendingLiveScrollRef.current) {
+      pendingLiveScrollRef.current = false;
+      if (stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
     }
 
     lastFirstSeqRef.current = firstSeq;
     lastSeqRef.current = latestSeq;
-    lastScrollHeightRef.current = el.scrollHeight;
-  }, [room.roomId, messages, groupStore]);
+    captureHeadAnchor(el, firstSeq);
+  }, [room.roomId, messages, groupStore, reportFollowingTail, captureHeadAnchor]);
 
-  // Keep the bottom "working…" status strip in view when the reader is already following the tail.
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || runningMembers.length === 0 || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-    lastScrollHeightRef.current = el.scrollHeight;
-  }, [runningMembers.length]);
-
-  const handleScroll = (): void => {
+  const handleScroll = useCallback((): void => {
     const el = scrollRef.current;
     if (!el) return;
     const followingTail =
       el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_TAIL_THRESHOLD_PX;
     stickToBottomRef.current = followingTail;
     if (hydratedRoomRef.current === room.roomId) {
-      groupStore.saveScrollState(room.roomId, { scrollTop: el.scrollTop, followingTail });
+      groupStore.setFollowingTail(room.roomId, followingTail);
     }
-  };
+    reportFollowingTail(followingTail);
+    if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
+      const roomId = room.roomId;
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        const current = scrollRef.current;
+        if (!current || hydratedRoomRef.current !== roomId) return;
+        groupStore.saveScrollState(roomId, {
+          scrollTop: current.scrollTop,
+          followingTail:
+            current.scrollHeight - current.scrollTop - current.clientHeight <
+            FOLLOW_TAIL_THRESHOLD_PX,
+        });
+      }, 150);
+    }
+  }, [groupStore, reportFollowingTail, room.roomId]);
 
-  const renderReplyQuote = (replyToSeq: number | undefined): ReactNode => {
-    if (replyToSeq === undefined) return null;
-    const target = messageBySeq.get(replyToSeq);
-    const targetMember =
-      target?.senderMemberId !== undefined ? memberById.get(target.senderMemberId) : undefined;
-    const sender =
-      target === undefined
-        ? `#${String(replyToSeq)}`
-        : target.senderType === "user"
-          ? t("timeline.you")
-          : (targetMember?.displayName ?? target.senderName ?? `#${String(replyToSeq)}`);
-    const textExcerpt = target
-      ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
-      : "";
-    const firstAttachment = target?.attachments?.[0];
-    const excerpt =
-      textExcerpt ||
-      (firstAttachment
-        ? firstAttachment.kind === "image"
-          ? t("timeline.attachmentImage")
-          : `${t("timeline.attachmentFile")} ${firstAttachment.name}`
-        : "");
-    return (
-      <div className={css.replyQuote}>
-        <span>{t("timeline.replyingTo", { seq: String(replyToSeq), sender })}</span>
-        {excerpt && <span>· {excerpt}</span>}
-      </div>
-    );
-  };
+  const handleLoadEarlier = useCallback((): void => {
+    const el = scrollRef.current;
+    if (el) captureHeadAnchor(el, lastFirstSeqRef.current);
+    onLoadEarlier();
+  }, [captureHeadAnchor, onLoadEarlier]);
+
+  const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
 
   return (
-    <div ref={scrollRef} className={css.timelineScroll} onScroll={handleScroll}>
-      <div className={css.timelineInner}>
-        {hasMore && (
-          <div className={css.loadEarlierWrap}>
-            <button
-              type="button"
-              className={css.loadEarlierBtn}
-              disabled={loadingOlder}
-              onClick={onLoadEarlier}
-            >
-              {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
-            </button>
-          </div>
-        )}
+    <>
+      <div
+        ref={scrollRef}
+        className={css.timelineScroll}
+        data-group-timeline-scroll=""
+        onScroll={handleScroll}
+      >
+        <div className={css.timelineInner}>
+          {hasMore && (
+            <div className={css.loadEarlierWrap}>
+              <button
+                type="button"
+                className={css.loadEarlierBtn}
+                disabled={loadingOlder}
+                onClick={handleLoadEarlier}
+              >
+                {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
+              </button>
+            </div>
+          )}
 
-        {messages.length === 0 && runningMembers.length === 0 && (
-          <div className={css.emptyTimeline}>
-            <GroupAvatarStack members={room.members} size="md" />
-            <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
-            <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
-          </div>
-        )}
+          {messages.length === 0 && !effectiveHasLiveEntries && (
+            <div className={css.emptyTimeline}>
+              <GroupAvatarStack members={room.members} size="md" />
+              <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
+              <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
+            </div>
+          )}
 
-        {messages.map((msg) => {
-          if (msg.senderType === "system") {
-            const hopLimitMatch =
-              /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-                msg.content.trim(),
-              );
-            const systemText = hopLimitMatch
-              ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-              : msg.content;
+          {messages.map((msg) => {
+            const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
+            const memberVisual = msg.senderMemberId
+              ? memberVisualById.get(msg.senderMemberId)
+              : undefined;
+            const harnessId = memberVisual?.harnessId ?? "codex";
+            const resolvedThreadId = msg.senderThreadId ?? member?.threadId;
+            const messageCwd =
+              (resolvedThreadId ? cwdOfThread?.(resolvedThreadId) : undefined) ?? room.defaultCwd;
+
+            let replyToSender: string | undefined;
+            let replyToExcerpt: string | undefined;
+            if (msg.replyToSeq !== undefined) {
+              const target = messageBySeq.get(msg.replyToSeq);
+              const targetMember =
+                target?.senderMemberId !== undefined
+                  ? memberVisualById.get(target.senderMemberId)
+                  : undefined;
+              replyToSender =
+                target === undefined
+                  ? `#${String(msg.replyToSeq)}`
+                  : target.senderType === "user"
+                    ? t("timeline.you")
+                    : (targetMember?.displayName ??
+                      target.senderName ??
+                      `#${String(msg.replyToSeq)}`);
+              const textExcerpt = target
+                ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
+                : "";
+              const firstAttachment = target?.attachments?.[0];
+              replyToExcerpt =
+                textExcerpt ||
+                (firstAttachment
+                  ? firstAttachment.kind === "image"
+                    ? t("timeline.attachmentImage")
+                    : `${t("timeline.attachmentFile")} ${firstAttachment.name}`
+                  : "");
+            }
+
             return (
-              <div key={msg.messageId} className={css.systemRow} data-group-msg-seq={msg.seq}>
-                <span className={css.systemPill}>{systemText}</span>
-              </div>
+              <GroupTimelineRow
+                key={msg.messageId}
+                msg={msg}
+                memberVisual={memberVisual}
+                fallbackAccent={PLAIN_HARNESS_ACCENT}
+                resolvedThreadId={resolvedThreadId}
+                harnessLabel={harnessLabelOf(harnessId)}
+                messageCwd={messageCwd}
+                replyToSender={replyToSender}
+                replyToExcerpt={replyToExcerpt}
+                defaultCwd={room.defaultCwd}
+                isRemoteRoom={isRemoteRoom}
+                remoteFilePreview={remoteFilePreview}
+                remoteProxySessionId={remoteProxySessionId}
+                canOpenFiles={canOpenFiles}
+                effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+                mdLabels={mdLabels}
+                imageLabels={imageLabels}
+                expandCodeLabel={expandCodeLabel}
+                collapseCodeLabel={collapseCodeLabel}
+                onJumpThread={onJumpThread}
+                onReply={onReply}
+                onOpenExternalLink={openExternalLink}
+                onOpenFileLink={invokeOpenFile}
+                onOpenAttachmentContextMenu={openAttachmentContextMenu}
+                onOpenContextMenu={setLinkMenu}
+                onPreviewImage={setPreviewImage}
+                onImageLoad={handleImageLoad}
+                t={t}
+              />
             );
-          }
+          })}
 
-          const clock = formatMessageClock(msg.createdAt);
-
-          if (msg.senderType === "user") {
-            const segments = splitGroupMentionSegments(msg.content);
-            const msgAttachments = msg.attachments ?? [];
-            const imageAttachments = msgAttachments.filter(
-              (item): item is GroupAttachment => item.kind === "image",
-            );
-            const fileAttachments = msgAttachments.filter(
-              (item): item is GroupAttachment => item.kind === "file",
-            );
-            const hasText = msg.content.trim().length > 0;
-            return (
-              <div key={msg.messageId} className={css.userRow} data-group-msg-seq={msg.seq}>
-                {imageAttachments.length > 0 && (
-                  <div className={css.msgImageGrid}>
-                    {imageAttachments.map((item) => {
-                      const url = groupAttachmentImageUrl(item.attachmentId);
-                      return (
-                        <button
-                          key={item.attachmentId}
-                          type="button"
-                          className={css.msgImageBtn}
-                          title={item.name}
-                          onClick={() => setPreviewImage({ url, name: item.name })}
-                        >
-                          <img
-                            src={url}
-                            alt={item.name}
-                            className={css.msgImage}
-                            loading="lazy"
-                            onLoad={() => {
-                              const el = scrollRef.current;
-                              if (el && stickToBottomRef.current) {
-                                el.scrollTop = el.scrollHeight;
-                                lastScrollHeightRef.current = el.scrollHeight;
-                              }
-                            }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {fileAttachments.length > 0 && (
-                  <div className={css.msgFileList}>
-                    {fileAttachments.map((item) => (
-                      <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
-                        <span className={css.msgFileIcon}>
-                          <TimelineFileIcon />
-                        </span>
-                        <span className={css.msgFileMeta}>
-                          <span className={css.msgFileName}>{item.name}</span>
-                          <span className={css.msgFileSize}>
-                            {formatAttachmentBytes(item.bytes)}
-                          </span>
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {(hasText || msg.replyToSeq !== undefined) && (
-                  <div className={css.userBubble}>
-                    {renderReplyQuote(msg.replyToSeq)}
-                    {hasText && (
-                      <div>
-                        {segments.map((segment, index) =>
-                          segment.kind === "mention" ? (
-                            <span
-                              key={index}
-                              className={clsx(
-                                css.mentionChip,
-                                segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
-                                  css.mentionChipAll,
-                              )}
-                              data-group-mention={segment.target}
-                            >
-                              @{segment.label}
-                            </span>
-                          ) : (
-                            <span key={index}>{segment.text}</span>
-                          ),
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {clock && <div className={css.userMeta}>{clock}</div>}
-              </div>
-            );
-          }
-
-          const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
-          const displayName = member?.displayName ?? msg.senderName ?? "Agent";
-          const harnessId = member?.harnessId ?? "codex";
-          const threadId = msg.senderThreadId ?? member?.threadId;
-          const accent = resolveMemberAccent(member);
-
-          return (
-            <article
-              key={msg.messageId}
-              className={css.agentRow}
-              style={{ ["--member-accent" as string]: accent } as CSSProperties}
-              data-group-msg-seq={msg.seq}
-            >
-              <div className={css.agentAvatarCol}>
-                <MemberAvatar
-                  member={
-                    member ?? {
-                      displayName,
-                      harnessId,
-                    }
-                  }
-                  size={28}
-                />
-              </div>
-              <div className={css.agentCard}>
-                <div className={css.agentHeader}>
-                  <span className={css.agentName}>{displayName}</span>
-                  <span className={css.agentHarnessBadge}>
-                    <RoleHarnessIcon harnessId={harnessId} size={11} />
-                    <span>{harnessLabelOf(harnessId)}</span>
-                  </span>
-                  {clock && <span className={css.msgTime}>· {clock}</span>}
-                </div>
-                {renderReplyQuote(msg.replyToSeq)}
-                <div className={css.agentBody}>
-                  <MarkdownText text={msg.content} breaks labels={mdLabels} />
-                </div>
-                <div className={css.agentFooter}>
-                  <Tooltip label={t("timeline.reply").replace(/^↩\s*/u, "")} side="bottom">
-                    <button
-                      type="button"
-                      className={css.msgActionBtn}
-                      aria-label={t("timeline.reply").replace(/^↩\s*/u, "")}
-                      onClick={() => onReply(msg)}
-                    >
-                      <ReplyActionIcon />
-                    </button>
-                  </Tooltip>
-                  {threadId && (
-                    <Tooltip
-                      label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                      side="bottom"
-                    >
-                      <button
-                        type="button"
-                        className={css.msgActionBtn}
-                        aria-label={t("timeline.viewExecution").replace(/\s*↗$/u, "")}
-                        onClick={() => onJumpThread(threadId)}
-                      >
-                        <OpenExecutionIcon />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
-            </article>
-          );
-        })}
-
-        {runningMembers.length > 0 && (
-          <div className={css.runningStatusRow} role="status">
-            <span className={css.runningLeft}>
-              <StateDot state="ongoing" />
-              <span>
-                {runningMembers.length === 1
-                  ? t("timeline.runningOne", { name: runningMembers[0]!.displayName })
-                  : t("timeline.runningMany", {
-                      names: runningMembers
-                        .map((m) => m.displayName)
-                        .join(t("timeline.nameSeparator")),
-                    })}
-              </span>
-            </span>
-            <span className={css.runningLinks}>
-              {runningMembers.map((member) => (
-                <button
-                  key={member.memberId}
-                  type="button"
-                  className={css.inspectLinkBtn}
-                  onClick={() => onJumpThread(member.threadId)}
-                >
-                  {runningMembers.length === 1
-                    ? t("timeline.inspectThread")
-                    : `${member.displayName} ↗`}
-                </button>
-              ))}
-            </span>
-          </div>
+          <GroupLiveStack
+            roomId={room.roomId}
+            liveObserver={liveObserver}
+            liveEntries={liveEntries}
+            defaultCwd={room.defaultCwd}
+            isRemoteRoom={isRemoteRoom}
+            remoteFilePreview={remoteFilePreview}
+            remoteProxySessionId={remoteProxySessionId}
+            canOpenFiles={canOpenFiles}
+            effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+            harnessLabelOf={harnessLabelOf}
+            cwdOfThread={cwdOfThread}
+            stoppingMemberIds={stoppingMemberIds}
+            onJumpThread={onJumpThread}
+            onStopMember={onStopMember}
+            mdLabels={mdLabels}
+            imageLabels={imageLabels}
+            expandCodeLabel={expandCodeLabel}
+            collapseCodeLabel={collapseCodeLabel}
+            onOpenExternalLink={openExternalLink}
+            onOpenFileLink={invokeOpenFile}
+            onOpenContextMenu={setLinkMenu}
+            scrollRef={scrollRef}
+            stickToBottomRef={stickToBottomRef}
+            pendingLiveScrollRef={pendingLiveScrollRef}
+            t={t}
+          />
+        </div>
+        {previewImage !== null && (
+          <GroupImageLightbox
+            image={previewImage}
+            closeLabel={t("close")}
+            onClose={closePreviewImage}
+          />
         )}
       </div>
-      {previewImage !== null &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className={css.imageLightbox}
-            role="dialog"
-            aria-modal="true"
-            aria-label={previewImage.name}
-            onClick={() => setPreviewImage(null)}
-          >
-            <button
-              type="button"
-              className={css.imageLightboxClose}
-              aria-label={t("close")}
-              onClick={() => setPreviewImage(null)}
-            >
-              <IconCloseOutlineRegular size={16} />
-            </button>
-            <img
-              src={previewImage.url}
-              alt={previewImage.name}
-              className={css.imageLightboxImg}
-              onClick={(event) => event.stopPropagation()}
-            />
-          </div>,
-          document.body,
-        )}
-    </div>
+      {linkMenu !== null && (
+        <GroupLinkMenu
+          linkMenu={linkMenu}
+          room={room}
+          remoteProxySessionId={remoteProxySessionId}
+          canOpenFiles={canOpenFiles}
+          hideLocalFileActions={effectiveHideLocalFileActions}
+          onOpenFile={onOpenFile}
+          onClose={closeLinkMenu}
+          onPreviewImage={setPreviewImage}
+          onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
+          onOpenExternalLink={openExternalLink}
+          onCopyText={copyText}
+          t={t}
+        />
+      )}
+    </>
   );
-}
+});

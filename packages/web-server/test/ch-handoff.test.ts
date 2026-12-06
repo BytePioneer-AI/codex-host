@@ -9,7 +9,9 @@ import {
   harnessIdSchema,
   hostThreadIdSchema,
   threadHandoffMetadataSchema,
+  type ThreadHandoffGroupRebindFailure,
   type ThreadHandoffMetadata,
+  type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
@@ -76,7 +78,36 @@ function fixture(t: TestContext, count = 6) {
           source.turns.length,
       });
       handoffs.set(targetId, meta);
-      return { threadId: targetId, handoff: meta } as T;
+      const longTitle = "Squad-".repeat(50);
+      const reboundGroups: ThreadHandoffReboundGroup[] | undefined =
+        params.rebindGroupMembers === false
+          ? undefined
+          : [
+              {
+                roomId: "11111111-1111-4111-8111-111111111111",
+                roomTitle: longTitle,
+                memberId: "22222222-2222-4222-8222-222222222222",
+                displayName: "Worker",
+              },
+            ];
+      const groupRebindFailures: ThreadHandoffGroupRebindFailure[] | undefined =
+        params.expectedGroupMember !== undefined
+          ? [
+              {
+                roomId: "33333333-3333-4333-8333-333333333333",
+                roomTitle: "Secondary Squad",
+                memberId: "44444444-4444-4444-8444-444444444444",
+                displayName: "Worker",
+                message: "disk write error",
+              },
+            ]
+          : undefined;
+      return {
+        threadId: targetId,
+        handoff: meta,
+        ...(reboundGroups ? { reboundGroups } : {}),
+        ...(groupRebindFailures ? { groupRebindFailures } : {}),
+      } as T;
     }
     const result = await baseRequest<T>(method, params);
     if (method === "codexhost/thread/inspect") {
@@ -119,24 +150,53 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
   const { host, source, makeSessions } = fixture(t, 8);
   const { call } = makeSessions();
 
-  const latest = await call<{ sessionId: string; handoff: ThreadHandoffMetadata }>(
-    "session/handoff",
-    {
-      sessionId: source.id,
-      targetHarnessId: "codex",
-      targetModel: "gpt-5.4",
-      targetThinkingOptionId: "high",
+  const latest = await call<{
+    sessionId: string;
+    handoff: ThreadHandoffMetadata;
+    reboundGroups?: ThreadHandoffReboundGroup[];
+    groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+  }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+    targetModel: "gpt-5.4",
+    targetThinkingOptionId: "high",
+    rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
     },
-  );
+  });
   assert.equal(latest.sessionId, "handoff-1");
   assert.equal(latest.handoff.targetHarnessId, "codex");
   assert.equal(latest.handoff.targetModel, "gpt-5.4");
+  assert.deepEqual(latest.reboundGroups, [
+    {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      roomTitle: "Squad-".repeat(50),
+      memberId: "22222222-2222-4222-8222-222222222222",
+      displayName: "Worker",
+    },
+  ]);
+  assert.deepEqual(latest.groupRebindFailures, [
+    {
+      roomId: "33333333-3333-4333-8333-333333333333",
+      roomTitle: "Secondary Squad",
+      memberId: "44444444-4444-4444-8444-444444444444",
+      displayName: "Worker",
+      message: "disk write error",
+    },
+  ]);
   assert.deepEqual(host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
     sourceThreadId: source.id,
     lastTurnId: "native-7",
     targetHarnessId: "codex",
     targetModel: "gpt-5.4",
     targetThinkingOptionId: "high",
+    rebindGroupMembers: true,
+    expectedGroupMember: {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      memberId: "22222222-2222-4222-8222-222222222222",
+    },
   });
 
   // Load an older page and hand off at an exact earlier turn boundary.
@@ -151,16 +211,23 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
   const older = await page(defined(tail.records[0]).event.seq);
   const oldEnd = defined(older.records.find((r) => r.event.type === "turn/end")).event.seq;
 
-  const cut = await call<{ sessionId: string; handoff: ThreadHandoffMetadata }>("session/handoff", {
+  const cut = await call<{
+    sessionId: string;
+    handoff: ThreadHandoffMetadata;
+    reboundGroups?: ThreadHandoffReboundGroup[];
+  }>("session/handoff", {
     sessionId: source.id,
     atSeq: oldEnd,
     targetHarnessId: "pi",
+    rebindGroupMembers: false,
   });
   assert.equal(cut.sessionId, "handoff-2");
+  assert.equal(cut.reboundGroups, undefined);
   assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
     sourceThreadId: source.id,
     lastTurnId: "native-0",
     targetHarnessId: "pi",
+    rebindGroupMembers: false,
   });
 
   const list = await call<{ items: Array<{ sessionId: string }> }>("session/list");
@@ -244,30 +311,51 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   const { rpc, call } = makeSessions();
   const draft = await call<{ sessionId: string }>("session/create", { cwd: source.cwd });
 
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "" } },
-      })
-    ).ok,
-    false,
-  );
-  assert.equal(
-    (
-      await rpc.dispatch("session/handoff", {
-        args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
-      })
-    ).ok,
-    false,
-  );
+  const draftRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: draft.sessionId, targetHarnessId: "codex" } },
+  });
+  assert.equal(draftRes.ok, false);
+  assert.equal(draftRes.error.code, "session/handoff-unavailable");
+
+  const emptyRes = await rpc.dispatch("session/handoff", {
+    args: { request: { sessionId: source.id, targetHarnessId: "codex" } },
+  });
+  assert.equal(emptyRes.ok, false);
+  assert.equal(emptyRes.error.code, "session/handoff-unavailable");
+
+  // Use a source session WITH completed turns so invalid-param checks cannot be masked by empty history.
+  const populated = fixture(t, 2);
+  const populatedRpc = populated.makeSessions().rpc;
+
+  const emptyHarnessRes = await populatedRpc.dispatch("session/handoff", {
+    args: { request: { sessionId: populated.source.id, targetHarnessId: "" } },
+  });
+  assert.equal(emptyHarnessRes.ok, false);
+  assert.equal(emptyHarnessRes.error.code, "session/handoff-invalid");
+
+  const badRebindFlagRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        rebindGroupMembers: "yes",
+      },
+    },
+  });
+  assert.equal(badRebindFlagRes.ok, false);
+  assert.equal(badRebindFlagRes.error.code, "session/handoff-invalid");
+
+  const badExpectedMemberRes = await populatedRpc.dispatch("session/handoff", {
+    args: {
+      request: {
+        sessionId: populated.source.id,
+        targetHarnessId: "codex",
+        expectedGroupMember: { roomId: "", memberId: "m1" },
+      },
+    },
+  });
+  assert.equal(badExpectedMemberRes.ok, false);
+  assert.equal(badExpectedMemberRes.error.code, "session/handoff-invalid");
 
   // Retired view rejected before hitting Host.
   const host2 = new FakeChHost();
@@ -282,6 +370,10 @@ it("rejects drafts, invalid params, empty histories, and retired views without c
   );
   assert.equal(
     host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
+    false,
+  );
+  assert.equal(
+    populated.host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
   assert.equal(

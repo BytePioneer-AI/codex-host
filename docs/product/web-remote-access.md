@@ -37,6 +37,33 @@
 - `npm stop` 也会停止已识别的后台 Web。
 - 后台 Web 占用端口时，`npm start web` 启动失败且不结束后台 Web，可改用 `npm start web -- --port 4401`。
 
+## 终端配对
+
+在运行 codexhost 的主机上执行，SSH 终端和无头服务器均可使用。
+
+```sh
+# 交互终端下启动双语远程配对向导（支持官方中转 / 自建中转 / 局域网 / 自定义公网地址）
+codexhost web pair
+codexhost web pair --lang zh
+
+# 非交互 / 脚本模式
+codexhost web --pair --json
+codexhost web pair --relay relay.example.com --json
+codexhost web pair --lan --json
+codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0.1 --json
+```
+
+命令确保后台 Web 和共享 Host 已运行，并通过仅当前用户可读的一次性临时文件（Unix `0600`，读取后立即删除）传递本机凭据，从而保留交互终端的 `stdin`。无图形会话（含 SSH 连接的 macOS、Linux、Windows）下执行普通 `codexhost web` 时，终端会提示 `codexhost web pair` 入口，并在交互 TTY 下支持直接按回车进入配对向导。
+
+- **交互向导：** 当标准输入/输出均为 TTY，且未指定 `--json`、`--non-interactive`、`--yes`、目标连接方式或 `CI=true` 时，首屏提供中/英文语言选择（默认跟随 `CODEXHOST_UI_LOCALE` / `LC_ALL` / `LC_MESSAGES` / `LANG`，可用 `--lang zh|en` 跳过首屏），随后进入 4 选 1 连接方式菜单（含实时状态与预估地址预览）：
+  1. **官方加密中转（推荐）：** 预览已分配地址并等待连通和证书签发（最长 60 秒）；遇到官方中转要求邀请码（`invite`）或地址名被占用（`name-taken`）时，可直接按提示输入并重试。
+  2. **自建加密中转：** 回显已保存控制主机名（回车复用），与当前启用中转冲突时先确认再关闭旧中转并切换。
+  3. **局域网直连 (LAN)：** 当前仅监听本机（`127.0.0.1`）时，说明将开启全网卡监听并原位重启 Web（约 1–2 秒，不影响共享 Host 正在运行的任务），确认后调用 `codexhost/lanSet` 并等待重连；多张非虚拟内网网卡可供挑选，输出附 HTTP 明文内网提示。
+  4. **自定义公网地址 (Public URL)：** 回显已有公网地址与可信代理 IP，通过仅限本机凭据（`LOCAL_CREDENTIAL`）调用的 `codexhost/publicUrlSet` 保存配置并在变更时原位重启 Web（不影响 Host 任务）。
+- **冲突与非交互模式：** 交互 TTY 下传入 `--relay <host>` 且已存在不同中转配置时，提供「复用当前配置 / 关闭旧配置并切换 / 取消」选项；非交互或 `--json` 下保持严格报错，不自动修改已有配置。`--relay`、`--lan` 与 `--public-url` 互斥；`--trusted-proxy` 需配合 `--public-url` 使用。
+- **后台版本不一致：** 检测到运行中的后台 Web 与当前安装版本或运行时不一致时，命令先释放生命周期锁再询问处理：仅 Web 不一致（共享 Host 一致）时默认提供原位重启 Web（不中断 Host 运行中的任务）、沿用运行中 Web 或取消；若共享 Host 也不一致，默认选中取消，选择重启两者须经二次明确确认并警示将中断运行中的任务。非交互或 `--json` 下直接报错提示，不重启任何服务。
+- **凭据输出：** 就绪后生成或复用托管远程访问令牌。将终端显示的 URL 和 Token 填入另一台设备的「添加远程主机」，也可在手机浏览器打开直连链接（`#token=`），或直接扫描交互终端中的二维码。`--json` 输出单行 `{ "url", "token" }` JSON；输出只包含远程访问凭据，后台服务日志不包含配对输出。
+
 ## 在连接设备页连接
 
 在这台电脑上点击 Web 侧栏“导入会话”下方的“远程访问”，或打开“设置 → 连接设备”，在主连接卡片的 2×2 网格中可直接选用「官方加密中转」「自建加密中转」「同一 Wi-Fi」「Tailscale」，其余公开地址或虚拟网络地址收纳在底部“其他连接方式”折叠项中；选定方式后用手机相机扫码，或点“复制链接”发到手机。两个入口打开同一个连接设备页，侧栏入口不切换当前主栏会话。二维码和复制的链接都包含令牌，页面上不显示完整令牌。二维码默认模糊显示，并提示“包含访问令牌，请勿泄露”；点击“点击查看二维码”直接在原位置清晰展示，点击二维码或“隐藏二维码”后恢复遮挡，查看状态不跨页面保留。
@@ -116,7 +143,7 @@ Web 本身走 HTTP，由 Tailscale 网络加密传输。能开启 HTTPS 时优�
 - `CODEXHOST_RELAY_ACME_DIRECTORY` 优先于中转下发的证书机构，并直连该目录，例如使用 staging 或本地测试 CA。更换目录后沿用账户私钥，旧目录的失败记录不适用；不会因此替换仍可用且未到续期时间的证书。staging 证书不被真实手机信任，切到生产前需要移除 staging 证书和失败记录。
 - **证书透明日志会公开中转地址。** 不要把地址当作秘密；访问安全依赖令牌。实现采用 TLS-ALPN-01，不做 DNS-01；证书机构由中转运营方选择，电脑不自动改用其他证书机构。
 - 控制连接出站默认为 WSS 443。`HTTPS_PROXY`（或 `https_proxy`）为 `http://` 代理时使用 CONNECT，仍校验控制地址的 TLS 证书；控制连接暂不支持 `NO_PROXY`、SOCKS 和代理认证。证书请求经中转时同样先经该代理 CONNECT 到控制地址；直连证书机构时使用 axios 的 `HTTPS_PROXY` / `NO_PROXY` 支持，HTTPS 目标走 CONNECT。
-- 连接尝试（含 DNS、CONNECT、TLS、升级及注册）限时 30 秒；60 秒未收到 WebSocket ping 则断开重连。退避从 1 秒倍增到 60 秒，每次随机取上限的 50%–100%；注册稳定 60 秒后重置退避。被替换、签名被拒、版本不支持时停止，不自动争抢身份；处理原因后关闭再打开开关或重启 Web。
+- 连接尝试（含 DNS、CONNECT、TLS、升级及注册）限时 30 秒；30 秒无入站活动时客户端主动发送 WebSocket ping 探活，5 秒内无回应立即断开重连；60 秒未收到服务端 WebSocket ping 同样断开重连。退避从 1 秒倍增到 60 秒，每次随机取上限的 50%–100%；注册稳定 60 秒后重置退避。被替换、签名被拒、版本不支持时停止，不自动争抢身份；处理原因后关闭再打开开关或重启 Web。
 - 经中转（以及 Funnel、cloudflared 等隧道或可信代理）访问时，侧栏浏览器画面会在后台尝试 WebRTC 直连，打不通或断开时自动留在中转，用户无感；局域网、Tailscale 与本机访问不尝试。直连期间双方会看到对方的公网地址，内置 STUN 服务商会看到查询方地址。细节见[服务器浏览器推流](standalone-web.md#服务器浏览器推流)。
 - 中转请求始终是非本机 HTTPS；忽略 `x-forwarded-*`，按 Relay 告知的手机 IP 限速。Origin 必须完整匹配该电脑的 HTTPS 来源。响应含 `Strict-Transport-Security: max-age=31536000`，不包含子域。中转 TLS 优先协商 HTTP/2，多路复用同一条连接上的 HTTP 请求；兼容 HTTP/1.1。TLS 内的 HTTP/2 自行设置接收窗口（流 2 MiB、连接 8 MiB，与外层隧道相同）：外层隧道窗口不作用于内层，按默认 64 KiB 时高延迟链路上的手机上传会被反复等待窗口更新拖慢。WebSocket 使用独立的 HTTP/1.1 连接，不启用 HTTP/2 扩展 CONNECT。不宣告 HTTP/3 或 ECH。本机、局域网、Tailscale 与反向代理连接 Web 的 HTTP 端口仍使用 HTTP/1.1。
 

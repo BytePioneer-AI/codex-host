@@ -1,373 +1,169 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
   IconFolderOpenOutlineRegular,
   Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  formatSpeed,
+  isActiveDownloadPhase,
+  workspaceDownloadKey,
+  type DownloadItem,
+  type WorkspaceDownloadManager,
+} from "./workspace-downloads.ts";
 import css from "./DocumentDownload.module.css";
 
-const MAX_IOS_SHARE_BYTES = 50 * 1024 * 1024;
+const DONE_FLASH_MS = 1800;
+const RING_RADIUS = 6.2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-const EXTENSION_MIME: Readonly<Record<string, string>> = {
-  aac: "audio/aac",
-  avif: "image/avif",
-  bmp: "image/bmp",
-  css: "text/css",
-  csv: "text/csv",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  flac: "audio/flac",
-  gif: "image/gif",
-  gz: "application/gzip",
-  htm: "text/html",
-  html: "text/html",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  js: "text/javascript",
-  json: "application/json",
-  log: "text/plain",
-  m4a: "audio/mp4",
-  md: "text/markdown",
-  mjs: "text/javascript",
-  mov: "video/quicktime",
-  mp3: "audio/mpeg",
-  mp4: "video/mp4",
-  ogg: "audio/ogg",
-  pdf: "application/pdf",
-  png: "image/png",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  py: "text/plain",
-  sh: "text/plain",
-  svg: "image/svg+xml",
-  tar: "application/x-tar",
-  ts: "text/plain",
-  tsx: "text/plain",
-  txt: "text/plain",
-  wav: "audio/wav",
-  webm: "video/webm",
-  webp: "image/webp",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  xml: "application/xml",
-  yaml: "text/plain",
-  yml: "text/plain",
-  zip: "application/zip",
-};
-
-type IosReadyDownload =
-  | { readonly kind: "share"; readonly file: File; readonly name: string }
-  | { readonly kind: "open"; readonly url: string; readonly name: string };
-
-function fileBaseName(filePath: string): string {
-  const parts = filePath.split(/[\\/]/u);
-  return parts[parts.length - 1] || "download";
-}
-
-function inferMimeType(name: string): string {
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0 || dot === name.length - 1) return "application/octet-stream";
-  const ext = name.slice(dot + 1).toLowerCase();
-  return EXTENSION_MIME[ext] ?? "application/octet-stream";
-}
-
-function isIosStandalonePwa(): boolean {
-  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
-  const ios =
-    /iPad|iPhone|iPod/u.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (!ios) return false;
-  return (
-    window.matchMedia?.("(display-mode: standalone)").matches === true ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true
-  );
-}
-
-function pickShareableFile(blob: Blob, name: string): File | null {
-  if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
-    return null;
-  }
-  const preferredType = inferMimeType(name);
-  const preferred = new File([blob], name, { type: preferredType });
-  try {
-    if (navigator.canShare({ files: [preferred] })) return preferred;
-  } catch {
-    // Fall through to generic binary type probe.
-  }
-  if (preferredType !== "application/octet-stream") {
-    const generic = new File([blob], name, { type: "application/octet-stream" });
-    try {
-      if (navigator.canShare({ files: [generic] })) return generic;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-interface WorkspaceDownloadLabels {
-  readonly downloadFailedLabel: string;
-  readonly downloadReadyLabel: (name: string) => string;
-  readonly downloadSaveLabel: string;
-  readonly downloadOpenLabel: string;
-  readonly downloadDismissLabel: string;
-}
-
-function useWorkspaceFileDownload({
-  filePath,
-  sessionId,
-  downloadFailedLabel,
-  onToast,
-}: {
-  readonly filePath: string;
-  readonly sessionId: string;
-  readonly downloadFailedLabel: string;
-  readonly onToast: (text: string) => void;
-}) {
-  const query = new URLSearchParams({ sessionId, path: filePath });
-  const downloadUrl = `/api/workspace-file/download?${query}`;
-  const fileName = fileBaseName(filePath);
-  const [downloading, setDownloading] = useState(false);
-  const [ready, setReady] = useState<IosReadyDownload | null>(null);
-  const downloadAbortRef = useRef<AbortController | null>(null);
-  const iosPwa = isIosStandalonePwa();
-
-  useEffect(() => {
-    setReady(null);
-    return () => {
-      downloadAbortRef.current?.abort();
-      downloadAbortRef.current = null;
-    };
-  }, [filePath, sessionId]);
-
-  const openTicketSheet = async (
-    signal: AbortSignal,
-    preopenedWindow: Window | null,
-  ): Promise<void> => {
-    try {
-      const response = await fetch("/api/workspace-file/download-ticket", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId, path: filePath }),
-        signal,
-      });
-      if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
-      const payload = (await response.json()) as { ticket?: unknown; name?: unknown };
-      if (typeof payload.ticket !== "string" || payload.ticket.length === 0) {
-        throw new Error("missing download ticket");
-      }
-      const ticketUrl = `/api/workspace-file/download?ticket=${encodeURIComponent(payload.ticket)}`;
-      const resolvedName =
-        typeof payload.name === "string" && payload.name.length > 0 ? payload.name : fileName;
-      if (preopenedWindow && !preopenedWindow.closed) {
-        preopenedWindow.location.replace(ticketUrl);
-        return;
-      }
-      setReady({ kind: "open", url: ticketUrl, name: resolvedName });
-    } catch {
-      if (preopenedWindow && !preopenedWindow.closed) preopenedWindow.close();
-      if (signal.aborted) return;
-      onToast(downloadFailedLabel);
-    }
-  };
-
-  const startIosPwaDownload = () => {
-    if (downloading) return;
-    downloadAbortRef.current?.abort();
-    const controller = new AbortController();
-    downloadAbortRef.current = controller;
-    setReady(null);
-    setDownloading(true);
-    const canTryShare =
-      typeof navigator.share === "function" && typeof navigator.canShare === "function";
-    // When Web Share is unavailable (e.g. plain HTTP LAN), open the sheet window synchronously
-    // inside the click gesture so iOS presents a dismissible modal overlay instead of blocking it.
-    const preopenedWindow = canTryShare ? null : window.open("about:blank", "_blank");
-    void (async () => {
-      try {
-        if (!canTryShare) {
-          await openTicketSheet(controller.signal, preopenedWindow);
-          return;
-        }
-        const head = await fetch(downloadUrl, {
-          method: "HEAD",
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
-        if (!head.ok) {
-          onToast(downloadFailedLabel);
-          return;
-        }
-        const rawLength = head.headers.get("content-length");
-        const contentLength = rawLength === null ? Number.NaN : Number(rawLength);
-        if (Number.isFinite(contentLength) && contentLength > MAX_IOS_SHARE_BYTES) {
-          await openTicketSheet(controller.signal, null);
-          return;
-        }
-        const response = await fetch(downloadUrl, {
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          onToast(downloadFailedLabel);
-          return;
-        }
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
-        const shareFile = pickShareableFile(blob, fileName);
-        if (!shareFile) {
-          await openTicketSheet(controller.signal, null);
-          return;
-        }
-        try {
-          await navigator.share({ files: [shareFile] });
-        } catch (cause) {
-          if (cause instanceof DOMException && cause.name === "AbortError") return;
-          if (cause instanceof DOMException && cause.name === "NotAllowedError") {
-            // Fetching took longer than iOS's transient user-activation window; let one tap
-            // invoke navigator.share synchronously with the already-fetched file.
-            setReady({ kind: "share", file: shareFile, name: fileName });
-            return;
-          }
-          await openTicketSheet(controller.signal, null);
-        }
-      } catch {
-        if (preopenedWindow && !preopenedWindow.closed) preopenedWindow.close();
-        if (!controller.signal.aborted) onToast(downloadFailedLabel);
-      } finally {
-        if (downloadAbortRef.current === controller) {
-          downloadAbortRef.current = null;
-          setDownloading(false);
-        }
-      }
-    })();
-  };
-
-  return { downloadUrl, downloading, iosPwa, ready, setReady, startIosPwaDownload };
-}
-
-function ReadyDownloadBar({
-  ready,
-  labels,
-  onClear,
-  onFailed,
-}: {
-  readonly ready: IosReadyDownload;
-  readonly labels: WorkspaceDownloadLabels;
-  readonly onClear: () => void;
-  readonly onFailed: () => void;
-}) {
-  if (typeof document === "undefined") return null;
-  return createPortal(
-    <div className={css.readyBar} role="status">
-      <span className={css.readyName}>{labels.downloadReadyLabel(ready.name)}</span>
-      {ready.kind === "share" ? (
-        <button
-          type="button"
-          className={css.readyAction}
-          onClick={() => {
-            const file = ready.file;
-            onClear();
-            void navigator.share({ files: [file] }).catch((cause: unknown) => {
-              if (cause instanceof DOMException && cause.name === "AbortError") return;
-              onFailed();
-            });
-          }}
-        >
-          {labels.downloadSaveLabel}
-        </button>
-      ) : (
-        <a
-          href={ready.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={css.readyAction}
-          onClick={onClear}
-        >
-          {labels.downloadOpenLabel}
-        </a>
-      )}
-      <button
-        type="button"
-        className={css.readyClose}
-        aria-label={labels.downloadDismissLabel}
-        onClick={onClear}
-      >
-        <IconCloseOutlineRegular />
-      </button>
-    </div>,
-    document.body,
-  );
-}
-
-/** Reveals the file's containing folder locally and downloads the original bytes. */
-export function DocumentDownload({
-  filePath,
-  absolutePath,
-  sessionId,
-  label,
-  downloadFailedLabel,
-  downloadReadyLabel,
-  downloadSaveLabel,
-  downloadOpenLabel,
-  downloadDismissLabel,
-  openFolderLabel,
-  openFolderFailedLabel,
-  revealFolder,
-}: WorkspaceDownloadLabels & {
-  readonly filePath: string;
-  readonly absolutePath?: string;
-  readonly sessionId: string;
-  readonly label: string;
-  readonly openFolderLabel: string;
-  readonly openFolderFailedLabel: string;
-  readonly revealFolder?: (
+export interface DocumentDownloadFace {
+  readonly downloads: WorkspaceDownloadManager;
+  readonly revealFolder: (
+    sessionId: string,
     path: string,
   ) => Promise<
     { readonly ok: true } | { readonly ok: false; readonly error: { readonly message: string } }
   >;
-}) {
+}
+
+export interface DocumentDownloadActionFace {
+  readonly downloads: WorkspaceDownloadManager;
+}
+
+function useFileDownloadState(
+  downloads: WorkspaceDownloadManager,
+  sessionId: string,
+  filePath: string,
+): { readonly item: DownloadItem | undefined; readonly recentlyDone: boolean } {
+  const key = workspaceDownloadKey(sessionId, filePath);
+  const item = useSyncExternalStore(downloads.subscribe, () =>
+    downloads.getSnapshot().items.find((entry) => entry.key === key),
+  );
+  const [recentlyDone, setRecentlyDone] = useState(false);
+
+  const isCompleted = item?.phase === "completed";
+  const finishedAt = item?.finishedAt;
+  const itemId = item?.id;
+
+  useEffect(() => {
+    if (!isCompleted || finishedAt === undefined || itemId === undefined) {
+      setRecentlyDone(false);
+      return;
+    }
+    const elapsed = Date.now() - finishedAt;
+    const remaining = DONE_FLASH_MS - elapsed;
+    if (remaining <= 0) {
+      setRecentlyDone(false);
+      return;
+    }
+    setRecentlyDone(true);
+    const timer = window.setTimeout(() => setRecentlyDone(false), remaining);
+    return () => window.clearTimeout(timer);
+  }, [isCompleted, finishedAt, itemId]);
+
+  return { item, recentlyDone };
+}
+
+function progressPercent(item: DownloadItem): number | null {
+  if (item.totalBytes === null || item.totalBytes <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100)));
+}
+
+function ProgressRing({ percent }: { readonly percent: number | null }): ReactNode {
+  const indeterminate = percent === null;
+  const offset = indeterminate
+    ? RING_CIRCUMFERENCE * 0.72
+    : RING_CIRCUMFERENCE * (1 - percent / 100);
+  return (
+    <svg
+      className={indeterminate ? `${css.ring} ${css.ringSpin}` : css.ring}
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+    >
+      <circle className={css.ringTrack} cx="8" cy="8" r={RING_RADIUS} />
+      <circle
+        className={css.ringArc}
+        cx="8"
+        cy="8"
+        r={RING_RADIUS}
+        strokeDasharray={RING_CIRCUMFERENCE}
+        strokeDashoffset={offset}
+      />
+    </svg>
+  );
+}
+
+/** Reveals the file's containing folder locally and downloads the original bytes with live progress. */
+export function DocumentDownload({
+  filePath,
+  sessionId,
+  absolutePath,
+  sizeBytes,
+  downloads,
+  revealFolder,
+  t,
+}: PropsRuntime<"sidebar.right.tab.document.actions"> &
+  PropsLocale<"codexhostImport"> &
+  DocumentDownloadFace): ReactNode {
   const [opening, setOpening] = useState(false);
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
   const showToast = (text: string) => {
     setToast((prev) => ({ seq: (prev?.seq ?? 0) + 1, text }));
   };
+  const openFolderFailedLabel = t("file.openFolder.failed");
   const showError = (message?: string) => {
     showToast(message ? `${openFolderFailedLabel} ${message}` : openFolderFailedLabel);
   };
-  const { downloadUrl, downloading, iosPwa, ready, setReady, startIosPwaDownload } =
-    useWorkspaceFileDownload({
-      filePath,
-      sessionId,
-      downloadFailedLabel,
-      onToast: showToast,
-    });
-  const labels: WorkspaceDownloadLabels = {
-    downloadFailedLabel,
-    downloadReadyLabel,
-    downloadSaveLabel,
-    downloadOpenLabel,
-    downloadDismissLabel,
-  };
+
+  const { item, recentlyDone } = useFileDownloadState(downloads, sessionId, filePath);
+  const active = item !== undefined && isActiveDownloadPhase(item.phase);
+  const pct = item ? progressPercent(item) : null;
+  const isRemoteSession =
+    sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:");
+
+  let tooltipLabel = t("file.download");
+  if (active && item) {
+    if (item.phase === "connecting") {
+      tooltipLabel = item.isRemote
+        ? t("file.download.connectingRemote")
+        : t("file.download.connecting");
+    } else if (pct !== null && item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
+      tooltipLabel = t("file.download.downloadingPctSpeed", {
+        percent: String(pct),
+        speed: formatSpeed(item.speedBytesPerSec),
+      });
+    } else if (pct !== null) {
+      tooltipLabel = t("file.download.downloadingPct", { percent: String(pct) });
+    } else if (item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
+      tooltipLabel = t("file.download.downloadingSpeed", {
+        speed: formatSpeed(item.speedBytesPerSec),
+      });
+    } else {
+      tooltipLabel = t("file.download.downloading");
+    }
+  } else if (recentlyDone) {
+    tooltipLabel = t("file.download.done");
+  }
 
   return (
     <>
-      {absolutePath !== undefined && revealFolder !== undefined && (
-        <Tooltip label={openFolderLabel} side="bottom" delayMs={500}>
+      {absolutePath !== undefined && !isRemoteSession && (
+        <Tooltip label={t("file.openFolder")} side="bottom" delayMs={500}>
           <button
             type="button"
             className={css.tool}
-            aria-label={openFolderLabel}
+            aria-label={t("file.openFolder")}
             disabled={opening}
             onClick={() => {
               setOpening(true);
               void (async () => {
                 try {
-                  const result = await revealFolder(absolutePath);
+                  const result = await revealFolder(sessionId, absolutePath);
                   if (!result.ok) showError(result.error.message);
                 } catch (error) {
                   showError(error instanceof Error ? error.message : undefined);
@@ -381,32 +177,41 @@ export function DocumentDownload({
           </button>
         </Tooltip>
       )}
-      <Tooltip label={label} side="bottom" delayMs={500}>
-        {iosPwa ? (
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={label}
-            aria-busy={downloading || undefined}
-            disabled={downloading}
-            onClick={startIosPwaDownload}
-          >
+      <Tooltip label={tooltipLabel} side="bottom" delayMs={500}>
+        <button
+          type="button"
+          className={
+            recentlyDone
+              ? `${css.tool} ${css.toolDone}`
+              : active
+                ? `${css.tool} ${css.toolActive}`
+                : css.tool
+          }
+          aria-label={tooltipLabel}
+          aria-busy={active || undefined}
+          data-download-button
+          data-download-state={active ? item?.phase : recentlyDone ? "done" : "idle"}
+          onClick={() => {
+            if (active && item) {
+              downloads.focusItem(item.id);
+              return;
+            }
+            downloads.start({
+              sessionId,
+              filePath,
+              ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+            });
+          }}
+        >
+          {active ? (
+            <ProgressRing percent={item?.phase === "connecting" ? null : pct} />
+          ) : recentlyDone ? (
+            <IconCheckOutlineRegular />
+          ) : (
             <IconDownloadOutlineRegular />
-          </button>
-        ) : (
-          <a href={downloadUrl} download className={css.tool} aria-label={label}>
-            <IconDownloadOutlineRegular />
-          </a>
-        )}
+          )}
+        </button>
       </Tooltip>
-      {ready && (
-        <ReadyDownloadBar
-          ready={ready}
-          labels={labels}
-          onClear={() => setReady(null)}
-          onFailed={() => showToast(downloadFailedLabel)}
-        />
-      )}
       {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}
     </>
   );
@@ -416,70 +221,81 @@ export function DocumentDownload({
 export function DocumentDownloadAction({
   filePath,
   sessionId,
-  ctaLabel,
-  preparingLabel,
-  downloadFailedLabel,
-  downloadReadyLabel,
-  downloadSaveLabel,
-  downloadOpenLabel,
-  downloadDismissLabel,
-}: WorkspaceDownloadLabels & {
-  readonly filePath: string;
-  readonly sessionId: string;
-  readonly ctaLabel: string;
-  readonly preparingLabel: string;
-}) {
-  const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
-  const showToast = (text: string) => {
-    setToast((prev) => ({ seq: (prev?.seq ?? 0) + 1, text }));
-  };
-  const { downloadUrl, downloading, iosPwa, ready, setReady, startIosPwaDownload } =
-    useWorkspaceFileDownload({
-      filePath,
-      sessionId,
-      downloadFailedLabel,
-      onToast: showToast,
-    });
-  const labels: WorkspaceDownloadLabels = {
-    downloadFailedLabel,
-    downloadReadyLabel,
-    downloadSaveLabel,
-    downloadOpenLabel,
-    downloadDismissLabel,
-  };
+  sizeBytes,
+  downloads,
+  t,
+}: PropsRuntime<"sidebar.right.tab.document.unpreviewable"> &
+  PropsLocale<"codexhostImport"> &
+  DocumentDownloadActionFace): ReactNode {
+  const { item, recentlyDone } = useFileDownloadState(downloads, sessionId, filePath);
+  const active = item !== undefined && isActiveDownloadPhase(item.phase);
+  const pct = item ? progressPercent(item) : null;
+
+  let ctaText = t("file.download.cta");
+  if (active && item) {
+    if (item.phase === "connecting") {
+      ctaText = item.isRemote ? t("file.download.connectingRemote") : t("file.download.connecting");
+    } else if (pct !== null && item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
+      ctaText = `${pct}% · ${formatSpeed(item.speedBytesPerSec)}`;
+    } else if (pct !== null) {
+      ctaText = `${pct}%`;
+    } else if (item.speedBytesPerSec !== null && item.speedBytesPerSec > 0) {
+      ctaText = formatSpeed(item.speedBytesPerSec);
+    } else {
+      ctaText = t("file.download.downloading");
+    }
+  } else if (recentlyDone) {
+    ctaText = t("file.download.done");
+  }
 
   return (
-    <>
-      {iosPwa ? (
-        <button
-          type="button"
-          className={css.primaryCta}
-          aria-busy={downloading || undefined}
-          disabled={downloading}
-          onClick={startIosPwaDownload}
-        >
-          {downloading ? (
-            <span className={css.spinner} aria-hidden="true" />
-          ) : (
-            <IconDownloadOutlineRegular />
-          )}
-          <span>{downloading ? preparingLabel : ctaLabel}</span>
-        </button>
-      ) : (
-        <a href={downloadUrl} download className={css.primaryCta}>
+    <div className={css.ctaGroup}>
+      <button
+        type="button"
+        className={recentlyDone ? `${css.primaryCta} ${css.primaryCtaDone}` : css.primaryCta}
+        aria-busy={active || undefined}
+        data-download-cta
+        data-download-state={active ? item?.phase : recentlyDone ? "done" : "idle"}
+        onClick={() => {
+          if (active && item) {
+            downloads.focusItem(item.id);
+            return;
+          }
+          downloads.start({
+            sessionId,
+            filePath,
+            ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          });
+        }}
+      >
+        {active ? (
+          <ProgressRing percent={item?.phase === "connecting" ? null : pct} />
+        ) : recentlyDone ? (
+          <IconCheckOutlineRegular />
+        ) : (
           <IconDownloadOutlineRegular />
-          <span>{ctaLabel}</span>
-        </a>
+        )}
+        <span className={css.ctaLabel}>{ctaText}</span>
+        {active && pct !== null && (
+          <span
+            className={css.ctaProgressBar}
+            style={{ transform: `scaleX(${pct / 100})` }}
+            aria-hidden="true"
+          />
+        )}
+      </button>
+      {active && item && (
+        <Tooltip label={t("file.download.cancel")} side="bottom" delayMs={400}>
+          <button
+            type="button"
+            className={css.ctaCancel}
+            aria-label={t("file.download.cancel")}
+            onClick={() => downloads.cancel(item.id)}
+          >
+            <IconCloseOutlineRegular />
+          </button>
+        </Tooltip>
       )}
-      {ready && (
-        <ReadyDownloadBar
-          ready={ready}
-          labels={labels}
-          onClear={() => setReady(null)}
-          onFailed={() => showToast(downloadFailedLabel)}
-        />
-      )}
-      {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}
-    </>
+    </div>
   );
 }

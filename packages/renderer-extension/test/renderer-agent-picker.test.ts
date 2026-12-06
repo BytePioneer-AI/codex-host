@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isNativeModelControlCandidate } from "../src/renderer-composer-dom.js";
 import { codexAccountDisplayName } from "../src/renderer-codex-account-options.js";
 import {
+  mountRendererAgentPicker,
+  renderRendererAgentPicker,
   rendererAgentMenuPlacement,
   rendererAgentPickerTooltip,
   rendererAgentPickerView,
@@ -310,5 +313,59 @@ describe("Renderer Agent picker presentation", () => {
         "cursor-cli": true,
       },
     });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  it("pauses the spinner animation while hidden, plays while switching, and cancels on dispose", () => {
+    const pause = vi.fn();
+    const play = vi.fn();
+    const cancel = vi.fn();
+    const originalAnimate = HTMLElement.prototype.animate;
+    Object.defineProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({ pause, play, cancel })),
+    });
+    try {
+      const control = mountRendererAgentPicker(
+        "composer-1",
+        ["codex", "pi"],
+        () => {},
+        () => {},
+      );
+      document.body.append(control.root);
+      expect(control.spinner.style.display).toBe("none");
+      expect(pause).toHaveBeenCalledTimes(1);
+      expect(play).not.toHaveBeenCalled();
+
+      renderRendererAgentPicker(control, { agent: "codex", phase: "draft" }, "ready", false);
+      expect(play).not.toHaveBeenCalled();
+      expect(pause).toHaveBeenCalledTimes(1);
+
+      renderRendererAgentPicker(control, { agent: "codex", phase: "draft" }, "ready", true);
+      expect(control.spinner.style.display).toBe("block");
+      expect(play).toHaveBeenCalledTimes(1);
+
+      renderRendererAgentPicker(control, { agent: "pi", phase: "draft" }, "ready", false);
+      expect(control.spinner.style.display).toBe("none");
+      expect(pause).toHaveBeenCalledTimes(2);
+
+      control.dispose();
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalAnimate === undefined) {
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      } else {
+        Object.defineProperty(HTMLElement.prototype, "animate", {
+          configurable: true,
+          writable: true,
+          value: originalAnimate,
+        });
+      }
+    }
   });
 });

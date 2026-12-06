@@ -198,12 +198,77 @@ button.crumb:hover {
   display: flex;
   flex: none;
   align-items: center;
+  gap: 2px;
   margin-left: 8px;
   margin-right: -16px;
 }
 
 .headerCorner:empty,
-.headerCorner:not(:has(:global([data-slot="conversation.session.header.corner"]) > *)) {
+.headerCorner:not(
+  :has(:global([data-slot="conversation.session.header.corner"]) > *, [data-split-pane-close])
+) {
+  display: none;
+}
+
+.splitCloseButton {
+  flex: none;
+  width: 28px;
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.splitCloseButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.splitCloseIcon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Split-pane chrome refinements: compact header breathing room, subtle focus
+   distinction, and fluid column widths that never overflow narrow panes. */
+.headerSplit {
+  padding-inline: 14px 16px;
+}
+
+.headerSplit:where(:not(:has(.tabs))) {
+  padding: 10px 16px 6px 14px;
+}
+
+.headerSplit[data-split-first="false"] .titleRow {
+  padding-inline-start: 0;
+}
+
+.headerSplit .headerUtilities {
+  margin-left: 10px;
+}
+
+.headerSplit .headerCorner {
+  margin-right: -6px;
+}
+
+.headerSplit .crumb {
+  max-width: min(360px, 100%);
+}
+
+.headerSplitUnfocused .crumbCurrent {
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global([data-split-pane="true"]) .body {
+  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
+  --dsh-composer-side-clearance: 10px;
+  --dsh-composer-dock-inset: 8px;
+}
+
+:global([data-split-pane="true"]) .widthHandle {
   display: none;
 }
 
@@ -783,6 +848,29 @@ button.crumb:hover {
   flex: none;
 }
 
+/* The width axis's inputs and resolved length are registered without
+   inheritance so they stay on the body: a resize that updates them every frame
+   does not restyle the transcript below it. The public alias inherits a
+   resolved length that changes only when the column width actually changes. */
+@property --dsh-conversation-column-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Without an initial value an unset preference stays invalid, so the body
+   falls back to the adaptive width. */
+@property --dsh-chat-user-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-chat-content-width-resolved {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Band below the header: the scrollport plus the width handles. Anchoring the
    handles here keeps their full-height strips and glow under the header's
    bottom edge at every header height. */
@@ -796,10 +884,11 @@ button.crumb:hover {
   /* Shared width axis for the transcript, dock cards, composer, and takeover
      cards. Main width controls publish the live body width and optional user
      preference; embedded occurrences override this adaptive axis below. */
-  --dsh-chat-content-width: var(
+  --dsh-chat-content-width-resolved: var(
     --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px)
+    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
+  --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
   --dsh-composer-dock-inset: 8px;
@@ -831,6 +920,13 @@ button.crumb:hover {
   scrollbar-gutter: stable;
 }
 
+/* Desktop shell: WKWebView rubber-bands this scroller at its ends, and the
+   sticky composer seat (with the to-bottom pill, Turn navigator and code block
+   banners) rides the bounce instead of staying pinned to the window. */
+:global(html[data-tauri-shell]) .scrollBody {
+  overscroll-behavior-y: none;
+}
+
 /* The bar also stops 2px short of the scroller's ends, matching its 2px edge
    offset. WebKit-only: the Firefox path has no track to inset. */
 .scrollBody::-webkit-scrollbar-track {
@@ -850,14 +946,20 @@ button.crumb:hover {
   margin-top: auto;
   position: sticky;
   bottom: 0;
-  /* Above markdown CodeBlock sticky banners (z-index 6) so the footer never
-     paints under a sticking code header while scrolling. The pinned compaction
-     header (MessageItem.module.css, ui-chat) and the turn-navigation rail slot
-     (TurnNavigator.module.css, ui-chat) also take 7 to clear the same banners.
-     Among elements of equal rank the later one in DOM order wins, so the
-     composer stays above the pinned header on the extreme small-viewport
-     overlap and the pinned header stays above the rail. */
-  z-index: 7;
+  /* One fixed rank across all states: above markdown CodeBlock sticky banners
+     (z-index 6), the pinned compaction header (7, MessageItem.module.css), the
+     turn-navigation rail slot (7, TurnNavigator.module.css), and the
+     back-to-bottom control (8, ChatView.module.css), so upward menus opened
+     from the composer cover that control. At rest the back-to-bottom control
+     sits 16px above the seat and does not overlap the input card. */
+  z-index: 9;
+  /* A direct compositing reason keeps the sticky footer on a stable layer
+     while composited transcript rows scroll beneath it. Because `will-change:
+     transform` makes the seat the containing block for fixed descendants,
+     fixed overlays and tooltips inside the composer portal to document.body. */
+  will-change: transform;
+  /* Scroll anchoring never selects composer content as its anchor. */
+  overflow-anchor: none;
   /* Default input mask (figma 1205:27463): transcript fades out under a FIXED 36px
      band at the seat's top (the figma 24% of the resting ~150px composer),
      solid below — px stops, not %, so a growing draft only widens the solid
@@ -905,15 +1007,6 @@ button.crumb:hover {
 :global(body[data-codexhost-wallpaper]) .root[data-phase="active"] .composerSeat,
 :global(body[data-codexhost-wallpaper]) .embeddedBody[data-content-phase="active"] .composerSeat {
   background: transparent;
-}
-
-/* An open @/slash menu (data-trigger-menu, ui-input-trigger) renders inside
-   the input card, so the seat's stacking context caps its z-index; lift the
-   seat above the back-to-bottom control (z-index 8, ui-chat ChatView) while
-   the menu is open. The steady state stays 7 so the control keeps painting
-   over the card. */
-.root[data-phase="active"] .composerSeat:has([data-trigger-menu]) {
-  z-index: 9;
 }
 
 /* A mouse selection dragged from the transcript (transcript-selection-drag.ts).

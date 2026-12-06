@@ -40,15 +40,9 @@ import { chatRenderKey } from "./render-entry.ts";
 import { assertNever } from "@deepseek-ai/dsh-util-values";
 import { TurnNavigator } from "./TurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
-import { mergeTurnRailItems, type TurnRailItem } from "./turn-rail-items.ts";
+import { mergeTurnRailItems } from "./turn-rail-items.ts";
+import { useTailFirstHydration } from "./tail-hydration.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
-import {
-  entryFlowKey,
-  flowKeyForScrollAnchor,
-  resolveRevealTargetFlowKey,
-  useTranscriptVirtualization,
-  type TranscriptVirtualization,
-} from "./use-transcript-virtualization.ts";
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -97,6 +91,19 @@ function openFailureMessage(error: unknown, fallback: string): string {
   return message === "" ? fallback : message;
 }
 
+function parseAnnotatedNodeKey(answerKey: string | undefined): string | undefined {
+  if (answerKey === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(answerKey);
+    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Durable input identities suppress matching echoes in the same render.
  * The last input's Turn also distinguishes an empty opening control from
@@ -127,15 +134,11 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState["next-step"][number];
 
-type ChatNodeListProps = Omit<
-  ComponentProps<typeof ChatNodeSeat>,
-  "nodeKey" | "groupPart" | "mounted" | "placeholderHeight" | "registerRow"
-> & {
+type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart"> & {
   readonly entries: readonly RenderEntry[];
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
-  readonly virtualization: TranscriptVirtualization;
 };
 
 const ChatNodeList = memo(function ChatNodeList({
@@ -143,16 +146,9 @@ const ChatNodeList = memo(function ChatNodeList({
   useChatGroup,
   pendingInputs,
   lastInputTurn,
-  virtualization,
   ...seatProps
 }: ChatNodeListProps) {
-  const registerRow = virtualization.active ? virtualization.registerRow : undefined;
-  const rows = entries.map((entry, index) => {
-    const flowKey = entryFlowKey(entry);
-    const mounted = virtualization.isMounted(index, flowKey);
-    const placeholderHeight = mounted
-      ? undefined
-      : virtualization.placeholderHeight(flowKey, entry.kind);
+  const rows = entries.map((entry) => {
     switch (entry.kind) {
       case "node":
         return (
@@ -160,9 +156,6 @@ const ChatNodeList = memo(function ChatNodeList({
             {...seatProps}
             key={chatRenderKey(entry)}
             nodeKey={entry.key}
-            mounted={mounted}
-            placeholderHeight={placeholderHeight}
-            registerRow={registerRow}
             {...(entry.groupPart === undefined ? {} : { groupPart: entry.groupPart })}
           />
         );
@@ -173,9 +166,6 @@ const ChatNodeList = memo(function ChatNodeList({
             key={chatRenderKey(entry)}
             groupKey={entry.key}
             useChatGroup={useChatGroup}
-            mounted={mounted}
-            placeholderHeight={placeholderHeight}
-            registerRow={registerRow}
           />
         );
       default:
@@ -188,6 +178,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.requestId}
         submission={item}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ) : (
@@ -195,6 +186,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.id}
         content={item.content}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ),
@@ -248,6 +240,8 @@ export function ChatView({
   forkAt,
   openSession,
   handoff,
+  handoffGroupBindings,
+  loadHandoffGroupBindings,
   clearHandoffRequest,
   loadModelCatalog,
   loadTurnDiffs,
@@ -264,7 +258,6 @@ export function ChatView({
 }: ChatViewSlotProps) {
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
-  const groupedChat = useConversation((snapshot) => snapshot.views.grouped("chat"));
   const groupedEntries = useConversation((snapshot) => snapshot.views.grouped("chat")?.entries);
   const entries = useMemo<readonly RenderEntry[]>(
     () => groupedEntries ?? order.map((key) => ({ kind: "node", key: key as NodeKey })),
@@ -345,7 +338,6 @@ export function ChatView({
     !removed &&
     (subagent === null ||
       (subagent.address.mode === "continuable" && subagent.parentAvailable === true));
-  const [composingAnswerKey, setComposingAnswerKey] = useState<string | null>(null);
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
@@ -512,10 +504,22 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
+  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+    useTailFirstHydration({
+      sessionId,
+      entries,
+      nodeStore,
+      chatScroll,
+      viewRequest,
+    });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
     historyReady: openState === "open",
     order,
+    renderedCount: visibleEntries.length,
+    tailStartIndex,
+    tailHydrating,
+    onFlushTailHydration: flushTailHydration,
     firstSeq,
     lastKey,
     running,
@@ -533,117 +537,44 @@ export function ChatView({
   const annotationToReveal = useInput((state) =>
     state.responseAnnotations.find((annotation) => annotation.id === viewRequest?.focus),
   );
-  const editingFlowKey = useMemo(() => {
-    const seq = messageEditing.draft?.seq;
-    if (seq === undefined) return null;
-    for (const entry of entries) {
-      if (entry.kind !== "node") continue;
-      const node = nodeStore.get(entry.key);
-      if (node?.kind === "user" && node.data.seq === seq) return entryFlowKey(entry);
-    }
-    return null;
-  }, [entries, messageEditing.draft?.seq, nodeStore]);
-  const composingFlowKey = useMemo(
-    () =>
-      composingAnswerKey !== null
-        ? resolveRevealTargetFlowKey(composingAnswerKey, entries, groupedChat)
-        : null,
-    [composingAnswerKey, entries, groupedChat],
-  );
-  const revealTargetFlowKey = useMemo(
-    () =>
-      viewRequest?.view === "chat" && annotationToReveal?.anchor !== undefined
-        ? resolveRevealTargetFlowKey(annotationToReveal.anchor.answerKey, entries, groupedChat)
-        : null,
-    [annotationToReveal?.anchor, entries, groupedChat, viewRequest?.view],
-  );
-  const { initialized, revealResponseAnnotation } = scroll;
-  const savedAnchorFlowKey = useMemo(() => {
-    if (initialized) return null;
-    const saved = chatScroll.read();
-    return saved === null ? null : flowKeyForScrollAnchor(saved.anchorKey);
-  }, [chatScroll, initialized, sessionId]);
-  const virtualization = useTranscriptVirtualization({
-    sessionId,
-    entries,
-    nodeStore,
-    groupedView: groupedChat,
-    listRef: scroll.listRef,
-    columnRef: scroll.columnRef,
-    followingTail: scroll.followingTail,
-    editingFlowKey,
-    composingFlowKey,
-    revealTargetFlowKey,
-    savedAnchorFlowKey,
-    busyTurn: scroll.busyTurn,
-    onTailScrollClamp: scroll.reconcileTail,
-    onScrollCompensated: scroll.adjustBaseline,
+  const revealNodeKey =
+    viewRequest?.view === "chat"
+      ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
+      : undefined;
+  const [revealRetry, setRevealRetry] = useState(0);
+  const revealRetryRef = useRef<{ request: typeof viewRequest; attempts: number }>({
+    request: null,
+    attempts: 0,
   });
+  const { initialized, revealResponseAnnotation } = scroll;
   const handoffGateRef = useRef<HTMLDivElement>(null);
   const showHandoffDivider = !hasMore && handoffMeta != null;
   useNearViewport(handoffGateRef, showHandoffDivider);
-  const [pendingTurnJump, setPendingTurnJump] = useState<{
-    readonly sessionId: string;
-    readonly item: TurnRailItem;
-  } | null>(null);
-  const activePendingTurnJump =
-    pendingTurnJump?.sessionId === sessionId ? pendingTurnJump.item : null;
-  const navigateToTurn = useCallback(
-    (item: TurnRailItem) => {
-      const targetAnchorKey = item.anchor.kind === "loaded" ? item.anchor.key : null;
-      virtualization.pinNavigationTarget({ turn: item.turn, anchorKey: targetAnchorKey });
-      if (
-        item.anchor.kind === "loaded" &&
-        virtualization.active &&
-        targetAnchorKey !== null &&
-        !virtualization.isAnchorMounted(targetAnchorKey)
-      ) {
-        setPendingTurnJump({ sessionId, item });
-        return;
-      }
-      setPendingTurnJump(null);
-      scroll.navigateToTurn(item);
-    },
-    [scroll, sessionId, virtualization],
-  );
-  const returnToBottom = useCallback(() => {
-    setPendingTurnJump(null);
-    virtualization.clearNavigationPin();
-    scroll.returnToBottom();
-  }, [scroll, virtualization]);
-  useLayoutEffect(() => {
-    if (activePendingTurnJump === null) return;
-    setPendingTurnJump(null);
-    scroll.navigateToTurn(activePendingTurnJump);
-  }, [activePendingTurnJump, scroll]);
   useLayoutEffect(() => {
     if (!initialized || viewRequest?.view !== "chat") return;
-    if (revealTargetFlowKey !== null) {
-      virtualization.pinNavigationTarget({ turn: null, anchorKey: revealTargetFlowKey });
-      const targetInEntries = entries.some(
-        (entry) =>
-          entryFlowKey(entry) === revealTargetFlowKey ||
-          (entry.kind === "node" && entry.key === revealTargetFlowKey),
-      );
-      if (
-        virtualization.active &&
-        targetInEntries &&
-        !virtualization.isAnchorMounted(revealTargetFlowKey)
-      ) {
-        return;
+    if (annotationToReveal !== undefined) {
+      const landed = revealResponseAnnotation(annotationToReveal);
+      if (!landed && revealNodeKey !== undefined) {
+        if (revealRetryRef.current.request !== viewRequest) {
+          revealRetryRef.current = { request: viewRequest, attempts: 0 };
+        }
+        if (revealRetryRef.current.attempts < 2) {
+          revealRetryRef.current.attempts += 1;
+          setRevealRetry((count) => count + 1);
+          return;
+        }
       }
     }
-    if (annotationToReveal !== undefined) revealResponseAnnotation(annotationToReveal);
+    revealRetryRef.current = { request: null, attempts: 0 };
     completeViewRequest();
   }, [
     initialized,
     viewRequest,
     annotationToReveal,
-    entries,
+    revealNodeKey,
+    revealRetry,
     revealResponseAnnotation,
-    revealTargetFlowKey,
     completeViewRequest,
-    virtualization,
   ]);
 
   return (
@@ -653,15 +584,11 @@ export function ChatView({
           items={railItems}
           activeTurn={scroll.activeTurn}
           busyTurn={scroll.busyTurn}
-          onNavigate={navigateToTurn}
+          onNavigate={scroll.navigateToTurn}
           t={t}
         />
       )}
-      <div
-        className={css.root}
-        data-chat-following-tail={scroll.followingTail ? "" : undefined}
-        data-chat-virtualizing={virtualization.active ? "" : undefined}
-      >
+      <div className={css.root} data-chat-following-tail={scroll.followingTail ? "" : undefined}>
         <div ref={scroll.listRef} className={css.scroll}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
             {openState === "loading" && order.length === 0 && (
@@ -711,9 +638,10 @@ export function ChatView({
               t={t}
             >
               <ChatNodeList
-                entries={entries}
+                entries={visibleEntries}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
+                revealNodeKey={revealNodeKey}
                 nodeStore={nodeStore}
                 useChatGroup={useChatGroup}
                 useChatNode={useChatNode}
@@ -733,7 +661,6 @@ export function ChatView({
                 renderMessageImages={renderMessageImages}
                 fileMentions={fileMentions}
                 renderSlot={renderSlot}
-                virtualization={virtualization}
                 t={t}
               />
             </ChatMarkdown>
@@ -741,6 +668,7 @@ export function ChatView({
               <SentMessageRecovery
                 editing={messageEditing}
                 renderMessageImages={renderMessageImages}
+                onOpenFile={requestOpenFile}
                 t={t}
               />
             )}
@@ -777,7 +705,6 @@ export function ChatView({
           }}
           onAdd={attachSelection}
           container={scroll.columnRef}
-          onComposingAnswerChange={setComposingAnswerKey}
         />
       )}
       {!scroll.followingTail && (
@@ -786,7 +713,7 @@ export function ChatView({
             type="button"
             className={css.toBottom}
             aria-label={t("chat.toBottom")}
-            onClick={returnToBottom}
+            onClick={scroll.returnToBottom}
           >
             <IconChevronDownOutlineRegular />
           </button>
@@ -799,6 +726,8 @@ export function ChatView({
           atSeq={activeHandoffTarget.atSeq}
           currentHarnessId={currentHarnessId}
           initialHarnessId={activeHandoffTarget.initialHarnessId}
+          groupBindingsState={handoffGroupBindings?.()}
+          loadGroupBindings={loadHandoffGroupBindings}
           loadModelCatalog={loadModelCatalog}
           onSubmit={handoff}
           onClose={closeHandoffModal}

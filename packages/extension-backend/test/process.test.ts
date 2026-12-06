@@ -54,7 +54,9 @@ it.each(exitModes)("reaps the backend process tree on %s", async (mode) => {
   const closed = new Promise<number | null>((resolve) => runner.once("close", resolve));
   const heartbeat = () => readFile(path.join(directory, "heartbeat"), "utf8").catch(() => "");
   try {
-    await expect.poll(async () => (await heartbeat()).length).toBeGreaterThan(1);
+    await expect
+      .poll(async () => (await heartbeat()).length, { timeout: 10_000 })
+      .toBeGreaterThan(1);
     if (mode === "SIGINT" || mode === "SIGTERM") runner.kill(mode);
     else runner.send(mode);
     await expect(closed).resolves.toBe(0);

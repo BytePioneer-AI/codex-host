@@ -8,7 +8,8 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Button, Modal, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Modal, SegmentedControl, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   REMOTE_PEER_COLORS,
   remotePeerWorkspaceId,
@@ -16,12 +17,11 @@ import {
   type RemotePeerAddParams,
   type RemotePeerColor,
   type RemotePeerPairingReport,
-  type RemotePeerSummary,
   type RemotePeerTestParams,
   type RemotePeerTestResult,
   type RemotePeerUpdateParams,
 } from "@codexhost/shared-contracts";
-import { remotePeersApi } from "./api.ts";
+import { ApiError, remotePeersApi } from "./api.ts";
 import { PeerColorPicker } from "./PeerColorPicker.tsx";
 import {
   dispatchRemotePeersUpdated,
@@ -36,6 +36,24 @@ import {
   useShareableSelfOrigins,
   type RemotePeersTranslate,
 } from "./RemotePeerPairing.tsx";
+import {
+  RemotePeerSshForm,
+  RemotePeerSshSetupView,
+  type SshSetupStepState,
+} from "./RemotePeerSshForm.tsx";
+import {
+  DEFAULT_SSH_USER,
+  formatPeerEndpointDisplay,
+  isSshCodexhostInstallRequired,
+  isSshCodexhostOutdatedCode,
+  isSshPeer,
+  parseSshHostInput,
+  resolveSshUser,
+  type RemotePeerSshConfigHost,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshTestResult,
+  type RemotePeerSummaryWithSsh,
+} from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
 export { errorMessageOf, TRANSPORT_LABEL, type RemotePeersTranslate };
@@ -79,6 +97,7 @@ function ChevronDownIcon({ className, expanded }: { className?: string; expanded
 }
 
 type AddMode = "link" | "manual";
+type AddConnectionTab = "standard" | "ssh";
 
 export function AddPeerModal({
   suggestedColor,
@@ -89,12 +108,13 @@ export function AddPeerModal({
   t,
 }: {
   suggestedColor?: RemotePeerColor;
-  existingPeers: readonly RemotePeerSummary[];
+  existingPeers: readonly RemotePeerSummaryWithSsh[];
   onClose: () => void;
   onAdded: (pairing?: RemotePeerPairingReport) => Promise<void>;
   onOpenShareTab: () => void;
   t: RemotePeersTranslate;
 }): ReactNode {
+  const [connectionTab, setConnectionTab] = useState<AddConnectionTab>("standard");
   const [mode, setMode] = useState<AddMode>("link");
   const [connectionUrl, setConnectionUrl] = useState("");
   const [origin, setOrigin] = useState("");
@@ -113,6 +133,25 @@ export function AddPeerModal({
   );
   const [formError, setFormError] = useState<string | null>(null);
 
+  // SSH connection state (password is strictly ephemeral and wiped on close/switch).
+  const [sshSessionId] = useState(() => randomUUID());
+  const [sshConfigHosts, setSshConfigHosts] = useState<RemotePeerSshConfigHost[]>([]);
+  const [sshSelectedConfigAlias, setSshSelectedConfigAlias] = useState("");
+  const [sshHost, setSshHost] = useState("");
+  const [sshUser, setSshUser] = useState(DEFAULT_SSH_USER);
+  const [sshPort, setSshPort] = useState("22");
+  const [sshIdentityFile, setSshIdentityFile] = useState("");
+  const [sshPassword, setSshPassword] = useState("");
+  const [sshInstallAuthorizedKey, setSshInstallAuthorizedKey] = useState(true);
+  const [sshTestResult, setSshTestResult] = useState<RemotePeerSshTestResult | null>(null);
+  const [sshSetupStep, setSshSetupStep] = useState<SshSetupStepState | null>(null);
+
+  const isSshTab = connectionTab === "ssh";
+  const sshSetupBusy =
+    sshSetupStep !== null &&
+    (sshSetupStep.phase === "installing" || sshSetupStep.phase === "connecting");
+  const modalBusy = adding || sshSetupBusy;
+
   const selfState = useShareableSelfOrigins();
   const meshCandidates = existingPeers.filter(isMeshEligiblePeer);
   const targetUnsupported =
@@ -121,18 +160,20 @@ export function AddPeerModal({
   const effectiveSelfOrigin =
     selfState.origins.find((item) => item.origin === selectedSelfOrigin)?.origin ??
     selfState.origins[0]?.origin;
-  const effectivePairBack = !targetUnsupported && pairBack && hasSelfShare;
-  const effectiveMeshPeerIds = targetUnsupported
-    ? []
-    : meshCandidates
-        .filter((peer) => selectedMeshPeerIds.has(peer.peerId))
-        .map((peer) => peer.peerId);
+  const effectivePairBack = !isSshTab && !targetUnsupported && pairBack && hasSelfShare;
+  const effectiveMeshPeerIds =
+    isSshTab || targetUnsupported
+      ? []
+      : meshCandidates
+          .filter((peer) => selectedMeshPeerIds.has(peer.peerId))
+          .map((peer) => peer.peerId);
   const allMeshSelected =
     meshCandidates.length > 0 && effectiveMeshPeerIds.length === meshCandidates.length;
   const willPair = effectivePairBack || effectiveMeshPeerIds.length > 0;
 
   const testSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const sshConfigLoadedRef = useRef(false);
   const lastAutoProbedLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -140,15 +181,41 @@ export function AddPeerModal({
     return () => {
       mountedRef.current = false;
       testSeqRef.current += 1;
+      setSshPassword("");
     };
   }, []);
 
+  useEffect(() => {
+    if (!isSshTab || sshConfigLoadedRef.current) return;
+    sshConfigLoadedRef.current = true;
+    let cancelled = false;
+    void remotePeersApi
+      .listSshConfigHosts()
+      .then((result) => {
+        if (!cancelled && mountedRef.current) {
+          setSshConfigHosts(result.hosts);
+        }
+      })
+      .catch(() => {
+        // SSH config listing is optional; allow manual entry silently.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSshTab]);
+
+  const tabControlId = useId();
   const linkId = useId();
   const originId = useId();
   const tokenId = useId();
   const nameId = useId();
   const formId = useId();
   const projectsListId = useId();
+
+  const closeAndClearSecrets = useCallback((): void => {
+    setSshPassword("");
+    onClose();
+  }, [onClose]);
 
   const resetProbeState = useCallback((): void => {
     testSeqRef.current += 1;
@@ -159,6 +226,96 @@ export function AddPeerModal({
     setSelectedProjectIds(null);
     setProjectsExpanded(false);
   }, []);
+
+  const resetSshProbeState = useCallback((): void => {
+    testSeqRef.current += 1;
+    setTesting(false);
+    setFormError(null);
+    setSshTestResult(null);
+    setSshSetupStep(null);
+  }, []);
+
+  const handleTabChange = (next: AddConnectionTab): void => {
+    if (next === connectionTab || modalBusy) return;
+    setConnectionTab(next);
+    if (next !== "ssh") {
+      setSshPassword("");
+    }
+    resetProbeState();
+    resetSshProbeState();
+  };
+
+  const handleSelectSshConfigHost = (alias: string): void => {
+    setSshSelectedConfigAlias(alias);
+    resetSshProbeState();
+    if (!alias) return;
+    const entry = sshConfigHosts.find((item) => item.alias === alias);
+    if (!entry) return;
+    setSshHost(entry.alias);
+    setSshUser(entry.user ?? "");
+    setSshPort(entry.port !== undefined ? String(entry.port) : "22");
+    setSshIdentityFile(entry.identityFile ?? "");
+  };
+
+  const handleSshHostBlur = (): void => {
+    const parsed = parseSshHostInput(sshHost);
+    if (parsed.host && parsed.host !== sshHost.trim()) {
+      setSshHost(parsed.host);
+    }
+    if (parsed.user && (sshUser.trim() === "" || sshUser.trim() === DEFAULT_SSH_USER)) {
+      setSshUser(parsed.user);
+    }
+    if (parsed.port !== undefined && (sshPort.trim() === "" || sshPort.trim() === "22")) {
+      setSshPort(String(parsed.port));
+    }
+  };
+
+  const buildSshParams = ():
+    { ok: true; params: RemotePeerSshConnectParams } | { ok: false; message: string } => {
+    const parsed = parseSshHostInput(sshHost);
+    const resolvedHost = parsed.host.trim();
+    if (!resolvedHost) {
+      return { ok: false, message: t("remotePeers.ssh.error.hostRequired") };
+    }
+    const resolvedUser = resolveSshUser(sshUser, parsed.user);
+    const trimmedPort = sshPort.trim();
+    let resolvedPort: number | undefined = parsed.port;
+    if (trimmedPort !== "") {
+      if (!/^\d{1,5}$/u.test(trimmedPort)) {
+        return { ok: false, message: t("remotePeers.ssh.error.portInvalid") };
+      }
+      const numericPort = Number(trimmedPort);
+      if (!Number.isInteger(numericPort) || numericPort < 1 || numericPort > 65535) {
+        return { ok: false, message: t("remotePeers.ssh.error.portInvalid") };
+      }
+      if (parsed.port !== undefined && trimmedPort === "22") {
+        resolvedPort = parsed.port;
+      } else {
+        resolvedPort = numericPort;
+      }
+    }
+    const hasPassword = sshPassword.length > 0;
+    const trimmedIdentity = sshIdentityFile.trim();
+    const trimmedName = displayName.trim();
+    const authMode = hasPassword ? "password" : trimmedIdentity ? "key" : "auto";
+    const params: RemotePeerSshConnectParams = {
+      host: resolvedHost,
+      ...(resolvedPort !== undefined ? { port: resolvedPort } : {}),
+      ...(resolvedUser ? { user: resolvedUser } : {}),
+      ...(!hasPassword && trimmedIdentity ? { identityFile: trimmedIdentity } : {}),
+      authMode,
+      ...(hasPassword
+        ? {
+            password: sshPassword,
+            installAuthorizedKey: sshInstallAuthorizedKey,
+          }
+        : {}),
+      ...(trimmedName ? { name: trimmedName } : {}),
+      color,
+      sessionId: sshSessionId,
+    };
+    return { ok: true, params };
+  };
 
   const buildCredentials = ():
     | { ok: true; testParams: RemotePeerTestParams; addParams: RemotePeerAddParams }
@@ -224,7 +381,7 @@ export function AddPeerModal({
   }, []);
 
   useEffect(() => {
-    if (mode !== "link" || adding) return;
+    if (isSshTab || mode !== "link" || adding) return;
     const trimmed = connectionUrl.trim();
     if (!hasCompleteConnectionLink(trimmed) || lastAutoProbedLinkRef.current === trimmed) return;
     const timer = setTimeout(() => {
@@ -235,9 +392,57 @@ export function AddPeerModal({
     return () => {
       clearTimeout(timer);
     };
-  }, [adding, connectionUrl, mode, runProbe]);
+  }, [adding, connectionUrl, isSshTab, mode, runProbe]);
 
   const handleTest = async (): Promise<void> => {
+    if (isSshTab) {
+      const built = buildSshParams();
+      if (!built.ok) {
+        setFormError(built.message);
+        setSshTestResult(null);
+        setSshSetupStep(null);
+        return;
+      }
+      const seq = ++testSeqRef.current;
+      setTesting(true);
+      setFormError(null);
+      setSshTestResult(null);
+      setSshSetupStep(null);
+      try {
+        const result = await remotePeersApi.testSsh(built.params);
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        if (isSshCodexhostInstallRequired(result.errorCode)) {
+          setSshSetupStep({
+            outdated: isSshCodexhostOutdatedCode(result.errorCode),
+            intent: "test",
+            phase: "confirm",
+          });
+        } else {
+          setSshTestResult(result);
+        }
+      } catch (cause) {
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        if (cause instanceof ApiError && isSshCodexhostInstallRequired(cause.code)) {
+          setSshSetupStep({
+            outdated: isSshCodexhostOutdatedCode(cause.code),
+            intent: "test",
+            phase: "confirm",
+          });
+        } else {
+          setSshTestResult({
+            ok: false,
+            codexhostInstalled: false,
+            error: errorMessageOf(cause),
+          });
+        }
+      } finally {
+        if (seq === testSeqRef.current && mountedRef.current) {
+          setTesting(false);
+        }
+      }
+      return;
+    }
+
     const built = buildCredentials();
     if (!built.ok) {
       setFormError(built.message);
@@ -250,6 +455,112 @@ export function AddPeerModal({
       lastAutoProbedLinkRef.current = connectionUrl.trim();
     }
     await runProbe(built.testParams);
+  };
+
+  const handleRunSshSetup = async (): Promise<void> => {
+    const current = sshSetupStep;
+    if (!current || sshSetupBusy) return;
+    const built = buildSshParams();
+    if (!built.ok) {
+      setSshSetupStep(null);
+      setFormError(built.message);
+      return;
+    }
+
+    const seq = ++testSeqRef.current;
+    setFormError(null);
+    let installedVersion = current.installedVersion;
+    const skipInstall = current.phase === "error" && current.failedStep === "connect";
+
+    if (!skipInstall) {
+      setSshSetupStep({
+        outdated: current.outdated,
+        intent: current.intent,
+        phase: "installing",
+      });
+      try {
+        const result = await remotePeersApi.installSsh(built.params);
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        if (!result.ok) {
+          setSshSetupStep({
+            outdated: current.outdated,
+            intent: current.intent,
+            phase: "error",
+            failedStep: "install",
+            errorMessage: result.message || t("remotePeers.testFailed"),
+          });
+          return;
+        }
+        installedVersion = result.version;
+      } catch (cause) {
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        setSshSetupStep({
+          outdated: current.outdated,
+          intent: current.intent,
+          phase: "error",
+          failedStep: "install",
+          errorMessage: errorMessageOf(cause),
+        });
+        return;
+      }
+    }
+
+    setSshSetupStep({
+      outdated: current.outdated,
+      intent: current.intent,
+      phase: "connecting",
+      ...(installedVersion ? { installedVersion } : {}),
+    });
+
+    if (current.intent === "add") {
+      try {
+        await remotePeersApi.addSsh(built.params);
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        setSshPassword("");
+        dispatchRemotePeersUpdated();
+        await onAdded();
+        closeAndClearSecrets();
+      } catch (cause) {
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        setSshSetupStep({
+          outdated: current.outdated,
+          intent: current.intent,
+          phase: "error",
+          failedStep: "connect",
+          ...(installedVersion ? { installedVersion } : {}),
+          errorMessage: errorMessageOf(cause),
+        });
+      }
+      return;
+    }
+
+    try {
+      const testRes = await remotePeersApi.testSsh(built.params);
+      if (seq !== testSeqRef.current || !mountedRef.current) return;
+      if (testRes.ok && testRes.codexhostInstalled) {
+        setSshSetupStep(null);
+        setSshTestResult(testRes);
+        return;
+      }
+      setSshSetupStep({
+        outdated: current.outdated,
+        intent: current.intent,
+        phase: "error",
+        failedStep: "connect",
+        ...(installedVersion ? { installedVersion } : {}),
+        errorMessage: testRes.error || t("remotePeers.testFailed"),
+      });
+    } catch (cause) {
+      if (seq !== testSeqRef.current || !mountedRef.current) return;
+      setSshSetupStep({
+        outdated: current.outdated,
+        intent: current.intent,
+        phase: "error",
+        failedStep: "connect",
+        ...(installedVersion ? { installedVersion } : {}),
+        errorMessage: errorMessageOf(cause),
+      });
+    }
   };
 
   const probedProjects = testResult !== null && testResult.ok ? (testResult.projects ?? []) : [];
@@ -282,6 +593,40 @@ export function AddPeerModal({
 
   const handleAdd = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault();
+    if (isSshTab) {
+      const built = buildSshParams();
+      if (!built.ok) {
+        setFormError(built.message);
+        return;
+      }
+      testSeqRef.current += 1;
+      setTesting(false);
+      setAdding(true);
+      setFormError(null);
+      try {
+        await remotePeersApi.addSsh(built.params);
+        setSshPassword("");
+        dispatchRemotePeersUpdated();
+        await onAdded();
+        closeAndClearSecrets();
+      } catch (cause) {
+        if (cause instanceof ApiError && isSshCodexhostInstallRequired(cause.code)) {
+          setSshSetupStep({
+            outdated: isSshCodexhostOutdatedCode(cause.code),
+            intent: "add",
+            phase: "confirm",
+          });
+        } else {
+          setFormError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setAdding(false);
+        }
+      }
+      return;
+    }
+
     const built = buildCredentials();
     if (!built.ok) {
       setFormError(built.message);
@@ -315,7 +660,7 @@ export function AddPeerModal({
       }
       dispatchRemotePeersUpdated();
       await onAdded(pairing);
-      onClose();
+      closeAndClearSecrets();
     } catch (cause) {
       setFormError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
     } finally {
@@ -344,351 +689,509 @@ export function AddPeerModal({
         ? [t("remotePeers.testFailed"), testResult.error].filter(Boolean).join(" · ")
         : null;
 
+  const inSshSetupStep = isSshTab && sshSetupStep !== null;
+
+  const sshSetupTargetSummary = (() => {
+    const parsed = parseSshHostInput(sshHost);
+    const resolvedHost = parsed.host.trim() || sshHost.trim();
+    const resolvedUser = resolveSshUser(sshUser, parsed.user);
+    const trimmedPort = sshPort.trim();
+    const portSuffix = trimmedPort && trimmedPort !== "22" ? `:${trimmedPort}` : "";
+    const endpoint = resolvedUser
+      ? `${resolvedUser}@${resolvedHost}${portSuffix}`
+      : `${resolvedHost}${portSuffix}`;
+    return {
+      displayName: displayName.trim() || resolvedHost,
+      endpoint,
+    };
+  })();
+
+  const sshSetupPrimaryLabel = (() => {
+    if (!sshSetupStep) return "";
+    if (sshSetupStep.phase === "installing") return t("remotePeers.ssh.installing");
+    if (sshSetupStep.phase === "connecting") return t("remotePeers.ssh.setup.connecting");
+    if (sshSetupStep.phase === "error") {
+      return t(
+        sshSetupStep.failedStep === "connect"
+          ? "remotePeers.ssh.setup.retryConnect"
+          : "remotePeers.ssh.setup.retryInstall",
+      );
+    }
+    if (sshSetupStep.intent === "add") {
+      return t(
+        sshSetupStep.outdated
+          ? "remotePeers.ssh.setup.updateAndConnect"
+          : "remotePeers.ssh.setup.installAndConnect",
+      );
+    }
+    return t(
+      sshSetupStep.outdated
+        ? "remotePeers.ssh.setup.updateAndTest"
+        : "remotePeers.ssh.setup.installAndTest",
+    );
+  })();
+
   return (
     <Modal
       open
       onClose={() => {
-        if (!adding) onClose();
+        if (!modalBusy) closeAndClearSecrets();
       }}
       title={t("remotePeers.addTitle")}
       closeLabel={t("connectDevices.close")}
       className={css.addModal}
       footer={
-        <>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={adding || testing}
-            aria-busy={testing}
-            onClick={() => void handleTest()}
-          >
-            {t(testing ? "remotePeers.testing" : "remotePeers.testConnection")}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            type="submit"
-            form={formId}
-            disabled={adding}
-            aria-busy={adding}
-          >
-            {t(
-              adding
-                ? willPair
-                  ? "remotePeers.addingAndPairing"
-                  : "remotePeers.adding"
-                : "remotePeers.add",
-            )}
-          </Button>
-        </>
-      }
-    >
-      <form id={formId} className={css.modalForm} onSubmit={(event) => void handleAdd(event)}>
-        {mode === "link" ? (
-          <div className={css.field}>
-            <div className={css.fieldHead}>
-              <label htmlFor={linkId} className={css.label}>
-                {t("remotePeers.field.link")}
-              </label>
-              <button
-                type="button"
-                className={css.modeToggle}
-                disabled={adding}
-                onClick={() => {
-                  setMode("manual");
-                  resetProbeState();
-                }}
-              >
-                {t("remotePeers.switchToManual")}
-              </button>
-            </div>
-            <input
-              id={linkId}
-              className={css.input}
-              value={connectionUrl}
-              disabled={adding}
-              placeholder={t("remotePeers.placeholder.link")}
-              autoComplete="off"
-              spellCheck={false}
-              data-modal-autofocus
-              onChange={(event) => {
-                setConnectionUrl(event.target.value);
-                resetProbeState();
+        inSshSetupStep ? (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={sshSetupBusy}
+              onClick={() => {
+                setSshSetupStep(null);
+                setFormError(null);
               }}
-            />
-          </div>
+            >
+              {t("remotePeers.ssh.setup.back")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={sshSetupBusy}
+              aria-busy={sshSetupBusy}
+              onClick={() => void handleRunSshSetup()}
+            >
+              {sshSetupPrimaryLabel}
+            </Button>
+          </>
         ) : (
           <>
-            <div className={css.field}>
-              <div className={css.fieldHead}>
-                <label htmlFor={originId} className={css.label}>
-                  {t("remotePeers.field.origin")}
-                </label>
-                <button
-                  type="button"
-                  className={css.modeToggle}
-                  disabled={adding}
-                  onClick={() => {
-                    setMode("link");
-                    resetProbeState();
-                  }}
-                >
-                  {t("remotePeers.switchToLink")}
-                </button>
-              </div>
-              <input
-                id={originId}
-                className={css.input}
-                value={origin}
-                disabled={adding}
-                placeholder={t("remotePeers.placeholder.origin")}
-                autoComplete="off"
-                spellCheck={false}
-                data-modal-autofocus
-                onChange={(event) => {
-                  setOrigin(event.target.value);
-                  resetProbeState();
-                }}
-              />
-            </div>
-            <div className={css.field}>
-              <label htmlFor={tokenId} className={css.label}>
-                {t("remotePeers.field.token")}
-              </label>
-              <input
-                id={tokenId}
-                type="password"
-                className={css.input}
-                value={token}
-                disabled={adding}
-                placeholder={t("remotePeers.placeholder.token")}
-                autoComplete="new-password"
-                onChange={(event) => {
-                  setToken(event.target.value);
-                  resetProbeState();
-                }}
-              />
-            </div>
-          </>
-        )}
-
-        <div className={css.field}>
-          <label htmlFor={nameId} className={css.label}>
-            {t("remotePeers.field.nameOptional")}
-          </label>
-          <input
-            id={nameId}
-            className={css.input}
-            value={displayName}
-            disabled={adding}
-            maxLength={120}
-            placeholder={t("remotePeers.placeholder.name")}
-            onChange={(event) => setDisplayName(event.target.value)}
-          />
-        </div>
-
-        <div className={css.field}>
-          <span className={css.label}>{t("remotePeers.field.color")}</span>
-          <PeerColorPicker value={color} onChange={setColor} disabled={adding} t={t} />
-        </div>
-
-        {testResult !== null && testSummary !== null && (
-          <div
-            className={css.testInline}
-            data-ok={testResult.ok}
-            role={testResult.ok ? "status" : "alert"}
-          >
-            {testResult.ok ? (
-              <CheckMarkIcon className={css.testCheckIcon} />
-            ) : (
-              <span className={css.testDot} aria-hidden="true" />
-            )}
-            <span className={css.testInlineText} title={testSummary}>
-              {testSummary}
-            </span>
-          </div>
-        )}
-
-        {probedProjects.length > 0 && (
-          <div className={css.projectsSection}>
-            <button
-              type="button"
-              className={css.projectsHeader}
-              aria-expanded={projectsExpanded}
-              aria-controls={projectsListId}
-              disabled={adding}
-              onClick={() => setProjectsExpanded((prev) => !prev)}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={modalBusy || testing}
+              aria-busy={testing}
+              onClick={() => void handleTest()}
             >
-              <span className={css.projectsHeaderLabel}>
-                {allProjectsSelected
-                  ? t("remotePeers.projectsScope.all", { count: probedProjects.length })
-                  : t("remotePeers.projectsScope.selected", {
-                      selected: selectedCount,
-                      total: probedProjects.length,
-                    })}
-              </span>
-              <ChevronDownIcon className={css.projectsChevron} expanded={projectsExpanded} />
-            </button>
-            {projectsExpanded && (
-              <div id={projectsListId} className={css.projectsBody}>
-                <div className={css.projectsToolbar}>
-                  <button
-                    type="button"
-                    className={css.projectsAction}
-                    disabled={adding || allProjectsSelected}
-                    onClick={() =>
-                      setSelectedProjectIds(new Set(probedProjects.map((project) => project.id)))
-                    }
-                  >
-                    {t("remotePeers.projectsScope.selectAll")}
-                  </button>
-                  <button
-                    type="button"
-                    className={css.projectsAction}
-                    disabled={adding || selectedCount === 0}
-                    onClick={() => setSelectedProjectIds(new Set())}
-                  >
-                    {t("remotePeers.projectsScope.clear")}
-                  </button>
-                </div>
-                <div className={css.projectsList}>
-                  {probedProjects.map((project) => {
-                    const checked =
-                      selectedProjectIds === null || selectedProjectIds.has(project.id);
-                    return (
-                      <label key={project.id} className={css.projectRow} title={project.path}>
-                        <input
-                          type="checkbox"
-                          className={css.projectCheckbox}
-                          checked={checked}
-                          disabled={adding}
-                          onChange={() => toggleProjectSelection(project.id)}
-                        />
-                        <span className={css.projectText}>
-                          <span className={css.projectName}>{project.name}</span>
-                          <span className={css.projectPath}>{project.path}</span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+              {t(testing ? "remotePeers.testing" : "remotePeers.testConnection")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              type="submit"
+              form={formId}
+              disabled={modalBusy}
+              aria-busy={adding}
+            >
+              {t(
+                isSshTab
+                  ? adding
+                    ? "remotePeers.ssh.addingAndConnecting"
+                    : "remotePeers.ssh.addAndConnect"
+                  : adding
+                    ? willPair
+                      ? "remotePeers.addingAndPairing"
+                      : "remotePeers.adding"
+                    : "remotePeers.add",
+              )}
+            </Button>
+          </>
+        )
+      }
+    >
+      {inSshSetupStep && sshSetupStep !== null ? (
+        <RemotePeerSshSetupView
+          setup={sshSetupStep}
+          displayName={sshSetupTargetSummary.displayName}
+          targetEndpoint={sshSetupTargetSummary.endpoint}
+          color={color}
+          t={t}
+        />
+      ) : (
+        <form id={formId} className={css.modalForm} onSubmit={(event) => void handleAdd(event)}>
+          <SegmentedControl<AddConnectionTab>
+            id={tabControlId}
+            label={t("remotePeers.ssh.tabLabel")}
+            value={connectionTab}
+            disabled={modalBusy}
+            className={css.addModeSegmented}
+            options={[
+              { value: "standard", label: t("remotePeers.ssh.tabStandard") },
+              { value: "ssh", label: t("remotePeers.ssh.tabSsh") },
+            ]}
+            onChange={handleTabChange}
+          />
 
-        <div className={css.pairingSection}>
-          <div className={css.pairingSwitchRow}>
-            <div className={css.switchText}>
-              <span className={css.switchTitle}>{t("remotePeers.pairing.pairBack")}</span>
-              <span className={css.hint}>{t("remotePeers.pairing.pairBackHint")}</span>
+          {isSshTab ? (
+            <div
+              id={`${tabControlId}-ssh-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabControlId}-ssh`}
+              className={css.modalTabPanel}
+            >
+              <RemotePeerSshForm
+                configHosts={sshConfigHosts}
+                selectedConfigAlias={sshSelectedConfigAlias}
+                onSelectConfigHost={handleSelectSshConfigHost}
+                host={sshHost}
+                onHostChange={(next) => {
+                  setSshHost(next);
+                  if (sshSelectedConfigAlias && next !== sshSelectedConfigAlias) {
+                    setSshSelectedConfigAlias("");
+                  }
+                  resetSshProbeState();
+                }}
+                onHostBlur={handleSshHostBlur}
+                user={sshUser}
+                onUserChange={(next) => {
+                  setSshUser(next);
+                  resetSshProbeState();
+                }}
+                port={sshPort}
+                onPortChange={(next) => {
+                  setSshPort(next);
+                  resetSshProbeState();
+                }}
+                identityFile={sshIdentityFile}
+                onIdentityFileChange={(next) => {
+                  setSshIdentityFile(next);
+                  resetSshProbeState();
+                }}
+                password={sshPassword}
+                onPasswordChange={(next) => {
+                  setSshPassword(next);
+                  resetSshProbeState();
+                }}
+                installAuthorizedKey={sshInstallAuthorizedKey}
+                onInstallAuthorizedKeyChange={setSshInstallAuthorizedKey}
+                disabled={modalBusy}
+                testResult={sshTestResult}
+                t={t}
+              />
             </div>
-            <Switch
-              checked={effectivePairBack}
-              disabled={adding || targetUnsupported || !hasSelfShare}
-              label={t("remotePeers.pairing.pairBack")}
-              onChange={setPairBack}
+          ) : (
+            <div
+              id={`${tabControlId}-standard-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabControlId}-standard`}
+              className={css.modalTabPanel}
+            >
+              {mode === "link" ? (
+                <div className={css.field}>
+                  <div className={css.fieldHead}>
+                    <label htmlFor={linkId} className={css.label}>
+                      {t("remotePeers.field.link")}
+                    </label>
+                    <button
+                      type="button"
+                      className={css.modeToggle}
+                      disabled={adding}
+                      onClick={() => {
+                        setMode("manual");
+                        resetProbeState();
+                      }}
+                    >
+                      {t("remotePeers.switchToManual")}
+                    </button>
+                  </div>
+                  <input
+                    id={linkId}
+                    className={css.input}
+                    value={connectionUrl}
+                    disabled={adding}
+                    placeholder={t("remotePeers.placeholder.link")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    data-modal-autofocus
+                    onChange={(event) => {
+                      setConnectionUrl(event.target.value);
+                      resetProbeState();
+                    }}
+                  />
+                </div>
+              ) : (
+                <>
+                  <div className={css.field}>
+                    <div className={css.fieldHead}>
+                      <label htmlFor={originId} className={css.label}>
+                        {t("remotePeers.field.origin")}
+                      </label>
+                      <button
+                        type="button"
+                        className={css.modeToggle}
+                        disabled={adding}
+                        onClick={() => {
+                          setMode("link");
+                          resetProbeState();
+                        }}
+                      >
+                        {t("remotePeers.switchToLink")}
+                      </button>
+                    </div>
+                    <input
+                      id={originId}
+                      className={css.input}
+                      value={origin}
+                      disabled={adding}
+                      placeholder={t("remotePeers.placeholder.origin")}
+                      autoComplete="off"
+                      spellCheck={false}
+                      data-modal-autofocus
+                      onChange={(event) => {
+                        setOrigin(event.target.value);
+                        resetProbeState();
+                      }}
+                    />
+                  </div>
+                  <div className={css.field}>
+                    <label htmlFor={tokenId} className={css.label}>
+                      {t("remotePeers.field.token")}
+                    </label>
+                    <input
+                      id={tokenId}
+                      type="password"
+                      className={css.input}
+                      value={token}
+                      disabled={adding}
+                      placeholder={t("remotePeers.placeholder.token")}
+                      autoComplete="new-password"
+                      onChange={(event) => {
+                        setToken(event.target.value);
+                        resetProbeState();
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className={css.field}>
+            <label htmlFor={nameId} className={css.label}>
+              {t("remotePeers.field.nameOptional")}
+            </label>
+            <input
+              id={nameId}
+              className={css.input}
+              value={displayName}
+              disabled={modalBusy}
+              maxLength={120}
+              placeholder={
+                isSshTab && sshHost.trim() ? sshHost.trim() : t("remotePeers.placeholder.name")
+              }
+              onChange={(event) => setDisplayName(event.target.value)}
             />
           </div>
 
-          {targetUnsupported ? (
-            <p className={css.pairingWarning}>{t("remotePeers.pairing.unsupportedTarget")}</p>
-          ) : selfState.status === "loading" ? (
-            <p className={css.pairingNotice}>{t("remotePeers.pairing.checkingSelf")}</p>
-          ) : !hasSelfShare ? (
-            <div className={css.pairingNoticeRow}>
-              <span className={css.pairingNotice}>{t("remotePeers.pairing.noSelfShare")}</span>
+          <div className={css.field}>
+            <span className={css.label}>{t("remotePeers.field.color")}</span>
+            <PeerColorPicker value={color} onChange={setColor} disabled={modalBusy} t={t} />
+          </div>
+
+          {!isSshTab && testResult !== null && testSummary !== null && (
+            <div
+              className={css.testInline}
+              data-ok={testResult.ok}
+              role={testResult.ok ? "status" : "alert"}
+            >
+              {testResult.ok ? (
+                <CheckMarkIcon className={css.testCheckIcon} />
+              ) : (
+                <span className={css.testDot} aria-hidden="true" />
+              )}
+              <span className={css.testInlineText} title={testSummary}>
+                {testSummary}
+              </span>
+            </div>
+          )}
+
+          {!isSshTab && probedProjects.length > 0 && (
+            <div className={css.projectsSection}>
               <button
                 type="button"
-                className={css.inlineLinkButton}
+                className={css.projectsHeader}
+                aria-expanded={projectsExpanded}
+                aria-controls={projectsListId}
                 disabled={adding}
-                onClick={() => {
-                  onClose();
-                  onOpenShareTab();
-                }}
+                onClick={() => setProjectsExpanded((prev) => !prev)}
               >
-                {t("remotePeers.pairing.goToShare")}
+                <span className={css.projectsHeaderLabel}>
+                  {allProjectsSelected
+                    ? t("remotePeers.projectsScope.all", { count: probedProjects.length })
+                    : t("remotePeers.projectsScope.selected", {
+                        selected: selectedCount,
+                        total: probedProjects.length,
+                      })}
+                </span>
+                <ChevronDownIcon className={css.projectsChevron} expanded={projectsExpanded} />
               </button>
+              {projectsExpanded && (
+                <div id={projectsListId} className={css.projectsBody}>
+                  <div className={css.projectsToolbar}>
+                    <button
+                      type="button"
+                      className={css.projectsAction}
+                      disabled={adding || allProjectsSelected}
+                      onClick={() =>
+                        setSelectedProjectIds(new Set(probedProjects.map((project) => project.id)))
+                      }
+                    >
+                      {t("remotePeers.projectsScope.selectAll")}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.projectsAction}
+                      disabled={adding || selectedCount === 0}
+                      onClick={() => setSelectedProjectIds(new Set())}
+                    >
+                      {t("remotePeers.projectsScope.clear")}
+                    </button>
+                  </div>
+                  <div className={css.projectsList}>
+                    {probedProjects.map((project) => {
+                      const checked =
+                        selectedProjectIds === null || selectedProjectIds.has(project.id);
+                      return (
+                        <label key={project.id} className={css.projectRow} title={project.path}>
+                          <input
+                            type="checkbox"
+                            className={css.projectCheckbox}
+                            checked={checked}
+                            disabled={adding}
+                            onChange={() => toggleProjectSelection(project.id)}
+                          />
+                          <span className={css.projectText}>
+                            <span className={css.projectName}>{project.name}</span>
+                            <span className={css.projectPath}>{project.path}</span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
-          ) : (
-            effectivePairBack && (
-              <SelfOriginPicker
-                origins={selfState.origins}
-                value={effectiveSelfOrigin}
-                onChange={setSelectedSelfOrigin}
-                disabled={adding}
-                t={t}
-              />
-            )
           )}
 
-          {meshCandidates.length > 0 && !targetUnsupported && (
-            <>
-              <div className={css.pairingDivider} />
-              <div className={css.meshInlineBlock}>
-                <div className={css.meshBoxHeader}>
-                  <span className={css.meshInlineTitle}>{t("remotePeers.pairing.meshTitle")}</span>
-                  {meshCandidates.length >= 2 && (
-                    <div className={css.meshToolbarActions}>
-                      <button
-                        type="button"
-                        className={css.projectsAction}
-                        disabled={adding || allMeshSelected}
-                        onClick={() =>
-                          setSelectedMeshPeerIds(new Set(meshCandidates.map((peer) => peer.peerId)))
-                        }
-                      >
-                        {t("remotePeers.projectsScope.selectAll")}
-                      </button>
-                      <button
-                        type="button"
-                        className={css.projectsAction}
-                        disabled={adding || effectiveMeshPeerIds.length === 0}
-                        onClick={() => setSelectedMeshPeerIds(new Set())}
-                      >
-                        {t("remotePeers.projectsScope.clear")}
-                      </button>
-                    </div>
-                  )}
+          {!isSshTab && (
+            <div className={css.pairingSection}>
+              <div className={css.pairingSwitchRow}>
+                <div className={css.switchText}>
+                  <span className={css.switchTitle}>{t("remotePeers.pairing.pairBack")}</span>
+                  <span className={css.hint}>{t("remotePeers.pairing.pairBackHint")}</span>
                 </div>
-                <div className={css.meshHostList}>
-                  {meshCandidates.map((peer) => {
-                    const checked = selectedMeshPeerIds.has(peer.peerId);
-                    const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
-                    return (
-                      <label key={peer.peerId} className={css.meshHostRow}>
-                        <input
-                          type="checkbox"
-                          className={css.projectCheckbox}
-                          checked={checked}
-                          disabled={adding}
-                          onChange={() => toggleMeshPeer(peer.peerId)}
-                        />
-                        <span
-                          className={css.colorDot}
-                          data-color={peerColor}
-                          data-state={peer.state}
-                          aria-hidden="true"
-                        />
-                        <span className={css.meshHostName}>{peer.name}</span>
-                        <span className={css.meshHostMeta}>
-                          {t(TRANSPORT_LABEL[peer.transportKind])}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+                <Switch
+                  checked={effectivePairBack}
+                  disabled={adding || targetUnsupported || !hasSelfShare}
+                  label={t("remotePeers.pairing.pairBack")}
+                  onChange={setPairBack}
+                />
               </div>
-            </>
-          )}
-        </div>
 
-        {formError !== null && (
-          <p className={css.error} role="alert">
-            {formError}
-          </p>
-        )}
-      </form>
+              {targetUnsupported ? (
+                <p className={css.pairingWarning}>{t("remotePeers.pairing.unsupportedTarget")}</p>
+              ) : selfState.status === "loading" ? (
+                <p className={css.pairingNotice}>{t("remotePeers.pairing.checkingSelf")}</p>
+              ) : !hasSelfShare ? (
+                <div className={css.pairingNoticeRow}>
+                  <span className={css.pairingNotice}>{t("remotePeers.pairing.noSelfShare")}</span>
+                  <button
+                    type="button"
+                    className={css.inlineLinkButton}
+                    disabled={adding}
+                    onClick={() => {
+                      closeAndClearSecrets();
+                      onOpenShareTab();
+                    }}
+                  >
+                    {t("remotePeers.pairing.goToShare")}
+                  </button>
+                </div>
+              ) : (
+                effectivePairBack && (
+                  <SelfOriginPicker
+                    origins={selfState.origins}
+                    value={effectiveSelfOrigin}
+                    onChange={setSelectedSelfOrigin}
+                    disabled={adding}
+                    t={t}
+                  />
+                )
+              )}
+
+              {meshCandidates.length > 0 && !targetUnsupported && (
+                <>
+                  <div className={css.pairingDivider} />
+                  <div className={css.meshInlineBlock}>
+                    <div className={css.meshBoxHeader}>
+                      <span className={css.meshInlineTitle}>
+                        {t("remotePeers.pairing.meshTitle")}
+                      </span>
+                      {meshCandidates.length >= 2 && (
+                        <div className={css.meshToolbarActions}>
+                          <button
+                            type="button"
+                            className={css.projectsAction}
+                            disabled={adding || allMeshSelected}
+                            onClick={() =>
+                              setSelectedMeshPeerIds(
+                                new Set(meshCandidates.map((peer) => peer.peerId)),
+                              )
+                            }
+                          >
+                            {t("remotePeers.projectsScope.selectAll")}
+                          </button>
+                          <button
+                            type="button"
+                            className={css.projectsAction}
+                            disabled={adding || effectiveMeshPeerIds.length === 0}
+                            onClick={() => setSelectedMeshPeerIds(new Set())}
+                          >
+                            {t("remotePeers.projectsScope.clear")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className={css.meshHostList}>
+                      {meshCandidates.map((peer) => {
+                        const checked = selectedMeshPeerIds.has(peer.peerId);
+                        const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
+                        return (
+                          <label key={peer.peerId} className={css.meshHostRow}>
+                            <input
+                              type="checkbox"
+                              className={css.projectCheckbox}
+                              checked={checked}
+                              disabled={adding}
+                              onChange={() => toggleMeshPeer(peer.peerId)}
+                            />
+                            <span
+                              className={css.colorDot}
+                              data-color={peerColor}
+                              data-state={peer.state}
+                              aria-hidden="true"
+                            />
+                            <span className={css.meshHostName}>{peer.name}</span>
+                            <span className={css.meshHostMeta}>
+                              {t(TRANSPORT_LABEL[peer.transportKind])}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {formError !== null && (
+            <p className={css.error} role="alert">
+              {formError}
+            </p>
+          )}
+        </form>
+      )}
     </Modal>
   );
 }
@@ -700,12 +1203,13 @@ export function EditPeerModal({
   eventSource,
   t,
 }: {
-  peer: RemotePeerSummary;
+  peer: RemotePeerSummaryWithSsh;
   onClose: () => void;
-  onSaved: (updated: RemotePeerSummary) => void;
+  onSaved: (updated: RemotePeerSummaryWithSsh) => void;
   eventSource?: unknown;
   t: RemotePeersTranslate;
 }): ReactNode {
+  const sshPeer = isSshPeer(peer);
   const [name, setName] = useState(peer.name);
   const [color, setColor] = useState<RemotePeerColor>(() =>
     resolveRemotePeerColor(peer.hostId, peer.color),
@@ -737,14 +1241,16 @@ export function EditPeerModal({
       enabled,
       ...(colorTouched ? { color } : {}),
     };
-    if (mode === "link") {
-      const trimmedUrl = connectionUrl.trim();
-      if (trimmedUrl) payload.connectionUrl = trimmedUrl;
-    } else {
-      const trimmedOrigin = origin.trim();
-      const trimmedToken = token.trim();
-      if (trimmedOrigin && trimmedOrigin !== peer.origin) payload.origin = trimmedOrigin;
-      if (trimmedToken) payload.token = trimmedToken;
+    if (!sshPeer) {
+      if (mode === "link") {
+        const trimmedUrl = connectionUrl.trim();
+        if (trimmedUrl) payload.connectionUrl = trimmedUrl;
+      } else {
+        const trimmedOrigin = origin.trim();
+        const trimmedToken = token.trim();
+        if (trimmedOrigin && trimmedOrigin !== peer.origin) payload.origin = trimmedOrigin;
+        if (trimmedToken) payload.token = trimmedToken;
+      }
     }
     setSaving(true);
     setError(null);
@@ -825,73 +1331,83 @@ export function EditPeerModal({
             onChange={setEnabled}
           />
         </div>
-        <div className={css.credentialsBox}>
-          <div className={css.fieldHead}>
-            <span className={css.label}>{t("remotePeers.editCredentialsTitle")}</span>
-            <button
-              type="button"
-              className={css.modeToggle}
-              disabled={saving}
-              onClick={() => {
-                setMode((prev) => (prev === "link" ? "manual" : "link"));
-                setError(null);
-              }}
-            >
-              {t(mode === "link" ? "remotePeers.switchToManual" : "remotePeers.switchToLink")}
-            </button>
-          </div>
-          <p className={css.hint}>{t("remotePeers.editCredentialsHint")}</p>
-          {mode === "link" ? (
-            <div className={css.field}>
-              <label htmlFor={linkId} className={css.label}>
-                {t("remotePeers.field.linkOptional")}
-              </label>
-              <input
-                id={linkId}
-                className={css.input}
-                value={connectionUrl}
-                disabled={saving}
-                placeholder={t("remotePeers.placeholder.link")}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(event) => setConnectionUrl(event.target.value)}
-              />
+        {sshPeer ? (
+          <div className={css.credentialsBox}>
+            <div className={css.fieldHead}>
+              <span className={css.label}>{t("remotePeers.ssh.editSummaryTitle")}</span>
+              <span className={css.sshEndpointPill}>{formatPeerEndpointDisplay(peer)}</span>
             </div>
-          ) : (
-            <>
+            <p className={css.hint}>{t("remotePeers.ssh.editSummaryHint")}</p>
+          </div>
+        ) : (
+          <div className={css.credentialsBox}>
+            <div className={css.fieldHead}>
+              <span className={css.label}>{t("remotePeers.editCredentialsTitle")}</span>
+              <button
+                type="button"
+                className={css.modeToggle}
+                disabled={saving}
+                onClick={() => {
+                  setMode((prev) => (prev === "link" ? "manual" : "link"));
+                  setError(null);
+                }}
+              >
+                {t(mode === "link" ? "remotePeers.switchToManual" : "remotePeers.switchToLink")}
+              </button>
+            </div>
+            <p className={css.hint}>{t("remotePeers.editCredentialsHint")}</p>
+            {mode === "link" ? (
               <div className={css.field}>
-                <label htmlFor={originId} className={css.label}>
-                  {t("remotePeers.field.origin")}
+                <label htmlFor={linkId} className={css.label}>
+                  {t("remotePeers.field.linkOptional")}
                 </label>
                 <input
-                  id={originId}
+                  id={linkId}
                   className={css.input}
-                  value={origin}
+                  value={connectionUrl}
                   disabled={saving}
-                  placeholder={t("remotePeers.placeholder.origin")}
+                  placeholder={t("remotePeers.placeholder.link")}
                   autoComplete="off"
                   spellCheck={false}
-                  onChange={(event) => setOrigin(event.target.value)}
+                  onChange={(event) => setConnectionUrl(event.target.value)}
                 />
               </div>
-              <div className={css.field}>
-                <label htmlFor={tokenId} className={css.label}>
-                  {t("remotePeers.field.tokenOptional")}
-                </label>
-                <input
-                  id={tokenId}
-                  type="password"
-                  className={css.input}
-                  value={token}
-                  disabled={saving}
-                  placeholder={t("remotePeers.placeholder.tokenKeep")}
-                  autoComplete="new-password"
-                  onChange={(event) => setToken(event.target.value)}
-                />
-              </div>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                <div className={css.field}>
+                  <label htmlFor={originId} className={css.label}>
+                    {t("remotePeers.field.origin")}
+                  </label>
+                  <input
+                    id={originId}
+                    className={css.input}
+                    value={origin}
+                    disabled={saving}
+                    placeholder={t("remotePeers.placeholder.origin")}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(event) => setOrigin(event.target.value)}
+                  />
+                </div>
+                <div className={css.field}>
+                  <label htmlFor={tokenId} className={css.label}>
+                    {t("remotePeers.field.tokenOptional")}
+                  </label>
+                  <input
+                    id={tokenId}
+                    type="password"
+                    className={css.input}
+                    value={token}
+                    disabled={saving}
+                    placeholder={t("remotePeers.placeholder.tokenKeep")}
+                    autoComplete="new-password"
+                    onChange={(event) => setToken(event.target.value)}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {error !== null && (
           <p className={css.error} role="alert">
             {error}
@@ -910,13 +1426,14 @@ export function RemovePeerModal({
   onConfirm,
   t,
 }: {
-  peer: RemotePeerSummary;
+  peer: RemotePeerSummaryWithSsh;
   busy: boolean;
   error: string | null;
   onClose: () => void;
   onConfirm: () => void;
   t: RemotePeersTranslate;
 }): ReactNode {
+  const originDisplay = isSshPeer(peer) ? formatPeerEndpointDisplay(peer) : peer.origin;
   return (
     <Modal
       open
@@ -924,7 +1441,7 @@ export function RemovePeerModal({
         if (!busy) onClose();
       }}
       title={t("remotePeers.removeTitle", { name: peer.name })}
-      description={t("remotePeers.removeDescription", { origin: peer.origin })}
+      description={t("remotePeers.removeDescription", { origin: originDisplay })}
       closeLabel={t("connectDevices.close")}
       className={css.confirm}
       footer={

@@ -303,6 +303,7 @@ export function expectedNpmPackagePaths(target) {
     "app/console-server.mjs",
     "app/console-web.js",
     "app/desktop-controller.mjs",
+    "app/desktop-mcp-client.mjs",
     "app/host-runtime.mjs",
     "app/renderer-extension.js",
     ...preinstalledHarnessPluginPaths(),
@@ -669,7 +670,7 @@ if (userArguments.length === 0) {
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",
-      "  codexhost remote install|start|stop|status|uninstall",
+      "  codexhost remote install|start|stop|restart|status|uninstall",
       "  codexhost broker install|status|stop|uninstall",
       "  codexhost host ensure|stop [--data directory]",
       "  codexhost host info [--refresh true|false]",
@@ -779,7 +780,13 @@ if (consoleArguments !== null) {
   // those plugin factories; Claude Code keeps the legacy unlabelled invocation.
   // Install only registers them: the remote Host starts a broker on demand for an
   // installed Harness and the broker exits when idle.
-  const nativeBrokerHarnessIds = ["claude-code", "codebuddy", "workbuddy", "cursor-cli"];
+  const nativeBrokerHarnessIds = [
+    "claude-code",
+    "codebuddy",
+    "workbuddy",
+    "workbuddy-cn",
+    "cursor-cli",
+  ];
   const runNativeBroker = (command) => {
     let index = 0;
     let firstFailure = 0;
@@ -970,6 +977,7 @@ codexhost stop
 codexhost remote install
 codexhost remote start
 codexhost remote stop
+codexhost remote restart
 codexhost remote status
 codexhost remote uninstall
 codexhost broker status
@@ -1109,6 +1117,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
         "app/console-server.mjs",
         "app/console-web.js",
         "app/desktop-controller.mjs",
+        "app/desktop-mcp-client.mjs",
         "app/renderer-extension.js",
       ].includes(file.relative)
     ) {

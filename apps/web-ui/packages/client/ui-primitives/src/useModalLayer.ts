@@ -5,7 +5,7 @@ import { observeComposition } from "./keyboard-composition.ts";
 import { focusWithoutRing } from "./focus.ts";
 
 /** Dialog and menu elements whose document order determines foreground shortcut ownership. */
-export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"]';
+export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
@@ -34,6 +34,14 @@ export function isBehindModal(anchor: HTMLElement | null): boolean {
 const focusable =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
+function deepActiveElement(document: Document): Element | null {
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
 /**
  * Give only the top modal Escape and Tab ownership, then restore its previous focus.
  * Automatic entry and return focus omit outlines; keyboard traversal retains its indicators.
@@ -56,7 +64,7 @@ export function useModalLayer(
     if (!open || element === null) return;
     const document = element.ownerDocument;
     const composition = observeComposition(document);
-    const previous = document.activeElement;
+    const previous = deepActiveElement(document);
     const stack = layers.get(document) ?? [];
     layers.set(document, stack);
     const layer = {
@@ -70,7 +78,7 @@ export function useModalLayer(
       element.querySelector<HTMLElement>("[data-modal-autofocus]") ??
       element.querySelector<HTMLElement>(focusable) ??
       element;
-    if (!element.contains(document.activeElement)) focusWithoutRing(initial);
+    if (!element.contains(deepActiveElement(document))) focusWithoutRing(initial);
     const keydown = (event: KeyboardEvent): void => {
       const composing = composition.guards(event);
       if (
@@ -88,20 +96,15 @@ export function useModalLayer(
       }
       if (event.key !== "Tab") return;
       // Portaled menus own their traversal while they contain focus.
-      if (document.activeElement?.closest('[role="menu"]')) return;
+      const active = deepActiveElement(document);
+      if (active?.closest('[role="menu"], [data-menu-popup]')) return;
       const items = [...element.querySelectorAll<HTMLElement>(focusable)].filter(
         (item) => !item.closest("[inert], [hidden]"),
       );
       const first = items[0] ?? element;
       const last = items.at(-1) ?? element;
-      const atEdge = event.shiftKey
-        ? document.activeElement === first
-        : document.activeElement === last;
-      if (
-        document.activeElement === element ||
-        !element.contains(document.activeElement) ||
-        atEdge
-      ) {
+      const atEdge = event.shiftKey ? active === first : active === last;
+      if (active === element || !element.contains(active) || atEdge) {
         event.preventDefault();
         const target = event.shiftKey ? last : first;
         target.focus();

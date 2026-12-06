@@ -39,7 +39,7 @@ codexhost delegate start \
 
 Common flags:
 
-- `--worktree <branch>`: Creates `<branch>` under `.worktrees/` and runs the agent in that checkout.
+- `--worktree <branch>`: Creates `<branch>` under CodexHost's managed worktrees pool (default `~/.codexhost/worktrees/` on the same volume, or a hidden per-volume `.codexhost/worktrees/` pool on separate disks; override with `CODEXHOST_WORKTREES_DIR`) and runs the agent in that checkout.
 - `--watch true`: Records a completion event when the turn finishes (and notifies the parent session when called by another agent).
 - `--task-file -`: Reads multi-line prompts from stdin (pipe or `<<'EOF'`) without shell quoting issues.
 

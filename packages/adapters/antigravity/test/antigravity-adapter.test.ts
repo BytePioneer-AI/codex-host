@@ -21,10 +21,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AntigravityAdapter,
   AntigravitySession,
+  DETACHED_TOOL_CALL_IDLE_TTL_MS,
   normalizeAntigravityError,
 } from "../src/antigravity-adapter.js";
 import {
   AntigravityTransportError,
+  type AntigravityAcpAvailableModel,
   type AntigravityAcpConfigOption,
   type AntigravityAcpEvent,
   type AntigravityAcpTransportLike,
@@ -119,6 +121,7 @@ class FakeTransport implements AntigravityAcpTransportLike {
   result = deferred<AntigravityPromptResult>();
   steerResults: Array<ReturnType<typeof deferred<AntigravityPromptResult>>> = [];
   config = config();
+  availableModels: AntigravityAcpAvailableModel[] = [];
   constructor(readonly options: AntigravityAcpTransportOptions) {}
   initialize = vi.fn(async (): Promise<InitializeResponse> => ({
     protocolVersion: 1,
@@ -137,6 +140,14 @@ class FakeTransport implements AntigravityAcpTransportLike {
       opened: {
         sessionId: this.sessionId,
         configOptions: this.config,
+        ...(this.availableModels.length
+          ? {
+              models: {
+                currentModelId: this.availableModels[0]!.modelId,
+                availableModels: this.availableModels,
+              },
+            }
+          : {}),
         modes: { currentModeId: "default", availableModes: [] },
       },
     };
@@ -216,13 +227,46 @@ async function start(session: HarnessSession, transports: FakeTransport[], id = 
   await vi.waitFor(() => expect(transports.at(-1)?.handler).toBeDefined());
   return required(transports.at(-1));
 }
-async function completed(outputs: HarnessOutput[], id = "t1") {
-  await vi.waitFor(() =>
-    expect(
-      events(outputs).filter((event) => event.type === "turn.completed" && event.turnId === id),
-    ).toHaveLength(1),
+async function completed(outputs: HarnessOutput[], id = "t1", timeout?: number) {
+  await vi.waitFor(
+    () =>
+      expect(
+        events(outputs).filter((event) => event.type === "turn.completed" && event.turnId === id),
+      ).toHaveLength(1),
+    timeout === undefined ? undefined : { timeout },
   );
 }
+it("keeps an unconfirmed startup shutdown visible across later attempts", async () => {
+  const closing = deferred<void>();
+  const finishClose = deferred<void>();
+  const { adapter } = fixture({}, (transport, index) => {
+    transport.openSession.mockRejectedValue(new Error("create failed"));
+    if (index === 0)
+      transport.close.mockImplementation(async () => {
+        closing.resolve();
+        await finishClose.promise;
+        throw new Error("shutdown unconfirmed");
+      });
+  });
+  const { session, outputs } = await sessionOf(
+    await adapter.open({ kind: "create", cwd: process.cwd() }),
+  );
+  const send = (id: string) =>
+    session.execute({
+      type: "turn.start",
+      turnId: turnId(id),
+      input: [{ type: "text", text: "hello" }],
+    });
+  await send("first");
+  await closing.promise;
+  expect(session.failedStartupReleased).toBe(false);
+  finishClose.resolve();
+  await completed(outputs, "first");
+  await send("retry");
+  await completed(outputs, "retry");
+  expect(session.failedStartupReleased).toBe(false);
+});
+
 /** CortexStepMetadata field 1 is the step's native creation time. */
 function stampStep(db: DatabaseSync, idx: number, atMs: number) {
   db.prepare("UPDATE steps SET metadata = ? WHERE idx = ?").run(
@@ -311,6 +355,418 @@ describe("Antigravity ACP Session", () => {
     });
     expect(session.initialState.effectiveModel).toEqual(model("gpt-oss-120b-medium"));
     expect(session.initialState.availableThinkingOptions).toEqual([]);
+  });
+  it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
+    const groupedConfig = (): AntigravityAcpConfigOption[] => [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue: "1-3/gemini-4-hydrogen",
+        options: [
+          { value: "1-3/gemini-4-hydrogen", name: "Gemini 4 Hydrogen · 150agy" },
+          { value: "gemini-4-neon-·-150agy", name: "Gemini 4 Neon · 150agy" },
+          { value: "gemini-4-neon-·-routing-group", name: "Gemini 4 Neon · routing group" },
+          { value: "1-3/gpt-oss:medium", name: "GPT-OSS · 150agy (Medium)" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "XHigh" },
+        ],
+      },
+    ];
+    const availableModels: AntigravityAcpAvailableModel[] = [
+      { modelId: "1-3/gemini-4-hydrogen", name: "Gemini 4 Hydrogen · 150agy" },
+      { modelId: "1-3/gemini-4-neon:low", name: "Gemini 4 Neon · 150agy (Low)" },
+      { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon · 150agy (High)" },
+      { modelId: "1-3/gemini-4-neon:xhigh", name: "Gemini 4 Neon · 150agy (XHigh)" },
+      { modelId: "auto/gemini-4-neon:medium", name: "Gemini 4 Neon · routing group (Medium)" },
+      { modelId: "auto/gemini-4-neon:high", name: "Gemini 4 Neon · routing group (High)" },
+    ];
+    const { adapter, transports } = fixture();
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = groupedConfig();
+      transport.availableModels = availableModels;
+      transports.push(transport);
+      return transport;
+    };
+
+    const { session } = await sessionOf(
+      await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("1-3/gemini-4-neon:high"),
+      }),
+    );
+    const transport = await start(session, transports);
+    expect(transport.setConfigOption.mock.calls).toEqual([
+      ["model", "gemini-4-neon-·-150agy"],
+      ["thought_level", "high"],
+    ]);
+    expect(session.initialState).toMatchObject({
+      effectiveModel: model("1-3/gemini-4-neon"),
+      effectiveThinkingOptionId: "high",
+    });
+
+    transport.setConfigOption.mockClear();
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("auto/gemini-4-neon:medium"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(transport.setConfigOption.mock.calls).toEqual([
+      ["model", "gemini-4-neon-·-routing-group"],
+      ["thought_level", "medium"],
+    ]);
+
+    transport.setConfigOption.mockClear();
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("1-3/gemini-4-neon"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(transport.setConfigOption.mock.calls).toEqual([["model", "gemini-4-neon-·-150agy"]]);
+
+    transport.setConfigOption.mockClear();
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("1-3/gpt-oss"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(transport.setConfigOption.mock.calls).toEqual([["model", "1-3/gpt-oss:medium"]]);
+
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("1-3/unknown-model:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/unknown-model:high",
+      },
+    });
+  });
+  it("refuses ambiguous grouped ACP model names instead of guessing", async () => {
+    const { adapter, transports } = fixture();
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon-a",
+          options: [
+            { value: "gemini-4-neon-a", name: "Gemini 4 Neon" },
+            { value: "gemini-4-neon-b", name: "Gemini 4 Neon" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/gemini-4-neon:high", name: "Gemini 4 Neon (High)" },
+      ];
+      transports.push(transport);
+      return transport;
+    };
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    await start(session, transports);
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("1-3/gemini-4-neon:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/gemini-4-neon:high",
+      },
+    });
+  });
+  it("respects explicit thinking overrides, rejects cross-route display-name collisions, and rejects retired effort variants", async () => {
+    const { adapter: overrideAdapter, transports: overrideTransports } = fixture();
+    overrideAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "foo:high",
+          options: [
+            { value: "foo:high", name: "Foo (High)" },
+            { value: "foo:low", name: "Foo (Low)" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "foo-high", name: "Foo (High)" },
+        { modelId: "foo-low", name: "Foo (Low)" },
+      ];
+      overrideTransports.push(transport);
+      return transport;
+    };
+    const { session: overrideSession } = await sessionOf(
+      await overrideAdapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("foo-high"),
+        thinkingOptionId: thinking("low"),
+      }),
+    );
+    const overrideTransport = await start(overrideSession, overrideTransports);
+    expect(overrideTransport.setConfigOption.mock.calls).toEqual([["model", "foo:low"]]);
+    expect(overrideSession.initialState.effectiveModel).toEqual(model("foo:low"));
+
+    const { adapter: collisionAdapter, transports: collisionTransports } = fixture();
+    collisionAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+        { modelId: "2-1/gemini-4-neon:low", name: "Gemini 4 Neon (Low)" },
+      ];
+      collisionTransports.push(transport);
+      return transport;
+    };
+    const { session: collisionSession } = await sessionOf(
+      await collisionAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(collisionSession, collisionTransports);
+    expect(
+      await collisionSession.execute({
+        type: "model.select",
+        model: model("1-3/gemini-4-neon:low"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/gemini-4-neon:low",
+      },
+    });
+
+    const { adapter: retiredAdapter, transports: retiredTransports } = fixture();
+    retiredAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "foo-·-150agy",
+          options: [{ value: "foo-·-150agy", name: "Foo · 150agy" }],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+        { modelId: "1-3/foo:medium", name: "Foo · 150agy (Medium)" },
+      ];
+      retiredTransports.push(transport);
+      return transport;
+    };
+    const { session: retiredSession } = await sessionOf(
+      await retiredAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(retiredSession, retiredTransports);
+    expect(
+      await retiredSession.execute({
+        type: "model.select",
+        model: model("1-3/foo:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer model=1-3/foo:high",
+      },
+    });
+    expect(
+      await retiredSession.execute({
+        type: "model.select",
+        model: model("1-3/foo"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+
+    // Cold resume with a base Model ID and a stale/retired `thinkingOptionId` under non-empty
+    // `availableModels` must still select the grouped model and degrade via `#resolveThinkingChoice`.
+    const { session: coldResumeBaseSession } = await sessionOf(
+      await retiredAdapter.open({
+        kind: "resume",
+        nativeRef: ref(),
+        cwd: process.cwd(),
+        model: model("1-3/foo"),
+        thinkingOptionId: thinking("xhigh"),
+      }),
+    );
+    const coldResumeTransport = await start(coldResumeBaseSession, retiredTransports);
+    expect(coldResumeTransport.setConfigOption.mock.calls).toEqual([["model", "foo-·-150agy"]]);
+    expect(coldResumeBaseSession.initialState.effectiveModel).toEqual(model("1-3/foo"));
+    expect(coldResumeBaseSession.initialState.effectiveThinkingOptionId).toEqual(thinking("low"));
+
+    // Standalone single-variant models (e.g. `native-high` / `gpt-oss-120b-medium`) present in
+    // `availableModels` must still open cleanly when paired with a stale or different `thinkingOptionId`.
+    const { adapter: singleVariantAdapter, transports: singleVariantTransports } = fixture();
+    singleVariantAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "native-high",
+          options: [
+            { value: "native-high", name: "Native High" },
+            { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "native-high", name: "Native High" },
+        { modelId: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+      ];
+      singleVariantTransports.push(transport);
+      return transport;
+    };
+    const { session: nativeHighSession } = await sessionOf(
+      await singleVariantAdapter.open({
+        kind: "resume",
+        nativeRef: ref(),
+        cwd: process.cwd(),
+        model: model("native-high"),
+        thinkingOptionId: thinking("low"),
+      }),
+    );
+    const nativeHighTransport = await start(nativeHighSession, singleVariantTransports);
+    expect(nativeHighTransport.setConfigOption.mock.calls).toEqual([["model", "native-high"]]);
+    expect(nativeHighSession.initialState.effectiveModel).toEqual(model("native-high"));
+
+    const { session: singleVariantSession } = await sessionOf(
+      await singleVariantAdapter.open({
+        kind: "resume",
+        nativeRef: ref(),
+        cwd: process.cwd(),
+        model: model("gpt-oss-120b-medium"),
+        thinkingOptionId: thinking("xhigh"),
+      }),
+    );
+    const singleVariantTransport = await start(singleVariantSession, singleVariantTransports);
+    expect(singleVariantTransport.setConfigOption.mock.calls).toEqual([
+      ["model", "gpt-oss-120b-medium"],
+    ]);
+    expect(singleVariantSession.initialState.effectiveModel).toEqual(model("gpt-oss-120b-medium"));
+
+    // When an effort-suffixed model switch confirms a model whose post-switch `thought_level`
+    // options do not include the requested implied effort, report `unsupported` instead of
+    // silently succeeding with an unapplied thinking level.
+    const { adapter: narrowedPostSwitchAdapter, transports: narrowedPostSwitchTransports } =
+      fixture();
+    narrowedPostSwitchAdapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "other-slug",
+          options: [
+            { value: "other-slug", name: "Other" },
+            { value: "foo-·-150agy", name: "Foo · 150agy" },
+          ],
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "low",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ];
+      transport.availableModels = [
+        { modelId: "1-3/foo:low", name: "Foo · 150agy (Low)" },
+        { modelId: "1-3/foo:high", name: "Foo · 150agy (High)" },
+      ];
+      transport.setConfigOption.mockImplementation(async (configId, value) => {
+        if (configId === "model" && value === "foo-·-150agy") {
+          transport.config = [
+            {
+              ...transport.config[0]!,
+              currentValue: value,
+            },
+            {
+              id: "thought_level",
+              name: "Thinking",
+              currentValue: "low",
+              options: [{ value: "low", name: "Low" }],
+            },
+          ];
+          return transport.config;
+        }
+        transport.config = transport.config.map((option) =>
+          option.id === configId ? { ...option, currentValue: value } : option,
+        );
+        return transport.config;
+      });
+      narrowedPostSwitchTransports.push(transport);
+      return transport;
+    };
+    const { session: narrowedPostSwitchSession } = await sessionOf(
+      await narrowedPostSwitchAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await start(narrowedPostSwitchSession, narrowedPostSwitchTransports);
+    expect(
+      await narrowedPostSwitchSession.execute({
+        type: "model.select",
+        model: model("1-3/foo:high"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        message: "Antigravity does not offer thinking=high",
+      },
+    });
   });
   it.each(["create", "resume"] as const)(
     "cancels during %s initialization without faulting or cancelling an unopened native Session",
@@ -2208,6 +2664,123 @@ describe("ACP interaction round trips", () => {
       ),
     );
     expect(session.hasBackgroundWork?.()).toBe(false);
+  });
+
+  it("expires silent detached tool calls after 60 minutes while refreshing TTL on incremental updates", async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports);
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "stalled-command",
+      name: "run_command",
+      kind: "execute",
+      args: { command: "tail -f app.log" },
+      status: "in_progress",
+    });
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // 40 minutes of silence (< 60 min TTL) still blocks idle release.
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Incremental tool update refreshes lastUpdatedAtMs so another 40 minutes (80 min total) stays active.
+    transport.eventHandler?.({
+      type: "tool.update",
+      toolCallId: "stalled-command",
+      status: "in_progress",
+      rawOutput: "still streaming\n",
+    });
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // 60 full minutes without any update expires background-work protection so idle close can settle it.
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(false);
+
+    await session.close();
+    expect(events(outputs)).toContainEqual(
+      expect.objectContaining({
+        type: "item.completed",
+        turnId: "t1",
+        snapshot: expect.objectContaining({
+          item: expect.objectContaining({ type: "commandExecution" }),
+          outcome: { status: "cancelled", reason: "Session closed" },
+        }),
+      }),
+    );
+  });
+
+  it("refreshes detached tool TTL when the user responds to an interaction past the idle TTL", async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const { adapter, transports } = fixture();
+    const { session, outputs } = await sessionOf(
+      await adapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const transport = await start(session, transports, "t1");
+    transport.handler?.onEvent({
+      type: "tool.call",
+      toolCallId: "detached-question",
+      name: "ask_question",
+      args: { questions: [{ question: "Proceed?" }] },
+      status: "in_progress",
+    });
+    const questionReply = required(transport.handler).onElicitation({
+      mode: "form",
+      sessionId: required(transport.sessionId),
+      toolCallId: "detached-question",
+      message: "Proceed?",
+      requestedSchema: {
+        type: "object",
+        required: ["answer"],
+        properties: {
+          answer: { type: "string", oneOf: [{ const: "yes", title: "Yes" }] },
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(1),
+    );
+    const interactionId = required(
+      outputs.find((output) => output.kind === "interaction")?.interaction.interactionId,
+    );
+    transport.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t1");
+
+    // User waits longer than the 60-minute idle TTL before answering.
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS + 30 * 60_000;
+    expect(session.isActive).toBe(true);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Responding refreshes lastUpdatedAtMs so the resumed tool stays protected immediately.
+    expect(
+      await session.execute({
+        type: "interaction.respond",
+        interactionId,
+        response: { type: "question", answers: { answer: ["yes"] } },
+      }),
+    ).toEqual({ ok: true, value: { accepted: true } });
+    await expect(questionReply).resolves.toEqual({
+      action: "accept",
+      content: { answer: "yes" },
+    });
+    expect(session.isActive).toBe(true);
+    expect(session.hasBackgroundWork?.()).toBe(true);
+
+    // Still protected for < 60 min after responding, then expires after a full 60 min of silence.
+    now += 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(true);
+    now += DETACHED_TOOL_CALL_IDLE_TTL_MS - 40 * 60_000;
+    expect(session.hasBackgroundWork?.()).toBe(false);
+
+    await session.close();
   });
 
   it("keeps a prior Turn's detached question open and answerable when steering a later Turn", async () => {
@@ -4225,8 +4798,8 @@ describe("Antigravity idle wake Turns", () => {
       stampStep(db, 3, 3_050);
       turn2Submitted = true;
 
-      await completed(outputs, "t2");
-      await vi.waitFor(() => expect(wakes(outputs)).toHaveLength(1));
+      await completed(outputs, "t2", 5_000);
+      await vi.waitFor(() => expect(wakes(outputs)).toHaveLength(1), { timeout: 5_000 });
       expect(wakes(outputs)[0]?.snapshot.nativeTurnRef.nativeTurnKey).toBe("wake-4");
       expect(wakes(outputs)[0]?.snapshot.items).toMatchObject([
         { item: { type: "agentMessage", text: "POST_TURN2_WAKE" } },

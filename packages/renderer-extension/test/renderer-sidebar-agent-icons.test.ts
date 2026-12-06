@@ -12,6 +12,8 @@ import type { RendererAgent } from "../src/agent-selection-state.js";
 import type { RendererModelClient } from "../src/renderer-model-client.js";
 import { RendererMethodUnavailableError } from "../src/renderer-request-sender.js";
 import {
+  BrowserSidebarAgentIconDom,
+  BrowserSidebarAgentIconRow,
   installRendererSidebarAgentIcons,
   SIDEBAR_AGENT_ICON_ATTRIBUTE,
   draftIdFromSidebarRowElement,
@@ -1042,5 +1044,87 @@ describe("Renderer sidebar Agent ownership", () => {
         harnessId: FUTURE_HARNESS_ID,
       }),
     ).toBe("future-agent");
+  });
+
+  it("skips getComputedStyle on unchanged rows, batches reads before writes, and ignores own icon mutations", async () => {
+    const buildRow = (id: string) => {
+      const rowEl = document.createElement("div");
+      rowEl.setAttribute("data-app-action-sidebar-thread-row", "");
+      rowEl.setAttribute("data-app-action-sidebar-thread-id", `local:${id}`);
+      rowEl.setAttribute("data-app-action-sidebar-thread-host-id", "local");
+      const content = document.createElement("div");
+      content.style.display = "flex";
+      const trigger = document.createElement("div");
+      trigger.setAttribute("data-thread-title-trigger", "");
+      const button = document.createElement("button");
+      button.setAttribute("data-interactive-row-button", "");
+      const title = document.createElement("span");
+      title.setAttribute("data-thread-title", "");
+      title.textContent = id;
+      button.append(title);
+      trigger.append(button);
+      content.append(trigger);
+      rowEl.append(content);
+      document.body.append(rowEl);
+      return { rowEl, trigger };
+    };
+
+    const rowA = buildRow("client-new-thread:a");
+    const rowB = buildRow("client-new-thread:b");
+    const events: string[] = [];
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      events.push("read");
+      return origGetComputedStyle(el, pseudo);
+    });
+    const origBefore = Element.prototype.before;
+    const beforeSpy = vi.spyOn(Element.prototype, "before").mockImplementation(function (
+      this: Element,
+      ...nodes: (Node | string)[]
+    ) {
+      events.push("write");
+      return origBefore.apply(this, nodes);
+    });
+
+    const dom = new BrowserSidebarAgentIconDom(document.body);
+    const observedChanges = vi.fn();
+    const stopObserve = dom.observe(observedChanges);
+    const control = installRendererSidebarAgentIcons({
+      getClient: () => null,
+      getLocalAgent: () => "codex",
+      dom,
+    });
+    try {
+      const firstWrite = events.indexOf("write");
+      const lastRead = events.lastIndexOf("read");
+      expect(firstWrite).toBeGreaterThan(0);
+      expect(lastRead).toBeLessThan(firstWrite);
+
+      // Re-rendering unchanged rows hits the fast-path with zero getComputedStyle calls.
+      const callsBeforeRescan = computedSpy.mock.calls.length;
+      const browserRowA = new BrowserSidebarAgentIconRow(rowA.rowEl);
+      browserRowA.render("codex");
+      const callsAfterWarm = computedSpy.mock.calls.length;
+      expect(callsAfterWarm).toBeGreaterThan(callsBeforeRescan);
+      browserRowA.render("codex");
+      expect(computedSpy.mock.calls.length).toBe(callsAfterWarm);
+
+      // Own icon insertions/removals must not re-trigger the sidebar observer.
+      await settle();
+      expect(observedChanges).not.toHaveBeenCalled();
+
+      // External removal of the icon (e.g. by React re-render) must still trigger self-healing.
+      rowA.rowEl.querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)?.remove();
+      await settle();
+      expect(observedChanges).toHaveBeenCalled();
+      expect(rowA.rowEl.querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)).not.toBeNull();
+    } finally {
+      stopObserve();
+      control.dispose();
+      computedSpy.mockRestore();
+      beforeSpy.mockRestore();
+      rowA.rowEl.remove();
+      rowB.rowEl.remove();
+    }
   });
 });

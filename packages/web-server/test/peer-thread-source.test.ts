@@ -1140,3 +1140,43 @@ it("reads and mutates remote pins, preserves newer writes across in-flight lists
   assert.deepEqual(recovered.pinnedIds, ["t2"]);
   assert.equal(listPinsCalls, callsBeforeUnavailable + 2);
 });
+
+for (const signal of ["projects-changed", "hello"] as const) {
+  it(`refreshes Peer sections coalesced with ${signal}`, async (t) => {
+    const epoch = "coalesced-sections";
+    const fake = makeFakeTransport(
+      (_route, body) =>
+        body.method === "codexhost/thread/tree/read"
+          ? { parents: {} }
+          : { threads: [], ownership: [], archivedThreadIds: [], officialCursor: { live: null } },
+      epoch,
+    );
+    let sections = 0;
+    let catalog = 0;
+    const source = new PeerThreadSource({
+      hostId: "remote-peer:coalesced",
+      host: new PeerChHostClient(fake.transport),
+      onCatalogChanged: () => {
+        catalog++;
+      },
+      onSectionsChanged: () => {
+        sections++;
+      },
+      onThreadChanged: () => {},
+      onConnection: () => {},
+    });
+    t.after(() => source.close());
+    if (signal === "hello") await source.listThreads();
+    fake.emit({ type: "connection", online: true });
+    const cursor = { epoch, sequence: 1 };
+    fake.emit(
+      signal === "hello"
+        ? { type: "hello", version: 1, cursor, reset: false }
+        : { type: "projects-changed", cursor },
+    );
+    fake.emit({ type: "sections-changed", cursor: { epoch, sequence: 2 } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(sections, 1);
+    assert.equal(catalog, signal === "hello" ? 0 : 1);
+  });
+}

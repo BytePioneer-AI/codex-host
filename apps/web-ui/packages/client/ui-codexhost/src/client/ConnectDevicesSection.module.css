@@ -1,10 +1,29 @@
-.page,
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  min-width: 0;
+}
 .shareContent,
 .tabPanel {
   display: flex;
   flex-direction: column;
   gap: 20px;
   min-width: 0;
+}
+.pageHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pageTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 .tabBar {
   display: flex;
@@ -28,8 +47,16 @@
 .title {
   margin: 0 0 6px;
   color: var(--dsw-alias-label-primary);
-  font-size: 22px;
-  line-height: 30px;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.subTitle {
+  margin: 0 0 2px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 15px;
+  line-height: 22px;
   font-weight: 600;
 }
 .description,
@@ -526,11 +553,31 @@
   min-width: 0;
 }
 .other summary {
+  list-style: none;
   width: fit-content;
   font-size: 12px;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+}
+.other summary::-webkit-details-marker {
+  display: none;
+}
+.otherSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.otherSummary:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.otherChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 150ms ease;
+}
+.other[open] .otherChevron {
+  transform: rotate(90deg);
 }
 .page > .other,
 .shareContent > .other {
@@ -729,7 +776,9 @@
     flex-basis: 100%;
     margin-left: 0;
   }
+  .pageTitle,
   .title {
     font-size: 20px;
+    line-height: 28px;
   }
 }

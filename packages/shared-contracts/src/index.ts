@@ -8,9 +8,11 @@ export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
 export * from "./extension-services.js";
 export * from "./host-extension-management.js";
+export * from "./host-extension-ranking.js";
 export * from "./thread-archive-confirm.js";
 export * from "./voice.js";
 export * from "./skills.js";
+export * from "./dropped-folders.js";
 export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
@@ -28,9 +30,11 @@ export * from "./thread-handoff.js";
 export * from "./agent-role.js";
 export * from "./group-chat.js";
 export * from "./web.js";
+export * from "./web-git.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
+export * from "./github-star.js";
 export {
   CONSOLE_HOST_METHODS,
   CONSOLE_OPEN_METHOD,
@@ -44,6 +48,7 @@ export {
 } from "./console.js";
 import { WORKSPACE_CONTRACT_VERSION } from "./version.js";
 export {
+  IDLE_RELEASE_MAX_IDLE_SESSIONS_DEFAULT,
   IDLE_RELEASE_SETTINGS_METHOD,
   IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
   IDLE_RELEASE_TIMEOUT_MINUTES_MIN,
@@ -514,6 +519,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
   remoteSessionOperationSchema,
@@ -529,6 +535,7 @@ export {
   REMOTE_PEER_ID_PATTERN,
   REMOTE_PEERS_METHODS,
   REMOTE_PEERS_CHANGED_EVENT,
+  REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
   REMOTE_PEER_COLORS,
   defaultRemotePeerColor,
   resolveRemotePeerColor,
@@ -538,17 +545,32 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerSshAuthModeSchema,
+  remotePeerSshConfigSchema,
+  remotePeerSshSummarySchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
+  remotePeerShareOriginKindSchema,
+  remotePeerShareOriginSchema,
   remotePeerSummarySchema,
   remotePeerListResultSchema,
   remotePeerAddParamsSchema,
+  remotePeerIntroducedSshTargetSchema,
+  remotePeerSshPrepareParamsSchema,
+  remotePeerSshPrepareResultSchema,
   remotePeerIntroduceParamsSchema,
   remotePeerIntroduceResultSchema,
   remotePeerPairingStatusSchema,
   remotePeerPairingStepSchema,
   remotePeerPairingReportSchema,
+  remotePeerBroadcastModeSchema,
+  remotePeerSyncLinkModeSchema,
+  remotePeerSyncLinkSchema,
+  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
+  remotePeerSyncLinksParamsSchema,
   remotePeerSyncMeshParamsSchema,
+  remotePeerEnableRelayParamsSchema,
+  remotePeerEnableRelayResultSchema,
   remotePeerUpdateParamsSchema,
   remotePeerIdParamsSchema,
   remotePeerRemoveResultSchema,
@@ -583,19 +605,40 @@ export {
   delegationHostHarnessesParamsSchema,
   delegationHostHarnessOptionSchema,
   delegationHostHarnessesResultSchema,
+  sshConfigHostEntrySchema,
+  remotePeerListSshConfigHostsResultSchema,
+  remotePeerSshConnectParamsSchema,
+  remotePeerSshTestResultSchema,
+  remotePeerSshInstallResultSchema,
+  remotePeerSshAuthPromptSchema,
+  remotePeerSshRespondAuthParamsSchema,
   type RemotePeerCapabilities,
   type RemotePeerColor,
   type RemotePeerTransportKind,
+  type RemotePeerSshAuthMode,
+  type RemotePeerSshConfig,
+  type RemotePeerSshSummary,
   type RemotePeerState,
+  type RemotePeerShareOriginKind,
+  type RemotePeerShareOrigin,
   type RemotePeerSummary,
   type RemotePeerListResult,
   type RemotePeerAddParams,
+  type RemotePeerIntroducedSshTarget,
+  type RemotePeerSshPrepareParams,
+  type RemotePeerSshPrepareResult,
   type RemotePeerIntroduceParams,
   type RemotePeerIntroduceResult,
   type RemotePeerPairingStatus,
   type RemotePeerPairingStep,
   type RemotePeerPairingReport,
+  type RemotePeerBroadcastMode,
+  type RemotePeerSyncLinkMode,
+  type RemotePeerSyncLink,
+  type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
+  type RemotePeerEnableRelayParams,
+  type RemotePeerEnableRelayResult,
   type RemotePeerUpdateParams,
   type RemotePeerIdParams,
   type RemotePeerRemoveResult,
@@ -622,6 +665,13 @@ export {
   type DelegationHostHarnessesParams,
   type DelegationHostHarnessOption,
   type DelegationHostHarnessesResult,
+  type SshConfigHostEntry,
+  type RemotePeerListSshConfigHostsResult,
+  type RemotePeerSshConnectParams,
+  type RemotePeerSshTestResult,
+  type RemotePeerSshInstallResult,
+  type RemotePeerSshAuthPrompt,
+  type RemotePeerSshRespondAuthParams,
 } from "./remote-peers.js";
 
 export {

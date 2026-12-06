@@ -262,5 +262,69 @@ describe("mutationMayAffectComposer delegation mention filtering", () => {
         }),
       ),
     ).toBe(true);
+
+    // Streaming updates inside .thread-scroll-container are ignored unless a composer is added/removed.
+    const scrollContainer = document.createElement("div");
+    scrollContainer.className = "thread-scroll-container";
+    document.body.append(scrollContainer);
+    const streamChunk = document.createElement("span");
+    expect(
+      mutationMayAffectComposer(
+        makeMutation({
+          target: scrollContainer,
+          addedNodes: [streamChunk] as unknown as NodeList,
+        }),
+      ),
+    ).toBe(false);
+    const composer = document.createElement("div");
+    composer.setAttribute("data-codex-composer-root", "true");
+    expect(
+      mutationMayAffectComposer(
+        makeMutation({
+          target: scrollContainer,
+          addedNodes: [composer] as unknown as NodeList,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not mutate the closed mention menu or invoke onClose during ordinary typing", () => {
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    const text = document.createTextNode("hello world");
+    editor.append(text);
+    document.body.append(editor);
+
+    const onClose = vi.fn();
+    const isComposerEditor = vi.fn(() => true);
+    const control = installRendererDelegationMention(document, {
+      readTargets: () => [{ agent: "codex", label: "Codex" }],
+      isComposerEditor,
+      readLocale: () => "en",
+      anchorForEditor: () => editor,
+      readCommands: () => null,
+      onClose,
+    });
+    const list = document.querySelector<HTMLElement>(
+      '[data-codexhost-delegation-mention-menu] [role="listbox"]',
+    );
+    expect(list).not.toBeNull();
+    const replaceSpy = vi.spyOn(list as HTMLElement, "replaceChildren");
+    try {
+      const selection = document.getSelection();
+      const range = document.createRange();
+      range.setStart(text, text.data.length);
+      range.collapse(true);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(replaceSpy).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(isComposerEditor).not.toHaveBeenCalled();
+    } finally {
+      replaceSpy.mockRestore();
+      control.dispose();
+    }
   });
 });

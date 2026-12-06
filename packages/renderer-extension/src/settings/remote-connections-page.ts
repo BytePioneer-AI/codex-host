@@ -19,6 +19,7 @@ import { localizeRemoteFailure } from "./remote-failure-messages.js";
 import {
   openRemoteConnectionEditor,
   openRemoteConnectionRemoval,
+  openRemoteServiceRestart,
   openRemoteServiceUninstall,
 } from "./remote-connections-dialogs.js";
 
@@ -597,6 +598,70 @@ export function createRemoteConnectionsPage(
             );
             break;
           }
+          case "restart":
+            if (row.installation !== "installed" || remoteBusy(row.remote)) break;
+            openRemoteServiceRestart({
+              container: root,
+              signal,
+              t,
+              connection,
+              async restart() {
+                const currentConnection = row.connection;
+                const currentHostId = currentConnection.hostId;
+                const restoreAutoConnect = currentConnection.autoConnect;
+                const targetChanged =
+                  currentConnection.hostId !== connection.hostId ||
+                  currentConnection.sshAlias !== connection.sshAlias ||
+                  currentConnection.sshHost !== connection.sshHost ||
+                  currentConnection.sshPort !== connection.sshPort ||
+                  currentConnection.identity !== connection.identity;
+                if (
+                  rows.get(currentHostId) !== row ||
+                  targetChanged ||
+                  row.pending ||
+                  row.installation !== "installed" ||
+                  remoteBusy(row.remote)
+                )
+                  throw new Error(
+                    t(
+                      "SSH 连接已更改或远程服务正在执行其他操作，请刷新后重试。",
+                      "The SSH connection changed or another remote operation is active; refresh and retry.",
+                    ),
+                  );
+                await act(
+                  row,
+                  action,
+                  t("正在重启远程服务…", "Restarting remote service…"),
+                  async () => {
+                    let restartError: unknown;
+                    try {
+                      await control.ssh.connect(currentHostId, false, signal);
+                      restarting.set(currentHostId, Date.now() + RESTART_GRACE_MS);
+                      await control.setup(connection, "restart");
+                    } catch (error) {
+                      restartError = error;
+                      restarting.delete(currentHostId);
+                    }
+                    try {
+                      await control.ssh.connect(currentHostId, restoreAutoConnect);
+                    } catch (restoreError) {
+                      if (restartError)
+                        throw new Error(
+                          t(
+                            `重启失败：${remoteErrorMessage(restartError)}；恢复连接状态也失败：${remoteErrorMessage(restoreError)}`,
+                            `Restart failed: ${remoteErrorMessage(restartError)}; restoring the connection state also failed: ${remoteErrorMessage(restoreError)}`,
+                          ),
+                        );
+                      throw restoreError;
+                    }
+                    if (restartError) throw restartError;
+                    return t("远程服务已重启", "Remote service restarted");
+                  },
+                  true,
+                );
+              },
+            });
+            break;
         }
       }
 

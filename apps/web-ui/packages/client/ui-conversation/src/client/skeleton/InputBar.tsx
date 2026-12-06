@@ -35,7 +35,7 @@ import type {} from "@deepseek-ai/dsh-goal/client";
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ComposerBarProps } from "../contract/slots.ts";
+import type { ComposerBarProps, DroppedDirectories } from "../contract/slots.ts";
 import type { DraftAttachmentId, DraftResponseAnnotation } from "../contract/input.ts";
 import { DraftEditor } from "../input/editor/DraftEditor.tsx";
 import { registerComposerKeymap } from "../input/editor/keymap.ts";
@@ -53,7 +53,9 @@ import {
 import { resolveSubmitMode } from "../input/submission-policy.ts";
 import { attachmentErrorText, imageSizeText } from "../image-labels.ts";
 import { ContextMeter } from "./ContextMeter.tsx";
+import rootCss from "./ConversationRoot.module.css";
 import { observeControlRow, type ControlRowLayout } from "./control-row-layout.ts";
+import { shouldAutoFocusSplitPane, useSplitPaneContext } from "../split/context.ts";
 import css from "./InputBar.module.css";
 
 export type InputBarProps = ComposerBarProps;
@@ -67,6 +69,7 @@ export const InputBar = memo(function InputBar({
   inputActions,
   keyboard,
   pendingDraft,
+  registerFileIntake,
   addFiles,
   removeAttachment,
   resolveDraftAttachments,
@@ -307,8 +310,14 @@ export const InputBar = memo(function InputBar({
   // Phones and tablets require explicit composer focus. Desktop-mode iPads
   // share the Mac platform identifier, so touch support also identifies them.
   // Automatic desktop focus restores and reveals the draft selection without
-  // scrolling the conversation.
+  // scrolling the conversation, and only runs for the focused pane in split mode
+  // so sibling panes never steal keyboard input on mount or background load.
+  const split = useSplitPaneContext();
+  const splitFocusedRef = useRef(shouldAutoFocusSplitPane(split));
+  splitFocusedRef.current = shouldAutoFocusSplitPane(split);
+
   useEffect(() => {
+    if (!splitFocusedRef.current) return;
     if (pendingCreation) {
       if (editor !== null && shouldAutoFocusTextInput()) {
         focusDraftEditor(editor, revealSelection);
@@ -418,14 +427,17 @@ export const InputBar = memo(function InputBar({
   // refused as a whole batch, announced immediately, and never enters the
   // rail. Only images have projected size/count limits. Ordinary files upload
   // verbatim as soon as they are picked, without size/count/total quotas.
+  // Shown Session, read when a Host folder lookup settles after the user may have switched away.
+  const shownSessionRef = useRef(sessionId);
+  shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: ReadonlySet<File>): void => {
+    (files: readonly File[], directories?: DroppedDirectories): void => {
       if (subagent !== null || addFiles === undefined || files.length === 0) return;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
         return;
       }
-      const rejected = ((): string | null => {
+      const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
           imagesOnly &&
           files.some(
@@ -455,13 +467,43 @@ export const InputBar = memo(function InputBar({
         }
         return addFiles(files, directories);
       })();
+      if (rejected instanceof Promise) {
+        // Folders located on the Host land later; report what they settle to,
+        // and refocus only if the Session they were dropped on is still shown.
+        const dropSession = sessionId;
+        void rejected.then(
+          (message) => {
+            // A Session shown since the drop is not told about another Session's folders.
+            // undefined: the draft was sent or replaced meanwhile; nothing landed.
+            if (message === undefined || shownSessionRef.current !== dropSession) return;
+            if (message !== null) showToast(message);
+            // In a split view, refocus only while this pane still holds focus.
+            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+          },
+          (error: unknown) => {
+            if (shownSessionRef.current !== dropSession) return;
+            showToast(error instanceof Error ? error.message : String(error));
+          },
+        );
+        return;
+      }
       if (rejected !== null) {
         showToast(rejected);
         return;
       }
       setIntakeFocusSeq((seq) => seq + 1);
     },
-    [subagent, addFiles, attachmentsEnabled, imagesOnly, attachments, imageLimits, showToast, t],
+    [
+      subagent,
+      addFiles,
+      attachmentsEnabled,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
   );
 
   const canAcceptDrop =
@@ -515,6 +557,23 @@ export const InputBar = memo(function InputBar({
   };
 
   useEffect(() => {
+    const card = cardRef.current;
+    if (card === null) return;
+    const occurrence =
+      card.closest("[data-conversation-content]")?.classList.contains(rootCss.embeddedBody) === true
+        ? "embedded"
+        : "main";
+    return registerFileIntake({
+      card,
+      occurrence,
+      accepts: () => gate.current.canAcceptDrop,
+      add: (files, directories) => {
+        gate.current.intakeFiles(files, directories);
+      },
+    });
+  }, [registerFileIntake]);
+
+  useEffect(() => {
     if (keyboard === undefined) return;
     return installDraftFilePicker(keyboard, gate, fileInputRef);
   }, [keyboard]);
@@ -526,6 +585,7 @@ export const InputBar = memo(function InputBar({
         arbitrate: () => "pass",
         space: () => false,
         dismissPopup: () => {},
+        recallHistory: () => false,
         canSubmit: () => false,
         submit: () => {},
         intakeFiles: () => {
@@ -828,12 +888,7 @@ export const InputBar = memo(function InputBar({
             <div className={css.controlScroll} data-toolbar-scroll>
               <div className={css.tools} hidden={activity} data-composer-tools>
                 <div className={css.addSeat} data-toolbar-fixed="start">
-                  <Tooltip
-                    portal={toolbarLayout.phone}
-                    label={commandMenuLabel}
-                    side="top"
-                    delayMs={500}
-                  >
+                  <Tooltip portal label={commandMenuLabel} side="top" delayMs={500}>
                     <button
                       type="button"
                       className={css.add}
@@ -916,7 +971,7 @@ export const InputBar = memo(function InputBar({
                 <div className={css.submitSeat} data-toolbar-fixed="end">
                   {interruptible && (
                     <Tooltip
-                      portal={toolbarLayout.phone}
+                      portal
                       label={t("input.stop")}
                       shortcutKeys={stopKeys}
                       side="top"
@@ -938,7 +993,7 @@ export const InputBar = memo(function InputBar({
                     </Tooltip>
                   )}
                   <Tooltip
-                    portal={toolbarLayout.phone}
+                    portal
                     label={primaryStops ? t("input.stop") : primaryLabel}
                     shortcutKeys={primaryStops ? stopKeys : undefined}
                     side="top"

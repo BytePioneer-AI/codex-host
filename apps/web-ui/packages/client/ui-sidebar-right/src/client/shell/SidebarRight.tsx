@@ -27,9 +27,10 @@
  * signal, actions — is read through the slot-owned useTabInfo hook. The Tab
  * domain follows each session's store commits, including sessions off screen.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
+import type { SplitWorkspaceSummary } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { IconPanelLeftOutlineRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   HostObservable,
@@ -65,6 +66,7 @@ import { canCloseTab } from "../stores.ts";
 import type { TabOccurrence } from "../tab-domain.ts";
 import type { SidebarRightTabNavigation } from "../contract/slots.ts";
 import type { TabHookContext } from "../tab-info.ts";
+import { shouldUseSplitRightbarTrack } from "../split-sidebar-model.ts";
 import css from "./SidebarRight.module.css";
 
 /** The store share the seat receives. */
@@ -72,7 +74,10 @@ type Store = PropsStore<ReturnType<typeof createSidebarRightStore>>;
 
 /** The child seats this component renders. */
 type Children = PropsRenderSlots<
-  "sidebar.right.pane.tab" | "sidebar.right.pane.tab.title" | "sidebar.right.tab.menu.item"
+  | "sidebar.right.pane.tab"
+  | "sidebar.right.pane.tab.title"
+  | "sidebar.right.tab.menu.item"
+  | "sidebar.right.strip.action"
 >;
 
 /** What the panel reports to the frame: drawn or not, and whether it wants a track. */
@@ -122,9 +127,12 @@ export interface SidebarRightInjected {
   readonly splitPane: (paneId: PaneId) => void;
   /** Toggle the dock panel using its current display mode. */
   readonly toggleFullscreen: () => void;
+  /** Whether any session's right sidebar is already shown prior to this commit. */
+  readonly isRightbarCurrentlyShown?: () => boolean;
   readonly hooks: {
     readonly shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>;
     readonly tabTypes: HostObservable<readonly SidebarRightTabDefinition[]>;
+    readonly splitWorkspace: HostObservable<SplitWorkspaceSummary>;
   };
   readonly keyedHooks: {
     readonly tabNavigation: (key: string) => HostObservable<SidebarRightTabNavigation>;
@@ -158,8 +166,10 @@ interface PanelProps {
   readonly occurrence: SidebarRightInjected["occurrence"];
   readonly fullscreen: boolean;
   readonly autoFullscreen: boolean;
+  readonly overlay: boolean;
   readonly active: boolean;
   readonly retainTab: RightbarSeatProps["retainTab"];
+  readonly isRightbarCurrentlyShown?: SidebarRightInjected["isRightbarCurrentlyShown"];
   /** Receives the kit's room-rule readings for the service's `split`. */
   readonly reportRoom: (fits: ReadonlyMap<PaneId, HalvesFit>) => void;
 }
@@ -384,7 +394,7 @@ function ExitFullscreenGlyph(): ReactNode {
   );
 }
 
-/** The panel's two controls, placed by the kit at the top-right pane's strip end. */
+/** The panel's top-right strip controls: optional pinned actions followed by fullscreen and collapse. */
 function PanelChrome({
   sessionId,
   fullscreen,
@@ -392,16 +402,31 @@ function PanelChrome({
   t,
   shortcuts,
   toggleFullscreen,
+  renderSlot,
+  activeTabId,
+  activeTabKind,
+  expanded,
 }: Pick<
   PanelProps,
-  "sessionId" | "actions" | "t" | "fullscreen" | "shortcuts" | "toggleFullscreen"
->): ReactNode {
+  "sessionId" | "actions" | "t" | "fullscreen" | "shortcuts" | "toggleFullscreen" | "renderSlot"
+> & {
+  readonly activeTabId: TabId | undefined;
+  readonly activeTabKind: string | undefined;
+  readonly expanded: boolean;
+}): ReactNode {
   const next: DockMode = fullscreen ? "push" : "fullscreen";
   const modeLabel = fullscreen ? t("chrome.exitFullscreen") : t("chrome.toFullscreen");
   const mode = shortcuts.find((entry) => entry.id === "pane.fullscreen.toggle");
   const toggle = shortcuts.find((entry) => entry.id === "sidebar.right.toggle");
   return (
     <>
+      <div className={css.stripActions} data-sidebar-right-strip-actions>
+        {renderSlot("sidebar.right.strip.action", {
+          activeTabKind,
+          activeTabId,
+          expanded,
+        })}
+      </div>
       <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
         <button
           type="button"
@@ -449,15 +474,47 @@ function SidebarPanel(
     width,
     reportRoom,
     fullscreen,
+    overlay,
     panelRef,
+    active,
+    isRightbarCurrentlyShown,
   } = panel;
   const { expanded } = surface.layout;
-  const previousExpanded = useRef(expanded);
-  const opening = expanded && !previousExpanded.current;
+  const shown = active && expanded;
+  const previousShown = useRef(false);
+  const openingRef = useRef(false);
+  const [, setOpeningTick] = useState(0);
+  if (!shown) {
+    openingRef.current = false;
+  } else if (!previousShown.current && !(isRightbarCurrentlyShown?.() ?? false)) {
+    openingRef.current = true;
+  }
+  const opening = shown && openingRef.current;
   useLayoutEffect(() => {
-    previousExpanded.current = expanded;
-  }, [expanded]);
+    previousShown.current = shown;
+  }, [shown]);
+  useEffect(() => {
+    if (!opening) return;
+    let cancelled = false;
+    let innerFrame = 0;
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        if (cancelled || !openingRef.current) return;
+        openingRef.current = false;
+        setOpeningTick((tick) => tick + 1);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(outerFrame);
+      if (innerFrame !== 0) cancelAnimationFrame(innerFrame);
+    };
+  }, [opening]);
   const types = panel.useTabTypes((value) => value);
+  const activePane = surface.layout.nodes[surface.layout.activePaneId];
+  const activeTabId = activePane?.kind === "pane" ? activePane.activeTabId : undefined;
+  const activeTabKind =
+    activeTabId === undefined ? undefined : surface.layout.tabs[activeTabId]?.kind;
   return (
     <div
       ref={panelRef}
@@ -472,6 +529,7 @@ function SidebarPanel(
       data-sidebar-right-panel={fullscreen ? "fullscreen" : "push"}
       data-sidebar-right-open={expanded || undefined}
       data-sidebar-right-opening={opening || undefined}
+      data-sidebar-right-overlay={overlay ? "true" : undefined}
       // Dockkit hides individual docked hosts; floating descendants remain accessible.
       aria-hidden={(!expanded && surface.layout.floats.length === 0) || undefined}
     >
@@ -504,6 +562,10 @@ function SidebarPanel(
               t={t}
               shortcuts={panel.shortcuts}
               toggleFullscreen={panel.toggleFullscreen}
+              renderSlot={renderSlot}
+              activeTabId={activeTabId}
+              activeTabKind={activeTabKind}
+              expanded={expanded}
             />
           }
           onRoom={reportRoom}
@@ -525,6 +587,7 @@ export function RightbarSeat({
   width,
   viewportWidth,
   canShow,
+  trackedCenterWidth,
   bindSwipeNavigation,
   setExpandedFromSwipe,
   useStore,
@@ -538,19 +601,36 @@ export function RightbarSeat({
   closeTab,
   useTabTypes,
   useTabNavigation,
+  useSplitWorkspace,
   occurrence,
   retainTab,
   active,
   useShortcuts,
   splitPane,
   toggleFullscreen,
+  isRightbarCurrentlyShown,
 }: RightbarSeatProps): ReactNode {
   // One store instance per session, so this map holds this session's surface.
   const shortcuts = useShortcuts((entries) => entries);
+  const splitWorkspace = useSplitWorkspace((snapshot) => snapshot);
   const surface = useStore((state) => state.bySession[sessionId]);
   const shown = active && surface !== undefined && surface.layout.expanded;
   const autoFullscreen = viewportWidth < 768;
   const fullscreen = autoFullscreen || surface?.layout.mode === "fullscreen";
+  const visiblePaneCount = splitWorkspace.panes.length;
+  const effectiveTrackedCenterWidth = trackedCenterWidth ?? Math.max(0, viewportWidth - width);
+  const previousTrackRef = useRef<boolean | undefined>(undefined);
+  const track = shouldUseSplitRightbarTrack({
+    shown,
+    autoFullscreen,
+    visiblePaneCount,
+    trackedCenterWidth: effectiveTrackedCenterWidth,
+    previousTrack: previousTrackRef.current,
+  });
+  const overlay = shown && !fullscreen && !track;
+  useLayoutEffect(() => {
+    previousTrackRef.current = shown ? track : undefined;
+  }, [shown, track]);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const swipe = useRef<ReturnType<RightbarSeatProps["bindSwipeNavigation"]> | null>(null);
   const expanded = surface?.layout.expanded ?? false;
@@ -560,27 +640,68 @@ export function RightbarSeat({
   useLayoutEffect(() => {
     const element = panelRef.current;
     if (!active || !initialized || element === null) return;
+    const DOCK_MOTION_SELECTOR =
+      '[data-dockkit-host="dock"], [data-dockkit-empty], [data-dockkit-divider]';
+    let motionActive = false;
+    let lastVisible: boolean | null = null;
+    let lastOffset = Number.NaN;
+    let lastEmptyInert: boolean | null = null;
+    let motionTargets: HTMLElement[] = [];
+    const syncMotionTargets = () => {
+      motionTargets = Array.from(element.querySelectorAll<HTMLElement>(DOCK_MOTION_SELECTOR));
+      lastOffset = Number.NaN;
+    };
     const binding = bindSwipeNavigation({
       element,
       expanded: expandedRef.current,
       onExpandedChange: setExpandedFromSwipe,
       paint: (offset, visible) => {
         if (offset === null) {
-          element.removeAttribute("data-sidebar-right-phone-motion");
-          element.style.removeProperty("--dsh-rightbar-phone-x");
-          element.style.removeProperty("--dsh-rightbar-phone-visibility");
+          if (motionActive) {
+            motionActive = false;
+            lastVisible = null;
+            lastOffset = Number.NaN;
+            element.removeAttribute("data-sidebar-right-phone-motion");
+            element.style.removeProperty("--dsh-rightbar-phone-visibility");
+            for (const target of motionTargets) target.style.removeProperty("transform");
+            motionTargets = [];
+          }
         } else {
-          element.style.setProperty("--dsh-rightbar-phone-x", `${offset}px`);
-          element.style.setProperty(
-            "--dsh-rightbar-phone-visibility",
-            visible ? "visible" : "hidden",
-          );
-          element.setAttribute("data-sidebar-right-phone-motion", "");
+          const visibilityChanged = lastVisible !== visible;
+          const leavingRest = lastOffset === 0 && offset !== 0;
+          if (!motionActive) {
+            motionActive = true;
+            element.setAttribute("data-sidebar-right-phone-motion", "");
+            syncMotionTargets();
+          } else if (
+            visibilityChanged ||
+            leavingRest ||
+            motionTargets.length === 0 ||
+            motionTargets.some((target) => !target.isConnected)
+          ) {
+            syncMotionTargets();
+          }
+          if (visibilityChanged) {
+            lastVisible = visible;
+            element.style.setProperty(
+              "--dsh-rightbar-phone-visibility",
+              visible ? "visible" : "hidden",
+            );
+          }
+          if (lastOffset !== offset) {
+            lastOffset = offset;
+            const transform = `translate3d(${offset}px, 0, 0)`;
+            for (const target of motionTargets) target.style.transform = transform;
+          }
         }
         // Dockkit already keeps collapsed tab sections inert. The unseeded empty
         // host needs the same protection during a first-open preview, not floats.
-        for (const content of element.querySelectorAll<HTMLElement>("[data-dockkit-empty] > *"))
-          content.inert = offset !== null && !expandedRef.current;
+        const emptyInert = offset !== null && !expandedRef.current;
+        if (lastEmptyInert !== emptyInert) {
+          lastEmptyInert = emptyInert;
+          for (const content of element.querySelectorAll<HTMLElement>("[data-dockkit-empty] > *"))
+            content.inert = emptyInert;
+        }
       },
     });
     swipe.current = binding;
@@ -599,7 +720,6 @@ export function RightbarSeat({
     },
     [measureRoom],
   );
-  const track = shown && !autoFullscreen;
 
   useEffect(() => {
     if (active && surface === undefined) actions.open(sessionId);
@@ -683,12 +803,14 @@ export function RightbarSeat({
     occurrence,
     fullscreen,
     autoFullscreen,
+    overlay,
     reportRoom,
     active,
     retainTab,
     shortcuts,
     splitPane,
     toggleFullscreen,
+    isRightbarCurrentlyShown,
   };
   return <SidebarPanel {...panel} width={width} panelRef={panelRef} />;
 }

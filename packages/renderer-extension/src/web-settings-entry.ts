@@ -17,6 +17,7 @@ import accountsCss from "./settings/accounts.css";
 import delegationCss from "./settings/delegation.css";
 import { RendererSettingsPageScope, type RendererSettingsPageDefinition } from "./settings/core.js";
 import { mountIdleReleaseControls } from "./settings/idle-release-controls.js";
+import { preferenceId } from "./settings/preference-ui.js";
 import {
   resolveRendererSettingsLocale,
   rendererSettingsMessages,
@@ -58,11 +59,28 @@ function resourcesPage(
 ): RendererSettingsPageDefinition {
   return {
     id: "resources",
-    label: messages.idleReleaseSection,
-    icon: "settings",
+    label: messages.resourcesTitle,
+    icon: "sliders",
     mount(context) {
+      const document = context.content.ownerDocument;
+      const header = document.createElement("header");
+      header.className = "settings-resources-header";
+      const headerCopy = document.createElement("div");
+      const heading = document.createElement("h1");
+      heading.id = preferenceId("resources-heading");
+      heading.className = "settings-section-label";
+      heading.textContent = messages.resourcesTitle;
+      const description = document.createElement("p");
+      description.className = "settings-page-description";
+      description.textContent = messages.resourcesDescription;
+      headerCopy.append(heading, description);
+      header.append(headerCopy);
+      context.content.append(header);
+
       const idleRelease = installIdleReleasePreferenceSync(window);
-      const disposeControls = mountIdleReleaseControls(context, messages, () => client);
+      const disposeControls = mountIdleReleaseControls(context, messages, () => client, {
+        headingTarget: { header, headingId: heading.id },
+      });
       const preferences = installRendererHarnessPreferenceSync(window);
       preferences.connect("local", client);
       idleRelease.connect(client);
@@ -104,6 +122,12 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     { migrateLegacy: false },
   );
   const updateClient = {
+    ...(modelClient.getGitHubStarStatus && {
+      getGitHubStarStatus: modelClient.getGitHubStarStatus,
+    }),
+    ...(modelClient.starGitHubRepository && {
+      starGitHubRepository: modelClient.starGitHubRepository,
+    }),
     checkUpdate: () => modelClient.checkUpdate(),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),

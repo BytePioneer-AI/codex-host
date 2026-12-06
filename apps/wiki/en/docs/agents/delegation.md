@@ -49,6 +49,6 @@ The new agent reads the referenced thread's transcript on demand and can even se
 
 ## Isolate parallel edits with Git worktrees
 
-When multiple agents edit the same repository at the same time, pass `--worktree <branch-name>` via the CLI or MCP `delegate_start` tool. CodexHost creates an isolated `.worktrees/` checkout and branch for each worker so files never collide.
+When multiple agents edit the same repository at the same time, pass `--worktree <branch-name>` via the CLI or MCP `delegate_start` tool. CodexHost creates an isolated checkout and branch under its managed worktrees pool (default `~/.codexhost/worktrees/` on the same volume, or a hidden per-volume `.codexhost/worktrees/` pool on separate disks; override with `CODEXHOST_WORKTREES_DIR`) so files never collide and your project folders stay clean.
 
 See [CLI Reference](/en/docs/platform/cli) and [MCP Server](/en/docs/platform/mcp).

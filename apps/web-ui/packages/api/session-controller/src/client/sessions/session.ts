@@ -935,6 +935,7 @@ export class Session implements SessionFace {
             ? undefined
             : projectionsBaseline(change.page.projections),
           change.page.assistantStream,
+          change.unchanged === true,
         );
         break;
       case "prepend":
@@ -968,11 +969,26 @@ export class Session implements SessionFace {
     hasMore: boolean,
     projections?: ProjectionsBaseline,
     assistantStream?: SessionAssistantStreamBaseline,
+    unchanged = false,
   ): void {
     // A durable gap-repair page has no assistant baseline. Clearing transient
     // attempts makes a held notification reopen follow once for an atomic
     // page/baseline pair instead of applying it to an unrelated repair cut.
+    const currentSnapshot = this.eventSource.getSnapshot();
     const visible = this.assistantStream.replace(entries, assistantStream);
+    const hasTransientEntry =
+      assistantStream?.activeAttempt !== undefined ||
+      visible.some((entry) => entry.type === "transient") ||
+      currentSnapshot.entries.some((entry) => entry.type === "transient");
+    const sameWindow =
+      unchanged &&
+      !hasTransientEntry &&
+      visible.length === currentSnapshot.entries.length &&
+      hasMore === currentSnapshot.hasMore &&
+      visible.every((entry, index) => {
+        const current = currentSnapshot.entries[index];
+        return current?.type === entry.type && current.event.seq === entry.event.seq;
+      });
     this.baseSeq = SessionLogOffset(entries[0]?.event.seq ?? 0);
     this.hasMore = hasMore;
     if (this.pendingHistory !== null) {
@@ -983,7 +999,9 @@ export class Session implements SessionFace {
     if (visible.some((entry) => entry.event.type === "turn/start"))
       this.firstPromptPendingTurn = false;
     if (projections !== undefined) this.projections.seed(projections, WEB_FOLLOW_PROJECTION_KEYS);
-    this.eventSource.replace(visible, hasMore);
+    if (!sameWindow) {
+      this.eventSource.replace(visible, hasMore);
+    }
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
     // Receipt-backed inputs are accepted, not failed, even if their history is outside this window.
     if (projections !== undefined) {

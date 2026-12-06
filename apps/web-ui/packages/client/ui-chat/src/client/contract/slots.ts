@@ -1,7 +1,13 @@
 /** Chat-owned Slot declarations and composed component props. */
 import type { ReactNode } from "react";
 import type { MessageId } from "@deepseek-ai/dsh-llm/brand";
-import type { ResponseAnnotation, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type {
+  ResponseAnnotation,
+  ThreadHandoffExpectedGroupMember,
+  ThreadHandoffGroupRebindFailure,
+  ThreadHandoffMetadata,
+  ThreadHandoffReboundGroup,
+} from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type {
@@ -139,10 +145,11 @@ export type QuotaNoticeHostProps = PropsRuntime<"shell.overlay"> &
 export interface ChatLinks {
   resolve: MarkdownLinkResolver;
   describe?: (href: string) => { title: string; icon: ReactNode } | undefined;
-  /** Resolve a Thread watch notice target on `sessionId`'s host, loading its summary on demand when absent from the list. */
+  /** Resolve a Thread watch notice target on `hostId` (or `sessionId`'s host when omitted), loading its summary on demand when absent from the list. */
   watchTarget?: (
     sessionId: SessionId,
     threadId: string,
+    hostId?: string,
   ) => { href: string; sessionUrl: string; open: () => void } | undefined;
 }
 
@@ -228,6 +235,8 @@ export interface ChatHandoffInput {
   readonly targetHarnessId: string;
   readonly targetModel?: string;
   readonly targetThinkingOptionId?: string;
+  readonly rebindGroupMembers?: boolean;
+  readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
 export interface ChatHandoffRequest extends ChatHandoffInput {
@@ -237,7 +246,21 @@ export interface ChatHandoffRequest extends ChatHandoffInput {
 export interface ChatHandoffResult {
   readonly sessionId: string;
   readonly handoff: ThreadHandoffMetadata;
+  readonly reboundGroups?: readonly ThreadHandoffReboundGroup[];
+  readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
 }
+
+export interface ChatHandoffGroupBinding {
+  readonly roomId: string;
+  readonly roomTitle: string;
+  readonly memberId: string;
+  readonly displayName: string;
+}
+
+export type ChatHandoffGroupBindingsState =
+  | { readonly status: "ready"; readonly bindings: readonly ChatHandoffGroupBinding[] }
+  | { readonly status: "loading" }
+  | { readonly status: "error"; readonly message?: string };
 
 export interface ChatHandoffModalRequest {
   readonly seq: number;
@@ -263,6 +286,9 @@ declare module "@deepseek-ai/cordis" {
     };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
+      groupMemberships?(sessionId: string): ChatHandoffGroupBindingsState;
+      loadGroupMemberships?(sessionId: string): Promise<readonly ChatHandoffGroupBinding[]>;
+      onHandoffCompleted?(sourceSessionId: string, result: ChatHandoffResult): void;
     };
     chatHandoffLauncher: ChatHandoffLauncher;
   }
@@ -390,6 +416,8 @@ export interface ChatViewInjected {
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   openSession: (sessionId: string) => void;
   handoff?: ((input: ChatHandoffInput) => Promise<void>) | undefined;
+  handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
+  loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;

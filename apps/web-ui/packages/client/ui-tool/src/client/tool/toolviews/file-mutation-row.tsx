@@ -69,7 +69,10 @@ export function FileMutationRow({
   const fileStats = fileStatsFromDiffs(diff?.card.diffs ?? []);
   const multi = fileStats.length > 1;
   const running = model.state === "running" || model.state === "preparing";
-  const kilobytes = contentKilobytes(block);
+  const hasStatsBytes = diff?.card.diffs.some((hunk) => hunk.stats?.bytes !== undefined) ?? false;
+  const statsBytes =
+    diff?.card.diffs.reduce((total, hunk) => total + (hunk.stats?.bytes ?? 0), 0) ?? 0;
+  const kilobytes = hasStatsBytes ? Math.ceil(statsBytes / KILOBYTE) : contentKilobytes(block);
   const size = kilobytes === null ? null : t("tool.preparing.content", { kilobytes });
   const title = multi
     ? t(running ? "tool.title.filesChanging" : "tool.title.filesEdited", {

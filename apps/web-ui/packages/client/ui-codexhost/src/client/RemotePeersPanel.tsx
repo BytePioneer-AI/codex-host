@@ -20,7 +20,6 @@ import {
   type RemotePeerColor,
   type RemotePeerPairingReport,
   type RemotePeerState,
-  type RemotePeerSummary,
 } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
 import { PeerColorPicker, PEER_COLOR_LABEL } from "./PeerColorPicker.tsx";
@@ -33,6 +32,7 @@ import {
 import {
   BidirectionalIcon,
   hostPlatformLabel,
+  LockIcon,
   normalizeHostPlatform,
   PlatformOsIcon,
   UnlockIcon,
@@ -47,16 +47,21 @@ import {
 } from "./RemotePeerModals.tsx";
 import { PairingReportBanner, SyncMeshModal } from "./RemotePeerPairing.tsx";
 import { RemotePeersTopology, topologyEdgeKey } from "./RemotePeersTopology.tsx";
+import {
+  formatPeerEndpointDisplay,
+  isSshPeer,
+  type RemotePeerSummaryWithSsh,
+} from "./ssh-peer-contracts.ts";
 import css from "./RemotePeersPanel.module.css";
 
 interface CachedPeerList {
-  peers: RemotePeerSummary[];
+  peers: RemotePeerSummaryWithSsh[];
   localPlatform?: string;
 }
 
 type ListView =
   | { kind: "loading" }
-  | { kind: "ready"; peers: RemotePeerSummary[]; localPlatform?: string }
+  | { kind: "ready"; peers: RemotePeerSummaryWithSsh[]; localPlatform?: string }
   | { kind: "failed"; message: string };
 
 type LoadMode = "initial" | "background" | "silent";
@@ -93,7 +98,9 @@ function fetchRemotePeers(force = false): Promise<CachedPeerList> {
   return request;
 }
 
-function updateCachedPeers(updater: (peers: RemotePeerSummary[]) => RemotePeerSummary[]): void {
+function updateCachedPeers(
+  updater: (peers: RemotePeerSummaryWithSsh[]) => RemotePeerSummaryWithSsh[],
+): void {
   cacheGeneration += 1;
   inFlightPeers = undefined;
   if (cachedList !== undefined) {
@@ -121,16 +128,6 @@ const STATE_LABEL: Record<RemotePeerState, Parameters<Translate>[0]> = {
 
 const CONNECTING_POLL_DELAYS_MS = [800, 1_200, 1_500, 2_000, 2_500, 3_000] as const;
 
-function formatOriginDisplay(origin: string): string {
-  try {
-    const url = new URL(origin);
-    const pathname = url.pathname && url.pathname !== "/" ? url.pathname.replace(/\/+$/u, "") : "";
-    return `${url.host}${pathname}`;
-  } catch {
-    return origin.replace(/^https?:\/\//iu, "").replace(/\/+$/u, "");
-  }
-}
-
 export function RemotePeersPanel({
   t,
   onOpenShareTab,
@@ -155,8 +152,8 @@ export function RemotePeersPanel({
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pairingIds, setPairingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [editingPeer, setEditingPeer] = useState<RemotePeerSummary | null>(null);
-  const [removingPeer, setRemovingPeer] = useState<RemotePeerSummary | null>(null);
+  const [editingPeer, setEditingPeer] = useState<RemotePeerSummaryWithSsh | null>(null);
+  const [removingPeer, setRemovingPeer] = useState<RemotePeerSummaryWithSsh | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -290,13 +287,13 @@ export function RemotePeersPanel({
   }, [connectingKey, loadPeers]);
 
   const handleColorChange = async (
-    peer: RemotePeerSummary,
+    peer: RemotePeerSummaryWithSsh,
     color: RemotePeerColor,
   ): Promise<void> => {
     if (peer.color === color) return;
     setActionError(null);
-    const optimistic: RemotePeerSummary = { ...peer, color };
-    const replaceOptimistic = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+    const optimistic: RemotePeerSummaryWithSsh = { ...peer, color };
+    const replaceOptimistic = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
       peers.map((item) => (item.peerId === peer.peerId ? optimistic : item));
     updateCachedPeers(replaceOptimistic);
     setView((current) =>
@@ -307,7 +304,7 @@ export function RemotePeersPanel({
         peerId: peer.peerId,
         color,
       });
-      const replacePeer = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+      const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
@@ -315,7 +312,7 @@ export function RemotePeersPanel({
       );
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
-      const revertPeer = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+      const revertPeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === peer.peerId ? peer : item));
       updateCachedPeers(revertPeer);
       setView((current) =>
@@ -325,7 +322,10 @@ export function RemotePeersPanel({
     }
   };
 
-  const handleToggleEnabled = async (peer: RemotePeerSummary, enabled: boolean): Promise<void> => {
+  const handleToggleEnabled = async (
+    peer: RemotePeerSummaryWithSsh,
+    enabled: boolean,
+  ): Promise<void> => {
     setActionError(null);
     setTogglingIds((prev) => new Set(prev).add(peer.peerId));
     try {
@@ -333,7 +333,7 @@ export function RemotePeersPanel({
         peerId: peer.peerId,
         enabled,
       });
-      const replacePeer = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+      const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
@@ -351,12 +351,12 @@ export function RemotePeersPanel({
     }
   };
 
-  const handleReconnect = async (peer: RemotePeerSummary): Promise<void> => {
+  const handleReconnect = async (peer: RemotePeerSummaryWithSsh): Promise<void> => {
     setActionError(null);
     setReconnectingIds((prev) => new Set(prev).add(peer.peerId));
     try {
       const { peer: updated } = await remotePeersApi.reconnect(peer.peerId);
-      const replacePeer = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+      const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       updateCachedPeers(replacePeer);
       setView((current) =>
@@ -374,7 +374,7 @@ export function RemotePeersPanel({
     }
   };
 
-  const handlePairBack = async (peer: RemotePeerSummary): Promise<void> => {
+  const handlePairBack = async (peer: RemotePeerSummaryWithSsh): Promise<void> => {
     setActionError(null);
     setPairingIds((prev) => new Set(prev).add(peer.peerId));
     try {
@@ -407,7 +407,7 @@ export function RemotePeersPanel({
     setRemoveError(null);
     try {
       await remotePeersApi.remove(removedPeerId);
-      const filterRemoved = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+      const filterRemoved = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.filter((item) => item.peerId !== removedPeerId);
       updateCachedPeers(filterRemoved);
       setView((current) =>
@@ -518,6 +518,7 @@ export function RemotePeersPanel({
             const reconnecting = reconnectingIds.has(peer.peerId);
             const pairingBack = pairingIds.has(peer.peerId);
             const toggling = togglingIds.has(peer.peerId);
+            const sshPeer = isSshPeer(peer);
             const connected = peer.enabled && peer.state === "connected";
             const canQuickPairBack =
               connected && peer.supportsPeerPairing !== false && peer.pairedBack !== true;
@@ -530,8 +531,9 @@ export function RemotePeersPanel({
               (peer.state === "offline" || peer.state === "auth-error") &&
               peer.lastError !== undefined &&
               peer.lastError !== "";
+            const endpointDisplay = formatPeerEndpointDisplay(peer);
             const metaLine = [
-              formatOriginDisplay(peer.origin),
+              endpointDisplay,
               t("remotePeers.projectCount", { count: peer.projectCount }),
               peer.latencyMs !== undefined
                 ? t("remotePeers.latencyMs", { ms: peer.latencyMs })
@@ -579,9 +581,22 @@ export function RemotePeersPanel({
                           />
                         </span>
                       )}
-                      <span className={css.transportWord}>
-                        {t(TRANSPORT_LABEL[peer.transportKind])}
-                      </span>
+                      {sshPeer ? (
+                        <Tooltip
+                          label={t("remotePeers.ssh.encryptedTooltip")}
+                          side="top"
+                          delayMs={250}
+                        >
+                          <span className={css.sshTransportBadge} data-transport="ssh">
+                            <LockIcon size={10} />
+                            <span>{t(TRANSPORT_LABEL[peer.transportKind])}</span>
+                          </span>
+                        </Tooltip>
+                      ) : (
+                        <span className={css.transportWord}>
+                          {t(TRANSPORT_LABEL[peer.transportKind])}
+                        </span>
+                      )}
                       {connected && peer.pairedBack === true && (
                         <Tooltip
                           label={t("remotePeers.pairedBack.tooltip")}
@@ -601,10 +616,10 @@ export function RemotePeersPanel({
                       )}
                     </div>
                     <div className={css.peerMetaRow}>
-                      <span className={css.peerMeta} title={peer.origin}>
+                      <span className={css.peerMeta} title={endpointDisplay}>
                         {metaLine}
                       </span>
-                      {!peer.encrypted && (
+                      {!sshPeer && !peer.encrypted && (
                         <Tooltip label={t("remotePeers.plainHttpTooltip")} side="top" delayMs={250}>
                           <span
                             className={css.unlockIcon}
@@ -792,9 +807,21 @@ export function RemotePeersPanel({
       {syncMeshOpen && view.kind === "ready" && (
         <SyncMeshModal
           peers={view.peers}
+          {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
           t={t}
           onClose={() => setSyncMeshOpen(false)}
           onOpenShareTab={openShareTab}
+          onPeerUpdated={(updated) => {
+            const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
+              peers.map((item) => (item.peerId === updated.peerId ? updated : item));
+            updateCachedPeers(replacePeer);
+            setView((current) =>
+              current.kind === "ready"
+                ? { ...current, peers: replacePeer(current.peers) }
+                : current,
+            );
+            dispatchRemotePeersUpdated({ source: selfEventSource });
+          }}
           onSynced={async (report) => {
             highlightPairingChanges(report);
             await loadPeers("background", true);
@@ -810,7 +837,7 @@ export function RemotePeersPanel({
           t={t}
           onClose={() => setEditingPeer(null)}
           onSaved={(updated) => {
-            const replacePeer = (peers: RemotePeerSummary[]): RemotePeerSummary[] =>
+            const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
               peers.map((item) => (item.peerId === updated.peerId ? updated : item));
             updateCachedPeers(replacePeer);
             setView((current) =>

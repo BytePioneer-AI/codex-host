@@ -5,6 +5,8 @@ import path from "node:path";
 import { harnessPermissionModeIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 
+import { acpFixtureCommand } from "./acp-fixture.js";
+
 import { GrokAcpTransport } from "../src/acp-transport.js";
 
 async function fixture(scenario: string) {
@@ -20,6 +22,7 @@ const scenario = process.env.GROK_PERMISSION_SCENARIO;
 const send = (value) => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\\n');
 const log = (message) => process.stderr.write('2026-10-23T02:24:56.741602Z  INFO '+message+'\\n');
 let changed = false;
+let mode = scenario === "unified-already-auto" ? "auto" : "ask";
 createInterface({input:process.stdin}).on('line', line => {
  const req = JSON.parse(line);
  appendFileSync(process.env.GROK_PERMISSION_RECORDS, line+'\\n');
@@ -31,6 +34,17 @@ createInterface({input:process.stdin}).on('line', line => {
   const p = req.params;
   if(scenario==='exit') { process.exit(1); return; }
   if(scenario==='silent' || scenario==='close-hang') return;
+  if(scenario.startsWith('unified-')) {
+   if(!process.env.RUST_LOG.includes('permissions_push=debug')) return;
+   const denied = (scenario==='unified-denied-auto' && p.permission_mode==='auto') || (scenario==='unified-denied-yolo' && p.permission_mode==='always-approve');
+   const unchanged = denied || mode===p.permission_mode;
+   if(!denied) mode=p.permission_mode;
+   const native = {ask:'Ask',auto:'Auto','always-approve':'AlwaysApprove'}[mode];
+   const outcome = unchanged ? 'Unchanged' : 'Set { mode: '+native+', notice: None }';
+   const session = scenario==='unified-foreign' ? 'foreign' : p.sessionId;
+   setTimeout(() => process.stderr.write('2026-12-04T12:00:00.000Z DEBUG permission mode change from grok TUI session_id='+session+' reach=AsRequested outcome='+outcome+'\\n'), 20);
+   return;
+  }
   if(!process.env.RUST_LOG.includes('xai_grok_workspace::permission::manager=info')) return;
   const yolo = scenario==='clamp-yolo' ? false : p.yolo_mode;
   const auto = scenario==='clamp-auto' ? false : p.auto_mode;
@@ -52,7 +66,7 @@ createInterface({input:process.stdin}).on('line', line => {
   );
   const fault = vi.fn();
   const transport = new GrokAcpTransport({
-    command,
+    command: await acpFixtureCommand(command),
     cwd: root,
     environment: {
       GROK_HOME: root,
@@ -60,6 +74,7 @@ createInterface({input:process.stdin}).on('line', line => {
       GROK_PERMISSION_RECORDS: records,
       RUST_LOG: "warn",
     },
+    commandTimeoutMs: 2000,
     closeTimeoutMs: 50,
     onFault: fault,
   });
@@ -88,8 +103,7 @@ createInterface({input:process.stdin}).on('line', line => {
   };
 }
 
-// The executable fixture uses a POSIX shebang, as the other ACP wire fixtures do.
-describe.skipIf(process.platform === "win32")("Grok ACP permission wire", () => {
+describe("Grok ACP permission wire", () => {
   it("uses the extension prefix, confirms every mode and preserves Session identity", async () => {
     const f = await fixture("success");
     try {
@@ -109,10 +123,15 @@ describe.skipIf(process.platform === "win32")("Grok ACP permission wire", () => 
       expect(
         requests.filter((r) => r.method === "_x.ai/yolo_mode_changed").map((r) => r.params),
       ).toEqual([
-        { yolo_mode: false, auto_mode: false, permission_mode: "ask" },
-        { yolo_mode: true, auto_mode: false, permission_mode: "always-approve" },
-        { yolo_mode: false, auto_mode: true, permission_mode: "auto" },
-        { yolo_mode: false, auto_mode: false, permission_mode: "ask" },
+        { sessionId: "fixture", yolo_mode: false, auto_mode: false, permission_mode: "ask" },
+        {
+          sessionId: "fixture",
+          yolo_mode: true,
+          auto_mode: false,
+          permission_mode: "always-approve",
+        },
+        { sessionId: "fixture", yolo_mode: false, auto_mode: true, permission_mode: "auto" },
+        { sessionId: "fixture", yolo_mode: false, auto_mode: false, permission_mode: "ask" },
       ]);
       expect(requests.filter((r) => r.method === "session/new")).toHaveLength(1);
       expect(requests.some((r) => r.method === "session/prompt")).toBe(false);
@@ -128,10 +147,12 @@ describe.skipIf(process.platform === "win32")("Grok ACP permission wire", () => 
     ["clamp-yolo", "always-approve"],
     ["clamp-auto", "auto"],
     ["foreign", "auto"],
+    ["unified-foreign", "auto"],
     ["exit", "auto"],
   ] as const)("fails and retires the Transport on %s confirmation", async (scenario, mode) => {
     const f = await fixture(scenario);
-    const timesOut = scenario === "silent" || scenario === "partial";
+    const timesOut =
+      scenario === "silent" || scenario === "partial" || scenario === "unified-foreign";
     try {
       if (timesOut) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const selection = f.transport.setPermissionMode(harnessPermissionModeIdSchema.parse(mode));
@@ -198,4 +219,44 @@ describe.skipIf(process.platform === "win32")("Grok ACP permission wire", () => 
       }
     },
   );
+
+  it.each(["unified-success", "unified-already-auto"])(
+    "confirms unified modes, repeated selections and an unknown initial mode: %s",
+    async (scenario) => {
+      const f = await fixture(scenario);
+      try {
+        for (const mode of [
+          "auto",
+          "auto",
+          "always-approve",
+          "always-approve",
+          "ask",
+          "ask",
+        ] as const) {
+          await f.transport.setPermissionMode(harnessPermissionModeIdSchema.parse(mode));
+          expect(f.transport.sessionId).toBe("fixture");
+        }
+        expect(f.fault).not.toHaveBeenCalled();
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each([
+    ["unified-denied-auto", "auto"],
+    ["unified-denied-yolo", "always-approve"],
+  ] as const)("rejects ambiguous Unchanged after a strict baseline: %s", async (scenario, mode) => {
+    const f = await fixture(scenario);
+    try {
+      await expect(
+        f.transport.setPermissionMode(harnessPermissionModeIdSchema.parse(mode)),
+      ).rejects.toThrow("could not be confirmed");
+      await expect(
+        f.transport.setPermissionMode(harnessPermissionModeIdSchema.parse("ask")),
+      ).rejects.toThrow("unavailable");
+    } finally {
+      await f.close();
+    }
+  });
 });

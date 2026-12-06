@@ -169,6 +169,21 @@ export function createSnapshotStore<T>(
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Verify basic runtime shape compatibility between persisted JSON and the store's initial state. */
+function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
+  if (init === null || init === undefined) return true;
+  if (Array.isArray(init)) return Array.isArray(parsed);
+  if (isPlainObject(init)) return isPlainObject(parsed);
+  if (typeof init === "string" || typeof init === "number" || typeof init === "boolean") {
+    return typeof parsed === typeof init;
+  }
+  return true;
+}
+
 /**
  * Whole-value JSON persistence to localStorage. Hand-rolled instead of the
  * zustand persist middleware: its write path spreads state into an object
@@ -185,7 +200,14 @@ function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   try {
     const raw = localStorage.getItem(name);
     if (raw !== null) {
-      api.setState(devFreeze(JSON.parse(raw) as T), true);
+      const parsed: unknown = JSON.parse(raw);
+      if (!isPersistedShapeCompatible(api.getState(), parsed)) {
+        console.error(
+          `snapshot store '${name}' rehydration rejected: persisted value has incompatible shape`,
+        );
+      } else {
+        api.setState(devFreeze(parsed as T), true);
+      }
     }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);

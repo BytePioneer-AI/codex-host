@@ -18,7 +18,7 @@
 - Codex 当前额度来自官方 `account/rateLimits/read`。加载、读取失败、暂无数据分别展示；失败可重试，未知数据不按 0% 处理。页面关闭后的响应不会更新页面。
 - Codex 套餐类型来自官方当前身份。`prolite` 按当前产品对应关系高亮显示为 Pro 5x，`pro` 高亮显示为 Pro 20x；Plus、Team 等保持普通标签，`unknown` 不显示。5x/20x 是展示层映射，不改变协议原值。官方接口不提供订阅续期时间，因此不显示续期日期。
 
-菜单栏 / 任务栏的当前 Codex 额度展示保持现有行为；本次不新增展示面或刷新机制。
+菜单栏 / 任务栏的当前 Codex 额度展示保持现有行为。独立 Web 应用另在视口右侧边缘提供可收起、可上下拖动的「账号额度悬浮球」，复用相同的只读账号额度接口展示当前 Codex 与其他 Harness 的紧缺窗口及预付费余额：页面可见时每 12 分钟自动刷新，关闭设置后及点击弹窗刷新按钮（显式传 `refresh: true` 绕过 Host 15 秒缓存）时更新；瞬态 RPC 失败保留已有额度且不推进刷新时间戳；显示开关与垂直位置保存在当前浏览器的 `localStorage`，可在弹窗底部隐藏或在「设置 → 外观 → 侧边栏与会话」重新开启。
 
 ## Codex 额度与外部 Harness 发送
 
@@ -103,4 +103,5 @@ SSH 维持远端原生单账号，不传输本地凭据。
 - `packages/host-runtime/src/harness-accounts.ts`：公共只读账号聚合与校验。
 - `packages/shared-contracts/src/harness-accounts.ts`：浏览器安全的只读快照与请求契约。
 - `packages/renderer-extension/src/settings/accounts.css`：明暗主题及窄窗口布局。
+- `apps/web-ui/packages/client/ui-codexhost/src/client/QuotaFloatingOrb.tsx`：独立 Web 可自由拖动与四边吸附半收起的账号额度悬浮球、统一展开列表、弹窗与刷新控制。
 - `packages/renderer-extension/test/settings/`：设置页及额度单元测试。

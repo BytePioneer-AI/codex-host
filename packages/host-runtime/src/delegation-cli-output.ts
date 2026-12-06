@@ -11,6 +11,7 @@ import {
   type ThreadCancelResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
+  type ThreadUnwatchResult,
   type ThreadWatchListResult,
   type ThreadWatchResult,
 } from "./delegation-types.js";
@@ -18,8 +19,8 @@ import { isSyntheticOrigin } from "./external-client-origin.js";
 import { remoteThreadLink } from "./remote-peer-delegation.js";
 
 /** A Thread as a link; a synthetic origin (external client or remote peer) is shown as is. */
-function targetLink(identifier: string): string {
-  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier);
+function targetLink(identifier: string, hostId?: string): string {
+  return isSyntheticOrigin(identifier) ? identifier : threadLink(identifier, hostId);
 }
 
 export type DelegationCliFormat = "json" | "compact" | "text";
@@ -218,7 +219,7 @@ export function compactDelegationOutput(
     case "thread watch": {
       const result = body as ThreadWatchResult;
       return {
-        thread: threadLink(result.threadId),
+        thread: threadLink(result.threadId, result.hostId),
         notify: targetLink(result.notifyThreadId),
         state: result.state,
         status: result.status,
@@ -226,11 +227,24 @@ export function compactDelegationOutput(
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
       };
     }
+    case "thread unwatch": {
+      const result = body as ThreadUnwatchResult;
+      return {
+        notify: targetLink(result.notifyThreadId),
+        ...(result.threadId ? { thread: threadLink(result.threadId) } : {}),
+        removed: result.removed.map(({ threadId, state }) => ({
+          thread: threadLink(threadId),
+          state,
+        })),
+        inFlight: result.inFlight.map(({ threadId }) => threadLink(threadId)),
+      };
+    }
     case "thread watches": {
       const result = body as ThreadWatchListResult;
       return {
         watches: result.watches.map(
           ({
+            hostId,
             threadId,
             notifyThreadId,
             state,
@@ -244,7 +258,7 @@ export function compactDelegationOutput(
             message,
             from,
           }) => ({
-            thread: threadLink(threadId),
+            thread: threadLink(threadId, hostId),
             notify: targetLink(notifyThreadId),
             state,
             ...(outcome ? { outcome } : {}),
@@ -263,13 +277,34 @@ export function compactDelegationOutput(
     case "thread list": {
       const result = body as DelegationThreadListResult;
       return {
-        threads: result.threads.map(({ deepLink, harnessId, status, title, cwd }) => ({
-          thread: deepLink,
-          harnessId,
-          status,
-          ...(title ? { title } : {}),
-          ...(cwd ? { cwd } : {}),
-        })),
+        threads: result.threads.map(
+          ({
+            hostId,
+            deepLink,
+            harnessId,
+            status,
+            title,
+            cwd,
+            parentThreadId,
+            model,
+            thinking,
+            turnCount,
+            turnStartedAt,
+          }) => ({
+            thread: deepLink,
+            harnessId,
+            status,
+            ...(title ? { title } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(parentThreadId
+              ? { parent: targetLink(parentThreadId, hostId ?? result.hostId) }
+              : {}),
+            ...(model ? { model } : {}),
+            ...(thinking ? { thinking } : {}),
+            ...(turnCount !== undefined ? { turnCount } : {}),
+            ...(turnStartedAt ? { turnStartedAt } : {}),
+          }),
+        ),
         nextCursor: result.nextCursor,
       };
     }

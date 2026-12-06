@@ -1294,9 +1294,10 @@
 
 .settings-harness-installation-command {
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  padding: 12px 13px;
+  background: var(--settings-surface);
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-harness-installation-actions {
@@ -1580,10 +1581,10 @@
 }
 
 .settings-connection-state-summary {
-  padding: 14px;
+  padding: 12px 13px;
   background: var(--settings-surface);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-empty {
@@ -1612,38 +1613,105 @@
   line-height: 19px;
 }
 
+.settings-about-page,
+.settings-update-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-about-header,
+.settings-update-header,
+.settings-resources-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.settings-about-header .settings-section-label,
+.settings-update-header .settings-section-label,
+.settings-resources-header .settings-section-label {
+  padding-bottom: 0;
+}
+
+.settings-about-header .settings-page-description,
+.settings-update-header .settings-page-description,
+.settings-resources-header .settings-page-description {
+  margin: 4px 0 0;
+}
+
 .settings-about-panel {
   display: grid;
-  max-width: 720px;
-  gap: 18px;
-  padding: 24px;
+  gap: 16px;
+  padding: 20px 22px;
   background: var(--settings-panel);
   border: 1px solid var(--settings-border);
   border-radius: 12px;
 }
 
+.settings-about-brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.settings-about-brand__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  color: var(--settings-text);
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
+}
+
+.settings-about-brand__meta {
+  display: grid;
+  gap: 4px;
+  min-width: min(100%, 9rem);
+  flex: 1;
+}
+
+.settings-about-brand__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .settings-about-product {
   color: var(--settings-text);
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 32px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.02em;
 }
 
 .settings-about-tagline {
-  color: var(--settings-text);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 24px;
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
 }
 
 .settings-about-copy {
   display: grid;
-  max-width: 660px;
-  gap: 12px;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--settings-divider);
 }
 
-.settings-about-copy p,
-.settings-about-repository p {
+.settings-about-copy p {
   margin: 0;
   color: var(--settings-muted);
   font-size: 13px;
@@ -1651,46 +1719,162 @@
 }
 
 .settings-about-star-callout {
-  margin: 2px 0;
+  margin: 2px 0 0;
   color: var(--settings-warning);
   font-size: 14px;
   font-weight: 600;
   line-height: 22px;
 }
 
-.settings-about-repository {
+.settings-about-links-section {
   display: grid;
-  gap: 10px;
-  padding-top: 18px;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.settings-about-links-title {
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.settings-about-links-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-about-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 54px;
+  padding: 12px 18px;
+  color: var(--settings-text);
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.settings-about-link-row + .settings-about-link-row {
   border-top: 1px solid var(--settings-divider);
 }
 
-.settings-about-repository-link {
-  display: flex;
+.settings-about-link-row--interactive:hover {
+  background: var(--settings-hover);
+}
+
+.settings-about-link-row--interactive:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
+}
+
+.settings-about-link-row__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-about-link-row__title {
+  color: var(--settings-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.settings-about-link-row__desc {
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-about-link-row__trailing {
+  display: inline-flex;
   align-items: center;
-  width: fit-content;
-  min-width: 0;
-  max-width: 100%;
   gap: 8px;
-  color: var(--settings-focus);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
+  flex: none;
+  color: var(--settings-subtle);
 }
 
-.settings-about-repository-link:hover {
-  text-decoration: underline;
-}
-
-.settings-about-repository-link code {
-  min-width: 0;
-  overflow: hidden;
+.settings-about-link-row__trailing code {
   color: var(--settings-muted);
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  font-size: 11px;
-  font-weight: 400;
-  text-overflow: ellipsis;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.settings-version-pill,
+.settings-install-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.settings-version-pill {
+  color: var(--settings-text);
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-border);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+.settings-install-pill {
+  color: var(--settings-muted);
+  background: transparent;
+  border: 1px solid var(--settings-border);
+}
+
+.settings-version-pill--latest {
+  color: var(--settings-focus);
+  background: light-dark(rgb(11 117 209 / 8%), rgb(102 170 249 / 14%));
+  border-color: light-dark(rgb(11 117 209 / 24%), rgb(102 170 249 / 34%));
+}
+
+@keyframes settings-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.settings-skeleton {
+  display: inline-block;
+  border-radius: 999px;
+  background: var(--settings-skeleton, var(--settings-surface));
+  animation: settings-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.settings-skeleton--pill {
+  width: 68px;
+  height: 20px;
+}
+
+.settings-skeleton--pill-sm {
+  width: 52px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-skeleton {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 .settings-page-error {
@@ -1699,65 +1883,81 @@
   font-size: 13px;
   background: var(--settings-panel);
   border: 1px solid var(--settings-border);
-  border-radius: 20px;
+  border-radius: 12px;
 }
 
-.settings-update-header {
+.settings-update-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-update-card__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  gap: 12px 16px;
+  padding: 16px 18px;
 }
 
-.settings-update-header .settings-section-label {
-  padding-bottom: 0;
+.settings-update-card__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.settings-update-card__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  color: var(--settings-text);
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-border);
+  border-radius: 10px;
+}
+
+.settings-update-card__copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-update-card__product {
+  color: var(--settings-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
 }
 
 .settings-update-metadata {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 12px 48px;
-  margin-bottom: 20px;
-}
-
-.settings-update-metadata__item {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-
-.settings-update-metadata__item span {
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.settings-update-metadata__item strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--settings-text);
-  font-size: 15px;
-  font-weight: 500;
-  line-height: 22px;
-}
-
-/* The only emphasis on this screen: a latest version newer than the installed one. */
-.settings-update-metadata__item strong.settings-update-metadata__value--newer {
-  color: var(--settings-focus);
+  gap: 6px;
+  min-height: 22px;
 }
 
 .settings-update-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  gap: 12px;
-  padding: 20px;
+  gap: 10px;
+  padding: 14px 18px;
   color: var(--settings-text);
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--settings-divider);
+  border-radius: 0;
 }
 
 /* Update available: status on the left, the one action on the right; wraps cleanly on narrow screens. */
@@ -1767,7 +1967,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px 16px;
-  padding: 14px 16px;
+  padding: 14px 18px;
 }
 
 .settings-update-panel[data-inline] > .settings-update-panel__head {
@@ -2066,10 +2266,11 @@
 .settings-macos-signing {
   display: grid;
   gap: 8px;
-  margin-top: 12px;
-  padding: 14px 16px;
+  margin-top: 14px;
+  padding: 16px 18px;
+  background: var(--settings-panel);
   border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 .settings-macos-signing[hidden] {
@@ -2254,17 +2455,18 @@
   flex: none;
   width: max-content;
   max-width: 100%;
-  min-height: 30px;
+  min-height: 32px;
   gap: 6px;
-  padding: 5px 10px;
+  padding: 0 12px;
   white-space: nowrap;
   color: var(--settings-primary-text);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   text-decoration: none;
   background: var(--settings-primary);
   border: 1px solid var(--settings-primary);
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
 }
 
@@ -2331,27 +2533,74 @@
   margin: 0;
   min-width: min(100%, 16rem);
   flex: 1;
-  color: var(--settings-focus);
+  color: var(--settings-muted);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 20px;
 }
 
-.settings-update-star__link {
-  color: var(--settings-focus);
-  background: light-dark(rgb(11 117 209 / 8%), rgb(102 170 249 / 12%));
-  border-color: light-dark(rgb(11 117 209 / 22%), rgb(102 170 249 / 32%));
+.settings-github-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
 }
 
-.settings-update-star__link:hover {
-  background: light-dark(rgb(11 117 209 / 14%), rgb(102 170 249 / 18%));
-  border-color: light-dark(rgb(11 117 209 / 32%), rgb(102 170 249 / 42%));
+.settings-github-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--settings-border);
+  border-radius: 999px;
+  background: var(--settings-surface);
+  color: var(--settings-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.settings-update-star__mark {
-  color: light-dark(#f5b400, #ffd15c);
-  fill: currentColor;
-  stroke: none;
+.settings-github-pill:hover:not(:disabled) {
+  background: var(--settings-surface-hover);
+}
+
+.settings-github-pill:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+.settings-github-pill[aria-busy="true"] {
+  cursor: progress;
+  color: var(--settings-muted);
+}
+
+.settings-github-pill.is-starred {
+  cursor: default;
+  color: light-dark(#593100, #ffe5ae);
+  background: light-dark(#ffdf9a, #513317);
+  border-color: light-dark(#e0aa51, #875e2b);
+}
+
+.settings-github-star-mark {
+  font-size: 14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-github-pill.is-celebrating .settings-github-star-mark {
+    animation: settings-github-star-pop 260ms ease-out;
+  }
+}
+
+@keyframes settings-github-star-pop {
+  50% {
+    transform: scale(1.25) rotate(-10deg);
+  }
 }
 
 .codexhost-settings-icon {
@@ -3076,11 +3325,16 @@
   flex: none;
 }
 
+.settings-extensions__sort,
 .settings-extensions__filter,
 .settings-extensions__more {
   position: relative;
   display: inline-flex;
   align-items: center;
+}
+
+.settings-extensions__sort[hidden] {
+  display: none;
 }
 
 .settings-extensions__filter-button {
@@ -3132,6 +3386,10 @@
 
 .settings-extensions-menu--filter {
   min-width: 214px;
+}
+
+.settings-extensions-menu--sort {
+  min-width: 164px;
 }
 
 .settings-extensions-menu__heading {
@@ -4118,11 +4376,13 @@
   .settings-extensions__bar-actions {
     width: 100%;
     margin-left: 0;
+    flex-wrap: wrap;
   }
 
   .settings-extensions__search {
-    flex: 1;
+    flex: 1 1 120px;
     width: auto;
+    min-width: 110px;
   }
 }
 

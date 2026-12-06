@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotClient, SessionConfig, SessionEvent } from "@github/copilot-sdk";
 import { hostTurnIdSchema, harnessThinkingOptionIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
+import { CodexTurnProjector } from "@codexhost/protocol-core";
 import { createCopilotClient } from "../src/client.js";
 import { CopilotHarnessSession } from "../src/session.js";
 import { modelRef } from "../src/configuration.js";
@@ -637,37 +638,71 @@ describe("Copilot public Session lifecycle (synthetic races)", () => {
       await adapter.close();
     }
   });
-  it("observes a stable autonomous root message without treating child events as roots", async () => {
-    const { session, outputs, consume } = open();
-    await session.execute({ type: "model.select", model: modelRef("native-model") });
-    emit({
-      ...event("user.message", { messageId: "child-message", content: "child" }),
-      agentId: "child",
-    } as SessionEvent);
-    emit(
-      event("user.message", {
-        messageId: "autonomous-message",
-        content: "native continuation",
-        source: "scheduler",
-      }),
-    );
-    emit(
-      event("assistant.message", {
-        messageId: "autonomous-answer",
-        originatingMessageId: "autonomous-message",
-        content: "done",
-      }),
-    );
-    emit(event("session.idle", { mode: "interactive" }));
-    await session.close();
-    await consume;
-    expect(
-      outputs.filter(
+  it.each([
+    ["scheduler", undefined],
+    ["agent-completion", "idle"],
+  ])(
+    "projects a stable autonomous %s message without treating child events as roots",
+    async (source, delivery) => {
+      const { session, outputs, consume } = open();
+      await session.execute({ type: "model.select", model: modelRef("native-model") });
+      emit({
+        ...event("user.message", { messageId: "child-message", content: "child" }),
+        agentId: "child",
+      } as SessionEvent);
+      emit(
+        event("user.message", {
+          messageId: "autonomous-message",
+          content: "native continuation",
+          source,
+          ...(delivery ? { delivery } : {}),
+        }),
+      );
+      emit(
+        event("assistant.message", {
+          messageId: "autonomous-answer",
+          originatingMessageId: "autonomous-message",
+          content: "done",
+        }),
+      );
+      emit(event("session.idle", { mode: "interactive" }));
+      await session.close();
+      await consume;
+      expect(
+        outputs.filter(
+          (output) => output.kind === "event" && output.event.type === "turn.autonomous.started",
+        ),
+      ).toHaveLength(1);
+      expect(terminal(outputs)[0]?.nativeTurnRef?.nativeTurnKey).toBe("autonomous-message");
+      const start = outputs.find(
         (output) => output.kind === "event" && output.event.type === "turn.autonomous.started",
-      ),
-    ).toHaveLength(1);
-    expect(terminal(outputs)[0]?.nativeTurnRef?.nativeTurnKey).toBe("autonomous-message");
-  });
+      );
+      if (start?.kind !== "event" || start.event.type !== "turn.autonomous.started")
+        throw new Error("Missing autonomous Turn");
+      expect(start.event.input).toEqual(
+        delivery === "idle" ? [] : [{ type: "text", text: "native continuation" }],
+      );
+      const projector = new CodexTurnProjector({
+        threadId: "thread",
+        turnId: start.event.turnId,
+        cwd: "/tmp",
+        initialInput: start.event.input,
+      });
+      for (const output of outputs) {
+        if (output.kind !== "event") continue;
+        const event = output.event;
+        if (
+          event.type === "turn.started" ||
+          event.type === "item.started" ||
+          event.type === "item.updated" ||
+          event.type === "item.completed" ||
+          event.type === "turn.completed"
+        )
+          projector.project(event);
+      }
+      expect(projector.completed).toBe(true);
+    },
+  );
   it("discards an untouched prewarm without starting a CLI", async () => {
     const { session, consume } = open();
     await session.close();

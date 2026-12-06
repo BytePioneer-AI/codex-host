@@ -26,8 +26,12 @@ function NoticeEntry({
   const target =
     entry.outcome === "notFound" || sessionId === undefined
       ? undefined
-      : links?.watchTarget?.(sessionId, entry.threadId);
-  const href = target?.href ?? `codex://threads/${entry.threadId}`;
+      : links?.watchTarget?.(sessionId, entry.threadId, entry.hostId);
+  const href =
+    target?.href ??
+    (entry.hostId
+      ? `thread://${entry.threadId}?hostId=${encodeURIComponent(entry.hostId)}`
+      : `codex://threads/${entry.threadId}`);
   const title = () => links?.describe?.(href)?.title;
   const currentTitle = useSyncExternalStore(links?.resolve.subscribe ?? noChanges, title, title);
   const known = currentTitle !== undefined;

@@ -1632,6 +1632,7 @@ export class GroupRoomHost {
       usedRelays + newRelayTargets.length > maxAgentHops,
     );
     const breaker = hopLimitHit || budgetLimitHit;
+    const resolvedSourceTurnId = sourceTurnId ?? activeTurn ?? undefined;
     const message = await this.#append(room, {
       senderType,
       content,
@@ -1646,7 +1647,7 @@ export class GroupRoomHost {
             senderHandle: sender.handle,
             senderName: sender.displayName,
             senderThreadId: sender.threadId,
-            sourceTurnId: sourceTurnId ?? activeTurn ?? undefined,
+            ...(resolvedSourceTurnId !== undefined ? { sourceTurnId: resolvedSourceTurnId } : {}),
             ...(durationMs !== undefined ? { durationMs } : {}),
           }
         : {}),

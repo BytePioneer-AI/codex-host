@@ -3,12 +3,14 @@ import { PassThrough, Readable } from "node:stream";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   ROLES_SAVE_METHOD,
   groupsCreateResultSchema,
   groupsGetResultSchema,
+  groupsReadMessagesResultSchema,
 } from "@codexhost/shared-contracts";
 import { expect, it, vi } from "vitest";
 import { boundDelegationToken } from "../src/bearer-token.js";
@@ -174,6 +176,46 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       code: 0,
       output: "[2] @alice (agent): Update\n@all (ignored for agents)\n",
     });
+    // Complete @alice's initial turn so @alice has no activeTurn, then post via CLI while idle
+    // and confirm cached reads through handleGroupRoomRequest pass jsonValueSchema.parse.
+    fixture.adapter.sessions[0]!.appendText("alice done");
+    fixture.adapter.sessions[0]!.succeedTurn();
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in current) throw new Error(current.error.message);
+      expect(
+        groupsGetResultSchema
+          .parse(current.result)
+          .messages.some((message) => message.content === "alice done"),
+      ).toBe(true);
+    });
+    const idleMemberPost = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "Idle member status update",
+    ]);
+    expect(idleMemberPost.code, idleMemberPost.error).toBe(0);
+    const currentAfterIdlePost = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, {
+      roomId,
+    });
+    if ("error" in currentAfterIdlePost) throw new Error(currentAfterIdlePost.error.message);
+    const idleGetMessage = groupsGetResultSchema
+      .parse(currentAfterIdlePost.result)
+      .messages.find((message) => message.content === "Idle member status update");
+    expect(idleGetMessage).toBeDefined();
+    expect(Object.hasOwn(idleGetMessage!, "sourceTurnId")).toBe(false);
+
+    const readAfterIdlePost = await fixture.host.handleClientRequest(GROUPS_READ_MESSAGES_METHOD, {
+      roomId,
+    });
+    if ("error" in readAfterIdlePost) throw new Error(readAfterIdlePost.error.message);
+    const idleReadMessage = groupsReadMessagesResultSchema
+      .parse(readAfterIdlePost.result)
+      .messages.find((message) => message.content === "Idle member status update");
+    expect(idleReadMessage).toBeDefined();
+    expect(Object.hasOwn(idleReadMessage!, "sourceTurnId")).toBe(false);
     const noIdentity = await cli(
       { ...managed, CODEXHOST_RUNTIME_TOKEN: token, CODEXHOST_THREAD_ID: "" },
       ["group", "post", roomId, "--message", "Cannot reset epoch"],

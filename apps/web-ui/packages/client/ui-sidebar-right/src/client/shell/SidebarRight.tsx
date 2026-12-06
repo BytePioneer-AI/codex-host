@@ -640,27 +640,68 @@ export function RightbarSeat({
   useLayoutEffect(() => {
     const element = panelRef.current;
     if (!active || !initialized || element === null) return;
+    const DOCK_MOTION_SELECTOR =
+      '[data-dockkit-host="dock"], [data-dockkit-empty], [data-dockkit-divider]';
+    let motionActive = false;
+    let lastVisible: boolean | null = null;
+    let lastOffset = Number.NaN;
+    let lastEmptyInert: boolean | null = null;
+    let motionTargets: HTMLElement[] = [];
+    const syncMotionTargets = () => {
+      motionTargets = Array.from(element.querySelectorAll<HTMLElement>(DOCK_MOTION_SELECTOR));
+      lastOffset = Number.NaN;
+    };
     const binding = bindSwipeNavigation({
       element,
       expanded: expandedRef.current,
       onExpandedChange: setExpandedFromSwipe,
       paint: (offset, visible) => {
         if (offset === null) {
-          element.removeAttribute("data-sidebar-right-phone-motion");
-          element.style.removeProperty("--dsh-rightbar-phone-x");
-          element.style.removeProperty("--dsh-rightbar-phone-visibility");
+          if (motionActive) {
+            motionActive = false;
+            lastVisible = null;
+            lastOffset = Number.NaN;
+            element.removeAttribute("data-sidebar-right-phone-motion");
+            element.style.removeProperty("--dsh-rightbar-phone-visibility");
+            for (const target of motionTargets) target.style.removeProperty("transform");
+            motionTargets = [];
+          }
         } else {
-          element.style.setProperty("--dsh-rightbar-phone-x", `${offset}px`);
-          element.style.setProperty(
-            "--dsh-rightbar-phone-visibility",
-            visible ? "visible" : "hidden",
-          );
-          element.setAttribute("data-sidebar-right-phone-motion", "");
+          const visibilityChanged = lastVisible !== visible;
+          const leavingRest = lastOffset === 0 && offset !== 0;
+          if (!motionActive) {
+            motionActive = true;
+            element.setAttribute("data-sidebar-right-phone-motion", "");
+            syncMotionTargets();
+          } else if (
+            visibilityChanged ||
+            leavingRest ||
+            motionTargets.length === 0 ||
+            motionTargets.some((target) => !target.isConnected)
+          ) {
+            syncMotionTargets();
+          }
+          if (visibilityChanged) {
+            lastVisible = visible;
+            element.style.setProperty(
+              "--dsh-rightbar-phone-visibility",
+              visible ? "visible" : "hidden",
+            );
+          }
+          if (lastOffset !== offset) {
+            lastOffset = offset;
+            const transform = `translate3d(${offset}px, 0, 0)`;
+            for (const target of motionTargets) target.style.transform = transform;
+          }
         }
         // Dockkit already keeps collapsed tab sections inert. The unseeded empty
         // host needs the same protection during a first-open preview, not floats.
-        for (const content of element.querySelectorAll<HTMLElement>("[data-dockkit-empty] > *"))
-          content.inert = offset !== null && !expandedRef.current;
+        const emptyInert = offset !== null && !expandedRef.current;
+        if (lastEmptyInert !== emptyInert) {
+          lastEmptyInert = emptyInert;
+          for (const content of element.querySelectorAll<HTMLElement>("[data-dockkit-empty] > *"))
+            content.inert = emptyInert;
+        }
       },
     });
     swipe.current = binding;

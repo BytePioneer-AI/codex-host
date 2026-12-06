@@ -62,25 +62,73 @@ export function bindPhoneRightbarMotion(
     } else raf ??= requestAnimationFrame(tick);
     render();
   };
-  const cancel = () => {
-    if (gesture === null) return;
-    suppressClick ||= gesture.claimed;
-    gesture = null;
-    velocity = 0;
-    settle();
-  };
+  const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
   const available = () =>
     frame.hasAttribute("data-phone") &&
-    frame.getBoundingClientRect().width < PHONE_BREAKPOINT &&
+    frameWidth < PHONE_BREAKPOINT &&
     frame.hasAttribute("data-sidebar-collapsed") &&
     element.isConnected &&
     element.closest("[hidden]") === null &&
-    document.querySelector('[aria-modal="true"], [role="menu"], dialog[open]') === null &&
+    document.querySelector(LAYER_SELECTOR) === null &&
     document.getSelection()?.isCollapsed !== false;
+  let layersDirty = false;
+  const activeAvailable = () => {
+    if (
+      !frame.hasAttribute("data-phone") ||
+      frameWidth >= PHONE_BREAKPOINT ||
+      !frame.hasAttribute("data-sidebar-collapsed") ||
+      !element.isConnected ||
+      document.getSelection()?.isCollapsed === false
+    )
+      return false;
+    if (!layersDirty) return true;
+    layersDirty = false;
+    return element.closest("[hidden]") === null && document.querySelector(LAYER_SELECTOR) === null;
+  };
+  // Observe modal/menu/dialog/hidden mutations only while a gesture is active so
+  // streaming DOM updates and per-frame touchmove pay zero document-wide scan cost.
+  const layers = new MutationObserver((records) => {
+    if (gesture === null) return;
+    for (const record of records) {
+      if (record.type === "attributes") {
+        layersDirty = true;
+        break;
+      }
+      if (!element.isConnected || !frame.contains(gesture.origin)) {
+        layersDirty = true;
+        break;
+      }
+      for (const node of record.addedNodes) {
+        if (
+          node instanceof Element &&
+          (node.matches(LAYER_SELECTOR) || node.querySelector(LAYER_SELECTOR) !== null)
+        ) {
+          layersDirty = true;
+          break;
+        }
+      }
+      if (layersDirty) break;
+    }
+    if (layersDirty && (!activeAvailable() || !frame.contains(gesture.origin))) cancel();
+  });
+  const endGesture = () => {
+    gesture = null;
+    layersDirty = false;
+    layers.disconnect();
+  };
+  const cancel = () => {
+    if (gesture === null) return;
+    suppressClick ||= gesture.claimed;
+    endGesture();
+    velocity = 0;
+    settle();
+  };
   const start = (event: TouchEvent) => {
     if (event.touches.length !== 1) return cancel();
     suppressClick = false;
-    if (gesture !== null || !available()) return;
+    if (gesture !== null) return;
+    frameWidth = frame.getBoundingClientRect().width;
+    if (!available()) return;
     const origin = event.target;
     if (!(origin instanceof Element)) return;
     const closing = element.contains(origin);
@@ -98,6 +146,7 @@ export function bindPhoneRightbarMotion(
       return;
     stop();
     velocity = 0;
+    layersDirty = false;
     gesture = {
       id: touch.identifier,
       x: touch.clientX,
@@ -109,6 +158,12 @@ export function bindPhoneRightbarMotion(
       origin,
       samples: [{ x, time: event.timeStamp }],
     };
+    layers.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["aria-modal", "role", "open", "hidden", "data-sidebar-collapsed"],
+    });
   };
   const dragTo = (clientX: number, time: number) => {
     if (gesture === null) return;
@@ -125,7 +180,7 @@ export function bindPhoneRightbarMotion(
       event.defaultPrevented ||
       event.touches.length !== 1 ||
       touch?.identifier !== active.id ||
-      !available() ||
+      !activeAvailable() ||
       !frame.contains(active.origin)
     )
       return cancel();
@@ -151,7 +206,7 @@ export function bindPhoneRightbarMotion(
       event.defaultPrevented ||
       event.touches.length !== 0 ||
       touch === undefined ||
-      !available() ||
+      !activeAvailable() ||
       !frame.contains(active.origin)
     )
       return cancel();
@@ -163,7 +218,7 @@ export function bindPhoneRightbarMotion(
         ? ((x - first.x) / (event.timeStamp - first.time)) * 1000
         : 0;
     const nextOpen = x + velocity * 0.15 < width * 0.5;
-    gesture = null;
+    endGesture();
     suppressClick = true;
     // Previews never write the business state; only a valid release asks its owner.
     if (expanded !== nextOpen) onExpandedChange(nextOpen);
@@ -196,16 +251,6 @@ export function bindPhoneRightbarMotion(
   });
   resize.observe(element);
   resize.observe(frame);
-  // Menus can be portalled outside the frame and appear without another touch move.
-  const layers = new MutationObserver(() => {
-    if (gesture !== null && (!available() || !frame.contains(gesture.origin))) cancel();
-  });
-  layers.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ["aria-modal", "role", "open", "hidden", "data-sidebar-collapsed"],
-  });
   render();
   document.addEventListener("touchstart", start, { passive: true, capture: true });
   document.addEventListener("pointerdown", pointerStart, true);
@@ -222,10 +267,9 @@ export function bindPhoneRightbarMotion(
       else settle();
     },
     dispose() {
-      gesture = null;
+      endGesture();
       stop();
       resize.disconnect();
-      layers.disconnect();
       reduced.removeEventListener("change", preference);
       document.removeEventListener("touchstart", start, true);
       document.removeEventListener("pointerdown", pointerStart, true);

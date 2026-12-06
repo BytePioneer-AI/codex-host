@@ -26,7 +26,7 @@ afterEach(async () => {
   native.mockReset();
 });
 
-async function fixture(onRpc?: (response: ServerResponse) => void) {
+async function fixture(onRpc?: (response: ServerResponse) => void, busyEventRequests = 0) {
   const root = await mkdtemp(path.join(tmpdir(), "codexhost-service-discovery-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex"),
@@ -40,6 +40,11 @@ async function fixture(onRpc?: (response: ServerResponse) => void) {
     if (request.url === "/v1/rpc" && onRpc) {
       request.resume();
       onRpc(response);
+      return;
+    }
+    // A saturated Host accepts the connection but cannot answer it in time.
+    if (busyEventRequests > 0) {
+      busyEventRequests -= 1;
       return;
     }
     eventStreams.add(response);
@@ -162,6 +167,22 @@ it("does not mistake a live PID or wrong epoch for a ready service", async () =>
   await expect(ensureHostService(f.launch)).rejects.toThrow("ready authenticated endpoint");
   expect(native).toHaveBeenCalledOnce();
 });
+
+it.each([
+  { busyEventRequests: 3, outcome: "resolves" },
+  { busyEventRequests: Number.POSITIVE_INFINITY, outcome: "rejects" },
+] as const)(
+  "waits for a saturated service Host instead of failing at once ($outcome)",
+  async ({ busyEventRequests, outcome }) => {
+    const f = await fixture(undefined, busyEventRequests);
+    await f.save(f.descriptor);
+    native.mockImplementation((_file, _args, _options, callback) => callback(null, "", ""));
+    const ready = ensureHostService(f.launch, { probeMs: 100, busyWaitMs: 500 });
+    if (outcome === "resolves") await expect(ready).resolves.toBeUndefined();
+    else await expect(ready).rejects.toThrow("ready authenticated endpoint");
+    expect(native).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["0", "1"])(
   "boots through the native Launcher with sanitized environment, external client port and Web service preference %s",

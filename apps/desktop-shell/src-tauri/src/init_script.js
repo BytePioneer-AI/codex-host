@@ -348,6 +348,7 @@ function __codexhostDesktopShellInit(config) {
           settle(typeof path === "string" ? path : "");
         };
         window.__codexhostSettleDroppedPath = settlePath;
+        // The shell answers from the File alone; the Host checks the name and contents.
         folderPath = (file) =>
           new Promise((resolve) => {
             const webview = window.chrome?.webview;
@@ -363,7 +364,7 @@ function __codexhostDesktopShellInit(config) {
             setTimeout(() => settlePath(id, ""), 5000);
             try {
               webview.postMessageWithAdditionalObjects(
-                JSON.stringify({ codexhostDroppedPath: id, name: file.name }),
+                JSON.stringify({ codexhostDroppedPath: id }),
                 [file],
               );
             } catch {
@@ -371,8 +372,10 @@ function __codexhostDesktopShellInit(config) {
             }
           });
       } else {
-        // The macOS and Linux drop hooks report the dropped entries before
-        // WebKit dispatches the page's drop event; they answer only that event.
+        // The macOS and Linux drop hooks report the dragged entries before
+        // WebKit dispatches the page's drop event (the script and the drop
+        // travel in order to the same web process); they answer only that
+        // event. The Host checks that each path is the dropped folder.
         let reported = [];
         let dropping = false;
         window.__codexhostReportDroppedPaths = (entries) => {
@@ -382,14 +385,12 @@ function __codexhostDesktopShellInit(config) {
                   (entry) =>
                     typeof entry?.name === "string" &&
                     typeof entry?.path === "string" &&
-                    entry.path.length > 0,
+                    entry.path.length > 0 &&
+                    entry.path.length <= 4096 &&
+                    !/[\u0000-\u001f\u007f]/u.test(entry.path),
                 )
                 .slice(0, 256)
-                .map((entry) => ({
-                  name: nfc(entry.name),
-                  path: entry.path,
-                  directory: entry.directory === true,
-                }))
+                .map((entry) => ({ name: nfc(entry.name), path: entry.path }))
             : [];
         };
         window.addEventListener(
@@ -407,7 +408,7 @@ function __codexhostDesktopShellInit(config) {
           if (!dropping || !(file instanceof File)) return Promise.resolve("");
           // A name two dropped entries share cannot say which one this File is.
           const named = reported.filter((entry) => entry.name === nfc(file.name));
-          return Promise.resolve(named.length === 1 && named[0].directory ? named[0].path : "");
+          return Promise.resolve(named.length === 1 ? named[0].path : "");
         };
       }
       // Files keep uploading as before: only folders get a path.

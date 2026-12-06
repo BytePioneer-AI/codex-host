@@ -1,10 +1,13 @@
 //! Shared pieces of the native drop hooks that tell the page the absolute
-//! paths of dropped folders. The page's bridge lives in `init_script.js`.
+//! paths of dropped folders. The page's bridge lives in `init_script.js`; the
+//! Host checks every path before a chip uses it, so nothing here touches the disk.
 
 use std::path::{Path, PathBuf};
 
 /// Most entries one drop reports.
 const MAX_ENTRIES: usize = 256;
+/// Longest path the Host's resolve request accepts.
+const MAX_PATH_BYTES: usize = 4096;
 
 /// Whether a page URL is the loopback Web page, whose Host runs on this machine.
 pub(crate) fn is_loopback_page(url: &str) -> bool {
@@ -20,22 +23,27 @@ pub(crate) fn is_loopback_page(url: &str) -> bool {
         }
 }
 
-/// One dropped entry as the page bridge reads it, or None for a path it cannot carry.
-fn entry(path: &Path) -> Option<serde_json::Value> {
-    let name = path.file_name()?.to_str()?;
+/// A path the resolve request can carry: absolute, UTF-8, named, bounded, no control characters.
+fn carried(path: &Path) -> Option<&str> {
     let text = path.to_str()?;
-    if !path.is_absolute() || text.chars().any(char::is_control) {
-        return None;
-    }
-    Some(serde_json::json!({ "name": name, "path": text, "directory": path.is_dir() }))
+    (path.is_absolute()
+        && path.file_name().is_some()
+        && text.len() <= MAX_PATH_BYTES
+        && !text.chars().any(char::is_control))
+    .then_some(text)
 }
 
-/// Script that hands the page this drop's entries ahead of its drop event.
+/// Script that hands the page this drag's entries ahead of its drop event;
+/// an empty list withdraws them.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn dropped_entries_script(paths: impl IntoIterator<Item = PathBuf>) -> String {
     let entries: Vec<_> = paths
         .into_iter()
-        .filter_map(|path| entry(&path))
+        .filter_map(|path| {
+            let text = carried(&path)?;
+            let name = path.file_name()?.to_str()?;
+            Some(serde_json::json!({ "name": name, "path": text }))
+        })
         .take(MAX_ENTRIES)
         .collect();
     format!(
@@ -44,14 +52,14 @@ pub(crate) fn dropped_entries_script(paths: impl IntoIterator<Item = PathBuf>) -
     )
 }
 
-/// Answer to one WebView2 path request, for a folder whose name matches the dropped File's.
+/// Answer to one WebView2 path request; empty when the File carried no usable path.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn settle_path_script(id: u64, name: &str, path: Option<PathBuf>) -> String {
+pub(crate) fn settle_path_script(id: u64, path: Option<PathBuf>) -> String {
     let path = path
-        .filter(|path| path.is_dir() && path.file_name().and_then(|n| n.to_str()) == Some(name))
-        .and_then(|path| entry(&path))
-        .and_then(|entry| entry["path"].as_str().map(str::to_owned))
-        .unwrap_or_default();
+        .as_deref()
+        .and_then(carried)
+        .unwrap_or_default()
+        .to_owned();
     format!(
         "window.__codexhostSettleDroppedPath?.({id}, {});",
         serde_json::Value::String(path)
@@ -78,14 +86,15 @@ mod tests {
     }
 
     #[test]
-    fn describes_dropped_entries_and_answers_only_matching_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("Payload \"x\"");
-        std::fs::create_dir(&folder).unwrap();
-        let file = dir.path().join("notes.md");
-        std::fs::write(&file, "").unwrap();
-
-        let script = dropped_entries_script([folder.clone(), file.clone(), PathBuf::from("rel")]);
+    fn carries_only_paths_the_resolve_request_accepts() {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let folder = PathBuf::from(format!("{root}Payload \"x\""));
+        let script = dropped_entries_script([
+            folder.clone(),
+            PathBuf::from("relative"),
+            PathBuf::from(format!("{root}line\nbreak")),
+            PathBuf::from(root),
+        ]);
         let json = script
             .strip_prefix("window.__codexhostReportDroppedPaths?.(")
             .and_then(|rest| rest.strip_suffix(");"))
@@ -93,14 +102,11 @@ mod tests {
         let entries: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(
             entries,
-            serde_json::json!([
-                { "name": "Payload \"x\"", "path": folder.to_str().unwrap(), "directory": true },
-                { "name": "notes.md", "path": file.to_str().unwrap(), "directory": false },
-            ])
+            serde_json::json!([{ "name": "Payload \"x\"", "path": folder.to_str().unwrap() }])
         );
 
-        let answer = |name: &str, path: &Path| {
-            let script = settle_path_script(7, name, Some(path.to_path_buf()));
+        let answer = |path: Option<PathBuf>| {
+            let script = settle_path_script(7, path);
             let json = script
                 .strip_prefix("window.__codexhostSettleDroppedPath?.(7, ")
                 .and_then(|rest| rest.strip_suffix(");"))
@@ -108,8 +114,8 @@ mod tests {
                 .to_owned();
             serde_json::from_str::<String>(&json).unwrap()
         };
-        assert_eq!(answer("Payload \"x\"", &folder), folder.to_str().unwrap());
-        assert_eq!(answer("Other", &folder), "");
-        assert_eq!(answer("notes.md", &file), "");
+        assert_eq!(answer(Some(folder.clone())), folder.to_str().unwrap());
+        assert_eq!(answer(Some(PathBuf::from("relative"))), "");
+        assert_eq!(answer(None), "");
     }
 }

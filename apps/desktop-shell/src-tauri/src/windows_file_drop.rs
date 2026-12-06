@@ -21,11 +21,10 @@ use crate::drop_paths::{is_loopback_page, settle_path_script};
 #[serde(rename_all = "camelCase")]
 struct PathRequest {
     codexhost_dropped_path: u64,
-    name: String,
 }
 
-/// Answer the page's path requests. Tauri's IPC handler also sees these
-/// messages and ignores them as malformed invokes.
+/// Answer the page's path requests. Tauri's IPC handler also receives these
+/// messages; it runs no command and logs one console error per request.
 pub(crate) fn install(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
     unsafe {
         let webview = controller.CoreWebView2()?;
@@ -55,11 +54,7 @@ unsafe fn answer(webview: &ICoreWebView2, args: &ICoreWebView2WebMessageReceived
         let Ok(request) = serde_json::from_str::<PathRequest>(&take_pwstr(message)) else {
             return;
         };
-        let script = settle_path_script(
-            request.codexhost_dropped_path,
-            &request.name,
-            first_file_path(args),
-        );
+        let script = settle_path_script(request.codexhost_dropped_path, first_file_path(args));
         let _ = webview.ExecuteScript(
             &HSTRING::from(script),
             &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),

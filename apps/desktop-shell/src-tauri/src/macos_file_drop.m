@@ -118,14 +118,18 @@ static BOOL isLoopbackPage(NSURL *url) {
 static void reportDroppedPaths(WKWebView *view, NSPasteboard *board) {
     NSArray<NSURL *> *urls = [board readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    // The characters the Host's resolve request rejects in a path.
+    NSMutableCharacterSet *asciiControls = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0, 0x20)];
+    [asciiControls addCharactersInRange:NSMakeRange(0x7f, 1)];
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
     for (NSURL *url in urls) {
         if (entries.count >= 256) break;
         NSString *path = url.path;
-        if (!url.isFileURL || !path.length || !url.lastPathComponent.length) continue;
-        NSNumber *directory = nil;
-        [url getResourceValue:&directory forKey:NSURLIsDirectoryKey error:nil];
-        [entries addObject:@{@"name": url.lastPathComponent, @"path": path, @"directory": @(directory.boolValue)}];
+        // The Host checks each path, so nothing here touches the disk.
+        if (!url.isFileURL || !path.length || path.length > 4096 || !url.lastPathComponent.length ||
+            [path rangeOfCharacterFromSet:asciiControls].location != NSNotFound)
+            continue;
+        [entries addObject:@{@"name": url.lastPathComponent, @"path": path}];
     }
     NSData *json = [NSJSONSerialization dataWithJSONObject:entries options:0 error:nil];
     NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;

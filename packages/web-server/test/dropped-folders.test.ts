@@ -64,6 +64,17 @@ it("picks a dropped folder only when its first level singles it out", async (t) 
     (await shell("twin", ["x.txt"], join(home, "e/backup"), [join(home, "c/twin")])).status,
     "resolved",
   );
+  // A reported path meets the search's own bar: exact first level, no links.
+  assert.notDeepEqual(await shell("Payload", ["main.c"], join(home, "a/Payload"), []), {
+    status: "resolved",
+    path: join(home, "a/Payload"),
+  });
+  await mkdir(join(home, "g"));
+  await symlink(join(home, "d/twin"), join(home, "g/twin"));
+  assert.deepEqual(await shell("twin", ["x.txt"], join(home, "g/twin"), [join(home, "c/twin")]), {
+    status: "resolved",
+    path: join(home, "c/twin"),
+  });
   // An empty dropped folder never binds to a non-empty one of the same name.
   assert.deepEqual(await resolve("backup", [], [join(home, "e/backup")]), {
     status: "not-found",

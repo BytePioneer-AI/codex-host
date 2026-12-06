@@ -8,7 +8,7 @@
  * as ambiguous rather than guessed.
  */
 import { execFile } from "node:child_process";
-import { lstat, opendir, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, opendir, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import {
@@ -147,18 +147,20 @@ export async function resolveDroppedFolder(
 }
 
 /**
- * Whether the path a Desktop shell's drop hook reported is a folder here with
- * the dropped name and every entry the page saw. A folder too large or
- * unreadable to compare still counts: the operating system named it.
+ * Whether the path a Desktop shell's drop hook reported passes the same test
+ * a searched candidate must: a real folder (not a link) with the dropped name,
+ * outside dependency and system trees, whose first level matches what the
+ * page read. Any page on this machine can send a path, so it earns no trust of its own.
  */
 async function shellPathHolds(path: string, folder: Folder): Promise<boolean> {
-  if (!isAbsolute(path) || nfc(basename(path)) !== folder.name) return false;
+  if (!isAbsolute(path) || nfc(basename(path)) !== folder.name || isNoise(path)) return false;
   try {
-    if (!(await stat(path)).isDirectory()) return false;
+    if (!(await lstat(path)).isDirectory()) return false;
   } catch {
     return false;
   }
-  return (await verify(path, folder)) !== undefined;
+  const match = await verify(path, folder);
+  return typeof match === "object" && (match.exact || !folder.complete);
 }
 
 /** Whether a path runs through a folder users never drop from (dependencies, trash, VCS internals). */

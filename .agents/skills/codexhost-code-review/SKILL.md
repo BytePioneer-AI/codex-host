@@ -13,9 +13,17 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 
 1. 确认基线与 head：`git fetch` 后用 `git diff <base>...<head> --stat`；PR 用 `gh pr view` / `gh pr diff`。基线变化后重新确认。
 2. 按改动路径归属到包或 crate，读其公共导出、契约和测试，再读 diff。归属见 [AGENTS.md](../../../AGENTS.md) 的 Code Layout。
-3. 以 [AGENTS.md](../../../AGENTS.md)、[领域术语表](../../../docs/project/领域术语表.md)、`tools/check-boundaries.mjs`、[docs/index.md](../../../docs/index.md) 中对应功能文档为事实来源。
+3. 以 [AGENTS.md](../../../AGENTS.md)、[DESIGN.md](../../../DESIGN.md)、[领域术语表](../../../docs/project/领域术语表.md)、`tools/check-boundaries.mjs`、[docs/index.md](../../../docs/index.md) 中对应功能文档为事实来源。
 4. 审查以静态阅读真实 diff、周边调用链与既有验证记录为主：远端 CI 或受委派子 Thread 已在同一 HEAD 提交上通过的构建、测试、lint 与格式检查，不在本地重复执行；仅在需要复现可疑缺陷或补验未覆盖缺口时，运行最小聚焦检查。
 5. 依赖真实界面、Desktop 私有运行时或外部 Harness 未公开行为的改动，静态阅读给不出结论，按 [codexhost-isolated-testing](../codexhost-isolated-testing/SKILL.md) 实测；涉及可见页面或 UI 改动时，可直接用其 CDP 流程核验桌面/手机视口、亮暗色渲染与控制台报错。何时需要实测见 [codexhost-pr-overview](../codexhost-pr-overview/SKILL.md) 第 4 节。
+
+## 实用主义门禁（先问值不值得拦）
+
+审查的目标是拦住**真实用户会撞上的缺陷**，不是展示“我找出了多少漏洞”。把下面三条当作前置滤网：
+
+- **可构造 ≠ 阻断**：只有正常产品路径下会触发，或会导致真实崩溃、静默丢数据、公网/未鉴权安全暴露与凭据外泄的问题，才算阻断。现实中几乎不会遇到、或必须手工伪造异常请求才复现的微瑕（例如在已登录机主专用的本地工具里绕过某道防呆，而机主本就拥有本机终端与文件全权限）**不作为阻断，也不必单拎出来折腾作者**。
+- **对齐仓库现有基准**：判断合理性时先对照仓库既有同类实现（如已有 Adapter、已有 RPC），不拿高于现行代码库标准的理想化要求去卡新 PR。
+- **零阻断即好结果**：审完未发现真实缺陷就直接给出「无阻断」结论，禁止为了显得审得仔细而凑建议或硬挖边缘毛病。
 
 ## 阻断项
 
@@ -32,10 +40,10 @@ description: 审查 codexhost 的 Pull Request 或本地 diff 的正确性与边
 - **能力与消费者匹配**：通用接口里只服务单一调用方的新增方法，应改为在构造时交给该调用方的私有闭包；调用方私有行为不应泄漏进公共接口。
 - **范围与必要性**：当前 `main` 是否已经实现或取代了这个改动；每个新增抽象、状态、选项、兼容路径，是否对应当前契约和生产使用者；与 [AGENTS.md](../../../AGENTS.md) 的 Implementation Principles 对照。
 - **Renderer 绑定**：对 Codex Desktop 私有 DOM / React 状态的依赖是否版本化、能在版本不匹配时安全降级；新绑定是否纳入 `tools/renderer-binding` 探测。
-- **强制执行路径**：沿每条拒绝或校验路径追到真正执行的操作，检查有无绕过的替代入口。
+- **强制执行路径**：仅对真正跨信任边界的校验（未鉴权/公网暴露面、跨机远控、外联/凭据保护、防误删确认）追查绕过路径；本机已鉴权工具不按公网红队渗透标准硬挖。
 - **持久化与兼容**：触及 `mapping-store`、插件清单、配置格式、共享 RPC 或远端目录字段时，核对旧数据如何读取，并对照上个已发布 tag（`git show <tag>:...`）验证老版本客户端的前向/后向兼容性；涉及硬编码下载链接与 SHA-256 时实测验真。
 - **测试强度**：断言是否会在目标回归出现时失败，是否验证外部状态、事件或释放，而不是复述实现；是否走了真实入口（真实 Loader、插件加载、worker、子进程），而不是手工拼装。
-- **UI 演示图**：涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）的 PR，确认 PR 描述中已附带脱敏演示图（截图或录屏）；无视觉变化的纯逻辑改动应注明 `No visual changes: <原因>`。
+- **UI 底线与演示图**：涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）的 PR，对照 [DESIGN.md](../../../DESIGN.md) 检查底线（不使用原生 `<select>`、复用 `ui-primitives`、使用语义 token、亮暗色与 390px 移动端可用、无堆叠边框与 Unicode 字符图标），并确认 PR 描述中已附带脱敏演示图（截图或录屏）；无视觉变化的纯逻辑改动应注明 `No visual changes: <原因>`。
 - **平台**：文件系统、路径、进程、环境变量相关改动，是否考虑 macOS / Windows / Linux（CI 的二级平台只跑平台敏感测试）。
 
 ## 报告

@@ -378,6 +378,8 @@ export function createSectionMoveCoordinator(options: {
   ) => Promise<void | { status: "unknown" }>;
   readonly onError?: (error: unknown) => void;
   readonly onUnknown?: () => void;
+  /** Another write to the Thread's placement, such as a project move, is in flight. */
+  readonly isBusy?: (sessionId: SessionId) => boolean;
 }): SectionMoveCoordinator {
   const inFlight = new Set<SessionId>();
   const movingSessionIds = createSnapshotStore<ReadonlySet<SessionId>>(new Set());
@@ -386,7 +388,7 @@ export function createSectionMoveCoordinator(options: {
     movingSessionIds,
     isMoving: (sessionId) => inFlight.has(sessionId),
     async move(payload, moveOptions = {}) {
-      if (inFlight.has(payload.sessionId)) {
+      if (inFlight.has(payload.sessionId) || options.isBusy?.(payload.sessionId)) {
         return { status: "skipped-in-flight" };
       }
       inFlight.add(payload.sessionId);

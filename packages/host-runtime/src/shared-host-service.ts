@@ -193,7 +193,7 @@ export async function runSharedHostService(
           new Set([
             ...official.officialRuntimeScope.owner.activeThreadIds,
             ...[host, ...desktops].flatMap((owner) => owner.runningThreadIds()),
-          ]).size;
+          ]).size + (host.hostExtensions?.activeOperationCount() ?? 0);
         const running = host.run();
         let stopping = false;
         const stop = () => {
@@ -209,6 +209,7 @@ export async function runSharedHostService(
           stockCodex: values["stock-codex"] ?? "",
           official,
           owner,
+          sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
           hostExtensions: host.hostExtensions,
           store,
           prices,

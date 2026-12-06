@@ -10,6 +10,12 @@
  */
 import type { Context } from "@deepseek-ai/cordis";
 import type { InboxState } from "@deepseek-ai/dsh-agent/types";
+import type {
+  SessionEventLikeEntry,
+  SessionEventSource,
+  SessionEventWindow,
+} from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
 import {
   createSnapshotStore,
   type ObservableSnapshot,
@@ -78,6 +84,8 @@ export interface SessionInputDeps {
   inputTriggers?: (() => InputTriggerController | undefined) | undefined;
   /** PopupSelect shell face resolver (dismissal on submit lock / escape). */
   popup?: (() => PopupDismissFace | undefined) | undefined;
+  /** Loaded Session event window read when recalling sent prompts from the composer. */
+  events?: SessionEventSource | undefined;
   /** Agent Inbox projection; its next-turn list is overlaid onto InputState.queue. */
   inbox?: ObservableSnapshot<InboxState | undefined> | undefined;
   /**
@@ -135,6 +143,41 @@ function projectionContentChanged(prev: EditorProjection, next: EditorProjection
 const EMPTY_QUEUE: InboxState["next-turn"] = [];
 const MAX_SUBMITTED_ANNOTATION_ANCHORS = 32;
 
+/** One recallable prompt; a run of consecutive identical prompts folds into one, spanning `oldest`..`newest`. */
+interface LoadedPrompt {
+  readonly text: string;
+  readonly newest: SessionSeq;
+  oldest: SessionSeq;
+}
+
+/**
+ * The recallable human prompts of a loaded event window, newest first:
+ * their joined text blocks, skipping prompts without text and folding
+ * consecutive repeats.
+ * @param entries - the loaded window, oldest first.
+ * @returns prompts newest first.
+ */
+function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readonly LoadedPrompt[] {
+  const prompts: LoadedPrompt[] = [];
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (
+      entry?.type !== "event" ||
+      entry.event.type !== "user/message" ||
+      entry.event.data.source.kind !== "user"
+    )
+      continue;
+    const text = entry.event.data.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("");
+    if (text.trim() === "") continue;
+    const last = prompts.at(-1);
+    if (last?.text === text) last.oldest = entry.event.seq;
+    else prompts.push({ text, newest: entry.event.seq, oldest: entry.event.seq });
+  }
+  return prompts;
+}
+
 /** Coalesce synchronous localStorage draft writes during continuous typing. */
 export const DRAFT_PERSIST_DEBOUNCE_MS = 180;
 
@@ -169,6 +212,14 @@ export class SessionInputShell implements SessionInput {
   get isDisposed(): boolean {
     return this.disposed;
   }
+  /**
+   * Draft generation: advances when the draft is sent, replaced, or released,
+   * so an async insertion started against an earlier draft can tell it is stale.
+   */
+  get draftGeneration(): number {
+    return this.generation;
+  }
+  private generation = 0;
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
     captureInsertion: (placement) => {
@@ -272,6 +323,17 @@ export class SessionInputShell implements SessionInput {
   private readonly failedDetached = new Map<number, DetachedDraft>();
   /** Revision of the last automatic failure restoration. */
   private failedRestoreRev: number | undefined;
+  /** Prompt-recall cursor bound to the revision of the recalled draft. */
+  private recallPosition: { readonly seq: SessionSeq; readonly rev: number } | undefined;
+  /** Cached recallable prompts keyed to the last inspected event window snapshot. */
+  private cachedRecallPrompts:
+    | {
+        readonly snapshot: SessionEventWindow;
+        readonly revision: number;
+        readonly entries: readonly SessionEventLikeEntry[];
+        readonly prompts: readonly LoadedPrompt[];
+      }
+    | undefined;
   /** New user input stays ahead of failed sends even when failures arrive out of order. */
   private failedRestorePrefix:
     Pick<DetachedDraft, "draft" | "occurrences" | "responseAnnotations"> | undefined;
@@ -368,6 +430,7 @@ export class SessionInputShell implements SessionInput {
    * @param text - plain text or the complete semantic document.
    */
   setDraft(text: DraftInput): void {
+    this.generation += 1;
     const draft = resolveDraftInput(text);
     if (draft.references.length === 0) this.draftEditor.setDraft(draft.text);
     else this.draftEditor.restoreDraft(draft.text, draft.references);
@@ -933,6 +996,57 @@ export class SessionInputShell implements SessionInput {
     // update listener re-tracks at the settled caret on its own.
   }
 
+  private recallPrompts(): readonly LoadedPrompt[] {
+    const snapshot = this.deps.events?.getSnapshot();
+    if (snapshot === undefined) return [];
+    const cached = this.cachedRecallPrompts;
+    if (cached !== undefined && cached.snapshot === snapshot) return cached.prompts;
+    const entries = snapshot.entries;
+    if (cached !== undefined && cached.revision === snapshot.revision && cached.entries === entries)
+      return cached.prompts;
+    const prompts = loadedPrompts(entries);
+    this.cachedRecallPrompts = { snapshot, revision: snapshot.revision, entries, prompts };
+    return prompts;
+  }
+
+  /**
+   * Step through the human prompts in the loaded Session history as plain
+   * text. Browsing starts from an empty draft and continues only while the
+   * draft is the unedited prompt it last showed. Inside an editor update (a
+   * key command), the replacement runs in a microtask after that update.
+   * @param direction - history direction.
+   * @returns whether an adjacent prompt exists and the replacement is scheduled.
+   */
+  recallHistory(direction: "older" | "newer"): boolean {
+    const phase = this.core.state.phase;
+    if (this.disposed || (phase !== "plain" && phase !== "claimed")) return false;
+    const position = this.recallPosition?.rev === this.rev ? this.recallPosition : undefined;
+    if (position === undefined) {
+      // Browsing starts only on ArrowUp ("older") from an empty draft.
+      if (direction !== "older" || this.projection.clipboardText !== "") return false;
+    }
+    const prompts = this.recallPrompts();
+    // -1 is the empty draft before the newest prompt.
+    let index = -1;
+    if (position !== undefined) {
+      index = prompts.findIndex(
+        (prompt) => prompt.oldest <= position.seq && position.seq <= prompt.newest,
+      );
+      if (index < 0) return false;
+    }
+    index += direction === "older" ? 1 : -1;
+    if (index < -1 || index >= prompts.length) return false;
+    const target = index < 0 ? undefined : prompts[index];
+    this.draftEditor.afterUpdate(() => {
+      if (this.disposed) return;
+      // An undoable edit: undo returns to the draft shown before the step.
+      this.draftEditor.setDraft(target?.text ?? "", true);
+      this.recallPosition =
+        target === undefined ? undefined : { seq: target.newest, rev: this.rev };
+    });
+    return true;
+  }
+
   /** Dismiss the popupSelect shell (any interaction outside the box). */
   dismissPopup(): void {
     this.deps.popup?.()?.dismiss();
@@ -1071,6 +1185,7 @@ export class SessionInputShell implements SessionInput {
    * @returns attachment ids the scope disposer must release.
    */
   dispose(): readonly DraftAttachmentId[] {
+    this.generation += 1;
     if (this.disposed) return [];
     this.flushDraftPersistence();
     this.persistDraft = undefined;
@@ -1089,6 +1204,7 @@ export class SessionInputShell implements SessionInput {
     this.detachedDrafts.clear();
     this.failedDetached.clear();
     this.failedRestorePrefix = undefined;
+    this.cachedRecallPrompts = undefined;
     this.hoveredResponseAnnotationId = undefined;
     this.submittedAnnotationAnchors.clear();
     this.attachmentFlights.clear();
@@ -1201,6 +1317,7 @@ export class SessionInputShell implements SessionInput {
    * undo history so sent content cannot resurrect.
    */
   private commitDraft(retainSuffixOf: string | null): void {
+    this.generation += 1;
     this.draftEditor.clearCommittedDraft((clip) => {
       if (retainSuffixOf !== null && clip !== retainSuffixOf && clip.startsWith(retainSuffixOf)) {
         return retainSuffixOf.length;

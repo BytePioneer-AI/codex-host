@@ -388,6 +388,8 @@ export const MAX_HIGHLIGHT_LINES = 1_500;
 export const HIGHLIGHT_HTML_CACHE_MAX_ENTRIES = 240;
 /** Approximate UTF-16 byte budget for HTML strings cached by {@link highlightToHtml}. */
 export const HIGHLIGHT_HTML_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+/** Maximum cached entries kept by {@link highlightLines}. */
+export const HIGHLIGHT_LINES_CACHE_MAX_ENTRIES = 200;
 
 /** Return true when `code` exceeds the safe tokenization character or line budget. */
 function exceedsHighlightBudget(code: string): boolean {
@@ -462,10 +464,22 @@ export class HighlightHtmlCache {
 }
 
 const htmlCache = new HighlightHtmlCache();
+const linesCache = new Map<string, HighlightSpan[][]>();
 
-/** Clear the module-wide {@link highlightToHtml} LRU cache (primarily for tests). */
+/** Clear the module-wide {@link highlightToHtml} and {@link highlightLines} LRU caches (primarily for tests). */
 export function resetHighlightHtmlCache(): void {
   htmlCache.clear();
+  linesCache.clear();
+}
+
+/** Clear the module-wide {@link highlightLines} LRU cache. */
+export function resetHighlightLinesCache(): void {
+  linesCache.clear();
+}
+
+/** Report current entry count of the {@link highlightLines} LRU cache. */
+export function getHighlightLinesCacheStats(): { readonly entries: number } {
+  return { entries: linesCache.size };
 }
 
 /** Report current entry count and estimated byte size of the {@link highlightToHtml} cache. */
@@ -709,6 +723,13 @@ export function highlightLines(
   const resolved = grammarForHint(lang);
   if (resolved === undefined) return undefined;
   if (!ensureGrammar(resolved)) return undefined;
+  const cacheKey = `${resolved}\0${code}`;
+  const cached = linesCache.get(cacheKey);
+  if (cached !== undefined) {
+    linesCache.delete(cacheKey);
+    linesCache.set(cacheKey, cached);
+    return cached;
+  }
   const { tokens } = highlighter().codeToTokens(code, { lang: resolved, theme: "css-variables" });
   // shiki tokenizes `a\nb` into two lines; a trailing newline (`a\n`) adds a
   // third, empty line the caller's own line array does not carry. Drop that
@@ -718,7 +739,15 @@ export function highlightLines(
   const last = tokens[tokens.length - 1];
   const lines =
     tokens.length > 1 && last !== undefined && last.length === 0 ? tokens.slice(0, -1) : tokens;
-  return lines.map((line) =>
+  const highlighted = lines.map((line) =>
     line.map((token) => ({ text: token.content, style: { color: token.color } })),
   );
+  linesCache.set(cacheKey, highlighted);
+  while (linesCache.size > HIGHLIGHT_LINES_CACHE_MAX_ENTRIES) {
+    const oldest = linesCache.keys().next();
+    /* v8 ignore next */
+    if (oldest.done) break;
+    linesCache.delete(oldest.value);
+  }
+  return highlighted;
 }

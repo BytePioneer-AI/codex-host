@@ -315,9 +315,9 @@ export function AppFrame({
     previousViewport.current = viewport;
     if (previousToggle.current === trackToggle) return;
     previousToggle.current = trackToggle;
-    if (viewportChanged) return;
+    if (viewportChanged || phone) return;
     setAnimating((token) => token + 1);
-  }, [trackToggle, viewport]);
+  }, [trackToggle, viewport, phone]);
   useEffect(() => {
     if (animating === 0) return;
     const frame = frameRef.current;
@@ -372,13 +372,15 @@ export function AppFrame({
       ? 0
       : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
   const drawerWidth = Math.min(320, Math.round(viewport * 0.86));
+  const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
+  const effectiveSidebarWidth = phone ? drawerWidth - 12 : cols.sidebar;
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
-        collapsed: phone ? false : sidebarCollapsed,
-        width: phone ? drawerWidth - 12 : cols.sidebar,
+        collapsed: effectiveSidebarCollapsed,
+        width: effectiveSidebarWidth,
       }),
-    [renderSlot, sidebarCollapsed, cols.sidebar, phone, drawerWidth],
+    [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
   );
   // Close the phone drawer once the user opens a session from it.
   const currentSessionId = useSessions(
@@ -481,6 +483,7 @@ export function AppFrame({
             viewportWidth: viewport,
             bindSwipeNavigation,
             canShow: normal.rightbar > 0,
+            trackedCenterWidth: normal.center,
           })}
         </RightbarColumn>
       </>

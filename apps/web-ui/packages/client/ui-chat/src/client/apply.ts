@@ -337,6 +337,10 @@ export function apply(ctx: Context): void {
               {
                 peek: (attachment: ImageAttachmentRef) =>
                   ctx.uiConversation.peekImageUrl(sessionId, attachment),
+                dimensions: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.peekImageDimensions(sessionId, attachment),
+                loadOriginal: (attachment: ImageAttachmentRef) =>
+                  ctx.uiConversation.originalImageUrl(sessionId, attachment),
               },
             ),
             chatScroll: {
@@ -388,15 +392,34 @@ export function apply(ctx: Context): void {
                   return response.value;
                 }
               : undefined,
+            handoffGroupBindings: canHandoff
+              ? () =>
+                  chatHandoff.groupMemberships?.(sessionId) ?? {
+                    status: "ready",
+                    bindings: [],
+                  }
+              : undefined,
+            loadHandoffGroupBindings:
+              canHandoff && chatHandoff.loadGroupMemberships !== undefined
+                ? () => chatHandoff.loadGroupMemberships!(sessionId)
+                : undefined,
             handoff: canHandoff
-              ? async ({ atSeq, targetHarnessId, targetModel, targetThinkingOptionId }) => {
+              ? async ({
+                  atSeq,
+                  targetHarnessId,
+                  targetModel,
+                  targetThinkingOptionId,
+                  rebindGroupMembers,
+                }) => {
                   const result = await chatHandoff.handoff({
                     sessionId,
                     ...(atSeq === undefined ? {} : { atSeq }),
                     targetHarnessId,
                     ...(targetModel === undefined ? {} : { targetModel }),
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+                    ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
                   });
+                  chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;
                   if (ctx.sessions.list.getSnapshot().byId[targetId] === undefined) {
                     await ctx.sessions.loadSummary(targetId).catch(() => undefined);

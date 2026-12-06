@@ -1,13 +1,29 @@
 /** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
+  resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
 } from "@codexhost/shared-contracts";
+import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -17,11 +33,14 @@ import {
   IconChevronDownOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
+  IconPanelLeftOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
+  IconSparkleRegular,
   IconTrashOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
@@ -30,9 +49,36 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { deriveMemberRuntimeStatus, visibleRoomMembers } from "./derive.ts";
+import {
+  canAccessGroupSharedMemory,
+  canConfigureGroupLeaderMode,
+  canConfigureGroupSharedMemoryMaxBytes,
+  canToggleMemberSidebarVisibility,
+  deriveMemberRuntimeStatus,
+  getRoomMemoryMaxBytesCoordinator,
+  groupMemoryMaxBytesToKb,
+  isGroupMemberVisibleInSidebar,
+  parseGroupMaxAgentHopsInput,
+  parseGroupMemoryMaxKbInput,
+  visibleRoomMembers,
+  type MemoryMaxBytesQueueObserver,
+} from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import {
+  GroupMemberHandoffModal,
+  type GroupMemberHandoffSubmitInput,
+  type GroupMemberHandoffSubmitResult,
+} from "./GroupMemberHandoffModal.tsx";
+import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import {
+  applyPendingReplyPolicy,
+  createLatestPolicyQueue,
+  resolveReplyPolicySelectionId,
+  type LatestPolicyQueue,
+  type PendingReplyPolicy,
+  type ReplyPolicySelectionId,
+} from "./reply-target.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -42,23 +88,108 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly onOpenAddMember: () => void;
+  readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
+  readonly onHandoffMember?:
+    ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
+  readonly supportsMemberSidebarVisibility?: boolean | undefined;
+  readonly workspaceSidebarExpanded?: boolean | undefined;
+  readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
+  readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
-export function GroupChatHeader({
+function HandoffSwapIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M3 5.5h9.5m0 0L9.8 2.8m2.7 2.7L9.8 8.2M13 10.5H3.5m0 0 2.7-2.7m-2.7 2.7 2.7 2.7"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function EyeIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M1.5 8c1.1-3.05 3.68-4.75 6.5-4.75S13.4 4.95 14.5 8c-1.1 3.05-3.68 4.75-6.5 4.75S2.6 11.05 1.5 8Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8" cy="8" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function EyeOffIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.2 2.2L13.8 13.8M6.53 6.53a2.1 2.1 0 0 0 2.94 2.94M4.3 4.35C2.96 5.28 1.98 6.62 1.5 8c1.1 3.05 3.68 4.75 6.5 4.75 1.15 0 2.23-.28 3.2-.78M7.34 3.3c.22-.03.44-.05.66-.05 2.82 0 5.4 1.7 6.5 4.75-.38 1.05-1 2-1.82 2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export const GroupChatHeader = memo(function GroupChatHeader({
   room,
   sessionList,
   sessionStatuses,
   groupStore,
   onOpenAddMember,
+  loadModelCatalog,
+  onHandoffMember,
+  supportsMemberSidebarVisibility = false,
+  workspaceSidebarExpanded = false,
+  onToggleWorkspaceSidebar,
+  onOpenWorkspaceFiles,
   t,
 }: GroupChatHeaderProps): ReactNode {
+  const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
+  const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
+  const effectiveMemoryMaxKb = groupMemoryMaxBytesToKb(effectiveMemoryMaxBytes);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
   const [nameDraft, setNameDraft] = useState(room.title);
-  const [hopsDraft, setHopsDraft] = useState(String(room.maxAgentHops));
+  const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
+  const [hopsError, setHopsError] = useState<string | null>(null);
+  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
+  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(() =>
+    String(
+      groupMemoryMaxBytesToKb(
+        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
+      ),
+    ),
+  );
+  const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
+  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(() =>
+    memoryCoordinator.getPendingBytes(room.roomId),
+  );
+  const memoryMaxKbDirtyRef = useRef(false);
+  const effectiveMemoryMaxKbRef = useRef(effectiveMemoryMaxKb);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const hopsInputId = useId();
+  const hopsHintId = `${hopsInputId}-hint`;
+  const memoryMaxKbInputId = useId();
+  const memoryMaxKbHintId = `${memoryMaxKbInputId}-hint`;
   const [memberNamesOpen, setMemberNamesOpen] = useState(false);
   const [memberNameDrafts, setMemberNameDrafts] = useState<Record<string, string>>({});
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [memberNameError, setMemberNameError] = useState<string | null>(null);
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
@@ -69,7 +200,49 @@ export function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
+  const handoffOpSeqRef = useRef(0);
+  const activeHandoffOpRef = useRef<{
+    readonly id: number;
+    readonly roomId: string;
+    readonly memberId: string;
+  } | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
+  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const prevRoomIdRef = useRef(room.roomId);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
+  policyQueueRef.current ??= createLatestPolicyQueue({
+    onPendingChange: (next) => setPendingPolicy(next),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
+    },
+  });
+  const subscribeGroupStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
+  );
+  const getPendingLeaderId = useCallback(
+    () => groupStore.store.getSnapshot().pendingLeaderByRoom[room.roomId],
+    [groupStore, room.roomId],
+  );
+  const getRoomLeaderError = useCallback(
+    () => groupStore.store.getSnapshot().leaderErrorByRoom[room.roomId] ?? null,
+    [groupStore, room.roomId],
+  );
+  const pendingLeaderId = useSyncExternalStore(
+    subscribeGroupStore,
+    getPendingLeaderId,
+    getPendingLeaderId,
+  );
+  const roomLeaderError = useSyncExternalStore(
+    subscribeGroupStore,
+    getRoomLeaderError,
+    getRoomLeaderError,
+  );
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -77,16 +250,139 @@ export function GroupChatHeader({
 
   useEffect(() => {
     setNameDraft(room.title);
-    setHopsDraft(String(room.maxAgentHops));
-  }, [room.title, room.maxAgentHops]);
+    setHopsDraft(String(effectiveMaxAgentHops));
+    setHopsError(null);
+  }, [room.title, effectiveMaxAgentHops]);
 
   useEffect(() => {
+    effectiveMemoryMaxKbRef.current = effectiveMemoryMaxKb;
+  }, [effectiveMemoryMaxKb]);
+
+  useEffect(() => {
+    const observer: MemoryMaxBytesQueueObserver = {
+      onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
+      onRollback: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        memoryMaxKbDirtyRef.current = false;
+        setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
+        setMemoryMaxKbError(msg);
+        if (!settingsOpenRef.current) {
+          groupStore.showNotice(msg);
+        }
+      },
+    };
+    const activePending = memoryCoordinator.attach(room.roomId, observer);
+    setPendingMemoryMaxBytes(activePending);
+    memoryMaxKbDirtyRef.current = false;
+    setMemoryMaxKbDraft(
+      String(
+        activePending !== null
+          ? groupMemoryMaxBytesToKb(activePending)
+          : effectiveMemoryMaxKbRef.current,
+      ),
+    );
+    setMemoryMaxKbError(null);
+    return () => {
+      memoryCoordinator.detach(room.roomId, observer);
+    };
+  }, [groupStore, memoryCoordinator, room.roomId]);
+
+  useEffect(() => {
+    if (memoryCoordinator.getPendingBytes(room.roomId) !== null || memoryMaxKbDirtyRef.current) {
+      return;
+    }
+    setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
+  }, [
+    memoryCoordinator,
+    room.roomId,
+    effectiveMemoryMaxBytes,
+    effectiveMemoryMaxKb,
+    pendingMemoryMaxBytes,
+  ]);
+
+  useEffect(() => {
+    const roomChanged = prevRoomIdRef.current !== room.roomId;
+    prevRoomIdRef.current = room.roomId;
     setMemberNamesOpen(false);
     setMemberNameDrafts({});
+    setTogglingVisibilityIds(new Set());
     setMemberNameError(null);
+    policyQueueRef.current?.reset();
+    setHopsError(null);
+    if (roomChanged) setJumpHint(null);
+    setMemoryOpen(false);
+    setHandoffMemberSnapshot(null);
+    activeHandoffOpRef.current = null;
   }, [room.roomId]);
 
+  useEffect(() => {
+    if (roomLeaderError === null) return;
+    if (!groupStore.consumeRoomLeaderErrorNotice(room.roomId, roomLeaderError.seq)) return;
+    setJumpHint(
+      translateRef.current("settings.leaderMode.updateFailed", {
+        message: roomLeaderError.message,
+      }),
+    );
+  }, [groupStore, room.roomId, roomLeaderError]);
+
+  useEffect(
+    () => () => {
+      policyQueueRef.current?.reset();
+    },
+    [],
+  );
+
+  const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
+  const leaderModeSupported = canConfigureGroupLeaderMode(room);
+  const effectiveLeaderMemberId =
+    pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
+  const leaderError =
+    roomLeaderError !== null
+      ? t("settings.leaderMode.updateFailed", { message: roomLeaderError.message })
+      : null;
+
+  const selectLeader = (nextLeaderId: string | null): void => {
+    groupStore.selectRoomLeader(room.roomId, nextLeaderId);
+  };
+  const canOpenWorkspaceSidebar =
+    onToggleWorkspaceSidebar !== undefined &&
+    room.members.length > 0 &&
+    (room.remote === undefined || room.remote.filePreview === true);
+
   const members = visibleRoomMembers(room);
+  const effectiveLeaderMember =
+    effectiveLeaderMemberId !== undefined
+      ? members.find((member) => member.memberId === effectiveLeaderMemberId)
+      : undefined;
+  const displayRoom = useMemo(
+    () => applyPendingReplyPolicy(room, pendingPolicy),
+    [room, pendingPolicy],
+  );
+  const savedPolicyId = resolveReplyPolicySelectionId(room);
+  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
+  const defaultMemberId = displayRoom.unmentionedMemberId;
+  const leaderModeActive = leaderModeSupported && effectiveLeaderMemberId !== undefined;
+  const isDefaultSyncedWithLeader =
+    leaderModeActive &&
+    pendingPolicy === null &&
+    room.leaderSyncedDefaultMember === true &&
+    displayRoom.unmentionedPolicy === "none" &&
+    displayRoom.unmentionedMemberId === effectiveLeaderMemberId;
+  const allowMentionsLabel = t(
+    leaderModeActive ? "settings.allowAgentMentions.leader" : "settings.allowAgentMentions",
+  );
+  const allowMentionsDesc = t(
+    leaderModeActive
+      ? "settings.allowAgentMentions.leaderDesc"
+      : "settings.allowAgentMentions.desc",
+  );
+  const showRoomSection =
+    (sharedMemorySupported && sharedMemoryMaxBytesSupported) || members.length > 0;
+  const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
+    room,
+    supportsMemberSidebarVisibility,
+  );
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
@@ -107,7 +403,14 @@ export function GroupChatHeader({
 
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (memberNameDrafts[member.memberId] ?? member.displayName).trim();
-    if (!draft || draft === member.displayName || savingMemberId !== null) return;
+    if (
+      !draft ||
+      draft === member.displayName ||
+      savingMemberId !== null ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
     setSavingMemberId(member.memberId);
     setMemberNameError(null);
     try {
@@ -127,6 +430,34 @@ export function GroupChatHeader({
     }
   };
 
+  const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
+    if (
+      !memberSidebarVisibilitySupported ||
+      savingMemberId === member.memberId ||
+      togglingVisibilityIds.has(member.memberId)
+    ) {
+      return;
+    }
+    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
+    setMemberNameError(null);
+    try {
+      await groupStore.updateMember({
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: !isGroupMemberVisibleInSidebar(member),
+      });
+    } catch (err: unknown) {
+      setMemberNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingVisibilityIds((prev) => {
+        if (!prev.has(member.memberId)) return prev;
+        const next = new Set(prev);
+        next.delete(member.memberId);
+        return next;
+      });
+    }
+  };
+
   const saveRoomName = (): void => {
     const trimmed = nameDraft.trim();
     if (!trimmed || trimmed === room.title) return;
@@ -134,18 +465,56 @@ export function GroupChatHeader({
   };
 
   const commitHops = (): void => {
-    const parsed = Number.parseInt(hopsDraft, 10);
-    if (!Number.isFinite(parsed)) {
-      setHopsDraft(String(room.maxAgentHops));
+    const parsed = parseGroupMaxAgentHopsInput(hopsDraft);
+    if (parsed === null) {
+      setHopsDraft(String(effectiveMaxAgentHops));
+      setHopsError(null);
       return;
     }
-    const clamped = Math.max(1, Math.min(MAX_GROUP_AGENT_HOPS, parsed));
-    setHopsDraft(String(clamped));
-    if (clamped !== room.maxAgentHops) {
+    setHopsDraft(String(parsed));
+    setHopsError(null);
+    if (parsed !== effectiveMaxAgentHops) {
+      const targetRoomId = room.roomId;
+      const previousHops = effectiveMaxAgentHops;
       void groupStore
-        .updateRoom({ roomId: room.roomId, maxAgentHops: clamped })
-        .catch(() => undefined);
+        .updateRoom({ roomId: targetRoomId, maxAgentHops: parsed })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId) return;
+          setHopsDraft(String(previousHops));
+          setHopsError(err instanceof Error ? err.message : String(err));
+        });
     }
+  };
+
+  const commitMemoryMaxKb = (explicit = false): void => {
+    if (!sharedMemoryMaxBytesSupported) return;
+    const wasDirty = memoryMaxKbDirtyRef.current;
+    if (!wasDirty && !explicit) return;
+    const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
+    memoryMaxKbDirtyRef.current = false;
+    if (parsedKb === null) {
+      const fallbackBytes =
+        memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes;
+      setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
+      setMemoryMaxKbError(null);
+      return;
+    }
+    setMemoryMaxKbDraft(String(parsedKb));
+    setMemoryMaxKbError(null);
+    const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
+    const targetRoomId = room.roomId;
+    memoryCoordinator.submit(
+      targetRoomId,
+      nextBytes,
+      effectiveMemoryMaxBytes,
+      async (bytes) => {
+        await groupStore.updateRoom({ roomId: targetRoomId, memoryMaxBytes: bytes });
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        groupStore.showNotice(msg);
+      },
+    );
   };
 
   const startEditMember = (member: GroupMember): void => {
@@ -190,6 +559,64 @@ export function GroupChatHeader({
     }
   };
 
+  const canHandoffMember =
+    room.remote === undefined && loadModelCatalog !== undefined && onHandoffMember !== undefined;
+
+  const handoffMember = useMemo(
+    () =>
+      handoffMemberSnapshot === null
+        ? null
+        : (members.find((candidate) => candidate.memberId === handoffMemberSnapshot.memberId) ??
+          handoffMemberSnapshot),
+    [handoffMemberSnapshot, members],
+  );
+
+  const otherHandoffGroupTargets = useMemo(() => {
+    if (handoffMember === null) return undefined;
+    const others = groupStore
+      .findMembersByThreadId(handoffMember.threadId)
+      .filter((entry) => entry.roomId !== room.roomId)
+      .map((entry) => `${entry.roomTitle} · @${entry.displayName}`);
+    return others.length > 0 ? others : undefined;
+  }, [groupStore, handoffMember, room.roomId]);
+
+  const closeHandoffModalFor = (targetRoomId: string, targetMemberId: string): void => {
+    if (activeRoomIdRef.current !== targetRoomId) return;
+    setHandoffMemberSnapshot((prev) => (prev?.memberId === targetMemberId ? null : prev));
+    if (
+      activeHandoffOpRef.current?.roomId === targetRoomId &&
+      activeHandoffOpRef.current.memberId === targetMemberId
+    ) {
+      activeHandoffOpRef.current = null;
+    }
+  };
+
+  const handleSubmitMemberHandoff = async (
+    input: GroupMemberHandoffSubmitInput,
+  ): Promise<GroupMemberHandoffSubmitResult> => {
+    if (onHandoffMember === undefined) {
+      throw new Error("Member handoff is unavailable.");
+    }
+    const opId = ++handoffOpSeqRef.current;
+    activeHandoffOpRef.current = {
+      id: opId,
+      roomId: input.roomId,
+      memberId: input.member.memberId,
+    };
+    const result = await onHandoffMember(input);
+    const isStillCurrent =
+      activeRoomIdRef.current === input.roomId && activeHandoffOpRef.current?.id === opId;
+    if (result.rebound && isStillCurrent) {
+      setJumpHint(
+        translateRef.current("member.handoffSucceeded", {
+          name: input.member.displayName,
+          harness: input.targetHarnessLabel,
+        }),
+      );
+    }
+    return result;
+  };
+
   return (
     <header className={css.header} data-window-drag>
       <div className={css.headerRow1}>
@@ -209,12 +636,24 @@ export function GroupChatHeader({
                 <span className={css.remoteHostPillName}>{room.remote.displayName}</span>
               </span>
             )}
-            <span
-              className={css.workspacePill}
-              title={t("header.workspace", { name: room.defaultCwd })}
-            >
-              {workspaceName}
-            </span>
+            {canOpenWorkspaceSidebar && onOpenWorkspaceFiles !== undefined ? (
+              <Tooltip label={t("header.workspace", { name: room.defaultCwd })} side="bottom">
+                <button
+                  type="button"
+                  className={clsx(css.workspacePill, css.workspacePillBtn)}
+                  onClick={onOpenWorkspaceFiles}
+                >
+                  {workspaceName}
+                </button>
+              </Tooltip>
+            ) : (
+              <span
+                className={css.workspacePill}
+                title={t("header.workspace", { name: room.defaultCwd })}
+              >
+                {workspaceName}
+              </span>
+            )}
             {room.relayPaused && (
               <Tooltip label={t("header.resumeRelay")} side="bottom">
                 <button
@@ -234,6 +673,30 @@ export function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
+          {sharedMemorySupported && (
+            <Tooltip
+              label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
+              side="bottom"
+            >
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  room.memoryVersion > 0 && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t("header.memory")}
+                data-group-memory-btn
+                onClick={() => setMemoryOpen(true)}
+              >
+                <IconSparkleRegular size={13} />
+                <span className={css.actionBtnLabel}>{t("header.memory")}</span>
+                {room.memoryVersion > 0 && (
+                  <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
+                )}
+              </button>
+            </Tooltip>
+          )}
+
           {room.remote === undefined && (
             <Tooltip label={t("header.addMember")} side="bottom">
               <button
@@ -251,14 +714,25 @@ export function GroupChatHeader({
           <Menu
             open={settingsOpen}
             onClose={() => {
+              settingsOpenRef.current = false;
               setSettingsOpen(false);
               setMemberNamesOpen(false);
               setMemberNameError(null);
+              setHopsError(null);
+              memoryMaxKbDirtyRef.current = false;
+              setMemoryMaxKbDraft(
+                String(
+                  groupMemoryMaxBytesToKb(
+                    memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes,
+                  ),
+                ),
+              );
+              setMemoryMaxKbError(null);
             }}
             align="end"
             portal
             anchor={
-              <Tooltip label={t("header.settings")} side="bottom">
+              <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
                   type="button"
                   className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
@@ -303,156 +777,385 @@ export function GroupChatHeader({
                 </div>
               </div>
 
-              <div className={css.settingsField}>
-                <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                <SelectField<GroupUnmentionedPolicy>
-                  size="sm"
-                  portal={false}
-                  ariaLabel={t("settings.unmentioned")}
-                  value={room.unmentionedPolicy}
-                  options={[
-                    { value: "none", label: t("settings.unmentioned.none") },
-                    { value: "last_speaker", label: t("settings.unmentioned.last_speaker") },
-                    { value: "all", label: t("settings.unmentioned.all") },
-                  ]}
-                  onChange={(next) => {
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, unmentionedPolicy: next })
-                      .catch(() => undefined);
-                  }}
-                />
-              </div>
+              <div className={css.settingsDivider} />
 
-              <div className={css.settingsSwitchRow}>
-                <span className={css.settingsLabel}>{t("settings.allowAgentMentions")}</span>
-                <Switch
-                  checked={room.allowAgentMentions}
-                  label={t("settings.allowAgentMentions")}
-                  onChange={(next) => {
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
-                      .catch(() => undefined);
-                  }}
-                />
-              </div>
+              <div className={css.settingsSection}>
+                <div className={css.settingsSectionTitle}>{t("settings.section.routing")}</div>
 
-              <div className={css.settingsHopsRow}>
-                <span className={css.settingsLabel}>{t("settings.maxAgentHops")}</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={MAX_GROUP_AGENT_HOPS}
-                  className={css.hopsInput}
-                  value={hopsDraft}
-                  onChange={(e) => setHopsDraft(e.target.value)}
-                  onCompositionStart={settingsIme.onCompositionStart}
-                  onCompositionEnd={settingsIme.onCompositionEnd}
-                  onBlur={() => {
-                    settingsIme.onBlur();
-                    commitHops();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                      e.preventDefault();
-                      commitHops();
-                    }
-                  }}
-                />
-              </div>
-
-              {members.length > 0 && (
-                <div className={css.settingsMembersSection}>
-                  <button
-                    type="button"
-                    className={css.settingsMembersToggle}
-                    aria-expanded={memberNamesOpen}
-                    onClick={() => {
-                      setMemberNamesOpen((v) => !v);
-                      setMemberNameError(null);
-                    }}
-                  >
-                    <span className={css.settingsLabel}>
-                      {t("settings.memberNames", { count: String(members.length) })}
-                    </span>
-                    <IconChevronDownOutlineRegular
-                      size={12}
-                      className={clsx(
-                        css.settingsMembersChevron,
-                        memberNamesOpen && css.settingsMembersChevronOpen,
-                      )}
+                {leaderModeSupported && members.length > 0 && (
+                  <div className={css.settingsField}>
+                    <span className={css.settingsLabel}>{t("settings.leaderMode")}</span>
+                    <SelectField<string>
+                      size="sm"
+                      portal={false}
+                      ariaLabel={t("settings.leaderMode")}
+                      value={effectiveLeaderMemberId ?? ""}
+                      options={[
+                        { value: "", label: t("settings.leaderMode.off") },
+                        ...members
+                          .filter(
+                            (member) =>
+                              member.status === "active" ||
+                              member.memberId === effectiveLeaderMemberId,
+                          )
+                          .map((member) => ({
+                            value: member.memberId,
+                            label: t(
+                              member.status === "muted"
+                                ? "settings.leaderMode.memberMuted"
+                                : "settings.leaderMode.member",
+                              { name: member.displayName },
+                            ),
+                          })),
+                      ]}
+                      onChange={(nextLeaderId) => {
+                        selectLeader(nextLeaderId === "" ? null : nextLeaderId);
+                      }}
                     />
-                  </button>
-                  {memberNamesOpen && (
-                    <div className={css.settingsMembersList}>
-                      {members.map((member) => {
-                        const draft = memberNameDrafts[member.memberId] ?? member.displayName;
-                        const trimmed = draft.trim();
-                        const dirty = trimmed.length > 0 && trimmed !== member.displayName;
-                        const busy = savingMemberId === member.memberId;
-                        return (
-                          <div key={member.memberId} className={css.settingsMemberRow}>
-                            <MemberAvatar member={member} size={18} />
-                            <input
-                              type="text"
-                              className={css.settingsMemberInput}
-                              aria-label={t("member.displayNameLabel")}
-                              placeholder={t("member.displayNamePlaceholder")}
-                              value={draft}
-                              disabled={busy}
-                              onChange={(e) => {
-                                setMemberNameDrafts((prev) => ({
-                                  ...prev,
-                                  [member.memberId]: e.target.value,
-                                }));
-                                setMemberNameError(null);
-                              }}
-                              onCompositionStart={settingsIme.onCompositionStart}
-                              onCompositionEnd={settingsIme.onCompositionEnd}
-                              onBlur={settingsIme.onBlur}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !settingsIme.isComposing(e) && dirty) {
-                                  e.preventDefault();
-                                  void saveInlineMemberName(member);
-                                }
-                              }}
-                            />
-                            {dirty && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={busy}
-                                onClick={() => void saveInlineMemberName(member)}
-                              >
-                                {t("save")}
-                              </Button>
-                            )}
-                            <Tooltip label={t("member.remove")} side="left">
-                              <button
-                                type="button"
-                                className={css.settingsMemberRemoveBtn}
-                                aria-label={t("member.remove")}
-                                disabled={busy}
-                                onClick={() => {
-                                  setSettingsOpen(false);
-                                  setMemberNamesOpen(false);
-                                  setRemoveError(null);
-                                  setRemovingMember(member);
-                                }}
-                              >
-                                <IconTrashOutlineRegular size={13} />
-                              </button>
-                            </Tooltip>
-                          </div>
-                        );
-                      })}
-                      {memberNameError !== null && (
-                        <div className={css.settingsMemberError} role="alert">
-                          {memberNameError}
-                        </div>
+                    <div className={css.settingsHint}>
+                      {t(
+                        leaderModeActive
+                          ? "settings.leaderMode.hint"
+                          : "settings.leaderMode.offHint",
                       )}
+                    </div>
+                    {effectiveLeaderMember?.status === "muted" && (
+                      <div
+                        className={css.settingsCautionNote}
+                        role="note"
+                        data-group-leader-muted-note=""
+                      >
+                        <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                        <span>{t("settings.leaderMode.mutedCaution")}</span>
+                      </div>
+                    )}
+                    {leaderError !== null && (
+                      <div
+                        className={css.settingsMemberError}
+                        role="alert"
+                        data-group-leader-error=""
+                      >
+                        {leaderError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className={css.settingsField}>
+                  <div className={css.settingsLabelRow}>
+                    <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
+                    {isDefaultSyncedWithLeader && (
+                      <span className={css.settingsSyncBadge} data-group-default-follows-leader="">
+                        {t("settings.unmentioned.followsLeader")}
+                      </span>
+                    )}
+                  </div>
+                  <SelectField<ReplyPolicySelectionId>
+                    size="sm"
+                    portal={false}
+                    ariaLabel={t("settings.unmentioned")}
+                    value={selectedPolicyId}
+                    options={[
+                      { value: "policy:none", label: t("settings.unmentioned.none") },
+                      {
+                        value: "policy:last_speaker",
+                        label: t("settings.unmentioned.last_speaker"),
+                      },
+                      { value: "policy:all", label: t("settings.unmentioned.all") },
+                      ...members
+                        .filter(
+                          (member) =>
+                            member.status === "active" || member.memberId === defaultMemberId,
+                        )
+                        .map((member) => ({
+                          value: `member:${member.memberId}` as const,
+                          label: t(
+                            member.status === "muted"
+                              ? "settings.unmentioned.memberMuted"
+                              : "settings.unmentioned.member",
+                            { name: member.displayName },
+                          ),
+                        })),
+                    ]}
+                    onChange={(next) => {
+                      policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                        await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                      });
+                    }}
+                  />
+                  {isDefaultSyncedWithLeader && (
+                    <div className={css.settingsHint}>
+                      {t("settings.unmentioned.followsLeaderHint")}
                     </div>
                   )}
                 </div>
+
+                <div className={css.settingsRelayGroup}>
+                  <div className={css.settingsSwitchRow}>
+                    <div className={css.settingsSwitchCopy}>
+                      <span className={css.settingsLabel}>{allowMentionsLabel}</span>
+                      <div className={css.settingsHint}>{allowMentionsDesc}</div>
+                    </div>
+                    <Switch
+                      checked={room.allowAgentMentions}
+                      label={allowMentionsLabel}
+                      onChange={(next) => {
+                        void groupStore
+                          .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
+                          .catch(() => undefined);
+                      }}
+                    />
+                  </div>
+
+                  {leaderModeActive && !room.allowAgentMentions && (
+                    <div
+                      className={css.settingsCautionNote}
+                      role="note"
+                      data-group-leader-relay-off-note=""
+                    >
+                      <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
+                      <span>{t("settings.allowAgentMentions.leaderOffCaution")}</span>
+                    </div>
+                  )}
+
+                  {room.allowAgentMentions && (
+                    <div className={css.settingsSubField}>
+                      <div className={css.settingsHopsRow}>
+                        <div>
+                          <label className={css.settingsLabel} htmlFor={hopsInputId}>
+                            {t("settings.maxAgentHops")}
+                          </label>
+                          <div className={css.settingsHint} id={hopsHintId}>
+                            {t("settings.maxAgentHops.hint")}
+                          </div>
+                        </div>
+                        <input
+                          id={hopsInputId}
+                          aria-describedby={hopsHintId}
+                          type="number"
+                          min={0}
+                          max={MAX_GROUP_AGENT_HOPS}
+                          className={css.hopsInput}
+                          value={hopsDraft}
+                          onChange={(e) => {
+                            setHopsDraft(e.target.value);
+                            setHopsError(null);
+                          }}
+                          onCompositionStart={settingsIme.onCompositionStart}
+                          onCompositionEnd={settingsIme.onCompositionEnd}
+                          onBlur={() => {
+                            settingsIme.onBlur();
+                            commitHops();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                              e.preventDefault();
+                              commitHops();
+                            }
+                          }}
+                        />
+                      </div>
+                      {hopsError !== null && (
+                        <div className={css.settingsMemberError} role="alert">
+                          {hopsError}
+                        </div>
+                      )}
+                      {effectiveMaxAgentHops === 0 ? (
+                        <div className={css.settingsCautionNote} role="note">
+                          <IconWarningOutlineRegular
+                            size={13}
+                            className={css.settingsCautionIcon}
+                          />
+                          <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {showRoomSection && (
+                <>
+                  <div className={css.settingsDivider} />
+
+                  <div className={css.settingsSection}>
+                    <div className={css.settingsSectionTitle}>{t("settings.section.room")}</div>
+
+                    {sharedMemorySupported && sharedMemoryMaxBytesSupported && (
+                      <>
+                        <div className={css.settingsHopsRow}>
+                          <div>
+                            <label className={css.settingsLabel} htmlFor={memoryMaxKbInputId}>
+                              {t("settings.memoryMaxKb")}
+                            </label>
+                            <div className={css.settingsHint} id={memoryMaxKbHintId}>
+                              {t("settings.memoryMaxKb.hint")}
+                            </div>
+                          </div>
+                          <input
+                            id={memoryMaxKbInputId}
+                            aria-describedby={memoryMaxKbHintId}
+                            type="number"
+                            min={GROUP_MEMORY_MIN_KB}
+                            max={GROUP_MEMORY_MAX_KB}
+                            step={1}
+                            className={css.hopsInput}
+                            value={memoryMaxKbDraft}
+                            onChange={(e) => {
+                              memoryMaxKbDirtyRef.current = true;
+                              memoryCoordinator.markEdited(room.roomId);
+                              setMemoryMaxKbDraft(e.target.value);
+                              setMemoryMaxKbError(null);
+                            }}
+                            onCompositionStart={settingsIme.onCompositionStart}
+                            onCompositionEnd={settingsIme.onCompositionEnd}
+                            onBlur={() => {
+                              settingsIme.onBlur();
+                              commitMemoryMaxKb(false);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !settingsIme.isComposing(e)) {
+                                e.preventDefault();
+                                commitMemoryMaxKb(true);
+                              }
+                            }}
+                          />
+                        </div>
+                        {memoryMaxKbError !== null && (
+                          <div className={css.settingsMemberError} role="alert">
+                            {memoryMaxKbError}
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {members.length > 0 && (
+                      <div className={css.settingsMembersSection}>
+                        <button
+                          type="button"
+                          className={css.settingsMembersToggle}
+                          aria-expanded={memberNamesOpen}
+                          onClick={() => {
+                            setMemberNamesOpen((v) => !v);
+                            setMemberNameError(null);
+                          }}
+                        >
+                          <span className={css.settingsLabel}>
+                            {t("settings.memberNames", { count: String(members.length) })}
+                          </span>
+                          <IconChevronDownOutlineRegular
+                            size={12}
+                            className={clsx(
+                              css.settingsMembersChevron,
+                              memberNamesOpen && css.settingsMembersChevronOpen,
+                            )}
+                          />
+                        </button>
+                        {memberNamesOpen && (
+                          <div className={css.settingsMembersList}>
+                            {members.map((member) => {
+                              const draft = memberNameDrafts[member.memberId] ?? member.displayName;
+                              const trimmed = draft.trim();
+                              const dirty = trimmed.length > 0 && trimmed !== member.displayName;
+                              const rowBusy =
+                                savingMemberId === member.memberId ||
+                                togglingVisibilityIds.has(member.memberId);
+                              const visibleInSidebar = isGroupMemberVisibleInSidebar(member);
+                              const visibilityLabel = t(
+                                visibleInSidebar
+                                  ? "member.sidebarVisibleTooltip"
+                                  : "member.sidebarHiddenTooltip",
+                              );
+                              return (
+                                <div key={member.memberId} className={css.settingsMemberRow}>
+                                  <MemberAvatar member={member} size={18} />
+                                  <input
+                                    type="text"
+                                    className={css.settingsMemberInput}
+                                    aria-label={t("member.displayNameLabel")}
+                                    placeholder={t("member.displayNamePlaceholder")}
+                                    value={draft}
+                                    disabled={rowBusy}
+                                    onChange={(e) => {
+                                      setMemberNameDrafts((prev) => ({
+                                        ...prev,
+                                        [member.memberId]: e.target.value,
+                                      }));
+                                      setMemberNameError(null);
+                                    }}
+                                    onCompositionStart={settingsIme.onCompositionStart}
+                                    onCompositionEnd={settingsIme.onCompositionEnd}
+                                    onBlur={settingsIme.onBlur}
+                                    onKeyDown={(e) => {
+                                      if (
+                                        e.key === "Enter" &&
+                                        !settingsIme.isComposing(e) &&
+                                        dirty
+                                      ) {
+                                        e.preventDefault();
+                                        void saveInlineMemberName(member);
+                                      }
+                                    }}
+                                  />
+                                  {dirty && (
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={rowBusy}
+                                      onClick={() => void saveInlineMemberName(member)}
+                                    >
+                                      {t("save")}
+                                    </Button>
+                                  )}
+                                  {memberSidebarVisibilitySupported && (
+                                    <Tooltip label={visibilityLabel} side="top" align="end" portal>
+                                      <button
+                                        type="button"
+                                        className={clsx(
+                                          css.settingsMemberVisibilityBtn,
+                                          visibleInSidebar &&
+                                            css.settingsMemberVisibilityBtnVisible,
+                                        )}
+                                        aria-label={visibilityLabel}
+                                        aria-pressed={visibleInSidebar}
+                                        data-member-sidebar-toggle={member.memberId}
+                                        disabled={rowBusy}
+                                        onClick={() => void toggleMemberSidebarVisibility(member)}
+                                      >
+                                        {visibleInSidebar ? <EyeIcon /> : <EyeOffIcon />}
+                                      </button>
+                                    </Tooltip>
+                                  )}
+                                  <Tooltip label={t("member.remove")} side="top" align="end" portal>
+                                    <button
+                                      type="button"
+                                      className={css.settingsMemberRemoveBtn}
+                                      aria-label={t("member.remove")}
+                                      disabled={rowBusy}
+                                      onClick={() => {
+                                        setSettingsOpen(false);
+                                        setMemberNamesOpen(false);
+                                        setRemoveError(null);
+                                        setRemovingMember(member);
+                                      }}
+                                    >
+                                      <IconTrashOutlineRegular size={13} />
+                                    </button>
+                                  </Tooltip>
+                                </div>
+                              );
+                            })}
+                            {memberNameError !== null && (
+                              <div className={css.settingsMemberError} role="alert">
+                                {memberNameError}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
               <div className={css.settingsDivider} />
@@ -491,6 +1194,37 @@ export function GroupChatHeader({
               </div>
             </div>
           </Menu>
+
+          {canOpenWorkspaceSidebar && (
+            <Tooltip
+              label={t(
+                workspaceSidebarExpanded
+                  ? "header.workspaceCloseTooltip"
+                  : "header.workspaceOpenTooltip",
+              )}
+              side="bottom"
+              align="end"
+            >
+              <button
+                type="button"
+                className={clsx(
+                  css.headerActionBtn,
+                  workspaceSidebarExpanded && css.headerMemoryActiveBtn,
+                )}
+                aria-label={t(
+                  workspaceSidebarExpanded
+                    ? "header.workspaceCloseTooltip"
+                    : "header.workspaceOpenTooltip",
+                )}
+                aria-pressed={workspaceSidebarExpanded}
+                data-group-workspace-btn
+                onClick={onToggleWorkspaceSidebar}
+              >
+                <IconPanelLeftOutlineRegular size={14} className={css.workspaceSidebarIcon} />
+                <span className={css.actionBtnLabel}>{t("header.workspaceButton")}</span>
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>
 
@@ -507,6 +1241,7 @@ export function GroupChatHeader({
           }[runtime.status];
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
+          const isLeader = effectiveLeaderMemberId === member.memberId;
 
           return (
             <div
@@ -533,6 +1268,11 @@ export function GroupChatHeader({
                 >
                   <MemberAvatar member={member} size={18} />
                   <span className={css.memberPillName}>{member.displayName}</span>
+                  {isLeader && (
+                    <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
+                      {t("member.leaderBadge")}
+                    </span>
+                  )}
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                 </button>
               </Tooltip>
@@ -567,6 +1307,28 @@ export function GroupChatHeader({
                 >
                   {t("member.openThread")}
                 </MenuItemButton>
+                {leaderModeSupported && (member.status === "active" || isLeader) && (
+                  <MenuItemButton
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      selectLeader(isLeader ? null : member.memberId);
+                    }}
+                  >
+                    {isLeader ? t("member.clearLeader") : t("member.setLeader")}
+                  </MenuItemButton>
+                )}
+                {canHandoffMember && (
+                  <MenuItemButton
+                    icon={<HandoffSwapIcon />}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      activeHandoffOpRef.current = null;
+                      setHandoffMemberSnapshot(member);
+                    }}
+                  >
+                    {t("member.handoff")}
+                  </MenuItemButton>
+                )}
                 <MenuItemButton
                   onSelect={() => {
                     setOpenMemberMenuId(null);
@@ -725,7 +1487,54 @@ export function GroupChatHeader({
         )}
       </Modal>
 
+      {sharedMemorySupported && (
+        <GroupMemoryModal
+          open={memoryOpen}
+          roomId={room.roomId}
+          roomMemoryVersion={room.memoryVersion}
+          roomMemoryMaxBytes={effectiveMemoryMaxBytes}
+          groupStore={groupStore}
+          onClose={() => setMemoryOpen(false)}
+          onNotify={setJumpHint}
+          t={t}
+        />
+      )}
+
+      {canHandoffMember && loadModelCatalog !== undefined && handoffMember !== null && (
+        <GroupMemberHandoffModal
+          key={`${room.roomId}:${handoffMember.memberId}`}
+          roomId={room.roomId}
+          member={handoffMember}
+          otherGroupTargets={otherHandoffGroupTargets}
+          loadModelCatalog={loadModelCatalog}
+          onSubmit={handleSubmitMemberHandoff}
+          onRetryRebind={async (targetSessionId, targetHarnessLabel) => {
+            const targetRoomId = room.roomId;
+            const targetMemberId = handoffMember.memberId;
+            const targetMemberName = handoffMember.displayName;
+            await groupStore.rebindMember({
+              roomId: targetRoomId,
+              memberId: targetMemberId,
+              threadId: targetSessionId,
+            });
+            if (activeRoomIdRef.current === targetRoomId) {
+              setJumpHint(
+                translateRef.current("member.handoffSucceeded", {
+                  name: targetMemberName,
+                  harness: targetHarnessLabel,
+                }),
+              );
+            }
+          }}
+          onOpenTargetSession={(targetSessionId) => {
+            groupStore.jumpToMemberThread(room.roomId, targetSessionId);
+          }}
+          onClose={() => closeHandoffModalFor(room.roomId, handoffMember.memberId)}
+          t={t}
+        />
+      )}
+
       {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>
   );
-}
+});

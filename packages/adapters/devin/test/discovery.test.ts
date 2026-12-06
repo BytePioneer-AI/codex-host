@@ -21,9 +21,9 @@ let root: string;
 let log: string;
 const adapters: DevinAdapter[] = [];
 const transports: DevinTransport[] = [];
-function adapter(scenario = "normal", timeoutMs = 2_000) {
+function adapter(scenario = "normal", timeoutMs = 2_000, environment: NodeJS.ProcessEnv = {}) {
   const value = new DevinAdapter({
-    environment: { DEVIN_DISCOVERY_SCENARIO: scenario, DEVIN_DISCOVERY_LOG: log },
+    environment: { DEVIN_DISCOVERY_SCENARIO: scenario, DEVIN_DISCOVERY_LOG: log, ...environment },
     timeoutMs,
   });
   adapters.push(value);
@@ -61,6 +61,18 @@ afterEach(async () => {
 });
 
 describe("Devin sessionless availability", () => {
+  it("authenticates the native browser method with an API key before listing Sessions", async () => {
+    const value = adapter("api-key", 2_000, { CODEXHOST_DEVIN_API_KEY: "synthetic-key" });
+    expect(await value.inspect({ cwd: root, purpose: "availability" })).toMatchObject({
+      status: "ready",
+    });
+    expect((await requests()).map(({ method }) => method)).toEqual([
+      "initialize",
+      "authenticate",
+      "session/list",
+    ]);
+  });
+
   it("checks status without creating/loading a Session or prompting, and caches by cwd", async () => {
     const value = adapter();
     const inspection = await value.inspect({ cwd: root, purpose: "availability" });

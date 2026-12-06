@@ -29,7 +29,7 @@ export type {
   RenderEntry,
 } from "./contract/groups.ts";
 export { ConversationController } from "./service.ts";
-export type { IConversation } from "./service.ts";
+export type { IConversation, SplitWorkspacePaneSummary, SplitWorkspaceSummary } from "./service.ts";
 export type {
   ConversationContextReader,
   ConversationLocation,
@@ -128,6 +128,7 @@ export type {
   ComposerBarInjected,
   ComposerBarOwnerProps,
   ComposerBarProps,
+  DroppedDirectories,
   ComposerChainProps,
   ConversationHeaderActionOwnerProps,
   ConversationHeaderCornerOwnerProps,
@@ -155,6 +156,7 @@ export type {
   MessageImageLoader,
   MessageImageSource,
   MessageImagesOwnerProps,
+  OriginalImageLease,
   RenderMessageImages,
   UseConversation,
   UseConversationViews,

@@ -41,6 +41,7 @@ import { assertNever } from "@deepseek-ai/dsh-util-values";
 import { TurnNavigator } from "./TurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import { mergeTurnRailItems } from "./turn-rail-items.ts";
+import { useTailFirstHydration } from "./tail-hydration.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
@@ -88,6 +89,19 @@ function remotePeerFileMediaUrl(
 function openFailureMessage(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : String(error);
   return message === "" ? fallback : message;
+}
+
+function parseAnnotatedNodeKey(answerKey: string | undefined): string | undefined {
+  if (answerKey === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(answerKey);
+    if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -164,6 +178,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.requestId}
         submission={item}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ) : (
@@ -171,6 +186,7 @@ const ChatNodeList = memo(function ChatNodeList({
         key={item.id}
         content={item.content}
         renderMessageImages={seatProps.renderMessageImages}
+        onOpenFile={seatProps.openFile}
         t={seatProps.t}
       />
     ),
@@ -224,6 +240,8 @@ export function ChatView({
   forkAt,
   openSession,
   handoff,
+  handoffGroupBindings,
+  loadHandoffGroupBindings,
   clearHandoffRequest,
   loadModelCatalog,
   loadTurnDiffs,
@@ -486,10 +504,22 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
+  const { visibleEntries, tailStartIndex, tailHydrating, flushTailHydration } =
+    useTailFirstHydration({
+      sessionId,
+      entries,
+      nodeStore,
+      chatScroll,
+      viewRequest,
+    });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
     historyReady: openState === "open",
     order,
+    renderedCount: visibleEntries.length,
+    tailStartIndex,
+    tailHydrating,
+    onFlushTailHydration: flushTailHydration,
     firstSeq,
     lastKey,
     running,
@@ -507,15 +537,45 @@ export function ChatView({
   const annotationToReveal = useInput((state) =>
     state.responseAnnotations.find((annotation) => annotation.id === viewRequest?.focus),
   );
+  const revealNodeKey =
+    viewRequest?.view === "chat"
+      ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
+      : undefined;
+  const [revealRetry, setRevealRetry] = useState(0);
+  const revealRetryRef = useRef<{ request: typeof viewRequest; attempts: number }>({
+    request: null,
+    attempts: 0,
+  });
   const { initialized, revealResponseAnnotation } = scroll;
   const handoffGateRef = useRef<HTMLDivElement>(null);
   const showHandoffDivider = !hasMore && handoffMeta != null;
   useNearViewport(handoffGateRef, showHandoffDivider);
   useLayoutEffect(() => {
     if (!initialized || viewRequest?.view !== "chat") return;
-    if (annotationToReveal !== undefined) revealResponseAnnotation(annotationToReveal);
+    if (annotationToReveal !== undefined) {
+      const landed = revealResponseAnnotation(annotationToReveal);
+      if (!landed && revealNodeKey !== undefined) {
+        if (revealRetryRef.current.request !== viewRequest) {
+          revealRetryRef.current = { request: viewRequest, attempts: 0 };
+        }
+        if (revealRetryRef.current.attempts < 2) {
+          revealRetryRef.current.attempts += 1;
+          setRevealRetry((count) => count + 1);
+          return;
+        }
+      }
+    }
+    revealRetryRef.current = { request: null, attempts: 0 };
     completeViewRequest();
-  }, [initialized, viewRequest, annotationToReveal, revealResponseAnnotation, completeViewRequest]);
+  }, [
+    initialized,
+    viewRequest,
+    annotationToReveal,
+    revealNodeKey,
+    revealRetry,
+    revealResponseAnnotation,
+    completeViewRequest,
+  ]);
 
   return (
     <div className={css.frame}>
@@ -578,9 +638,10 @@ export function ChatView({
               t={t}
             >
               <ChatNodeList
-                entries={entries}
+                entries={visibleEntries}
                 pendingInputs={pendingInputs}
                 lastInputTurn={lastInputTurn}
+                revealNodeKey={revealNodeKey}
                 nodeStore={nodeStore}
                 useChatGroup={useChatGroup}
                 useChatNode={useChatNode}
@@ -607,6 +668,7 @@ export function ChatView({
               <SentMessageRecovery
                 editing={messageEditing}
                 renderMessageImages={renderMessageImages}
+                onOpenFile={requestOpenFile}
                 t={t}
               />
             )}
@@ -664,6 +726,8 @@ export function ChatView({
           atSeq={activeHandoffTarget.atSeq}
           currentHarnessId={currentHarnessId}
           initialHarnessId={activeHandoffTarget.initialHarnessId}
+          groupBindingsState={handoffGroupBindings?.()}
+          loadGroupBindings={loadHandoffGroupBindings}
           loadModelCatalog={loadModelCatalog}
           onSubmit={handoff}
           onClose={closeHandoffModal}

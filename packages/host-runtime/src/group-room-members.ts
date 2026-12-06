@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import {
   groupRoomSchema,
   hostThreadIdSchema,
@@ -24,6 +25,7 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
 };
 export interface GroupMemberThreads {
+  environment?: NodeJS.ProcessEnv | undefined;
   getRole(slug: string): Promise<AgentRole | null>;
   getThread(threadId: HostThreadId): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
@@ -126,7 +128,16 @@ export async function planGroupMember(
       startWithDelegationWorktree(
         {
           cwd: room.defaultCwd,
-          ...(input.worktree ? { branch: `codexhost-group-${memberId}` } : {}),
+          environment: threads.environment,
+          ...(input.worktree
+            ? {
+                branch: `codexhost-group-${memberId}`,
+                autoInitGit: true,
+                ...(room.projectlessWorkspace
+                  ? { ceilingDirectory: path.dirname(room.defaultCwd) }
+                  : {}),
+              }
+            : {}),
         },
         (cwd) =>
           threads.createThread({
@@ -163,10 +174,12 @@ export async function planGroupMember(
     ...(snapshot ? { roleSlug: snapshot.slug, roleSnapshot: snapshot } : {}),
     status: "active",
     ...(input.kind !== "existing" && room.projectlessWorkspace ? { projectless: true } : {}),
+    showInSidebar: input.kind === "existing",
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,
     lastRosterVersion: 0,
+    lastMemoryVersion: 0,
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };

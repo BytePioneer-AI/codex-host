@@ -18,7 +18,7 @@ import { PeerEndpointError, peerEndpoint, resolveServerVersion } from "./peer-ma
 import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
-import { resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
@@ -100,7 +100,7 @@ import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
 import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions, remoteSessionId } from "./remote-sessions.ts";
-import { serveChClientGateway } from "./ch-client-gateway.ts";
+import { isLocalOwnerRequest, serveChClientGateway } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -118,6 +118,7 @@ import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
+import { WebGit } from "./web-git.ts";
 import {
   GROUP_ATTACHMENT_IMAGE_PATH,
   GROUP_ATTACHMENT_UPLOAD_PATH,
@@ -125,7 +126,9 @@ import {
   serveGroupAttachmentUpload,
 } from "./group-attachments-http.ts";
 import {
+  PEER_ROLE_AVATAR_PREFIX,
   serveCatalogRoleAvatar,
+  servePeerRoleAvatar,
   serveCustomRoleAvatar,
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
@@ -401,6 +404,7 @@ const dsh = await DshWebServices.open({
   workspaceRoot: resolve(values.workspace as string),
   threadWorkspace: (id) => sessions.terminalWorkspaceRoot(id),
   fileWorkspace: (id) => sessions.fileWorkspaceRoot(id),
+  ensureFileWorkspace: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   ...(RELEASE_WEB
     ? {
         ensureOfficeEngine: createOfficeEngine(
@@ -656,6 +660,13 @@ streams.setFallback((endpoint, args, sink) => {
 });
 preferences.register(rpc);
 new WebRoles(chHost, events).register(rpc);
+new WebGit(
+  {
+    fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
+    ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
+  },
+  { dataDir: data },
+).register(rpc);
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),
@@ -756,6 +767,26 @@ async function readBody(
   return Buffer.concat(chunks).toString("utf8");
 }
 
+const resolveLocalWorkspaceRoot = async (
+  response: ServerResponse,
+  sessionId: string,
+): Promise<string | undefined> => {
+  if (!sessionId) return undefined;
+  const cached = sessions.fileWorkspaceRoot(sessionId);
+  if (cached !== undefined) return cached;
+  const abort = new AbortController();
+  const abortOnClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", abortOnClose);
+  try {
+    await sessions.ensureLocalWorkspaceRoot(sessionId, abort.signal).catch(() => {});
+  } finally {
+    response.off("close", abortOnClose);
+  }
+  return sessions.fileWorkspaceRoot(sessionId);
+};
+
 const server = createWebServer((request, response) => {
   const url = request.url ?? "/";
   const pathname = url.split("?")[0] ?? "/";
@@ -782,7 +813,7 @@ const server = createWebServer((request, response) => {
           request,
           response,
           requestUrl,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           grant,
           remoteWorkspaceFiles,
         );
@@ -813,7 +844,7 @@ const server = createWebServer((request, response) => {
         request,
         response,
         new URL(url, "http://localhost"),
-        (id) => sessions.fileWorkspaceRoot(id),
+        (id) => resolveLocalWorkspaceRoot(response, id),
         undefined,
         remoteWorkspaceFiles,
       );
@@ -824,7 +855,7 @@ const server = createWebServer((request, response) => {
       (request.method === "GET" || request.method === "HEAD")
     ) {
       await serveWorkspaceMedia(request, response, new URL(url, "http://localhost"), (id) =>
-        sessions.fileWorkspaceRoot(id),
+        resolveLocalWorkspaceRoot(response, id),
       );
       return;
     }
@@ -878,8 +909,8 @@ const server = createWebServer((request, response) => {
         return;
       }
       const peerRoute = pathname.slice("/api/peer/v1/".length);
-      if (peerRoute === "peers") {
-        await servePeerPairing(request, response, peerManager);
+      if (peerRoute === "peers" || peerRoute === "peers/ssh-prepare") {
+        await servePeerPairing(request, response, peerManager, peerRoute, requestAuth.credential);
         return;
       }
       const sendPeerJson = async (status: number, value: unknown): Promise<void> => {
@@ -960,15 +991,21 @@ const server = createWebServer((request, response) => {
           rpc,
           await resolvePeerEpoch(),
           SERVER_VERSION,
-          [resolve(values.workspace as string)],
           {
             attachments: peerAttachmentsAvailable,
             workspaceFiles: peerWorkspaceFilesAvailable,
             officePreview: peerWorkspaceFilesAvailable,
             delegation: peerDelegationAvailable,
             peerPairing: peerPairingEnabled(),
+            extensionUpdateTracking: true,
+            groupMemberSidebarVisibility: true,
+            groupSharedMemory: true,
+            groupLeaderMode: true,
+            groupSharedMemoryMaxBytes: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
+            getShareOrigins: async () =>
+              collectPeerShareOrigins((await readNetworkAccess()).networkUrls).slice(0, 16),
           },
         );
         await sendPeerJson(200, result);
@@ -992,6 +1029,7 @@ const server = createWebServer((request, response) => {
       await serveChClientGateway(chHost, request, response, {
         authenticated: requestAuth !== undefined,
         safeMode: values["safe-mode"],
+        localOwner: isLocalOwnerRequest(request, trust, auth !== undefined, requestAuth),
       });
       return;
     }
@@ -1038,7 +1076,7 @@ const server = createWebServer((request, response) => {
         await issueWorkspaceDownloadTicket(
           response,
           body,
-          (id) => sessions.fileWorkspaceRoot(id),
+          (id) => resolveLocalWorkspaceRoot(response, id),
           downloadTickets,
           requestAuth?.credential,
           remoteWorkspaceFiles,
@@ -1071,6 +1109,7 @@ const server = createWebServer((request, response) => {
             listOk = ok;
           },
           rpcAbort.signal,
+          isLocalConnection(request),
         );
       } finally {
         response.off("close", abortRpc);
@@ -1138,6 +1177,10 @@ const server = createWebServer((request, response) => {
     }
     if (request.method === "GET" && pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
       serveGroupAttachmentImage(images, request, response);
+      return;
+    }
+    if (pathname.startsWith(PEER_ROLE_AVATAR_PREFIX)) {
+      await servePeerRoleAvatar(request, response, pathname, peerManager);
       return;
     }
     if (pathname.startsWith("/role-avatars/")) {

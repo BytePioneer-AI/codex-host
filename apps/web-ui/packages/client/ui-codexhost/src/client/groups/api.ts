@@ -11,9 +11,13 @@ import {
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   type GroupAttachment,
   type GroupsAddMemberParams,
@@ -30,17 +34,26 @@ import {
   type GroupsListResult,
   type GroupsPostMessageParams,
   type GroupsPostMessageResult,
+  type GroupsReadMemoryParams,
+  type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
   type GroupsReadMessagesResult,
+  type GroupsRebindMemberParams,
+  type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
+  type GroupsStopParams,
+  type GroupsStopResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemberResult,
+  type GroupsUpdateMemoryParams,
+  type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
   type GroupsUpdateResult,
 } from "@codexhost/shared-contracts";
 
 const METHOD_PREFIX = "codexhost/groups/";
+export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export type GroupRpcTransport = <TResult>(
   method: string,
@@ -75,32 +88,66 @@ export class GroupRequestError extends Error {
   }
 }
 
-async function groupCall<TResult>(method: string, args: Record<string, unknown>): Promise<TResult> {
+interface GroupCallOptions {
+  readonly timeoutMs?: number;
+}
+
+const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
+
+async function groupCall<TResult>(
+  method: string,
+  args: Record<string, unknown>,
+  options?: GroupCallOptions,
+): Promise<TResult> {
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
   const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
-  const response = await fetch(`api/codexhost/groups/${subpath}`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      type: "client-request",
-      rpcId: randomUUID(),
-      method,
-      payload: { args },
-    }),
-  });
-  if (!response.ok) {
-    throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+  const timeoutMs = options?.timeoutMs;
+  const controller =
+    timeoutMs !== undefined && typeof AbortController === "function"
+      ? new AbortController()
+      : undefined;
+  let timedOut = false;
+  const timer =
+    controller === undefined || timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+  try {
+    const response = await fetch(`api/codexhost/groups/${subpath}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      ...(controller === undefined ? {} : { signal: controller.signal }),
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method,
+        payload: { args },
+      }),
+    });
+    if (!response.ok) {
+      throw new GroupRequestError(`HTTP ${String(response.status)}`, "http");
+    }
+    const envelope = (await response.json()) as {
+      result:
+        { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
+    };
+    if (!envelope.result.ok) {
+      throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
+    }
+    return envelope.result.value;
+  } catch (error: unknown) {
+    if (timedOut) {
+      throw new GroupRequestError("Group Chat request timed out.", "timeout");
+    }
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  const envelope = (await response.json()) as {
-    result: { ok: true; value: TResult } | { ok: false; error: { message: string; code: string } };
-  };
-  if (!envelope.result.ok) {
-    throw new GroupRequestError(envelope.result.error.message, envelope.result.error.code);
-  }
-  return envelope.result.value;
 }
 
 const UPLOAD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -217,16 +264,19 @@ export async function uploadGroupAttachment(
 
 export const groupsApi = {
   list(params: GroupsListParams = {}): Promise<GroupsListResult> {
-    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params);
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, READ_CALL_OPTIONS);
   },
   get(params: GroupsGetParams): Promise<GroupsGetResult> {
-    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params);
+    return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params, READ_CALL_OPTIONS);
   },
   create(params: GroupsCreateParams): Promise<GroupsCreateResult> {
     return groupCall<GroupsCreateResult>(GROUPS_CREATE_METHOD, params);
   },
   update(params: GroupsUpdateParams): Promise<GroupsUpdateResult> {
     return groupCall<GroupsUpdateResult>(GROUPS_UPDATE_METHOD, params);
+  },
+  stop(params: GroupsStopParams): Promise<GroupsStopResult> {
+    return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
   },
   delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
     return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);
@@ -240,13 +290,26 @@ export const groupsApi = {
   removeMember(params: GroupsRemoveMemberParams): Promise<GroupsRemoveMemberResult> {
     return groupCall<GroupsRemoveMemberResult>(GROUPS_REMOVE_MEMBER_METHOD, params);
   },
+  rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
+    return groupCall<GroupsRebindMemberResult>(GROUPS_REBIND_MEMBER_METHOD, params);
+  },
   postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);
   },
   readMessages(params: GroupsReadMessagesParams): Promise<GroupsReadMessagesResult> {
-    return groupCall<GroupsReadMessagesResult>(GROUPS_READ_MESSAGES_METHOD, params);
+    return groupCall<GroupsReadMessagesResult>(
+      GROUPS_READ_MESSAGES_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
+  },
+  readMemory(params: GroupsReadMemoryParams): Promise<GroupsReadMemoryResult> {
+    return groupCall<GroupsReadMemoryResult>(GROUPS_READ_MEMORY_METHOD, params, READ_CALL_OPTIONS);
+  },
+  updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
+    return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
-    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params);
+    return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);
   },
 };

@@ -17,6 +17,10 @@ export interface ChatScrollInput extends ChatNavigationInput {
   /** Cached or confirmed content can initialize the reading viewport. */
   readonly displayReady: boolean;
   readonly order: readonly string[];
+  readonly renderedCount?: number | undefined;
+  readonly tailStartIndex?: number | undefined;
+  readonly tailHydrating?: boolean | undefined;
+  readonly onFlushTailHydration?: (() => void) | undefined;
   readonly lastKey: string | null;
   readonly lastIsUser: boolean;
   readonly steeringId: string | null;
@@ -30,7 +34,7 @@ interface ChatScrollState extends ChatReadingState {
   readonly columnRef: RefObject<HTMLDivElement>;
   readonly busyTurn: number | null;
   readonly navigateToTurn: ChatNavigation["navigateToTurn"];
-  readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => void;
+  readonly revealResponseAnnotation: (annotation: DraftResponseAnnotation) => boolean;
   readonly loadEarlier: ChatNavigation["loadEarlier"];
   readonly returnToBottom: () => void;
 }
@@ -46,6 +50,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     displayReady,
     historyReady,
     order,
+    renderedCount,
+    tailStartIndex,
+    tailHydrating = false,
+    onFlushTailHydration,
     firstSeq,
     lastKey,
     lastIsUser,
@@ -61,7 +69,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     loadThrough,
   } = input;
   const { viewport, listRef, columnRef } = useChatViewport();
-  const { reading, state } = useChatReading(viewport, chatScroll, loadedTurns.at(-1)?.turn ?? null);
+  const { reading, state } = useChatReading(
+    viewport,
+    chatScroll,
+    loadedTurns.at(-1)?.turn ?? null,
+    displayReady,
+  );
   const navigationInput = useMemo(
     () => ({
       historyReady,
@@ -101,7 +114,17 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       current.firstSeq !== null &&
       previous.firstSeq !== null &&
       current.firstSeq < previous.firstSeq;
-    if (reading.pending && !ownInput && !historyPrepended) return;
+    const currentRenderedCount = current.renderedCount ?? current.order.length;
+    const previousRenderedCount =
+      previous === null ? 0 : (previous.renderedCount ?? previous.order.length);
+    const tailBatchPrepended =
+      previous !== null &&
+      ((current.tailStartIndex !== undefined &&
+        previous.tailStartIndex !== undefined &&
+        current.tailStartIndex < previous.tailStartIndex &&
+        current.firstSeq === previous.firstSeq) ||
+        (currentRenderedCount > previousRenderedCount && current.order === previous.order));
+    if (reading.pending && !ownInput && !historyPrepended && !tailBatchPrepended) return;
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
       content.current.opened = true;
@@ -114,7 +137,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       reading.followTail();
       return;
     }
-    if (navigation.contentCommitted(historyPrepended)) {
+    if (tailBatchPrepended && reading.followingTail && !viewport.preserving) {
+      reading.followTail();
+      return;
+    }
+    if (navigation.contentCommitted(historyPrepended || tailBatchPrepended)) {
       navigation.reconcile();
       return;
     }
@@ -124,6 +151,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       current.firstSeq !== previous.firstSeq ||
       current.lastKey !== previous.lastKey ||
       current.order.length !== previous.order.length ||
+      tailBatchPrepended ||
       current.running !== previous.running ||
       current.steeringId !== previous.steeringId ||
       current.submissionId !== previous.submissionId;
@@ -136,20 +164,46 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   useLayoutEffect(() => {
     let olderFrame: number | null = null;
     const queueOlder = (): void => {
-      if (olderFrame !== null || !content.current.opened || !content.current.input.historyReady)
+      if (
+        olderFrame !== null ||
+        !content.current.opened ||
+        !content.current.input.historyReady ||
+        content.current.input.tailHydrating === true
+      )
         return;
       olderFrame = requestAnimationFrame(() => {
         olderFrame = null;
-        if (content.current.opened && content.current.input.historyReady)
+        if (
+          content.current.opened &&
+          content.current.input.historyReady &&
+          content.current.input.tailHydrating !== true
+        )
           navigation.autoLoadEarlier();
       });
+    };
+    const flushHydrationOnUpwardReader = (): boolean => {
+      if (content.current.input.tailHydrating !== true) return false;
+      const startedPreserving = !viewport.preserving;
+      if (startedPreserving) viewport.beginPreserving();
+      reading.pauseFollowing();
+      content.current.input.onFlushTailHydration?.();
+      if (startedPreserving && !content.current.input.loadingOlder) {
+        viewport.stopPreserving();
+      }
+      return true;
     };
     const disconnectViewport = viewport.connect({
       scroll: (scroll) => {
         reading.onScroll(scroll);
-        if (scroll.movedByReader && scroll.towardStart) queueOlder();
+        if (scroll.movedByReader && scroll.towardStart) {
+          if (flushHydrationOnUpwardReader()) return;
+          queueOlder();
+        }
       },
-      olderIntent: queueOlder,
+      olderIntent: () => {
+        if (flushHydrationOnUpwardReader()) return;
+        queueOlder();
+      },
       scrollEnd: () => {
         reading.onScrollEnd();
         navigation.readerSettled();
@@ -180,6 +234,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     content.current.input = {
       displayReady,
       order,
+      renderedCount,
+      tailStartIndex,
+      tailHydrating,
+      onFlushTailHydration,
       lastKey,
       lastIsUser,
       steeringId,
@@ -190,7 +248,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       ...navigationInput,
     };
     viewport.updateTurns(loadedTurns);
-    const layoutChanged = previous.order !== order || previous.displayReady !== displayReady;
+    const layoutChanged =
+      previous.order !== order ||
+      previous.renderedCount !== renderedCount ||
+      previous.tailStartIndex !== tailStartIndex ||
+      previous.displayReady !== displayReady;
     if (layoutChanged) viewport.invalidate();
     processContent();
     if (layoutChanged) reading.refreshActiveTurn();
@@ -201,6 +263,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     navigationInput,
     displayReady,
     order,
+    renderedCount,
+    tailStartIndex,
+    tailHydrating,
+    onFlushTailHydration,
     lastKey,
     lastIsUser,
     steeringId,
@@ -210,17 +276,28 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     chatScroll,
   ]);
 
+  const navigateToTurn = useCallback<ChatNavigation["navigateToTurn"]>(
+    (item) => {
+      if (content.current.input.tailHydrating === true) {
+        content.current.input.onFlushTailHydration?.();
+      }
+      navigation.navigateToTurn(item);
+    },
+    [navigation],
+  );
+
   const returnToBottom = useCallback(() => {
     navigation.cancel();
     reading.followTail();
   }, [navigation, reading]);
   const revealResponseAnnotation = useCallback(
-    (annotation: DraftResponseAnnotation): void => {
+    (annotation: DraftResponseAnnotation): boolean => {
       navigation.cancel();
       const landing = viewport.scrollToResponseAnnotation(annotation);
-      if (landing === null) return;
+      if (landing === null) return false;
       reading.acceptNavigation(landing);
       if (content.current.input.loadingOlder) viewport.beginPreserving(landing.position);
+      return true;
     },
     [navigation, reading, viewport],
   );
@@ -230,7 +307,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     columnRef,
     ...state,
     busyTurn,
-    navigateToTurn: navigation.navigateToTurn,
+    navigateToTurn,
     revealResponseAnnotation,
     loadEarlier: navigation.loadEarlier,
     returnToBottom,

@@ -1294,9 +1294,10 @@
 
 .settings-harness-installation-command {
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  padding: 12px 13px;
+  background: var(--settings-surface);
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-harness-installation-actions {
@@ -1580,10 +1581,10 @@
 }
 
 .settings-connection-state-summary {
-  padding: 14px;
+  padding: 12px 13px;
   background: var(--settings-surface);
-  border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: 8px;
 }
 
 .settings-empty {
@@ -1654,7 +1655,8 @@
 
 .settings-about-brand {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 14px;
   min-width: 0;
 }
@@ -1675,7 +1677,7 @@
 .settings-about-brand__meta {
   display: grid;
   gap: 4px;
-  min-width: 0;
+  min-width: min(100%, 9rem);
   flex: 1;
 }
 
@@ -2531,27 +2533,74 @@
   margin: 0;
   min-width: min(100%, 16rem);
   flex: 1;
-  color: var(--settings-focus);
+  color: var(--settings-muted);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 20px;
 }
 
-.settings-update-star__link {
-  color: var(--settings-focus);
-  background: light-dark(rgb(11 117 209 / 8%), rgb(102 170 249 / 12%));
-  border-color: light-dark(rgb(11 117 209 / 22%), rgb(102 170 249 / 32%));
+.settings-github-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-inline-start: auto;
 }
 
-.settings-update-star__link:hover {
-  background: light-dark(rgb(11 117 209 / 14%), rgb(102 170 249 / 18%));
-  border-color: light-dark(rgb(11 117 209 / 32%), rgb(102 170 249 / 42%));
+.settings-github-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--settings-border);
+  border-radius: 999px;
+  background: var(--settings-surface);
+  color: var(--settings-text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
-.settings-update-star__mark {
-  color: light-dark(#f5b400, #ffd15c);
-  fill: currentColor;
-  stroke: none;
+.settings-github-pill:hover:not(:disabled) {
+  background: var(--settings-surface-hover);
+}
+
+.settings-github-pill:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+.settings-github-pill[aria-busy="true"] {
+  cursor: progress;
+  color: var(--settings-muted);
+}
+
+.settings-github-pill.is-starred {
+  cursor: default;
+  color: light-dark(#593100, #ffe5ae);
+  background: light-dark(#ffdf9a, #513317);
+  border-color: light-dark(#e0aa51, #875e2b);
+}
+
+.settings-github-star-mark {
+  font-size: 14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-github-pill.is-celebrating .settings-github-star-mark {
+    animation: settings-github-star-pop 260ms ease-out;
+  }
+}
+
+@keyframes settings-github-star-pop {
+  50% {
+    transform: scale(1.25) rotate(-10deg);
+  }
 }
 
 .codexhost-settings-icon {
@@ -3276,11 +3325,16 @@
   flex: none;
 }
 
+.settings-extensions__sort,
 .settings-extensions__filter,
 .settings-extensions__more {
   position: relative;
   display: inline-flex;
   align-items: center;
+}
+
+.settings-extensions__sort[hidden] {
+  display: none;
 }
 
 .settings-extensions__filter-button {
@@ -3332,6 +3386,10 @@
 
 .settings-extensions-menu--filter {
   min-width: 214px;
+}
+
+.settings-extensions-menu--sort {
+  min-width: 164px;
 }
 
 .settings-extensions-menu__heading {
@@ -4318,11 +4376,13 @@
   .settings-extensions__bar-actions {
     width: 100%;
     margin-left: 0;
+    flex-wrap: wrap;
   }
 
   .settings-extensions__search {
-    flex: 1;
+    flex: 1 1 120px;
     width: auto;
+    min-width: 110px;
   }
 }
 

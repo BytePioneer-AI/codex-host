@@ -93,6 +93,7 @@ export function createDesktopThreadUnreadWatcher(
     hostId: string,
     connection: object,
   ) => Readonly<Record<string, unknown>> | undefined,
+  subscribeSshTree?: (hostId: string, changed: () => void) => () => void,
 ) {
   function cachedService<T>(match: (value: unknown) => value is T) {
     let loading: Promise<T | null> | undefined;
@@ -125,6 +126,7 @@ export function createDesktopThreadUnreadWatcher(
     let stopScope = () => {};
     let stopState = () => {};
     let stopConnection = () => {};
+    let stopTree = () => {};
     let previous: DesktopThreadUnreadSnapshot | undefined;
     const unknown = () => Object.fromEntries(ids.map((id) => [id, null]));
     const publish = (snapshot: DesktopThreadUnreadSnapshot) => {
@@ -302,11 +304,11 @@ export function createDesktopThreadUnreadWatcher(
             publish(unknown());
           }
         };
+        const check = () => {
+          if (!disposed && (connectionFor() !== connection || currentNodes() !== observedNodes))
+            refresh();
+        };
         if (remote && resolveSshConnection) {
-          const check = () => {
-            if (!disposed && (connectionFor() !== connection || currentNodes() !== observedNodes))
-              refresh();
-          };
           connectionChecks.add(check);
           timer ??= setInterval(() => {
             for (const checkConnection of [...connectionChecks]) checkConnection();
@@ -320,6 +322,8 @@ export function createDesktopThreadUnreadWatcher(
           };
         }
         try {
+          if (remote && subscribeSshTree) stopTree = subscribeSshTree(hostId, check);
+          if (disposed) return stopTree();
           stopState = state.subscribe({ type: "snapshot", listener: () => refresh(true) });
           if (disposed) stopState();
           else refresh();
@@ -327,6 +331,7 @@ export function createDesktopThreadUnreadWatcher(
           stopScope();
           stopState();
           stopConnection();
+          stopTree();
           publish(unknown());
         }
       });
@@ -337,6 +342,7 @@ export function createDesktopThreadUnreadWatcher(
       stopScope();
       stopState();
       stopConnection();
+      stopTree();
     };
   };
 }

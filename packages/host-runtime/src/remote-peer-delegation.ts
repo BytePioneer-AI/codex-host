@@ -74,6 +74,7 @@ const VALID_ERROR_CODES: ReadonlySet<string> = new Set<DelegationControlErrorCod
   "CURSOR_EXPIRED",
   "QUESTION_NOT_PENDING",
   "MAILBOX_FULL",
+  "CONFLICT",
   "INTERNAL_ERROR",
 ]);
 
@@ -93,6 +94,7 @@ const CLIENT_SAFE_ERROR_MESSAGES: Readonly<Record<DelegationControlErrorCode, st
   CURSOR_EXPIRED: "Cursor expired on remote Peer",
   QUESTION_NOT_PENDING: "Question is no longer pending on remote Peer",
   MAILBOX_FULL: "Mailbox is full on remote Peer",
+  CONFLICT: "Version conflict on remote Peer",
   INTERNAL_ERROR: "Peer delegation operation failed",
 };
 
@@ -882,6 +884,7 @@ export async function dispatchPeerDelegationRequest(
     diagnose?: (error: unknown) => void;
     idempotency?: PeerStartIdempotency;
     roleHarness?: (slug: string, input: DelegationStartInput) => Promise<string | undefined>;
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<PeerDelegationResponse> {
   const parsed = peerDelegationRequestSchema.safeParse(rawParams);
@@ -1187,6 +1190,7 @@ export async function dispatchPeerDelegationRequest(
                   cwd: startRest.cwd as string,
                   branch: worktree as string | undefined,
                   base: rerunBaseSha ?? (base as string | undefined),
+                  environment: options.environment,
                 },
                 async (resolvedCwd) => {
                   const started = await api.start({

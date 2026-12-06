@@ -61,7 +61,11 @@ const native = vi.hoisted(() => ({
 }));
 
 class FakeTransport extends DevinTransport {
-  override sessionId = info.sessionId;
+  constructor(options: ConstructorParameters<typeof DevinTransport>[0]) {
+    super(options);
+    this.sessionId = info.sessionId;
+  }
+
   action: (
     text: string,
     callbacks: DevinCallbacks,
@@ -449,11 +453,21 @@ describe("Devin interactions", () => {
     const interactions = new DevinInteractions((x) => outputs.push(x));
     const waiting = interactions.permission(turnId, {
       sessionId: info.sessionId,
-      toolCall: { toolCallId: "p", title: "shell" },
+      toolCall: {
+        toolCallId: "p",
+        title: "shell",
+        content: [{ type: "content", content: { type: "text", text: "Native approval details" } }],
+      },
       options: [{ kind: "reject_once", optionId: "reject-once", name: "Reject" }],
     });
     const first = outputs[0];
     if (first?.kind !== "interaction") throw new Error("missing interaction");
+    expect(first.interaction).toMatchObject({
+      turnId,
+      title: "shell",
+      description: "Native approval details",
+      actions: [{ id: "reject-once", label: "Reject", effect: "deny" }],
+    });
     expect(
       interactions.respond({
         type: "interaction.respond",

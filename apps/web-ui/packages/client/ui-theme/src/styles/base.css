@@ -32,3 +32,10 @@ body {
 [data-dsh-automatic-focus]:focus:focus-visible {
   outline: none;
 }
+
+code,
+pre,
+kbd,
+samp {
+  font-variant-ligatures: none;
+}

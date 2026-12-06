@@ -61,7 +61,7 @@ function fixture(background = false) {
   vi.spyOn(CursorTransport.prototype, "open").mockImplementation(async function (
     this: CursorTransport,
   ) {
-    this.replay = structuredClone(replay);
+    vi.spyOn(this, "replay", "get").mockReturnValue(structuredClone(replay));
     return { configOptions: [] };
   });
   vi.spyOn(CursorTransport.prototype, "close").mockResolvedValue();

@@ -1,5 +1,5 @@
-/** One transient, native drag target for the transcript and its current Composer. */
-import { useEffect, useRef, useState } from "react";
+/** One transient, native drag target for Conversation thread-reference insertion. */
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { LexicalEditor } from "lexical";
 import { DRAGOVER_COMMAND, DROP_COMMAND } from "lexical";
 import { ReferenceIconRegular } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -16,14 +16,19 @@ import css from "./ThreadReferenceDropTarget.module.css";
 
 export function ThreadReferenceDropTarget({
   container,
+  containerRef,
   editor,
   useSessions,
   t,
+  suppressed = false,
 }: {
   container: HTMLDivElement | null;
+  containerRef?: RefObject<HTMLDivElement | null> | undefined;
   editor: LexicalEditor | undefined;
   useSessions: ConversationContentProps["useSessions"];
   t: ConversationContentProps["t"];
+  /** True while the parent split pane owns an active split drop preview. */
+  suppressed?: boolean;
 }) {
   const byId = useSessions((list) => list.byId);
   const catalog = useRef(byId);
@@ -31,10 +36,18 @@ export function ThreadReferenceDropTarget({
   const [reference, setReference] = useState<ThreadReference | null>(null);
 
   useEffect(() => {
-    if (container === null || editor === undefined) return;
+    if (suppressed) setReference(null);
+  }, [suppressed]);
+
+  useEffect(() => {
+    const resolvedContainer = container ?? containerRef?.current ?? null;
+    if (resolvedContainer === null || editor === undefined) return;
     let dragged: ThreadReference | undefined;
     const reset = () => {
       dragged = undefined;
+      setReference(null);
+    };
+    const clearHover = () => {
       setReference(null);
     };
     const editable = () => editor.isEditable() && editor.getRootElement() !== null;
@@ -49,10 +62,17 @@ export function ThreadReferenceDropTarget({
       const session = id === undefined ? undefined : catalog.current[id];
       return session !== undefined && threadReferenceOf(session) !== undefined;
     };
-    const inside = (target: EventTarget | null) => {
-      if (!(target instanceof Node) || !container.contains(target)) return false;
+    const resolveCandidate = (transfer: DataTransfer): ThreadReference | undefined => {
+      if (dragged !== undefined) return dragged;
+      const raw = transfer.getData(THREAD_REFERENCE_MIME);
+      if (!raw) return undefined;
+      const parsed = parseThreadReferenceDrag(raw);
+      return supported(parsed) ? parsed : undefined;
+    };
+    const insideContainer = (target: EventTarget | null) => {
+      if (!(target instanceof Node) || !resolvedContainer.contains(target)) return false;
       const element = target instanceof Element ? target : target.parentElement;
-      return element?.closest("[data-conversation-content]") === container;
+      return element?.closest("[data-conversation-content]") === resolvedContainer;
     };
     const start = (event: DragEvent) => {
       reset();
@@ -65,42 +85,45 @@ export function ThreadReferenceDropTarget({
     };
     const over = (event: DragEvent) => {
       const transfer = transferOf(event);
-      if (transfer === null || !inside(event.target)) {
-        setReference(null);
+      if (transfer === null || !insideContainer(event.target)) {
+        clearHover();
         return;
       }
-      if (!editable() || !supported(dragged)) {
+      const candidate = resolveCandidate(transfer);
+      if (!editable() || !supported(candidate)) {
         event.preventDefault();
         event.stopPropagation();
         transfer.dropEffect = "none";
-        setReference(null);
+        clearHover();
         return;
       }
-      if (editor.dispatchCommand(DRAGOVER_COMMAND, event)) setReference(dragged ?? null);
+      if (editor.dispatchCommand(DRAGOVER_COMMAND, event)) {
+        setReference(candidate ?? null);
+      }
     };
     const leave = (event: DragEvent) => {
-      if (event.relatedTarget instanceof Node && container.contains(event.relatedTarget)) return;
-      const bounds = container.getBoundingClientRect();
+      if (event.relatedTarget instanceof Node && resolvedContainer.contains(event.relatedTarget)) {
+        return;
+      }
+      const bounds = resolvedContainer.getBoundingClientRect();
       if (
         event.relatedTarget !== null ||
-        event.target === container ||
+        event.target === resolvedContainer ||
         event.clientX <= bounds.left ||
         event.clientX >= bounds.right ||
         event.clientY <= bounds.top ||
         event.clientY >= bounds.bottom
       )
-        setReference(null);
+        clearHover();
     };
     const drop = (event: DragEvent) => {
       const transfer = transferOf(event);
-      if (transfer !== null && inside(event.target)) {
+      if (transfer !== null && insideContainer(event.target)) {
         const candidate = parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
-        if (
-          editable() &&
-          supported(candidate) &&
-          candidate?.threadId === dragged?.threadId &&
-          candidate?.hostId === dragged?.hostId
-        ) {
+        const matchesDragged =
+          dragged === undefined ||
+          (candidate?.threadId === dragged.threadId && candidate?.hostId === dragged.hostId);
+        if (editable() && supported(candidate) && matchesDragged) {
           editor.dispatchCommand(DROP_COMMAND, event);
         } else {
           event.preventDefault();
@@ -135,17 +158,18 @@ export function ThreadReferenceDropTarget({
       window.removeEventListener("blur", reset);
       window.removeEventListener("keydown", cancel, true);
     };
-  }, [container, editor]);
+  }, [container, containerRef, editor]);
 
-  if (reference === null) return null;
+  if (suppressed || reference === null) return null;
+
   return (
     <div className={css.overlay} data-thread-reference-drop role="status" aria-live="polite">
       <div className={css.invitation}>
-        <div className={css.hint}>{t("reference.dropTitle")}</div>
-        <div className={css.preview} data-thread-reference-preview>
-          <ReferenceIconRegular kind="session" size={20} />
+        <span className={css.hint}>{t("reference.dropTitle")}</span>
+        <span className={css.preview} data-thread-reference-preview>
+          <ReferenceIconRegular kind="session" size={15} />
           <span className={css.title}>{reference.title}</span>
-        </div>
+        </span>
       </div>
     </div>
   );

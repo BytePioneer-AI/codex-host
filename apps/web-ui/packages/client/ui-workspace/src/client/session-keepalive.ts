@@ -30,9 +30,13 @@ export const MAX_TOTAL_WARM_BYTES = 48 * 1024 * 1024;
 
 /**
  * Multiplier applied to raw `Session.estimatedBytes()` to account for downstream
- * `UiConversation` assembly overhead (contexts, view builders, slices, groups).
+ * `UiConversation` assembly overhead (contexts, view builders, slices, groups),
+ * calibrated for truncated tool-output payloads while keeping byte caps strict.
  */
-export const WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR = 3;
+export const WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR = 1.8;
+
+/** Time-to-live for a single-slot read-only pointerdown/hover prewarm lease (2s). */
+export const SPECULATIVE_WARM_TTL_MS = 2_000;
 
 export interface SessionKeepaliveOptions {
   readonly maxStoppedSessions?: number;
@@ -40,11 +44,17 @@ export interface SessionKeepaliveOptions {
   readonly maxBackgroundRunningSessions?: number;
   readonly maxTotalBytes?: number;
   readonly assemblyOverheadFactor?: number;
+  readonly speculativeWarmTtlMs?: number;
 }
 
 interface HeldSession {
   readonly reference: SessionReference;
   readonly binding: SessionBinding;
+}
+
+interface SpeculativeSession extends HeldSession {
+  readonly sessionId: SessionId;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 
 /** Bounded background warm retention for recently visited Sessions. */
@@ -59,6 +69,8 @@ export class SessionKeepalive {
   private readonly maxBackgroundRunningSessions: number;
   private readonly maxTotalBytes: number;
   private readonly assemblyOverheadFactor: number;
+  private readonly speculativeWarmTtlMs: number;
+  private speculative: SpeculativeSession | undefined;
   private lastVisited: SessionId | undefined;
   private active = false;
   private reconciling = false;
@@ -83,6 +95,10 @@ export class SessionKeepalive {
       1,
       options.assemblyOverheadFactor ?? WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR,
     );
+    this.speculativeWarmTtlMs = Math.max(
+      0,
+      options.speculativeWarmTtlMs ?? SPECULATIVE_WARM_TTL_MS,
+    );
   }
 
   start(): () => void {
@@ -94,6 +110,7 @@ export class SessionKeepalive {
       this.active = false;
       stopSessions();
       stopWorkspaces();
+      this.cancelSpeculativeWarm();
       const held = [...this.held.values()];
       this.held.clear();
       this.recent.clear();
@@ -102,6 +119,76 @@ export class SessionKeepalive {
       this.lastVisited = undefined;
       for (const { reference } of held) reference.release();
     };
+  }
+
+  /**
+   * Acquire a single-slot, short-lived read-only `backgroundWarm` lease on pointerdown/hover
+   * when `target` is not already held warm in Tier 1. Never mutates selection or view state.
+   */
+  speculativeWarm(target: SessionTarget): void {
+    if (!this.active || this.speculativeWarmTtlMs <= 0) return;
+    const id = typeof target === "string" ? target : target.childSessionId;
+    if (this.speculative?.sessionId === id) {
+      clearTimeout(this.speculative.timer);
+      const current = this.speculative;
+      let next: SpeculativeSession;
+      const timer = setTimeout(() => {
+        if (this.speculative === next) this.cancelSpeculativeWarm();
+      }, this.speculativeWarmTtlMs);
+      (timer as { unref?: () => void }).unref?.();
+      next = { ...current, timer };
+      this.speculative = next;
+      return;
+    }
+    this.cancelSpeculativeWarm();
+    const list = this.sessions.list.getSnapshot();
+    const archived = this.workspaces.list.getSnapshot().archivedSessionIds;
+    if (archived.includes(id)) return;
+    const summary = list.byId[id];
+    if (summary?.blank === true) return;
+    if (this.sessions.binding(id)?.session.getSnapshot().removed === true) return;
+    if (this.held.has(id) || this.isProtectedView(id, list)) return;
+    const resolvedTarget =
+      typeof target === "string" ? (this.sessions.subagentAddress(id) ?? target) : target;
+    let reference: SessionReference | undefined;
+    try {
+      reference = this.sessions.retain(resolvedTarget, { source: "backgroundWarm" });
+      const timer = setTimeout(() => {
+        if (this.speculative === entry) this.cancelSpeculativeWarm();
+      }, this.speculativeWarmTtlMs);
+      (timer as { unref?: () => void }).unref?.();
+      const entry: SpeculativeSession = {
+        sessionId: id,
+        reference,
+        binding: reference.binding,
+        timer,
+      };
+      this.speculative = entry;
+      void reference.ready.then(
+        () => {
+          if (!this.active || this.speculative !== entry) return;
+          const rawBytes = Math.max(0, this.sessions.estimatedBytes?.(id) ?? 0);
+          if (rawBytes * this.assemblyOverheadFactor > this.maxTotalBytes) {
+            this.cancelSpeculativeWarm(id);
+          }
+        },
+        () => {
+          if (this.speculative === entry) this.cancelSpeculativeWarm(id);
+        },
+      );
+    } catch {
+      reference?.release();
+    }
+  }
+
+  /** Immediately release any active speculative warm lease (or only when matching `sessionId`). */
+  cancelSpeculativeWarm(sessionId?: SessionId): void {
+    const current = this.speculative;
+    if (current === undefined) return;
+    if (sessionId !== undefined && current.sessionId !== sessionId) return;
+    this.speculative = undefined;
+    clearTimeout(current.timer);
+    current.reference.release();
   }
 
   /** Called only after accepted navigation, before releasing the previous main-view reference. */
@@ -116,6 +203,7 @@ export class SessionKeepalive {
         : target,
     );
     this.reconcile();
+    this.cancelSpeculativeWarm(reference.sessionId);
   }
 
   private remember(id: SessionId, target: SessionTarget): void {

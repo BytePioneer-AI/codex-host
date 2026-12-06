@@ -3,7 +3,7 @@ import type { MouseEvent, MutableRefObject, RefObject } from "react";
 import type { LexicalEditor } from "lexical";
 import type { ComposerKeyboard } from "../../contract/draft-editor.ts";
 import type { ComposerPrimaryAction } from "../../contract/input.ts";
-import type { ComposerBarProps } from "../../contract/slots.ts";
+import type { ComposerBarProps, DroppedDirectories } from "../../contract/slots.ts";
 import type { BusyEnterBehavior } from "../../contract/composer-submission.ts";
 import { shouldAutoFocusTextInput } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveSubmitMode } from "../submission-policy.ts";
@@ -18,7 +18,7 @@ interface DraftViewGate {
   running: boolean;
   steeringAvailable: boolean;
   busyEnter: BusyEnterBehavior;
-  intakeFiles: (files: readonly File[], directories?: ReadonlySet<File>) => void;
+  intakeFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
   uploadsFailed: boolean;
   showToast: (text: string) => void;
   t: ComposerBarProps["t"];
@@ -160,6 +160,8 @@ export function installDraftKeymap(
     dismissPopup: () => {
       keyboard.dismissPopup();
     },
+    recallHistory: (direction) =>
+      gate.current.locked || gate.current.machineBusy ? false : keyboard.recallHistory(direction),
     canSubmit: () =>
       !gate.current.locked &&
       !gate.current.machineBusy &&

@@ -286,6 +286,7 @@ function DesktopGroupsMainApp({
             rolesStore={stores.rolesStore}
             loadRoles={stores.loadRoles}
             harnessCatalog={stores.harnessCatalog}
+            hideLocalFileActions
             t={t}
           />
         </main>

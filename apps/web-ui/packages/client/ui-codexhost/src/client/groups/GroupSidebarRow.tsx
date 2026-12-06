@@ -1,5 +1,5 @@
 /** Single Group Chat row shared by the Group Chats section, Pinned, and Recent sidebar lists. */
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -38,7 +38,7 @@ export interface GroupSidebarRowViewProps
   readonly selected: boolean;
 }
 
-export function GroupSidebarRowView({
+export const GroupSidebarRowView = memo(function GroupSidebarRowView({
   room,
   rowKey,
   placement,
@@ -52,18 +52,28 @@ export function GroupSidebarRowView({
   const phoneSidebar = usePhoneSidebar();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const list = useSyncExternalStore(
-    (fn) => sessionsList.subscribe(fn),
-    () => sessionsList.getSnapshot(),
+  const subscribeSessionsList = useCallback(
+    (fn: () => void) => sessionsList.subscribe(fn),
+    [sessionsList],
   );
-  const statuses = useSyncExternalStore(
-    (fn) => sessionStatus.subscribe(fn),
-    () => sessionStatus.getSnapshot(),
+  const getSessionsList = useCallback(() => sessionsList.getSnapshot(), [sessionsList]);
+  const subscribeSessionStatus = useCallback(
+    (fn: () => void) => sessionStatus.subscribe(fn),
+    [sessionStatus],
   );
-  const lastReadSeq = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
+  const getSessionStatus = useCallback(() => sessionStatus.getSnapshot(), [sessionStatus]);
+  const subscribeStore = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
+  );
+  const getLastReadSeq = useCallback(
     () => groupStore.store.getSnapshot().lastReadSeqByRoom[room.roomId],
+    [groupStore, room.roomId],
   );
+
+  const list = useSyncExternalStore(subscribeSessionsList, getSessionsList);
+  const statuses = useSyncExternalStore(subscribeSessionStatus, getSessionStatus);
+  const lastReadSeq = useSyncExternalStore(subscribeStore, getLastReadSeq);
 
   const activity = deriveRoomActivity(room, list, statuses);
   const hasUnread = !selected && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
@@ -214,10 +224,10 @@ export function GroupSidebarRowView({
       </span>
     </div>
   );
-}
+});
 
 /** Slot entry rendered inside Pinned and interleaved inside Recent. */
-export function GroupSidebarRowSlot({
+export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   roomId,
   rowKey,
   placement,
@@ -231,14 +241,16 @@ export function GroupSidebarRowSlot({
 }: PropsRuntime<"sidebar.workspaces.groups.row"> &
   GroupSidebarRowFace &
   PropsLocale<"codexhostGroups">): ReactNode {
-  const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
+  const subscribeSidebarMeta = useCallback(
+    (fn: () => void) => groupStore.sidebarMeta.subscribe(fn),
+    [groupStore],
   );
+  const getSidebarMeta = useCallback(() => groupStore.sidebarMeta.getSnapshot(), [groupStore]);
+  const meta = useSyncExternalStore(subscribeSidebarMeta, getSidebarMeta, getSidebarMeta);
   const activePanelId = usePanelInfo((info) => info.activePanelId);
-  const room = state.rooms.find((item) => item.roomId === roomId);
+  const room = meta.rooms.find((item) => item.roomId === roomId);
   if (room === undefined) return null;
-  const selected = activePanelId === groupPanelId && state.activeRoomId === roomId;
+  const selected = activePanelId === groupPanelId && meta.activeRoomId === roomId;
   return (
     <GroupSidebarRowView
       room={room}
@@ -253,4 +265,4 @@ export function GroupSidebarRowSlot({
       t={t}
     />
   );
-}
+});

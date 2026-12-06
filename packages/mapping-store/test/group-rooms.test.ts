@@ -1,17 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import {
+  LEGACY_MAX_GROUP_AGENT_HOPS,
   groupRoomSchema,
   harnessIdSchema,
   hostThreadIdSchema,
   nativeSessionRefSchema,
+  resolveGroupMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { GroupRooms } from "../src/group-rooms.js";
 import { MappingStore } from "../src/index.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -169,21 +172,202 @@ describe("MappingStore Group Rooms", () => {
             joinedAtSeq: 0,
             lastDeliveredSeq: 0,
             lastRosterVersion: 0,
+            lastMemoryVersion: 0,
             createdAt: timestamp,
           },
         ],
       }),
     );
     await store.appendGroupMessage(sampleMessage(roomId, 1));
+    await store.writeGroupMemory(roomId, "# Shared Notes\nKeep interfaces stable.");
 
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(true);
     await expect(store.deleteGroupRoom(roomId)).resolves.toBe(false);
-    for (const suffix of [".json", ".messages.jsonl"]) {
+    for (const suffix of [".json", ".messages.jsonl", ".memory.md"]) {
       await expect(readFile(groupFile(`${roomId}${suffix}`))).rejects.toMatchObject({
         code: "ENOENT",
       });
     }
     expect(thread).not.toBeNull();
     await expect(store.getThread(threadId)).resolves.toEqual(thread);
+  });
+
+  it("persists unlimited and >20 hop limits with v0.34.0-compatible maxAgentHops on disk", async () => {
+    const unlimited = await store.saveGroupRoom(
+      sampleRoom({ maxAgentHops: 0, relayHopLimit: undefined }),
+    );
+    expect(unlimited).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
+    expect(resolveGroupMaxAgentHops(unlimited)).toBe(0);
+    expect(JSON.parse(await readFile(groupFile(`${unlimited.roomId}.json`), "utf8"))).toMatchObject(
+      {
+        maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+        relayHopLimit: 0,
+      },
+    );
+
+    const highCap = await store.saveGroupRoom(
+      sampleRoom({ maxAgentHops: 150, relayHopLimit: undefined }),
+    );
+    expect(highCap).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 150,
+    });
+    expect(resolveGroupMaxAgentHops(highCap)).toBe(150);
+
+    // Unnormalized dev files on disk are also normalized on read.
+    const unnormalizedId = randomUUID();
+    await writeFile(
+      groupFile(`${unnormalizedId}.json`),
+      JSON.stringify({ ...sampleRoom({ roomId: unnormalizedId }), maxAgentHops: 0 }),
+    );
+    const loaded = await store.getGroupRoom(unnormalizedId);
+    expect(loaded).toMatchObject({
+      maxAgentHops: LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
+    expect(resolveGroupMaxAgentHops(loaded!)).toBe(0);
+  });
+
+  it("persists, clears, and reloads shared room memory across restart", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("");
+
+    await expect(store.writeGroupMemory(roomId, "# Goal\nShip v1\n")).resolves.toBe(
+      "# Goal\nShip v1\n",
+    );
+    expect(await readFile(groupFile(`${roomId}.memory.md`), "utf8")).toBe("# Goal\nShip v1\n");
+
+    await store.close();
+    store = new MappingStore({ directory });
+    await store.initialize();
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("# Goal\nShip v1\n");
+
+    await expect(store.writeGroupMemory(roomId, "")).resolves.toBe("");
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("");
+    await expect(readFile(groupFile(`${roomId}.memory.md`))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+
+    const missingRoomId = randomUUID();
+    await expect(store.writeGroupMemory(missingRoomId, "orphan")).rejects.toThrow(/not found/u);
+  });
+
+  it("appends incrementally across long logs, invalidates cache on external disk changes, and isolates returned room clones", async () => {
+    const saved = await store.saveGroupRoom(sampleRoom({ title: "Long Room" }));
+    const { roomId } = saved;
+
+    // Mutating a returned room snapshot must never leak into the internal cache.
+    const firstRead = await store.getGroupRoom(roomId);
+    expect(firstRead).not.toBeNull();
+    firstRead!.title = "Mutated Locally";
+    const secondRead = await store.getGroupRoom(roomId);
+    expect(secondRead?.title).toBe("Long Room");
+
+    const total = 150;
+    for (let seq = 1; seq <= total; seq += 1) {
+      await store.appendGroupMessage(sampleMessage(roomId, seq));
+    }
+
+    const tail = await store.readGroupMessages(roomId, { limit: 20 });
+    expect(tail.hasMore).toBe(true);
+    expect(tail.messages.map((m) => m.seq)).toEqual(
+      Array.from({ length: 20 }, (_, i) => total - 19 + i),
+    );
+
+    const middle = await store.readGroupMessages(roomId, { fromSeq: 40, beforeSeq: 65, limit: 10 });
+    expect(middle.hasMore).toBe(true);
+    expect(middle.messages.map((m) => m.seq)).toEqual(Array.from({ length: 10 }, (_, i) => 55 + i));
+
+    // External rewrite of the JSONL file invalidates the stat-backed cache transparently.
+    const replaced = [sampleMessage(roomId, 1), sampleMessage(roomId, 2)];
+    await writeFile(
+      groupFile(`${roomId}.messages.jsonl`),
+      replaced.map((m) => `${JSON.stringify(m)}\n`).join(""),
+    );
+    await expect(store.readGroupMessages(roomId)).resolves.toEqual({
+      messages: replaced,
+      hasMore: false,
+    });
+  });
+
+  it("isolates returned message clones, avoids duplicates under concurrent reads/appends, and evicts over-budget rooms", async () => {
+    const saved = await store.saveGroupRoom(sampleRoom({ title: "Isolated Room" }));
+    const { roomId } = saved;
+    const memberId = randomUUID();
+
+    const appended = await store.appendGroupMessage({
+      ...sampleMessage(roomId, 1),
+      mentionedMemberIds: [memberId],
+      attachments: [
+        {
+          attachmentId: randomUUID(),
+          kind: "file",
+          path: "/repo/a.ts",
+          name: "a.ts",
+          bytes: 42,
+        },
+      ],
+    });
+    appended.content = "Mutated after append";
+    appended.mentionedMemberIds.push(randomUUID());
+    if (appended.attachments?.[0]) appended.attachments[0].name = "hacked.ts";
+
+    const read1 = await store.readGroupMessages(roomId);
+    expect(read1.messages[0]?.content).toBe("Message 1\nSecond line");
+    expect(read1.messages[0]?.mentionedMemberIds).toEqual([memberId]);
+    expect(read1.messages[0]?.attachments?.[0]?.name).toBe("a.ts");
+
+    // Mutating the read result must not leak back into cache either.
+    read1.messages[0]!.content = "Mutated after read";
+    read1.messages[0]!.mentionedMemberIds.push(randomUUID());
+    read1.messages[0]!.attachments![0]!.name = "hacked-2.ts";
+
+    const read2 = await store.readGroupMessages(roomId);
+    expect(read2.messages[0]?.content).toBe("Message 1\nSecond line");
+    expect(read2.messages[0]?.mentionedMemberIds).toEqual([memberId]);
+    expect(read2.messages[0]?.attachments?.[0]?.name).toBe("a.ts");
+
+    // Concurrent reads interleaved with appends must never duplicate cached messages.
+    for (let seq = 2; seq <= 15; seq += 1) {
+      await Promise.all([
+        store.appendGroupMessage(sampleMessage(roomId, seq)),
+        store.readGroupMessages(roomId),
+        store.readGroupMessages(roomId, { limit: 5 }),
+      ]);
+    }
+    const finalRead = await store.readGroupMessages(roomId);
+    expect(finalRead.messages.map((m) => m.seq)).toEqual(
+      Array.from({ length: 15 }, (_, i) => i + 1),
+    );
+
+    // Same-size atomic replacement of the message log before an append must invalidate cached text.
+    const replacedRoom = await store.saveGroupRoom(sampleRoom({ title: "Same-Size Replace" }));
+    const msg1A = { ...sampleMessage(replacedRoom.roomId, 1), content: "AAAA" };
+    await store.appendGroupMessage(msg1A);
+    const msg1B = { ...msg1A, content: "BBBB" };
+    const logPath = groupFile(`${replacedRoom.roomId}.messages.jsonl`);
+    const swapPath = `${logPath}.swap`;
+    await writeFile(swapPath, `${JSON.stringify(msg1B)}\n`);
+    await rename(swapPath, logPath);
+    await store.appendGroupMessage({ ...sampleMessage(replacedRoom.roomId, 2), content: "CCCC" });
+    const afterSwap = await store.readGroupMessages(replacedRoom.roomId);
+    expect(afterSwap.messages.map((m) => m.content)).toEqual(["BBBB", "CCCC"]);
+
+    // A room whose history exceeds the total message budget is evicted cleanly without losing reads.
+    const tightDir = path.join(directory, "tight-budget");
+    const tightRooms = new GroupRooms(tightDir, undefined, { maxCachedTotalMessages: 3 });
+    await tightRooms.initialize();
+    const tightRoom = await tightRooms.save(sampleRoom({ title: "Tight Budget" }));
+    for (let seq = 1; seq <= 5; seq += 1) {
+      await tightRooms.appendMessage(sampleMessage(tightRoom.roomId, seq));
+    }
+    const allTight = await tightRooms.readMessages(tightRoom.roomId);
+    expect(allTight.messages.map((m) => m.seq)).toEqual([1, 2, 3, 4, 5]);
+    const pagedTight = await tightRooms.readMessages(tightRoom.roomId, { limit: 2 });
+    expect(pagedTight.messages.map((m) => m.seq)).toEqual([4, 5]);
+    expect(pagedTight.hasMore).toBe(true);
   });
 });

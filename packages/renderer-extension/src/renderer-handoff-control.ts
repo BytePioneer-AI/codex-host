@@ -64,10 +64,41 @@ const OWNED_TRAILING_SELECTORS = [
   "[data-codexhost-model-control]",
   "[data-codexhost-agent-control]",
 ] as const;
+const IGNORED_MUTATION_CONTAINERS = [
+  "[data-local-conversation-item-target-ids]",
+  "[data-turn-key]",
+  "[data-content-search-turn-key]",
+  ".thread-scroll-container",
+  "[data-app-action-sidebar-scroll]",
+  "[data-app-action-sidebar-section]",
+  "[data-app-action-sidebar-thread-row]",
+  '[contenteditable="true"]',
+].join(", ");
+const COMPOSER_TURN_SELECTOR = COMPOSER_TURN_SELECTORS.join(", ");
+const COMPOSER_OR_PORTAL_SELECTOR = `${CODEX_COMPOSER_SELECTOR}, [data-above-composer-conversation-id]`;
+
+function isOwnHandoffNode(node: Node): boolean {
+  return (
+    node instanceof Element &&
+    (node.hasAttribute(HANDOFF_DIVIDER_ATTRIBUTE) ||
+      node.hasAttribute(HANDOFF_POPOVER_ATTRIBUTE) ||
+      node.hasAttribute(HANDOFF_CONTROL_ATTRIBUTE))
+  );
+}
+
+function nodeMatchesOrContains(node: Node, selector: string): boolean {
+  return (
+    node instanceof Element && (node.matches(selector) || node.querySelector(selector) !== null)
+  );
+}
+
+function nodeContainsComposerOrPortal(node: Node): boolean {
+  return nodeMatchesOrContains(node, COMPOSER_OR_PORTAL_SELECTOR);
+}
 
 export interface RendererHandoffControl {
   refresh(): void;
-  canOpenForComposer(composer: Element): boolean;
+  canOpenForComposer(composer: Element, hostId?: string | null): boolean;
   openForComposer(
     composer: Element,
     options?: { targetHarnessId?: string; anchor?: HTMLElement },
@@ -99,13 +130,18 @@ function defaultResolveComposerThreadId(composer: Element): HostThreadId | null 
   return parsed.success ? parsed.data : null;
 }
 
-function isComposerVisible(composer: Element, ownerWindow: Window): boolean {
+function isComposerDomVisible(composer: Element): boolean {
   if (!composer.isConnected) return false;
   if (
     typeof composer.closest === "function" &&
     composer.closest('[hidden], [inert], [aria-hidden="true"]')
   )
     return false;
+  return true;
+}
+
+function isComposerVisible(composer: Element, ownerWindow: Window): boolean {
+  if (!isComposerDomVisible(composer)) return false;
   if (typeof ownerWindow.getComputedStyle === "function") {
     const style = ownerWindow.getComputedStyle(composer);
     if (style.display === "none" || style.visibility === "hidden") return false;
@@ -120,10 +156,11 @@ function findActiveConversationComposer(
 ): { composer: Element; threadId: HostThreadId } | null {
   const composers = [...ownerDocument.querySelectorAll(CODEX_COMPOSER_SELECTOR)];
   for (const composer of composers) {
-    if (orbitComposerKind(composer) !== "codex" || hasNativeComposerRequest(composer)) continue;
-    if (!isComposerVisible(composer, ownerWindow)) continue;
+    if (!isComposerDomVisible(composer) || hasNativeComposerRequest(composer)) continue;
     const threadId = resolveThreadId(composer);
-    if (threadId) return { composer, threadId };
+    if (!threadId || orbitComposerKind(composer) !== "codex") continue;
+    if (!isComposerVisible(composer, ownerWindow)) continue;
+    return { composer, threadId };
   }
   return null;
 }
@@ -250,6 +287,7 @@ export function installRendererHandoffControl(
   let triggerButton: HTMLButtonElement | null = null;
   let dividerElement: HTMLElement | null = null;
   let dividerKey: string | null = null;
+  const selfRemoved = new WeakSet<Node>();
 
   const handoffCache = new Map<string, ThreadHandoffMetadata | null>();
   const threadOwnerHarness = new Map<string, string>();
@@ -293,19 +331,26 @@ export function installRendererHandoffControl(
     pluginsByHost.get(hostScopeKey(hostId)) ?? [];
 
   const unmountDivider = (): void => {
-    dividerElement?.remove();
+    if (dividerElement) {
+      selfRemoved.add(dividerElement);
+      dividerElement.remove();
+    }
     dividerElement = null;
     dividerKey = null;
   };
 
   const unmountTrigger = (): void => {
-    triggerRoot?.remove();
+    if (triggerRoot) {
+      selfRemoved.add(triggerRoot);
+      triggerRoot.remove();
+    }
     triggerRoot = null;
     triggerButton = null;
   };
 
   const closePopover = (): void => {
     if (!popoverState) return;
+    selfRemoved.add(popoverState.element);
     popoverState.element.remove();
     popoverState = null;
     triggerButton?.setAttribute("aria-expanded", "false");
@@ -604,31 +649,31 @@ export function installRendererHandoffControl(
     });
   };
 
-  const canOpenForComposer = (composer: Element): boolean => {
+  const canOpenForComposer = (composer: Element, hostId?: string | null): boolean => {
     if (
       disposed ||
-      orbitComposerKind(composer) !== "codex" ||
+      !isComposerDomVisible(composer) ||
       hasNativeComposerRequest(composer) ||
-      !isComposerVisible(composer, ownerWindow) ||
-      !resolveThreadId(composer)
+      !resolveThreadId(composer) ||
+      orbitComposerKind(composer) !== "codex"
     )
       return false;
     // Native running Turns expose Stop in place of, or alongside, Send.
     const hasStop = [...composer.querySelectorAll("button")].some(
       (button) =>
-        isComposerVisible(button, ownerWindow) &&
         /^(stop|stop generating|stop streaming|停止|停止生成|停止响应)$/iu.test(
           button.getAttribute("aria-label")?.trim() || button.getAttribute("title")?.trim() || "",
-        ),
+        ) && isComposerVisible(button, ownerWindow),
     );
-    return !hasStop && clientForHost(options.getHostId?.(composer) ?? null) !== null;
+    const resolvedHostId = hostId !== undefined ? hostId : (options.getHostId?.(composer) ?? null);
+    return !hasStop && clientForHost(resolvedHostId) !== null;
   };
 
   const openForComposer = (
     composer: Element,
     openOptions?: { targetHarnessId?: string; anchor?: HTMLElement },
   ): boolean => {
-    if (!canOpenForComposer(composer)) return false;
+    if (!canOpenForComposer(composer) || !isComposerVisible(composer, ownerWindow)) return false;
     const threadId = resolveThreadId(composer);
     if (!threadId) return false;
     const hostId = options.getHostId?.(composer) ?? null;
@@ -719,7 +764,10 @@ export function installRendererHandoffControl(
         dividerElement
           ?.querySelector("[data-codexhost-handoff-divider-toggle]")
           ?.getAttribute("aria-expanded") === "true";
-      dividerElement?.remove();
+      if (dividerElement) {
+        selfRemoved.add(dividerElement);
+        dividerElement.remove();
+      }
       const targetHostId = activeHostId;
       dividerElement = createHandoffDividerElement({
         ownerDocument,
@@ -870,20 +918,78 @@ export function installRendererHandoffControl(
     scheduleRefresh();
   };
 
+  const mutationMayAffectHandoff = (mutation: MutationRecord): boolean => {
+    if (mutation.type === "characterData") return false;
+    const target =
+      mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+    if (!target) return true;
+    if (
+      target.closest(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`) ||
+      target.closest(`[${HANDOFF_POPOVER_ATTRIBUTE}]`) ||
+      target.closest(`[${HANDOFF_CONTROL_ATTRIBUTE}]`)
+    ) {
+      return false;
+    }
+    if (
+      mutation.type === "childList" &&
+      (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) &&
+      [...mutation.addedNodes].every(isOwnHandoffNode) &&
+      [...mutation.removedNodes].every((node) => selfRemoved.has(node))
+    ) {
+      return false;
+    }
+    if (mutation.type === "attributes") {
+      if (mutation.attributeName === "data-above-composer-conversation-id") return true;
+      if (target.closest(IGNORED_MUTATION_CONTAINERS)) {
+        return (
+          target.matches(COMPOSER_OR_PORTAL_SELECTOR) ||
+          target.querySelector(COMPOSER_OR_PORTAL_SELECTOR) !== null
+        );
+      }
+      return true;
+    }
+    if (target.closest(IGNORED_MUTATION_CONTAINERS)) {
+      for (const node of mutation.addedNodes) {
+        if (nodeContainsComposerOrPortal(node)) return true;
+      }
+      for (const node of mutation.removedNodes) {
+        if (nodeContainsComposerOrPortal(node)) return true;
+      }
+      if (
+        activeThreadId !== null &&
+        handoffCache.get(cacheKeyFor(activeHostId, activeThreadId)) != null
+      ) {
+        const dividerDetached = dividerElement !== null && !dividerElement.isConnected;
+        const dividerInFallbackSlot =
+          dividerElement !== null &&
+          activeComposer !== null &&
+          dividerElement.nextElementSibling === activeComposer;
+        if (dividerDetached || dividerInFallbackSlot) {
+          for (const node of mutation.removedNodes) {
+            if (
+              !selfRemoved.has(node) &&
+              (node === dividerElement ||
+                nodeMatchesOrContains(node, `[${HANDOFF_DIVIDER_ATTRIBUTE}]`))
+            ) {
+              return true;
+            }
+          }
+          for (const node of mutation.addedNodes) {
+            if (nodeMatchesOrContains(node, COMPOSER_TURN_SELECTOR)) return true;
+          }
+        }
+      }
+      return false;
+    }
+    return true;
+  };
+
   const observer =
     typeof MutationObserver === "function"
       ? new MutationObserver((mutations) => {
           if (disposed) return;
           for (const mutation of mutations) {
-            const target = mutation.target;
-            if (
-              target instanceof Element &&
-              (target.closest(`[${HANDOFF_DIVIDER_ATTRIBUTE}]`) ||
-                target.closest(`[${HANDOFF_POPOVER_ATTRIBUTE}]`) ||
-                target.closest(`[${HANDOFF_CONTROL_ATTRIBUTE}]`))
-            ) {
-              continue;
-            }
+            if (!mutationMayAffectHandoff(mutation)) continue;
             scheduleRefresh();
             return;
           }

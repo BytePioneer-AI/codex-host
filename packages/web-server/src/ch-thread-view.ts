@@ -3,12 +3,18 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  clientItemTruncationSchema,
+  measureTruncatedDiffStats,
+  webToolOutputPreviews,
   type THREAD_STEER_STRICT_TARGET_FIELD,
   type ClientFileOperation,
+  type ClientItemTruncation,
+  type ClientTruncatedDiffStats,
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
   type WebFileDiff,
+  type WebToolOutputPreview,
   type WebToolOutputReference,
   type WebTurnFileSummary,
 } from "@codexhost/shared-contracts";
@@ -18,16 +24,19 @@ import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener } from "./session-log.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { summarizeTurnDiffs } from "./ch-turn-changes.ts";
+import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
 import { localImagePath } from "./native-user-input.ts";
 import {
+  HOST_TRUNCATED_VERSION_PREFIX,
+  TOOL_OUTPUT_LIMIT,
   TOOL_OUTPUT_PREVIEW,
   compactLogToolOutputs,
   previewToolText,
   resolveToolOutput,
 } from "./tool-output.ts";
 import {
+  MAX_TOOL_TEXT,
   TurnProjector,
   diffTexts,
   type HostFileChange,
@@ -95,15 +104,39 @@ function fileChangeDiff(value: Record<string, unknown>): string {
   return "";
 }
 
-function hostFileChanges(value: unknown): HostFileChange[] {
+function truncatedDiffStatsByIndex(
+  truncation: ClientItemTruncation | undefined,
+): Map<number, ClientTruncatedDiffStats> | undefined {
+  if (!truncation) return undefined;
+  let byIndex: Map<number, ClientTruncatedDiffStats> | undefined;
+  for (const field of truncation.fields) {
+    if (
+      field.diffStats &&
+      field.path.length === 3 &&
+      field.path[0] === "changes" &&
+      typeof field.path[1] === "number" &&
+      (field.path[2] === "diff" || field.path[2] === "unifiedDiff")
+    ) {
+      byIndex ??= new Map();
+      byIndex.set(field.path[1], field.diffStats);
+    }
+  }
+  return byIndex;
+}
+
+function hostFileChanges(value: unknown, truncation?: ClientItemTruncation): HostFileChange[] {
   if (!Array.isArray(value)) return [];
+  const statsByIndex = truncatedDiffStatsByIndex(truncation);
   const changes: HostFileChange[] = [];
-  for (const candidate of value) {
+  for (let index = 0; index < value.length; index += 1) {
+    const candidate = value[index];
     if (!isRecord(candidate)) continue;
+    const truncatedStats = statsByIndex?.get(index);
     changes.push({
       path: typeof candidate.path === "string" ? candidate.path : "",
       kind: fileChangeKind(candidate.kind),
       unifiedDiff: fileChangeDiff(candidate),
+      ...(truncatedStats ? { truncatedStats } : {}),
     });
   }
   return changes;
@@ -239,7 +272,7 @@ function itemOf(
       return {
         type: "fileChange",
         itemId,
-        changes: hostFileChanges(item.changes),
+        changes: hostFileChanges(item.changes, itemTruncation(item)),
       };
     case "contextCompaction":
       return { type: "contextCompaction", itemId };
@@ -282,11 +315,94 @@ interface TurnView {
   completed: Set<string>;
   imageViewPaths: Map<string, string | undefined>;
   imageViewAttachments: Map<string, unknown>;
+  fileChangeSummary?: WebTurnFileSummary[];
   done: boolean;
 }
 
 function itemFingerprint(item: HostItem): string {
   return createHash("sha256").update(JSON.stringify(item)).digest("hex");
+}
+
+const SNAPSHOT_OUTPUT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  commandExecution: ["aggregatedOutput"],
+  fileChange: ["changes"],
+  mcpToolCall: ["result", "error"],
+  dynamicToolCall: ["contentItems"],
+};
+
+function truncateSnapshotValue(
+  value: unknown,
+  path: Array<string | number>,
+  fields: ClientItemTruncation["fields"],
+  itemType: string,
+  parentRecord?: Record<string, unknown>,
+): unknown {
+  if (typeof value === "string") {
+    if (value.length <= TOOL_OUTPUT_LIMIT) return value;
+    const isFileChangeDiff =
+      itemType === "fileChange" &&
+      path.length === 3 &&
+      path[0] === "changes" &&
+      typeof path[1] === "number" &&
+      (path[2] === "diff" || path[2] === "unifiedDiff");
+    fields.push({
+      path,
+      originalLength: value.length,
+      ...(isFileChangeDiff
+        ? { diffStats: measureTruncatedDiffStats(value, parentRecord?.kind) }
+        : {}),
+    });
+    return previewToolText(value);
+  }
+  if (Array.isArray(value))
+    return value.map((entry, index) =>
+      truncateSnapshotValue(entry, [...path, index], fields, itemType),
+    );
+  if (isRecord(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        truncateSnapshotValue(entry, [...path, key], fields, itemType, value),
+      ]),
+    );
+  return value;
+}
+
+function itemTruncation(item: ChItem): ClientItemTruncation | undefined {
+  const parsed = clientItemTruncationSchema.safeParse(item.codexhostTruncated);
+  return parsed.success && parsed.data.fields.length > 0 ? parsed.data : undefined;
+}
+
+function normalizeSnapshotItem(item: ChItem): {
+  item: ChItem;
+  truncation: ClientItemTruncation | undefined;
+} {
+  const keys = SNAPSHOT_OUTPUT_FIELDS[item.type];
+  if (!keys || item.status === "inProgress") return { item, truncation: undefined };
+  const existing = itemTruncation(item);
+  if (existing) return { item, truncation: existing };
+  const fields: ClientItemTruncation["fields"] = [];
+  const next: ChItem = { ...item };
+  for (const key of keys) {
+    if (key in next) next[key] = truncateSnapshotValue(next[key], [key], fields, item.type);
+  }
+  if (!fields.length) return { item, truncation: undefined };
+  const truncation = { fields };
+  return { item: { ...next, codexhostTruncated: truncation }, truncation };
+}
+
+function hostTruncatedToolVersion(item: ChItem): string | undefined {
+  const keys = SNAPSHOT_OUTPUT_FIELDS[item.type];
+  if (!keys) return undefined;
+  const { item: normalized, truncation } = normalizeSnapshotItem(item);
+  if (!truncation) return undefined;
+  const outputs = Object.fromEntries(
+    keys.filter((key) => key in normalized).map((key) => [key, normalized[key]]),
+  );
+  const digest = createHash("sha256")
+    .update(JSON.stringify({ type: item.type, outputs, fields: truncation.fields }))
+    .digest("hex");
+  return `${HOST_TRUNCATED_VERSION_PREFIX}${digest}`;
 }
 
 function compactItemToolOutput(item: ChItem): ChItem {
@@ -445,6 +561,7 @@ export class ChThreadView {
   async readToolOutput(ref: WebToolOutputReference): Promise<{ text: string }> {
     this.ensureCurrent();
     const loadTurn = this.loadTurn;
+    const isHostTruncated = ref.version.startsWith(HOST_TRUNCATED_VERSION_PREFIX);
     return resolveToolOutput(
       this.log,
       ref,
@@ -456,9 +573,16 @@ export class ChThreadView {
             const fresh = await loadTurn(turnId);
             this.ensureCurrent();
             if (!fresh || fresh.id !== turnId) return undefined;
+            if (isHostTruncated) {
+              const freshItem = this.displayItems(fresh).find((item) => item.id === target.callId);
+              if (!freshItem || hostTruncatedToolVersion(freshItem) !== target.version) {
+                return undefined;
+              }
+            }
             return this.projectTurnToolOutput(fresh, target.callId, target.part);
           }
         : undefined,
+      isHostTruncated ? { allowHostTruncatedVersion: true } : undefined,
     );
   }
 
@@ -578,9 +702,12 @@ export class ChThreadView {
           (users.length !== view.userMessages.size ||
             items.some((item) => {
               const projected = projections.get(item.id);
+              const comparable = projected
+                ? this.comparableItemFingerprint(turn.id, item, view, reasoningPreviewIds)
+                : undefined;
               return (
-                projected &&
-                (itemFingerprint(projected) !== view.itemFingerprints.get(item.id) ||
+                comparable !== undefined &&
+                (comparable !== view.itemFingerprints.get(item.id) ||
                   (typeof item.status === "string" &&
                     ["completed", "failed", "declined", "interrupted"].includes(item.status) &&
                     !view.completed.has(item.id)))
@@ -620,6 +747,91 @@ export class ChThreadView {
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();
     this.publishFileChanges();
+  }
+
+  private comparableItemFingerprint(
+    turnId: string,
+    item: ChItem,
+    view: TurnView,
+    reasoningPreviewIds: ReadonlySet<string>,
+  ): string | undefined {
+    const compacted = compactItemToolOutput(normalizeSnapshotItem(item).item);
+    const projected = this.projectItem(turnId, compacted, view, reasoningPreviewIds);
+    return projected ? itemFingerprint(projected) : undefined;
+  }
+
+  private applyHostTruncatedPreviews(items: readonly ChItem[], renderTurn: number): void {
+    const truncatedByCallId = new Map<
+      string,
+      { item: ChItem; truncation: ClientItemTruncation; version: string }
+    >();
+    for (const item of items) {
+      if (
+        item.type !== "commandExecution" &&
+        item.type !== "mcpToolCall" &&
+        item.type !== "dynamicToolCall"
+      )
+        continue;
+      const truncation = itemTruncation(item);
+      const version = truncation ? hostTruncatedToolVersion(item) : undefined;
+      if (truncation && version) truncatedByCallId.set(item.id, { item, truncation, version });
+    }
+    if (truncatedByCallId.size === 0) return;
+    for (let index = this.log.events.length - 1; index >= 0; index -= 1) {
+      const event = this.log.events[index];
+      if (!event) continue;
+      if (event.type === "turn/start" && (event.data as { turn?: number }).turn === renderTurn)
+        break;
+      if (event.type !== "tool/result") continue;
+      const data = event.data as {
+        turn?: number;
+        message?: {
+          source?: { callId?: unknown };
+          content?: Array<{ type: string; text?: string }>;
+        };
+        meta?: unknown;
+      };
+      if (data.turn !== renderTurn || !data.message?.content) continue;
+      const callId = String(data.message.source?.callId ?? "");
+      const match = truncatedByCallId.get(callId);
+      if (!match || webToolOutputPreviews(data.meta).length > 0) continue;
+      const firstBlock = data.message.content[0];
+      if (!firstBlock || firstBlock.type !== "text") continue;
+      const rawPreview =
+        match.item.type === "commandExecution"
+          ? String(match.item.aggregatedOutput ?? "")
+          : (firstBlock.text ?? "");
+      const preview = previewToolText(rawPreview);
+      const originalChars = Math.min(
+        MAX_TOOL_TEXT,
+        match.truncation.fields.reduce((sum, field) => sum + field.originalLength, 0),
+      );
+      const previews: WebToolOutputPreview[] = [
+        {
+          reference: {
+            sessionId: this.log.header.id,
+            epoch: this.log.epoch,
+            turn: renderTurn,
+            seq: event.seq,
+            callId,
+            part: 0,
+            version: match.version,
+          },
+          length: originalChars,
+          bytes: Math.max(Buffer.byteLength(preview, "utf8"), originalChars),
+        },
+      ];
+      const meta = isRecord(data.meta) ? data.meta : {};
+      const content = [{ ...firstBlock, text: preview }, ...data.message.content.slice(1)];
+      this.log.events[index] = {
+        ...event,
+        data: {
+          ...data,
+          message: { ...data.message, content },
+          meta: { ...meta, codexhostOutput: previews },
+        },
+      };
+    }
   }
 
   private projectItem(
@@ -685,13 +897,46 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native);
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
     return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
   }
 
-  private fileDiffs(turn: ChTurn): WebFileDiff[] {
+  async turnDiffsAsync(turn: number, path?: string): Promise<WebFileDiff[]> {
+    this.ensureCurrent();
+    const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
+    if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
+    const hasTruncatedFileChange = native.items.some(
+      (item) => item.type === "fileChange" && itemTruncation(item) !== undefined,
+    );
+    if (hasTruncatedFileChange && this.loadTurn) {
+      const fresh = await this.loadTurn(native.id);
+      this.ensureCurrent();
+      if (fresh && fresh.id === native.id) {
+        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
+          path: filePath,
+          oldText,
+          newText,
+        }));
+        return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+      }
+    }
+    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
+      path: filePath,
+      oldText,
+      newText,
+    }));
+    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+  }
+
+  private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
     return turn.items.flatMap((item) =>
-      item.type === "fileChange" ? hostFileChanges(item.changes).map(diffTexts) : [],
+      item.type === "fileChange"
+        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+        : [],
     );
   }
 
@@ -704,7 +949,12 @@ export class ChThreadView {
         this.thread.turns.flatMap((turn) => {
           const view = this.turns.get(turn.id);
           if (!view) return [];
-          return [[view.turn, summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn])]];
+          if (view.done && view.fileChangeSummary !== undefined) {
+            return [[view.turn, view.fileChangeSummary]];
+          }
+          const summary = summarizeTurnDiffs(this.fileDiffs(turn), previous?.[view.turn]);
+          if (view.done) view.fileChangeSummary = summary;
+          return [[view.turn, summary]];
         }),
       ),
     );
@@ -892,10 +1142,20 @@ export class ChThreadView {
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
         projector.finish(outcome(turn), answer?.id ?? null);
+        this.applyHostTruncatedPreviews(items, view.turn);
         view.done = true;
         for (const [itemId, item] of view.items) {
-          view.itemFingerprints.set(itemId, itemFingerprint(item));
           if (item.type === "imageView") view.imageViewAttachments.set(itemId, item.attachment);
+        }
+        for (const rawItem of items) {
+          if (rawItem.type === "userMessage") continue;
+          const comparable = this.comparableItemFingerprint(
+            turn.id,
+            rawItem,
+            view,
+            reasoningPreviewIds,
+          );
+          if (comparable !== undefined) view.itemFingerprints.set(rawItem.id, comparable);
         }
         view.items.clear();
         view.projector = undefined;

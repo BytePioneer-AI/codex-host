@@ -15,8 +15,12 @@ codexhost delegate start --harness pi --task "检查协议边界" \
 - CLI 源 checkout 使用 `--cwd`；相对路径按 CLI 进程当前目录解析。省略时使用 CLI 当前目录，不读取父 Thread 或 Runtime 的 cwd。CLI 在调用共用实现前解析为绝对路径。
 - HTTP / MCP 使用请求中的 `cwd` 作为源 checkout；使用 `worktree` 时必须显式传绝对路径，即使有父 Thread 也不继承目录。Host 拒绝相对路径或缺失 cwd，不按自身当前目录推断。
 - `--base <ref>` 仅与 `--worktree` 一起使用，默认是源 checkout 的当前 `HEAD`，包括 detached HEAD。先解析为提交 SHA，再从该提交创建分支；不会复制源目录的未提交修改，也不会推断远端默认分支或 fetch。
-- 位置固定为主仓库同级的 `<仓库名>.worktrees/<安全分支名>`。分支名中的非 ASCII 字母、数字、`.`、`_`、`-` 字符替换成 `-`，Git 分支名本身保持原样。例如 `/projects/app.worktrees/review-protocol`，分支为 `review/protocol`。
-- 从已有 linked worktree 或仓库子目录调用时，目录位置仍以主仓库为准，基线则取源 checkout。
+- 位置按以下优先级落入受管目录 `<root>/<安全仓库名>-<12位路径哈希>/<安全分支名>`，不再在主仓库父目录下创建可见的 `<仓库名>.worktrees/`：
+  1. **显式覆盖优先**：若设置了环境变量 `CODEXHOST_WORKTREES_DIR`，统一使用该目录作为 `<root>`（不做跨盘分流或自动降级）。
+  2. **同盘/同卷默认**：当主仓库与 `<codexhost-data-dir>`（遵循 `CODEXHOST_DATA_DIR`，默认 `~/.codexhost`）位于同一块盘/挂载卷时，使用 `<codexhost-data-dir>/worktrees`。
+  3. **跨盘/跨卷自动分流**：当主仓库位于另一块盘或挂载卷（如 Windows `D:\...` / `E:\...`、macOS `/Volumes/...` 或独立挂载的 Linux 数据盘）时，优先落在同盘单个隐藏受管池 `<卷根>/.codexhost/worktrees`（Windows 上新创建 `.codexhost` 时自动设置隐藏属性），既避免跨盘占满系统盘、又保留同盘速度；若卷根不可写（或位于仓库内部/共享临时目录），自动退回到 `<主仓库父目录>/.codexhost-worktrees`（Windows 上同样设置隐藏属性）；两者均不可写时最终兜底回 `<codexhost-data-dir>/worktrees`。
+  仓库路径哈希基于规范化主仓库路径的 SHA-256 前 12 位十六进制字符，确保不同父目录下的同名仓库互不冲突；分支名中的非 ASCII 字母、数字、`.`、`_`、`-` 字符替换成 `-`，Git 分支名本身保持原样。例如 `~/.codexhost/worktrees/app-a1b2c3d4e5f6/review-protocol` 或 `D:\.codexhost\worktrees\app-a1b2c3d4e5f6\review-protocol`，分支为 `review/protocol`。
+- 从已有 linked worktree（包括任意受管池或历史 `<仓库名>.worktrees/` 下的检出目录）或仓库子目录调用时，目录位置仍以主仓库的受管桶为准，基线则取源 checkout。
 - CLI JSON / compact、HTTP 和 MCP 返回相同的 `worktree: {path, branch, base}`；`base` 为实际使用的提交 SHA。Host 控制路由创建 worktree 后，将有效 cwd 交给委派接口；CLI 本地创建后只向 Runtime 发送有效 cwd，不重复创建。
 
 ## 校验与失败
@@ -24,6 +28,7 @@ codexhost delegate start --harness pi --task "检查协议边界" \
 CLI 和 Host 不判断任务是否应该使用 worktree，不在正常响应中输出工作流建议。指定 worktree 时，以下情况在启动委派前报错：
 
 - 源 cwd 不是 Git working tree；源 checkout 正在 merge、rebase，或索引仍有冲突。
+- 源 cwd 或主仓库是 worktree 容器目录（包括 `CODEXHOST_WORKTREES_DIR`、`<codexhost-data-dir>/worktrees`、跨盘隐藏池 `<卷根>/.codexhost` / `<卷根>/.codexhost/worktrees`、`<父目录>/.codexhost-worktrees` 及其单仓桶目录、`.worktrees` / `*.worktrees` 容器目录，或直接存放其他仓库 linked worktree 的目录），防止嵌套套娃或误对容器目录二次初始化 Git。
 - 分支名非法、同名本地分支存在，或安全化后的目标目录存在（包括空目录、文件及符号链接）。不覆盖现有对象。
 - `--base` 无法解析为提交（默认 HEAD 也必须可解析）。
 

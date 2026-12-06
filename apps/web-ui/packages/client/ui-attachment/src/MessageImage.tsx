@@ -49,28 +49,19 @@ function sharedImageObserverFor(root: Element | null): SharedImageObserver {
   return created;
 }
 
-function isFrameNearViewport(frame: HTMLElement, scrollport: Element | null): boolean {
-  if (scrollport === null) {
-    const viewHeight = typeof window !== "undefined" ? window.innerHeight : 0;
-    if (viewHeight <= 0) return true;
-    const rect = frame.getBoundingClientRect();
-    if (rect.height <= 0 && rect.width <= 0) return true;
-    return rect.bottom >= -IMAGE_LOAD_MARGIN_PX && rect.top <= viewHeight + IMAGE_LOAD_MARGIN_PX;
-  }
-  if (scrollport.clientHeight <= 0) return true;
-  const rootRect = scrollport.getBoundingClientRect();
-  const rect = frame.getBoundingClientRect();
-  if (rootRect.height <= 0 && rect.height <= 0) return true;
-  if (rootRect.height > 0 && rect.width <= 0 && rect.height <= 0) return false;
-  return (
-    rect.bottom >= rootRect.top - IMAGE_LOAD_MARGIN_PX &&
-    rect.top <= rootRect.bottom + IMAGE_LOAD_MARGIN_PX
-  );
+/** Scoped handle for a full-resolution original image URL opened in the lightbox. */
+export interface OriginalImageLease {
+  readonly url: string;
+  readonly release: () => void;
 }
 
-/** Loads a session-authorized durable image URL and may expose a cached URL synchronously. */
+/** Loads a session-authorized durable image URL and may expose cached metadata and original leases. */
 export type ImageLoader = ((attachment: ImageAttachmentRef) => Promise<string>) & {
   peek?: (attachment: ImageAttachmentRef) => string | undefined;
+  dimensions?: (
+    attachment: ImageAttachmentRef,
+  ) => { readonly width: number; readonly height: number } | undefined;
+  loadOriginal?: (attachment: ImageAttachmentRef) => Promise<OriginalImageLease>;
 };
 
 /** One gallery entry: a durable admitted reference, or a submission echo's local preview. */
@@ -129,13 +120,25 @@ function singleFit(dimensions: { readonly width: number; readonly height: number
   };
 }
 
+function validDimensions(
+  size: { readonly width: number; readonly height: number } | undefined,
+): { readonly width: number; readonly height: number } | undefined {
+  return size !== undefined &&
+    Number.isFinite(size.width) &&
+    Number.isFinite(size.height) &&
+    size.width > 0 &&
+    size.height > 0
+    ? size
+    : undefined;
+}
+
 /** Intrinsic dimensions of one gallery entry; a preview's stay unknown until its intake probe resolved. */
 function dimensionsOf(
   image: MessageImageSpec,
 ): { readonly width: number; readonly height: number } | undefined {
-  if ("attachment" in image) return image.attachment;
+  if ("attachment" in image) return validDimensions(image.attachment);
   return image.preview.width !== undefined && image.preview.height !== undefined
-    ? { width: image.preview.width, height: image.preview.height }
+    ? validDimensions({ width: image.preview.width, height: image.preview.height })
     : undefined;
 }
 
@@ -179,6 +182,7 @@ export function MessageImage({
   const [error, setError] = useState<"unavailable" | "too-large" | null>(null);
   const [natural, setNatural] = useState<{ width: number; height: number }>();
   const [open, setOpen] = useState(false);
+  const [originalSrc, setOriginalSrc] = useState<string | null>(null);
   // Retry re-arms the one load effect below, so every attempt — first load or
   // retry — runs under the same liveness guard and the same reset.
   const [attempt, setAttempt] = useState(0);
@@ -190,15 +194,22 @@ export function MessageImage({
     setOpen(false);
   }, []);
   const dimensions = useMemo(() => dimensionsOf(image), [image]);
+  const recordedOriginal =
+    attachment === undefined ? undefined : validDimensions(load.dimensions?.(attachment));
+  const knownOriginal = recordedOriginal ?? dimensions;
   const fit = useMemo(() => {
     if (variant !== "single") return undefined;
     // A preview whose intake probe has not resolved sizes as a square crop;
-    // the durable replacement restores the exact fit.
-    const size = natural ?? dimensions;
+    // the durable replacement or recorded original naturalWidth/naturalHeight
+    // supplies the exact aspect ratio without layout shift from thumbnail dimensions.
+    const size = knownOriginal ?? natural;
     return size === undefined
-      ? { width: 240, height: 240, objectPosition: "center" }
-      : singleFit(size);
-  }, [dimensions, natural, variant]);
+      ? { width: 240, height: 240, aspectRatio: "1 / 1", objectPosition: "center" }
+      : (() => {
+          const box = singleFit(size);
+          return { ...box, aspectRatio: `${box.width} / ${box.height}` };
+        })();
+  }, [knownOriginal, natural, variant]);
 
   useLayoutEffect(() => {
     if (attachment === undefined) return;
@@ -215,10 +226,6 @@ export function MessageImage({
     const frame = frameRef.current;
     if (frame === null) return;
     const scrollport = frame.closest("[data-conversation-scroll]");
-    if (isFrameNearViewport(frame, scrollport)) {
-      setNearViewport(true);
-      return;
-    }
     const shared = sharedImageObserverFor(scrollport);
     shared.callbacks.set(frame, () => {
       setNearViewport(true);
@@ -268,6 +275,37 @@ export function MessageImage({
       live = false;
     };
   }, [attachment, load, attempt, nearViewport]);
+
+  useEffect(() => {
+    if (!open || attachment === undefined || typeof load.loadOriginal !== "function") {
+      setOriginalSrc(null);
+      return;
+    }
+    let active = true;
+    let lease: OriginalImageLease | null = null;
+    setOriginalSrc(null);
+    void load
+      .loadOriginal(attachment)
+      .then((resolved) => {
+        if (!active) {
+          resolved.release();
+          return;
+        }
+        lease = resolved;
+        setOriginalSrc(resolved.url);
+      })
+      .catch(() => {
+        // Retain the loaded thumbnail inside the lightbox if original fetch fails.
+      });
+    return () => {
+      active = false;
+      setOriginalSrc(null);
+      if (lease !== null) {
+        lease.release();
+        lease = null;
+      }
+    };
+  }, [open, attachment, load]);
 
   const src = preview?.url ?? loaded;
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -321,7 +359,11 @@ export function MessageImage({
         type="button"
         className={css.frame}
         data-variant={variant}
-        style={fit === undefined ? undefined : { width: fit.width, height: fit.height }}
+        style={
+          fit === undefined
+            ? undefined
+            : { width: fit.width, height: fit.height, aspectRatio: fit.aspectRatio }
+        }
         title={loadingThumbnail ? labels.loading : labels.open}
         aria-label={loadingThumbnail ? labels.loading : labels.openNamed(label)}
         aria-busy={loadingThumbnail || undefined}
@@ -345,7 +387,7 @@ export function MessageImage({
             loading="lazy"
             decoding="async"
             onLoad={(event) => {
-              if (imgRef.current !== event.currentTarget) return;
+              if (imgRef.current !== event.currentTarget || knownOriginal !== undefined) return;
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
               if (width > 0 && height > 0)
                 setNatural((previous) =>
@@ -363,7 +405,12 @@ export function MessageImage({
         )}
       </button>
       {open && src !== null && (
-        <ImageLightbox src={src} alt={label} labels={labels.lightbox} onClose={close} />
+        <ImageLightbox
+          src={preview !== undefined ? preview.url : (originalSrc ?? src)}
+          alt={label}
+          labels={labels.lightbox}
+          onClose={close}
+        />
       )}
     </>
   );

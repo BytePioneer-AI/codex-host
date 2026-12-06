@@ -25,7 +25,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { DraftInitializationOptions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { RowToast, SidebarGroupRoomItem } from "./contract/slots.ts";
+import type { RowToast, SidebarGroupListStatus, SidebarGroupRoomItem } from "./contract/slots.ts";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
@@ -101,6 +101,10 @@ export interface UiWorkspace {
    * @param target - Session identity or durable direct-parent subagent address to display.
    */
   openSession(target: SessionTarget): void;
+  /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
+  prewarmSession?(target: SessionTarget): void;
+  /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
+  cancelPrewarmSession?(): void;
   /** Current ID-resolution progress or failure, not conversation-history readiness. */
   readonly opening: ObservableSnapshot<SessionOpeningState>;
   /** Retry only the current failed target; never resubmit a write. */
@@ -197,7 +201,10 @@ export interface UiWorkspace {
    * Bind an external Group Chat room summary source for Pinned and Recent sidebar projection.
    * Returns a disposer that unbinds the source.
    */
-  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void;
+  setGroupSidebarSource(
+    source: HostObservable<readonly SidebarGroupRoomItem[]>,
+    statusSource?: HostObservable<SidebarGroupListStatus>,
+  ): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -242,6 +249,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   readonly recentVisits: RecentVisits;
   /** Group Chat rooms projected into Pinned and Recent sidebar sections. */
   readonly groupRooms = createSnapshotStore<readonly SidebarGroupRoomItem[]>([]);
+  /** Group Chat list loading, error, and remote peer failure status. */
+  readonly groupListStatus = createSnapshotStore<SidebarGroupListStatus>({
+    loading: false,
+    listError: false,
+    failedHostIds: [],
+  });
   private disposeGroupRoomsSource: (() => void) | undefined;
 
   /**
@@ -294,21 +307,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }, "ui-workspace: Workspace navigation policy");
   }
 
-  setGroupSidebarSource(source: HostObservable<readonly SidebarGroupRoomItem[]>): () => void {
+  setGroupSidebarSource(
+    source: HostObservable<readonly SidebarGroupRoomItem[]>,
+    statusSource?: HostObservable<SidebarGroupListStatus>,
+  ): () => void {
     this.disposeGroupRoomsSource?.();
-    const sync = (): void => {
+    const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
-    sync();
-    const unsub = source.subscribe(sync);
+    const syncStatus = (): void => {
+      this.groupListStatus.set(
+        statusSource?.getSnapshot() ?? { loading: false, listError: false, failedHostIds: [] },
+      );
+    };
+    syncRooms();
+    syncStatus();
+    const unsubRooms = source.subscribe(syncRooms);
+    const unsubStatus = statusSource?.subscribe(syncStatus);
     let disposed = false;
     const dispose = (): void => {
       if (disposed) return;
       disposed = true;
-      unsub();
+      unsubRooms();
+      unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
         this.groupRooms.set([]);
+        this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
@@ -569,6 +594,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       },
       () => this.openSession(target),
     );
+  }
+
+  prewarmSession(target: SessionTarget): void {
+    if (this.lifetime.signal.aborted) return;
+    this.keepalive.speculativeWarm(target);
+  }
+
+  cancelPrewarmSession(): void {
+    this.keepalive.cancelSpeculativeWarm();
   }
 
   /** Remove only the tab entry; keep the current conversation and navigation unchanged. */

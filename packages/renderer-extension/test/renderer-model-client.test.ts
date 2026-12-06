@@ -94,8 +94,62 @@ describe("Renderer fixed Model request client", () => {
       conflict,
     );
     expect(sendRequest.mock.calls).toEqual([
-      [HOST_EXTENSIONS_RPC.list, {}],
+      [HOST_EXTENSIONS_RPC.list, { includeOperations: true }],
       [HOST_EXTENSIONS_RPC.enable, { id: "badge", expectedRevision: 7 }],
+    ]);
+  });
+
+  it("falls back to legacy v0.34.0 params on -32602 for listHostExtensions and updateHostExtension", async () => {
+    const listing = {
+      revision: 1,
+      configuration: { revision: 1, enabled: [] },
+      diagnostics: [],
+      extensions: [],
+    };
+    const updated = {
+      id: "badge",
+      activationId: "00000000-0000-4000-8000-000000000000",
+      digest: "b".repeat(64),
+      installedAt: "2026-12-04T00:00:00.000Z",
+      replaced: true,
+      manifest: {
+        manifestVersion: 2,
+        id: "badge",
+        name: { en: "Badge", "zh-CN": "徽标" },
+        description: { en: "Badge", "zh-CN": "徽标" },
+        version: "2.0.0",
+        desktop: { apiVersion: 1, script: "desktop.js" },
+      },
+    };
+    const invalidParams = Object.assign(new Error("Invalid Host extension parameters"), {
+      code: -32602,
+    });
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(invalidParams)
+      .mockResolvedValueOnce(listing)
+      .mockRejectedValueOnce(invalidParams)
+      .mockResolvedValueOnce(updated);
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client?.listHostExtensions || !client.updateHostExtension)
+      throw new Error("Missing extension client");
+
+    await expect(client.listHostExtensions()).resolves.toEqual(listing);
+    await expect(
+      client.updateHostExtension({
+        id: "badge",
+        expectedDigest: "a".repeat(64),
+        expectedVersion: "2.0.0",
+      }),
+    ).resolves.toEqual(updated);
+    expect(sendRequest.mock.calls).toEqual([
+      [HOST_EXTENSIONS_RPC.list, { includeOperations: true }],
+      [HOST_EXTENSIONS_RPC.list, {}],
+      [
+        HOST_EXTENSIONS_RPC.update,
+        { id: "badge", expectedDigest: "a".repeat(64), expectedVersion: "2.0.0" },
+      ],
+      [HOST_EXTENSIONS_RPC.update, { id: "badge", expectedDigest: "a".repeat(64) }],
     ]);
   });
 
@@ -520,6 +574,7 @@ describe("Renderer fixed Model request client", () => {
       "enableHostExtension",
       "executeThreadCommand",
       "forkThread",
+      "getGitHubStarStatus",
       "getHarnessDisplayCapabilities",
       "getHarnessDisplaySettings",
       "getHarnessLaunchSettings",
@@ -557,6 +612,7 @@ describe("Renderer fixed Model request client", () => {
       "openWeb",
       "patchHarnessPreferences",
       "readDelegationThread",
+      "readDesktopThreadRoute",
       "readHostExtensionAsset",
       "readHostExtensionCatalogIcon",
       "readHostExtensionCatalogScreenshot",
@@ -576,6 +632,7 @@ describe("Renderer fixed Model request client", () => {
       "setupMacOsSigning",
       "setupSsh",
       "snapshotHostExtensions",
+      "starGitHubRepository",
       "startRoleThread",
       "startUpdate",
       "subscribeCodexAccounts",
@@ -1204,5 +1261,49 @@ describe("Renderer fixed Model request client", () => {
     capturedHandler?.({ method: "codexhost/groups/changed", params: {} });
     expect(received).toEqual([{ roomId: "room-7" }, {}]);
     unsubscribe?.();
+  });
+
+  it("reads Desktop thread route presence and attached Side Chat source without conflating plain forks", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({ thread: { id: "plain-thread", cwd: "/repo" } })
+      .mockResolvedValueOnce({
+        thread: { id: "ext-side-chat", attachedToThreadId: "ext-main", forkedFromId: "ext-main" },
+      })
+      .mockResolvedValueOnce({
+        thread: {
+          id: "codex-side-chat",
+          attachedToThreadId: "codex-main",
+          forkedFromId: "codex-main",
+        },
+      })
+      .mockResolvedValueOnce({
+        thread: { id: "normal-fork", forkedFromId: "codex-main" },
+      })
+      .mockResolvedValueOnce({ thread: null });
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic route client was not created");
+
+    await expect(client.readDesktopThreadRoute?.("plain-thread")).resolves.toEqual({
+      exists: true,
+    });
+    await expect(client.readDesktopThreadRoute?.("ext-side-chat")).resolves.toEqual({
+      exists: true,
+      attachedToThreadId: "ext-main",
+    });
+    await expect(client.readDesktopThreadRoute?.("codex-side-chat")).resolves.toEqual({
+      exists: true,
+      attachedToThreadId: "codex-main",
+    });
+    await expect(client.readDesktopThreadRoute?.("normal-fork")).resolves.toEqual({
+      exists: true,
+    });
+    await expect(client.readDesktopThreadRoute?.("missing-thread")).resolves.toEqual({
+      exists: false,
+    });
+    expect(sendRequest).toHaveBeenCalledWith("thread/read", {
+      threadId: "ext-side-chat",
+      includeTurns: false,
+    });
   });
 });

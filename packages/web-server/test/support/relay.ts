@@ -16,8 +16,8 @@ setDefaultCACertificates([...getCACertificates("default"), credentials.cert.toSt
 
 export const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 export async function until(predicate: () => boolean, timeout = 5_000): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) await delay(10);
+  const deadline = performance.now() + timeout;
+  while (!predicate() && performance.now() < deadline) await delay(10);
   assert.ok(predicate(), "condition did not become true");
 }
 export function relayData(t: TestContext): DataDir {

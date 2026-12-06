@@ -21,6 +21,7 @@ import {
   MAX_STOPPED_WARM_BYTES,
   MAX_STOPPED_WARM_SESSIONS,
   MAX_TOTAL_WARM_BYTES,
+  SPECULATIVE_WARM_TTL_MS,
   SessionKeepalive,
   WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR,
 } from "../src/client/session-keepalive.ts";
@@ -693,12 +694,12 @@ function createKeepaliveHarness(options: {
   };
 }
 
-it("caps stopped warm sessions at 4 slots and applies the 3x assembly overhead factor to byte budgets", () => {
+it("caps stopped warm sessions at 4 slots and applies the calibrated 1.8x assembly overhead factor to byte budgets", () => {
   assert.equal(MAX_STOPPED_WARM_SESSIONS, 4);
   assert.equal(MAX_STOPPED_WARM_BYTES, 32 * 1024 * 1024);
   assert.equal(MAX_BACKGROUND_RUNNING_SESSIONS, 2);
   assert.equal(MAX_TOTAL_WARM_BYTES, 48 * 1024 * 1024);
-  assert.equal(WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR, 3);
+  assert.equal(WARM_SESSION_ASSEMBLY_OVERHEAD_FACTOR, 1.8);
 
   const ids = ["s1", "s2", "s3", "s4", "s5"].map((id) => SessionId(id));
   const slotHarness = createKeepaliveHarness({
@@ -713,33 +714,99 @@ it("caps stopped warm sessions at 4 slots and applies the 3x assembly overhead f
     slotHarness.stop();
   }
 
+  // Heavy ~15 MiB raw session (15 * 1.8 = 27 MiB <= 32 MiB) stays warm on switch-away.
+  const heavyId = SessionId("heavy-15mb");
+  const lightId = SessionId("light-1mb");
+  const heavyHarness = createKeepaliveHarness({
+    sessionIds: [heavyId, lightId],
+    bytesById: {
+      [heavyId]: 15 * 1024 * 1024,
+      [lightId]: 1 * 1024 * 1024,
+    },
+  });
+  try {
+    heavyHarness.openInMain(heavyId);
+    heavyHarness.openInMain(lightId);
+    assert.deepEqual(heavyHarness.warmIds(), [heavyId, lightId]);
+  } finally {
+    heavyHarness.releaseMain();
+    heavyHarness.stop();
+  }
+
   const [b1, b2, b3, b4] = ["b1", "b2", "b3", "b4"].map((id) => SessionId(id)) as [
     SessionId,
     SessionId,
     SessionId,
     SessionId,
   ];
-  // With default 3x assembly overhead: raw 12 -> 36 effective bytes, raw 4 -> 12 effective bytes.
+  // With default 1.8x assembly overhead: raw 12 -> 21.6 effective bytes, raw 4 -> 7.2 effective bytes.
   const byteHarness = createKeepaliveHarness({
     sessionIds: [b1, b2, b3, b4],
     bytesById: { [b1]: 12, [b2]: 12, [b3]: 12, [b4]: 4 },
-    maxStoppedBytes: 90,
+    maxStoppedBytes: 54,
   });
   try {
     byteHarness.openInMain(b1);
     byteHarness.openInMain(b2);
     assert.deepEqual(byteHarness.warmIds(), [b1, b2]);
 
-    // Adding b3 (effective 108 > 90) evicts oldest stopped session b1 while retaining b2 + b3.
+    // Adding b3 (effective 64.8 > 54) evicts oldest stopped session b1 while retaining b2 + b3.
     byteHarness.openInMain(b3);
     assert.deepEqual(byteHarness.warmIds(), [b2, b3]);
 
-    // Switching to small b4 fits within 90 (36 + 36 + 12 = 84) without further eviction.
+    // Switching to small b4 fits within 54 (21.6 + 21.6 + 7.2 = 50.4) without further eviction.
     byteHarness.openInMain(b4);
     assert.deepEqual(byteHarness.warmIds(), [b2, b3, b4]);
   } finally {
     byteHarness.releaseMain();
     byteHarness.stop();
+  }
+});
+
+it("enforces single-slot speculativeWarm, 2s TTL expiration, Tier-1 skip, and immediate drag cancellation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const [active, coldA, coldB] = ["spec-active", "spec-a", "spec-b"].map((id) => SessionId(id)) as [
+    SessionId,
+    SessionId,
+    SessionId,
+  ];
+  const harness = createKeepaliveHarness({
+    sessionIds: [active, coldA, coldB],
+    bytesById: { [active]: 100, [coldA]: 100, [coldB]: 100 },
+  });
+  try {
+    assert.equal(SPECULATIVE_WARM_TTL_MS, 2_000);
+    harness.openInMain(active);
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Speculative warm on already-warm active session does not retain a duplicate lease.
+    harness.keepalive.speculativeWarm(active);
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Speculative warm on coldA retains it; hovering coldB immediately replaces coldA (single-slot).
+    harness.keepalive.speculativeWarm(coldA);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    harness.keepalive.speculativeWarm(coldB);
+    assert.deepEqual(harness.warmIds(), [active, coldB]);
+
+    // Drag start immediately cancels speculative warm without touching active mainView.
+    harness.keepalive.cancelSpeculativeWarm();
+    assert.deepEqual(harness.warmIds(), [active]);
+
+    // Unclicked speculative warm automatically releases after SPECULATIVE_WARM_TTL_MS (2s),
+    // including when refreshed on hover -> pointerdown for the same session.
+    harness.keepalive.speculativeWarm(coldA);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    t.mock.timers.tick(SPECULATIVE_WARM_TTL_MS - 1);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    harness.keepalive.speculativeWarm(coldA);
+    t.mock.timers.tick(SPECULATIVE_WARM_TTL_MS - 1);
+    assert.deepEqual(harness.warmIds(), [active, coldA]);
+    t.mock.timers.tick(2);
+    assert.deepEqual(harness.warmIds(), [active]);
+  } finally {
+    harness.releaseMain();
+    harness.stop();
   }
 });
 
@@ -790,14 +857,14 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     sessionIds: [sidebarPinned, run1, oldStopped, extraStopped, currentStopped],
     runningIds: [sidebarPinned, run1],
     bytesById: {
-      [sidebarPinned]: 10, // 30 effective
-      [run1]: 15, // 45 effective
-      [oldStopped]: 10, // 30 effective
-      [extraStopped]: 5, // 15 effective
-      [currentStopped]: 20, // 60 effective
+      [sidebarPinned]: 10, // 18 effective (1.8x)
+      [run1]: 15, // 27 effective (1.8x)
+      [oldStopped]: 10, // 18 effective (1.8x)
+      [extraStopped]: 5, // 9 effective (1.8x)
+      [currentStopped]: 20, // 36 effective (1.8x)
     },
-    maxStoppedBytes: 100,
-    maxTotalBytes: 90,
+    maxStoppedBytes: 60,
+    maxTotalBytes: 54,
   });
   let sidebarRef: SessionReference | undefined;
   try {
@@ -806,18 +873,18 @@ it("does not eagerly retain never-visited running sessions and bounds visited ba
     byteHarness.openInMain(oldStopped);
     byteHarness.openInMain(run1);
     byteHarness.openInMain(extraStopped);
-    // oldStopped(30) + run1(45) + extraStopped(15) = 90 <= 90 -> all fit.
+    // oldStopped(18) + run1(27) + extraStopped(9) = 54 <= 54 -> all fit.
     assert.deepEqual(byteHarness.warmIds(), [run1, oldStopped, extraStopped]);
 
-    // Adding sidebarPinned(30) -> 120 > 90: non-protected stopped oldStopped(30) yields first,
-    // keeping background running run1(45) + extraStopped(15) + sidebarPinned(30) = 90 <= 90.
+    // Adding sidebarPinned(18) -> 72 > 54: non-protected stopped oldStopped(18) yields first,
+    // keeping background running run1(27) + extraStopped(9) + sidebarPinned(18) = 54 <= 54.
     byteHarness.openInMain(sidebarPinned);
     sidebarRef = byteHarness.retainExtra(sidebarPinned, "sidebarView");
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, run1, extraStopped]);
 
-    // Phase 2: viewing currentStopped(60) -> 30 + 45 + 15 + 60 = 150 > 90:
-    // extraStopped(15) is evicted first (total 135 > 90), then background running run1(45) is
-    // evicted (total 90 <= 90); both protected views (sidebarPinned and currentStopped) remain.
+    // Phase 2: viewing currentStopped(36) -> 18 + 27 + 9 + 36 = 90 > 54:
+    // extraStopped(9) is evicted first (total 81 > 54), then background running run1(27) is
+    // evicted (total 54 <= 54); both protected views (sidebarPinned and currentStopped) remain.
     byteHarness.openInMain(currentStopped);
     assert.deepEqual(byteHarness.warmIds(), [sidebarPinned, currentStopped]);
   } finally {

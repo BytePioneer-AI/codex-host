@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ISessions, SessionReference } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { createSidebarRightController } from "../src/client/service.ts";
+import { SidebarSessionViews } from "../src/client/session-views.ts";
+import { createSidebarRightStore } from "../src/client/stores.ts";
+import type { SidebarRightTabRegistry } from "../src/client/tab-registry.ts";
+
+const S1 = "session-1" as SessionId;
+const S2 = "session-2" as SessionId;
+
+describe("SidebarSessionViews stale-reference safety", () => {
+  it("marks rapidly retired unmounted views as not alive and treats late mount as a no-op", () => {
+    const released: SessionId[] = [];
+    const sessions = {
+      retain: vi.fn((sessionId: SessionId) => ({
+        sessionId,
+        ready: Promise.resolve(),
+        release: vi.fn(() => {
+          released.push(sessionId);
+        }),
+      })),
+    } as unknown as ISessions;
+
+    const views = new SidebarSessionViews(sessions);
+    views.select(S1);
+    const ref1 = views.source.getSnapshot()[0]!.reference as SessionReference;
+    expect(views.isAlive(ref1)).toBe(true);
+
+    // Rapid switch before React commits ref1's mount: ref1 retires and releases immediately.
+    views.select(S2);
+    expect(views.isAlive(ref1)).toBe(false);
+    expect(released).toEqual([S1]);
+
+    // Late layout-effect mount on stale ref1 does not throw.
+    const cleanup = views.mount(ref1);
+    expect(() => cleanup()).not.toThrow();
+
+    const ref2 = views.source.getSnapshot()[0]!.reference as SessionReference;
+    expect(views.isAlive(ref2)).toBe(true);
+    views.dispose();
+    expect(views.isAlive(ref2)).toBe(false);
+    expect(released).toEqual([S1, S2]);
+  });
+
+  it("does not poison selected state when retain throws for an unknown session", () => {
+    let known = false;
+    const sessions = {
+      retain: vi.fn((sessionId: SessionId) => {
+        if (sessionId === S2 && !known) {
+          throw new Error(`sessions.retain: unknown session ${sessionId}`);
+        }
+        return {
+          sessionId,
+          ready: Promise.resolve(),
+          release: vi.fn(),
+        };
+      }),
+    } as unknown as ISessions;
+
+    const views = new SidebarSessionViews(sessions);
+    views.select(S1);
+    expect(views.source.getSnapshot().map((v) => v.sessionId)).toEqual([S1]);
+
+    // First attempt fails before S2's summary is loaded: S1 stays intact and S2 is not poisoned.
+    expect(() => views.select(S2)).toThrow(`sessions.retain: unknown session ${S2}`);
+    expect(views.source.getSnapshot()).toMatchObject([{ sessionId: S1, selected: true }]);
+
+    // Once S2's summary arrives, selecting S2 again succeeds and publishes the view.
+    known = true;
+    views.select(S2);
+    expect(views.source.getSnapshot()).toMatchObject([{ sessionId: S2, selected: true }]);
+    views.dispose();
+  });
+});
+
+describe("SidebarRightController ready, expanded, and panel session binding", () => {
+  it("tracks ready/expanded snapshots across adopt, show, and toggleExpanded and forwards registerPanelSession", () => {
+    const registerPanelSession = vi.fn(() => vi.fn());
+    const tabs = {
+      get: () => ({ id: "guide", kind: "guide", title: () => "Guide" }),
+      guide: () => [],
+      claim: () => {
+        throw new Error("unused");
+      },
+    } as unknown as SidebarRightTabRegistry;
+
+    const { controller, adopt, show } = createSidebarRightController(tabs, () => {}, {
+      autoFullscreen: () => false,
+      openWithFocus: (_sessionId, open) => {
+        open();
+      },
+      closeWithFocus: (_sessionId, _paneId, close) => {
+        close();
+      },
+      registerPanelSession,
+    });
+
+    expect(controller.ready.getSnapshot()).toBeUndefined();
+    expect(controller.expanded.getSnapshot()).toBe(false);
+
+    show(S1);
+    expect(controller.mounted.getSnapshot()).toBe(S1);
+    expect(controller.ready.getSnapshot()).toBeUndefined();
+
+    const storeHandle = createSidebarRightStore(() => ({ kind: "guide", title: "Guide" }));
+    const instance = storeHandle.create(S1);
+    const release = adopt(S1, instance);
+    expect(controller.ready.getSnapshot()).toBe(S1);
+    expect(controller.expanded.getSnapshot()).toBe(false);
+
+    controller.toggleExpanded();
+    expect(controller.expanded.getSnapshot()).toBe(true);
+
+    controller.toggleExpanded();
+    expect(controller.expanded.getSnapshot()).toBe(false);
+
+    const panelSource = createSnapshotStore<SessionId | undefined>(S2);
+    const panelId = "codexhost-group-chat" as MainPanelId;
+    const disposeBinding = controller.registerPanelSession(panelId, panelSource);
+    expect(registerPanelSession).toHaveBeenCalledWith(panelId, panelSource);
+    disposeBinding();
+
+    release();
+    expect(controller.ready.getSnapshot()).toBeUndefined();
+    expect(controller.expanded.getSnapshot()).toBe(false);
+  });
+});

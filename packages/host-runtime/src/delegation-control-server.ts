@@ -17,6 +17,7 @@ import {
   type ThreadSendInput,
   type ThreadReadInput,
   type ThreadWaitInput,
+  type ThreadUnwatchInput,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import { verifyDelegationBearerToken } from "./bearer-token.js";
@@ -25,6 +26,8 @@ import { validateThreadExportInput, type ThreadExportInput } from "./delegation-
 import {
   GROUP_CLI_LIST,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMORY_READ,
+  GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
   GROUP_CLI_READ,
   routeGroupCliRequest,
@@ -252,7 +255,12 @@ function sendToMailbox(
 
 /** The delegation routes shared by the Host control server and the external client listener. */
 export async function routeDelegationRequest(
-  handlers: { api: DelegationControlApi; watchApi?: DelegationWatchApi; inventory?: HostInventory },
+  handlers: {
+    api: DelegationControlApi;
+    watchApi?: DelegationWatchApi;
+    inventory?: HostInventory;
+    environment?: NodeJS.ProcessEnv;
+  },
   route: string | undefined,
   body: Record<string, unknown>,
   callerAuth?: DelegationCallerAuthContext,
@@ -262,6 +270,8 @@ export async function routeDelegationRequest(
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
     case GROUP_CLI_MEMBER_REBIND:
+    case GROUP_CLI_MEMORY_READ:
+    case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);
     case "/v1/host/list":
       return handlers.api.listHosts ? handlers.api.listHosts() : { hosts: [] };
@@ -321,6 +331,7 @@ export async function routeDelegationRequest(
           cwd: start.cwd as string | undefined,
           branch: worktree as string | undefined,
           base: base as string | undefined,
+          environment: handlers.environment,
         },
         (cwd) => dispatch({ ...start, ...(cwd !== undefined ? { cwd } : {}) }),
       );
@@ -412,6 +423,16 @@ export async function routeDelegationRequest(
     }
     case "/v1/thread/watches":
       return watchApi(handlers.watchApi).watches();
+    case "/v1/thread/unwatch": {
+      const normalized = body.threadId === undefined ? body : normalizeThreadTargetBody(body);
+      if (isRemoteHostId(normalized.hostId as string | undefined)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread watch is not supported yet",
+        );
+      }
+      return watchApi(handlers.watchApi).unwatch(normalized as unknown as ThreadUnwatchInput);
+    }
     case "/v1/thread/list": {
       normalizeOptionalHostId(body.hostId);
       return handlers.api.list(attachCallerAuth(body, callerAuth) as unknown as ThreadListInput);
@@ -426,6 +447,7 @@ export async function startDelegationControlServer(input: {
   api: DelegationControlApi;
   watchApi?: DelegationWatchApi;
   inventory?: HostInventory;
+  environment?: NodeJS.ProcessEnv;
 }): Promise<DelegationControlServer> {
   const server = createServer((request, response) => {
     void (async () => {

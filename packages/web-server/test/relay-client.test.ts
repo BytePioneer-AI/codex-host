@@ -143,6 +143,54 @@ it("reconnects after Relay stops sending ping", async (t) => {
   await until(() => a.registrations.length === 2);
 });
 
+it("probes and reconnects before heartbeatTimeout when a connection goes blackhole", async (t) => {
+  const relay = await startRelay(t, 10_000);
+  const proxy = createHttpServer();
+  const sockets = new Set<Duplex>();
+  let blackholeFirst = false;
+  let activePair: { client: Duplex; upstream: Duplex } | undefined;
+  proxy.on("connect", (_request, socket, head) => {
+    sockets.add(socket);
+    const upstream = connect({ host: "localhost", port: relay.port }, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      if (!activePair) {
+        activePair = { client: socket, upstream };
+        socket.on("data", (chunk) => {
+          if (!blackholeFirst) upstream.write(chunk);
+        });
+        upstream.on("data", (chunk) => {
+          if (!blackholeFirst) socket.write(chunk);
+        });
+      } else {
+        socket.pipe(upstream).pipe(socket);
+      }
+    });
+    sockets.add(upstream);
+    socket.on("error", () => upstream.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  });
+  proxyEnvironment(t, `http://127.0.0.1:${(proxy.address() as { port: number }).port}`);
+  const a = client(t, `localhost:${relay.port}`, { heartbeatTimeout: 2_000 });
+  await until(() => a.registrations.length === 1);
+  const attemptsBefore = a.attempts();
+  const blackholeAt = performance.now();
+  blackholeFirst = true;
+  await until(() => a.attempts() > attemptsBefore, 2_500);
+  const detectMs = performance.now() - blackholeAt;
+  assert.ok(
+    detectMs < 1_900,
+    `expected probe reconnect before 2000ms heartbeatTimeout, got ${detectMs}ms`,
+  );
+  await until(() => a.registrations.length === 2);
+});
+
 it("uses an HTTP CONNECT proxy with TLS verification and the configured SNI", async (t) => {
   const relay = await startRelay(t);
   const proxy = createHttpServer();

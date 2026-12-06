@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { it, type TestContext } from "node:test";
-import type { ChildProcess } from "node:child_process";
 import * as c from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
@@ -15,8 +24,14 @@ import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostPolicyError, PeerHostStore } from "../src/peer-host-store.ts";
 import { peerOutboundFetch } from "../src/peer-outbound-proxy.ts";
 import {
+  appendRemoteSshAuthorizedKey,
+  generateDedicatedSshKey,
+  resolveEffectiveSshTarget,
+  buildRemoteHandshakeCommand,
+  buildRemoteInstallCommand,
   buildSshBaseArgs,
   classifySshExecFailure,
+  installRemoteCodexhost,
   parseSshHandshakeOutput,
   runSshHandshake,
   SSH_HANDSHAKE_MARKER,
@@ -116,6 +131,71 @@ async function startFakePeerHttpServer(
   return { port, origin: `http://127.0.0.1:${String(port)}` };
 }
 
+it("generates a private dedicated key and refuses malformed public keys before invoking SSH", async (t) => {
+  if (process.platform === "win32") return t.skip("requires OpenSSH key generation");
+  const keysDir = mkdtempSync(join(tmpdir(), "ssh-pairing-key-"));
+  t.after(() => rmSync(keysDir, { recursive: true, force: true }));
+  const { keyPath, publicKey } = await generateDedicatedSshKey({ keyId: "dedicated", keysDir });
+  assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+  assert.match(publicKey, /^ssh-ed25519 /u);
+  for (const key of [
+    `${publicKey}\nssh-rsa second-key`,
+    `${publicKey}\tcontrol`,
+    "ssh-ed25519 AAAA forged",
+    publicKey.replace(/^ssh-ed25519/u, "ssh-rsa"),
+  ]) {
+    await assert.rejects(
+      () =>
+        appendRemoteSshAuthorizedKey({ host: "example.test", authMode: "auto" }, key, {
+          spawnImpl: () => {
+            throw new Error("invalid key reached the SSH process");
+          },
+        }),
+      /single OpenSSH ed25519 public key/u,
+    );
+  }
+});
+
+it("validates the resolved SSH hostname rather than the user-facing alias", async () => {
+  const config: c.RemotePeerSshConfig = {
+    host: "remote-alias",
+    authMode: "auto",
+    remoteDataDir: "/srv/host",
+  };
+  const output =
+    (host: string): SshSpawnFn =>
+    () =>
+      createFakeChild((child) => {
+        child.stdout.end(`hostname ${host}\nport 2222\nuser operator\n`);
+        child.exitCode = 0;
+        child.emit("close", 0, null);
+      });
+  for (const host of ["localhost.", "127.0.0.8", "::1", "::ffff:127.0.0.1"]) {
+    await assert.rejects(
+      () => resolveEffectiveSshTarget(config, { spawnImpl: output(host) }),
+      /Loopback/u,
+    );
+  }
+  assert.deepEqual(
+    await resolveEffectiveSshTarget(config, { spawnImpl: output("UPPER.example.test") }),
+    {
+      host: "upper.example.test",
+      port: 2222,
+      user: "operator",
+      remoteDataDir: "/srv/host",
+    },
+  );
+  assert.equal(
+    (
+      await resolveEffectiveSshTarget(config, {
+        spawnImpl: output("127.0.0.8"),
+        allowLoopback: true,
+      })
+    ).host,
+    "127.0.0.8",
+  );
+});
+
 it("parses SSH handshake JSON through .bashrc banner noise and classifies missing/outdated codexhost", async () => {
   const noisyStdout = [
     "Welcome to Ubuntu 24.04 LTS!",
@@ -160,6 +240,34 @@ it("parses SSH handshake JSON through .bashrc banner noise and classifies missin
   });
   assert.equal(outdated.codexhostInstalled, true);
   assert.equal(outdated.errorCode, "remote/ssh-codexhost-outdated");
+
+  const outdatedLauncher = classifySshExecFailure({
+    stdout: "",
+    stderr: "codexhost launcher: Unknown web option: ssh-handshake\n",
+    code: 1,
+    signal: null,
+    timedOut: false,
+  });
+  assert.equal(outdatedLauncher.codexhostInstalled, true);
+  assert.equal(outdatedLauncher.errorCode, "remote/ssh-codexhost-outdated");
+
+  for (const brokenStderr of [
+    "codexhost: missing optional platform package '@codexhost/cli-linux-x64'. Reinstall @codexhost/cli without --omit=optional.\n",
+    "codexhost: cannot read platform package metadata for '@codexhost/cli-linux-x64'.\n",
+    "codexhost: platform package version mismatch (expected 0.33.0, got 0.32.0).\n",
+    "codexhost: missing launcher: /usr/local/lib/node_modules/@codexhost/cli-linux-x64/bin/codexhost\n",
+  ]) {
+    const broken = classifySshExecFailure({
+      stdout: "",
+      stderr: brokenStderr,
+      code: 1,
+      signal: null,
+      timedOut: false,
+    });
+    assert.equal(broken.codexhostInstalled, true);
+    assert.equal(broken.errorCode, "remote/ssh-codexhost-outdated");
+    assert.match(broken.error, /reinstall/iu);
+  }
 });
 
 it("keeps AccessAuth local=false when a remote Access Token arrives over 127.0.0.1 loopback", async (t) => {
@@ -353,13 +461,6 @@ it("allows managed SSH loopback port directly while still blocking all other loo
   assert.equal(persistedRaw.includes("127.0.0.1"), false);
   assert.equal(persistedRaw.includes("ssh://mlops@gpu.internal:2222"), true);
   assert.ok(createdKeyPath && existsSync(createdKeyPath));
-
-  // syncMesh skips SSH peers.
-  const mesh = await rpc.dispatch(c.REMOTE_PEERS_METHODS.syncMesh, { args: {} }, localAuth);
-  assert.equal(mesh.ok, true);
-  if (mesh.ok) {
-    assert.deepEqual(mesh.value, { results: [] });
-  }
 
   // Removing the SSH peer terminates the tunnel process and removes dedicated key files.
   const removed = await rpc.dispatch(
@@ -915,4 +1016,179 @@ it("keeps active SSH peer credentials untouched when candidate reconnect fails p
   assert.equal(verboseFailure.errorCode, "remote/ssh-unreachable");
   assert.match(verboseFailure.error, /Connection refused/u);
   assert.doesNotMatch(verboseFailure.error, /^OpenSSH_/u);
+
+  const unsupportedNodeFailure = classifySshExecFailure({
+    stdout: "__CODEXHOST_SSH_NODE_UNSUPPORTED__=18.19.1\n",
+    stderr: "",
+    code: 1,
+    signal: null,
+    timedOut: false,
+  });
+  assert.equal(unsupportedNodeFailure.errorCode, "remote/ssh-failed");
+  assert.match(unsupportedNodeFailure.error, /Node\.js 18\.19\.1 is not supported/u);
 });
+
+function writeExecutable(filePath: string, content: string): void {
+  mkdirSync(join(filePath, ".."), { recursive: true });
+  writeFileSync(filePath, content, "utf8");
+  chmodSync(filePath, 0o755);
+}
+
+it(
+  "selects compatible nvm Node without mutating PATH during SSH handshake and install",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-node-select-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const home = join(root, "home");
+    const sysBin = join(root, "sysbin");
+    const basePath = `${sysBin}:/usr/bin:/bin`;
+
+    // Old system node + npm on PATH (simulating Ubuntu /usr/bin/node v18.19.1)
+    writeExecutable(
+      join(sysBin, "node"),
+      '#!/bin/sh\nif [ "$1" = "-v" ]; then echo "v18.19.1"; exit 0; fi\necho "OLD_NODE_INVOKED" >&2\nexit 1\n',
+    );
+    writeExecutable(join(sysBin, "npm"), '#!/bin/sh\necho "OLD_NPM_INVOKED" >&2\nexit 1\n');
+    // Global codexhost JS entrypoint whose shebang uses `#!/usr/bin/env node`
+    writeExecutable(join(sysBin, "codexhost"), "#!/usr/bin/env node\n// stub entrypoint\n");
+
+    // nvm versions: v18.20.0 (too old), v22.22.3 (default), v23.5.0 (excluded), v24.2.0 (higher)
+    const mkFakeNode = (ver: string, tag: string) =>
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "-v" ]; then echo "' + ver + '"; exit 0; fi',
+        'script="$1"; shift',
+        'if [ "$1" = "--version" ]; then echo "0.33.0-' + tag + '"; exit 0; fi',
+        'printf "INTERPRETER=' +
+          tag +
+          '\\nSCRIPT=%s\\nARGS=%s\\nPATH=%s\\n" "$script" "$*" "$PATH"',
+      ].join("\n") + "\n";
+
+    writeExecutable(
+      join(home, ".nvm/versions/node/v18.20.0/bin/node"),
+      mkFakeNode("v18.20.0", "18"),
+    );
+    writeExecutable(
+      join(home, ".nvm/versions/node/v22.22.3/bin/node"),
+      mkFakeNode("v22.22.3", "22"),
+    );
+    writeExecutable(join(home, ".nvm/versions/node/v23.5.0/bin/node"), mkFakeNode("v23.5.0", "23"));
+    writeExecutable(join(home, ".nvm/versions/node/v24.2.0/bin/node"), mkFakeNode("v24.2.0", "24"));
+
+    // 1. Respect nvm default alias (`22` -> v22.22.3) and preserve PATH unchanged.
+    mkdirSync(join(home, ".nvm/alias"), { recursive: true });
+    writeFileSync(join(home, ".nvm/alias/default"), "22\n", "utf8");
+
+    const handshakeCmd = buildRemoteHandshakeCommand("/srv/codex data");
+    const hsRun = spawnSync("/bin/sh", ["-c", handshakeCmd], {
+      env: { HOME: home, PATH: basePath },
+      encoding: "utf8",
+    });
+    assert.equal(hsRun.status, 0, hsRun.stderr);
+    assert.match(hsRun.stdout, /INTERPRETER=22/u);
+    assert.match(
+      hsRun.stdout,
+      new RegExp(
+        `SCRIPT=${join(sysBin, "codexhost").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`,
+        "u",
+      ),
+    );
+    assert.match(hsRun.stdout, /ARGS=web ssh-handshake --json --data \/srv\/codex data/u);
+    assert.match(
+      hsRun.stdout,
+      new RegExp(`PATH=${basePath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\n`, "u"),
+    );
+
+    // 2. Without nvm default alias, skip 18.x and 23.x and pick highest compatible (24.2.0) with paired npm.
+    rmSync(join(home, ".nvm/alias/default"));
+    const v24Prefix = join(home, ".nvm/versions/node/v24.2.0");
+    writeExecutable(
+      join(v24Prefix, "bin/npm"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "prefix" ] && [ "$2" = "-g" ]; then echo "' + v24Prefix + '"; exit 0; fi',
+        'if [ "$1" = "install" ] && [ "$2" = "-g" ] && [ "$3" = "--include=optional" ]; then',
+        '  printf "#!/usr/bin/env node\\n// installed %s\\n" "$4" > "' +
+          join(v24Prefix, "bin/codexhost") +
+          '"',
+        '  chmod +x "' + join(v24Prefix, "bin/codexhost") + '"',
+        "  exit 0",
+        "fi",
+        "exit 1",
+      ].join("\n") + "\n",
+    );
+
+    const installCmd = buildRemoteInstallCommand("0.33.0");
+    const installRun = spawnSync("/bin/sh", ["-c", installCmd], {
+      env: { HOME: home, PATH: basePath },
+      encoding: "utf8",
+    });
+    assert.equal(installRun.status, 0, installRun.stderr);
+    assert.match(installRun.stdout, /__CODEXHOST_SSH_INSTALLED_VERSION__=0\.33\.0-24/u);
+
+    // 3. Do not swallow post-install native launcher failure even if `--version` exits 0.
+    writeExecutable(
+      join(v24Prefix, "bin/node"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "-v" ]; then echo "v24.2.0"; exit 0; fi',
+        "shift",
+        'if [ "$1" = "--version" ]; then echo "0.33.0-24"; exit 0; fi',
+        "echo \"codexhost: missing optional platform package '@codexhost/cli-linux-x64'.\" >&2",
+        "exit 1",
+      ].join("\n") + "\n",
+    );
+    const brokenInstallRun = spawnSync("/bin/sh", ["-c", installCmd], {
+      env: { HOME: home, PATH: basePath },
+      encoding: "utf8",
+    });
+    assert.notEqual(brokenInstallRun.status, 0);
+    assert.match(brokenInstallRun.stderr, /missing optional platform package/u);
+    assert.doesNotMatch(brokenInstallRun.stdout, /__CODEXHOST_SSH_INSTALLED_VERSION__/u);
+  },
+);
+
+it("surfaces unsupported remote Node version from installRemoteCodexhost", async (t) => {
+  const events = new EventHub("ssh-install-node-unsupported");
+  const askpass = new SshAskpassBroker(events);
+  t.after(() => askpass.close());
+
+  const result = await installRemoteCodexhost(
+    { host: "old-node.internal", authMode: "auto" },
+    {
+      askpass,
+      spawnImpl: () =>
+        createFakeChild((child) => {
+          child.stdout.end("__CODEXHOST_SSH_NODE_UNSUPPORTED__=18.19.1\n");
+          child.stderr.end();
+          child.exitCode = 1;
+          child.emit("close", 1, null);
+        }),
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.message, /Node\.js 18\.19\.1 is not supported/u);
+});
+
+it(
+  "runs native non-Node codexhost directly without requiring compatible Node",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-ssh-native-bin-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const home = join(root, "home");
+    const sysBin = join(root, "sysbin");
+    writeExecutable(join(sysBin, "codexhost"), '#!/bin/sh\nprintf "NATIVE_ARGS=%s\\n" "$*"\n');
+
+    const handshakeCmd = buildRemoteHandshakeCommand();
+    const run = spawnSync("/bin/sh", ["-c", handshakeCmd], {
+      env: { HOME: home, PATH: `${sysBin}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /NATIVE_ARGS=web ssh-handshake --json/u);
+  },
+);

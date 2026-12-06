@@ -1,6 +1,6 @@
 # Linux 支持
 
-codexhost 通过 npm 包或自带运行时的 `.tar.gz` 压缩包支持 x64 和 ARM64 Linux。要使用 Codex Desktop，请先安装与当前架构匹配的官方 ChatGPT App；只用 Web 时不需要。
+codexhost 通过 npm 包或自带运行时的 `.tar.gz` 压缩包支持 x64 和 ARM64 Linux。要使用 Codex Desktop，请先安装与当前架构匹配的官方 ChatGPT App；只用 Web 时不需要。无桌面服务器安装后，可直接运行 `codexhost web pair` 配置远程访问（详见[终端配对](../../product/web-remote-access.md#终端配对)）。
 
 ### npm
 

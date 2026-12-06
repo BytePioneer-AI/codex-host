@@ -121,7 +121,7 @@ const defaultDependencies: DesktopControllerDependencies = {
   },
   publishStatus: createControllerStatusPublisher(),
   sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-  monitorIntervalMs: 500,
+  monitorIntervalMs: 2_000,
 };
 
 function rendererCdpEndpoint(value: string): string {

@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { AppServerHost } from "./app-server-host.js";
+import { AppServerHost, type AppServerHostOptions } from "./app-server-host.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { SharedThreadOwner } from "./shared-thread-owner.js";
@@ -73,6 +73,7 @@ export function sharedHostDesktop(
     stockCodex: string;
     official: PreparedLocalCodex;
     owner: SharedThreadOwner;
+    sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
@@ -117,6 +118,9 @@ export function sharedHostDesktop(
         ownsNativeSections: true,
         diagnose: (error) => streams.diagnosticOutput.write(`Shared Host: ${String(error)}\n`),
       }),
+      ...(options.sharedExternalStoreOwner
+        ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }
+        : {}),
       ...(delegation ? { sharedDelegation: delegation } : {}),
       ...installedHarnessPluginOptions(
         environment,

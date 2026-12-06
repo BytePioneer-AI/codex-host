@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm, unlink } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import {
   groupMessageSchema,
   groupRoomIdSchema,
   groupRoomSchema,
+  normalizeGroupRoomMaxAgentHops,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -17,6 +19,82 @@ export interface ReadGroupMessagesOptions {
   limit?: number;
 }
 
+export interface GroupRoomsCacheOptions {
+  maxCachedRooms?: number;
+  maxCachedMessageRooms?: number;
+  maxCachedTotalMessages?: number;
+}
+
+interface FileSignature {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly ino: bigint;
+}
+
+interface WrittenFileIdentity {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ino: bigint;
+}
+
+interface CachedRoom {
+  readonly sig: FileSignature;
+  readonly room: GroupRoom;
+}
+
+interface CachedMessageLog {
+  sig: FileSignature;
+  readonly messages: GroupMessage[];
+  endsWithNewline: boolean;
+}
+
+const DEFAULT_MAX_CACHED_ROOMS = 256;
+const DEFAULT_MAX_CACHED_MESSAGE_ROOMS = 64;
+const DEFAULT_MAX_CACHED_TOTAL_MESSAGES = 25_000;
+
+function toFileSignature(stats: BigIntStats): FileSignature {
+  return {
+    size: stats.size,
+    mtimeNs: stats.mtimeNs,
+    ctimeNs: stats.ctimeNs,
+    ino: stats.ino,
+  };
+}
+
+function sameFileSignature(a: FileSignature, b: FileSignature): boolean {
+  return a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
+}
+
+async function statSignature(file: string): Promise<FileSignature | null> {
+  try {
+    return toFileSignature(await stat(file, { bigint: true }));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function readTextWithSignature(
+  file: string,
+): Promise<{ readonly text: string; readonly sig: FileSignature | null } | null> {
+  let handle;
+  try {
+    handle = await open(file, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const before = toFileSignature(await handle.stat({ bigint: true }));
+    const text = await handle.readFile("utf8");
+    const after = toFileSignature(await handle.stat({ bigint: true }));
+    return { text, sig: sameFileSignature(before, after) ? after : null };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readText(file: string): Promise<string | null> {
   try {
     return await readFile(file, "utf8");
@@ -26,29 +104,78 @@ async function readText(file: string): Promise<string | null> {
   }
 }
 
-async function atomicWrite(file: string, text: string): Promise<void> {
+async function atomicWrite(file: string, text: string): Promise<WrittenFileIdentity> {
   const temp = `${file}.tmp-${randomUUID()}`;
   const handle = await open(temp, "wx", 0o600);
   try {
+    let written: WrittenFileIdentity;
     try {
       await handle.writeFile(text, "utf8");
       await handle.sync();
+      const stats = await handle.stat({ bigint: true });
+      written = { size: stats.size, mtimeNs: stats.mtimeNs, ino: stats.ino };
     } finally {
       await handle.close();
     }
     await rename(temp, file);
+    return written;
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
 }
 
+function lowerBoundSeq(messages: readonly GroupMessage[], fromSeq: number): number {
+  let low = 0;
+  let high = messages.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (messages[mid]!.seq < fromSeq) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+function upperBoundSeq(
+  messages: readonly GroupMessage[],
+  toSeq: number,
+  beforeSeq: number,
+): number {
+  let low = 0;
+  let high = messages.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const seq = messages[mid]!.seq;
+    if (seq <= toSeq && seq < beforeSeq) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 /** Group Room files are independent of native Thread records. MappingStore serializes writes. */
 export class GroupRooms {
+  readonly #roomCache = new Map<string, CachedRoom>();
+  readonly #messageCache = new Map<string, CachedMessageLog>();
+  readonly #maxCachedRooms: number;
+  readonly #maxCachedMessageRooms: number;
+  readonly #maxCachedTotalMessages: number;
+  #cachedMessageCount = 0;
+
   constructor(
     private readonly directory: string,
     private readonly diagnose?: (message: string) => void,
-  ) {}
+    cacheOptions?: GroupRoomsCacheOptions,
+  ) {
+    this.#maxCachedRooms = Math.max(0, cacheOptions?.maxCachedRooms ?? DEFAULT_MAX_CACHED_ROOMS);
+    this.#maxCachedMessageRooms = Math.max(
+      0,
+      cacheOptions?.maxCachedMessageRooms ?? DEFAULT_MAX_CACHED_MESSAGE_ROOMS,
+    );
+    this.#maxCachedTotalMessages = Math.max(
+      0,
+      cacheOptions?.maxCachedTotalMessages ?? DEFAULT_MAX_CACHED_TOTAL_MESSAGES,
+    );
+  }
 
   async initialize(): Promise<void> {
     await mkdir(this.directory, { recursive: true });
@@ -75,27 +202,32 @@ export class GroupRooms {
   }
 
   async get(roomId: string): Promise<GroupRoom | null> {
-    const file = this.roomFile(roomId);
-    const text = await readText(file);
-    if (text === null) return null;
-    try {
-      const room = groupRoomSchema.parse(JSON.parse(text));
-      if (room.roomId !== roomId) throw new Error("Room ID does not match filename");
-      return room;
-    } catch (error) {
-      this.diagnose?.(`${file}: ${String(error)}`);
-      return null;
-    }
+    const room = await this.getCachedRoom(roomId);
+    return room === null ? null : structuredClone(room);
   }
 
   async save(room: GroupRoom): Promise<GroupRoom> {
-    const parsed = groupRoomSchema.parse(room);
-    await atomicWrite(this.roomFile(parsed.roomId), `${JSON.stringify(parsed, null, 2)}\n`);
+    const parsed = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(room));
+    const file = this.roomFile(parsed.roomId);
+    const written = await atomicWrite(file, `${JSON.stringify(parsed, null, 2)}\n`);
+    const sig = await statSignature(file);
+    if (
+      sig !== null &&
+      sig.ino !== 0n &&
+      sig.ino === written.ino &&
+      sig.size === written.size &&
+      sig.mtimeNs === written.mtimeNs
+    ) {
+      this.storeRoomCache(parsed.roomId, sig, structuredClone(parsed));
+    } else {
+      this.#roomCache.delete(parsed.roomId);
+    }
     return parsed;
   }
 
   async delete(roomId: string): Promise<boolean> {
-    const deleted = await unlink(this.roomFile(roomId)).then(
+    const file = this.roomFile(roomId);
+    const deleted = await unlink(file).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return false;
@@ -103,22 +235,96 @@ export class GroupRooms {
       },
     );
     await rm(this.messageFile(roomId), { force: true });
+    await rm(this.memoryFile(roomId), { force: true });
+    this.#roomCache.delete(roomId);
+    this.evictMessageCache(roomId);
     return deleted;
+  }
+
+  async readMemory(roomId: string): Promise<string> {
+    return (await readText(this.memoryFile(roomId))) ?? "";
+  }
+
+  async writeMemory(roomId: string, content: string): Promise<string> {
+    if ((await this.getCachedRoom(roomId)) === null) {
+      throw new Error(`Group Room not found: ${roomId}`);
+    }
+    const file = this.memoryFile(roomId);
+    if (content.length === 0) {
+      await rm(file, { force: true });
+      return "";
+    }
+    await atomicWrite(file, content);
+    return content;
   }
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
     const parsed = groupMessageSchema.parse(message);
     const { roomId, seq } = parsed;
-    if (!(await this.get(roomId))) throw new Error(`Group Room not found: ${roomId}`);
+    if ((await this.getCachedRoom(roomId)) === null) {
+      throw new Error(`Group Room not found: ${roomId}`);
+    }
     const file = this.messageFile(roomId);
-    const text = (await readText(file)) ?? "";
-    const last = this.parseMessages(roomId, file, text).at(-1);
+    const log = await this.loadMessageLog(roomId, file);
+    const last = log.messages.at(-1);
     if (last && seq <= last.seq)
       throw new Error(`Group message seq must be greater than ${last.seq}`);
 
-    // Publish a complete JSONL snapshot while preserving every existing line.
-    const separator = text && !text.endsWith("\n") ? "\n" : "";
-    await atomicWrite(file, `${text}${separator}${JSON.stringify(parsed)}\n`);
+    const separator = log.hasFile && !log.endsWithNewline ? "\n" : "";
+    const line = `${separator}${JSON.stringify(parsed)}\n`;
+    const lineBytes = BigInt(Buffer.byteLength(line, "utf8"));
+    const handle = await open(file, "a", 0o600);
+    let preWriteSig: FileSignature;
+    let nextSig: FileSignature;
+    try {
+      preWriteSig = toFileSignature(await handle.stat({ bigint: true }));
+      await handle.writeFile(line, "utf8");
+      await handle.sync();
+      nextSig = toFileSignature(await handle.stat({ bigint: true }));
+    } catch (error) {
+      this.evictMessageCache(roomId);
+      throw error;
+    } finally {
+      await handle.close();
+    }
+
+    const currentCached = this.#messageCache.get(roomId);
+    const baseMatches = log.hasFile
+      ? log.sig !== null && preWriteSig.ino !== 0n && sameFileSignature(preWriteSig, log.sig)
+      : preWriteSig.size === 0n;
+    const appendMatches =
+      baseMatches &&
+      nextSig.ino === preWriteSig.ino &&
+      nextSig.size === preWriteSig.size + lineBytes;
+    if (currentCached !== undefined && sameFileSignature(currentCached.sig, nextSig)) {
+      this.touchMessageCache(roomId, currentCached);
+      this.enforceMessageCacheBudget(roomId);
+    } else if (!appendMatches) {
+      this.evictMessageCache(roomId);
+    } else if (log.cacheEntry !== null && currentCached === log.cacheEntry) {
+      if (currentCached.messages.length + 1 > this.#maxCachedTotalMessages) {
+        this.evictMessageCache(roomId);
+      } else {
+        currentCached.messages.push(structuredClone(parsed));
+        currentCached.sig = nextSig;
+        currentCached.endsWithNewline = true;
+        this.#cachedMessageCount += 1;
+        this.touchMessageCache(roomId, currentCached);
+        this.enforceMessageCacheBudget(roomId);
+      }
+    } else if (
+      currentCached === undefined &&
+      log.messages.length + 1 <= this.#maxCachedTotalMessages
+    ) {
+      const nextMessages = [...log.messages, structuredClone(parsed)];
+      this.storeMessageCache(roomId, {
+        sig: nextSig,
+        messages: nextMessages,
+        endsWithNewline: true,
+      });
+    } else {
+      this.evictMessageCache(roomId);
+    }
     return parsed;
   }
 
@@ -127,14 +333,163 @@ export class GroupRooms {
     { fromSeq = 1, toSeq = Infinity, beforeSeq = Infinity, limit }: ReadGroupMessagesOptions = {},
   ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
     const file = this.messageFile(roomId);
-    const text = (await readText(file)) ?? "";
-    const messages = this.parseMessages(roomId, file, text).filter(
-      ({ seq }) => seq >= fromSeq && seq <= toSeq && seq < beforeSeq,
-    );
-    if (limit !== undefined && messages.length > limit) {
-      return { messages: messages.slice(messages.length - limit), hasMore: true };
+    const { messages } = await this.loadMessageLog(roomId, file);
+    if (messages.length === 0) return { messages: [], hasMore: false };
+    const start = lowerBoundSeq(messages, fromSeq);
+    const end = upperBoundSeq(messages, toSeq, beforeSeq);
+    if (start >= end) return { messages: [], hasMore: false };
+    const count = end - start;
+    if (limit !== undefined && count > limit) {
+      const clampedLimit = Math.max(0, limit);
+      return {
+        messages: messages.slice(end - clampedLimit, end).map((msg) => structuredClone(msg)),
+        hasMore: true,
+      };
     }
-    return { messages, hasMore: false };
+    return {
+      messages: messages.slice(start, end).map((msg) => structuredClone(msg)),
+      hasMore: false,
+    };
+  }
+
+  private async getCachedRoom(roomId: string): Promise<GroupRoom | null> {
+    const file = this.roomFile(roomId);
+    const sig = await statSignature(file);
+    if (sig === null) {
+      this.#roomCache.delete(roomId);
+      return null;
+    }
+    const cached = this.#roomCache.get(roomId);
+    if (cached !== undefined && sameFileSignature(cached.sig, sig)) {
+      this.#roomCache.delete(roomId);
+      this.#roomCache.set(roomId, cached);
+      return cached.room;
+    }
+    const loaded = await readTextWithSignature(file);
+    if (loaded === null) {
+      this.#roomCache.delete(roomId);
+      return null;
+    }
+    try {
+      const room = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(JSON.parse(loaded.text)));
+      if (room.roomId !== roomId) throw new Error("Room ID does not match filename");
+      if (loaded.sig !== null) {
+        this.storeRoomCache(roomId, loaded.sig, room);
+      } else {
+        this.#roomCache.delete(roomId);
+      }
+      return room;
+    } catch (error) {
+      this.#roomCache.delete(roomId);
+      this.diagnose?.(`${file}: ${String(error)}`);
+      return null;
+    }
+  }
+
+  private storeRoomCache(roomId: string, sig: FileSignature, room: GroupRoom): void {
+    this.#roomCache.delete(roomId);
+    if (this.#maxCachedRooms === 0) return;
+    this.#roomCache.set(roomId, { sig, room });
+    while (this.#roomCache.size > this.#maxCachedRooms) {
+      const oldest = this.#roomCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.#roomCache.delete(oldest);
+    }
+  }
+
+  private async loadMessageLog(
+    roomId: string,
+    file: string,
+  ): Promise<{
+    readonly hasFile: boolean;
+    readonly sig: FileSignature | null;
+    readonly cacheEntry: CachedMessageLog | null;
+    readonly messages: readonly GroupMessage[];
+    readonly endsWithNewline: boolean;
+  }> {
+    const sig = await statSignature(file);
+    if (sig === null) {
+      this.evictMessageCache(roomId);
+      return { hasFile: false, sig: null, cacheEntry: null, messages: [], endsWithNewline: true };
+    }
+    const cached = this.#messageCache.get(roomId);
+    if (cached !== undefined && sameFileSignature(cached.sig, sig)) {
+      this.touchMessageCache(roomId, cached);
+      return {
+        hasFile: true,
+        sig,
+        cacheEntry: cached,
+        messages: cached.messages,
+        endsWithNewline: cached.endsWithNewline,
+      };
+    }
+    const loaded = await readTextWithSignature(file);
+    if (loaded === null) {
+      this.evictMessageCache(roomId);
+      return { hasFile: false, sig: null, cacheEntry: null, messages: [], endsWithNewline: true };
+    }
+    const messages = this.parseMessages(roomId, file, loaded.text);
+    const endsWithNewline = loaded.text.length === 0 || loaded.text.endsWith("\n");
+    let cacheEntry: CachedMessageLog | null = null;
+    if (
+      loaded.sig !== null &&
+      this.#maxCachedMessageRooms > 0 &&
+      messages.length <= this.#maxCachedTotalMessages
+    ) {
+      const entry: CachedMessageLog = {
+        sig: loaded.sig,
+        messages,
+        endsWithNewline,
+      };
+      this.storeMessageCache(roomId, entry);
+      if (this.#messageCache.get(roomId) === entry) {
+        cacheEntry = entry;
+      }
+    } else {
+      this.evictMessageCache(roomId);
+    }
+    return { hasFile: true, sig: loaded.sig, cacheEntry, messages, endsWithNewline };
+  }
+
+  private touchMessageCache(roomId: string, entry: CachedMessageLog): void {
+    this.#messageCache.delete(roomId);
+    this.#messageCache.set(roomId, entry);
+  }
+
+  private storeMessageCache(roomId: string, entry: CachedMessageLog): void {
+    this.evictMessageCache(roomId);
+    if (this.#maxCachedMessageRooms === 0 || entry.messages.length > this.#maxCachedTotalMessages) {
+      return;
+    }
+    this.#messageCache.set(roomId, entry);
+    this.#cachedMessageCount += entry.messages.length;
+    this.enforceMessageCacheBudget(roomId);
+  }
+
+  private evictMessageCache(roomId: string): void {
+    const existing = this.#messageCache.get(roomId);
+    if (existing === undefined) return;
+    this.#messageCache.delete(roomId);
+    this.#cachedMessageCount -= existing.messages.length;
+  }
+
+  private enforceMessageCacheBudget(keepRoomId: string): void {
+    for (const key of this.#messageCache.keys()) {
+      if (
+        this.#messageCache.size <= this.#maxCachedMessageRooms &&
+        this.#cachedMessageCount <= this.#maxCachedTotalMessages
+      ) {
+        return;
+      }
+      if (key === keepRoomId) continue;
+      this.evictMessageCache(key);
+    }
+    if (
+      this.#messageCache.size > this.#maxCachedMessageRooms ||
+      this.#cachedMessageCount > this.#maxCachedTotalMessages
+    ) {
+      this.evictMessageCache(keepRoomId);
+    }
   }
 
   private parseMessages(roomId: string, file: string, text: string): GroupMessage[] {
@@ -161,5 +516,9 @@ export class GroupRooms {
 
   private messageFile(roomId: string): string {
     return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.messages.jsonl`);
+  }
+
+  private memoryFile(roomId: string): string {
+    return path.join(this.directory, `${groupRoomIdSchema.parse(roomId)}.memory.md`);
   }
 }

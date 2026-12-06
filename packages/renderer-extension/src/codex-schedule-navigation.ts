@@ -7,7 +7,7 @@ import {
 } from "./renderer-sidebar-agent-icons.js";
 
 interface NativeNavigationBus {
-  handlers: Map<string, unknown>;
+  handlers: Map<string, unknown> | Record<string, unknown>;
   dispatchHostMessage(message: {
     type: "navigate-to-route";
     path: string;
@@ -15,14 +15,31 @@ interface NativeNavigationBus {
   }): void;
 }
 
+function hasNavigationRouteHandler(handlers: unknown): boolean {
+  if (handlers instanceof Map) return handlers.has("navigate-to-route");
+  if (typeof handlers !== "object" || handlers === null || Array.isArray(handlers)) {
+    return false;
+  }
+  return (
+    Object.hasOwn(handlers, "navigate-to-route") &&
+    Reflect.get(handlers, "navigate-to-route") != null
+  );
+}
+
 function isNavigationBus(value: unknown): value is NativeNavigationBus {
   if (typeof value !== "object" || value === null) return false;
   const bus = value as NativeNavigationBus;
-  return (
-    bus.handlers instanceof Map &&
-    bus.handlers.has("navigate-to-route") &&
-    typeof bus.dispatchHostMessage === "function"
-  );
+  return hasNavigationRouteHandler(bus.handlers) && typeof bus.dispatchHostMessage === "function";
+}
+
+export function desktopThreadRoutePath(
+  threadId: string,
+  attachedToThreadId?: string | null,
+): string {
+  if (attachedToThreadId) {
+    return `/local/${encodeURIComponent(attachedToThreadId)}#${new URLSearchParams({ sidechat: threadId })}`;
+  }
+  return `/local/${encodeURIComponent(threadId)}`;
 }
 
 function localThreadNeedsScrollPreservation(ownerWindow: Window, threadId: string): boolean {
@@ -41,18 +58,21 @@ export async function openCodexThread(
   threadId: string,
   signal: AbortSignal,
   ownerWindow: Window = window,
-  remote?: { hostId: string; isCurrent(): boolean },
+  options?:
+    | { hostId: string; isCurrent(): boolean; attachedToThreadId?: never }
+    | { hostId?: never; attachedToThreadId?: string | null },
 ): Promise<void> {
   signal.throwIfAborted();
   const bus = await loadCodexNativeServices(ownerWindow, isNavigationBus);
   signal.throwIfAborted();
   if (!bus) throw new Error("Codex navigation is unavailable");
+  const remote = options?.hostId !== undefined ? options : undefined;
   if (remote && !remote.isCurrent()) throw new Error("SSH Host disconnected");
   bus.dispatchHostMessage({
     type: "navigate-to-route",
-    path:
-      `/local/${encodeURIComponent(threadId)}` +
-      (remote ? "?hostId=" + encodeURIComponent(remote.hostId) : ""),
+    path: remote
+      ? desktopThreadRoutePath(threadId) + "?hostId=" + encodeURIComponent(remote.hostId)
+      : desktopThreadRoutePath(threadId, options?.attachedToThreadId),
     ...(remote || localThreadNeedsScrollPreservation(ownerWindow, threadId)
       ? { state: { preserveSidebarScroll: true } }
       : {}),

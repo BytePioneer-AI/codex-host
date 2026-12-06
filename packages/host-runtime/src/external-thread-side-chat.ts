@@ -78,9 +78,9 @@ export function withInjectedText(
 }
 
 /**
- * For public group wakes, deliver only the Thread's initial `<codexhost_role>` startup
- * instruction (if still unreleased at index 0) and keep any 1:1 `thread/inject_items`
- * entries queued for the next private 1:1 Turn.
+ * For public group wakes, deliver only the Thread's initial startup injections
+ * (`<codexhost_role>` and/or verified `<handoff_context>` while still unreleased at index 0)
+ * and keep any 1:1 `thread/inject_items` entries queued for the next private 1:1 Turn.
  */
 export function withRoleOnlyInjectedText(
   held:
@@ -88,21 +88,36 @@ export function withRoleOnlyInjectedText(
     | null
     | undefined,
   text: string,
+  options?: { readonly handoffPreview?: string | undefined },
 ): InjectedTurnText {
   const pending = held?.pendingInjectedText;
   const released = held?.releasedInjectedTexts ?? 0;
-  const first = pending?.[0];
+  if (released !== 0 || !pending?.length) {
+    return { text, through: released };
+  }
+  let count = 0;
+  const roleEntry = pending[count];
   if (
-    released === 0 &&
     held?.roleSnapshot !== undefined &&
-    first !== undefined &&
-    first.startsWith(`<codexhost_role slug="${held.roleSnapshot.slug}" `) &&
-    first.endsWith("</codexhost_role>")
+    roleEntry !== undefined &&
+    roleEntry.startsWith(`<codexhost_role slug="${held.roleSnapshot.slug}" `) &&
+    roleEntry.endsWith("</codexhost_role>")
   ) {
-    const prefix = `${first}\n\n`;
+    count += 1;
+  }
+  const handoffEntry = pending[count];
+  if (
+    options?.handoffPreview !== undefined &&
+    options.handoffPreview.length > 0 &&
+    handoffEntry === options.handoffPreview
+  ) {
+    count += 1;
+  }
+  if (count > 0) {
+    const prefix = `${pending.slice(0, count).join("\n\n")}\n\n`;
     return {
       text: `${prefix}${text}`,
-      through: 1,
+      through: count,
       prefix: { length: prefix.length, sha256: sha256(prefix) },
     };
   }

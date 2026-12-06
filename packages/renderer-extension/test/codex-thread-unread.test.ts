@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import type { DesktopThreadUnreadSnapshot } from "@codexhost/shared-contracts";
+import {
+  threadTreeSnapshotSchema,
+  type ThreadTreeSnapshot,
+  type DesktopThreadUnreadSnapshot,
+} from "@codexhost/shared-contracts";
+import { createSshTreeWatches } from "../src/ssh-tree-watches.js";
 import {
   createDesktopThreadUnreadWatcher,
   isNativeSidebarUnread,
@@ -425,4 +430,69 @@ it("does not use unscoped native markers for SSH", async () => {
   await new Promise((resolve) => setTimeout(resolve));
   expect(receive.mock.calls).toEqual([[{ read: null }]]);
   expect(f.getExecutionHostKeys).not.toHaveBeenCalled();
+});
+
+it("keeps an independent SSH tree watch for unread markers across reconnect and account switch", async () => {
+  vi.useFakeTimers();
+  const f = fixture("query");
+  function route() {
+    let send: ((value: ThreadTreeSnapshot) => void) | undefined;
+    const stop = vi.fn();
+    return {
+      watchThreadTree: vi.fn((cb: (value: ThreadTreeSnapshot) => void) => {
+        send = cb;
+        return stop;
+      }),
+      publish: () =>
+        send?.(
+          threadTreeSnapshotSchema.parse({
+            revision: 1,
+            truncated: false,
+            parents: {},
+            nodes: { read: { harnessId: "codex", status: "idle", archived: false } },
+          }),
+        ),
+      stop,
+    };
+  }
+  const first = route();
+  let connection = first;
+  const trees = createSshTreeWatches(() => connection);
+  cleanups.push(() => trees.dispose());
+  const watch = createDesktopThreadUnreadWatcher(
+    f.owner,
+    f.imported,
+    () => connection,
+    trees.nodesFor,
+    trees.subscribe,
+  );
+  f.entries.set("local:read", sidebarEntry(sshHost, true));
+  f.change({ [sshHost]: ["read"] });
+  const receive = vi.fn();
+  const stop = watch(["read"], receive, sshHost);
+  cleanups.push(stop);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(first.watchThreadTree).toHaveBeenCalledOnce();
+  first.publish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: true });
+  const unrelated = trees.subscribe(sshHost, () => {});
+  unrelated();
+  expect(first.stop).not.toHaveBeenCalled();
+
+  connection = route();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(first.stop).toHaveBeenCalledOnce();
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  first.publish();
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+
+  f.switchAccount();
+  connection.publish();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(receive).toHaveBeenLastCalledWith({ read: null });
+  f.change({ [sshHost]: [] });
+  expect(receive).toHaveBeenLastCalledWith({ read: false });
+  stop();
+  expect(connection.stop).toHaveBeenCalledOnce();
 });

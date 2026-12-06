@@ -39,6 +39,7 @@ import {
   type ThreadMailInput,
   type ThreadSendResult,
   type ThreadWaitInput,
+  type ThreadUnwatchInput,
   type ThreadWatchInput,
 } from "./delegation-types.js";
 import {
@@ -153,6 +154,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   readonly #peerStartLocks = new Map<string, Promise<unknown>>();
   readonly #peerStartCache = new Map<string, { configHash: string; result: unknown }>();
   readonly #refs: ThreadRefsStore | undefined;
+  readonly #environment: NodeJS.ProcessEnv | undefined;
 
   constructor(
     options: {
@@ -171,6 +173,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       };
       refs?: ThreadRefsStore;
       clientEvents?: ClientEventSink;
+      environment?: NodeJS.ProcessEnv;
     } = {},
   ) {
     this.#diagnose = options.diagnose;
@@ -179,6 +182,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     this.#peerStartStore = options.peerStartStore;
     this.#remoteWaitPollIntervalsMs = options.remoteWaitPollIntervalsMs;
     this.#refs = options.refs;
+    this.#environment = options.environment;
     this.#watchService = new DelegationWatchService(this, {
       ...(options.watchOptions ?? {}),
       readRemote: (hostId, threadId, callOptions) =>
@@ -407,6 +411,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         this.markRemoteOriginThread(threadId, hopCount);
       },
       ...(this.#diagnose ? { diagnose: this.#diagnose } : {}),
+      ...(this.#environment ? { environment: this.#environment } : {}),
       idempotency: {
         findDelegationByRequest: (requestId) => this.#findPersistedDelegationByRequest(requestId),
         runSerialized: (key, fn) => this.#runSerializedPeerStart(key, fn),
@@ -982,6 +987,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   async watches() {
     return this.#watchService.watches();
+  }
+
+  async unwatch(input: ThreadUnwatchInput) {
+    return this.#watchService.unwatch(input);
   }
 
   async mail(input: ThreadMailInput) {

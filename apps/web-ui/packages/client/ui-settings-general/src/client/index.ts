@@ -349,23 +349,8 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "settings.section",
-        id: "general",
-        order: 0,
-        group: "preferences",
-        icon: "settings",
-        label: () => t("general.nav"),
-        locale: NS,
-        inject: createPreferenceItemsInjected,
-      },
-      GeneralSection,
-    ),
-  );
-  ctx.slots.inject("settings.section", () =>
-    ctx.slots.register(
-      {
-        name: "settings.section",
         id: "appearance",
-        order: 1,
+        order: 0,
         group: "preferences",
         icon: "appearance",
         label: () => t("appearance.nav"),
@@ -373,6 +358,21 @@ export function apply(ctx: ClientContext): void {
         inject: createPreferenceItemsInjected,
       },
       AppearanceSection,
+    ),
+  );
+  ctx.slots.inject("settings.section", () =>
+    ctx.slots.register(
+      {
+        name: "settings.section",
+        id: "general",
+        order: 1,
+        group: "preferences",
+        icon: "settings",
+        label: () => t("general.nav"),
+        locale: NS,
+        inject: createPreferenceItemsInjected,
+      },
+      GeneralSection,
     ),
   );
 }

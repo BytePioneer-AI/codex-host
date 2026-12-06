@@ -119,6 +119,7 @@ export interface RendererAgentPickerControl {
     onSelectRole: (roleSlug: string) => void,
     onManageRoles?: () => void,
   ): void;
+  setSpinnerActive?(active: boolean): void;
   setBoundHandoff(agent: RendererAgent | null, showSameHandoff: boolean): void;
   showSwitchFailure(): void;
   close(): void;
@@ -300,10 +301,23 @@ export function mountRendererAgentPicker(
   spinner.style.border = "2px solid currentColor";
   spinner.style.borderTopColor = "transparent";
   spinner.style.borderRadius = "50%";
-  spinner.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], {
-    duration: 800,
-    iterations: Infinity,
-  });
+  const spinnerAnimation =
+    typeof spinner.animate === "function"
+      ? spinner.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], {
+          duration: 800,
+          iterations: Infinity,
+        })
+      : undefined;
+  spinnerAnimation?.pause();
+  let spinnerActive = false;
+  const setSpinnerActive = (active: boolean): void => {
+    const display = active ? "block" : "none";
+    if (spinner.style.display !== display) spinner.style.display = display;
+    if (spinnerActive === active) return;
+    spinnerActive = active;
+    if (active) spinnerAnimation?.play();
+    else spinnerAnimation?.pause();
+  };
   const ownershipError = document.createElement("span");
   ownershipError.textContent = "!";
   ownershipError.setAttribute("aria-hidden", "true");
@@ -1024,6 +1038,7 @@ export function mountRendererAgentPicker(
       currentManageRoles = onManageRoles;
       renderRolesSection();
     },
+    setSpinnerActive,
     setBoundHandoff(agent, sameHandoff) {
       if (boundHandoffAgent === agent && showSameHandoff === sameHandoff) return;
       boundHandoffAgent = agent;
@@ -1045,6 +1060,7 @@ export function mountRendererAgentPicker(
     close,
     dispose() {
       close();
+      spinnerAnimation?.cancel();
       switchFailureNotice?.dispose();
       unsubscribeGroup();
       trigger.removeEventListener("click", onTriggerClick);
@@ -1117,7 +1133,8 @@ export function renderRendererAgentPicker(
   control.trigger.style.cursor = control.trigger.disabled ? "not-allowed" : "pointer";
   control.trigger.style.opacity = control.trigger.disabled && !switching ? "0.72" : "1";
   control.iconSlot.style.display = switching || ownershipError ? "none" : "inline-flex";
-  control.spinner.style.display = switching ? "block" : "none";
+  if (control.setSpinnerActive) control.setSpinnerActive(switching);
+  else control.spinner.style.display = switching ? "block" : "none";
   control.ownershipError.style.display = ownershipError && !switching ? "block" : "none";
   if (control.trigger.disabled) control.close();
 

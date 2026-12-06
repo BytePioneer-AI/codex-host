@@ -51,6 +51,8 @@ export function workBuddyRuntimeProfile(
         .replace(/-+/gu, "-"),
     staticCommandCatalog: WORKBUDDY_COMMAND_CATALOG,
     nativeCommands: true,
+    modelRates: true,
+    defaultThinkingOptionId: "enabled",
     // Verified online on the international CLI 2.137.1. The China CLI 2.147.0 ships the same
     // public `--fork-session` mode and `_codebuddy.ai/session/rollback` extension.
     historyCapabilities: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },

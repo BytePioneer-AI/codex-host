@@ -143,6 +143,7 @@ export interface SidebarGroupRoomItem {
   readonly pinned: boolean;
   readonly updatedAt: number;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
+  readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
   readonly remote?:
     | {
         readonly hostId: string;
@@ -153,6 +154,13 @@ export interface SidebarGroupRoomItem {
     | undefined;
 }
 
+/** Loading / remote-failure status for the Group Chats sidebar section. */
+export interface SidebarGroupListStatus {
+  readonly loading: boolean;
+  readonly listError: boolean;
+  readonly failedHostIds: readonly string[];
+}
+
 /** Owner share for the collapsible Group Chats sidebar section between Pinned and Workspaces. */
 export interface SidebarGroupSectionOwnerProps {
   readonly expanded: boolean;
@@ -161,6 +169,8 @@ export interface SidebarGroupSectionOwnerProps {
   readonly roomIds?: readonly string[] | undefined;
   readonly showHost?: boolean | undefined;
   readonly allowCreate?: boolean | undefined;
+  /** Remote host IDs currently in scope (`undefined` means all remote hosts are in scope). */
+  readonly scopedRemoteHostIds?: readonly string[] | undefined;
 }
 
 /** Owner share for a single Group Chat row rendered inside Pinned or Recent. */
@@ -315,6 +325,12 @@ export type DirectoryPickingInjected = {
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected["hooks"]>;
 
+/** Optional modifier intent when opening a sidebar session row. */
+export interface SessionOpenOptions {
+  /** Open the session side-by-side in a right split pane when eligible (Alt/Option+Click). */
+  readonly split?: boolean;
+}
+
 /**
  * Browser-private injected share (arrives via the register inject factory).
  * Data reads use the global framework hooks; these are the Host actions the
@@ -339,6 +355,8 @@ export type WorkspaceBrowserInjected = {
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
     /** Active Group Chat rooms projected into Pinned and Recent sidebar sections. */
     groupRooms: HostObservable<readonly SidebarGroupRoomItem[]>;
+    /** Loading / remote-failure status for Group Chat listing. */
+    groupListStatus: HostObservable<SidebarGroupListStatus>;
   };
   /** Open the browser search and focus its input. */
   requestSearch: () => void;
@@ -358,8 +376,12 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session. */
-  open: (sessionId: SessionId) => void;
+  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Read-only single-slot speculative prewarm for pointerdown/hover. */
+  prewarmSession?: ((sessionId: SessionId) => void) | undefined;
+  /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
+  cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
   /**
@@ -407,6 +429,8 @@ export type WorkspaceBrowserInjected = {
   requestManageThreadSection?: (request: ThreadSectionManageRequest) => void;
   /** Move a session into, within, or out of a custom section under a per-session in-flight lock. */
   moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
+  /** Move a Thread into a local Codex project (dropping its row on the project); failures raise a notice. */
+  moveSessionToProject?: (sessionId: SessionId, workspaceId: WorkspaceId) => void;
   /** Publish the sidebar's active Host/Workspace-filtered session IDs for row menu actions. */
   setScopedSessionIds?: (ids: ReadonlySet<SessionId> | null) => void;
 };
@@ -451,7 +475,13 @@ export type RowToast =
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
-  | { kind: "sectionMoveFailed"; message: string };
+  | { kind: "sectionMoveFailed"; message: string }
+  | {
+      kind: "projectMoveFailed";
+      /** See ProjectMoveError; `unknown` means the section write was not confirmed. */
+      stage: "unavailable" | "assign" | "section" | "unknown";
+      message: string;
+    };
 
 /** The notice on display; `seq` keys remounts so a repeated notice restarts its hold. */
 export type RowToastState = RowToast & { seq: number };

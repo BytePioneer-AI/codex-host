@@ -1,12 +1,17 @@
 /** Shared presentation, capability badge, filtering, version, and safety helpers for Host extensions UI. */
 import {
   HOST_EXTENSION_CATALOG_SCREENSHOT_PATH,
+  HOST_EXTENSION_FEATURED_LIMIT,
+  HOST_EXTENSION_MARKETPLACE_SORT_MODES,
   compareExtensionVersions,
   hostExtensionCapabilities,
   hostExtensionGitHubSourceSchema,
   hostExtensionTargets,
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
+  selectFeaturedHostExtensions,
   type DesktopExtensionCategory,
   type DesktopExtensionSettingField,
   type HostExtensionCapabilities,
@@ -15,6 +20,8 @@ import {
   type HostExtensionInstallation,
   type HostExtensionListItem,
   type HostExtensionManifestV2,
+  type HostExtensionMarketplaceSortMode,
+  type HostExtensionOperationStatus,
   type HostExtensionTarget,
   type HostExtensionsListResult,
   type JsonObject,
@@ -61,6 +68,16 @@ export const CAPABILITY_FILTER_ORDER: readonly ExtensionCapabilityFilter[] = [
   "desktop",
   "backend",
 ];
+
+export const SORT_MODE_ORDER: readonly HostExtensionMarketplaceSortMode[] =
+  HOST_EXTENSION_MARKETPLACE_SORT_MODES;
+
+export {
+  isHostExtensionCompatibleWithHost,
+  rankHostExtensionCatalogEntries,
+  selectFeaturedHostExtensions,
+  type HostExtensionMarketplaceSortMode,
+};
 
 export const MAX_CARD_CATEGORIES = 2;
 
@@ -162,6 +179,19 @@ export function capabilityFilterLabel(filter: ExtensionCapabilityFilter, t: Tran
       return t("extensions.filter.desktop");
     case "backend":
       return t("extensions.filter.backend");
+  }
+}
+
+export function sortModeLabel(mode: HostExtensionMarketplaceSortMode, t: Translate): string {
+  switch (mode) {
+    case "recommended":
+      return t("extensions.sort.recommended");
+    case "downloads":
+      return t("extensions.sort.downloads");
+    case "newest":
+      return t("extensions.sort.newest");
+    case "updated":
+      return t("extensions.sort.updated");
   }
 }
 
@@ -329,51 +359,16 @@ export function resolveScreenshotUrls(
   return resolveScreenshotSources(item, catalogEntry).map((entry) => entry.src);
 }
 
-function compareCatalogEntriesByRank(
-  left: HostExtensionCatalogEntry,
-  right: HostExtensionCatalogEntry,
-): number {
-  const officialDelta =
-    Number(right.trustTier === "official") - Number(left.trustTier === "official");
-  if (officialDelta !== 0) return officialDelta;
-  const downloadsDelta = (right.downloads ?? 0) - (left.downloads ?? 0);
-  if (downloadsDelta !== 0) return downloadsDelta;
-  const iconDelta = Number(Boolean(right.icon)) - Number(Boolean(left.icon));
-  if (iconDelta !== 0) return iconDelta;
-  const crossPlatformDelta =
-    Number(right.targets.includes("web") && right.targets.includes("desktop")) -
-    Number(left.targets.includes("web") && left.targets.includes("desktop"));
-  if (crossPlatformDelta !== 0) return crossPlatformDelta;
-  const starsDelta = (right.stars ?? 0) - (left.stars ?? 0);
-  if (starsDelta !== 0) return starsDelta;
-  return left.id.localeCompare(right.id, "en");
-}
-
-const MAX_EXPLICIT_FEATURED_ENTRIES = 12;
-
 /**
- * Pick curated entries for the Featured showcase section on the Marketplace home.
- * When any entry explicitly declares `featured: true`, only those curated entries are returned
- * (ordered by ascending `featuredOrder`, then rank tie-breaker, up to 12 entries).
- * Otherwise falls back to the automatic top-`limit` ranking.
+ * Pick curated entries for the Featured showcase section on the Web Marketplace home.
+ * Delegates to the shared host-aware ranking engine: preserves all Web-compatible explicit
+ * `featured: true` entries, or falls back to the top `limit` entries when none are curated.
  */
 export function selectFeaturedCatalogEntries(
   entries: readonly HostExtensionCatalogEntry[],
-  limit = 3,
+  limit = HOST_EXTENSION_FEATURED_LIMIT,
 ): readonly HostExtensionCatalogEntry[] {
-  const explicit = entries.filter((entry) => entry.featured === true);
-  if (explicit.length > 0) {
-    return [...explicit]
-      .sort((left, right) => {
-        const leftOrder = left.featuredOrder ?? Number.POSITIVE_INFINITY;
-        const rightOrder = right.featuredOrder ?? Number.POSITIVE_INFINITY;
-        if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-        return compareCatalogEntriesByRank(left, right);
-      })
-      .slice(0, MAX_EXPLICIT_FEATURED_ENTRIES);
-  }
-  if (entries.length <= limit) return [...entries].sort(compareCatalogEntriesByRank);
-  return [...entries].sort(compareCatalogEntriesByRank).slice(0, limit);
+  return selectFeaturedHostExtensions(entries, { host: "web", limit });
 }
 
 export function hasHostCatalogUpdate(
@@ -386,8 +381,45 @@ export function hasHostCatalogUpdate(
 
 export function needsAttention(item: HostExtensionListItem): boolean {
   return (
-    item.state !== "valid" || item.backendState === "failed" || Boolean(item.desktopConflictWith)
+    item.state !== "valid" ||
+    item.backendState === "failed" ||
+    item.operation?.state === "failed" ||
+    Boolean(item.desktopConflictWith)
   );
+}
+
+function localizeHostExtensionErrorMessage(message: string, t: Translate): string {
+  if (message === "Download timed out") {
+    return t("extensions.error.downloadTimeout");
+  }
+  if (/^Download returned HTTP \d+$/u.test(message) || message === "Download aborted") {
+    return t("extensions.error.downloadUnavailable");
+  }
+  if (
+    message ===
+    "Requested extension version is not yet available from the registry; please try again"
+  ) {
+    return t("extensions.error.versionNotReady");
+  }
+  if (message === "Host extension catalog unavailable") {
+    return t("extensions.error.catalogUnavailable");
+  }
+  if (message === "Extension ZIP SHA-256 mismatch") {
+    return t("extensions.error.checksumMismatch");
+  }
+  return message;
+}
+
+export function formatHostExtensionOperationError(
+  operation: Extract<HostExtensionOperationStatus, { state: "failed" }>,
+  t: Translate,
+): string {
+  if (operation.interruptedByShutdown) {
+    return t("extensions.updateInterruptedNotice");
+  }
+  return t("extensions.updateFailedNotice", {
+    message: localizeHostExtensionErrorMessage(operation.error, t),
+  });
 }
 
 export function findDesktopSlotConflictForExtension(
@@ -632,9 +664,12 @@ export function formatManagementError(error: unknown, t: Translate): string {
     return t("extensions.error.stale");
   }
   if (error instanceof HostExtensionRpcError) {
-    return error.message;
+    return localizeHostExtensionErrorMessage(error.message, t);
   }
-  return error instanceof Error ? error.message : String(error);
+  return localizeHostExtensionErrorMessage(
+    error instanceof Error ? error.message : String(error),
+    t,
+  );
 }
 
 export function fieldDefaultValue(field: DesktopExtensionSettingField): JsonValue {

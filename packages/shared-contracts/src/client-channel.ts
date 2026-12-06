@@ -23,10 +23,13 @@ import {
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
@@ -38,6 +41,8 @@ import {
 } from "./telemetry.js";
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
+import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
+import { GITHUB_STAR_ADD_METHOD, GITHUB_STAR_STATUS_METHOD } from "./github-star.js";
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
@@ -107,6 +112,7 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_GET_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_STOP_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -114,9 +120,13 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
   "codexhost/harness/display-settings/get",
   "codexhost/harness/display-settings/set",
   "codexhost/harness/display-settings/capabilities",
@@ -182,6 +192,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/harness/session-import/list",
   "codexhost/harness/session-import/import",
   // Host settings shared across Desktop and Web.
+  GITHUB_STAR_STATUS_METHOD,
+  GITHUB_STAR_ADD_METHOD,
   ...HOST_EXTENSION_MANAGEMENT_METHODS,
   "codexhost/harness/installation",
   "codexhost/harness/installation/start",
@@ -381,13 +393,117 @@ const clientQueuedSubmissionSchema = z
   .passthrough();
 /** Path of a shortened string inside an Item, e.g. `["aggregatedOutput"]` or `["changes", 0, "diff"]`. */
 const clientItemPathSchema = z.array(z.union([z.string(), z.number().int().nonnegative()]));
+/** Full unified-diff line counts and UTF-8 content bytes preserved before truncating a `fileChange` diff. */
+export const clientTruncatedDiffStatsSchema = z.object({
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type ClientTruncatedDiffStats = z.infer<typeof clientTruncatedDiffStatsSchema>;
+
+function utf8ByteLength(text: string, start = 0): number {
+  let bytes = 0;
+  for (let index = start; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function normalizedDiffChangeKind(value: unknown): "add" | "update" | "delete" {
+  const type =
+    typeof value === "string"
+      ? value
+      : value && typeof value === "object" && "type" in value
+        ? (value as { type?: unknown }).type
+        : undefined;
+  if (type === "add" || type === "create") return "add";
+  if (type === "delete") return "delete";
+  return "update";
+}
+
+/** Measure full unified-diff line counts and UTF-8 content bytes before truncating a `fileChange` diff. */
+export function measureTruncatedDiffStats(
+  unifiedDiff: string,
+  rawKind?: unknown,
+): ClientTruncatedDiffStats {
+  const kind = normalizedDiffChangeKind(rawKind);
+  let added = 0;
+  let removed = 0;
+  let oldBytes = 0;
+  let newBytes = 0;
+  let oldLineCount = 0;
+  let newLineCount = 0;
+  for (const line of unifiedDiff.split("\n")) {
+    if (
+      line.startsWith("---") ||
+      line.startsWith("+++") ||
+      line.startsWith("@@") ||
+      line.startsWith("diff ") ||
+      line.startsWith("index ") ||
+      line.startsWith("\\")
+    )
+      continue;
+    if (line.startsWith("+")) {
+      added += 1;
+      if (kind !== "delete") {
+        if (newLineCount > 0) newBytes += 1;
+        newBytes += utf8ByteLength(line, 1);
+        newLineCount += 1;
+      }
+    } else if (line.startsWith("-")) {
+      removed += 1;
+      if (kind !== "add") {
+        if (oldLineCount > 0) oldBytes += 1;
+        oldBytes += utf8ByteLength(line, 1);
+        oldLineCount += 1;
+      }
+    } else if (line.startsWith(" ")) {
+      const length = utf8ByteLength(line, 1);
+      if (kind !== "add") {
+        if (oldLineCount > 0) oldBytes += 1;
+        oldBytes += length;
+        oldLineCount += 1;
+      }
+      if (kind !== "delete") {
+        if (newLineCount > 0) newBytes += 1;
+        newBytes += length;
+        newLineCount += 1;
+      }
+    }
+  }
+  const contentBytes =
+    kind === "add" ? newBytes : kind === "delete" ? oldBytes : oldBytes + newBytes;
+  return {
+    added: kind === "delete" ? 0 : added,
+    removed: kind === "add" ? 0 : removed,
+    bytes: contentBytes > 0 ? contentBytes : utf8ByteLength(unifiedDiff),
+  };
+}
+
 /** An Item's `codexhostTruncated` field, present only when the snapshot request
  * opted into `truncateToolOutput`. Shortened fields keep their first
  * characters; `thread/items/list` returns the full Item. Items stay passthrough,
  * so readers validate this field themselves. */
 export const clientItemTruncationSchema = z.object({
   fields: z.array(
-    z.object({ path: clientItemPathSchema, originalLength: z.number().int().nonnegative() }),
+    z.object({
+      path: clientItemPathSchema,
+      originalLength: z.number().int().nonnegative(),
+      diffStats: clientTruncatedDiffStatsSchema.optional(),
+    }),
   ),
 });
 export type ClientItemTruncation = z.infer<typeof clientItemTruncationSchema>;

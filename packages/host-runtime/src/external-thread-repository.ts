@@ -52,7 +52,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   initialize(): Promise<void>;
   getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null>;
   listThreads(): Promise<StoredThreadRecordV1[]>;
-  listThreadSummaries(): Promise<StoredThreadSummaryV1[]>;
+  listThreadSummaries(options?: { readonly?: boolean }): Promise<StoredThreadSummaryV1[]>;
   findSubagentThread?(
     parentHostThreadId: HostThreadId,
     nativeSubagentId: string,
@@ -64,7 +64,10 @@ export interface ExternalThreadStore extends GroupRoomStore {
   getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null>;
   findRecentDelegation(input: FindRecentDelegationInput): Promise<StoredDelegationRecordV1 | null>;
-  listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]>;
+  listDelegations(
+    parentHostThreadId?: HostThreadId,
+    options?: { readonly?: boolean },
+  ): Promise<StoredDelegationRecordV1[]>;
   createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1>;
   setDelegationStatus(
     delegationId: HostThreadId,
@@ -98,6 +101,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   reconcileTurnMappings(
     hostThreadId: HostThreadId,
     mappings: StoredTurnMappingV1[],
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<StoredThreadRecordV1>;
   setTitle: MappingStore["setTitle"];
   touch(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1>;
@@ -271,6 +275,9 @@ export class ExternalThreadRepository {
     this.store.appendGroupMessage(message);
   readGroupMessages: GroupRoomStore["readGroupMessages"] = (id, options) =>
     this.store.readGroupMessages(id, options);
+  readGroupMemory: GroupRoomStore["readGroupMemory"] = (id) => this.store.readGroupMemory(id);
+  writeGroupMemory: GroupRoomStore["writeGroupMemory"] = (id, content) =>
+    this.store.writeGroupMemory(id, content);
 
   async getOfficialRoleSnapshot(threadId: string): Promise<ThreadRoleSnapshot | null> {
     return (await this.store.getOfficialRoleSnapshot?.(threadId)) ?? null;
@@ -306,7 +313,7 @@ export class ExternalThreadRepository {
 
   /** Catalog reads; Turn mappings are omitted. */
   listSummaries(): Promise<StoredThreadSummaryV1[]> {
-    return this.store.listThreadSummaries();
+    return this.store.listThreadSummaries({ readonly: true });
   }
 
   /** Indexed lookup for a Subagent Thread owned by a parent Host Thread. */
@@ -390,7 +397,7 @@ export class ExternalThreadRepository {
   }
 
   listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]> {
-    return this.store.listDelegations(parentHostThreadId);
+    return this.store.listDelegations(parentHostThreadId, { readonly: true });
   }
 
   createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
@@ -696,6 +703,7 @@ export class ExternalThreadRepository {
     record: StoredThreadRecordV1,
     snapshot: HostThreadSnapshot,
     failures = record.failedTurns ?? [],
+    options?: { preserveUpdatedAt?: boolean },
   ): Promise<AlignedExternalSnapshot> {
     const nativeSessionRef = record.nativeSessionRef;
     // Some Harnesses establish their native identity only on the first Turn.
@@ -765,7 +773,11 @@ export class ExternalThreadRepository {
         return !persisted || !sameMapping(mapping, persisted);
       });
     const reconciled = mappingsChanged
-      ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
+      ? options?.preserveUpdatedAt
+        ? await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings, {
+            preserveUpdatedAt: true,
+          })
+        : await this.store.reconcileTurnMappings(record.hostThreadId, orderedMappings)
       : record;
     const nextRecord = await this.#syncTurnTimes(reconciled, snapshot);
     return this.#projectSnapshot(nextRecord, snapshot, undefined, failures);

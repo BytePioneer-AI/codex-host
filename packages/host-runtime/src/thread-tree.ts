@@ -41,7 +41,10 @@ export class ThreadTree {
     for (const [child, parent] of inherited) {
       if (localChildren.has(child) || pinned.has(child) || isSyntheticOrigin(parent)) continue;
       parents.push([child, parent]);
-      const detail = shared?.delegations?.[child];
+      const detail =
+        shared?.delegations && Object.hasOwn(shared.delegations, child)
+          ? shared.delegations[child]
+          : undefined;
       if (detail) metadata.push([child, detail]);
     }
     for (const entry of delegations) {

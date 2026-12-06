@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { downloadWorkspaceFile } from "../src/workspace-file-actions.ts";
 import { serveWorkspaceMedia } from "../src/workspace-video.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
@@ -18,7 +20,8 @@ test("workspace media requires authentication and a local workspace, and support
   writeFileSync(join(root, videoName), bytes);
   writeFileSync(join(root, audioName), bytes);
   writeFileSync(join(root, "page.html"), "<script>alert(1)</script>");
-  writeFileSync(join(root, "audio.wav"), bytes);
+  writeFileSync(join(root, "音频 #1.WAV"), bytes);
+  writeFileSync(join(root, "audio.flac"), bytes);
   writeFileSync(join(root, "empty.mp4"), "");
   const host = new FakeChHost();
   host.add("video-thread", root);
@@ -51,6 +54,7 @@ test("workspace media requires authentication and a local workspace, and support
     );
   for (const [route, name, contentType] of [
     ["media", audioName, "audio/mpeg"],
+    ["media", "音频 #1.WAV", "audio/wav"],
     ["video", videoName, "video/mp4"],
   ] as const) {
     await t.test(`${route} serves ${contentType}`, async () => {
@@ -122,7 +126,7 @@ test("workspace media requires authentication and a local workspace, and support
     headers: { ...headers, range: "bytes=0-" },
   });
   assert.equal(empty.status, 416);
-  assert.equal((await fetch(fileUrl("media", "audio.wav"), { headers })).status, 415);
+  assert.equal((await fetch(fileUrl("media", "audio.flac"), { headers })).status, 415);
 
   const download = await fetch(fileUrl("download", audioName), { headers });
   assert.equal(download.status, 200);
@@ -147,6 +151,7 @@ test("streams absolute media paths, including Windows drive paths in Codex Markd
 
   for (const [name, contentType] of [
     ["音频 #1.mp3", "audio/mpeg"],
+    ["配音 #1.WAV", "audio/wav"],
     ["视频 #1.mp4", "video/mp4"],
   ] as const) {
     const file = join(directory, name);
@@ -161,4 +166,126 @@ test("streams absolute media paths, including Windows drive paths in Codex Markd
       assert.equal(await preview.text(), "0123");
     }
   }
+});
+
+test("plays a 43MB sent video outside the workspace and downloads another file type", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-sent-attachment-media-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "workspace");
+  mkdirSync(root);
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const serve =
+      url.pathname === "/download"
+        ? downloadWorkspaceFile(request, response, url, () => root)
+        : serveWorkspaceMedia(request, response, url, () => root);
+    void serve;
+  });
+  t.after(() => new Promise<void>((done) => server.close(() => done())));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const size = 43 * 1024 * 1024;
+  const videoPath = join(directory, "ScreenRecording_12-04.mp4");
+  const video = await open(videoPath, "w");
+  await video.write(Buffer.from("mp4!"), 0, 4, 0);
+  await video.write(Buffer.from("end!"), 0, 4, size - 4);
+  await video.close();
+  const notesPath = join(directory, "notes.zip");
+  writeFileSync(notesPath, Buffer.from("PK\u0003\u0004zip"));
+
+  const media = new URL("/media", base);
+  media.searchParams.set("sessionId", "thread");
+  media.searchParams.set("path", videoPath);
+  const head = await fetch(media, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-type"), "video/mp4");
+  assert.equal(head.headers.get("content-length"), String(size));
+  assert.equal(head.headers.get("accept-ranges"), "bytes");
+  const opening = await fetch(media, { headers: { range: "bytes=0-3" } });
+  assert.equal(opening.status, 206);
+  assert.equal(opening.headers.get("content-range"), `bytes 0-3/${size}`);
+  assert.equal(await opening.text(), "mp4!");
+  const ending = await fetch(media, { headers: { range: `bytes=${size - 4}-${size - 1}` } });
+  assert.equal(ending.status, 206);
+  assert.equal(ending.headers.get("content-range"), `bytes ${size - 4}-${size - 1}/${size}`);
+  assert.equal(await ending.text(), "end!");
+
+  media.searchParams.set("path", notesPath);
+  assert.equal((await fetch(media)).status, 415);
+  const download = new URL("/download", base);
+  download.searchParams.set("sessionId", "thread");
+  download.searchParams.set("path", notesPath);
+  const saved = await fetch(download);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get("content-type"), "application/octet-stream");
+  assert.match(saved.headers.get("content-disposition") ?? "", /^attachment;/u);
+  assert.equal(await saved.text(), "PK\u0003\u0004zip");
+});
+
+test("warms uncached local session workspaces on demand for media, download, and download-ticket HTTP routes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-workspace-cold-http-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const clipBytes = Buffer.from("cold-mp4-bytes");
+  const docBytes = Buffer.from("cold-doc-bytes");
+  writeFileSync(join(root, "clip.mp4"), clipBytes);
+  writeFileSync(join(root, "doc.txt"), docBytes);
+
+  const host = new FakeChHost();
+  host.add("cold-media-thread", root);
+  host.add("cold-download-thread", root);
+  host.add("cold-ticket-thread", root);
+  const debug = await startFakeChDebugger(host);
+  t.after(() => debug.close());
+
+  const url = new URL(
+    await startServer(
+      t,
+      resolve(import.meta.dirname, ".."),
+      ["--import", "tsx", "src/main.ts"],
+      ["--ch-cdp", debug.endpoint],
+      { authenticated: true },
+    ),
+  );
+  const headers = { authorization: `Bearer ${url.searchParams.get("token")}` };
+
+  // Deliberately skip session/list to simulate a cold reload opening a hidden group member's files.
+  const mediaRes = await fetch(
+    new URL(
+      `/api/workspace-file/media?${new URLSearchParams({ sessionId: "cold-media-thread", path: "clip.mp4" })}`,
+      url,
+    ),
+    { headers },
+  );
+  assert.equal(mediaRes.status, 200);
+  assert.equal(mediaRes.headers.get("content-type"), "video/mp4");
+  assert.deepEqual(Buffer.from(await mediaRes.arrayBuffer()), clipBytes);
+
+  const downloadRes = await fetch(
+    new URL(
+      `/api/workspace-file/download?${new URLSearchParams({ sessionId: "cold-download-thread", path: "doc.txt" })}`,
+      url,
+    ),
+    { headers },
+  );
+  assert.equal(downloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await downloadRes.arrayBuffer()), docBytes);
+
+  const ticketRes = await fetch(new URL("/api/workspace-file/download-ticket", url), {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json", origin: url.origin },
+    body: JSON.stringify({ sessionId: "cold-ticket-thread", path: "doc.txt" }),
+  });
+  assert.equal(ticketRes.status, 200);
+  const ticketPayload = (await ticketRes.json()) as { ticket: string; name: string; size: number };
+  assert.equal(ticketPayload.name, "doc.txt");
+  assert.equal(ticketPayload.size, docBytes.length);
+
+  const ticketDownloadRes = await fetch(
+    new URL(
+      `/api/workspace-file/download?${new URLSearchParams({ ticket: ticketPayload.ticket })}`,
+      url,
+    ),
+  );
+  assert.equal(ticketDownloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await ticketDownloadRes.arrayBuffer()), docBytes);
 });

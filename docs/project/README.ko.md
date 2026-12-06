@@ -51,6 +51,10 @@
 <td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
 <td><b>VibeAPI</b>의 후원에 감사드립니다! 개발자와 팀을 위해 Codex, Claude 등 주요 AI 모델의 통합 액세스, 99.9% SLA, 95%+ 캐시 적중률 및 24/7 기술 지원을 제공합니다. <a href="https://vibeapi.cc/sign-up?aff=AOYp">VibeAPI 알아보기 →</a></td>
 </tr>
+<tr>
+<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="../imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
+<td><b>Mountains API</b>의 후원에 감사드립니다! 더 합리적인 가격으로 ChatGPT 모델을 이용할 수 있으며, 매일 출석 체크로 크레딧을 적립하고 비정기 충전 프로모션 혜택도 받을 수 있습니다. 지금 가입하고 지원 티켓을 제출하면 1.00 테스트 크레딧을 신청할 수 있습니다. <a href="https://mtnapi.com/r/chosde">Mountains API 가입하기 →</a></td>
+</tr>
 </table>
 
 </details>
@@ -150,6 +154,7 @@ npm install -g @codexhost/cli
 codexhost          # 데스크톱 실행 (독립 앱 또는 공식 Codex 확장 모드)
 codexhost app      # 경량 독립 클라이언트 바로 실행
 codexhost web      # 로컬 Web UI 시작
+codexhost web pair # 서버 / SSH 터미널에서 원격 접속 설정
 codexhost status   # 서비스 상태 확인
 codexhost update   # 최신 버전으로 업그레이드
 codexhost shortcut install|remove|status  # macOS / Windows 데스크톱 아이콘 관리
@@ -363,6 +368,7 @@ Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머
   <a href="https://moonshotai.github.io/kimi-code/"><img alt="Kimi Code" src="../imgs/badge-kimi.svg" /></a>
   <a href="https://zcode.z.ai/"><img alt="ZCode" src="../imgs/badge-zcode.svg" /></a>
   <a href="../harnesses/copilot/copilot-harness-integration.md"><img alt="GitHub Copilot" src="https://img.shields.io/badge/Copilot-181717?logo=githubcopilot&logoColor=white" /></a>
+  <a href="../harnesses/doubao/doubao-harness-integration.md"><img alt="Doubao" src="https://img.shields.io/badge/Doubao-3C6CF0" /></a>
 </p>
 
 <p align="center">
@@ -376,19 +382,12 @@ Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머
 
 ## 微信交流群
 
-- **微信交流群**：扫码添加微信（备注「CodexHost」）拉你进交流群。
+- **微信交流群**：扫码加入微信交流群；也可添加个人微信 `a28417416`（备注「CodexHost」）拉你进群。
 - **GitHub**: 버그 제보 및 기능 제안은 [Issues](https://github.com/BytePioneer-AI/codex-host/issues), 사용 팁 공유는 [Discussions](https://github.com/BytePioneer-AI/codex-host/discussions)에서 참여하실 수 있습니다.
 
-<details>
-<summary><b>查看微信交流群二维码</b></summary>
-
-<br />
-
 <p align="center">
-  <img width="200" alt="WeChat QR Code" src="../imgs/wechat-contact-qrcode.jpg" />
+  <img width="200" alt="WeChat Group QR Code" src="../imgs/wechat-group-qrcode.jpg" />
 </p>
-
-</details>
 
 <details>
 <summary><b>소스 빌드 및 로컬 개발</b></summary>

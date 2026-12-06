@@ -10,6 +10,9 @@ import {
   CLIENT_CHANNEL_METHODS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  VOICE_CONFIG_GET_METHOD,
+  VOICE_CONFIG_SET_METHOD,
+  voiceConfigUpdateParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -29,7 +32,13 @@ import {
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
 
 import type { ConsoleHostReply } from "./app-server-host.js";
-import { transcribeVoice, voiceStatus } from "./voice-transcription.js";
+import {
+  VoiceConfigValidationError,
+  getVoiceConfig,
+  setVoiceConfig,
+  transcribeVoice,
+  voiceStatus,
+} from "./voice-transcription.js";
 import type { ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
@@ -239,6 +248,10 @@ export class ClientChannelHost {
     });
   }
 
+  hasNativeInteractions(threadId: string): boolean {
+    return (this.#native?.interactions(threadId)?.length ?? 0) > 0;
+  }
+
   nativeChannel(): NativeClientChannel {
     if (!this.#native) throw new Error("Native client channel is unavailable");
     return this.#native;
@@ -272,7 +285,32 @@ export class ClientChannelHost {
       return { result: this.#titles ? await this.#titles.generate(title.data) : null };
     }
     if (method === "codexhost/voice/status")
-      return { result: jsonValueSchema.parse(await voiceStatus(this.#host.environment())) };
+      return {
+        result: jsonValueSchema.parse(
+          await voiceStatus(this.#host.environment(), {
+            includeAudioFormat: params.includeAudioFormat === true,
+          }),
+        ),
+      };
+    if (method === VOICE_CONFIG_GET_METHOD)
+      return { result: jsonValueSchema.parse(await getVoiceConfig(this.#host.environment())) };
+    if (method === VOICE_CONFIG_SET_METHOD) {
+      const config = voiceConfigUpdateParamsSchema.safeParse(params);
+      if (!config.success)
+        return { error: { code: -32602, message: "Invalid voice configuration" } };
+      try {
+        return {
+          result: jsonValueSchema.parse(
+            await setVoiceConfig(config.data, this.#host.environment()),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof VoiceConfigValidationError) {
+          return { error: { code: -32062, message: error.message } };
+        }
+        throw error;
+      }
+    }
     if (method === "codexhost/voice/transcribe")
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
@@ -489,45 +527,19 @@ export class ClientChannelHost {
       throw new ClientChannelRequestError(location.error.code, location.error.message);
     if (location.kind === "official") {
       if (!this.#native) throw new Error("Thread is not owned by this local Host");
-      const [handoff, roleSnapshot, snapshot] = await Promise.all([
-        this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined),
-        this.#host.readThreadRoleSnapshot?.(threadId).then((value) => value ?? undefined),
-        this.#native.snapshot(threadId, {}),
-      ]);
-      const queue = snapshot.thread.nativeSendError
-        ? { result: { data: [] } }
-        : await this.#native.request("thread/queue/list", { threadId });
-      if ("error" in queue)
-        throw new ClientChannelRequestError(queue.error.code, queue.error.message);
-      const items =
-        isRecord(queue.result) && Array.isArray(queue.result.data)
-          ? queue.result.data.map((item) =>
-              isRecord(item)
-                ? { ...item, clientUserMessageId: item.clientUserMessageId ?? item.id }
-                : item,
-            )
-          : [];
-      for (const turn of snapshot.turnsPage.data) {
-        const clientId = this.#clientReceipts.clientIdForTurn(threadId, turn.id);
-        const user = turn.items.find((item) => item.type === "userMessage");
-        if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
-      }
-      const latestStatus = snapshot.turnsPage.data[0]?.status;
-      const pausedReason =
-        items.length > 0 &&
-        !snapshot.activeTurnId &&
-        (latestStatus === "interrupted" || latestStatus === "failed")
-          ? latestStatus
-          : null;
-      return compactClientSnapshot(
-        clientThreadSnapshotSchema.parse({
-          ...snapshot,
-          thread: roleSnapshot ? { ...snapshot.thread, roleSnapshot } : snapshot.thread,
-          queue: { items, pausedReason },
-          ...(handoff ? { handoff } : {}),
-        }),
-        options,
-      );
+      const handoff = this.#host.readThreadHandoff?.(threadId).then((value) => value ?? undefined);
+      const roleSnapshot = this.#host
+        .readThreadRoleSnapshot?.(threadId)
+        .then((value) => value ?? undefined);
+      // Absorb early rejections if `snapshot()` throws before awaiting these in `Promise.all`.
+      handoff?.catch(() => {});
+      roleSnapshot?.catch(() => {});
+      return this.#native.snapshot(threadId, options, {
+        includeQueue: true,
+        handoff,
+        roleSnapshot,
+        clientIdForTurn: (turnId) => this.#clientReceipts.clientIdForTurn(threadId, turnId),
+      });
     }
     let thread = this.#host.loadedThread(threadId);
     if (!thread && this.#host.readColdExternalThread) {

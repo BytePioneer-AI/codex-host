@@ -98,7 +98,6 @@ export function startWebNativeExtensionHost(
   const instances = new Map<string, ActiveInstance>();
   const widgets = createWebWidgetHost(ctx, doc, rpc, importModule);
   const treeListeners = new Set<(tree: ThreadTreeSnapshot) => void>();
-  let lastSnapshotRevision: number | undefined;
   let lastTreeSnapshot: ThreadTreeSnapshot | undefined;
   let lastTreeFingerprint: string | undefined;
   let treeSyncing = false;
@@ -348,8 +347,6 @@ export function startWebNativeExtensionHost(
 
   const reconcile = (snapshot: HostExtensionsSnapshotResult): void => {
     if (stopped) return;
-    if (snapshot.revision === lastSnapshotRevision) return;
-    lastSnapshotRevision = snapshot.revision;
     widgets.reconcile(snapshot.extensions);
 
     // Only activate enabled entries that declare a `web` browser injection entry.
@@ -445,8 +442,8 @@ export function startWebNativeExtensionHost(
       })
     : subscribeHostExtensionEvents({
         document: doc,
-        onExtensionsChanged: (revision) => {
-          if (revision !== lastSnapshotRevision) triggerSync();
+        onExtensionsChanged: () => {
+          triggerSync();
         },
         onThreadTreeChanged: () => {
           triggerTreeSync();

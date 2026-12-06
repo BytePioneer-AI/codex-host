@@ -2467,9 +2467,9 @@ describe("Renderer Connections page", () => {
     expect(
       descendants(content).filter((candidate) =>
         candidate.className.split(" ").includes("settings-connection-row__mark--logo"),
-      ),
-    ).toHaveLength(3);
-    expect(visibleText(content)).toContain("CH");
+      ).length,
+    ).toBeGreaterThanOrEqual(4);
+    expect(visibleText(content)).not.toContain("CH");
     expect(visibleText(content)).toContain("公司");
     expect(visibleText(content)).toContain("pi exited with code 1");
     expect(visibleText(content)).toContain("~/.pi/agent/settings.json");
@@ -3637,7 +3637,8 @@ describe("Renderer Updates page", () => {
     expect(visibleText(content)).toContain("Claude Code 和 Pi Agent");
     expect(visibleText(content)).toContain("GitHub 开源仓库");
     expect(visibleText(content)).toContain("请给我们一个 Star");
-    const repository = descendants(content).find(
+    const linkCard = elementWithClass(content, "settings-about-links-card");
+    const repository = descendants(linkCard).find(
       ({ tagName, href }) =>
         tagName === "a" && href === "https://github.com/BytePioneer-AI/codex-host",
     );

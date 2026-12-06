@@ -40,10 +40,12 @@ import {
 import {
   CAPABILITY_FILTER_ORDER,
   CATEGORY_ORDER,
+  SORT_MODE_ORDER,
   capabilityFilterLabel,
   catalogCapabilities,
   categoryLabelForLocale,
   findDesktopSlotConflictForExtension,
+  formatHostExtensionOperationError,
   formatManagementError,
   hasHostCatalogUpdate,
   hostDescription,
@@ -55,11 +57,14 @@ import {
   matchesCatalogSearch,
   matchesInstalledSearch,
   needsAttention,
+  rankHostExtensionCatalogEntries,
   resolveHostIconUrl,
   resolveOptionalLocalizedText,
   selectFeaturedCatalogEntries,
+  sortModeLabel,
   type ExtensionCapabilityFilter,
   type ExtensionLocale,
+  type HostExtensionMarketplaceSortMode,
   type HostExtensionValidItem,
 } from "./web-extensions-helpers.ts";
 import { InstalledCheckIcon, WebExtensionCard } from "./WebExtensionCard.tsx";
@@ -152,6 +157,27 @@ function SlidersIcon(): ReactNode {
       <line x1="4" y1="6" x2="20" y2="6" />
       <line x1="7" y1="12" x2="17" y2="12" />
       <line x1="10" y1="18" x2="14" y2="18" />
+    </svg>
+  );
+}
+
+function SortArrowsIcon(): ReactNode {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m7 15 3 3 3-3" />
+      <path d="M10 18V6" />
+      <path d="m17 9-3-3-3 3" />
+      <path d="M14 6v12" />
     </svg>
   );
 }
@@ -279,7 +305,9 @@ export function WebExtensionsSection({
   const [activeView, setActiveView] = useState<NavView>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [capabilityFilter, setCapabilityFilter] = useState<ExtensionCapabilityFilter>("all");
+  const [sortMode, setSortMode] = useState<HostExtensionMarketplaceSortMode>("recommended");
 
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
@@ -298,6 +326,7 @@ export function WebExtensionsSection({
     (Feedback & { readonly extensionId: string }) | null
   >(null);
 
+  const sortWrapRef = useRef<HTMLDivElement | null>(null);
   const filterWrapRef = useRef<HTMLDivElement | null>(null);
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
   const pendingByIdRef = useRef<Map<string, ExtensionPendingAction>>(new Map());
@@ -320,9 +349,12 @@ export function WebExtensionsSection({
 
   // Dismiss dropdown menus on outside pointerdown or Escape.
   useEffect(() => {
-    if (!filterMenuOpen && !moreMenuOpen) return;
+    if (!sortMenuOpen && !filterMenuOpen && !moreMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
+      if (sortMenuOpen && sortWrapRef.current && !sortWrapRef.current.contains(target)) {
+        setSortMenuOpen(false);
+      }
       if (filterMenuOpen && filterWrapRef.current && !filterWrapRef.current.contains(target)) {
         setFilterMenuOpen(false);
       }
@@ -332,6 +364,7 @@ export function WebExtensionsSection({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        setSortMenuOpen(false);
         setFilterMenuOpen(false);
         setMoreMenuOpen(false);
       }
@@ -342,7 +375,7 @@ export function WebExtensionsSection({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [filterMenuOpen, moreMenuOpen]);
+  }, [sortMenuOpen, filterMenuOpen, moreMenuOpen]);
 
   const refreshList = useCallback(
     async (
@@ -448,11 +481,11 @@ export function WebExtensionsSection({
       document,
       onExtensionsChanged: () => {
         if (!mountedRef.current) return;
-        void refreshList();
+        void refreshList(undefined, { force: true });
       },
       onReconnect: () => {
         if (!mountedRef.current) return;
-        void refreshList();
+        void refreshList(undefined, { force: true });
       },
     });
     return () => {
@@ -531,6 +564,9 @@ export function WebExtensionsSection({
           void refreshList(undefined, { force: true });
         } else {
           options?.onFailure?.();
+          if (action === "update") {
+            void refreshList(undefined, { force: true });
+          }
         }
         publishFeedback({ tone: "danger", text: t("extensions.actionFailed", { message }) });
         return false;
@@ -682,27 +718,44 @@ export function WebExtensionsSection({
   }, [market.entries, capabilityFilter, selectedCategory, normalizedQuery, t]);
 
   const isDefaultMarketplaceHome =
-    activeView === "all" && normalizedQuery === "" && capabilityFilter === "all";
+    activeView === "all" &&
+    normalizedQuery === "" &&
+    capabilityFilter === "all" &&
+    sortMode === "recommended";
 
   const { featuredEntries, communityEntries } = useMemo(() => {
     if (!isDefaultMarketplaceHome) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: filteredMarket,
+        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+          host: "web",
+          sortMode,
+          query: normalizedQuery,
+          applyDiversity: false,
+        }),
       };
     }
     const hasExplicitFeatured = filteredMarket.some((entry) => entry.featured === true);
     if (!hasExplicitFeatured && filteredMarket.length <= 3) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: filteredMarket,
+        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+          host: "web",
+          sortMode: "recommended",
+          applyDiversity: true,
+        }),
       };
     }
     const featured = selectFeaturedCatalogEntries(filteredMarket, 3);
     const featuredIds = new Set(featured.map((entry) => entry.id));
-    const community = filteredMarket.filter((entry) => !featuredIds.has(entry.id));
+    const remaining = filteredMarket.filter((entry) => !featuredIds.has(entry.id));
+    const community = rankHostExtensionCatalogEntries(remaining, {
+      host: "web",
+      sortMode: "recommended",
+      applyDiversity: true,
+    });
     return { featuredEntries: featured, communityEntries: community };
-  }, [isDefaultMarketplaceHome, filteredMarket]);
+  }, [isDefaultMarketplaceHome, filteredMarket, sortMode, normalizedQuery]);
 
   const detailTarget: DetailModalTarget | null = useMemo(() => {
     if (selectedRef === null) return null;
@@ -835,10 +888,11 @@ export function WebExtensionsSection({
       item.id,
       "update",
       async () => {
-        await hostExtensionsApi.update({
+        return hostExtensionsApi.update({
           id: item.id,
           expectedDigest: item.digest,
           expectedActivationId: item.activationId,
+          expectedVersion: entry.version,
           source: {
             type: "catalog",
             id: entry.id,
@@ -846,9 +900,12 @@ export function WebExtensionsSection({
         });
       },
       {
-        successText: t("extensions.updatedSuccess", {
-          name,
-          version: entry.version.replace(/^v/u, ""),
+        resolveFeedback: (_refreshed, installed) => ({
+          tone: "success",
+          text: t("extensions.updatedSuccess", {
+            name,
+            version: installed.manifest.version.replace(/^v/u, ""),
+          }),
         }),
       },
     );
@@ -982,6 +1039,7 @@ export function WebExtensionsSection({
 
   const canMutate = listView.kind === "ready";
   const filterActive = capabilityFilter !== "all";
+  const sortActive = sortMode !== "recommended";
 
   const renderMarketCard = (entry: HostExtensionCatalogEntry, layout: "featured" | "row") => {
     const displayName = resolveLocalizedExtensionText(entry.name, contentLocale);
@@ -989,7 +1047,10 @@ export function WebExtensionsSection({
     const installed = installedById.get(entry.id);
     const validInstalled = installed?.state === "valid" ? installed : undefined;
     const updateAvailable = hasHostCatalogUpdate(installed, entry);
-    const entryAction = pendingById.get(entry.id) ?? null;
+    const hostOperation = validInstalled?.operation;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const entryAction = pendingById.get(entry.id) ?? (isHostUpdating ? "update" : null);
     const isEntryBusy = entryAction !== null;
     const isInstalling = entryAction === "install";
     const isUpdating = entryAction === "update";
@@ -1026,7 +1087,15 @@ export function WebExtensionsSection({
           onClick={() => handleUpdate(validInstalled, entry)}
         >
           {!isUpdating && <UpdateArrowIcon />}
-          <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
+          <span>
+            {t(
+              isUpdating
+                ? "extensions.updating"
+                : isHostUpdateFailed
+                  ? "extensions.retryUpdate"
+                  : "extensions.update",
+            )}
+          </span>
         </button>
       ) : installState === "installed-disabled" ? (
         <button
@@ -1062,9 +1131,17 @@ export function WebExtensionsSection({
         </button>
       );
 
-    const marketStatusDot =
-      installState === "update" && installed && !installed.enabled
+    const marketStatusDot = isHostUpdateFailed
+      ? { tone: "danger" as const, label: t("extensions.state.error") }
+      : installState === "update" && installed && !installed.enabled
         ? { tone: "neutral" as const, label: t("extensions.installedDisabledBadge") }
+        : undefined;
+    const marketAttention =
+      isHostUpdateFailed && hostOperation?.state === "failed"
+        ? {
+            tone: "danger" as const,
+            text: formatHostExtensionOperationError(hostOperation, t),
+          }
         : undefined;
 
     return (
@@ -1099,6 +1176,7 @@ export function WebExtensionsSection({
         incompatiblePlatformLabel={
           desktopOnly ? t("extensions.platform.desktopOnlyShort") : undefined
         }
+        attention={marketAttention}
         busy={isEntryBusy}
         contentLocale={contentLocale}
         t={t}
@@ -1116,7 +1194,10 @@ export function WebExtensionsSection({
     const validItem = item.state === "valid" ? item : undefined;
     const displayName = hostDisplayName(item, contentLocale, catalogEntry);
     const description = hostDescription(item, contentLocale, catalogEntry);
-    const itemAction = pendingById.get(item.id) ?? null;
+    const hostOperation = validItem?.operation;
+    const isHostUpdating = hostOperation?.state === "updating";
+    const isHostUpdateFailed = hostOperation?.state === "failed";
+    const itemAction = pendingById.get(item.id) ?? (isHostUpdating ? "update" : null);
     const isItemBusy = itemAction !== null;
     const isUpdating = itemAction === "update";
     const controlsDisabled = isItemBusy || recovering;
@@ -1129,9 +1210,11 @@ export function WebExtensionsSection({
         ? { tone: "danger" as const, label: t("extensions.state.error") }
         : item.backendState === "failed"
           ? { tone: "danger" as const, label: t("extensions.backend.failed") }
-          : item.desktopConflictWith
-            ? { tone: "warning" as const, label: t("extensions.state.conflict") }
-            : undefined;
+          : isHostUpdateFailed
+            ? { tone: "danger" as const, label: t("extensions.state.error") }
+            : item.desktopConflictWith
+              ? { tone: "warning" as const, label: t("extensions.state.conflict") }
+              : undefined;
 
     const attention =
       item.state !== "valid"
@@ -1144,14 +1227,19 @@ export function WebExtensionsSection({
               tone: "danger" as const,
               text: item.backendError || t("extensions.backendFailedNotice"),
             }
-          : item.desktopConflictWith
+          : hostOperation?.state === "failed"
             ? {
-                tone: "warning" as const,
-                text: t("extensions.desktopConflictNotice", {
-                  other: item.desktopConflictWith,
-                }),
+                tone: "danger" as const,
+                text: formatHostExtensionOperationError(hostOperation, t),
               }
-            : undefined;
+            : item.desktopConflictWith
+              ? {
+                  tone: "warning" as const,
+                  text: t("extensions.desktopConflictNotice", {
+                    other: item.desktopConflictWith,
+                  }),
+                }
+              : undefined;
 
     const canOpenPage = Boolean(validItem && validItem.enabled && validItem.manifest.page);
     const stateBadge =
@@ -1199,7 +1287,15 @@ export function WebExtensionsSection({
                     onClick={() => handleUpdate(validItem, catalogEntry)}
                   >
                     {!isUpdating && <UpdateArrowIcon />}
-                    <span>{t(isUpdating ? "extensions.updating" : "extensions.update")}</span>
+                    <span>
+                      {t(
+                        isUpdating
+                          ? "extensions.updating"
+                          : isHostUpdateFailed
+                            ? "extensions.retryUpdate"
+                            : "extensions.update",
+                      )}
+                    </span>
                   </button>
                 ),
               }
@@ -1354,6 +1450,67 @@ export function WebExtensionsSection({
               )}
             </div>
 
+            {/* Marketplace sort selector */}
+            {!isInstalledView && (
+              <div ref={sortWrapRef} className={css.menuAnchor}>
+                <button
+                  type="button"
+                  className={css.filterButton}
+                  data-action="sort-menu"
+                  data-sort-mode={sortMode}
+                  data-active={sortActive ? "true" : undefined}
+                  aria-haspopup="menu"
+                  aria-expanded={sortMenuOpen}
+                  aria-label={t("extensions.sort.label")}
+                  title={t("extensions.sort.label")}
+                  onClick={() => {
+                    setFilterMenuOpen(false);
+                    setMoreMenuOpen(false);
+                    setSortMenuOpen((open) => !open);
+                  }}
+                >
+                  <SortArrowsIcon />
+                  <span>{sortModeLabel(sortMode, t)}</span>
+                  {sortActive && <span className={css.filterActiveDot} aria-hidden="true" />}
+                  <IconChevronDownOutlineRegular size={11} />
+                </button>
+
+                {sortMenuOpen && (
+                  <div
+                    className={`${css.menu} ${css.menuCompact}`}
+                    role="menu"
+                    aria-label={t("extensions.sort.label")}
+                    data-sort-options
+                  >
+                    {SORT_MODE_ORDER.map((mode) => {
+                      const selected = sortMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={selected}
+                          data-sort-option={mode}
+                          className={`${css.menuItem} ${css.menuItemRadio}`}
+                          onClick={() => {
+                            setSortMode(mode);
+                            setSortMenuOpen(false);
+                          }}
+                        >
+                          <span>{sortModeLabel(mode, t)}</span>
+                          {selected && (
+                            <span className={css.menuCheck} aria-hidden="true">
+                              <IconCheckOutlineRegular size={13} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Technical capability & platform filter popover */}
             <div ref={filterWrapRef} className={css.menuAnchor}>
               <button
@@ -1365,6 +1522,7 @@ export function WebExtensionsSection({
                 aria-label={t("extensions.filter.label")}
                 title={t("extensions.filter.label")}
                 onClick={() => {
+                  setSortMenuOpen(false);
                   setMoreMenuOpen(false);
                   setFilterMenuOpen((open) => !open);
                 }}
@@ -1426,6 +1584,7 @@ export function WebExtensionsSection({
                 aria-expanded={moreMenuOpen}
                 disabled={recovering}
                 onClick={() => {
+                  setSortMenuOpen(false);
                   setFilterMenuOpen(false);
                   setMoreMenuOpen((open) => !open);
                 }}
@@ -1767,12 +1926,26 @@ export function WebExtensionsSection({
       <WebExtensionDetailModal
         open={detailTarget !== null}
         target={detailTarget}
-        pendingAction={selectedRef ? (pendingById.get(selectedRef.id) ?? null) : null}
+        pendingAction={
+          selectedRef
+            ? (pendingById.get(selectedRef.id) ??
+              (detailTarget?.item?.state === "valid" &&
+              detailTarget.item.operation?.state === "updating"
+                ? "update"
+                : null))
+            : null
+        }
         globalBusy={recovering}
         feedback={
           modalFeedback && selectedRef && modalFeedback.extensionId === selectedRef.id
             ? modalFeedback
-            : null
+            : detailTarget?.item?.state === "valid" &&
+                detailTarget.item.operation?.state === "failed"
+              ? {
+                  tone: "danger",
+                  text: formatHostExtensionOperationError(detailTarget.item.operation, t),
+                }
+              : null
         }
         locale={contentLocale}
         t={t}

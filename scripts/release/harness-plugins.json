@@ -14,10 +14,12 @@
     "packages/adapters/workbuddy-cn",
     "packages/adapters/cursor-cli",
     "packages/adapters/devin",
+    "packages/adapters/doubao",
     "packages/adapters/hermes",
     "packages/adapters/qoder",
     "packages/adapters/qoder-cn",
     "packages/adapters/kimi-code",
+    "packages/adapters/minimax-code",
     "packages/adapters/zcode",
     "packages/adapters/copilot",
     "packages/adapters/codex-usage"

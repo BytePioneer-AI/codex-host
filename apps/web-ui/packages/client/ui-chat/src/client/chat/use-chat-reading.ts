@@ -259,12 +259,16 @@ export function useChatReading(
   viewport: ChatViewport,
   store: PositionStore,
   initialTurn: number | null,
+  displayReady = false,
 ): { reading: ChatReading; state: ChatReadingState } {
-  const [state, setState] = useState<ChatReadingState>(() => ({
-    initialized: false,
-    followingTail: store.read() === null,
-    activeTurn: initialTurn,
-  }));
+  const [state, setState] = useState<ChatReadingState>(() => {
+    const saved = store.read();
+    return {
+      initialized: displayReady && saved === null,
+      followingTail: saved === null,
+      activeTurn: initialTurn,
+    };
+  });
   const follow = useScrollFollow(state.followingTail, FOLLOW_THRESHOLD + 1);
   const [reading] = useState(() => new ChatReading(viewport, store, state, setState, follow));
   useLayoutEffect(() => {

@@ -1,32 +1,67 @@
 /**
  * Cordis-free React primitives styled only through `--dsw-*` tokens.
+ * Live component catalog referenced by repository `DESIGN.md`.
  */
 
-export { useCopyFeedback } from "./use-copy-feedback.ts";
-export type { CodeToolbarLabels } from "./CodeToolbar.tsx";
+/* ==================== Form Controls ==================== */
+
+export { Button } from "./Button.tsx";
+export type { ButtonVariant } from "./Button.tsx";
+export { Input } from "./Input.tsx";
+export { Textarea } from "./Textarea.tsx";
+export type { TextareaProps } from "./Textarea.tsx";
+export { SelectField } from "./SelectField.tsx";
+export type { SelectFieldOption, SelectFieldProps } from "./SelectField.tsx";
+export { SearchField } from "./SearchField.tsx";
+export { InlineEditor } from "./InlineEditor.tsx";
+export { Switch } from "./Switch.tsx";
+export { Checkbox } from "./Checkbox.tsx";
+export { SegmentedControl } from "./SegmentedControl.tsx";
+export type { SegmentedControlOption } from "./SegmentedControl.tsx";
+export { SegmentedTabs } from "./SegmentedTabs.tsx";
+export type { SegmentedTab } from "./SegmentedTabs.tsx";
+
+/* ==================== Overlays, Menus & Feedback ==================== */
+
+export { Menu, MenuItemButton } from "./Menu.tsx";
+export type {
+  MenuItemButtonProps,
+  MenuEntry,
+  MenuItem,
+  MenuSearch,
+  MenuSeparator,
+  MenuLabel,
+} from "./Menu.tsx";
+export { MenuSurface } from "./MenuSurface.tsx";
+export type { MenuSurfaceProps } from "./MenuSurface.tsx";
+export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { Modal } from "./Modal.tsx";
+export { RiskConfirmation } from "./RiskConfirmation.tsx";
+export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
+export { Tooltip } from "./Tooltip.tsx";
+export type { TooltipSide } from "./Tooltip.tsx";
+export { HoverCard } from "./HoverCard.tsx";
+export { Toast } from "./Toast.tsx";
+export { ImageLightbox } from "./ImageLightbox.tsx";
+export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
+export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+
+/* ==================== Data Display, Status & Conversation ==================== */
+
+export { Tag } from "./Tag.tsx";
+export type { TagTone } from "./Tag.tsx";
+export { Pill } from "./Pill.tsx";
 export { StateDot } from "./StateDot.tsx";
-export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
-export { harnessIconSources } from "./harness-icon-sources.ts";
-export { RoleAvatar } from "./RoleAvatar.tsx";
-export type { RoleAvatarProps } from "./RoleAvatar.tsx";
-export {
-  ROLE_ACCENT_SWATCHES,
-  knownRoleAvatar,
-  publishRoleAvatars,
-  roleAvatarUrl,
-  roleAvatarsVersion,
-  setRoleAvatarUrlResolver,
-  subscribeRoleAvatars,
-} from "./role-avatars.ts";
-export type { RoleAvatarIdentity } from "./role-avatars.ts";
-export type { HarnessIconSources } from "./harness-icon-sources.ts";
 export type { StateDotState } from "./StateDot.tsx";
-export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
-export { IconBellOutlineRegular } from "./icons/bell.tsx";
+export { ConnectionIndicator } from "./ConnectionIndicator.tsx";
+export type { ConnectionIndicatorState } from "./ConnectionIndicator.tsx";
+export { PathLabel } from "./PathLabel.tsx";
 export { DisclosureRow } from "./DisclosureRow.tsx";
 export type { DisclosureRowProps } from "./DisclosureRow.tsx";
 export { TextShimmer } from "./TextShimmer.tsx";
 export type { TextShimmerProps } from "./TextShimmer.tsx";
+export { ShortcutKeys } from "./ShortcutKeys.tsx";
 export { ApprovalCard, partitionApprovalCardActions } from "./ApprovalCard.tsx";
 export type {
   ApprovalCardAction,
@@ -35,37 +70,6 @@ export type {
   ApprovalCardLabels,
   ApprovalCardProps,
 } from "./ApprovalCard.tsx";
-export { Button } from "./Button.tsx";
-export type { ButtonVariant } from "./Button.tsx";
-export { Pill } from "./Pill.tsx";
-export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
-export { SegmentedTabs } from "./SegmentedTabs.tsx";
-export type { SegmentedTab } from "./SegmentedTabs.tsx";
-export { Tag } from "./Tag.tsx";
-export type { TagTone } from "./Tag.tsx";
-export { PathLabel } from "./PathLabel.tsx";
-export { Switch } from "./Switch.tsx";
-export { SegmentedControl } from "./SegmentedControl.tsx";
-export type { SegmentedControlOption } from "./SegmentedControl.tsx";
-export { Checkbox } from "./Checkbox.tsx";
-export { Input } from "./Input.tsx";
-export { InlineEditor } from "./InlineEditor.tsx";
-export { Menu, MenuItemButton } from "./Menu.tsx";
-export { MenuSurface } from "./MenuSurface.tsx";
-export type { MenuSurfaceProps } from "./MenuSurface.tsx";
-export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
-export type {
-  MenuItemButtonProps,
-  MenuEntry,
-  MenuItem,
-  MenuSeparator,
-  MenuLabel,
-} from "./Menu.tsx";
-export { useAnchoredMaxHeight } from "./useAnchoredMaxHeight.ts";
-export { useAnchoredPosition } from "./useAnchoredPosition.ts";
-export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
-export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
-export { HoverCard } from "./HoverCard.tsx";
 export {
   ResponseAnnotationCard,
   ResponseAnnotationChip,
@@ -79,47 +83,11 @@ export type {
   ResponseAnnotationTrayLabels,
   ResponseAnnotationView,
 } from "./ResponseAnnotation.tsx";
-export { ShortcutKeys } from "./ShortcutKeys.tsx";
-export { observeComposition } from "./keyboard-composition.ts";
-export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
-export { closeTopModal, isBehindModal, modalSelector, useModalLayer } from "./useModalLayer.ts";
-export { Modal } from "./Modal.tsx";
-export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
-export { RiskConfirmation } from "./RiskConfirmation.tsx";
-export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";
-export { ConnectionIndicator } from "./ConnectionIndicator.tsx";
-export type { ConnectionIndicatorState } from "./ConnectionIndicator.tsx";
-export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
-export { BrandWordmark } from "./BrandWordmark.tsx";
-export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
-export {
-  PermissionIconFullAccessMedium,
-  PermissionIconFullAccessRegular,
-  PermissionIconReadOnlyMedium,
-  PermissionIconReadOnlyRegular,
-  PermissionIconWorkspaceWriteMedium,
-  PermissionIconWorkspaceWriteRegular,
-} from "./PermissionIcon.tsx";
-export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./ReferenceIcon.tsx";
-export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
-export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
-export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
-export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
-export type {
-  CodeFileType,
-  FileType,
-  FileTypeIconProps,
-  FileTypeKind,
-  FileTypeProjectContext,
-} from "./FileTypeIcon.tsx";
 export { projectUserText, type UserTextReferences } from "./user-text.tsx";
-export { Tooltip } from "./Tooltip.tsx";
-export type { TooltipSide } from "./Tooltip.tsx";
-export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
-export { Toast } from "./Toast.tsx";
-export { useSustainedRecovery } from "./useSustainedRecovery.ts";
-export { fileSizeText } from "./file-size.ts";
-export { writeClipboard } from "./clipboard.ts";
+
+/* ==================== Settings Form ==================== */
+
+export { default as preferenceRowStyles } from "./settings-form/PreferenceRow.module.css";
 export { SettingsForm } from "./settings-form/SettingsForm.tsx";
 export type { SettingsFormLabels, SettingsFormProps } from "./settings-form/SettingsForm.tsx";
 export { SettingsSecretField, SettingsValueField } from "./settings-form/fields.tsx";
@@ -140,16 +108,16 @@ export type {
   SettingsFormShell,
   SettingsSecretSpec,
 } from "./settings-form/form-model.ts";
+
+/* ==================== Code, Diff, Terminal & Markdown ==================== */
+
+export type { CodeToolbarLabels } from "./CodeToolbar.tsx";
 export {
   CODE_HIGHLIGHT_EXTENSIONS,
   languageForPath,
   useCodeHighlighter,
 } from "./code-highlighting.ts";
 export type { CodeHighlighter, HighlightSpan } from "./code-highlighting.ts";
-export { relativeTime } from "./relative-time.ts";
-export { rankByName } from "./rank-by-name.ts";
-export { isDarwinDesktop } from "./darwin-desktop.ts";
-export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { JsonTree } from "./JsonTree.tsx";
 export type { JsonTreeProps, JsonTreeLabels } from "./JsonTree.tsx";
 export { TerminalBlock, DEFAULT_TERMINAL_MAX_LINES } from "./TerminalBlock.tsx";
@@ -197,6 +165,30 @@ export type {
 } from "./markdown/MarkdownText.tsx";
 export { extractMarkdownPlainText } from "./markdown/plain-text.ts";
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown/plain-text.ts";
+
+/* ==================== Brand, Avatars & Icons ==================== */
+
+export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
+export { BrandWordmark } from "./BrandWordmark.tsx";
+export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
+export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
+export { harnessIconSources, setHarnessIconSourceResolver } from "./harness-icon-sources.ts";
+export type { HarnessIconSources } from "./harness-icon-sources.ts";
+export { RoleAvatar } from "./RoleAvatar.tsx";
+export type { RoleAvatarProps } from "./RoleAvatar.tsx";
+export {
+  ROLE_ACCENT_SWATCHES,
+  knownRoleAvatar,
+  publishRoleAvatars,
+  roleAvatarUrl,
+  roleAvatarsVersion,
+  sessionRoleAvatar,
+  setRoleAvatarUrlResolver,
+  subscribeRoleAvatars,
+} from "./role-avatars.ts";
+export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
+export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";
 export {
   IconSettingsAboutOutline,
@@ -211,6 +203,26 @@ export {
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
 export {
+  PermissionIconFullAccessMedium,
+  PermissionIconFullAccessRegular,
+  PermissionIconReadOnlyMedium,
+  PermissionIconReadOnlyRegular,
+  PermissionIconWorkspaceWriteMedium,
+  PermissionIconWorkspaceWriteRegular,
+} from "./PermissionIcon.tsx";
+export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./ReferenceIcon.tsx";
+export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
+export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
+export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
+export type {
+  CodeFileType,
+  FileType,
+  FileTypeIconProps,
+  FileTypeKind,
+  FileTypeProjectContext,
+} from "./FileTypeIcon.tsx";
+export {
   PluginArtworkTerminal,
   PluginArtworkLoop,
   PluginArtworkSubagent,
@@ -218,7 +230,22 @@ export {
   PluginArtworkDefault,
 } from "./plugin-artwork.tsx";
 export { GuideArtworkBrowser, GuideArtworkFiles } from "./guide-artwork.tsx";
-export { ImageLightbox } from "./ImageLightbox.tsx";
-export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
-export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
-export { setHarnessIconSourceResolver } from "./harness-icon-sources.ts";
+
+/* ==================== Hooks & Utilities ==================== */
+
+export { useCopyFeedback } from "./use-copy-feedback.ts";
+export { useAnchoredMaxHeight } from "./useAnchoredMaxHeight.ts";
+export { useAnchoredPosition } from "./useAnchoredPosition.ts";
+export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
+export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
+export { observeComposition } from "./keyboard-composition.ts";
+export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
+export { closeTopModal, isBehindModal, modalSelector, useModalLayer } from "./useModalLayer.ts";
+export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
+export { useSustainedRecovery } from "./useSustainedRecovery.ts";
+export { fileSizeText } from "./file-size.ts";
+export { writeClipboard } from "./clipboard.ts";
+export { relativeTime } from "./relative-time.ts";
+export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
+export { rankByName } from "./rank-by-name.ts";
+export { isDarwinDesktop } from "./darwin-desktop.ts";

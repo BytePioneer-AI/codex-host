@@ -1,0 +1,271 @@
+/** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
+import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  classifyLinkPath,
+  focusWithoutRing,
+  IconCloseOutlineRegular,
+  IconFolderOpenOutlineMedium,
+  IconLinkOutlineMedium,
+  IconRightUpOutlineMedium,
+  LinkIconMedium,
+  Menu,
+  MenuItemButton,
+  useModalLayer,
+  usePortalContainer,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  fileNameOfPath,
+  isInlinePreviewableImagePath,
+  isSafeGroupFilePath,
+  resolveGroupFileImageUrl,
+  type GroupLinkMenuState,
+  type GroupOpenFileHandler,
+  type GroupOpenFileOptions,
+} from "./GroupMessageMarkdown.tsx";
+import css from "./GroupChatPage.module.css";
+
+export interface GroupPreviewImageState {
+  readonly url: string;
+  readonly name: string;
+  readonly returnFocusTarget?: HTMLElement | null;
+}
+
+export function GroupImageLightbox({
+  image,
+  closeLabel,
+  onClose,
+}: {
+  readonly image: GroupPreviewImageState | null;
+  readonly closeLabel: string;
+  readonly onClose: () => void;
+}): ReactNode {
+  const portalContainer = usePortalContainer();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
+  returnFocusTargetRef.current = image?.returnFocusTarget ?? null;
+  const open = image !== null;
+
+  useModalLayer(dialogRef, open, onClose);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const explicitTarget = returnFocusTargetRef.current;
+    const dialogElement = dialogRef.current;
+    return () => {
+      if (
+        !(explicitTarget instanceof HTMLElement) ||
+        !explicitTarget.isConnected ||
+        explicitTarget.matches(":disabled")
+      ) {
+        return;
+      }
+      const doc = explicitTarget.ownerDocument;
+      const active = doc.activeElement;
+      if (
+        active === null ||
+        active === doc.body ||
+        active === doc.documentElement ||
+        (dialogElement !== null && dialogElement.contains(active))
+      ) {
+        focusWithoutRing(explicitTarget);
+      }
+    };
+  }, [open]);
+
+  if (image === null || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      ref={dialogRef}
+      className={css.imageLightbox}
+      role="dialog"
+      aria-modal="true"
+      aria-label={image.name}
+      tabIndex={-1}
+      onClick={onClose}
+    >
+      <button
+        type="button"
+        className={css.imageLightboxClose}
+        aria-label={closeLabel}
+        data-modal-autofocus=""
+        onClick={(event) => {
+          event.stopPropagation();
+          onClose();
+        }}
+      >
+        <IconCloseOutlineRegular size={16} />
+      </button>
+      <img
+        src={image.url}
+        alt={image.name}
+        className={css.imageLightboxImg}
+        onClick={(event) => event.stopPropagation()}
+      />
+    </div>,
+    portalContainer,
+  );
+}
+
+export function GroupLinkMenu({
+  linkMenu,
+  room,
+  remoteProxySessionId,
+  canOpenFiles,
+  hideLocalFileActions,
+  onOpenFile,
+  onClose,
+  onPreviewImage,
+  onOpenFileBypassLightbox,
+  onOpenExternalLink,
+  onCopyText,
+  t,
+}: {
+  readonly linkMenu: GroupLinkMenuState | null;
+  readonly room: GroupRoom;
+  readonly remoteProxySessionId: string | undefined;
+  readonly canOpenFiles: boolean;
+  readonly hideLocalFileActions: boolean;
+  readonly onOpenFile: GroupOpenFileHandler | undefined;
+  readonly onClose: () => void;
+  readonly onPreviewImage: (image: GroupPreviewImageState) => void;
+  readonly onOpenFileBypassLightbox: (path: string, options?: GroupOpenFileOptions) => void;
+  readonly onOpenExternalLink: (href: string) => void;
+  readonly onCopyText: (value: string, successText?: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}): ReactNode {
+  const getLinkMenuAnchorRect = useCallback(() => linkMenu?.target.position ?? null, [linkMenu]);
+
+  const fileTargetSafe =
+    linkMenu?.target.kind === "file" && isSafeGroupFilePath(linkMenu.target.path);
+  const menuImagePreviewUrl =
+    linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
+      ? resolveGroupFileImageUrl({
+          baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+          room,
+          senderThreadId: linkMenu.threadId,
+          remoteProxySessionId,
+          cwd: linkMenu.cwd,
+          rawPath: linkMenu.target.path,
+        })
+      : undefined;
+  const allowOpenFileInApp = canOpenFiles && onOpenFile !== undefined && fileTargetSafe;
+  const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
+
+  return (
+    <Menu
+      anchor={null}
+      open={linkMenu !== null}
+      portal
+      compact
+      autoFocus
+      listClassName={css.linkMenu}
+      getAnchorRect={getLinkMenuAnchorRect}
+      focusReturnTarget={linkMenu?.target.trigger}
+      onClose={onClose}
+    >
+      {linkMenu !== null && (
+        <>
+          {linkMenu.target.kind === "file" && menuImagePreviewUrl !== undefined && (
+            <MenuItemButton
+              icon={<LinkIconMedium kind="image" />}
+              onSelect={() => {
+                const targetPath = linkMenu.target.kind === "file" ? linkMenu.target.path : "";
+                const returnFocusTarget = linkMenu.target.trigger;
+                onClose();
+                onPreviewImage({
+                  url: menuImagePreviewUrl,
+                  name: fileNameOfPath(targetPath),
+                  ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),
+                });
+              }}
+            >
+              {t("markdown.linkMenu.previewImage")}
+            </MenuItemButton>
+          )}
+          {allowOpenFileInApp && linkMenu.target.kind === "file" && (
+            <MenuItemButton
+              icon={<LinkIconMedium kind={classifyLinkPath(linkMenu.target.path)} />}
+              onSelect={() => {
+                const { target, threadId, cwd } = linkMenu;
+                onClose();
+                if (target.kind === "file") {
+                  onOpenFileBypassLightbox(target.path, {
+                    ...(target.line === undefined ? {} : { line: target.line }),
+                    threadId,
+                    cwd,
+                  });
+                }
+              }}
+            >
+              {t("markdown.linkMenu.openInCodexhost")}
+            </MenuItemButton>
+          )}
+          <MenuItemButton
+            icon={<IconLinkOutlineMedium />}
+            onSelect={() => {
+              const { target } = linkMenu;
+              onClose();
+              onCopyText(
+                target.kind === "file" ? target.path : target.href,
+                t("markdown.linkMenu.copied"),
+              );
+            }}
+          >
+            {t(
+              linkMenu.target.kind === "file"
+                ? "markdown.linkMenu.copyPath"
+                : "markdown.linkMenu.copyLink",
+            )}
+          </MenuItemButton>
+          {(linkMenu.target.kind === "web" || allowLocalFileActions) && (
+            <MenuItemButton
+              icon={<IconRightUpOutlineMedium />}
+              onSelect={() => {
+                const { target, threadId, cwd } = linkMenu;
+                onClose();
+                if (target.kind === "web") {
+                  onOpenExternalLink(target.href);
+                } else {
+                  onOpenFileBypassLightbox(target.path, {
+                    external: true,
+                    ...(target.line === undefined ? {} : { line: target.line }),
+                    threadId,
+                    cwd,
+                  });
+                }
+              }}
+            >
+              {t(
+                linkMenu.target.kind === "web"
+                  ? "markdown.linkMenu.openBrowser"
+                  : "markdown.linkMenu.openFile",
+              )}
+            </MenuItemButton>
+          )}
+          {linkMenu.target.kind === "file" && allowLocalFileActions && (
+            <MenuItemButton
+              icon={<IconFolderOpenOutlineMedium />}
+              onSelect={() => {
+                const { target, threadId, cwd } = linkMenu;
+                onClose();
+                if (target.kind === "file") {
+                  onOpenFileBypassLightbox(target.path, {
+                    reveal: true,
+                    threadId,
+                    cwd,
+                  });
+                }
+              }}
+            >
+              {t("markdown.linkMenu.openFolder")}
+            </MenuItemButton>
+          )}
+        </>
+      )}
+    </Menu>
+  );
+}

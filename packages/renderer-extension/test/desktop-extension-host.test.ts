@@ -319,6 +319,23 @@ it("blocks remote and unknown Thread navigation", async () => {
   expect(navigate).not.toHaveBeenCalled();
   await openLocalExtensionThread("delegated-child", signal, [], exists, navigate);
   expect(navigate).toHaveBeenCalledWith("delegated-child", signal);
+
+  const existsRoute = vi.fn(async (id: string) =>
+    id === "side-chat" ? { exists: true, attachedToThreadId: "source-main" } : { exists: true },
+  );
+  await openLocalExtensionThread("side-chat", signal, [], existsRoute, navigate);
+  expect(navigate).toHaveBeenLastCalledWith("side-chat", signal, {
+    attachedToThreadId: "source-main",
+  });
+
+  const controller = new AbortController();
+  const abortingExists = vi.fn(async () => {
+    controller.abort(new Error("navigation aborted"));
+    return { exists: true };
+  });
+  await expect(
+    openLocalExtensionThread("late-abort", controller.signal, [], abortingExists, navigate),
+  ).rejects.toThrow("navigation aborted");
 });
 
 it("exposes assets, storage (with onChange fan-out & cleanup), backend invoke, and single-page settings registration", async () => {

@@ -52,30 +52,159 @@ pub(crate) fn apply_host_route(url: &mut Url, route: &str) {
 pub(crate) enum Navigation {
     Embedded,
     Web,
+    /// Same-origin previewable image/media resources (`blob:` and same-origin
+    /// media endpoints/assets). Allowed through `on_navigation` so WKWebView can
+    /// forward `targetFrame == nil` requests ("Open Image in New Window") to
+    /// `on_new_window` and keep sandboxed `blob:` preview iframes working, while
+    /// never granting `Navigation::Web` top-level document privileges.
+    WebPreviewResource,
     Browser,
     Block,
 }
 
-pub(crate) fn classify(url: &Url, login_url: Option<&Url>) -> Navigation {
+#[derive(PartialEq, Eq, Debug)]
+pub(crate) enum NewWindowAction {
+    /// Open external HTTP(S) destinations in the system default browser.
+    Browser,
+    /// Open previewable images/media in a dedicated, closable preview window
+    /// instead of hijacking the main desktop shell window.
+    PreviewWindow,
+    /// Navigate the main window only for same-origin top-level Web UI routes.
+    MainWeb,
+    /// Block embedded, non-preview API, and unsupported-scheme popups.
+    Deny,
+}
+
+pub(crate) fn is_app_origin(url: &Url) -> bool {
     let has_userinfo = !url.username().is_empty() || url.password().is_some();
-    let is_app_origin = if cfg!(windows) {
+    let matches_host = if cfg!(windows) {
         url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
     } else {
         url.scheme() == "tauri" && url.host_str() == Some("localhost")
-    } && url.port().is_none()
-        && !has_userinfo;
-    if is_app_origin {
+    };
+    matches_host && url.port().is_none() && !has_userinfo
+}
+
+/// Returns true only for HTTP(S) URLs on the exact live Web origin without userinfo.
+pub(crate) fn is_same_web_origin(url: &Url, login: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && login.origin() == url.origin()
+}
+
+/// Returns true for `blob:` URLs whose inner URL is on the exact live Web origin
+/// without userinfo.
+pub(crate) fn is_same_web_blob(url: &Url, login: &Url) -> bool {
+    url.scheme() == "blob"
+        && Url::parse(url.path()).is_ok_and(|inner| is_same_web_origin(&inner, login))
+}
+
+fn has_preview_media_extension(path: &str) -> bool {
+    let Some(segment) = path.rsplit('/').next() else {
+        return false;
+    };
+    let Some((_, ext)) = segment.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "svg"
+            | "avif"
+            | "mp4"
+            | "m4v"
+            | "mov"
+            | "webm"
+            | "ogv"
+            | "mp3"
+    )
+}
+
+/// Same-origin resource endpoints and static image/media assets that must never
+/// replace the main SPA window.
+pub(crate) fn is_preview_media_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "/api/file"
+            | "/api/remote-peer/file"
+            | "/api/workspace-file/media"
+            | "/api/workspace-file/video"
+            | "/api/codexhost/groups/image"
+    ) {
+        return true;
+    }
+    if path.starts_with("/role-avatars/") {
+        return true;
+    }
+    if path.starts_with("/harness-icons/") && path != "/harness-icons/presentation.json" {
+        return true;
+    }
+    !path.starts_with("/api/") && has_preview_media_extension(path)
+}
+
+pub(crate) fn is_preview_media_url(url: &Url, login: &Url) -> bool {
+    is_same_web_blob(url, login)
+        || (is_same_web_origin(url, login) && is_preview_media_path(url.path()))
+}
+
+/// Same-origin top-level Web UI documents that may legitimately load in the main window.
+pub(crate) fn is_main_web_page_path(path: &str) -> bool {
+    matches!(path, "/" | "/index.html" | "/extensions")
+}
+
+/// Returns true only for HTTP(S) URLs on the exact live Web origin without
+/// userinfo that are not image/media preview resources.
+pub(crate) fn is_live_web_document(url: &Url, login: &Url) -> bool {
+    is_same_web_origin(url, login) && !is_preview_media_path(url.path())
+}
+
+pub(crate) fn classify(url: &Url, login_url: Option<&Url>) -> Navigation {
+    if is_app_origin(url) {
         return match url.path() {
             ONBOARDING | LOADING => Navigation::Embedded,
             _ => Navigation::Block,
         };
     }
-    if !has_userinfo && login_url.is_some_and(|login| login.origin() == url.origin()) {
-        return Navigation::Web;
+    if let Some(login) = login_url {
+        if is_preview_media_url(url, login) {
+            return Navigation::WebPreviewResource;
+        }
+        if is_same_web_origin(url, login) {
+            return Navigation::Web;
+        }
     }
     match url.scheme() {
         "http" | "https" => Navigation::Browser,
         _ => Navigation::Block,
+    }
+}
+
+pub(crate) fn classify_new_window(url: &Url, login_url: Option<&Url>) -> NewWindowAction {
+    if is_app_origin(url) {
+        return NewWindowAction::Deny;
+    }
+    if let Some(login) = login_url {
+        if is_preview_media_url(url, login) {
+            return NewWindowAction::PreviewWindow;
+        }
+        if is_same_web_origin(url, login) {
+            return if is_main_web_page_path(url.path()) {
+                NewWindowAction::MainWeb
+            } else {
+                NewWindowAction::Deny
+            };
+        }
+    }
+    match url.scheme() {
+        "http" | "https" => NewWindowAction::Browser,
+        _ => NewWindowAction::Deny,
     }
 }
 
@@ -145,10 +274,181 @@ mod tests {
                 Url::parse("data:text/html,example").unwrap(),
                 Navigation::Block,
             ),
+            (
+                Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                Navigation::WebPreviewResource,
+            ),
+            (
+                Url::parse("blob:http://user@127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                Navigation::Block,
+            ),
+            (
+                Url::parse("blob:https://example.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                Navigation::Block,
+            ),
+            (
+                Url::parse("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+                Navigation::Block,
+            ),
+            (
+                web.join("/api/file?path=%2Ftmp%2Fpreview.png").unwrap(),
+                Navigation::WebPreviewResource,
+            ),
+            (
+                web.join("/api/workspace-file/media?sessionId=s1&path=a.mp4")
+                    .unwrap(),
+                Navigation::WebPreviewResource,
+            ),
+            (
+                web.join("/api/codexhost/groups/image?id=1").unwrap(),
+                Navigation::WebPreviewResource,
+            ),
+            (
+                web.join("/role-avatars/custom/avatar.png").unwrap(),
+                Navigation::WebPreviewResource,
+            ),
+            (
+                web.join("/codex.png").unwrap(),
+                Navigation::WebPreviewResource,
+            ),
         ] {
-            assert_eq!(classify(&url, Some(&web)), expected, "{}", url.path());
+            assert_eq!(classify(&url, Some(&web)), expected, "{}", url.as_str());
         }
         assert_eq!(classify(&web, None), Navigation::Browser);
+        assert_eq!(
+            classify(
+                &Url::parse("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+                None
+            ),
+            Navigation::Block
+        );
+    }
+
+    #[test]
+    fn routes_new_window_media_to_preview_window_and_never_hijacks_main_for_resources() {
+        let web = Url::parse("http://127.0.0.1:4400/?token=fixture").unwrap();
+        for (url, expected) in [
+            (
+                Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/api/file?path=%2Ftmp%2Fchart.png").unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/api/remote-peer/file?sessionId=web-remote:1&path=pic.webp")
+                    .unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/api/workspace-file/media?sessionId=s1&path=demo.mp4")
+                    .unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/api/workspace-file/video?sessionId=s1&path=demo.mov")
+                    .unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/api/codexhost/groups/image?id=img-1").unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/role-avatars/custom/cat.png").unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/harness-icons/codex").unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                web.join("/assets/hero.png").unwrap(),
+                NewWindowAction::PreviewWindow,
+            ),
+            (
+                Url::parse("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (web.join("/").unwrap(), NewWindowAction::MainWeb),
+            (
+                web.join("/?session=thread-1#section").unwrap(),
+                NewWindowAction::MainWeb,
+            ),
+            (web.join("/index.html").unwrap(), NewWindowAction::MainWeb),
+            (web.join("/extensions").unwrap(), NewWindowAction::MainWeb),
+            (
+                web.join("/api/workspace-file/download?sessionId=s1&path=a.zip")
+                    .unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                web.join("/api/ch/v1/threads").unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                web.join("/harness-icons/presentation.json").unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (web.join("/unknown-route").unwrap(), NewWindowAction::Deny),
+            (embedded(ONBOARDING), NewWindowAction::Deny),
+            (embedded(LOADING), NewWindowAction::Deny),
+            (
+                Url::parse("blob:http://user@127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                Url::parse("blob:https://example.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                Url::parse("data:text/html,<script>alert(1)</script>").unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                Url::parse("file:///etc/passwd").unwrap(),
+                NewWindowAction::Deny,
+            ),
+            (
+                Url::parse("https://example.com/docs").unwrap(),
+                NewWindowAction::Browser,
+            ),
+            (
+                Url::parse("http://127.0.0.1:4401/").unwrap(),
+                NewWindowAction::Browser,
+            ),
+        ] {
+            assert_eq!(
+                classify_new_window(&url, Some(&web)),
+                expected,
+                "{}",
+                url.as_str()
+            );
+        }
+
+        // Before live Web login, blob/data URLs must never open preview windows.
+        assert_eq!(
+            classify_new_window(
+                &Url::parse("blob:http://127.0.0.1:4400/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+                    .unwrap(),
+                None
+            ),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            classify_new_window(
+                &Url::parse("data:image/png;base64,iVBORw0KGgo=").unwrap(),
+                None
+            ),
+            NewWindowAction::Deny
+        );
     }
 
     #[test]
@@ -171,6 +471,9 @@ mod tests {
     fn initialization_script_defines_shell_bridges_before_dom_root_access_and_gates_embedded_keys()
     {
         let script = initialization_script(125, "boot-test-1");
+        let main_page_guard_pos = script
+            .find("if (!isEmbeddedPage && !isMainWebPage) return;")
+            .expect("init script must skip non-main/preview documents");
         let bridge_pos = script
             .find("window.__codexhostShell = Object.freeze")
             .expect("bridge registration must exist");
@@ -187,11 +490,12 @@ mod tests {
             .find("document.documentElement")
             .expect("root attribute setup must exist");
         assert!(
-            bridge_pos < root_pos
+            main_page_guard_pos < bridge_pos
+                && bridge_pos < root_pos
                 && zoom_pos < root_pos
                 && visibility_pos < root_pos
                 && notifications_pos < root_pos,
-            "bridges must be registered before any document.documentElement access at document_start"
+            "main-page guard and bridges must run before any document.documentElement access at document_start"
         );
         let non_embedded_gate = script[..notifications_pos]
             .rfind("if (!isEmbeddedPage)")

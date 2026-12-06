@@ -54,6 +54,7 @@ async function fixture(
   let lanEnabled = options.lan ?? false;
   let activePublicUrl: string | undefined;
   let restarting = false;
+  let relayPairStarted = 0;
   const restartExits: number[] = [];
   const lanCandidates = options.lanUrls ?? [
     { kind: "lan" as const, url: "http://192.168.1.42:4400/" },
@@ -77,7 +78,13 @@ async function fixture(
     const abort = new AbortController();
     res.once("close", () => abort.abort());
     const afterCallbacks: Array<() => void> = [];
-    const reply = await rpc.handleHttp(
+    let rpcMethod: string | undefined;
+    try {
+      rpcMethod = (JSON.parse(body) as { method?: string }).method;
+    } catch {
+      rpcMethod = undefined;
+    }
+    const replyPromise = rpc.handleHttp(
       body,
       admission.auth,
       (cb) => afterCallbacks.push(cb),
@@ -85,6 +92,8 @@ async function fixture(
       undefined,
       abort.signal,
     );
+    if (rpcMethod === RELAY_PAIR_METHOD) relayPairStarted += 1;
+    const reply = await replyPromise;
     res.end(reply, () => {
       for (const cb of afterCallbacks) cb();
     });
@@ -152,6 +161,7 @@ async function fixture(
     tokens,
     restartExits,
     connection: () => connection,
+    relayPairStarted: () => relayPairStarted,
     installFixtureCert: (host: string) => {
       const endpoint = data.path("remote-relay", "endpoints", encodeURIComponent(host));
       mkdirSync(endpoint, { recursive: true });
@@ -335,41 +345,44 @@ it("supports interactive Screen 1 language selection and official relay invite/n
   f.installFixtureCert(OFFICIAL_RELAY_HOST);
   const tty = createMockTty({ LANG: "en_US.UTF-8" });
 
+  const wait = { timeout: 5_000 };
   const pending = runWebPair(f.loginUrl, { io: tty.io });
   // Screen 1 defaults to English; press "1" + Enter to switch to 简体中文.
-  await vi.waitFor(() => expect(tty.written()).toContain("简体中文"));
+  await vi.waitFor(() => expect(tty.written()).toContain("简体中文"), wait);
   tty.input.write("1\r");
   // Screen 2 appears in Chinese; press Enter to choose [1] 官方加密中转.
-  await vi.waitFor(() => expect(tty.written()).toContain("官方加密中转"));
+  await vi.waitFor(() => expect(tty.written()).toContain("官方加密中转"), wait);
   tty.input.write("\r");
 
   // First attempt rejected with "invite".
-  await vi.waitFor(() => expect(f.connection()?.host).toBe(OFFICIAL_RELAY_HOST));
+  await vi.waitFor(() => expect(f.connection()?.host).toBe(OFFICIAL_RELAY_HOST), wait);
   f.connection()?.stopped("invite");
-  await vi.waitFor(() => expect(tty.written()).toContain("邀请码"));
+  await vi.waitFor(() => expect(tty.written()).toContain("邀请码"), wait);
   tty.input.write("beta-code\n");
-  await vi.waitFor(() => expect(tty.written()).toContain("自定义地址名"));
+  await vi.waitFor(() => expect(tty.written()).toContain("自定义地址名"), wait);
   tty.input.write("takenname\n");
 
   // Second attempt connects with invite + name, then gets rejected with "name-taken".
-  await vi.waitFor(() =>
+  await vi.waitFor(() => {
+    expect(f.relayPairStarted()).toBe(2);
     expect(f.connection()).toMatchObject({
       host: OFFICIAL_RELAY_HOST,
       invite: "beta-code",
       name: "takenname",
-    }),
-  );
+    });
+  }, wait);
   f.connection()?.stopped("name-taken");
-  await vi.waitFor(() => expect(tty.written()).toContain("已被占用"));
+  await vi.waitFor(() => expect(tty.written()).toContain("已被占用"), wait);
   tty.input.write("freshname\n");
 
   // Third attempt succeeds with the new name.
-  await vi.waitFor(() =>
+  await vi.waitFor(() => {
+    expect(f.relayPairStarted()).toBe(3);
     expect(f.connection()).toMatchObject({
       host: OFFICIAL_RELAY_HOST,
       name: "freshname",
-    }),
-  );
+    });
+  }, wait);
   f.connection()?.registered({ hostname: "freshname.relay.test" });
 
   await pending;

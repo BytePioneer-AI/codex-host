@@ -46,6 +46,7 @@ import {
   findTabPane,
   getPane,
 } from "@deepseek-ai/dsh-client-ui-dockkit";
+import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { BoundActions } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
@@ -87,6 +88,10 @@ interface SidebarRightSessions {
   readonly rooms: ReadonlyMap<SessionId, RoomRule>;
   /** The Session the plugin names as on screen. */
   readonly onScreen: ObservableSnapshot<SessionId | undefined>;
+  /** The on-screen Session once its store has been adopted and is ready for immediate commands. */
+  readonly ready: ObservableSnapshot<SessionId | undefined>;
+  /** Whether the on-screen Session's right Sidebar is currently expanded. */
+  readonly expanded: ObservableSnapshot<boolean>;
   /** Open tab metadata across saved and adopted Sessions. */
   readonly openTabs: SidebarTabInventory["source"];
 }
@@ -113,11 +118,25 @@ export function createSidebarRightController(
   const adopted = new Map<SessionId, Adoption>();
   const rooms = new Map<SessionId, RoomRule>();
   const onScreen = createSnapshotStore<SessionId | undefined>(undefined);
+  const ready = createSnapshotStore<SessionId | undefined>(undefined);
+  const expanded = createSnapshotStore<boolean>(false);
   const inventory = new SidebarTabInventory();
+  const syncDerived = (): void => {
+    const current = onScreen.getSnapshot();
+    const adoption = current === undefined ? undefined : adopted.get(current);
+    const nextReady = adoption === undefined ? undefined : current;
+    if (ready.getSnapshot() !== nextReady) ready.set(nextReady);
+    const nextExpanded =
+      current !== undefined &&
+      adoption?.store.getSnapshot().bySession[current]?.layout.expanded === true;
+    if (expanded.getSnapshot() !== nextExpanded) expanded.set(nextExpanded);
+  };
   const controller = new SidebarRightController(tabs, pin, host, {
     adopted,
     rooms,
     onScreen,
+    ready,
+    expanded,
     openTabs: inventory.source,
   });
   return {
@@ -125,9 +144,11 @@ export function createSidebarRightController(
     forget: (sessionId) => {
       inventory.remove(sessionId);
       rooms.delete(sessionId);
+      syncDerived();
     },
     show: (sessionId) => {
       if (onScreen.getSnapshot() !== sessionId) onScreen.set(sessionId);
+      syncDerived();
     },
     measure: (sessionId, canSplitPane) => {
       rooms.set(sessionId, canSplitPane);
@@ -138,6 +159,7 @@ export function createSidebarRightController(
         const surface = store.getSnapshot().bySession[sessionId];
         inventory.update(sessionId, Object.values(surface?.layout.tabs ?? {}));
         if (surface !== undefined) controller.tabDomain.sync(sessionId, surface.layout);
+        syncDerived();
       };
       const adoption: Adoption = { store, unsubscribe: store.subscribe(sync) };
       adopted.set(sessionId, adoption);
@@ -145,6 +167,7 @@ export function createSidebarRightController(
       return () => {
         adoption.unsubscribe();
         if (adopted.get(sessionId) === adoption) adopted.delete(sessionId);
+        syncDerived();
       };
     },
   };
@@ -170,6 +193,14 @@ export interface SidebarRightHost {
    * @param close - the synchronous cleanup and removal.
    */
   readonly closeWithFocus: (sessionId: SessionId, paneId: PaneId, close: () => void) => void;
+  /**
+   * Register a custom main panel's backing Session so the right Sidebar can stay mounted
+   * while that panel fills the main column.
+   */
+  readonly registerPanelSession?: (
+    panelId: MainPanelId,
+    session: ObservableSnapshot<SessionId | undefined>,
+  ) => () => void;
 }
 
 /** Where an open lands; every field is optional and the defaults are the common case. */
@@ -291,6 +322,10 @@ export class SidebarRightController implements ISidebarRight {
   readonly openTabs: SidebarTabInventory["source"];
   /** The on-screen Session; see {@link ISidebarRight.mounted}. */
   readonly mounted: ObservableSnapshot<SessionId | undefined>;
+  /** The on-screen Session once its right-Sidebar store is adopted and ready for commands. */
+  readonly ready: ObservableSnapshot<SessionId | undefined>;
+  /** Reactive expansion state of the on-screen Session's right Sidebar. */
+  readonly expanded: ObservableSnapshot<boolean>;
   private readonly adopted: ReadonlyMap<SessionId, Adoption>;
   private readonly rooms: ReadonlyMap<SessionId, RoomRule>;
   private readonly closeHandlers = new Map<string, SidebarRightCloseHandler>();
@@ -331,8 +366,21 @@ export class SidebarRightController implements ISidebarRight {
     this.adopted = sessions.adopted;
     this.rooms = sessions.rooms;
     this.mounted = sessions.onScreen;
+    this.ready = sessions.ready;
+    this.expanded = sessions.expanded;
     this.openTabs = sessions.openTabs;
     this.tabDomain = new TabDomain(this, pin);
+  }
+
+  /**
+   * Bind a custom main panel (such as Group Chat) to a reactive backing Session so the right
+   * Sidebar can mount, expand, and open tabs/resources while that panel fills the main column.
+   */
+  registerPanelSession(
+    panelId: MainPanelId,
+    session: ObservableSnapshot<SessionId | undefined>,
+  ): () => void {
+    return this.host.registerPanelSession?.(panelId, session) ?? (() => {});
   }
 
   /**
@@ -541,6 +589,23 @@ export class SidebarRightController implements ISidebarRight {
    */
   close(tabId: TabId): void {
     this.closeIn(this.require().sessionId, tabId);
+  }
+
+  /**
+   * Close every open tab of `kind` across all adopted sessions.
+   * @param kind - tab kind whose open occurrences should be closed.
+   */
+  closeTabsOfKind(kind: string): void {
+    for (const [sessionId, adoption] of [...this.adopted.entries()]) {
+      const tabs = Object.values(
+        adoption.store.getSnapshot().bySession[sessionId]?.layout.tabs ?? {},
+      );
+      for (const tab of tabs) {
+        if (tab.kind === kind) {
+          this.closeIn(sessionId, tab.id);
+        }
+      }
+    }
   }
 
   /**

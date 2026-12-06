@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import * as contracts from "../src/index.js";
 
 const roomId = "746485d4-46a0-4ec6-b15f-c2fa5dec3030";
@@ -14,6 +15,7 @@ const member = {
   joinedAtSeq: 0,
   lastDeliveredSeq: 0,
   lastRosterVersion: 0,
+  lastMemoryVersion: 0,
   createdAt,
 };
 const room = {
@@ -22,9 +24,10 @@ const room = {
   defaultCwd: "/workspace",
   unmentionedPolicy: "none",
   allowAgentMentions: true,
-  maxAgentHops: 5,
+  maxAgentHops: 10,
   lastSeq: 1,
   rosterVersion: 1,
+  memoryVersion: 0,
   humanEpoch: 1,
   relayPaused: false,
   pinned: false,
@@ -76,8 +79,22 @@ describe("Group Chat contracts", () => {
   });
 
   it("provides room defaults and lets removed members' handles be reused", () => {
-    const { unmentionedPolicy, allowAgentMentions, maxAgentHops, ...withoutDefaults } = room;
-    expect(contracts.groupRoomSummarySchema.parse(withoutDefaults)).toEqual(room);
+    const {
+      unmentionedPolicy,
+      allowAgentMentions,
+      maxAgentHops,
+      memoryVersion,
+      ...withoutDefaults
+    } = room;
+    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    expect(
+      contracts.groupRoomSummarySchema.parse({
+        ...withoutDefaults,
+        members: [memberWithoutDefault],
+      }),
+    ).toEqual(room);
+    expect(memoryVersion).toBe(0);
+    expect(lastMemoryVersion).toBe(0);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -88,6 +105,69 @@ describe("Group Chat contracts", () => {
         members: [member, { ...duplicate, status: "removed" }],
       }).success,
     ).toBe(true);
+  });
+
+  it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {
+    const v034RoomSchema = z.object({
+      roomId: contracts.groupRoomIdSchema,
+      unmentionedPolicy: z.enum(["none", "last_speaker", "all"]),
+    });
+    const pinned = { ...room, unmentionedPolicy: "none" as const, unmentionedMemberId: memberId };
+    const parsed = contracts.groupRoomSchema.parse(pinned);
+    expect(parsed).toEqual(pinned);
+    expect(v034RoomSchema.parse(parsed)).toEqual({ roomId, unmentionedPolicy: "none" });
+    expect(
+      contracts.groupRoomSchema.parse({
+        ...room,
+        unmentionedPolicy: "member",
+        unmentionedMemberId: memberId,
+      }),
+    ).toEqual(pinned);
+    expect(
+      contracts.groupRoomSchema.safeParse({ ...room, unmentionedPolicy: "member" }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupRoomSchema.safeParse({
+        ...room,
+        unmentionedPolicy: "all",
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts member reply policy edits but rejects conflicting or creation-time member defaults", () => {
+    const pin = { unmentionedPolicy: "none" as const, unmentionedMemberId: memberId };
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, ...pin })).toEqual({
+      roomId,
+      ...pin,
+    });
+    expect(
+      contracts.groupsUpdateParamsSchema.parse({ roomId, unmentionedMemberId: memberId }),
+    ).toEqual({
+      roomId,
+      unmentionedMemberId: memberId,
+    });
+    const clear = { roomId, unmentionedPolicy: "none" as const, unmentionedMemberId: null };
+    expect(contracts.groupsUpdateParamsSchema.parse(clear)).toEqual(clear);
+    expect(
+      contracts.groupsUpdateParamsSchema.safeParse({
+        roomId,
+        unmentionedPolicy: "all",
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members: [harnessInput],
+        unmentionedPolicy: "member",
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members: [harnessInput],
+        unmentionedMemberId: memberId,
+      }).success,
+    ).toBe(false);
   });
 
   it.each([
@@ -119,9 +199,22 @@ describe("Group Chat contracts", () => {
       "update",
       contracts.GROUPS_UPDATE_METHOD,
       contracts.groupsUpdateParamsSchema,
-      { roomId, maxAgentHops: 20, pinned: true, relayPaused: true },
+      {
+        roomId,
+        maxAgentHops: 0,
+        pinned: true,
+        relayPaused: true,
+      },
       contracts.groupsUpdateResultSchema,
       { room },
+    ],
+    [
+      "stop",
+      contracts.GROUPS_STOP_METHOD,
+      contracts.groupsStopParamsSchema,
+      { roomId },
+      contracts.groupsStopResultSchema,
+      { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
     ],
     [
       "delete",
@@ -143,9 +236,9 @@ describe("Group Chat contracts", () => {
       "member/update",
       contracts.GROUPS_UPDATE_MEMBER_METHOD,
       contracts.groupsUpdateMemberParamsSchema,
-      { roomId, memberId, status: "muted", note: "" },
+      { roomId, memberId, status: "muted", note: "", showInSidebar: true },
       contracts.groupsUpdateMemberResultSchema,
-      { room, member },
+      { room, member: { ...member, showInSidebar: true } },
     ],
     [
       "member/remove",
@@ -180,6 +273,27 @@ describe("Group Chat contracts", () => {
       { roomId, messages: [message], totalSeq: 1 },
     ],
     [
+      "memory/read",
+      contracts.GROUPS_READ_MEMORY_METHOD,
+      contracts.groupsReadMemoryParamsSchema,
+      { roomId },
+      contracts.groupsReadMemoryResultSchema,
+      { roomId, memoryVersion: 2, content: "# Decisions\nUse UTF-8", updatedAt: createdAt },
+    ],
+    [
+      "memory/update",
+      contracts.GROUPS_UPDATE_MEMORY_METHOD,
+      contracts.groupsUpdateMemoryParamsSchema,
+      { roomId, content: "# Decisions\nUse UTF-8", expectedVersion: 1 },
+      contracts.groupsUpdateMemoryResultSchema,
+      {
+        room,
+        memoryVersion: 2,
+        content: "# Decisions\nUse UTF-8",
+        updatedAt: createdAt,
+      },
+    ],
+    [
       "cwd/inspect",
       contracts.GROUPS_INSPECT_CWD_METHOD,
       contracts.groupsInspectCwdParamsSchema,
@@ -204,6 +318,94 @@ describe("Group Chat contracts", () => {
     expect(
       contracts.groupsCreateParamsSchema.safeParse({ defaultCwd: "   ", members: [] }).success,
     ).toBe(false);
+    expect(
+      contracts.groupsCreateParamsSchema.parse({
+        members: [harnessInput, existingInput],
+        leaderMemberIndex: 1,
+      }),
+    ).toEqual({
+      members: [harnessInput, existingInput],
+      leaderMemberIndex: 1,
+    });
+    for (const badIndex of [-1, 1, 2]) {
+      expect(
+        contracts.groupsCreateParamsSchema.safeParse({
+          members: [harnessInput],
+          leaderMemberIndex: badIndex,
+        }).success,
+      ).toBe(false);
+    }
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: memberId })).toEqual({
+      roomId,
+      leaderMemberId: memberId,
+    });
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: null })).toEqual({
+      roomId,
+      leaderMemberId: null,
+    });
+    expect(contracts.groupRoomSchema.parse({ ...room, leaderMemberId: memberId })).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+    });
+    expect(
+      contracts.groupRoomSchema.parse({
+        ...room,
+        leaderMemberId: memberId,
+        unmentionedMemberId: memberId,
+        leaderSyncedDefaultMember: true,
+      }),
+    ).toEqual({
+      ...room,
+      leaderMemberId: memberId,
+      unmentionedMemberId: memberId,
+      leaderSyncedDefaultMember: true,
+    });
+  });
+
+  it("supports optional hasCommits, hasHeadCommit, and autoInitGitSupported fields in cwd/inspect results", () => {
+    expect(contracts.groupsInspectCwdResultSchema.parse({ isGitRepo: false })).toEqual({
+      isGitRepo: false,
+    });
+    expect(
+      contracts.groupsInspectCwdResultSchema.parse({
+        isGitRepo: true,
+        hasCommits: true,
+        hasHeadCommit: false,
+        autoInitGitSupported: true,
+      }),
+    ).toEqual({
+      isGitRepo: true,
+      hasCommits: true,
+      hasHeadCommit: false,
+      autoInitGitSupported: true,
+    });
+  });
+
+  it("encodes 0 and >20 hop limits into v0.34.0-compatible room fields", () => {
+    const v034RoomSchema = z.object({
+      maxAgentHops: z.int().positive().max(contracts.LEGACY_MAX_GROUP_AGENT_HOPS),
+    });
+    for (const hops of [0, 1, 10, 20, 21, contracts.MAX_GROUP_AGENT_HOPS]) {
+      const encoded = contracts.encodeGroupMaxAgentHops(hops);
+      const parsed = contracts.groupRoomSchema.parse({ ...room, ...encoded });
+      expect(v034RoomSchema.safeParse(parsed).success).toBe(true);
+      expect(contracts.resolveGroupMaxAgentHops(parsed)).toBe(hops);
+      if (hops >= 1 && hops <= contracts.LEGACY_MAX_GROUP_AGENT_HOPS) {
+        expect(parsed.maxAgentHops).toBe(hops);
+        expect(parsed.relayHopLimit).toBeUndefined();
+      } else {
+        expect(parsed.maxAgentHops).toBe(contracts.LEGACY_MAX_GROUP_AGENT_HOPS);
+        expect(parsed.relayHopLimit).toBe(hops);
+      }
+    }
+    expect(
+      contracts.normalizeGroupRoomMaxAgentHops(
+        contracts.groupRoomSchema.parse({ ...room, maxAgentHops: 0 }),
+      ),
+    ).toMatchObject({
+      maxAgentHops: contracts.LEGACY_MAX_GROUP_AGENT_HOPS,
+      relayHopLimit: 0,
+    });
   });
 
   it("rejects invalid IDs, sequences and hop limits", () => {
@@ -215,7 +417,7 @@ describe("Group Chat contracts", () => {
     expect(contracts.groupsReadMessagesParamsSchema.safeParse({ roomId, limit: 1.5 }).success).toBe(
       false,
     );
-    for (const maxAgentHops of [0, 21]) {
+    for (const maxAgentHops of [-1, contracts.MAX_GROUP_AGENT_HOPS + 1]) {
       expect(contracts.groupsUpdateParamsSchema.safeParse({ roomId, maxAgentHops }).success).toBe(
         false,
       );
@@ -304,6 +506,113 @@ describe("Group Chat contracts", () => {
     }
   });
 
+  it("validates shared room memory byte limits, per-room memoryMaxBytes, and no-reply markers", () => {
+    expect(contracts.resolveGroupMemoryMaxBytes()).toBe(contracts.GROUP_MEMORY_MAX_BYTES);
+    expect(contracts.resolveGroupMemoryMaxBytes({})).toBe(contracts.GROUP_MEMORY_MAX_BYTES);
+    expect(contracts.resolveGroupMemoryMaxBytes({ memoryMaxBytes: 16_384 })).toBe(16_384);
+
+    for (const memoryMaxBytes of [
+      contracts.GROUP_MEMORY_MIN_BYTES,
+      contracts.GROUP_MEMORY_MAX_BYTES,
+      16_384,
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES,
+    ]) {
+      expect(contracts.groupRoomSchema.parse({ ...room, memoryMaxBytes }).memoryMaxBytes).toBe(
+        memoryMaxBytes,
+      );
+      expect(
+        contracts.groupsUpdateParamsSchema.parse({ roomId, memoryMaxBytes }).memoryMaxBytes,
+      ).toBe(memoryMaxBytes);
+    }
+    for (const invalidLimit of [
+      0,
+      contracts.GROUP_MEMORY_MIN_BYTES - 1,
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES + 1,
+      4096.5,
+    ]) {
+      expect(
+        contracts.groupsUpdateParamsSchema.safeParse({ roomId, memoryMaxBytes: invalidLimit })
+          .success,
+      ).toBe(false);
+    }
+
+    const exactBytes = "a".repeat(contracts.GROUP_MEMORY_HARD_MAX_BYTES);
+    expect(contracts.groupsUpdateMemoryParamsSchema.parse({ roomId, content: exactBytes })).toEqual(
+      { roomId, content: exactBytes },
+    );
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({
+        roomId,
+        content: `${exactBytes}x`,
+      }).success,
+    ).toBe(false);
+    // Multibyte CJK characters are counted by UTF-8 byte length (3 bytes each).
+    const cjkTooLong = "中".repeat(Math.floor(contracts.GROUP_MEMORY_HARD_MAX_BYTES / 3) + 1);
+    expect(contracts.groupUtf8ByteLength(cjkTooLong)).toBeGreaterThan(
+      contracts.GROUP_MEMORY_HARD_MAX_BYTES,
+    );
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({ roomId, content: cjkTooLong }).success,
+    ).toBe(false);
+    // Empty string clears shared memory.
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.parse({ roomId, content: "", expectedVersion: 0 }),
+    ).toEqual({ roomId, content: "", expectedVersion: 0 });
+    expect(
+      contracts.groupsUpdateMemoryParamsSchema.safeParse({
+        roomId,
+        content: "ok",
+        expectedVersion: -1,
+      }).success,
+    ).toBe(false);
+
+    expect(contracts.isGroupNoReply(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);
+    expect(contracts.isGroupNoReply(`  ${contracts.GROUP_NO_REPLY_MARKER}\n`)).toBe(true);
+    expect(contracts.isGroupNoReply(`\`${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(true);
+    expect(contracts.isGroupNoReply(`\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\``)).toBe(
+      true,
+    );
+    expect(
+      contracts.isGroupNoReply(`\`\`\`text\n  ${contracts.GROUP_NO_REPLY_MARKER}  \n\`\`\``),
+    ).toBe(true);
+    expect(contracts.isGroupNoReply(`**${contracts.GROUP_NO_REPLY_MARKER}**`)).toBe(true);
+    expect(contracts.isGroupNoReply(`"${contracts.GROUP_NO_REPLY_MARKER}"`)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}.`)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}。`)).toBe(true);
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER} extra`)).toBe(false);
+    expect(contracts.isGroupNoReply("Done")).toBe(false);
+
+    expect(contracts.hasGroupNoReplyDirective(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(
+        `Waiting on @architect before taking action.\n${contracts.GROUP_NO_REPLY_MARKER}`,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(`No action needed (${contracts.GROUP_NO_REPLY_MARKER}).`),
+    ).toBe(true);
+    expect(contracts.hasGroupNoReplyDirective(`状态：${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`status:${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      true,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`（${contracts.GROUP_NO_REPLY_MARKER}）`)).toBe(true);
+    expect(
+      contracts.hasGroupNoReplyDirective(`Use \`${contracts.GROUP_NO_REPLY_MARKER}\` when silent.`),
+    ).toBe(false);
+    expect(contracts.hasGroupNoReplyDirective(`\`状态：${contracts.GROUP_NO_REPLY_MARKER}\``)).toBe(
+      false,
+    );
+    expect(contracts.hasGroupNoReplyDirective(`foo${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(false);
+    expect(
+      contracts.hasGroupNoReplyDirective(
+        `\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER} example\n\`\`\`\nPlease @reviewer check this.`,
+      ),
+    ).toBe(false);
+    expect(contracts.hasGroupNoReplyDirective("Done")).toBe(false);
+  });
+
   it("validates a groups-changed cursor with or without a room ID", () => {
     const event = { type: "groups-changed", cursor: { epoch: roomId, sequence: 4 } };
     expect(contracts.GROUPS_CHANGED_EVENT).toBe("codexhost/groups/changed");
@@ -316,6 +625,43 @@ describe("Group Chat contracts", () => {
       contracts.clientChannelEventSchema.safeParse({
         ...event,
         cursor: { ...event.cursor, sequence: -1 },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps thread handoff group-rebind response sub-schemas forward-compatible while keeping params strict", () => {
+    expect(
+      contracts.threadHandoffReboundGroupSchema.parse({
+        roomId,
+        roomTitle: "Review",
+        memberId,
+        displayName: "Reviewer",
+        futureField: "ignored",
+      }),
+    ).toEqual({
+      roomId,
+      roomTitle: "Review",
+      memberId,
+      displayName: "Reviewer",
+    });
+    expect(
+      contracts.threadHandoffGroupRebindFailureSchema.parse({
+        roomId,
+        memberId,
+        message: "save failed",
+        retryAfterMs: 1_000,
+      }),
+    ).toEqual({
+      roomId,
+      memberId,
+      message: "save failed",
+    });
+    expect(
+      contracts.threadHandoffParamsSchema.safeParse({
+        sourceThreadId: "thread-1",
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        unexpectedFlag: true,
       }).success,
     ).toBe(false);
   });

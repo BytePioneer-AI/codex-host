@@ -39,7 +39,7 @@ codexhost delegate start \
 
 常用参数：
 
-- `--worktree <branch>`：基于当前仓库在 `.worktrees/` 下新建分支和独立工作区，让 Agent 在其中修改代码。
+- `--worktree <branch>`：基于当前仓库在受管目录（同盘默认 `~/.codexhost/worktrees/`，跨盘优先使用该盘隐藏的 `.codexhost/worktrees/`，支持 `CODEXHOST_WORKTREES_DIR` 覆盖）下新建分支和独立工作区，让 Agent 在其中修改代码。
 - `--watch true`：任务完成后自动写入完成事件日志（如果从父 Agent 会话中调用，也会通知父会话）。
 - `--task-file -`：从标准输入（管道或 `<<'EOF'`）读取多行提示词，避免 Shell 引号转义问题。
 

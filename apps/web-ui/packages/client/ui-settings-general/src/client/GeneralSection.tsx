@@ -26,7 +26,14 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
   },
   {
     title: "general.interaction",
-    items: ["transcript-view", "developer-tools", "shortcuts", "link-opening", "composer-enter"],
+    items: [
+      "transcript-view",
+      "developer-tools",
+      "shortcuts",
+      "link-opening",
+      "composer-enter",
+      "codexhost.voice",
+    ],
   },
 ];
 
@@ -45,6 +52,8 @@ const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
       "workspace.thread-tree-style",
       "workspace.recent-navigation",
       "codexhost.group-chats-visibility",
+      "sidebar.navigation-visibility",
+      "codexhost.ops-preferences",
     ],
   },
 ];

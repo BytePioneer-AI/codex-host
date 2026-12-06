@@ -472,6 +472,7 @@ describe("Unified Host extensions marketplace and 3-source import modal", () => 
       id: "sidebar-thread-tree",
       expectedDigest: HASH_A,
       expectedActivationId: "act-tree-1",
+      expectedVersion: "0.2.0",
       source: { type: "catalog", id: "sidebar-thread-tree" },
     });
 

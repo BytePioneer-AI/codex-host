@@ -19,6 +19,7 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import type { ComposerBlocks } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { VOICE_LEVEL_BARS, type VoiceInput, type VoiceInputState } from "./voice-input.ts";
 import { voiceApi } from "./api.ts";
+import { settingsOpenStore } from "./settings-open-store.ts";
 import css from "./VoiceInput.module.css";
 
 export interface VoiceInputFace {
@@ -38,6 +39,146 @@ type Locale = PropsLocale<"codexhostImport">;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** Keycaps for the start/finish shortcut handled in index.ts. */
 export const VOICE_SHORTCUT_KEYS = isMac ? ["⌘", "⇧", "Space"] : ["Ctrl", "Shift", "Space"];
+
+const VOICE_VISIBILITY_REFRESH_THROTTLE_MS = 30_000;
+
+interface CachedVoiceStatus {
+  readonly available: boolean;
+  readonly audioFormat: "native" | "wav";
+}
+
+const INITIAL_VOICE_STATUS: CachedVoiceStatus = {
+  available: false,
+  audioFormat: "native",
+};
+
+let cachedVoiceStatus: CachedVoiceStatus = INITIAL_VOICE_STATUS;
+let voiceStatusFetchedAt = 0;
+let voiceStatusRevision = 0;
+let voiceStatusInFlight: Promise<void> | null = null;
+let voiceStatusWatchDispose: (() => void) | null = null;
+let voiceStatusWatchRetainers = 0;
+const voiceStatusSubscribers = new Set<() => void>();
+
+function publishCachedVoiceStatus(next: CachedVoiceStatus, fetchedAt: number): void {
+  voiceStatusFetchedAt = fetchedAt;
+  if (
+    next.available === cachedVoiceStatus.available &&
+    next.audioFormat === cachedVoiceStatus.audioFormat
+  ) {
+    return;
+  }
+  cachedVoiceStatus = next;
+  for (const listener of [...voiceStatusSubscribers]) listener();
+}
+
+export function refreshCachedVoiceStatus(options?: { readonly force?: boolean }): Promise<void> {
+  if (voiceStatusInFlight !== null && !options?.force) return voiceStatusInFlight;
+  const request = ++voiceStatusRevision;
+  const run = voiceApi
+    .status()
+    .then(
+      (status) => {
+        if (request !== voiceStatusRevision) return;
+        publishCachedVoiceStatus(
+          {
+            available: status.available,
+            audioFormat: status.audioFormat ?? "native",
+          },
+          Date.now(),
+        );
+      },
+      () => {
+        if (request !== voiceStatusRevision) return;
+        publishCachedVoiceStatus(
+          {
+            available: false,
+            audioFormat: "native",
+          },
+          Date.now(),
+        );
+      },
+    )
+    .finally(() => {
+      if (voiceStatusInFlight === run) voiceStatusInFlight = null;
+    });
+  voiceStatusInFlight = run;
+  return run;
+}
+
+function ensureVoiceStatusWatchers(): void {
+  if (voiceStatusWatchDispose !== null || typeof document === "undefined") return;
+  let prevSettingsOpen = settingsOpenStore.getSnapshot();
+  const unsubscribeStatus = voiceApi.subscribeStatusChange(() => {
+    void refreshCachedVoiceStatus({ force: true });
+  });
+  const unsubscribeSettings = settingsOpenStore.subscribe(() => {
+    const nextOpen = settingsOpenStore.getSnapshot();
+    const wasOpen = prevSettingsOpen;
+    prevSettingsOpen = nextOpen;
+    if (wasOpen && !nextOpen && document.visibilityState === "visible") {
+      void refreshCachedVoiceStatus({ force: true });
+    }
+  });
+  const onVisibilityChange = (): void => {
+    if (document.visibilityState !== "visible") return;
+    if (Date.now() - voiceStatusFetchedAt >= VOICE_VISIBILITY_REFRESH_THROTTLE_MS) {
+      void refreshCachedVoiceStatus();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  voiceStatusWatchDispose = () => {
+    unsubscribeStatus();
+    unsubscribeSettings();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    voiceStatusWatchDispose = null;
+  };
+}
+
+function maybeDisposeVoiceStatusWatchers(): void {
+  if (voiceStatusWatchRetainers === 0 && voiceStatusSubscribers.size === 0) {
+    voiceStatusWatchDispose?.();
+  }
+}
+
+/** Keep module-level voice status watchers active for the plugin scope lifetime. */
+export function retainVoiceStatusWatchers(): () => void {
+  voiceStatusWatchRetainers += 1;
+  ensureVoiceStatusWatchers();
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    voiceStatusWatchRetainers = Math.max(0, voiceStatusWatchRetainers - 1);
+    maybeDisposeVoiceStatusWatchers();
+  };
+}
+
+function subscribeCachedVoiceStatus(listener: () => void): () => void {
+  ensureVoiceStatusWatchers();
+  voiceStatusSubscribers.add(listener);
+  if (voiceStatusFetchedAt === 0) {
+    void refreshCachedVoiceStatus();
+  }
+  return () => {
+    voiceStatusSubscribers.delete(listener);
+    maybeDisposeVoiceStatusWatchers();
+  };
+}
+
+function getCachedVoiceStatusSnapshot(): CachedVoiceStatus {
+  return cachedVoiceStatus;
+}
+
+/** Reset module-level voice status cache (for unit tests). */
+export function resetCachedVoiceStatusForTest(): void {
+  voiceStatusRevision += 1;
+  voiceStatusInFlight = null;
+  voiceStatusWatchRetainers = 0;
+  voiceStatusWatchDispose?.();
+  voiceStatusFetchedAt = 0;
+  cachedVoiceStatus = INITIAL_VOICE_STATUS;
+}
 
 function useVoiceState(voice: VoiceInput, sessionId: string): VoiceInputState {
   const subscribe = useCallback(
@@ -133,7 +274,11 @@ export function VoiceInputButton({
   t,
 }: PropsRuntime<"conversation.input.right"> & Locale & VoiceInputFace) {
   const state = useVoiceState(voice, sessionId);
-  const [available, setAvailable] = useState(false);
+  const voiceStatus = useSyncExternalStore(
+    subscribeCachedVoiceStatus,
+    getCachedVoiceStatusSnapshot,
+  );
+  const available = voiceStatus.available;
   const stacked = useVoiceTray(tray, sessionId);
   const entryRef = useRef<HTMLSpanElement>(null);
   const live = isLive(state);
@@ -147,6 +292,9 @@ export function VoiceInputButton({
       (s.subagent?.address.mode === "continuable" && s.subagent.parentAvailable !== true),
   );
   const locked = blocked || busy || sessionLocked;
+  useLayoutEffect(() => {
+    voice.setAudioFormat(voiceStatus.audioFormat);
+  }, [voice, voiceStatus.audioFormat]);
   useLayoutEffect(() => voice.bind(sessionId, inputActions), [voice, sessionId, inputActions]);
   useLayoutEffect(() => {
     voice.syncBinding(sessionId, inputActions, locked, available);
@@ -158,30 +306,6 @@ export function VoiceInputButton({
       run: () => voice.send(sessionId),
     });
   }, [voice, sessionId, inputActions, live, state.phase]);
-  useEffect(() => {
-    let active = true;
-    let revision = 0;
-    const refresh = () => {
-      const request = ++revision;
-      void voiceApi.status().then(
-        (status) => {
-          if (active && request === revision) setAvailable(status.available);
-        },
-        () => {
-          if (active && request === revision) setAvailable(false);
-        },
-      );
-    };
-    const visible = () => {
-      if (document.visibilityState === "visible") refresh();
-    };
-    refresh();
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      active = false;
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [sessionId]);
 
   useLayoutEffect(() => {
     const entry = entryRef.current;

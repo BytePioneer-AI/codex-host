@@ -447,7 +447,11 @@ describe("WorkBuddy Adapter identity", () => {
     expect(await adapter.inspect({ cwd: process.cwd() })).toMatchObject({
       status: "ready",
       catalog: {
-        models: [{ label: "Native Model" }, { label: "GLM-5.2 · 0.79x" }],
+        models: [
+          { label: "Native Model" },
+          { ref: { id: "glm-5.2" }, label: "GLM-5.2 · 0.79x" },
+          { ref: { id: "glm-5.2-alias" }, label: "glm-5.2 · 0.79x" },
+        ],
       },
     });
   });

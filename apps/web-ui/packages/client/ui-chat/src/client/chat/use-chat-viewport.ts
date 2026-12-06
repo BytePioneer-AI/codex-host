@@ -19,6 +19,8 @@ export interface ViewportLanding {
   readonly metrics: ViewportMetrics;
   readonly position: ChatScrollPosition | null;
   readonly turn: number | null;
+  /** True when the requested target exceeded `metrics.floor` and was clamped to the current floor. */
+  readonly clampedBottom?: boolean;
 }
 
 interface ViewportEvents {
@@ -98,7 +100,8 @@ export class ChatViewport {
     const composer = scroller.querySelector<HTMLElement>("[data-composer-seat]");
     const elements = { list, column, scroller, composer };
     this.elements = elements;
-    const cachedWidth = lastViewportWidthByScroller.get(scroller);
+    const canObserve = typeof ResizeObserver !== "undefined";
+    const cachedWidth = canObserve ? lastViewportWidthByScroller.get(scroller) : undefined;
     if (cachedWidth !== undefined && cachedWidth > 0) {
       this.applyViewportWidth(cachedWidth);
     } else {
@@ -108,18 +111,10 @@ export class ChatViewport {
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
-    if (typeof ResizeObserver !== "undefined") {
-      this.observer = new ResizeObserver((entries) => {
+    if (canObserve) {
+      this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
-        let measuredWidth: number | undefined;
-        for (const entry of entries) {
-          if (entry.target !== list) continue;
-          const size = entry.contentBoxSize?.[0];
-          if (size !== undefined && size.inlineSize > 0) {
-            measuredWidth = Math.round(size.inlineSize);
-          }
-        }
-        this.syncViewportWidth(measuredWidth);
+        this.syncViewportWidth();
         this.invalidate();
         this.events?.resize();
       });
@@ -161,11 +156,10 @@ export class ChatViewport {
     }
   }
 
-  private syncViewportWidth(measuredWidth?: number): void {
+  private syncViewportWidth(): void {
     const list = this.elements?.list;
     if (list === undefined) return;
-    const width =
-      measuredWidth !== undefined && measuredWidth > 0 ? measuredWidth : list.clientWidth;
+    const width = list.clientWidth;
     if (width > 0) {
       this.applyViewportWidth(width);
     }
@@ -701,6 +695,7 @@ export class ChatViewport {
     const top = Math.max(0, Math.min(metrics.floor, target));
     if (!preserveRubberBand && top !== metrics.top) this.elements.scroller.scrollTop = top;
     const actual = preserveRubberBand ? metrics.top : this.elements.scroller.scrollTop;
+    const clampedBottom = target > metrics.floor + 0.5;
     const landing: ViewportLanding = {
       metrics: { ...metrics, top: actual },
       turn,
@@ -712,6 +707,7 @@ export class ChatViewport {
               anchorTop: anchor.top - (actual - metrics.top),
               scrollTop: actual,
             },
+      ...(clampedBottom ? { clampedBottom: true } : {}),
     };
     this.observation = { top: actual, landing };
     return landing;

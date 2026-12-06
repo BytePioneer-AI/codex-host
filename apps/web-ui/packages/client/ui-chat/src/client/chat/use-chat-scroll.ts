@@ -30,6 +30,7 @@ export interface ChatScrollInput extends ChatNavigationInput {
   readonly tailHydrating?: boolean | undefined;
   readonly onFlushTailHydration?: (() => void) | undefined;
   readonly beforeTailPrependRef?: MutableRefObject<(() => void) | undefined> | undefined;
+  readonly prioritizeTailEndRef?: MutableRefObject<boolean> | undefined;
   readonly lastKey: string | null;
   readonly lastIsUser: boolean;
   readonly steeringId: string | null;
@@ -65,6 +66,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     tailHydrating = false,
     onFlushTailHydration,
     beforeTailPrependRef,
+    prioritizeTailEndRef,
     firstSeq,
     lastKey,
     lastIsUser,
@@ -138,23 +140,42 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       previous !== null &&
       previous.tailEndIndex !== null &&
       previous.tailEndIndex !== undefined &&
+      current.firstSeq === previous.firstSeq &&
       (current.tailEndIndex === null ||
         (current.tailEndIndex !== undefined && current.tailEndIndex > previous.tailEndIndex));
+    const syncPrioritizeTailEnd = (): void => {
+      if (current.prioritizeTailEndRef !== undefined) {
+        current.prioritizeTailEndRef.current = reading.needsBoundedRestore;
+      }
+    };
     if (reading.pending && !ownInput && !historyPrepended && !tailBatchPrepended) return;
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
       content.current.opened = true;
       navigation.reset();
       reading.restore();
+      syncPrioritizeTailEnd();
       return;
     }
     if (ownInput) {
       navigation.cancel();
       reading.followTail();
+      syncPrioritizeTailEnd();
+      return;
+    }
+    if (tailBatchAppended && reading.needsBoundedRestore) {
+      if (tailPrependPreservingRef.current && !current.loadingOlder) {
+        tailPrependPreservingRef.current = false;
+        viewport.stopPreserving();
+      }
+      reading.restore();
+      syncPrioritizeTailEnd();
+      navigation.reconcile();
       return;
     }
     if (tailBatchPrepended && reading.followingTail && !viewport.preserving) {
       reading.followTail();
+      syncPrioritizeTailEnd();
       return;
     }
     if (navigation.contentCommitted(historyPrepended || tailBatchPrepended)) {
@@ -247,6 +268,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     const disconnectViewport = viewport.connect({
       scroll: (scroll) => {
         reading.onScroll(scroll);
+        if (content.current.input.prioritizeTailEndRef !== undefined) {
+          content.current.input.prioritizeTailEndRef.current = reading.needsBoundedRestore;
+        }
         if (scroll.movedByReader) {
           if (scroll.towardStart && reading.followingTail) {
             if (flushHydration(true)) return;
@@ -322,6 +346,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       tailHydrating,
       onFlushTailHydration,
       beforeTailPrependRef,
+      prioritizeTailEndRef,
       lastKey,
       lastIsUser,
       steeringId,
@@ -354,6 +379,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     tailHydrating,
     onFlushTailHydration,
     beforeTailPrependRef,
+    prioritizeTailEndRef,
     lastKey,
     lastIsUser,
     steeringId,

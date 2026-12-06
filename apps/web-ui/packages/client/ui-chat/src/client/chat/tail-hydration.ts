@@ -8,7 +8,15 @@
  * reader boundary intent, TurnNavigator jump, viewRequest focus, or Cmd/Ctrl+F
  * flushes synchronously.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { flushSync } from "react-dom";
 import type {
   GroupKey,
@@ -46,14 +54,20 @@ function entryTurn(entry: RenderEntry, nodeStore: ChatNodeStore): number | undef
   return location?.kind === "turn" || location?.kind === "step" ? location.turn.turn : undefined;
 }
 
+function entryIdentity(entry: RenderEntry): string {
+  return entry.kind === "group"
+    ? `group:${entry.key}`
+    : `node:${entry.key}:${entry.groupPart ?? ""}`;
+}
+
 function nodeAnchorKey(key: string, groupPart?: string): string {
   return groupPart === undefined || groupPart === "response"
     ? key
     : JSON.stringify([key, groupPart]);
 }
 
-function matchesNodeAnchor(entry: NodeReference, anchorKey: string): boolean {
-  return entry.key === anchorKey || nodeAnchorKey(entry.key, entry.groupPart) === anchorKey;
+function matchesExactNodeAnchor(entry: NodeReference, anchorKey: string): boolean {
+  return nodeAnchorKey(entry.key, entry.groupPart) === anchorKey;
 }
 
 /**
@@ -65,19 +79,24 @@ export function findSavedAnchorIndex(
   anchorKey: string,
   resolveGroupMembers?: ResolveGroupMembers,
 ): number {
+  let bareKeyFallback = -1;
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index]!;
     if (entry.kind === "node") {
-      if (matchesNodeAnchor(entry, anchorKey)) return index;
+      if (matchesExactNodeAnchor(entry, anchorKey)) return index;
+      if (bareKeyFallback < 0 && entry.key === anchorKey) bareKeyFallback = index;
       continue;
     }
     if (`group:${entry.key}` === anchorKey || entry.key === anchorKey) return index;
     const members = resolveGroupMembers?.(entry.key);
-    if (members !== undefined && members.some((member) => matchesNodeAnchor(member, anchorKey))) {
-      return index;
+    if (members !== undefined) {
+      if (members.some((member) => matchesExactNodeAnchor(member, anchorKey))) return index;
+      if (bareKeyFallback < 0 && members.some((member) => member.key === anchorKey)) {
+        bareKeyFallback = index;
+      }
     }
   }
-  return -1;
+  return bareKeyFallback;
 }
 
 /**
@@ -176,6 +195,8 @@ export interface TailFirstHydrationInput {
   readonly viewRequest: ChatViewSlotProps["viewRequest"];
   readonly resolveGroupMembers?: ResolveGroupMembers | undefined;
   readonly onBeforePrepend?: (() => void) | undefined;
+  /** When true, rAF batches prioritize expanding `endIndex` so clamped saved-scroll restores can land immediately. */
+  readonly prioritizeTailEndRef?: MutableRefObject<boolean> | undefined;
   /** Release the lower tail bound immediately (e.g. when the user submits new input). */
   readonly releaseTailBound?: boolean | undefined;
 }
@@ -193,6 +214,60 @@ interface SessionWindowState {
   readonly initialized: boolean;
   readonly startIndex: number;
   readonly endIndex: number | null;
+  readonly startEntryId: string | null;
+  readonly savedAnchorKey: string | null;
+}
+
+function realignBoundedWindow(
+  state: SessionWindowState,
+  entries: readonly RenderEntry[],
+  resolveGroupMembers?: ResolveGroupMembers,
+): SessionWindowState {
+  if (state.startIndex === 0 && state.endIndex === null) return state;
+  if (state.startEntryId === null || entries.length === 0) return state;
+  const currentAtStart = entries[state.startIndex];
+  if (currentAtStart !== undefined && entryIdentity(currentAtStart) === state.startEntryId) {
+    return state;
+  }
+  const shiftedStart = entries.findIndex((entry) => entryIdentity(entry) === state.startEntryId);
+  if (shiftedStart < 0) {
+    return {
+      ...state,
+      startIndex: 0,
+      endIndex: null,
+      startEntryId: null,
+      savedAnchorKey: null,
+    };
+  }
+  const delta = shiftedStart - state.startIndex;
+  // When the upper bound was already open (`startIndex === 0`), keep newly prepended
+  // history mounted at the top so `historyPrepended` preservation works normally,
+  // while shifting `endIndex` forward by `delta` so the active reading rows stay mounted.
+  const nextStart = state.startIndex === 0 && delta > 0 ? 0 : shiftedStart;
+  const rawEnd = state.endIndex === null ? null : Math.max(nextStart, state.endIndex + delta);
+  const nextEnd = rawEnd === null || rawEnd >= entries.length ? null : rawEnd;
+  if (state.savedAnchorKey !== null) {
+    const anchorIdx = findSavedAnchorIndex(entries, state.savedAnchorKey, resolveGroupMembers);
+    const upperBound = nextEnd ?? entries.length;
+    if (anchorIdx < 0 || anchorIdx < nextStart || anchorIdx >= upperBound) {
+      return {
+        ...state,
+        startIndex: 0,
+        endIndex: null,
+        startEntryId: null,
+        savedAnchorKey: null,
+      };
+    }
+  }
+  const stillBounded = nextStart > 0 || nextEnd !== null;
+  const nextStartEntry = stillBounded ? entries[nextStart] : undefined;
+  return {
+    ...state,
+    startIndex: nextStart,
+    endIndex: nextEnd,
+    startEntryId: nextStartEntry !== undefined ? entryIdentity(nextStartEntry) : null,
+    savedAnchorKey: stillBounded ? state.savedAnchorKey : null,
+  };
 }
 
 export function useTailFirstHydration({
@@ -203,33 +278,46 @@ export function useTailFirstHydration({
   viewRequest,
   resolveGroupMembers,
   onBeforePrepend,
+  prioritizeTailEndRef,
   releaseTailBound = false,
 }: TailFirstHydrationInput): TailFirstHydrationResult {
   const hasChatViewRequest = viewRequest?.view === "chat";
   const canUseRaf = typeof requestAnimationFrame === "function";
-  const onBeforePrependRef = useRef(onBeforePrepend);
-  onBeforePrependRef.current = onBeforePrepend;
 
-  const computeForEntries = (): {
-    readonly initialized: boolean;
-    readonly startIndex: number;
-    readonly endIndex: number | null;
-  } => {
+  const computeForEntries = (): Omit<SessionWindowState, "sessionId"> => {
     if (entries.length === 0) {
-      return { initialized: false, startIndex: 0, endIndex: null };
+      return {
+        initialized: false,
+        startIndex: 0,
+        endIndex: null,
+        startEntryId: null,
+        savedAnchorKey: null,
+      };
     }
     if (!canUseRaf) {
-      return { initialized: true, startIndex: 0, endIndex: null };
+      return {
+        initialized: true,
+        startIndex: 0,
+        endIndex: null,
+        startEntryId: null,
+        savedAnchorKey: null,
+      };
     }
+    const savedScroll = chatScroll.read();
     const win = computeInitialHydrationWindow(entries, nodeStore, {
-      savedScroll: chatScroll.read(),
+      savedScroll,
       hasChatViewRequest,
       resolveGroupMembers,
     });
+    const endIndex = releaseTailBound ? null : win.endIndex;
+    const bounded = win.startIndex > 0 || endIndex !== null;
+    const startEntry = bounded ? entries[win.startIndex] : undefined;
     return {
       initialized: true,
       startIndex: win.startIndex,
-      endIndex: releaseTailBound ? null : win.endIndex,
+      endIndex,
+      startEntryId: startEntry !== undefined ? entryIdentity(startEntry) : null,
+      savedAnchorKey: bounded ? (savedScroll?.anchorKey ?? null) : null,
     };
   };
 
@@ -246,11 +334,29 @@ export function useTailFirstHydration({
     current = { sessionId, ...computeForEntries() };
     setState(current);
   } else if (hasChatViewRequest && (state.startIndex > 0 || state.endIndex !== null)) {
-    current = { ...state, startIndex: 0, endIndex: null };
+    current = {
+      ...state,
+      startIndex: 0,
+      endIndex: null,
+      startEntryId: null,
+      savedAnchorKey: null,
+    };
     setState(current);
   } else if (releaseTailBound && state.endIndex !== null) {
-    current = { ...state, endIndex: null };
+    const stillBounded = state.startIndex > 0;
+    current = {
+      ...state,
+      endIndex: null,
+      startEntryId: stillBounded ? state.startEntryId : null,
+      savedAnchorKey: stillBounded ? state.savedAnchorKey : null,
+    };
     setState(current);
+  } else if (state.initialized && (state.startIndex > 0 || state.endIndex !== null)) {
+    const realigned = realignBoundedWindow(state, entries, resolveGroupMembers);
+    if (realigned !== state) {
+      current = realigned;
+      setState(current);
+    }
   }
 
   const effectiveStartIndex =
@@ -267,10 +373,19 @@ export function useTailFirstHydration({
   const tailHydrating = effectiveStartIndex > 0 || effectiveEndIndex !== null;
 
   const rafRef = useRef<number | null>(null);
+  const onBeforePrependRef = useRef(onBeforePrepend);
   const hydratingRef = useRef(tailHydrating);
-  hydratingRef.current = tailHydrating;
   const startIndexRef = useRef(effectiveStartIndex);
-  startIndexRef.current = effectiveStartIndex;
+  const endIndexRef = useRef(effectiveEndIndex);
+  const entriesRef = useRef(entries);
+
+  useLayoutEffect(() => {
+    onBeforePrependRef.current = onBeforePrepend;
+    hydratingRef.current = tailHydrating;
+    startIndexRef.current = effectiveStartIndex;
+    endIndexRef.current = effectiveEndIndex;
+    entriesRef.current = entries;
+  }, [onBeforePrepend, tailHydrating, effectiveStartIndex, effectiveEndIndex, entries]);
 
   const cancelScheduledFrame = useCallback(() => {
     if (rafRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -290,38 +405,72 @@ export function useTailFirstHydration({
       setState((prev) =>
         prev.startIndex === 0 && prev.endIndex === null
           ? prev
-          : { ...prev, startIndex: 0, endIndex: null },
+          : {
+              ...prev,
+              startIndex: 0,
+              endIndex: null,
+              startEntryId: null,
+              savedAnchorKey: null,
+            },
       );
     });
   }, [cancelScheduledFrame]);
 
   useEffect(() => {
     if (!tailHydrating || typeof requestAnimationFrame !== "function") return;
-    const totalLen = entries.length;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      if (startIndexRef.current > 0) {
+      const preferEnd = prioritizeTailEndRef?.current === true && endIndexRef.current !== null;
+      if (!preferEnd && startIndexRef.current > 0) {
         onBeforePrependRef.current?.();
       }
+      const latestEntries = entriesRef.current;
+      const totalLen = latestEntries.length;
       setState((prev) => {
-        if (prev.startIndex > 0) {
+        if (preferEnd && prev.endIndex !== null) {
+          const nextEnd = prev.endIndex + TAIL_HYDRATION_BATCH_SIZE;
+          const resolvedEnd = nextEnd >= totalLen ? null : nextEnd;
+          const stillBounded = prev.startIndex > 0 || resolvedEnd !== null;
           return {
             ...prev,
-            startIndex: Math.max(0, prev.startIndex - TAIL_HYDRATION_BATCH_SIZE),
+            endIndex: resolvedEnd,
+            startEntryId: stillBounded ? prev.startEntryId : null,
+            savedAnchorKey: stillBounded ? prev.savedAnchorKey : null,
+          };
+        }
+        if (prev.startIndex > 0) {
+          const nextStart = Math.max(0, prev.startIndex - TAIL_HYDRATION_BATCH_SIZE);
+          const stillBounded = nextStart > 0 || prev.endIndex !== null;
+          const nextStartEntry = stillBounded ? latestEntries[nextStart] : undefined;
+          return {
+            ...prev,
+            startIndex: nextStart,
+            startEntryId: nextStartEntry !== undefined ? entryIdentity(nextStartEntry) : null,
+            savedAnchorKey: stillBounded ? prev.savedAnchorKey : null,
           };
         }
         if (prev.endIndex !== null) {
           const nextEnd = prev.endIndex + TAIL_HYDRATION_BATCH_SIZE;
+          const resolvedEnd = nextEnd >= totalLen ? null : nextEnd;
           return {
             ...prev,
-            endIndex: nextEnd >= totalLen ? null : nextEnd,
+            endIndex: resolvedEnd,
+            startEntryId: resolvedEnd !== null ? prev.startEntryId : null,
+            savedAnchorKey: resolvedEnd !== null ? prev.savedAnchorKey : null,
           };
         }
         return prev;
       });
     });
     return cancelScheduledFrame;
-  }, [tailHydrating, effectiveStartIndex, effectiveEndIndex, entries.length, cancelScheduledFrame]);
+  }, [
+    tailHydrating,
+    effectiveStartIndex,
+    effectiveEndIndex,
+    entries.length,
+    cancelScheduledFrame,
+    prioritizeTailEndRef,
+  ]);
 
   useEffect(() => {
     if (!tailHydrating || typeof window === "undefined") return;

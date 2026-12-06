@@ -8,7 +8,11 @@ import {
   type ImageLoader,
   type MessageImageLabels,
 } from "../../ui-attachment/src/MessageImage.tsx";
-import type { GroupKey, NodeKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {
+  GroupKey,
+  NodeKey,
+  RenderEntry,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { ChatGroupSeat } from "../src/client/chat/ChatGroupSeat.tsx";
 import { ChatNodeSeat } from "../src/client/chat/ChatNodeSeat.tsx";
 import {
@@ -24,6 +28,7 @@ import {
   TAIL_HYDRATION_BATCH_SIZE,
   computeInitialHydrationWindow,
   computeInitialTailStartIndex,
+  findSavedAnchorIndex,
   useTailFirstHydration,
 } from "../src/client/chat/tail-hydration.ts";
 import { ChatNavigation } from "../src/client/chat/use-chat-navigation.ts";
@@ -1217,6 +1222,96 @@ describe("chat seat empty observer and lazy image reads", () => {
         root.render(createElement(WindowProbe, { sessionId: "mid-2", releaseTailBound: true }));
       });
       expect(el.getAttribute("data-end")).toBe("null");
+
+      // Exact anchor matching prefers a node's response entry over an earlier reasoning entry sharing the same key.
+      const splitEntries: RenderEntry[] = [
+        { kind: "node", key: "split-node" as NodeKey, groupPart: "reasoning" },
+        { kind: "node", key: "split-node" as NodeKey, groupPart: "response" },
+      ];
+      expect(findSavedAnchorIndex(splitEntries, "split-node")).toBe(1);
+      expect(findSavedAnchorIndex(splitEntries, JSON.stringify(["split-node", "reasoning"]))).toBe(
+        0,
+      );
+
+      // History prepend while a bounded mid-history window is open shifts [start, end) by the prepend delta
+      // so the saved reading anchor stays mounted, and prioritizeTailEndRef expands endIndex before startIndex.
+      const prioritizeTailEndRef = { current: true };
+      const DynamicWindowProbe = ({
+        sid,
+        currentEntries,
+      }: {
+        readonly sid: string;
+        readonly currentEntries: readonly RenderEntry[];
+      }) => {
+        const res = useTailFirstHydration({
+          sessionId: sid,
+          entries: currentEntries,
+          nodeStore,
+          chatScroll: {
+            read: () => ({ anchorKey: "n-50", anchorTop: 0, scrollTop: 2500 }),
+            save: () => {},
+          },
+          viewRequest: null,
+          prioritizeTailEndRef,
+        });
+        return createElement("div", {
+          "data-dyn-probe": "",
+          "data-start": String(res.tailStartIndex),
+          "data-end": res.tailEndIndex === null ? "null" : String(res.tailEndIndex),
+          "data-has-anchor": String(
+            res.visibleEntries.some((entry) => entry.kind === "node" && entry.key === "n-50"),
+          ),
+        });
+      };
+      rafQueue.length = 0;
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, { sid: "mid-prepend", currentEntries: entries }),
+        );
+      });
+      const dynEl = host.querySelector("[data-dyn-probe]")!;
+      expect(dynEl.getAttribute("data-start")).toBe(String(50 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(50 + TAIL_HYDRATION_ANCHOR_AFTER));
+      expect(dynEl.getAttribute("data-has-anchor")).toBe("true");
+
+      // Prepend 20 older entries before mid-0 while bounded hydration is active.
+      const prependedEntries: RenderEntry[] = [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          kind: "node" as const,
+          key: `older-${i}` as NodeKey,
+        })),
+        ...entries,
+      ];
+      await act(async () => {
+        root.render(
+          createElement(DynamicWindowProbe, {
+            sid: "mid-prepend",
+            currentEntries: prependedEntries,
+          }),
+        );
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(70 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(String(70 + TAIL_HYDRATION_ANCHOR_AFTER));
+      expect(dynEl.getAttribute("data-has-anchor")).toBe("true");
+
+      // While prioritizeTailEndRef.current is true, the next rAF expands endIndex instead of startIndex.
+      const prioritizedFrame = rafQueue.shift()!;
+      await act(async () => {
+        prioritizedFrame(16);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(String(70 - TAIL_HYDRATION_ANCHOR_BEFORE));
+      expect(dynEl.getAttribute("data-end")).toBe(
+        String(70 + TAIL_HYDRATION_ANCHOR_AFTER + TAIL_HYDRATION_BATCH_SIZE),
+      );
+      // Clearing prioritizeTailEndRef resumes normal startIndex prepends on the next frame.
+      prioritizeTailEndRef.current = false;
+      const normalFrame = rafQueue.shift()!;
+      await act(async () => {
+        normalFrame(32);
+      });
+      expect(dynEl.getAttribute("data-start")).toBe(
+        String(70 - TAIL_HYDRATION_ANCHOR_BEFORE - TAIL_HYDRATION_BATCH_SIZE),
+      );
     } finally {
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCaf;

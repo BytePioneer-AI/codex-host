@@ -793,20 +793,112 @@ describe("chat scroll paging anchor, wheel intent, and reading sample latching",
       expect(latestState.followingTail).toBe(true);
       expect(save).toHaveBeenCalledWith(null);
 
-      // Detach and reattach a fresh list inside the same resident scroller: seeds width without reading clientWidth.
-      viewport.detach();
-      const nextList = document.createElement("div");
-      const nextColumn = document.createElement("div");
-      nextList.append(nextColumn);
-      dom.scroller.prepend(nextList);
-      const clientWidthSpy = vi.fn(() => 800);
-      Object.defineProperty(nextList, "clientWidth", {
-        configurable: true,
-        get: clientWidthSpy,
+      // Clamped mid-history restore while tailBounded must preserve the saved position and flag retry.
+      const deepSaved: ChatScrollPosition = {
+        anchorKey: "node-0",
+        anchorTop: -1000,
+        scrollTop: 1000,
+      };
+      let storedPosition: ChatScrollPosition | null = deepSaved;
+      const clampedSave = vi.fn((pos: ChatScrollPosition | null) => {
+        storedPosition = pos;
       });
-      viewport.attach(nextList, nextColumn);
-      expect(clientWidthSpy).not.toHaveBeenCalled();
-      expect(nextList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("800px");
+      const clampedReading = new ChatReading(
+        viewport,
+        { read: () => storedPosition, save: clampedSave },
+        { initialized: false, followingTail: false, activeTurn: null },
+        () => {},
+        new ScrollFollow(false, 25),
+        true,
+      );
+      try {
+        dom.setScrollTop(0);
+        dom.setScrollHeight(1500); // floor = 900 < target 1000
+        clampedReading.restore();
+        expect(clampedReading.needsBoundedRestore).toBe(true);
+        expect(dom.getScrollTop()).toBe(900);
+        expect(clampedSave).not.toHaveBeenCalled();
+        expect(storedPosition).toEqual(deepSaved);
+
+        // Once lower batches grow the floor past target 1100 (row-0 top=100, anchorTop=-1000), retry lands accurately and commits.
+        dom.setScrollHeight(2000); // floor = 1400 >= 1100
+        clampedReading.restore();
+        expect(clampedReading.needsBoundedRestore).toBe(false);
+        expect(dom.getScrollTop()).toBe(1100);
+        expect(clampedSave).toHaveBeenCalledWith(
+          expect.objectContaining({ anchorKey: "node-0", anchorTop: -1000, scrollTop: 1100 }),
+        );
+      } finally {
+        clampedReading.dispose();
+      }
+
+      // Without ResizeObserver, reattaching a resized list on the same scroller re-measures clientWidth.
+      viewport.detach();
+      vi.stubGlobal("ResizeObserver", undefined);
+      try {
+        const unobservableList = document.createElement("div");
+        const unobservableColumn = document.createElement("div");
+        unobservableList.append(unobservableColumn);
+        dom.scroller.prepend(unobservableList);
+        const unobservableWidthSpy = vi.fn(() => 400);
+        Object.defineProperty(unobservableList, "clientWidth", {
+          configurable: true,
+          get: unobservableWidthSpy,
+        });
+        viewport.attach(unobservableList, unobservableColumn);
+        expect(unobservableWidthSpy).toHaveBeenCalled();
+        expect(unobservableList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("400px");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      // With ResizeObserver available, reattaching on the same scroller seeds from cache without
+      // reading clientWidth synchronously, and observer ticks keep the padding-inclusive clientWidth box model.
+      viewport.detach();
+      let observerCallback: ResizeObserverCallback | null = null;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(cb: ResizeObserverCallback) {
+            observerCallback = cb;
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      try {
+        const observableList = document.createElement("div");
+        const observableColumn = document.createElement("div");
+        observableList.append(observableColumn);
+        dom.scroller.prepend(observableList);
+        let observedClientWidth = 640;
+        const observableWidthSpy = vi.fn(() => observedClientWidth);
+        Object.defineProperty(observableList, "clientWidth", {
+          configurable: true,
+          get: observableWidthSpy,
+        });
+        viewport.attach(observableList, observableColumn);
+        expect(observableWidthSpy).not.toHaveBeenCalled();
+        expect(observableList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("400px");
+
+        // ResizeObserver fires with a narrower contentBoxSize (excluding padding): must still publish clientWidth (640px).
+        observerCallback!(
+          [
+            {
+              target: observableList,
+              contentBoxSize: [{ inlineSize: 576, blockSize: 600 }],
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+        expect(observableList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("640px");
+        observedClientWidth = 720;
+        observerCallback!([], {} as ResizeObserver);
+        expect(observableList.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("720px");
+      } finally {
+        vi.unstubAllGlobals();
+      }
     } finally {
       reading.dispose();
       viewport.detach();

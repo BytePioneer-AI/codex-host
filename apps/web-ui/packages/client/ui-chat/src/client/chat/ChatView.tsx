@@ -260,7 +260,7 @@ export function ChatView({
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
   const groupedView = useConversation((snapshot) => snapshot.views.grouped("chat"));
-  const groupedEntries = groupedView?.entries;
+  const groupedEntries = useConversation((snapshot) => snapshot.views.grouped("chat")?.entries);
   const resolveGroupMembers = useCallback(
     (groupKey: GroupKey) => groupedView?.groupSource(groupKey).getSnapshot()?.members,
     [groupedView],
@@ -511,6 +511,7 @@ export function ChatView({
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? null);
   const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
+  const prioritizeTailEndRef = useRef(false);
   const handleBeforeTailPrepend = useCallback(() => {
     beforeTailPrependRef.current?.();
   }, []);
@@ -524,6 +525,7 @@ export function ChatView({
       viewRequest,
       resolveGroupMembers,
       onBeforePrepend: handleBeforeTailPrepend,
+      prioritizeTailEndRef,
       releaseTailBound,
     });
   const scroll = useChatScroll({
@@ -536,6 +538,7 @@ export function ChatView({
     tailHydrating,
     onFlushTailHydration: flushTailHydration,
     beforeTailPrependRef,
+    prioritizeTailEndRef,
     firstSeq,
     lastKey,
     running,

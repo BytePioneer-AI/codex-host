@@ -127,26 +127,13 @@ export function ConversationContent(props: ConversationContentProps) {
         scroller.style.setProperty(name, next);
       }
     };
-    seatObserver.current = new ResizeObserver((entries) => {
-      let sawSeat = false;
-      let sawScroller = false;
-      for (const entry of entries) {
-        if (entry.target === seat) {
-          sawSeat = true;
-          const height = entry.borderBoxSize?.[0]?.blockSize ?? seat.offsetHeight;
-          setVarIfChanged("--dsh-composer-height", height);
-        } else if (entry.target === scroller) {
-          sawScroller = true;
-          const height = entry.contentBoxSize?.[0]?.blockSize ?? scroller.clientHeight;
-          setVarIfChanged("--dsh-conversation-viewport-height", height);
-        }
-      }
-      if (!sawSeat && entries.length === 0) {
-        setVarIfChanged("--dsh-composer-height", seat.offsetHeight);
-      }
-      if (!sawScroller && entries.length === 0) {
-        setVarIfChanged("--dsh-conversation-viewport-height", scroller.clientHeight);
-      }
+    seatObserver.current = new ResizeObserver(() => {
+      // Batch reads before writes inside the post-layout ResizeObserver tick
+      // so padding-box height matches clientHeight (including phone top inset).
+      const composerHeight = seat.offsetHeight;
+      const viewportHeight = scroller.clientHeight;
+      setVarIfChanged("--dsh-composer-height", composerHeight);
+      setVarIfChanged("--dsh-conversation-viewport-height", viewportHeight);
     });
     seatObserver.current.observe(seat);
     seatObserver.current.observe(scroller);

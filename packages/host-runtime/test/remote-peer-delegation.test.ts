@@ -743,7 +743,9 @@ describe("Peer remote delegation routing & security boundaries", () => {
         }),
         findDelegationByRequest: async (requestId) => persistedByReq.get(requestId) ?? null,
       });
-      const registry = new DelegationControlRegistry();
+      const registry = new DelegationControlRegistry({
+        environment: { CODEXHOST_DATA_DIR: path.join(root, "codexhost-data") },
+      });
       registry.register(api);
 
       // 1. First start creates worktree.

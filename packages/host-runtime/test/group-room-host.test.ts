@@ -64,10 +64,12 @@ import { DelegationControlError } from "../src/delegation-types.js";
 import {
   delegationWorktreeTarget,
   findEnclosingDotGit,
+  isProtectedAutoInitDirectory,
   isWorktreeContainerDirectory,
   managedWorktreesRoot,
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
+import { codexhostDataDirectory } from "../src/external-clients.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
@@ -5401,6 +5403,39 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     writeFileSync(path.join(submoduleRepo, "submod", ".git"), "gitdir: ../.git/modules/submod\n");
     expect(await isWorktreeContainerDirectory(submoduleRepo, worktreeEnv)).toBe(false);
     expect((await host.inspectCwd({ cwd: submoduleRepo })).autoInitGitSupported).toBe(true);
+
+    // 6e. Container with >256 ordinary subdirectories plus an external linked worktree must still be detected.
+    const largePool = path.join(baseTmp, "large-wt-pool");
+    mkdirSync(largePool, { recursive: true });
+    for (let index = 0; index < 260; index += 1) {
+      mkdirSync(path.join(largePool, `dir-${String(index).padStart(3, "0")}`));
+    }
+    const lateLinkedChild = path.join(largePool, "zzz-late-linked");
+    execFileSync("git", [
+      "-C",
+      realRepo,
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      "late-linked",
+      lateLinkedChild,
+    ]);
+    expect(await isWorktreeContainerDirectory(largePool, worktreeEnv)).toBe(true);
+    expect((await host.inspectCwd({ cwd: largePool })).autoInitGitSupported).toBe(false);
+
+    // 6f. Managed worktree paths and protection preserve CODEXHOST_DATA_DIR verbatim via codexhostDataDirectory.
+    if (process.platform !== "win32") {
+      const spacedDataDir = path.join(baseTmp, "host-data ");
+      const spacedEnv: NodeJS.ProcessEnv = { CODEXHOST_DATA_DIR: spacedDataDir };
+      expect(managedWorktreesRoot(spacedEnv)).toBe(
+        path.join(codexhostDataDirectory(spacedEnv), "worktrees"),
+      );
+      expect(await isProtectedAutoInitDirectory(spacedDataDir, spacedEnv)).toBe(true);
+      expect(
+        await isProtectedAutoInitDirectory(path.join(spacedDataDir, "worktrees"), spacedEnv),
+      ).toBe(true);
+    }
   } finally {
     host.close();
     rmSync(baseTmp, { recursive: true, force: true });

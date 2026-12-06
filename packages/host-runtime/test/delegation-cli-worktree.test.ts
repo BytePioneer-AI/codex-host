@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -109,7 +109,9 @@ describe("delegate start --worktree", () => {
       expect(result.worktree).toEqual({ path: expected, branch: "feature/review", base });
       expect(result.cwd).toBe(expected);
       expect(expected.startsWith(`${managedWorktreesRoot(worktreeEnv)}${path.sep}`)).toBe(true);
-      await expect(readFile(path.join(temporary, "repository.worktrees"))).rejects.toThrow();
+      await expect(lstat(path.join(temporary, "repository.worktrees"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
         harnessId: "pi",
         task: "test",
@@ -190,6 +192,43 @@ describe("delegate start --worktree", () => {
     expect(resA.result.worktree.path).toBe(await worktreePath("shared-branch", repoA));
     expect(resB.result.worktree.path).toBe(await worktreePath("shared-branch", repoB));
     expect(resA.result.worktree.path).not.toBe(resB.result.worktree.path);
+  });
+
+  it("allows creating a sibling worktree from a valid linked checkout whose branch ends with .worktrees", async () => {
+    const first = await invoke(["--cwd", repository, "--worktree", "review.worktrees"]);
+    expect(first.code).toBe(0);
+    const linkedCheckout = first.result.worktree.path as string;
+    expect(path.basename(linkedCheckout)).toBe("review.worktrees");
+
+    const sibling = await invoke(["--cwd", linkedCheckout, "--worktree", "next"]);
+    expect(sibling.code).toBe(0);
+    expect(sibling.result.worktree.path).toBe(await worktreePath("next"));
+    expect(path.dirname(sibling.result.worktree.path as string)).toBe(path.dirname(linkedCheckout));
+  });
+
+  it("allows a --separate-git-dir repo with its own nested worktree while rejecting foreign nested worktrees", async () => {
+    const sepRepo = path.join(temporary, "separate-git-repo");
+    const sepGitDir = path.join(temporary, "separate-git-meta");
+    await mkdir(sepRepo, { recursive: true });
+    await execFileAsync("git", ["init", "-b", "main", "--separate-git-dir", sepGitDir, sepRepo]);
+    await execFileAsync("git", ["-C", sepRepo, "config", "user.name", "Worktree Test"]);
+    await execFileAsync("git", ["-C", sepRepo, "config", "user.email", "worktree@example.invalid"]);
+    await execFileAsync("git", ["-C", sepRepo, "config", "commit.gpgsign", "false"]);
+    await writeFile(path.join(sepRepo, "README.md"), "separate\n");
+    await execFileAsync("git", ["-C", sepRepo, "add", "."]);
+    await execFileAsync("git", ["-C", sepRepo, "commit", "-m", "init"]);
+
+    const ownNested = path.join(sepRepo, "own-linked");
+    await execFileAsync("git", ["-C", sepRepo, "worktree", "add", "-b", "own-linked", ownNested]);
+    const allowed = await invoke(["--cwd", sepRepo, "--worktree", "sep-child"]);
+    expect(allowed.code).toBe(0);
+    expect(allowed.result.worktree.path).toBe(await worktreePath("sep-child", sepGitDir));
+
+    const foreignNested = path.join(sepRepo, "foreign-linked");
+    await git("worktree", "add", "-b", "foreign-linked", foreignNested);
+    const rejected = await invoke(["--cwd", sepRepo, "--worktree", "sep-blocked"]);
+    expect(rejected.code).toBe(1);
+    expect(rejected.error.message).toContain("worktree container directory");
   });
 
   it("rejects creating a nested worktree from a polluted *.worktrees container", async () => {

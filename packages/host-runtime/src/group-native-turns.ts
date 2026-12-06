@@ -2,7 +2,11 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import { hostThreadIdSchema, parseRoleModelRef } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import { groupFinalText, isSteeredGroupTurn } from "./group-turn-text.js";
+import {
+  groupTurnFinal,
+  isSteeredGroupTurn,
+  type GroupTurnFinalResult,
+} from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { roleInstructions } from "./role-threads.js";
@@ -127,22 +131,24 @@ async function requestFinalWithRetry(
   }
 }
 
-export async function readOfficialGroupFinal(
+export async function readOfficialGroupFinalResult(
   request: Request,
   threadId: string,
   turn: JsonObject,
   retryDelaysMs: readonly number[] = OFFICIAL_FINAL_READ_RETRY_DELAYS_MS,
-) {
-  if (turn.status !== "completed" || typeof turn.id !== "string") return undefined;
+): Promise<GroupTurnFinalResult> {
+  if (turn.status !== "completed" || typeof turn.id !== "string") return {};
+  let inlineFallback: string | undefined;
   if (
     (turn.itemsView === undefined || turn.itemsView === "full") &&
     Array.isArray(turn.items) &&
     turn.items.length
   ) {
-    if (isSteeredGroupTurn(turn.items)) return undefined;
-    const inlineText = groupFinalText(turn.items);
-    if (inlineText !== undefined) return inlineText;
-    if (turn.itemsView === "full") return undefined;
+    if (isSteeredGroupTurn(turn.items)) return {};
+    const inline = groupTurnFinal(turn.items);
+    if (inline.text !== undefined) return inline;
+    if (turn.itemsView === "full") return inline;
+    inlineFallback = inline.commentaryFallback;
   }
   const items: unknown[] = [];
   const cursors = new Set<string>();
@@ -172,7 +178,14 @@ export async function readOfficialGroupFinal(
         object(thread) && Array.isArray(thread.turns)
           ? thread.turns.find((item) => object(item) && item.id === turn.id)
           : undefined;
-      return object(exact) && Array.isArray(exact.items) ? groupFinalText(exact.items) : undefined;
+      if (!object(exact) || !Array.isArray(exact.items)) {
+        return inlineFallback !== undefined ? { commentaryFallback: inlineFallback } : {};
+      }
+      if (isSteeredGroupTurn(exact.items)) return {};
+      const readResult = groupTurnFinal(exact.items);
+      if (readResult.text !== undefined) return readResult;
+      const commentaryFallback = readResult.commentaryFallback ?? inlineFallback;
+      return commentaryFallback !== undefined ? { commentaryFallback } : {};
     }
     const page = result(reply);
     if (Array.isArray(page.data)) {
@@ -184,5 +197,18 @@ export async function readOfficialGroupFinal(
     if (cursor && cursors.has(cursor)) throw new Error("Native Codex repeated a Turn Item cursor");
     if (cursor) cursors.add(cursor);
   } while (cursor);
-  return groupFinalText(items);
+  if (isSteeredGroupTurn(items)) return {};
+  const listed = groupTurnFinal(items);
+  if (listed.text !== undefined) return listed;
+  const commentaryFallback = listed.commentaryFallback ?? inlineFallback;
+  return commentaryFallback !== undefined ? { commentaryFallback } : {};
+}
+
+export async function readOfficialGroupFinal(
+  request: Request,
+  threadId: string,
+  turn: JsonObject,
+  retryDelaysMs: readonly number[] = OFFICIAL_FINAL_READ_RETRY_DELAYS_MS,
+) {
+  return (await readOfficialGroupFinalResult(request, threadId, turn, retryDelaysMs)).text;
 }

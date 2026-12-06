@@ -100,10 +100,10 @@ import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js"
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
-  readOfficialGroupFinal,
+  readOfficialGroupFinalResult,
   startOfficialGroupTurn,
 } from "./group-native-turns.js";
-import { groupFinalText } from "./group-turn-text.js";
+import { readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
   roleInstructions,
   roleSnapshot,
@@ -1723,7 +1723,7 @@ export class AppServerHost {
       : owner.onTurnCompleted((id, turn) => {
           if (typeof turn.id === "string")
             this.#groups.turnCompleted(id, turn.id, () =>
-              readOfficialGroupFinal(
+              readOfficialGroupFinalResult(
                 (method, params) => this.#requestOfficial(method, params),
                 id,
                 turn,
@@ -1883,14 +1883,33 @@ export class AppServerHost {
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
-        if (typeof turn.id === "string")
-          this.#groups.turnCompleted(thread.id, turn.id, () =>
-            turn.status === "completed" &&
-            !thread.steeredTurnIds.has(hostTurnIdSchema.parse(turn.id)) &&
-            Array.isArray(turn.items)
-              ? groupFinalText(turn.items)
-              : undefined,
-          );
+        if (typeof turn.id !== "string") return;
+        const turnId = hostTurnIdSchema.parse(turn.id);
+        const steered = thread.steeredTurnIds.has(turnId);
+        const nativeTurnRef = thread.record.turnMappings.find(
+          (mapping) => mapping.hostTurnId === turnId,
+        )?.nativeTurnRef;
+        this.#groups.turnCompleted(thread.id, turn.id, () =>
+          readExternalGroupFinalResult({
+            turn,
+            steered,
+            nativeTurnRef,
+            readSnapshot:
+              !thread.sessionUnavailable && nativeTurnRef
+                ? () =>
+                    thread.sessionUnavailable
+                      ? Promise.resolve({
+                          ok: false,
+                          error: {
+                            code: "invalidState",
+                            message: "External Harness Session is unavailable",
+                            retryable: false,
+                          },
+                        })
+                      : thread.session.readSnapshot()
+                : undefined,
+          }),
+        );
       },
     });
     const desktopEnvironment = options.environment ?? process.env;

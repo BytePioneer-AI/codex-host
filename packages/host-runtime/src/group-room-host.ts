@@ -48,6 +48,7 @@ import { DelegationControlError } from "./delegation-types.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
   planGroupMember,
   validateGroupRoster,
@@ -95,7 +96,8 @@ interface Wake {
   relayGeneration: number;
   triggerSeq?: number | undefined;
 }
-type FinalText = () => string | undefined | Promise<string | undefined>;
+type FinalTextValue = string | GroupTurnFinalResult | undefined;
+type FinalText = () => FinalTextValue | Promise<FinalTextValue>;
 interface Flight {
   wake: Wake;
   bindingGeneration: number;
@@ -2206,8 +2208,13 @@ export class GroupRoomHost {
 
   async #complete(threadId: string, turnId: string, flight: Flight, finalText: FinalText) {
     const { roomId, memberId } = flight.wake;
-    const content = await finalText();
-    if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
+    const raw = await finalText();
+    const primary = typeof raw === "string" ? raw : raw?.text;
+    const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
+    const hasPrimary = Boolean(primary?.trim());
+    if (this.#closed) return;
+    if (hasPrimary && isGroupNoReply(primary!)) return;
+    if (!hasPrimary && !commentaryFallback?.trim()) return;
     await this.#lock(roomId, async () => {
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
         return;
@@ -2217,6 +2224,43 @@ export class GroupRoomHost {
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
       if (!room || !sender) return;
+      let content: string | undefined = hasPrimary ? primary : undefined;
+      if (content === undefined) {
+        // Rescue commentary-only turns only when no CLI post was sent, relays are active,
+        // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
+        if (
+          flight.cliPostedContents.length > 0 ||
+          !commentaryFallback?.trim() ||
+          !room.allowAgentMentions ||
+          room.relayPaused ||
+          !this.#relayValid(room.roomId, flight.wake.relayGeneration)
+        ) {
+          return;
+        }
+        if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
+          return;
+        }
+        const canonical = canonicalizeAgentGroupMentions(
+          commentaryFallback,
+          room.members,
+          sender.memberId,
+        );
+        const parsed = parseGroupMentions({
+          content: canonical,
+          senderType: "agent",
+          members: room.members,
+          senderMemberId: sender.memberId,
+        });
+        const relayTargets = parsed.memberIds.filter((id) => {
+          if (room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
+            if (id !== room.leaderMemberId) return false;
+          }
+          const target = room.members.find((m) => m.memberId === id);
+          return target !== undefined && !this.options.isBlocked?.(target.threadId);
+        });
+        if (relayTargets.length === 0) return;
+        content = commentaryFallback;
+      }
       if (
         flight.cliPostedContents.length > 0 &&
         flight.cliPostedContents.includes(

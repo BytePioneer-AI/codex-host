@@ -72,6 +72,7 @@ import {
 import { codexhostDataDirectory } from "../src/external-clients.js";
 import { readOfficialGroupFinal } from "../src/group-native-turns.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { groupTurnFinal, readExternalGroupFinalResult } from "../src/group-turn-text.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   createFixture,
@@ -6361,4 +6362,267 @@ it("releases official Codex group flights on thread/closed so subsequent group r
       input: [{ type: "text", text: expect.stringContaining("round 2") }],
     },
   });
+});
+
+it("falls back to external session readSnapshot when live turn items lack a final answer and retries retryable snapshot errors", async () => {
+  const nativeTurnRef = {
+    harnessId: harnessIdSchema.parse("pi"),
+    nativeSessionId: "sess-1",
+    nativeTurnKey: "native-turn-2",
+    formatVersion: 1 as const,
+  };
+  let readAttempts = 0;
+  const recovered = await readExternalGroupFinalResult({
+    turn: {
+      id: "turn-2",
+      status: "completed",
+      items: [{ type: "userMessage", content: [{ type: "text", text: "wake" }] }],
+    },
+    steered: false,
+    nativeTurnRef,
+    retryDelaysMs: [5, 10],
+    readSnapshot: async () => {
+      readAttempts += 1;
+      if (readAttempts === 1) {
+        return {
+          ok: false,
+          error: { code: "transportError", message: "transient snapshot read", retryable: true },
+        };
+      }
+      return {
+        ok: true,
+        value: {
+          nativeSessionRef: {
+            harnessId: harnessIdSchema.parse("pi"),
+            nativeSessionId: "sess-1",
+            formatVersion: 1,
+          },
+          turns: [
+            {
+              nativeTurnRef: { ...nativeTurnRef, nativeTurnKey: "native-turn-1" },
+              input: [{ type: "text", text: "older" }],
+              items: [
+                {
+                  item: {
+                    type: "agentMessage",
+                    itemId: hostItemIdSchema.parse("item-old"),
+                    phase: "final_answer",
+                    text: "stale older turn",
+                  },
+                  outcome: { status: "succeeded" },
+                },
+              ],
+              outcome: { status: "succeeded" },
+            },
+            {
+              nativeTurnRef,
+              input: [{ type: "text", text: "wake" }],
+              items: [
+                {
+                  item: {
+                    type: "agentMessage",
+                    itemId: hostItemIdSchema.parse("item-final"),
+                    phase: "final_answer",
+                    text: "@Beta please review from snapshot",
+                  },
+                  outcome: { status: "succeeded" },
+                },
+              ],
+              outcome: { status: "succeeded" },
+            },
+          ],
+        },
+      };
+    },
+  });
+  expect(recovered).toEqual({ text: "@Beta please review from snapshot" });
+  expect(readAttempts).toBe(2);
+
+  // When live turn items already contain a final answer, readSnapshot is skipped completely.
+  const skippedRead = vi.fn();
+  const liveDirect = await readExternalGroupFinalResult({
+    turn: {
+      id: "turn-3",
+      status: "completed",
+      items: [{ type: "agentMessage", phase: "final_answer", text: "live answer" }],
+    },
+    steered: false,
+    nativeTurnRef,
+    readSnapshot: skippedRead,
+  });
+  expect(liveDirect).toEqual({ text: "live answer" });
+  expect(skippedRead).not.toHaveBeenCalled();
+
+  // Snapshot revealing a steered multi-user-message turn stays private.
+  const steeredSnap = await readExternalGroupFinalResult({
+    turn: { id: "turn-4", status: "completed", items: [] },
+    steered: false,
+    nativeTurnRef,
+    readSnapshot: async () => ({
+      ok: true,
+      value: {
+        nativeSessionRef: {
+          harnessId: harnessIdSchema.parse("pi"),
+          nativeSessionId: "sess-1",
+          formatVersion: 1,
+        },
+        turns: [
+          {
+            nativeTurnRef,
+            input: [{ type: "text", text: "group wake" }],
+            items: [
+              {
+                item: {
+                  type: "userMessage",
+                  itemId: hostItemIdSchema.parse("item-steer"),
+                  content: [{ type: "text", text: "private steer" }],
+                },
+                outcome: { status: "succeeded" },
+              },
+              {
+                item: {
+                  type: "agentMessage",
+                  itemId: hostItemIdSchema.parse("item-steered-reply"),
+                  phase: "final_answer",
+                  text: "private answer",
+                },
+                outcome: { status: "succeeded" },
+              },
+            ],
+            outcome: { status: "succeeded" },
+          },
+        ],
+      },
+    }),
+  });
+  expect(steeredSnap).toEqual({});
+});
+
+it("rescues commentary-only turns when they contain an eligible teammate @mention while keeping plain progress commentary silent", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const blockedThreads = new Set<string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-commentary-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-commentary-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    isBlocked: (threadId) => blockedThreads.has(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [a, b] = room.members;
+
+    // 1. Commentary-only without any @mention stays silent (no progress narration spam).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} check status`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[0]!.turnId, () =>
+      groupTurnFinal([{ type: "agentMessage", phase: "commentary", text: "Checking files..." }]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(1);
+    expect(delivered).toHaveLength(1);
+
+    // 2. Commentary-only mentioning an eligible active teammate rescues the relay.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} hand off after tool`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[1]!.turnId, () =>
+      groupTurnFinal([
+        {
+          type: "agentMessage",
+          phase: "commentary",
+          text: "改动已更新，请 @Beta 复核后合并。",
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]!.threadId).toBe(b!.threadId);
+    expect(delivered[2]!.context).toContain("复核后合并");
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, delivered[2]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 3. Commentary-only after a CLI group post in the same turn is NOT republished.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} post via cli`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    await host.postFromCli(
+      { roomId: room.roomId, content: "@Beta update via cli" },
+      ["b"],
+      a!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(5));
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[3]!.turnId, () =>
+      groupTurnFinal([
+        {
+          type: "agentMessage",
+          phase: "commentary",
+          text: "I'll notify @Beta via CLI now.",
+        },
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const msgsAfterCli = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgsAfterCli.some((m) => m.content.includes("notify @Beta via CLI"))).toBe(false);
+    activeTurns.delete(b!.threadId);
+    host.turnCompleted(b!.threadId, delivered[4]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 4. Commentary-only targeting a blocked teammate does not leak commentary into the timeline.
+    blockedThreads.add(b!.threadId);
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} ping blocked beta`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(6));
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[5]!.turnId, () =>
+      groupTurnFinal([
+        {
+          type: "agentMessage",
+          phase: "commentary",
+          text: "Waiting for @Beta once unblocked",
+        },
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const msgsAfterBlocked = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgsAfterBlocked.some((m) => m.content.includes("Waiting for"))).toBe(false);
+  } finally {
+    host.close();
+  }
 });

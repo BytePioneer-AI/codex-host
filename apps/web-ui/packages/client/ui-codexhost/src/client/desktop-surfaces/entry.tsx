@@ -99,10 +99,6 @@ function DesktopGroupsSidebarApp({
     () => stores.groupStore.store.getSnapshot(),
   );
 
-  useEffect(() => {
-    void stores.groupStore.loadRooms();
-  }, [stores]);
-
   const orderedRooms = useMemo(() => {
     const pinned = state.rooms.filter((r) => r.pinned);
     const unpinned = state.rooms.filter((r) => !r.pinned);

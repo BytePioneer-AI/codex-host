@@ -1,7 +1,23 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { VoiceTranscribeResult } from "@codexhost/shared-contracts";
-import { VoiceInput } from "../src/client/voice-input.ts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { GroupRoom, VoiceTranscribeResult } from "@codexhost/shared-contracts";
+import { voiceApi } from "../src/client/api.ts";
+import { GroupComposer, spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
+import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
+import { serializeMentionDraft, type MentionDraft } from "../src/client/groups/reply-target.ts";
+import {
+  groupVoiceKey,
+  roomIdFromGroupVoiceKey,
+  VoiceInput,
+  type VoiceComposerActions,
+} from "../src/client/voice-input.ts";
+import {
+  refreshCachedVoiceStatus,
+  resetCachedVoiceStatusForTest,
+} from "../src/client/VoiceInput.tsx";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -708,6 +724,305 @@ describe("VoiceInput per-session isolation", () => {
     expect(uploaded[1]).toBe(wavBlob);
 
     unbind();
+    voice.dispose();
+  });
+});
+
+function createGroupTranslator(): TranslateNS<"codexhostGroups"> {
+  return ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
+    const template = groupsEn[key] ?? key;
+    if (!params) return template;
+    return template.replace(/\{(\w+)\}/gu, (_, name: string) =>
+      params[name] !== undefined ? String(params[name]) : `{${name}}`,
+    );
+  }) as TranslateNS<"codexhostGroups">;
+}
+
+function makeGroupRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
+  return {
+    roomId: "room-voice-1",
+    title: "Voice Room",
+    defaultCwd: "/workspace/demo",
+    unmentionedPolicy: "none",
+    allowAgentMentions: true,
+    maxAgentHops: 5,
+    rosterVersion: 1,
+    humanEpoch: 0,
+    relayPaused: false,
+    pinned: false,
+    createdAt: "2026-06-01T10:00:00.000Z",
+    updatedAt: "2026-06-01T10:05:00.000Z",
+    lastSeq: 1,
+    memoryVersion: 0,
+    members: [
+      {
+        memberId: "m-alice",
+        threadId: "thread-alice",
+        handle: "alice",
+        displayName: "Alice",
+        harnessId: "claude-code",
+        status: "active",
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 1,
+        lastRosterVersion: 1,
+      },
+      {
+        memberId: "m-bob",
+        threadId: "thread-bob",
+        handle: "bob",
+        displayName: "Bob",
+        harnessId: "codex",
+        status: "active",
+        joinedAtSeq: 0,
+        lastDeliveredSeq: 1,
+        lastRosterVersion: 1,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("Group chat voice input integration", () => {
+  const originalNavigator = globalThis.navigator;
+  const originalMediaRecorder = globalThis.MediaRecorder;
+
+  beforeEach(() => {
+    FakeMediaRecorder.instances = [];
+    FakeMediaRecorder.asyncStop = false;
+    resetCachedVoiceStatusForTest();
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => new FakeMediaStream()),
+        },
+      },
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: FakeMediaRecorder,
+    });
+  });
+
+  afterEach(() => {
+    resetCachedVoiceStatusForTest();
+    vi.unstubAllGlobals();
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: originalMediaRecorder,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("maps group voice keys cleanly and inserts transcribed text at cursor while preserving mention spans", async () => {
+    const room = makeGroupRoom();
+    const key = groupVoiceKey(room.roomId);
+    expect(key).toBe("group:room-voice-1");
+    expect(roomIdFromGroupVoiceKey(key)).toBe(room.roomId);
+    expect(roomIdFromGroupVoiceKey("session-1")).toBeUndefined();
+
+    // Direct splice check: inserting between two mentions preserves both spans and shifts the trailing span.
+    const initial: MentionDraft = {
+      text: "@Alice  @Bob",
+      spans: [
+        { start: 0, end: 6, token: "@Alice", label: "Alice", target: "m-alice" },
+        { start: 8, end: 12, token: "@Bob", label: "Bob", target: "m-bob" },
+      ],
+    };
+    const spliced = spliceMentionDraft(initial, 7, 7, "check logs");
+    expect(spliced.draft.text).toBe("@Alice check logs @Bob");
+    expect(spliced.nextCursor).toBe(17);
+    expect(spliced.draft.spans).toEqual([
+      { start: 0, end: 6, token: "@Alice", label: "Alice", target: "m-alice" },
+      { start: 18, end: 22, token: "@Bob", label: "Bob", target: "m-bob" },
+    ]);
+    expect(serializeMentionDraft(spliced.draft, room.members)).toBe(
+      "[@Alice](group-member://m-alice) check logs [@Bob](group-member://m-bob)",
+    );
+
+    // End-to-end VoiceInput with narrowed 4-method VoiceComposerActions (no InputActions required).
+    const flight = deferred<VoiceTranscribeResult>();
+    const retainSession = vi.fn((id: string) =>
+      roomIdFromGroupVoiceKey(id) !== undefined ? undefined : { release: vi.fn() },
+    );
+    const voice = new VoiceInput(() => flight.promise, { retainSession });
+
+    let draft: MentionDraft = initial;
+    let draftRev = 0;
+    let cursor = 7;
+    const sent: string[] = [];
+    const groupActions: VoiceComposerActions = {
+      captureInsertion: (placement) => {
+        const at = placement === "end" ? draft.text.length : cursor;
+        return { start: at, end: at, draftRev };
+      },
+      insertText: (text, span) => {
+        if (span.draftRev !== draftRev) return false;
+        const next = spliceMentionDraft(draft, span.start, span.end, text);
+        draft = next.draft;
+        cursor = next.nextCursor;
+        draftRev += 1;
+        return true;
+      },
+      persistDraft: () => {},
+      submit: () => {
+        sent.push(serializeMentionDraft(draft, room.members));
+        draft = { text: "", spans: [] };
+        draftRev += 1;
+      },
+    };
+
+    const unbind = voice.bind(key, groupActions, false, true);
+    await voice.start(key);
+    expect(voice.getSnapshot(key).phase).toBe("recording");
+    voice.stop(key);
+    expect(retainSession).toHaveBeenCalledWith(key);
+
+    flight.resolve({ ok: true, text: "please review" });
+    await flushMicrotasks();
+
+    expect(draft.text).toBe("@Alice please review @Bob");
+    expect(serializeMentionDraft(draft, room.members)).toBe(
+      "[@Alice](group-member://m-alice) please review [@Bob](group-member://m-bob)",
+    );
+    expect(sent).toEqual([]);
+    expect(voice.getSnapshot(key).phase).toBe("idle");
+
+    unbind();
+    voice.dispose();
+  });
+
+  it("supports transcribe-and-send on group voice actions and shares microphone exclusivity with 1:1 sessions", async () => {
+    const room = makeGroupRoom({ roomId: "room-send" });
+    const groupKey = groupVoiceKey(room.roomId);
+    const flights: Array<Deferred<VoiceTranscribeResult>> = [];
+    const voice = new VoiceInput(() => {
+      const next = deferred<VoiceTranscribeResult>();
+      flights.push(next);
+      return next.promise;
+    });
+
+    let groupDraft: MentionDraft = {
+      text: "@Alice ",
+      spans: [{ start: 0, end: 6, token: "@Alice", label: "Alice", target: "m-alice" }],
+    };
+    let groupRev = 0;
+    const groupSent: string[] = [];
+    const groupActions: VoiceComposerActions = {
+      captureInsertion: (placement) => {
+        const at = placement === "end" ? groupDraft.text.length : groupDraft.text.length;
+        return { start: at, end: at, draftRev: groupRev };
+      },
+      insertText: (text, span) => {
+        if (span.draftRev !== groupRev) return false;
+        groupDraft = spliceMentionDraft(groupDraft, span.start, span.end, text).draft;
+        groupRev += 1;
+        return true;
+      },
+      persistDraft: () => {},
+      submit: () => {
+        groupSent.push(serializeMentionDraft(groupDraft, room.members));
+        groupDraft = { text: "", spans: [] };
+        groupRev += 1;
+      },
+    };
+    const dmComposer = createFakeComposer("DM: ");
+
+    const unbindGroup = voice.bind(groupKey, groupActions, false, true);
+    const unbindDm = voice.bind("session-dm", dmComposer.actions, false, true);
+
+    // Start recording in DM, then start recording in Group: DM recording stops cleanly and transcribes.
+    await voice.start("session-dm");
+    expect(voice.getSnapshot("session-dm").phase).toBe("recording");
+    await voice.start(groupKey);
+    expect(voice.getSnapshot("session-dm").phase).toBe("transcribing");
+    expect(voice.getSnapshot(groupKey).phase).toBe("recording");
+
+    // Transcribe-and-send from the group room appends at end and submits with serialized mentions.
+    voice.send(groupKey);
+    expect(voice.getSnapshot(groupKey).phase).toBe("transcribing");
+    expect(flights).toHaveLength(2);
+
+    flights[0]!.resolve({ ok: true, text: "hello dm" });
+    flights[1]!.resolve({ ok: true, text: "ship it" });
+    await flushMicrotasks();
+
+    expect(dmComposer.draft).toBe("DM: hello dm");
+    expect(groupSent).toEqual(["[@Alice](group-member://m-alice) ship it"]);
+    expect(groupDraft.text).toBe("");
+    expect(voice.getSnapshot(groupKey).phase).toBe("idle");
+
+    unbindDm();
+    unbindGroup();
+    voice.dispose();
+  });
+
+  it("renders voice trigger in GroupComposer for both local and remote rooms, and hides it when voice is omitted", async () => {
+    vi.stubGlobal("document", {
+      body: {},
+      visibilityState: "visible",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.spyOn(voiceApi, "status").mockResolvedValue({ available: true, audioFormat: "native" });
+    await refreshCachedVoiceStatus({ force: true });
+
+    const voice = new VoiceInput(async () => ({ ok: true, text: "ok" }));
+    const t = createGroupTranslator();
+    const localRoom = makeGroupRoom({ roomId: "room-local" });
+    const remoteRoom = makeGroupRoom({
+      roomId: "room-remote",
+      remote: {
+        hostId: "peer-1",
+        displayName: "Remote Mac",
+        remoteRoomId: "r-1",
+        state: "connected",
+      },
+    });
+
+    const localHtml = renderToStaticMarkup(
+      createElement(GroupComposer, {
+        room: localRoom,
+        replyTarget: null,
+        onClearReply: () => {},
+        onSend: async () => {},
+        onChangePolicy: async () => {},
+        voice,
+        t,
+      }),
+    );
+    expect(localHtml).toContain("data-group-voice-trigger");
+
+    const remoteHtml = renderToStaticMarkup(
+      createElement(GroupComposer, {
+        room: remoteRoom,
+        replyTarget: null,
+        onClearReply: () => {},
+        onSend: async () => {},
+        onChangePolicy: async () => {},
+        voice,
+        t,
+      }),
+    );
+    expect(remoteHtml).toContain("data-group-voice-trigger");
+
+    // Desktop surface / omitted voice prop renders no voice button.
+    const noVoiceHtml = renderToStaticMarkup(
+      createElement(GroupComposer, {
+        room: remoteRoom,
+        replyTarget: null,
+        onClearReply: () => {},
+        onSend: async () => {},
+        onChangePolicy: async () => {},
+        t,
+      }),
+    );
+    expect(noVoiceHtml).not.toContain("data-group-voice-trigger");
+
     voice.dispose();
   });
 });

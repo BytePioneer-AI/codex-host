@@ -25,9 +25,10 @@ import type {
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { MainPanelId, PanelInfo } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
-import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import type { VoiceInput } from "../voice-input.ts";
 import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import type {
@@ -75,6 +76,8 @@ export interface GroupChatPageFace {
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
   readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
+  readonly voice?: VoiceInput | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
 }
 
 export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
@@ -141,6 +144,8 @@ export function GroupChatPage({
   workspaceSidebarExpanded,
   openWorkspaceSidebar,
   hideLocalFileActions,
+  voice,
+  voiceT,
   t,
 }: GroupChatPageProps): ReactNode {
   const subscribeGroupStore = useCallback(
@@ -914,6 +919,8 @@ export function GroupChatPage({
           onClearReply={handleClearReply}
           onSend={handleSend}
           onChangePolicy={handleChangePolicy}
+          voice={voice}
+          voiceT={voiceT}
           t={t}
         />
       </div>

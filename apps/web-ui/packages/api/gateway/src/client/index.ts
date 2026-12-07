@@ -28,6 +28,7 @@ import {
 } from "./stream-client.ts";
 import { ClientRemoteEvents } from "./remote-events.ts";
 import { RemoteStream, type RemoteStreamOptions } from "./remote-stream.ts";
+import { composeAbortSignals } from "./abort-link.ts";
 
 export { RemoteStreamCarrierError } from "./stream-client.ts";
 export { RemoteJournalStream } from "./journal-stream.ts";
@@ -75,6 +76,7 @@ interface PreparedClientInvocation {
   readonly endpoint: string;
   readonly args: Readonly<Record<string, unknown>>;
   readonly signal: AbortSignal;
+  readonly dispose: () => void;
 }
 
 interface RemoteNamespaceHandle {
@@ -470,8 +472,10 @@ class ClientRemoteService extends Service implements ClientRemote {
       boundIdentity,
     );
     const connection = this.ownerCtx.get("connection") as ConnectionHandle | undefined;
-    if (connection === undefined)
+    if (connection === undefined) {
+      prepared.dispose();
       throw new Error(`client api: ${endpoint} has no active Connection`);
+    }
     try {
       const result = await connection.rpc.call(
         "/api",
@@ -494,6 +498,8 @@ class ClientRemoteService extends Service implements ClientRemote {
       // round-trip, so it gets the same code the Host would have produced.
       if (prepared.signal.aborted) return cancelledFailure(endpoint, error);
       return carrierFailure(endpoint, error);
+    } finally {
+      prepared.dispose();
     }
   }
 
@@ -518,13 +524,24 @@ class ClientRemoteService extends Service implements ClientRemote {
     );
     const generation = new AbortController();
     const uplink = new ClientUplinkQueue(endpoint);
-    const downlink = this.openRemoteStream(
-      endpoint,
-      { args: prepared.args },
-      AbortSignal.any([prepared.signal, generation.signal]),
-      uplink,
-    );
-    return new ClientStreamHandle(endpoint, downlink, uplink, generation, token);
+    const streamAbort = composeAbortSignals(prepared.signal, generation.signal);
+    const cleanup = (): void => {
+      streamAbort.dispose();
+      prepared.dispose();
+    };
+    let downlink: AsyncIterable<unknown>;
+    try {
+      downlink = this.openRemoteStream(
+        endpoint,
+        { args: prepared.args },
+        streamAbort.signal,
+        uplink,
+      );
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+    return new ClientStreamHandle(endpoint, downlink, uplink, generation, token, cleanup);
   }
 
   private prepareInvocation(
@@ -576,11 +593,8 @@ class ClientRemoteService extends Service implements ClientRemote {
     const callerSignal = hasCallerSignal
       ? (values[expected] as AbortSignal | undefined)
       : undefined;
-    const signal =
-      callerSignal === undefined
-        ? token.abort.signal
-        : AbortSignal.any([token.abort.signal, callerSignal]);
-    return { endpoint, args, signal };
+    const { signal, dispose } = composeAbortSignals(token.abort.signal, callerSignal);
+    return { endpoint, args, signal, dispose };
   }
 }
 
@@ -603,6 +617,7 @@ class ClientStreamHandle implements RemoteStreamHandle<unknown, unknown> {
     private readonly uplink: ClientUplinkQueue,
     private readonly generation: AbortController,
     private readonly token: MountToken,
+    private readonly cleanup: () => void,
   ) {
     this.downlink = downlink[Symbol.asyncIterator]();
     // The carrier opens the logical stream on the first pull; pulling now puts
@@ -630,6 +645,7 @@ class ClientStreamHandle implements RemoteStreamHandle<unknown, unknown> {
     this.disposed = true;
     this.uplink.close();
     this.generation.abort(new Error(`client api: ${this.endpoint} stream disposed`));
+    this.cleanup();
     // Returning the carrier iterator reaches its `finally` even while nobody
     // reads the downlink, so `cancel` goes out now and the pump stops.
     void Promise.resolve(this.downlink.return?.()).catch(() => undefined);

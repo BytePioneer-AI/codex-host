@@ -1081,6 +1081,14 @@
   gap: 20px;
 }
 
+/* Keep Apple WebKit's scrolled-contents layer non-drawing so room switches and
+   streaming growth do not leak WKCompositingLayer/CAIOSurface backing stores. */
+@supports (font: -apple-system-body) {
+  .timelineScroll > .timelineInner {
+    will-change: opacity;
+  }
+}
+
 .loadEarlierWrap {
   display: flex;
   justify-content: center;

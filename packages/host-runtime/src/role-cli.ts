@@ -40,6 +40,7 @@ Valid values:
     Custom: custom:<filename> (matching /^[a-zA-Z0-9_-]{1,64}\\.(png|jpg|jpeg|webp)$/ under <codexhost-data-dir>/role-avatars/)
   harnessId / model / thinkingOptionId:
     Run 'codexhost harness list' to list available Harnesses, and 'codexhost harness inspect <harnessId>' to inspect valid model IDs (including advertised ~fast / ~ultrafast tiers) and thinkingOptionId values.
+    When creating a new Role, ask the user which Agent (Harness) and model they want to use before writing the file.
 
 Notes:
   role list and role check read local files directly without requiring a running Host.

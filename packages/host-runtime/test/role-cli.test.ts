@@ -77,6 +77,7 @@ describe("codexhost role CLI", () => {
       expect(result.stdout).toContain("harnessId:");
       expect(result.stdout).toContain("codexhost harness list");
       expect(result.stdout).toContain("codexhost harness inspect");
+      expect(result.stdout).toContain("ask the user which Agent (Harness) and model");
       for (const avatarId of BUILTIN_ROLE_AVATAR_IDS) {
         expect(result.stdout).toContain(`builtin:${avatarId}`);
       }

@@ -109,6 +109,16 @@ enum StartedShell {
     },
 }
 
+impl StartedShell {
+    fn child(&mut self) -> Option<&mut Child> {
+        match self {
+            Self::Child(child) => Some(child),
+            #[cfg(target_os = "macos")]
+            Self::LaunchServices { .. } => None,
+        }
+    }
+}
+
 fn start(shell: &Path, data: &Path, onboarding: bool) -> Result<StartedShell, Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     if let Some(bundle) = app_bundle(shell) {
@@ -151,7 +161,7 @@ pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>>
     let mut started = start(shell, data, false)?;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
-        if let StartedShell::Child(child) = &mut started
+        if let Some(child) = started.child()
             && let Some(status) = child.try_wait()?
         {
             return Err(format!("Desktop shell exited before it was ready with {status}").into());
@@ -166,7 +176,7 @@ pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>>
             return Ok(());
         }
         if Instant::now() >= deadline {
-            if let StartedShell::Child(child) = &mut started {
+            if let Some(child) = started.child() {
                 let _ = child.kill();
                 let _ = child.wait();
             }

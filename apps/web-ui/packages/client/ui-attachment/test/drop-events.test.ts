@@ -298,6 +298,32 @@ describe("installDocumentDropEvents", () => {
     expect(right.add).not.toHaveBeenCalled();
   });
 
+  it("clears a stale active pane on dragleave without disrupting a healthy new active pane", () => {
+    const { left, right } = split();
+    const leftBody = document.getElementById("left-body")!;
+    const rightBody = document.getElementById("right-body")!;
+    const sidebar = document.getElementById("sidebar")!;
+
+    // Left pane becomes settling mid-drag, then pointer leaves into the sidebar inside viewport.
+    leftBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(left.state.active).toBe(true);
+    leftBody.parentElement!.setAttribute("data-content-phase", "settling");
+    leftBody.dispatchEvent(
+      dragEvent("dragleave", ["Files"], [], { clientX: 50, clientY: 50, relatedTarget: sidebar }),
+    );
+    expect(left.state.active).toBe(false);
+    expect(left.depth.current).toBe(0);
+
+    // A late dragleave from the settling left pane must not clear the healthy active right pane.
+    rightBody.dispatchEvent(dragEvent("dragenter", ["Files"]));
+    expect(right.state.active).toBe(true);
+    leftBody.dispatchEvent(
+      dragEvent("dragleave", ["Files"], [], { clientX: 50, clientY: 50, relatedTarget: sidebar }),
+    );
+    expect(right.state.active).toBe(true);
+    expect(right.depth.current).toBe(1);
+  });
+
   it("shows the drop target for an external file drag and adds its files", () => {
     const file = new File(["x"], "clip.png", { type: "image/png" });
     document.body.dispatchEvent(dragEvent("dragenter", ["Files"]));

@@ -83,22 +83,31 @@ function pointPane(document: Document, event: DragEvent): Element | null {
   return null;
 }
 
+function foregroundModal(document: Document): Element | undefined {
+  return [...document.querySelectorAll(modalSelector)]
+    .filter((element) => !isElementHidden(element))
+    .at(-1);
+}
+
+function isRoutableTarget(target: DropTarget, foreground: Element | undefined): boolean {
+  return (
+    target.root.isConnected &&
+    !isElementHidden(target.root) &&
+    target.root.closest("[data-content-phase='settling'], [data-phase='settling']") === null &&
+    (foreground === undefined || foreground.contains(target.root))
+  );
+}
+
 function targetAt(
   registry: DropRegistry,
   event: DragEvent,
   origin: Element | null = eventElement(event),
 ): DropTarget | undefined {
-  const foreground = [...registry.document.querySelectorAll(modalSelector)]
-    .filter((element) => !isElementHidden(element))
-    .at(-1);
+  const foreground = foregroundModal(registry.document);
   const group = origin?.closest(GROUP_CHAT_SURFACE) ?? null;
   const candidates = [...registry.targets].filter(
     (target) =>
-      target.root.isConnected &&
-      !isElementHidden(target.root) &&
-      target.root.closest("[data-content-phase='settling'], [data-phase='settling']") === null &&
-      target.root.closest(GROUP_CHAT_SURFACE) === group &&
-      (foreground === undefined || foreground.contains(target.root)),
+      isRoutableTarget(target, foreground) && target.root.closest(GROUP_CHAT_SURFACE) === group,
   );
   if (candidates.length === 0) return undefined;
   if (origin !== null && isElementHidden(origin)) return undefined;
@@ -228,6 +237,11 @@ function installRegistry(registry: DropRegistry): void {
         event.clientY >= (view?.innerHeight ?? Infinity))
     ) {
       resetAll(registry);
+      return;
+    }
+    if (!isRoutableTarget(registry.active, foregroundModal(registry.document))) {
+      resetTarget(registry.active);
+      registry.active = undefined;
       return;
     }
     const target = targetAt(registry, event);

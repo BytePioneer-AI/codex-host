@@ -782,6 +782,7 @@ if (consoleArguments !== null) {
   // installed Harness and the broker exits when idle.
   const nativeBrokerHarnessIds = [
     "claude-code",
+    "antigravity",
     "codebuddy",
     "workbuddy",
     "workbuddy-cn",

@@ -133,7 +133,7 @@ export function ThreadSectionNewMenu({
         <Tooltip label={label} portal delayMs={500} disabled={open}>
           <button
             type="button"
-            className={css.iconButton}
+            className={`${css.iconButton} ${css.sectionNewMenuButton}`}
             aria-label={label}
             aria-haspopup="menu"
             aria-expanded={open}

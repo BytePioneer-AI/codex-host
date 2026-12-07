@@ -89,6 +89,35 @@ export interface GroupTimelineProps {
 }
 
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
+/** Maximum pre-submit distance from the floor that still triggers auto-follow on a new user message. */
+export const GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX = 300;
+
+interface TimelineLayoutMetrics {
+  readonly scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+}
+
+/**
+ * Resolve pre-submit distance from the floor using the last recorded layout baseline
+ * so a newly mounted tall user bubble cannot inflate the measured distance.
+ */
+function computePreSubmitDistanceToBottom(
+  baseline: TimelineLayoutMetrics | null,
+  el: HTMLDivElement,
+): number {
+  const currentFloor = Math.max(0, el.scrollHeight - el.clientHeight);
+  if (baseline === null) {
+    return Math.max(0, currentFloor - el.scrollTop);
+  }
+  const baselineFloor = Math.max(0, baseline.scrollHeight - baseline.clientHeight);
+  const clampedByFloorShrink =
+    currentFloor < baseline.scrollTop && el.scrollTop <= currentFloor + 0.5;
+  if (clampedByFloorShrink) {
+    return Math.max(0, baselineFloor - baseline.scrollTop);
+  }
+  return Math.max(0, baselineFloor - el.scrollTop);
+}
 
 function captureVisibleScrollAnchor(
   el: HTMLDivElement,
@@ -206,6 +235,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const saveTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const tailScrollTopRef = useRef<number>(0);
+  const lastLayoutMetricsRef = useRef<TimelineLayoutMetrics | null>(null);
   const resizeAnchorLockRef = useRef<ResizeAnchorLock | null>(null);
   const pendingUserGestureUntilRef = useRef<number>(0);
   const lastClientWidthRef = useRef<number>(0);
@@ -218,19 +248,32 @@ export const GroupTimeline = memo(function GroupTimeline({
     readonly anchorOffsetTop?: number | undefined;
   } | null>(null);
 
-  const scrollToTail = useCallback((el: HTMLDivElement): void => {
-    el.scrollTop = el.scrollHeight;
-    const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
-    lastScrollTopRef.current = clampedTop;
-    tailScrollTopRef.current = clampedTop;
-    if (hydratedRoomRef.current === roomIdRef.current) {
-      lastScrollSnapshotRef.current = {
-        roomId: roomIdRef.current,
-        scrollTop: clampedTop,
-        followingTail: true,
-      };
-    }
+  const recordLayoutMetrics = useCallback((el: HTMLDivElement): void => {
+    if (el.clientHeight <= 0) return;
+    lastLayoutMetricsRef.current = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
   }, []);
+
+  const scrollToTail = useCallback(
+    (el: HTMLDivElement): void => {
+      el.scrollTop = el.scrollHeight;
+      const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
+      lastScrollTopRef.current = clampedTop;
+      tailScrollTopRef.current = clampedTop;
+      recordLayoutMetrics(el);
+      if (hydratedRoomRef.current === roomIdRef.current) {
+        lastScrollSnapshotRef.current = {
+          roomId: roomIdRef.current,
+          scrollTop: clampedTop,
+          followingTail: true,
+        };
+      }
+    },
+    [recordLayoutMetrics],
+  );
 
   const applySavedAnchor = useCallback(
     (
@@ -723,6 +766,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           const clampedTop = Math.min(el.scrollTop, tailDecision.maxScrollTop);
           lastScrollTopRef.current = clampedTop;
           tailScrollTopRef.current = clampedTop;
+          recordLayoutMetrics(el);
           lastScrollSnapshotRef.current = {
             roomId: room.roomId,
             scrollTop: clampedTop,
@@ -738,6 +782,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         Math.abs(el.scrollTop - lastScrollTopRef.current) > 0.5
       ) {
         lastScrollTopRef.current = el.scrollTop;
+        recordLayoutMetrics(el);
         const gestureAnchor = captureVisibleScrollAnchor(el);
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
@@ -787,12 +832,13 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
 
       // Layout shifts alone never re-enable tail-following; only sync button visibility.
+      recordLayoutMetrics(el);
       setShowToBottom(tailEndIndexRef.current !== null || !isNearBottom(el));
     });
     observer.observe(el);
     if (innerEl !== null) observer.observe(innerEl);
     return () => observer.disconnect();
-  }, [room.roomId, applySavedAnchor, scrollToTail]);
+  }, [room.roomId, applySavedAnchor, recordLayoutMetrics, scrollToTail]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -805,6 +851,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       pendingRestoreAnchorRef.current = null;
       resizeAnchorLockRef.current = null;
       pendingUserGestureUntilRef.current = 0;
+      lastLayoutMetricsRef.current = null;
       lastClientWidthRef.current = el.clientWidth;
       lastInnerWidthRef.current = innerRef.current?.clientWidth ?? 0;
       if (visibleMessages.length === 0) {
@@ -819,6 +866,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           pendingLiveScrollRef.current = false;
           scrollToTail(el);
         }
+        recordLayoutMetrics(el);
         return;
       }
       hydratedRoomRef.current = room.roomId;
@@ -878,6 +926,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       lastFirstSeqRef.current = firstSeq;
       lastFullSeqRef.current = fullLatestSeq;
       headAnchorRef.current = null;
+      recordLayoutMetrics(el);
       return;
     }
 
@@ -885,14 +934,25 @@ export const GroupTimeline = memo(function GroupTimeline({
       firstSeq > 0 && lastFirstSeqRef.current > 0 && firstSeq < lastFirstSeqRef.current;
     const prevFullSeq = lastFullSeqRef.current;
     const appendedNew = fullLatestSeq > prevFullSeq;
+    let appendedUserMessage = false;
     if (appendedNew) {
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const msg = messages[i]!;
         if (msg.seq <= prevFullSeq) break;
         if (msg.senderType === "user") {
-          pendingUserScrollRef.current = true;
+          appendedUserMessage = true;
           break;
         }
+      }
+    }
+    if (appendedUserMessage) {
+      const preSubmitDistance = computePreSubmitDistanceToBottom(lastLayoutMetricsRef.current, el);
+      const canFollowOwnMessage =
+        stickToBottomRef.current ||
+        (tailEndIndexRef.current === null &&
+          preSubmitDistance <= GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX);
+      if (canFollowOwnMessage) {
+        pendingUserScrollRef.current = true;
       }
     }
     const shouldScrollToUserTail = pendingUserScrollRef.current && tailEndIndexRef.current === null;
@@ -995,14 +1055,24 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     }
 
+    if (
+      appendedNew &&
+      !stickToBottomRef.current &&
+      (tailEndIndexRef.current !== null || !isNearBottom(el))
+    ) {
+      setShowToBottom(true);
+    }
+
     lastFirstSeqRef.current = firstSeq;
     lastFullSeqRef.current = fullLatestSeq;
+    recordLayoutMetrics(el);
   }, [
     room.roomId,
     messages,
     visibleMessages,
     groupStore,
     applySavedAnchor,
+    recordLayoutMetrics,
     scrollToTail,
     updateFollowingTail,
   ]);
@@ -1103,6 +1173,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const handleScroll = useCallback((): void => {
     const el = scrollRef.current;
     if (!el) return;
+    recordLayoutMetrics(el);
     const hasPendingUserGesture = Date.now() <= pendingUserGestureUntilRef.current;
     pendingUserGestureUntilRef.current = 0;
     const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -1294,6 +1365,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     flushTailHydration,
     flushTailHydrationForUpwardRead,
     groupStore,
+    recordLayoutMetrics,
     room.roomId,
     updateFollowingTail,
   ]);

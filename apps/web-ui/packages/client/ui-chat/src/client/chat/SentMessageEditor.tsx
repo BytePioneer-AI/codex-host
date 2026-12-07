@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts";
 import { Button, hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewInjected, ChatViewSlotProps, SentMessageEditing } from "../contract/slots.ts";
@@ -68,6 +68,15 @@ export function useSentMessageEditing(
   );
 }
 
+function fitSentEditorHeight(field: HTMLTextAreaElement): void {
+  const prevScrollTop = field.scrollTop;
+  field.style.height = "auto";
+  if (field.scrollHeight > 0) {
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  }
+  field.scrollTop = prevScrollTop;
+}
+
 /** Inline editor leaves the ordinary composer and its attachment rail untouched. */
 export function SentMessageEditor({
   editing,
@@ -79,6 +88,37 @@ export function SentMessageEditor({
   const draft = editing.draft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasDraft = draft !== null;
+  const draftText = draft?.text;
+
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (!hasDraft || !field) return;
+    fitSentEditorHeight(field);
+  }, [hasDraft, draftText]);
+
+  useEffect(() => {
+    const field = textareaRef.current;
+    if (!hasDraft || !field || typeof ResizeObserver === "undefined") return;
+    const readTypography = (): string => {
+      if (typeof getComputedStyle !== "function") return "";
+      const style = getComputedStyle(field);
+      return `${style.fontSize}|${style.lineHeight}`;
+    };
+    let lastWidth = field.clientWidth;
+    let lastTypography = readTypography();
+    const observer = new ResizeObserver(() => {
+      const width = field.clientWidth;
+      const typography = readTypography();
+      if (width === lastWidth && typography === lastTypography) return;
+      lastWidth = width;
+      lastTypography = typography;
+      fitSentEditorHeight(field);
+    });
+    observer.observe(field);
+    return () => {
+      observer.disconnect();
+    };
+  }, [hasDraft]);
 
   useEffect(() => {
     const field = textareaRef.current;
@@ -101,6 +141,7 @@ export function SentMessageEditor({
     >
       <textarea
         ref={textareaRef}
+        rows={1}
         aria-label={t("message.edit")}
         value={draft.text}
         disabled={draft.pending}
@@ -119,22 +160,31 @@ export function SentMessageEditor({
         }}
       />
       {!draft.pending && !draft.error && editing.targetSeq !== draft.seq && (
-        <div role="status">{t("message.edit.changed")}</div>
+        <div className={css.sentEditorStatus} role="status">
+          {t("message.edit.changed")}
+        </div>
       )}
       {draft.error && (
-        <div role="alert">
+        <div className={css.sentEditorError} role="alert">
           {draft.error}
           {draft.blocked ? ` ${t("message.edit.checkHistory")}` : ""}
         </div>
       )}
       <div className={css.sentEditorActions}>
-        <Button variant="outline" size="sm" disabled={draft.pending} onClick={editing.cancel}>
+        <Button
+          variant="outline"
+          size="sm"
+          className={css.sentEditorButton}
+          disabled={draft.pending}
+          onClick={editing.cancel}
+        >
           {t("message.edit.cancel")}
         </Button>
         <Button
           variant="primary"
           size="sm"
           type="submit"
+          className={css.sentEditorButton}
           disabled={
             draft.pending ||
             draft.blocked ||

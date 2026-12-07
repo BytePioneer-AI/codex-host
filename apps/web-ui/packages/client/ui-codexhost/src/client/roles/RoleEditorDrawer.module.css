@@ -1123,6 +1123,26 @@
   }
 }
 
+@media (pointer: coarse) {
+  .closeButton {
+    width: 44px;
+    height: 44px;
+  }
+
+  .externalReloadButton {
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 14px;
+  }
+
+  .submitShortcutButton {
+    height: auto;
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .drawer {
     animation: none;

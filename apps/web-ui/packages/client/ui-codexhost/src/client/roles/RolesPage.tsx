@@ -491,11 +491,36 @@ export function RolesPage({
     });
   };
 
-  const liveEditorRole =
+  const [confirmedEditorRole, setConfirmedEditorRole] = useState<{
+    readonly target: RoleEditorTarget;
+    readonly role: AgentRole | null;
+  } | null>(null);
+
+  const readyEditorRole =
+    editorTarget?.mode === "edit" && roleState.status === "ready"
+      ? (localRolesBySlug.get(editorTarget.role.slug) ?? null)
+      : undefined;
+
+  if (editorTarget?.mode === "edit" && roleState.status === "ready") {
+    const confirmed = readyEditorRole ?? null;
+    if (
+      confirmedEditorRole === null ||
+      confirmedEditorRole.target !== editorTarget ||
+      confirmedEditorRole.role !== confirmed
+    ) {
+      setConfirmedEditorRole({ target: editorTarget, role: confirmed });
+    }
+  } else if (editorTarget?.mode !== "edit" && confirmedEditorRole !== null) {
+    setConfirmedEditorRole(null);
+  }
+
+  const liveEditorRole: AgentRole | null | undefined =
     editorTarget?.mode === "edit"
       ? roleState.status === "ready"
-        ? (localRolesBySlug.get(editorTarget.role.slug) ?? null)
-        : (localRolesBySlug.get(editorTarget.role.slug) ?? editorTarget.role)
+        ? readyEditorRole
+        : confirmedEditorRole?.target === editorTarget
+          ? confirmedEditorRole.role
+          : undefined
       : undefined;
 
   const isLoading =

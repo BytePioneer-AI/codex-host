@@ -23,6 +23,7 @@
     0 18px 44px -14px rgb(15 23 42 / 24%),
     0 4px 14px -4px rgb(15 23 42 / 10%),
     inset 0 1px 0 rgb(255 255 255 / 95%);
+  outline: none;
   opacity: 0;
   transform: translateY(3px) scale(0.985);
   transition:
@@ -191,13 +192,16 @@
 
 @media (pointer: coarse) {
   .copyButton {
-    min-height: 40px;
-    padding: 0 15px;
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 16px;
   }
 
   .closeButton {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px 0 0;
   }
 }
 

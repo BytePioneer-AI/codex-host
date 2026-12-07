@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
+  focusWithoutRing,
   IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconCopyOutlineRegular,
@@ -39,6 +40,16 @@ interface PopoverCoords {
 
 const VIEWPORT_MARGIN = 12;
 const TRIGGER_GAP = 8;
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
+
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
 
 export function RolePromptPopover({
   kind,
@@ -62,18 +73,27 @@ export function RolePromptPopover({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const promptTextRef = useRef(promptText);
+  promptTextRef.current = promptText;
+  const copyRequestIdRef = useRef(0);
+  const wasOpenRef = useRef(false);
+  const skipReturnFocusRef = useRef(false);
 
   const [copied, setCopied] = useState(false);
   const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0, ready: false });
 
   useEffect(() => {
     return () => {
+      copyRequestIdRef.current += 1;
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
+      copyRequestIdRef.current += 1;
       setCopied(false);
       setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       if (copiedTimerRef.current !== null) {
@@ -84,8 +104,35 @@ export function RolePromptPopover({
   }, [open]);
 
   useEffect(() => {
+    copyRequestIdRef.current += 1;
     setCopied(false);
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
   }, [promptText]);
+
+  useLayoutEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      skipReturnFocusRef.current = false;
+      const popover = popoverRef.current;
+      if (popover !== null) {
+        const doc = popover.ownerDocument;
+        if (!popover.contains(deepActiveElement(doc))) {
+          focusWithoutRing(popover, { preventScroll: true });
+        }
+      }
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const shouldSkip = skipReturnFocusRef.current;
+    skipReturnFocusRef.current = false;
+    if (!shouldSkip && triggerRef.current !== null && triggerRef.current.isConnected) {
+      focusWithoutRing(triggerRef.current, { preventScroll: true });
+    }
+  }, [open]);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -131,10 +178,41 @@ export function RolePromptPopover({
     if (!open) return;
     const doc = triggerRef.current?.ownerDocument ?? document;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onOpenChange(false);
+      if (event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenChange(false);
+        return;
+      }
+      if (event.key !== "Tab" || event.ctrlKey || event.altKey || event.metaKey) return;
+      const popover = popoverRef.current;
+      if (popover === null) return;
+      const items = [...popover.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+        (item) => !item.closest("[inert], [hidden]"),
+      );
+      if (items.length === 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        popover.focus({ preventScroll: true });
+        return;
+      }
+      const active = deepActiveElement(doc);
+      const first = items[0]!;
+      const last = items.at(-1)!;
+      if (active === popover || !popover.contains(active)) {
+        event.preventDefault();
+        event.stopPropagation();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        event.stopPropagation();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        event.stopPropagation();
+        first.focus();
+      }
     };
     const onPointerDown = (event: PointerEvent) => {
       const path = typeof event.composedPath === "function" ? event.composedPath() : [];
@@ -149,6 +227,8 @@ export function RolePromptPopover({
       if (popoverRef.current?.contains(targetNode) || triggerRef.current?.contains(targetNode)) {
         return;
       }
+      const targetElement = targetNode instanceof Element ? targetNode : targetNode.parentElement;
+      skipReturnFocusRef.current = targetElement?.closest(FOCUSABLE_SELECTOR) !== null;
       onOpenChange(false);
     };
     doc.addEventListener("keydown", onKeyDown, true);
@@ -160,8 +240,17 @@ export function RolePromptPopover({
   }, [open, onOpenChange]);
 
   const handleCopy = async () => {
+    const requestId = ++copyRequestIdRef.current;
+    const textToCopy = promptText;
     try {
-      await copyText(promptText);
+      await copyText(textToCopy);
+      if (
+        copyRequestIdRef.current !== requestId ||
+        !openRef.current ||
+        promptTextRef.current !== textToCopy
+      ) {
+        return;
+      }
       setCopied(true);
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = setTimeout(() => {
@@ -169,6 +258,13 @@ export function RolePromptPopover({
         setCopied(false);
       }, 2_000);
     } catch {
+      if (
+        copyRequestIdRef.current !== requestId ||
+        !openRef.current ||
+        promptTextRef.current !== textToCopy
+      ) {
+        return;
+      }
       onCopyError?.(copyFailedLabel);
     }
   };
@@ -193,6 +289,7 @@ export function RolePromptPopover({
         createPortal(
           <div
             ref={popoverRef}
+            tabIndex={-1}
             className={clsx(css.popover, coords.ready && css.popoverReady)}
             style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
             role="dialog"

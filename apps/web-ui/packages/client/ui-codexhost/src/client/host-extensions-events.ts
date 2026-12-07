@@ -5,7 +5,13 @@
  * across visible same-origin tabs via Web Locks + BroadcastChannel so concurrent tabs do not
  * exhaust the browser's HTTP/1.1 per-origin connection pool.
  */
-import { clientChannelEventSchema, type ClientChannelCursor } from "@codexhost/shared-contracts";
+import {
+  AGENT_ROLES_CAPABILITY,
+  GROUP_ROOMS_CAPABILITY,
+  THREAD_SECTION_CAPABILITY,
+  clientChannelEventSchema,
+  type ClientChannelCursor,
+} from "@codexhost/shared-contracts";
 
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
@@ -151,10 +157,16 @@ function createSharedEventStream(
     const controller = new AbortController();
     streamAbort = controller;
 
-    const query =
-      cursor !== undefined
-        ? `?epoch=${encodeURIComponent(cursor.epoch)}&after=${encodeURIComponent(String(cursor.sequence))}`
-        : "";
+    const params = new URLSearchParams({
+      [THREAD_SECTION_CAPABILITY]: "1",
+      [GROUP_ROOMS_CAPABILITY]: "1",
+      [AGENT_ROLES_CAPABILITY]: "1",
+    });
+    if (cursor !== undefined) {
+      params.set("epoch", cursor.epoch);
+      params.set("after", String(cursor.sequence));
+    }
+    const query = `?${params.toString()}`;
 
     try {
       const response = await fetch(`api/ch/v1/events${query}`, {

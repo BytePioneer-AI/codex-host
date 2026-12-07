@@ -140,4 +140,85 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       stores.dispose();
     }
   });
+
+  it("keeps ready status during refreshRoles and ignores stale out-of-order responses", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const initialRole = {
+      slug: "architect",
+      name: "Architect",
+      description: "v1",
+      avatar: "builtin:otter-01",
+      accentColor: "stone",
+      harnessId: "codex",
+      instructions: "v1",
+      filePath: "/tmp/roles/architect.md",
+      updatedAt: 1,
+    };
+    const latestRole = { ...initialRole, name: "Architect v2", updatedAt: 2 };
+    const staleRole = { ...initialRole, name: "Architect stale", updatedAt: 3 };
+
+    const pending: Array<PromiseWithResolvers<{ roles: (typeof initialRole)[] }>> = [];
+    const rpc = vi.fn(() => {
+      const deferred = Promise.withResolvers<{ roles: (typeof initialRole)[] }>();
+      pending.push(deferred);
+      return deferred.promise;
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const { adapter } = makeAdapter({ rpc });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      // Initial load settles to ready.
+      expect(stores.rolesStore.getSnapshot().status).toBe("loading");
+      pending[0]!.resolve({ roles: [initialRole] });
+      await vi.waitFor(() => {
+        expect(stores.rolesStore.getSnapshot().status).toBe("ready");
+      });
+
+      const observedStatuses: string[] = [];
+      const unsub = stores.rolesStore.subscribe(() => {
+        observedStatuses.push(stores.rolesStore.getSnapshot().status);
+      });
+
+      // Trigger two overlapping refreshes: slow first, fast second.
+      const slowRefresh = stores.refreshRoles();
+      expect(stores.rolesStore.getSnapshot().status).toBe("ready");
+      const fastRefresh = stores.refreshRoles();
+      expect(stores.rolesStore.getSnapshot().status).toBe("ready");
+
+      pending[2]!.resolve({ roles: [latestRole] });
+      await fastRefresh;
+      expect(stores.rolesStore.getSnapshot()).toMatchObject({
+        status: "ready",
+        roles: [latestRole],
+      });
+
+      // Stale response resolving late must not overwrite the newer ready list.
+      pending[1]!.resolve({ roles: [staleRole] });
+      await slowRefresh;
+      expect(stores.rolesStore.getSnapshot()).toMatchObject({
+        status: "ready",
+        roles: [latestRole],
+      });
+      expect(observedStatuses).not.toContain("loading");
+
+      // A stale failure must also not flip the newer ready state to error.
+      const failingSlow = stores.refreshRoles();
+      const succeedingFast = stores.refreshRoles();
+      pending[4]!.resolve({ roles: [latestRole] });
+      await succeedingFast;
+      pending[3]!.reject(new Error("stale timeout"));
+      await expect(failingSlow).rejects.toThrow("stale timeout");
+      expect(stores.rolesStore.getSnapshot()).toMatchObject({
+        status: "ready",
+        error: null,
+        roles: [latestRole],
+      });
+
+      unsub();
+    } finally {
+      stores.dispose();
+    }
+  });
 });

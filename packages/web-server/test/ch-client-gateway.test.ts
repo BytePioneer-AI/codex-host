@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  AGENT_ROLES_CAPABILITY,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   HOST_EXTENSIONS_RPC,
@@ -382,6 +383,59 @@ it("negotiates section invalidations on the Web event stream without a legacy cu
   const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
   assert.deepEqual(legacyFrames[1], { type: "hello", version: 1, reset: true, cursor });
   assert.deepEqual(capableFrames[1], { type: "sections-changed", cursor });
+  assert.deepEqual(legacyFrames[2], {
+    type: "changed",
+    cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },
+    threadId: "shared",
+    method: "thread/name/updated",
+  });
+  assert.deepEqual(capableFrames[2], legacyFrames[2]);
+});
+
+it("negotiates role invalidations on the Web event stream without a legacy cursor gap", async (t) => {
+  const host = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/events`;
+  const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
+  const [legacy, capable] = await Promise.all([
+    fetch(url, options),
+    fetch(`${url}?${AGENT_ROLES_CAPABILITY}=1`, options),
+  ]);
+  const cursor = { epoch: host.epoch, sequence: ++host.sequence };
+  for (const listener of host.listeners) listener({ type: "roles-changed", cursor });
+  host.changed("shared", "thread/name/updated");
+
+  async function readThree(response: Response) {
+    assert.equal(response.status, 200);
+    const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let text = "";
+      while (text.split("\n").length <= 3) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        text += next.value;
+      }
+      return text
+        .trim()
+        .split("\n")
+        .map((line) => clientChannelEventSchema.parse(JSON.parse(line)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+  const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
+  assert.deepEqual(legacyFrames[1], { type: "hello", version: 1, reset: true, cursor });
+  assert.deepEqual(capableFrames[1], { type: "roles-changed", cursor });
   assert.deepEqual(legacyFrames[2], {
     type: "changed",
     cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },

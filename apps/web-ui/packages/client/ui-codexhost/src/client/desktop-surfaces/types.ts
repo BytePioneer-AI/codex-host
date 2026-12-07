@@ -58,6 +58,7 @@ export interface DesktopSurfacesAdapter {
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
   listThreads(): Promise<readonly DesktopThreadSummary[]>;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];

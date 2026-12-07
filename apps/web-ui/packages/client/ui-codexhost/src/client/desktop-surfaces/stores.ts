@@ -506,6 +506,10 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
   });
+  const unsubscribeRoles =
+    adapter.subscribeRolesChanged?.(() => {
+      if (!disposed) void refreshRoles().catch(() => undefined);
+    }) ?? (() => {});
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
@@ -553,6 +557,7 @@ export function createDesktopStores(
       unsubShowGroups();
       unsubModalWatch();
       unsubscribeGroups();
+      unsubscribeRoles();
       unsubscribeLocale();
       unsubscribeHarnessCatalog?.();
       unsubscribeHarnessCatalog = null;

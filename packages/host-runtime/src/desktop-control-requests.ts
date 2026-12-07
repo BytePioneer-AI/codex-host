@@ -111,6 +111,7 @@ export interface DesktopControlRequestHost {
   readonly productTelemetry: HostProductTelemetry | undefined;
   roles: RoleStore;
   roleCatalog?: RoleCatalogService;
+  notifyRolesChanged?: () => void;
   handleGroupRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
@@ -143,7 +144,12 @@ export class DesktopControlRequests {
     if (isRoleMethod(request.method)) {
       this.#host.dispatchReply(request, async () => {
         await this.#host.writeJson(
-          await handleRoleRequest(request, this.#host.roles, this.#host.roleCatalog),
+          await handleRoleRequest(
+            request,
+            this.#host.roles,
+            this.#host.roleCatalog,
+            this.#host.notifyRolesChanged,
+          ),
         );
       });
       return true;

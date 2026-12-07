@@ -106,6 +106,82 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.promptCopyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 0.5px solid rgb(15 23 42 / 12%);
+  background: rgb(255 255 255 / 74%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 5%),
+    inset 0 1px 0 rgb(255 255 255 / 88%);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease;
+}
+
+.promptCopyButton:hover {
+  background: rgb(255 255 255 / 96%);
+  border-color: rgb(15 23 42 / 20%);
+  color: var(--dsw-alias-label-primary);
+}
+
+.promptCopyButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+.promptCopyButtonCopied,
+.promptCopyButtonCopied:hover {
+  border-color: color-mix(in srgb, #2e8b57 32%, transparent);
+  background: color-mix(in srgb, #2e8b57 11%, rgb(255 255 255 / 84%));
+  color: #1f6b43;
+}
+
+:global(body[data-ds-dark-theme]) .promptCopyButton {
+  border-color: rgb(255 255 255 / 14%);
+  background: rgb(26 30 42 / 72%);
+  box-shadow:
+    0 1px 4px rgb(0 0 0 / 32%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+  color: rgb(214 220 232);
+}
+
+:global(body[data-ds-dark-theme]) .promptCopyButton:hover {
+  background: rgb(40 45 60 / 88%);
+  border-color: rgb(255 255 255 / 24%);
+  color: #ffffff;
+}
+
+:global(body[data-ds-dark-theme]) .promptCopyButtonCopied,
+:global(body[data-ds-dark-theme]) .promptCopyButtonCopied:hover {
+  border-color: color-mix(in srgb, #5ad695 34%, transparent);
+  background: color-mix(in srgb, #32a86b 18%, rgb(24 30 38 / 82%));
+  color: #8ee8b6;
+}
+
 /* Elevated glossy primary pill CTA with subtle hover sheen */
 .newButton {
   position: relative;
@@ -185,6 +261,17 @@
   .header {
     align-items: flex-start;
     padding-top: calc(58px + var(--dsh-frame-top-clearance, 0px));
+  }
+
+  .headerActions {
+    max-width: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .promptCopyButton,
+  .newButton {
+    min-height: 44px;
   }
 }
 

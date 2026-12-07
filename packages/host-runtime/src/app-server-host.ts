@@ -81,7 +81,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
-import { GROUPS_CHANGED_EVENT, HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import {
+  GROUPS_CHANGED_EVENT,
+  HARNESS_DISPLAY_CHANGED_METHOD,
+  ROLES_CHANGED_EVENT,
+} from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -1172,6 +1176,7 @@ export class AppServerHost {
   #repository: ExternalThreadRepository;
   readonly #roles: RoleStore;
   readonly #roleCatalog: RoleCatalogService;
+  #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
   readonly #unsubscribeGroupTurns: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
@@ -1937,6 +1942,7 @@ export class AppServerHost {
       hostExtensions: this.hostExtensions,
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
+      notifyRolesChanged: () => this.#notifyRolesChanged(),
       handleGroupRequest: async (request) => {
         if (!groupProxy) {
           await this.#writer.json(await handleGroupRoomRequest(request, this.#groups));
@@ -2071,6 +2077,8 @@ export class AppServerHost {
     clearTimeout(this.#sectionReconcileTimer);
     if (!this.#options.hostExtensions) void this.hostExtensions?.close();
     this.#skills?.dispose();
+    this.#unwatchRoles?.();
+    this.#unwatchRoles = undefined;
     this.#options.sharedThreads?.close();
     this.#externalRuntime.close();
     this.#externalRuntime.idleRelease.disable();
@@ -2186,8 +2194,17 @@ export class AppServerHost {
     this.#appliedPreferenceRevision = snapshot.revision;
   }
 
+  #notifyRolesChanged(): void {
+    this.clientEvents.rolesChanged();
+    void this.#writer
+      .json({ method: ROLES_CHANGED_EVENT, params: {} })
+      .catch((error: unknown) => this.#diagnose(error));
+  }
+
   async run(): Promise<number> {
     this.#skills?.start();
+    this.#unwatchRoles?.();
+    this.#unwatchRoles = this.#roles.watch(() => this.#notifyRolesChanged());
     try {
       await this.#repository.initialize();
       await this.#displaySettings
@@ -2225,6 +2242,8 @@ export class AppServerHost {
       this.#releaseExtensionActivity();
       if (!this.#options.hostExtensions) await this.hostExtensions?.close();
       this.#skills?.dispose();
+      this.#unwatchRoles?.();
+      this.#unwatchRoles = undefined;
       this.#pluginLoadAbort.abort();
       await this.#pluginLoading;
       await this.#closeAdapters();
@@ -2270,6 +2289,11 @@ export class AppServerHost {
         void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
         return;
       }
+      if (message.method === ROLES_CHANGED_EVENT) {
+        this.clientEvents.rolesChanged();
+        void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
+        return;
+      }
       if (!this.#shouldForwardSharedOfficialAnnouncement(message)) return;
       void this.#writer.json(message).catch((error: unknown) => this.#diagnose(error));
     });
@@ -2291,6 +2315,8 @@ export class AppServerHost {
       this.#unsubscribeGroupTurns();
       clearTimeout(this.#sectionReconcileTimer);
       this.#skills?.dispose();
+      this.#unwatchRoles?.();
+      this.#unwatchRoles = undefined;
       this.#treeWatch.close();
       this.#releaseExtensionActivity();
       this.#options.sharedThreads?.close();

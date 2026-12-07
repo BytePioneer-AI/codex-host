@@ -83,6 +83,7 @@ interface DesktopSurfacesAdapter {
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
   listThreads(): Promise<
     readonly {
       readonly id: string;
@@ -930,6 +931,30 @@ export function installDesktopSurfacesLifecycle(
   const groupChangeListeners = new Set<(event: { roomId?: string }) => void>();
   let subscribedGroupsClient: RendererModelClient | null = null;
   let unsubscribeGroupsClient: (() => void) | null = null;
+  const roleChangeListeners = new Set<() => void>();
+  let subscribedRolesClient: RendererModelClient | null = null;
+  let unsubscribeRolesClient: (() => void) | null = null;
+
+  const syncRolesClientSubscription = (client = options.getClient()): void => {
+    if (disposed) return;
+    if (
+      (roleChangeListeners.size === 0 && !options.onRolesUpdated) ||
+      !client?.sendDesktopSurfaceRequest
+    ) {
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
+      return;
+    }
+    if (client === subscribedRolesClient) return;
+    unsubscribeRolesClient?.();
+    subscribedRolesClient = client;
+    unsubscribeRolesClient =
+      client.subscribeRolesChanged?.(() => {
+        for (const listener of [...roleChangeListeners]) listener();
+        options.onRolesUpdated?.();
+      }) ?? null;
+  };
 
   const syncGroupsClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
@@ -953,6 +978,7 @@ export function installDesktopSurfacesLifecycle(
   const syncLocalHostClient = (): void => {
     const client = options.getClient();
     syncGroupsClientSubscription(client);
+    syncRolesClientSubscription(client);
     syncHarnessCatalogClient(client);
   };
 
@@ -987,6 +1013,7 @@ export function installDesktopSurfacesLifecycle(
     async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
       const client = options.getClient();
       syncGroupsClientSubscription(client);
+      syncRolesClientSubscription(client);
       if (!client?.sendDesktopSurfaceRequest) {
         throw new Error("Local Host client is unavailable");
       }
@@ -998,6 +1025,14 @@ export function installDesktopSurfacesLifecycle(
       return () => {
         groupChangeListeners.delete(listener);
         syncGroupsClientSubscription();
+      };
+    },
+    subscribeRolesChanged(listener) {
+      roleChangeListeners.add(listener);
+      syncRolesClientSubscription();
+      return () => {
+        roleChangeListeners.delete(listener);
+        syncRolesClientSubscription();
       };
     },
     listThreads,
@@ -1178,6 +1213,7 @@ export function installDesktopSurfacesLifecycle(
       schemeListeners.clear();
       showGroupsListeners.clear();
       groupChangeListeners.clear();
+      roleChangeListeners.clear();
       harnessCatalogListeners.clear();
       harnessCatalogClient = null;
       cachedHarnesses = null;
@@ -1185,6 +1221,9 @@ export function installDesktopSurfacesLifecycle(
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
     },
   };
 }

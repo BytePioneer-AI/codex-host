@@ -34,6 +34,12 @@ export class ClientChannelEvents {
       ...(roomId ? { roomId } : {}),
     });
   }
+  rolesChanged(): void {
+    this.publish({
+      type: "roles-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+    });
+  }
   sectionsChanged(): void {
     this.publish({
       type: "sections-changed",

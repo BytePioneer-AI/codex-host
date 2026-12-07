@@ -20,6 +20,7 @@ import {
   GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
   ROLES_CATALOG_METHOD,
+  ROLES_CHANGED_EVENT,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
   ROLES_LIKE_METHOD,
@@ -427,6 +428,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     readonly cwd?: string | undefined;
   }): Promise<{ readonly threadId: HostThreadId }>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
 }
 
 export function createThreadUsageSubscriptionRelay(): {
@@ -1196,6 +1198,14 @@ export function createRendererModelClient(
         const params = isRecord(notification.params) ? notification.params : {};
         const roomId = typeof params.roomId === "string" ? params.roomId : undefined;
         listener(roomId !== undefined ? { roomId } : {});
+      });
+    },
+    subscribeRolesChanged(listener: () => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      return notifications.addNotificationCallback(ROLES_CHANGED_EVENT, (notification) => {
+        if (!isRecord(notification) || notification.method !== ROLES_CHANGED_EVENT) return;
+        listener();
       });
     },
   });

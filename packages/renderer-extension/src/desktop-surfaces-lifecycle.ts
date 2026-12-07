@@ -102,6 +102,11 @@ interface DesktopSurfacesAdapter {
   onClose?(): void;
 }
 
+interface DesktopSettingsSurfaceHandle {
+  hasOpenOverlay(): boolean;
+  unmount(): void;
+}
+
 interface DesktopSurfacesRuntime {
   mount(
     kind: DesktopSurfaceKind,
@@ -114,6 +119,11 @@ interface DesktopSurfacesRuntime {
     adapter: DesktopSurfacesAdapter,
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
+  mountSettingsSurface?(
+    kind: "extensions",
+    shadowRoot: ShadowRoot,
+    adapter: unknown,
+  ): DesktopSettingsSurfaceHandle;
   resolveRoleAvatarUrl?(avatar: string): string;
 }
 

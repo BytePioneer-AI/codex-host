@@ -82,6 +82,7 @@ export interface RemoteGroupPeer {
   readonly state: string;
   readonly color?: string | undefined;
   readonly online: boolean;
+  readonly attachments?: boolean | undefined;
   readonly filePreview?: boolean | undefined;
   readonly memberSidebarVisibility?: boolean | undefined;
   readonly sharedMemory?: boolean | undefined;
@@ -141,6 +142,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       displayName: peer.displayName,
       state: peer.state,
       ...(peer.color !== undefined ? { color: peer.color } : {}),
+      ...(peer.attachments === true ? { attachments: true } : {}),
       ...(peer.filePreview === true ? { filePreview: true } : {}),
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),

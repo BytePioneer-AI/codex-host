@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { groupAttachmentSchema } from "./group-chat.js";
 
 export const REMOTE_PEER_HOST_ID_PREFIX = "remote-peer:";
 export const REMOTE_PEER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
@@ -375,6 +376,8 @@ export type RemotePeerManifestProject = z.infer<typeof remotePeerManifestProject
 export const remotePeerCapabilitiesSchema = z.object({
   /** /api/peer/v1/uploads, /api/peer/v1/prompt, and /api/peer/v1/file are all available. */
   attachments: z.literal(1).optional(),
+  /** /api/peer/v1/group-attachments/upload|image|download are available for remote Group Chat. */
+  groupAttachments: z.literal(1).optional(),
   /** /api/peer/v1/workspace-files/rpc and /api/peer/v1/workspace-files/download are available. */
   workspaceFiles: z.literal(1).optional(),
   /** Peer supports officeToPdf/render over /api/peer/v1/workspace-files/rpc. */
@@ -482,6 +485,15 @@ export const remotePeerUploadResultSchema = z.union([
   remotePeerErrorEnvelopeSchema,
 ]);
 export type RemotePeerUploadResult = z.infer<typeof remotePeerUploadResultSchema>;
+
+export const remotePeerGroupUploadResultSchema = z.union([
+  z.object({
+    ok: z.literal(true),
+    value: groupAttachmentSchema,
+  }),
+  remotePeerErrorEnvelopeSchema,
+]);
+export type RemotePeerGroupUploadResult = z.infer<typeof remotePeerGroupUploadResultSchema>;
 
 export const remotePeerPromptResultSchema = z.union([
   z.object({

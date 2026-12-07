@@ -1,7 +1,7 @@
 /** Web-owned opaque file bytes and disposable, Session-scoped upload receipts. */
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { mkdir, open, realpath, lstat, link, rm } from "node:fs/promises";
+import { mkdir, open, realpath, lstat, link, rm, type FileHandle } from "node:fs/promises";
 import { mkdirSync, realpathSync, lstatSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { DataDir } from "./store.ts";
@@ -248,6 +248,58 @@ export class WebFiles {
       expiresAt: Date.now() + 60 * 60 * 1000,
     });
     return { kind: "file", receiptId, file };
+  }
+  /** Open an owned `web-file:<sha256>/<encodedName>` object read-only without following symlinks. */
+  async openByAttachmentId(attachmentId: string): Promise<
+    | {
+        readonly handle: FileHandle;
+        readonly name: string;
+        readonly bytes: number;
+      }
+    | undefined
+  > {
+    if (!attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX)) return undefined;
+    const rest = attachmentId.slice(WEB_FILE_ATTACHMENT_PREFIX.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return undefined;
+    const hash = rest.slice(0, slash);
+    if (!/^[a-f0-9]{64}$/u.test(hash)) return undefined;
+    let name: string;
+    try {
+      name = decodeURIComponent(rest.slice(slash + 1));
+    } catch {
+      return undefined;
+    }
+    if (!name || safeName(name) !== name) return undefined;
+    const folder = join(this.directory, hash);
+    const filePath = join(folder, name);
+    let handle: FileHandle | undefined;
+    let keepOpen = false;
+    try {
+      const [folderStat, folderReal] = await Promise.all([lstat(folder), realpath(folder)]);
+      if (folderStat.isSymbolicLink() || folderReal !== folder) return undefined;
+      const [preStat, fileReal] = await Promise.all([lstat(filePath), realpath(filePath)]);
+      if (preStat.isSymbolicLink() || !preStat.isFile() || fileReal !== filePath) return undefined;
+      handle = await open(
+        filePath,
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+      );
+      const opened = await handle.stat();
+      if (
+        !opened.isFile() ||
+        opened.dev !== preStat.dev ||
+        opened.ino !== preStat.ino ||
+        !Number.isSafeInteger(opened.size)
+      ) {
+        return undefined;
+      }
+      keepOpen = true;
+      return { handle, name, bytes: opened.size };
+    } catch {
+      return undefined;
+    } finally {
+      if (!keepOpen) await handle?.close();
+    }
   }
   /** Only Web-owned paths receive byte metadata; ordinary native files remain references. */
   reference(path: string): WebFileRef | undefined {

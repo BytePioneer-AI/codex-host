@@ -280,6 +280,8 @@ export const en = {
   "composer.attachmentLimit": "Up to {max} attachments per message",
   "composer.uploadFailed":
     "Couldn’t upload {name} ({message}). Remove the file, then send or attach it again.",
+  "composer.remoteAttachmentsUnsupported":
+    "Remote host does not support Group Chat file uploads yet. Update the remote host.",
   "timeline.attachmentImage": "[Image]",
   "timeline.attachmentFile": "[File]",
   "timeline.nameSeparator": ", ",
@@ -412,6 +414,7 @@ export const en = {
   "markdown.codeBlock.collapse": "Collapse",
   "markdown.linkMenu.previewImage": "Preview image",
   "markdown.linkMenu.openInCodexhost": "Open in CodexHost",
+  "markdown.linkMenu.download": "Download",
   "markdown.linkMenu.copyLink": "Copy link",
   "markdown.linkMenu.copyPath": "Copy path",
   "markdown.linkMenu.copied": "Copied",
@@ -695,6 +698,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.attachmentLimit": "单条消息最多添加 {max} 个附件",
   "composer.uploadFailed":
     "未能上传「{name}」（{message}）。请移除该文件后发送，或重新添加后再试。",
+  "composer.remoteAttachmentsUnsupported": "远程主机暂不支持群聊文件上传，请更新远程主机后再试。",
   "timeline.attachmentImage": "[图片]",
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",
@@ -826,6 +830,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.codeBlock.collapse": "收起",
   "markdown.linkMenu.previewImage": "预览图片",
   "markdown.linkMenu.openInCodexhost": "在 CodexHost 中打开",
+  "markdown.linkMenu.download": "下载",
   "markdown.linkMenu.copyLink": "复制链接",
   "markdown.linkMenu.copyPath": "复制路径",
   "markdown.linkMenu.copied": "已复制",

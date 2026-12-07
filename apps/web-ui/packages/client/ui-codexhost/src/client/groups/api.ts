@@ -228,8 +228,31 @@ async function prepareImageForUpload(
   }
 }
 
-export function groupAttachmentImageUrl(attachmentId: string): string {
-  return `api/codexhost/groups/image?id=${encodeURIComponent(attachmentId)}`;
+export function isDirectGroupAttachmentId(attachmentId: string): boolean {
+  return attachmentId.startsWith("web-file:") || attachmentId.startsWith("web-image:");
+}
+
+export function canUploadGroupAttachments(room: {
+  readonly remote?: { readonly attachments?: boolean } | undefined;
+}): boolean {
+  if (!isGroupAttachmentsEnabled()) return false;
+  return room.remote === undefined || room.remote.attachments === true;
+}
+
+export function groupAttachmentImageUrl(attachmentId: string, roomId?: string): string {
+  const params = new URLSearchParams({ id: attachmentId });
+  if (roomId !== undefined) params.set("roomId", roomId);
+  return `api/codexhost/groups/image?${params.toString()}`;
+}
+
+export function groupAttachmentDownloadUrl(
+  attachmentId: string,
+  options?: { readonly roomId?: string; readonly name?: string },
+): string {
+  const params = new URLSearchParams({ id: attachmentId });
+  if (options?.roomId !== undefined) params.set("roomId", options.roomId);
+  if (options?.name !== undefined) params.set("name", options.name);
+  return `api/codexhost/groups/download?${params.toString()}`;
 }
 
 export function formatAttachmentBytes(bytes: number): string {

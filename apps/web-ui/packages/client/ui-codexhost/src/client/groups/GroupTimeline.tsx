@@ -23,6 +23,12 @@ import {
   writeClipboard,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  groupAttachmentDownloadUrl,
+  groupAttachmentImageUrl,
+  isDirectGroupAttachmentId,
+  isGroupAttachmentsEnabled,
+} from "./api.ts";
+import {
   GroupAvatarStack,
   PLAIN_HARNESS_ACCENT,
   resolveMemberAccent,
@@ -408,6 +414,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   );
   const collapseCodeLabel = t("markdown.codeBlock.collapse");
   const isRemoteRoom = room.remote !== undefined;
+  const remoteAttachments = room.remote?.attachments === true;
   const remoteFilePreview = room.remote?.filePreview === true;
   const canOpenFiles = !isRemoteRoom || remoteFilePreview;
   const effectiveHideLocalFileActions = hideLocalFileActions || isRemoteRoom;
@@ -563,7 +570,34 @@ export const GroupTimeline = memo(function GroupTimeline({
   );
   const openAttachmentContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLElement>, item: GroupAttachment) => {
-      if (isRemoteRoom) return;
+      const downloadUrl =
+        isGroupAttachmentsEnabled() &&
+        isDirectGroupAttachmentId(item.attachmentId) &&
+        (!isRemoteRoom || remoteAttachments)
+          ? groupAttachmentDownloadUrl(item.attachmentId, {
+              ...(isRemoteRoom ? { roomId: room.roomId } : {}),
+              name: item.name,
+            })
+          : undefined;
+      const previewImageUrl =
+        item.kind === "image" &&
+        isGroupAttachmentsEnabled() &&
+        item.attachmentId.startsWith("web-image:") &&
+        (!isRemoteRoom || remoteAttachments)
+          ? groupAttachmentImageUrl(item.attachmentId, isRemoteRoom ? room.roomId : undefined)
+          : undefined;
+      const canOpenAttachment =
+        canOpenFiles &&
+        isSafeGroupFilePath(item.path) &&
+        (!isRemoteRoom || remoteProxySessionId !== undefined);
+      if (
+        isRemoteRoom &&
+        !canOpenAttachment &&
+        downloadUrl === undefined &&
+        previewImageUrl === undefined
+      ) {
+        return;
+      }
       event.preventDefault();
       setLinkMenu({
         target: {
@@ -575,9 +609,19 @@ export const GroupTimeline = memo(function GroupTimeline({
         },
         threadId: defaultMemberThreadId,
         cwd: room.defaultCwd,
+        ...(previewImageUrl !== undefined ? { previewImageUrl } : {}),
+        ...(downloadUrl !== undefined ? { downloadUrl, downloadName: item.name } : {}),
       });
     },
-    [isRemoteRoom, defaultMemberThreadId, room.defaultCwd],
+    [
+      isRemoteRoom,
+      remoteAttachments,
+      canOpenFiles,
+      remoteProxySessionId,
+      room.roomId,
+      defaultMemberThreadId,
+      room.defaultCwd,
+    ],
   );
   const handleImageLoad = useCallback(() => {
     const el = scrollRef.current;
@@ -1509,6 +1553,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                   replyToExcerpt={replyToExcerpt}
                   defaultCwd={room.defaultCwd}
                   isRemoteRoom={isRemoteRoom}
+                  remoteAttachments={remoteAttachments}
                   remoteFilePreview={remoteFilePreview}
                   remoteProxySessionId={remoteProxySessionId}
                   canOpenFiles={canOpenFiles}

@@ -130,6 +130,7 @@ export interface RendererModelPickerControl {
 
 interface PickerRenderCache {
   modelButtonLabel?: HTMLSpanElement | undefined;
+  thinkingHeading?: HTMLElement | undefined;
   modelsRef?: HarnessModelCatalog["models"] | undefined;
   modelsSignature?: string | undefined;
   catalogSignature?: string | undefined;
@@ -875,23 +876,22 @@ export function mountRendererModelPicker(
   return control;
 }
 
-function rebuildOptions(
-  control: RendererModelPickerControl,
-  view: RendererModelControlView,
-  locale: RendererSettingsLocale,
-): void {
+function rebuildOptions(control: RendererModelPickerControl, view: RendererModelControlView): void {
   const presentation = rendererModelPickerPresentation(view);
+  const cache = getPickerCache(control);
   const focused = document.activeElement;
   const submenuHadFocus = control.modelMenu.contains(focused);
   for (const option of control.options.values()) option.row.remove();
   control.options.clear();
   control.thinkingOptions.clear();
   control.menu.replaceChildren();
+  cache.thinkingHeading = undefined;
   control.searchInput.hidden = (view.catalog?.models.length ?? 0) <= 4;
   if (control.searchInput.hidden) control.searchInput.value = "";
 
   if (presentation.showThinkingSection) {
-    control.menu.append(createHeading(rendererHarnessMessages(locale).thinkingMenuTitle));
+    cache.thinkingHeading = createHeading("");
+    control.menu.append(cache.thinkingHeading);
     for (const option of presentation.thinkingOptions) {
       const button = document.createElement("button");
       button.type = "button";
@@ -917,7 +917,6 @@ function rebuildOptions(
   modelText.textContent = presentation.modelLabel;
   modelText.className = "min-w-0 flex-1 truncate";
   modelText.title = presentation.modelLabel;
-  const cache = getPickerCache(control);
   cache.modelButtonLabel = modelText;
   const modelChevron = document.createElement("span");
   modelChevron.textContent = "\u203a";
@@ -1064,7 +1063,6 @@ export function renderRendererModelPicker(
     cache.modelsSignature = models ? JSON.stringify(models) : "";
   }
   const thinkingSignature = JSON.stringify({
-    locale,
     thinkingOptions: presentation.thinkingOptions,
     showThinkingSection: presentation.showThinkingSection,
   });
@@ -1079,13 +1077,16 @@ export function renderRendererModelPicker(
     view.catalog === undefined &&
     control.options.size > 0;
   if (cache.catalogSignature !== catalogSignature && !keepOpenMenu && !keepExistingOptions) {
-    rebuildOptions(control, view, locale);
+    rebuildOptions(control, view);
     cache.catalogSignature = catalogSignature;
   } else if (cache.modelButtonLabel) {
     syncRendererLabelText(cache.modelButtonLabel, presentation.modelLabel);
     if (cache.modelButtonLabel.title !== presentation.modelLabel) {
       cache.modelButtonLabel.title = presentation.modelLabel;
     }
+  }
+  if (cache.thinkingHeading) {
+    syncRendererLabelText(cache.thinkingHeading, messages.thinkingMenuTitle);
   }
 
   syncRendererLabelText(control.label, presentation.modelLabel);

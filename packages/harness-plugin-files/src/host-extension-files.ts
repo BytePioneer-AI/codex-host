@@ -161,7 +161,11 @@ export async function updateHostExtensionConfiguration(dataDir: string, change: 
 
 export async function discoverHostExtensions(
   dataDir: string,
-  options: { readonly includeScreenshots?: boolean | undefined } = {},
+  options: {
+    readonly includeScreenshots?: boolean | undefined;
+    /** Metadata-only callers skip image reads; images must still be indexed. */
+    readonly includeIcon?: boolean | undefined;
+  } = {},
 ): Promise<{
   configuration: HostExtensionConfiguration;
   installations: HostExtensionDiskInstallation[];
@@ -192,9 +196,13 @@ export async function discoverHostExtensions(
       hostExtensionIdSchema.parse(id);
       const resolved = await currentAt(root, id);
       if (!resolved) continue;
-      const { installation, read } = resolved;
+      const { installation, read, index } = resolved;
       const metadata = hostExtensionInstallationMetadata(installation);
-      const { icon, screenshots } = await validateHostPackageEntries(metadata.manifest, read);
+      const { icon, screenshots } = await validateHostPackageEntries(metadata.manifest, read, {
+        includeScreenshots,
+        includeIcon: options.includeIcon,
+        hasEntry: (resource) => index.has(resource),
+      });
       const toDataUrl = ({ mime, bytes }: { mime: string | undefined; bytes: Buffer }) =>
         `data:${mime};base64,${bytes.toString("base64")}`;
       let screenshotDataUrls: string[] | undefined;

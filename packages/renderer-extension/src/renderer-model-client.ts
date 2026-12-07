@@ -827,25 +827,49 @@ export function createRendererModelClient(
         throw new Error("Renderer Usage notification callback is unavailable");
       }
       let disposed = false;
-      const generations = new Map<ThreadUsageInspectionParams["threadId"], number>();
+      const states = new Map<
+        ThreadUsageInspectionParams["threadId"],
+        { inFlight: boolean; pending: boolean }
+      >();
+      const drain = (threadId: ThreadUsageInspectionParams["threadId"]): void => {
+        if (disposed) return;
+        const state = states.get(threadId);
+        if (!state || state.inFlight || !state.pending) return;
+        state.inFlight = true;
+        state.pending = false;
+        void inspectThreadUsage({ threadId })
+          .then((update) => {
+            if (!disposed && states.get(threadId) === state) listener(update);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (disposed || states.get(threadId) !== state) return;
+            state.inFlight = false;
+            if (state.pending) {
+              drain(threadId);
+            } else {
+              states.delete(threadId);
+            }
+          });
+      };
       const removeNotificationCallback = notifications.addNotificationCallback(
         THREAD_USAGE_REFRESH_METHODS,
         (notification) => {
           const threadId = notifiedThreadId(notification);
           if (!threadId) return;
-          const generation = (generations.get(threadId) ?? 0) + 1;
-          generations.set(threadId, generation);
-          void inspectThreadUsage({ threadId })
-            .then((update) => {
-              if (!disposed && generations.get(threadId) === generation) listener(update);
-            })
-            .catch(() => undefined);
+          let state = states.get(threadId);
+          if (!state) {
+            state = { inFlight: false, pending: false };
+            states.set(threadId, state);
+          }
+          state.pending = true;
+          drain(threadId);
         },
       );
       return () => {
         if (disposed) return;
         disposed = true;
-        generations.clear();
+        states.clear();
         removeNotificationCallback();
       };
     },

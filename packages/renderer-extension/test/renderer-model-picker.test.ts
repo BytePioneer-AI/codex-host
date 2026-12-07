@@ -571,4 +571,54 @@ describe("Renderer Model selection rejection notice", () => {
       ).right,
     ).toBe(8);
   });
+
+  it("reuses model row DOM across selection changes and transient same-harness loading", () => {
+    const secondModel = harnessModelRefSchema.parse({ id: "pi-model-v2.synthetic" });
+    const base = catalog(["high"]);
+    const multiCatalog = harnessModelCatalogSchema.parse({
+      ...base,
+      models: [
+        ...base.models,
+        {
+          ref: secondModel,
+          label: "provider / model-2",
+          supportedThinkingOptionIds: ["high"],
+        },
+      ],
+    });
+    const control = mountRendererModelPicker("reuse-dom", vi.fn(), vi.fn());
+    try {
+      renderRendererModelPicker(
+        control,
+        { status: "ready", catalog: multiCatalog, selected: model },
+        true,
+        "pi",
+      );
+      const firstRowBefore = control.options.get(model.id)?.row;
+      const secondRowBefore = control.options.get(secondModel.id)?.row;
+      expect(firstRowBefore).toBeDefined();
+      expect(secondRowBefore).toBeDefined();
+
+      // Selecting another model from the same catalog must update labels and checks in-place.
+      renderRendererModelPicker(
+        control,
+        { status: "ready", catalog: multiCatalog, selected: secondModel },
+        true,
+        "pi",
+      );
+      expect(control.options.get(model.id)?.row).toBe(firstRowBefore);
+      expect(control.options.get(secondModel.id)?.row).toBe(secondRowBefore);
+      expect(control.modelButton.textContent).toContain("provider / model-2");
+      expect(control.options.get(secondModel.id)?.button.getAttribute("aria-checked")).toBe("true");
+      expect(control.options.get(model.id)?.button.getAttribute("aria-checked")).toBe("false");
+
+      // Transient loading state on the same harness keeps existing rows instead of tearing down.
+      renderRendererModelPicker(control, { status: "loading" }, true, "pi");
+      expect(control.trigger.disabled).toBe(true);
+      expect(control.options.get(model.id)?.row).toBe(firstRowBefore);
+      expect(control.options.get(secondModel.id)?.row).toBe(secondRowBefore);
+    } finally {
+      control.dispose();
+    }
+  });
 });

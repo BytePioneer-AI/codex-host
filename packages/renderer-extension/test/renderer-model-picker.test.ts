@@ -230,22 +230,22 @@ describe("Renderer combined Model and Thinking picker presentation", () => {
     ).toEqual({ left: 620, width: 280, maxHeight: 360, bottom: 88 });
   });
 
-  it("keeps the model submenu top-aligned with the main menu while flipping left", () => {
+  it("keeps the model submenu bottom-aligned with a short main menu while flipping left", () => {
     expect(
       rendererModelPickerModelMenuPlacement(
-        { left: 700, right: 1120, top: 100 },
+        { left: 700, right: 1120, top: 660, bottom: 812 },
         { width: 1200, height: 900 },
       ),
-    ).toEqual({ left: 416, top: 100, width: 280, maxHeight: 360 });
+    ).toEqual({ left: 416, bottom: 88, width: 280, maxHeight: 360 });
   });
 
   it("keeps the model submenu on the right when there is enough space", () => {
     expect(
       rendererModelPickerModelMenuPlacement(
-        { left: 100, right: 280, top: 100 },
+        { left: 100, right: 280, top: 660, bottom: 812 },
         { width: 1200, height: 900 },
       ),
-    ).toEqual({ left: 284, top: 100, width: 280, maxHeight: 360 });
+    ).toEqual({ left: 284, bottom: 88, width: 280, maxHeight: 360 });
   });
 
   it("does not rewrite an unchanged Thinking label", () => {

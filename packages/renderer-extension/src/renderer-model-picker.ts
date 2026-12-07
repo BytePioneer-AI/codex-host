@@ -579,7 +579,7 @@ export function mountRendererModelPicker(
   searchInput.className = SEARCH_INPUT_CLASSES;
   const header = document.createElement("div");
   header.style.position = "sticky";
-  header.style.top = "0";
+  header.style.top = "-4px";
   header.style.zIndex = "2";
   header.style.margin = "-4px";
   header.style.padding = "4px";
@@ -875,7 +875,11 @@ export function mountRendererModelPicker(
   return control;
 }
 
-function rebuildOptions(control: RendererModelPickerControl, view: RendererModelControlView): void {
+function rebuildOptions(
+  control: RendererModelPickerControl,
+  view: RendererModelControlView,
+  locale: RendererSettingsLocale,
+): void {
   const presentation = rendererModelPickerPresentation(view);
   const focused = document.activeElement;
   const submenuHadFocus = control.modelMenu.contains(focused);
@@ -887,7 +891,7 @@ function rebuildOptions(control: RendererModelPickerControl, view: RendererModel
   if (control.searchInput.hidden) control.searchInput.value = "";
 
   if (presentation.showThinkingSection) {
-    control.menu.append(createHeading("Thinking"));
+    control.menu.append(createHeading(rendererHarnessMessages(locale).thinkingMenuTitle));
     for (const option of presentation.thinkingOptions) {
       const button = document.createElement("button");
       button.type = "button";
@@ -1060,6 +1064,7 @@ export function renderRendererModelPicker(
     cache.modelsSignature = models ? JSON.stringify(models) : "";
   }
   const thinkingSignature = JSON.stringify({
+    locale,
     thinkingOptions: presentation.thinkingOptions,
     showThinkingSection: presentation.showThinkingSection,
   });
@@ -1074,7 +1079,7 @@ export function renderRendererModelPicker(
     view.catalog === undefined &&
     control.options.size > 0;
   if (cache.catalogSignature !== catalogSignature && !keepOpenMenu && !keepExistingOptions) {
-    rebuildOptions(control, view);
+    rebuildOptions(control, view, locale);
     cache.catalogSignature = catalogSignature;
   } else if (cache.modelButtonLabel) {
     syncRendererLabelText(cache.modelButtonLabel, presentation.modelLabel);

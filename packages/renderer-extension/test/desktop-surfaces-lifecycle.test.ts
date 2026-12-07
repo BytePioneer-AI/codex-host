@@ -405,6 +405,29 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(rolesHost?.style.top).toBe("46px");
     expect(rolesHost?.style.width).toBe("1122px");
     expect(rolesHost?.style.height).toBe("903px");
+    expect(Number(rolesHost?.style.zIndex)).toBeLessThan(60);
+
+    const roleButton = rolesTrigger!.querySelector("button")!;
+    roleButton.getBoundingClientRect = () => rect(8, 20, 36, 36);
+    const nativeMatches = roleButton.matches.bind(roleButton);
+    let focusVisible = false;
+    vi.spyOn(roleButton, "matches").mockImplementation((selector) =>
+      selector === ":focus-visible" ? focusVisible : nativeMatches(selector),
+    );
+    roleButton.focus();
+    expect(roleButton.hasAttribute("aria-describedby")).toBe(false);
+    roleButton.blur();
+
+    focusVisible = true;
+    roleButton.focus();
+    const tooltipId = roleButton.getAttribute("aria-describedby");
+    expect(tooltipId).toBeTruthy();
+    const tooltip = document.getElementById(tooltipId!);
+    expect(tooltip?.getAttribute("role")).toBe("tooltip");
+    expect(tooltip?.textContent).toBe("角色");
+    expect(tooltip?.hidden).toBe(false);
+    roleButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(tooltip?.hidden).toBe(true);
 
     // Clicking a native Thread row in the visible sidebar dismisses the Main-pane overlay immediately.
     nativeThread.click();
@@ -415,6 +438,16 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     capturedAdapter!.onOpenGroup?.("room-7");
     expect(lifecycle.activeKind).toBe("groups");
     expect(sidebarSetActiveSpy).toHaveBeenLastCalledWith(true);
+    const groupHost = document.querySelector<HTMLElement>(
+      `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+    );
+    expect(Number(groupHost?.style.zIndex)).toBeLessThan(60);
+
+    lifecycle.open("group-modal");
+    const modalHost = document.querySelector<HTMLElement>(
+      `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="group-modal"]`,
+    );
+    expect(Number(modalHost?.style.zIndex)).toBeGreaterThan(60);
 
     // Starting a Role thread calls client.startRoleThread, closes the surface, and opens the new Thread.
     await lifecycle.startRoleThread("reviewer");

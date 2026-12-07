@@ -45,6 +45,7 @@ import {
   type HOST_EXTENSIONS_RPC as RPC,
 } from "@codexhost/shared-contracts";
 import { errorMessage } from "./desktop-rpc.js";
+import { HostExtensionLikesStore } from "./host-extension-likes.js";
 import { safeHostExtensionErrorMessage } from "./host-extension-requests.js";
 
 export interface DefaultDesktopCatalogExtension {
@@ -173,6 +174,7 @@ export class HostExtensionManager {
   readonly #defaultSeedIds = new Set<string>(
     DEFAULT_DESKTOP_CATALOG_EXTENSIONS.map(({ id }) => id),
   );
+  readonly #likes: HostExtensionLikesStore;
   #userRecovered = false;
   #defaultSeedTask: Promise<void> | undefined;
   #queue = Promise.resolve();
@@ -194,7 +196,12 @@ export class HostExtensionManager {
       readThreadTree?(): Promise<ThreadTreeSnapshot>;
       desktopShell?: string | undefined;
     } = {},
-  ) {}
+  ) {
+    this.#likes = new HostExtensionLikesStore({
+      dataDir,
+      diagnose,
+    });
+  }
 
   diagnoseOperationError(method: string, error: unknown): void {
     this.diagnose(`Host extension ${method} failed: ${formatDiagnosticError(error)}`);
@@ -379,14 +386,24 @@ export class HostExtensionManager {
     });
   }
 
-  catalog(input: HostExtensionsRpcParams<typeof RPC.catalog>) {
+  async catalog(
+    input: HostExtensionsRpcParams<typeof RPC.catalog>,
+  ): Promise<HostExtensionsRpcResult<typeof RPC.catalog>> {
     const forceRefresh = input.forceRefresh ?? false;
-    return fetchHostExtensionCatalog({
+    const result = await fetchHostExtensionCatalog({
       dataDir: this.dataDir,
       forceRefresh,
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
     });
+    return this.#likes.attachToCatalog(result);
+  }
+
+  like(
+    input: HostExtensionsRpcParams<typeof RPC.like>,
+  ): Promise<HostExtensionsRpcResult<typeof RPC.like>> {
+    this.#assertOpen();
+    return this.#likes.likeExtension(input.id);
   }
 
   async catalogIcon(

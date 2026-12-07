@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 import { parse, stringify } from "yaml";
+import { ZodError } from "zod";
 import {
   agentRoleSchema,
   harnessIdSchema,
@@ -403,6 +405,39 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+function isRoleMarkdownFileName(name: string): boolean {
+  return !name.startsWith(".") && name.endsWith(".md");
+}
+
+function formatRoleValidationError(error: unknown): string {
+  if (error instanceof ZodError) {
+    return error.issues
+      .map((issue) =>
+        issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message,
+      )
+      .join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export interface RoleFileEntry {
+  readonly role: AgentRole;
+  readonly fileName: string;
+  readonly filePath: string;
+}
+
+export interface InvalidRoleFileEntry {
+  readonly fileName: string;
+  readonly filePath: string;
+  readonly error: string;
+}
+
+export interface RoleDirectoryInspection {
+  readonly directory: string;
+  readonly roles: readonly RoleFileEntry[];
+  readonly invalid: readonly InvalidRoleFileEntry[];
+}
+
 async function exists(file: string): Promise<boolean> {
   return stat(file).then(
     () => true,
@@ -436,6 +471,10 @@ export class RoleStore {
     } = {},
   ) {
     this.#directory = join(options.codexhostHome ?? codexhostDataDirectory(process.env), "roles");
+  }
+
+  get directory(): string {
+    return this.#directory;
   }
 
   #path(slug: string): string {
@@ -478,34 +517,192 @@ export class RoleStore {
     });
   }
 
+  async #parseFile(file: string, slug: string): Promise<AgentRole> {
+    const handle = await open(file, "r");
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) throw new Error("Not a regular Role file");
+      const text = await handle.readFile("utf8");
+      // Consume only the frontmatter and one optional separator blank line.
+      const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/u.exec(text);
+      if (!header) throw new Error("Missing YAML frontmatter");
+      const metadata: unknown = parse(header[1] ?? "");
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        throw new Error("Role frontmatter must be a YAML mapping");
+      }
+      return agentRoleSchema.parse({
+        updatedAt: info.mtime.toISOString(),
+        ...metadata,
+        slug,
+        instructions: text.slice(header[0].length),
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
   async #read(slug: string): Promise<AgentRole | null> {
     const file = this.#path(slug);
     try {
-      const handle = await open(file, "r");
-      try {
-        const info = await handle.stat();
-        if (!info.isFile()) throw new Error("Not a regular Role file");
-        const text = await handle.readFile("utf8");
-        // Consume only the frontmatter and one optional separator blank line.
-        const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)(?:\r?\n)?/u.exec(text);
-        if (!header) throw new Error("Missing YAML frontmatter");
-        const metadata: unknown = parse(header[1] ?? "");
-        if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-          throw new Error("Role frontmatter must be a YAML mapping");
-        }
-        return agentRoleSchema.parse({
-          updatedAt: info.mtime.toISOString(),
-          ...metadata,
-          slug,
-          instructions: text.slice(header[0].length),
-        });
-      } finally {
-        await handle.close();
-      }
+      return await this.#parseFile(file, slug);
     } catch (error) {
       if (!missing(error)) this.options.diagnose?.(`${file}: ${String(error)}`);
       return null;
     }
+  }
+
+  async inspectDirectory(): Promise<RoleDirectoryInspection> {
+    let entries;
+    try {
+      entries = await readdir(this.#directory, { withFileTypes: true });
+    } catch (error) {
+      if (missing(error)) return { directory: this.#directory, roles: [], invalid: [] };
+      throw error;
+    }
+    const roles: RoleFileEntry[] = [];
+    const invalid: InvalidRoleFileEntry[] = [];
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isFile() || !isRoleMarkdownFileName(entry.name)) continue;
+      const filePath = join(this.#directory, entry.name);
+      const parsedSlug = roleSlugSchema.safeParse(entry.name.slice(0, -3));
+      if (!parsedSlug.success) {
+        invalid.push({
+          fileName: entry.name,
+          filePath,
+          error:
+            "Invalid Role slug (filename must be <slug>.md matching /^[a-z0-9][a-z0-9-]{0,63}$/)",
+        });
+        continue;
+      }
+      try {
+        const role = await this.#parseFile(filePath, parsedSlug.data);
+        roles.push({ role, fileName: entry.name, filePath });
+      } catch (error) {
+        if (!missing(error)) {
+          invalid.push({
+            fileName: entry.name,
+            filePath,
+            error: formatRoleValidationError(error),
+          });
+        }
+      }
+    }
+    return { directory: this.#directory, roles, invalid };
+  }
+
+  async checkTarget(target: string, cwd = process.cwd()): Promise<RoleDirectoryInspection> {
+    const isPathLike = target.includes("/") || target.includes("\\") || target.startsWith(".");
+    let filePath: string;
+    if (isPathLike) {
+      filePath = resolve(cwd, target);
+    } else if (target.endsWith(".md")) {
+      const localPath = resolve(cwd, target);
+      filePath = (await exists(localPath)) ? localPath : join(this.#directory, target);
+    } else {
+      const parsedSlug = roleSlugSchema.safeParse(target);
+      if (!parsedSlug.success) {
+        const fileName = `${target}.md`;
+        return {
+          directory: this.#directory,
+          roles: [],
+          invalid: [
+            {
+              fileName,
+              filePath: join(this.#directory, fileName),
+              error: "Invalid Role slug (must match /^[a-z0-9][a-z0-9-]{0,63}$/)",
+            },
+          ],
+        };
+      }
+      filePath = this.#path(parsedSlug.data);
+    }
+    const fileName = basename(filePath);
+    if (!isRoleMarkdownFileName(fileName)) {
+      return {
+        directory: this.#directory,
+        roles: [],
+        invalid: [
+          {
+            fileName,
+            filePath,
+            error: "Role file must be a non-hidden .md file",
+          },
+        ],
+      };
+    }
+    const parsedSlug = roleSlugSchema.safeParse(fileName.slice(0, -3));
+    if (!parsedSlug.success) {
+      return {
+        directory: this.#directory,
+        roles: [],
+        invalid: [
+          {
+            fileName,
+            filePath,
+            error:
+              "Invalid Role slug (filename must be <slug>.md matching /^[a-z0-9][a-z0-9-]{0,63}$/)",
+          },
+        ],
+      };
+    }
+    try {
+      const role = await this.#parseFile(filePath, parsedSlug.data);
+      return {
+        directory: this.#directory,
+        roles: [{ role, fileName, filePath }],
+        invalid: [],
+      };
+    } catch (error) {
+      return {
+        directory: this.#directory,
+        roles: [],
+        invalid: [
+          {
+            fileName,
+            filePath,
+            error: missing(error) ? "Role file not found" : formatRoleValidationError(error),
+          },
+        ],
+      };
+    }
+  }
+
+  watch(onChange: () => void, options?: { debounceMs?: number }): () => void {
+    const debounceMs = options?.debounceMs ?? 120;
+    let watcher: FSWatcher | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    const dispose = () => {
+      if (closed) return;
+      closed = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      watcher?.close();
+      watcher = undefined;
+    };
+    try {
+      mkdirSync(this.#directory, { recursive: true, mode: 0o700 });
+      watcher = watch(this.#directory, { persistent: false }, (_eventType, rawName) => {
+        if (closed) return;
+        if (rawName != null && !isRoleMarkdownFileName(String(rawName))) return;
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!closed) onChange();
+        }, debounceMs);
+        timer.unref?.();
+      });
+      watcher.on("error", (error) => {
+        this.options.diagnose?.(`${this.#directory}: ${String(error)}`);
+        dispose();
+      });
+    } catch (error) {
+      this.options.diagnose?.(`${this.#directory}: ${String(error)}`);
+      dispose();
+    }
+    return dispose;
   }
 
   async #write({ slug, instructions, ...metadata }: AgentRole): Promise<void> {
@@ -521,7 +718,7 @@ export class RoleStore {
     for (const entry of (await readdir(this.#directory, { withFileTypes: true })).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
-      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+      if (!entry.isFile() || !isRoleMarkdownFileName(entry.name)) continue;
       const slug = roleSlugSchema.safeParse(entry.name.slice(0, -3));
       if (!slug.success) {
         this.options.diagnose?.(`${entry.name}: Invalid Role slug`);

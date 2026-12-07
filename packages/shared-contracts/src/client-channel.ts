@@ -55,6 +55,7 @@ export const CLIENT_REQUEST_LIMIT_BYTES = 128 * 1024 * 1024;
 export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
+export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
 export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
@@ -322,6 +323,7 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     roomId: z.string().optional(),
   }),
+  z.object({ type: z.literal("roles-changed"), cursor: clientChannelCursorSchema }),
   z.object({
     type: z.literal("group-turn-notification"),
     cursor: clientChannelCursorSchema,

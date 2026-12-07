@@ -651,6 +651,7 @@ describe("Renderer fixed Model request client", () => {
       "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
+      "subscribeRolesChanged",
       "subscribeSkillsChanged",
       "subscribeThreadUsage",
       "uninstallHostExtension",

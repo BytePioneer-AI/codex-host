@@ -1233,6 +1233,66 @@ describe("public authenticated owner channel", () => {
     );
   });
 
+  it("negotiates role invalidations without leaving cursor gaps in legacy streams", async () => {
+    const { fixture, server, events } = await setup();
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* legacyEvents(after?: ClientChannelCursor) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      if (after) {
+        url.searchParams.set("epoch", after.epoch);
+        url.searchParams.set("after", String(after.sequence));
+      }
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const live = legacyEvents();
+    const hello = (await live.next()).value;
+    assert.ok(hello?.type === "hello");
+    hub.rolesChanged();
+    const roleCursor = hub.cursor;
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+    const reset = { type: "hello", version: 1, cursor: roleCursor, reset: true };
+    expect((await live.next()).value).toEqual(reset);
+    expect((await live.next()).value).toEqual(changed);
+
+    const replay = legacyEvents(hello.cursor);
+    expect((await replay.next()).value).toEqual({
+      type: "hello",
+      version: 1,
+      cursor: changed.cursor,
+      reset: false,
+    });
+    expect((await replay.next()).value).toEqual(reset);
+    expect((await replay.next()).value).toEqual(changed);
+    await vi.waitFor(() =>
+      expect(events.slice(-2)).toEqual([{ type: "roles-changed", cursor: roleCursor }, changed]),
+    );
+  });
+
   it("delivers groups-changed but folds group-turn-notification for v0.37.0 clients without groupTurnNotificationsV1", async () => {
     const { fixture, server } = await setup();
     const hub = fixture.host.clientEvents;

@@ -128,6 +128,7 @@ export const ROLES_SAVE_METHOD = "codexhost/roles/save";
 export const ROLES_DELETE_METHOD = "codexhost/roles/delete";
 export const ROLES_CATALOG_METHOD = "codexhost/roles/catalog";
 export const ROLES_LIKE_METHOD = "codexhost/roles/like";
+export const ROLES_CHANGED_EVENT = "codexhost/roles/changed";
 
 export const ROLE_LIKES_MAX_PER_ROLE = 5;
 

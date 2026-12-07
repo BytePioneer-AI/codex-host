@@ -6,6 +6,8 @@ import { it, type TestContext } from "node:test";
 import {
   HARNESS_PREFERENCES_PATCH_METHOD,
   ROLES_CATALOG_METHOD,
+  ROLES_CHANGED_EVENT,
+  ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
   ROLES_LIKE_METHOD,
   ROLES_SAVE_METHOD,
@@ -311,6 +313,71 @@ it("validates Role RPCs before forwarding and announces saved changes", async ()
     { method: ROLES_CATALOG_METHOD, params: { refresh: true } },
     { method: ROLES_LIKE_METHOD, params: { slug: "reviewer" } },
   ]);
+});
+
+it("relays Host realtime roles-changed and hello events to EventHub and unsubscribes on close", async () => {
+  const listeners = new Set<
+    (event: {
+      type: string;
+      cursor?: { epoch: string; sequence: number };
+      version?: 1;
+      reset?: boolean;
+    }) => void
+  >();
+  let unsubscribed = false;
+  const emitted: string[] = [];
+  const rpc = new RpcRegistry();
+  const roles = new WebRoles(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        if (method === ROLES_DELETE_METHOD) {
+          // Simulate Host realtime pushing roles-changed during the delete RPC.
+          for (const listener of listeners) {
+            listener({
+              type: "roles-changed",
+              cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 3 },
+            });
+          }
+          return { deleted: true } as T;
+        }
+        return { role: { ...ROLE, ...params, updatedAt: ROLE.updatedAt } } as T;
+      },
+      realtime: {
+        subscribe(listener) {
+          listeners.add(listener as never);
+          return () => {
+            unsubscribed = true;
+            listeners.delete(listener as never);
+          };
+        },
+      },
+    },
+    { emit: (event: string) => void emitted.push(event) },
+  );
+  roles.register(rpc);
+
+  for (const listener of listeners) {
+    listener({
+      type: "roles-changed",
+      cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 1 },
+    });
+    listener({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: "00000000-0000-4000-8000-000000000001", sequence: 2 },
+      reset: true,
+    });
+  }
+  assert.deepEqual(emitted, [ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT]);
+
+  // Write RPC deduplicates when realtime already pushed during the request.
+  const del = await rpc.dispatch(ROLES_DELETE_METHOD, { args: { slug: ROLE.slug } });
+  assert.ok(del.ok);
+  assert.deepEqual(emitted, [ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT, ROLES_CHANGED_EVENT]);
+
+  roles.close();
+  assert.equal(unsubscribed, true);
+  assert.equal(listeners.size, 0);
 });
 
 it("projects confirmed Role modelSelection on the initial follow snapshot even while Harness inspect is slow", async (t) => {

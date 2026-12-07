@@ -660,7 +660,8 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-new WebRoles(chHost, events).register(rpc);
+const roles = new WebRoles(chHost, events);
+roles.register(rpc);
 new WebGit(
   {
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
@@ -1418,6 +1419,7 @@ function shutdown(exitCode = 0): Promise<void> {
       sharedWorkspaceSearchCache.close();
       remoteSessions.close();
       await preferences?.close();
+      roles.close();
       groups.close();
       displaySettings.close();
     } catch (error) {

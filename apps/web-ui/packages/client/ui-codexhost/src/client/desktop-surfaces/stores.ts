@@ -290,6 +290,9 @@ export function createDesktopStores(
       groupStore.setShowInSidebar(visible, { fromSync: true });
     }) ?? (() => {});
 
+  let disposed = false;
+  let rolesRefreshSeq = 0;
+
   const applyRoles = (roles: readonly AgentRole[]): readonly AgentRole[] => {
     publishRoleAvatars(roles);
     rolesStore.set({ roles, status: "ready", error: null });
@@ -297,13 +300,27 @@ export function createDesktopStores(
   };
 
   const refreshRoles = async (): Promise<readonly AgentRole[]> => {
-    rolesStore.set({ ...rolesStore.getSnapshot(), status: "loading", error: null });
+    const requestSeq = ++rolesRefreshSeq;
+    const current = rolesStore.getSnapshot();
+    if (current.status !== "ready" || current.error !== null) {
+      rolesStore.set({
+        ...current,
+        status: current.status === "ready" ? "ready" : "loading",
+        error: null,
+      });
+    }
     try {
       const result = await adapter.rpc<RolesListResult>(ROLES_LIST_METHOD, {
         locale: adapter.locale,
       });
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        return rolesStore.getSnapshot().roles;
+      }
       return applyRoles(result.roles);
     } catch (error: unknown) {
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        throw error;
+      }
       rolesStore.set({
         roles: rolesStore.getSnapshot().roles,
         status: "error",
@@ -344,7 +361,6 @@ export function createDesktopStores(
   const ACTIVE_POLL_INTERVAL_MS = 5_000;
   const SIDEBAR_IDLE_POLL_INTERVAL_MS = 15_000;
 
-  let disposed = false;
   let interactiveSurfaceCount = 0;
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
@@ -532,6 +548,10 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
   });
+  const unsubscribeRoles =
+    adapter.subscribeRolesChanged?.(() => {
+      if (!disposed) void refreshRoles().catch(() => undefined);
+    }) ?? (() => {});
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
@@ -579,6 +599,7 @@ export function createDesktopStores(
       unsubShowGroups();
       unsubModalWatch();
       unsubscribeGroups();
+      unsubscribeRoles();
       unsubscribeLocale();
       unsubscribeHarnessCatalog?.();
       unsubscribeHarnessCatalog = null;

@@ -14,6 +14,7 @@ import {
   type ClientThreadSnapshot,
   type ClientChannelResponse,
   CLIENT_REQUEST_LIMIT_BYTES,
+  AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
@@ -108,6 +109,7 @@ export async function startClientChannelServer(options: {
           : undefined;
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
         const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+        const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
         const supportsGroupTurnNotifications =
           url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
         response.writeHead(200, {
@@ -123,6 +125,7 @@ export async function startClientChannelServer(options: {
           const hidden =
             (event.type === "sections-changed" && !supportsSections) ||
             (event.type === "groups-changed" && !supportsGroups) ||
+            (event.type === "roles-changed" && !supportsRoles) ||
             (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
           const frame = hidden
             ? { type: "hello", version: 1, cursor: event.cursor, reset: true }

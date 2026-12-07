@@ -14,17 +14,17 @@
   <a href="README.ko.md">한국어</a>
 </p>
 
-<h2>Codex 级简洁体验，最强跨 Harness 多 Agent 协作工作台。</h2>
+<h2>Codex 级界面体验，真正好用的多 Agent 协作工作台。</h2>
 
 <p>
-  把 <b>Codex</b>、<b>Claude Code</b>、<b>Antigravity</b>、<b>Grok</b>、<b>Pi</b> 等 20+ 款编程 Agent 聚进一个清爽好用的工作台——<br />
-  跨 Harness 丝滑委派、拉不同 Agent 进群聊、还能跨机器互相派活；自带独立桌面端，也支持增强官方 Codex 与手机端实时同步。
+  把 <b>Codex</b>、<b>Claude Code</b>、<b>Antigravity</b>、<b>Grok</b>、<b>Pi</b> 等 20+ 款编程 Agent 统一收进一个界面——<br />
+  支持跨 Agent 并行委派、拉不同 Agent 进群聊、多机互联跨机派活；自带独立桌面端，也支持增强官方 Codex，桌面、Web 与手机实时同步。
 </p>
 
 <p>
   <b><a href="#下载与安装">下载安装</a></b> &nbsp;·&nbsp;
   <a href="#多-agent-协作">群聊与委派</a> &nbsp;·&nbsp;
-  <a href="#跨机器协作">跨机互联</a> &nbsp;·&nbsp;
+  <a href="#多机互联">多机互联</a> &nbsp;·&nbsp;
   <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
   <b><a href="https://chost.dev">访问官网 →</a></b> &nbsp;·&nbsp;
   <a href="#微信交流群">微信交流群</a>
@@ -71,7 +71,7 @@
 
 <td width="25%" valign="top">
 
-### Codex 级简洁体验
+### Codex 级界面体验
 
 界面干净克制、开箱即用，拥有和官方 Codex 一样顺手的桌面交互。
 
@@ -81,9 +81,9 @@
 
 <td width="25%" valign="top">
 
-### 最强跨 Harness 委派
+### 跨 Agent 委派，自动回流
 
-打 `#` 即可跨不同 Harness 并行派发原生子会话，跑完自动汇总回流。
+打 `#` 即可把子任务并行派给不同 Agent（原生子会话独立执行），跑完自动汇总回流。
 
 聊到一半还能把完整上下文无损交给另一款 Agent 接着干。
 
@@ -91,7 +91,7 @@
 
 <td width="25%" valign="top">
 
-### 多 Agent 群聊协作
+### 多 Agent 群聊，分工协作
 
 把 Codex、Claude Code、Antigravity、Grok 和自定义角色拉进同一个群聊。
 
@@ -101,9 +101,9 @@
 
 <td width="25%" valign="top">
 
-### 跨机器互相委派
+### 多机互联，跨机委派
 
-Mac、Linux、Windows 一键双向互通，不同机器上的不同 Harness 可直接跨机互相派活、自动回流结果。
+Mac、Linux、Windows 一键双向互通，不同机器上的不同 Agent 可直接跨机互相派活、自动回流结果。
 
 离开电脑也能用手机随时审批与接管。
 
@@ -116,9 +116,9 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Harness 可�
 
 <a id="多-agent-协作"></a>
 
-## 多 Agent 协作：群聊、跨 Harness 委派与无损交接
+## 多 Agent 协作：群聊、并行委派与无损交接
 
-不同任务交给最擅长的 Agent——把多个 Harness 和自定义角色拉进同一个**多 Agent 群聊**共享记忆并 `@成员` 接力；在任意输入框打 `#` 拆出独立原生子会话并行跑、跑完自动汇总回流；聊到一半还能用 **[跨 Agent 无损交接（Handoff）](../architecture/cross-harness-handoff.md)** 把完整上下文无缝交给另一款 Agent。
+不同任务交给最擅长的 Agent——把多款 Agent 和自定义角色拉进同一个**多 Agent 群聊**共享记忆并 `@成员` 接力；在任意输入框打 `#` 拆出独立原生子会话并行跑、跑完自动汇总回流；聊到一半还能用 **[跨 Agent 无损交接（Handoff）](../architecture/cross-harness-handoff.md)** 把完整上下文无缝交给另一款 Agent。
 
 <p align="center">
   <picture>
@@ -137,7 +137,7 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Harness 可�
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-hash-menu-zh-light.png" />
     <img src="../imgs/readme-feat-hash-menu-zh-light.png" alt="在输入框输入 # 一键唤起本机全部可用编程 Agent 并发委派任务" width="100%" />
   </picture>
-  <sub><b>极丝滑 <code>#</code> 跨 Harness 委派</b> — 输入框键入 <code>#</code> 即刻唤起本机全部可用 Agent，直接并行派发原生子会话，完成后自动汇报回流。</sub>
+  <sub><b><code>#</code> 跨 Agent 并行委派</b> — 输入框键入 <code>#</code> 即刻唤起本机全部可用 Agent，直接并行派发原生子会话，完成后自动汇总回流。</sub>
 </p>
 
 <p align="center">
@@ -166,11 +166,11 @@ Mac、Linux、Windows 一键双向互通，不同机器上的不同 Harness 可�
 
 ---
 
-<a id="跨机器协作"></a>
+<a id="多机互联"></a>
 
-## 跨机器协作：不同机器的不同 Harness 互相委派
+## 多机互联，跨机委派
 
-不止是「远程看另一台电脑」——开启**一键双向互通**后，你的 Mac、Linux 服务器与 Windows 电脑组成私有协作网络，**不同机器上的不同 Harness 可以直接跨机互相委派任务**，完成后自动把结果回传回来。
+不止是「远程看另一台电脑」——开启**一键双向互通**后，你的 Mac、Linux 服务器与 Windows 电脑组成私有协作网络，**不同机器上的不同 Agent 可以直接跨机互相委派任务**，完成后自动把结果回传回来。
 
 > 「本机 Mac 里的 Agent 统筹需求，直接派给 Linux 服务器上的 Claude Code 编译跑测试，再交给 Windows 机器上的 Grok 做兼容验证，把两份结果一起带回来。」
 

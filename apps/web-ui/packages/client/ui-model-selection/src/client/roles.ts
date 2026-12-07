@@ -8,6 +8,7 @@ import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client
 import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
 import {
+  compareRoleDisplayOrder,
   roleModelToSelectionKey,
   type AgentRole,
   type RoleAvatar,
@@ -64,7 +65,9 @@ async function roleCall<T>(method: string, args: Record<string, unknown>): Promi
 }
 
 function sortRoles(roles: readonly AgentRole[]): AgentRole[] {
-  return [...roles].sort((left, right) => left.name.localeCompare(right.name));
+  return roles.toSorted(
+    (left, right) => compareRoleDisplayOrder(left, right) || left.name.localeCompare(right.name),
+  );
 }
 
 /** The page-wide Role directory; one instance lives on `ctx.modelDirectories.roles`. */

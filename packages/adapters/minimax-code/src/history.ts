@@ -217,6 +217,71 @@ export function declaredTurnChain(metadata: unknown): readonly string[] | undefi
   return chain;
 }
 
+export function readTurnIds(root: string, cwd: string, id: string): Set<string> {
+  return withHistory(
+    root,
+    cwd,
+    id,
+    (db) =>
+      new Set(
+        db
+          .prepare("SELECT turn_id FROM local_runtime_turn_ingress WHERE session_id = ?")
+          .all(id)
+          .map((row) => String(row.turn_id)),
+      ),
+  );
+}
+
+/** An output-free failure can still carry a durable claim owned by this ACP process. */
+export function correlatedFailedTurn(
+  root: string,
+  cwd: string,
+  id: string,
+  before: ReadonlySet<string>,
+  pid: number,
+): NativeTurnRef | undefined {
+  return withHistory(root, cwd, id, (db) => {
+    // Older native schemas do not expose process ownership.
+    if (
+      !db
+        .prepare("PRAGMA table_info(local_runtime_turn_ingress)")
+        .all()
+        .some((column) => column.name === "input_metadata_json" && column.type === "TEXT")
+    )
+      return;
+    const owned = db
+      .prepare(
+        "SELECT turn_id, status, input_metadata_json FROM local_runtime_turn_ingress WHERE session_id = ?",
+      )
+      .all(id)
+      .filter((row) => {
+        if (
+          !nativeId(row.turn_id) ||
+          before.has(row.turn_id) ||
+          typeof row.input_metadata_json !== "string"
+        )
+          return false;
+        const metadata = readJson(row.input_metadata_json);
+        const ownership = record(record(metadata.pluginHookSession)?.ownership);
+        return (
+          ownership?.turnId === row.turn_id &&
+          ownership.phase === "activated" &&
+          typeof ownership.claimId === "string" &&
+          ownership.claimId.startsWith(`turn-lease:${pid}:`)
+        );
+      });
+    const [turn] = owned;
+    if (owned.length !== 1 || turn?.status !== "failed" || !nativeId(turn.turn_id)) return;
+    const users = db
+      .prepare(
+        "SELECT msg_id, turn_id, data_json FROM local_runtime_message_rows WHERE session_id = ? AND turn_id = ? AND role = 'user'",
+      )
+      .all(id, turn.turn_id);
+    if (!users.some((row) => typeof journalData(row).msg_content === "string")) return;
+    return turnRef(id, turn.turn_id);
+  });
+}
+
 /** Only IDs observed on this ACP connection can establish a live Turn's identity. */
 export function correlatedTurn(
   root: string,

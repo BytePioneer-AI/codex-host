@@ -317,6 +317,10 @@ describe("External Thread failed history", () => {
           turns: [
             {
               ...nativeTurn,
+              outcome: {
+                status: "failed",
+                error: { code: "nativeFailure", message: "historical failure", retryable: false },
+              },
               items: [
                 {
                   item: {
@@ -336,6 +340,7 @@ describe("External Thread failed history", () => {
       const read = await api.read({ threadId, view: "messages" });
       expect(read).toMatchObject({
         totalTurns: 1,
+        result: { availability: "unavailable", message: "boom" },
         turns: [
           {
             turnId,

@@ -117,7 +117,7 @@ export class ChPushNotifications {
     if (!this.current(generation) || snapshot.cursor.epoch !== event.cursor.epoch) return;
     const title = threadListTitle({ ...snapshot.thread, id: event.threadId });
     const sessionId = this.mapSessionId(event.threadId);
-    const rawRoomId = event.type === "group-turn-notification" ? event.roomId : event.groupRoomId;
+    const rawRoomId = event.type === "group-turn-notification" ? event.roomId : undefined;
     const roomId = rawRoomId === undefined ? undefined : this.mapRoomId(rawRoomId);
     const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
     if (event.type === "group-turn-notification" || event.method === "turn/completed") {

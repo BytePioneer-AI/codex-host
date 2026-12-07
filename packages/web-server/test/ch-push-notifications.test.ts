@@ -401,15 +401,17 @@ it("routes group-originated completions to roomId, suppresses silent [[NO_REPLY]
   assert.equal(f.host.snapshots, snapshotsBefore);
   assert.equal(f.messages.length, 1);
 
-  // Synchronous groupRoomId on changed attaches mapped roomId.
+  // Failed group-turn-notification attaches mapped roomId and `./?room=...` URL.
   f.row.turns.push({ id: "turn-3", status: "failed", items: [] });
   const seq6 = ++f.host.sequence;
   f.emit({
-    type: "changed",
+    type: "group-turn-notification",
     cursor: { epoch: f.host.epoch, sequence: seq6 },
     threadId: f.row.id,
-    method: "turn/completed",
-    groupRoomId: "room-abc",
+    turnId: "turn-3",
+    roomId: "room-abc",
+    silent: false,
+    failed: true,
   });
   await delay(0);
   assert.equal(f.messages.length, 2);

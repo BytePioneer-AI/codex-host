@@ -43,12 +43,19 @@ const WEB_LAYOUT_CSS = `.settings-page { background: transparent; overflow: visi
 interface WebSettingsMountOptions {
   locale: string;
   colorScheme: "light" | "dark";
+  subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
 }
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
 
-function getWebConnectionDiagnostics(client: RendererModelClient): RendererConnectionDiagnostics {
-  sharedConnectionDiagnostics ??= createConsoleConnectionDiagnostics(client);
+function getWebConnectionDiagnostics(
+  client: RendererModelClient,
+  subscribeInspectionChanged: WebSettingsMountOptions["subscribeInspectionChanged"],
+): RendererConnectionDiagnostics {
+  sharedConnectionDiagnostics ??= createConsoleConnectionDiagnostics(
+    client,
+    subscribeInspectionChanged,
+  );
   return sharedConnectionDiagnostics;
 }
 
@@ -151,7 +158,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     ...createDefaultRendererSettingsPages(
       messages,
       () => updateClient,
-      () => getWebConnectionDiagnostics(modelClient),
+      () => getWebConnectionDiagnostics(modelClient, options.subscribeInspectionChanged),
       () => modelClient,
       () => null,
       null,

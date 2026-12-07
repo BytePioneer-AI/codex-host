@@ -13,6 +13,7 @@ import type {
 /** The console consumes the local Host directory, never a compiled Harness list. */
 export function createConsoleConnectionDiagnostics(
   client: RendererModelClient,
+  subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void,
 ): RendererConnectionDiagnostics {
   let plugins: readonly HarnessPluginDescriptor[] = [];
   let directoryError: string | undefined;
@@ -24,6 +25,63 @@ export function createConsoleConnectionDiagnostics(
     null;
   const publish = (): void => {
     for (const listener of [...listeners]) listener();
+  };
+  const inspectOne = async (
+    id: HarnessPluginDescriptor["id"],
+    refresh: boolean,
+    credentialAccess?: "retry",
+  ): Promise<void> => {
+    try {
+      const inspection = await client.inspectHarness({
+        harnessId: id,
+        refresh,
+        purpose: "availability",
+        ...(credentialAccess ? { credentialAccess } : {}),
+      });
+      availability.set(id, inspection.status);
+      webUi.set(id, inspection.status === "ready" && inspection.webUi?.open === true);
+      const error = inspection.status === "ready" ? null : inspection.error;
+      errors.set(
+        id,
+        error
+          ? {
+              code: error.code,
+              message: error.message,
+              retryable: error.retryable,
+              ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
+              ...(error.stage ? { stage: error.stage } : {}),
+              ...(error.durationMs !== undefined ? { durationMs: error.durationMs } : {}),
+              ...(error.stderrTail ? { stderrTail: error.stderrTail } : {}),
+            }
+          : null,
+      );
+    } catch (error) {
+      availability.set(id, "error");
+      webUi.set(id, false);
+      errors.set(id, {
+        code: "internalError",
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+        stage: "request",
+      });
+    }
+    publish();
+  };
+  const invalidated = new Set<HarnessPluginDescriptor["id"]>();
+  let unsubscribeInspection: (() => void) | undefined;
+  const drainInvalidations = (): void => {
+    if (pending || invalidated.size === 0) return;
+    const ids = [...invalidated];
+    invalidated.clear();
+    const promise = Promise.resolve()
+      .then(async () => {
+        await Promise.all(ids.map((id) => inspectOne(id, false)));
+      })
+      .finally(() => {
+        pending = null;
+        drainInvalidations();
+      });
+    pending = { promise, refresh: false };
   };
   const inspectAll = (refresh: boolean, credentialAccess?: "retry"): Promise<void> => {
     if (pending) {
@@ -46,48 +104,11 @@ export function createConsoleConnectionDiagnostics(
         }
         for (const { id } of plugins) availability.set(id, "checking");
         publish();
-        await Promise.all(
-          plugins.map(async ({ id }) => {
-            try {
-              const inspection = await client.inspectHarness({
-                harnessId: id,
-                refresh,
-                purpose: "availability",
-                ...(credentialAccess ? { credentialAccess } : {}),
-              });
-              availability.set(id, inspection.status);
-              webUi.set(id, inspection.status === "ready" && inspection.webUi?.open === true);
-              const error = inspection.status === "ready" ? null : inspection.error;
-              errors.set(
-                id,
-                error
-                  ? {
-                      code: error.code,
-                      message: error.message,
-                      retryable: error.retryable,
-                      ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
-                      ...(error.stage ? { stage: error.stage } : {}),
-                      ...(error.durationMs !== undefined ? { durationMs: error.durationMs } : {}),
-                      ...(error.stderrTail ? { stderrTail: error.stderrTail } : {}),
-                    }
-                  : null,
-              );
-            } catch (error) {
-              availability.set(id, "error");
-              webUi.set(id, false);
-              errors.set(id, {
-                code: "internalError",
-                message: error instanceof Error ? error.message : String(error),
-                retryable: true,
-                stage: "request",
-              });
-            }
-            publish();
-          }),
-        );
+        await Promise.all(plugins.map(({ id }) => inspectOne(id, refresh, credentialAccess)));
       })
       .finally(() => {
         pending = null;
+        drainInvalidations();
         publish();
       });
     pending = { promise, refresh, ...(credentialAccess ? { credentialAccess } : {}) };
@@ -152,7 +173,19 @@ export function createConsoleConnectionDiagnostics(
     },
     subscribe(listener) {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      unsubscribeInspection ??= subscribeInspectionChanged?.((harnessId) => {
+        for (const { id } of plugins) {
+          if (harnessId === undefined || id === harnessId) invalidated.add(id);
+        }
+        drainInvalidations();
+      });
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0) return;
+        unsubscribeInspection?.();
+        unsubscribeInspection = undefined;
+        invalidated.clear();
+      };
     },
   };
 }

@@ -378,4 +378,34 @@ describe("CDP client", () => {
     expect(socket.requests.at(-1)?.sessionId).toBe("session-1");
     client.close();
   });
+
+  it("exposes isClosed and invokes onClose listeners once on disconnect", async () => {
+    const socket = new FakeSocket();
+    const client = await CdpClient.connect("ws://127.0.0.1:9222/devtools/page/page-1", {
+      socketFactory: () => socket,
+    });
+    const throwingListener = vi.fn(() => {
+      throw new Error("listener failure");
+    });
+    const activeListener = vi.fn();
+    const unsubscribedListener = vi.fn();
+    const unsubscribe = client.onClose(unsubscribedListener);
+    unsubscribe();
+    client.onClose(throwingListener);
+    client.onClose(activeListener);
+
+    expect(client.isClosed).toBe(false);
+    socket.close();
+    expect(client.isClosed).toBe(true);
+    expect(throwingListener).toHaveBeenCalledOnce();
+    expect(activeListener).toHaveBeenCalledOnce();
+    expect(unsubscribedListener).not.toHaveBeenCalled();
+
+    client.close();
+    expect(activeListener).toHaveBeenCalledOnce();
+
+    const lateListener = vi.fn();
+    client.onClose(lateListener);
+    expect(lateListener).toHaveBeenCalledOnce();
+  });
 });

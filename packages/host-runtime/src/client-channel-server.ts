@@ -15,6 +15,7 @@ import {
   type ClientChannelResponse,
   CLIENT_REQUEST_LIMIT_BYTES,
   GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
@@ -107,6 +108,8 @@ export async function startClientChannelServer(options: {
           : undefined;
         const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
         const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+        const supportsGroupTurnNotifications =
+          url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
@@ -119,7 +122,8 @@ export async function startClientChannelServer(options: {
           // A legacy client still needs to advance past hidden capability-gated sequences.
           const hidden =
             (event.type === "sections-changed" && !supportsSections) ||
-            (event.type === "groups-changed" && !supportsGroups);
+            (event.type === "groups-changed" && !supportsGroups) ||
+            (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
           const frame = hidden
             ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
             : event;

@@ -1375,7 +1375,7 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
 }
 
-.capBadge[data-platform="desktop"] {
+.capBadge[data-incompatible="true"] {
   color: var(--dsw-alias-state-warn-label);
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);

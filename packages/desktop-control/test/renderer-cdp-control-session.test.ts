@@ -532,4 +532,134 @@ describe("Renderer CDP Control Session", () => {
       session.close();
     }
   });
+
+  it("reconciles after top-frame navigation, context clear, or client close while ignoring subframes", async () => {
+    const eventListeners = new Map<string, Set<(params: unknown) => void>>();
+    const closeListeners = new Set<() => void>();
+    const base = rendererClient();
+    base.evaluateSpy.mockImplementation(async (expression: string) =>
+      expression.includes("healthy") ? { healthy: true, binding: readyBinding() } : readyBinding(),
+    );
+    const client = {
+      ...base,
+      on: vi.fn((method: string, listener: (params: unknown) => void) => {
+        const set = eventListeners.get(method) ?? new Set();
+        set.add(listener);
+        eventListeners.set(method, set);
+        return () => {
+          set.delete(listener);
+        };
+      }),
+      onClose: vi.fn((listener: () => void) => {
+        closeListeners.add(listener);
+        return () => {
+          closeListeners.delete(listener);
+        };
+      }),
+    };
+    const emit = (method: string, params?: unknown) => {
+      for (const listener of eventListeners.get(method) ?? []) listener(params);
+    };
+    const installDraftPrewarmPolicy = vi.fn(async () => ({
+      state: "ready" as const,
+      reason: "owned-request-bridge" as const,
+    }));
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => [target("page-1")]),
+        connect: vi.fn(async () => client),
+        installDraftPrewarmPolicy,
+      },
+    });
+    const onInvalidate = vi.fn();
+    session.onInvalidate?.(onInvalidate);
+
+    emit("Page.frameNavigated", { frame: { id: "sub-1", parentId: "main-1" } });
+    expect(onInvalidate).not.toHaveBeenCalled();
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(1);
+
+    emit("Page.frameNavigated", { frame: { id: "main-1" } });
+    expect(onInvalidate).toHaveBeenCalledTimes(1);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(2);
+
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(2);
+
+    emit("Runtime.executionContextsCleared");
+    expect(onInvalidate).toHaveBeenCalledTimes(2);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(3);
+
+    for (const listener of closeListeners) listener();
+    expect(onInvalidate).toHaveBeenCalledTimes(3);
+    await session.ensureInstalled();
+    expect(installDraftPrewarmPolicy).toHaveBeenCalledTimes(4);
+
+    session.close();
+    expect(onInvalidate).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the bounded Debugger enabled across steady-state checks and reconciliation", async () => {
+    const eventListeners = new Map<string, Set<(params: unknown) => void>>();
+    const base = rendererClient();
+    base.evaluateSpy.mockImplementation(async (expression: string) =>
+      expression.includes("healthy") ? { healthy: true, binding: readyBinding() } : readyBinding(),
+    );
+    const client = {
+      ...base,
+      on: vi.fn((method: string, listener: (params: unknown) => void) => {
+        const set = eventListeners.get(method) ?? new Set();
+        set.add(listener);
+        eventListeners.set(method, set);
+        return () => {
+          set.delete(listener);
+        };
+      }),
+    };
+    const emit = (method: string, params?: unknown) => {
+      for (const listener of eventListeners.get(method) ?? []) listener(params);
+    };
+    const callOrder: string[] = [];
+    const origCommand = client.command;
+    client.command = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "Debugger.enable" || method === "Debugger.disable") callOrder.push(method);
+      return origCommand(method, params);
+    });
+    const installDraftPrewarmPolicy = vi.fn(async () => {
+      callOrder.push("installDraftPrewarmPolicy");
+      return { state: "ready" as const, reason: "owned-request-bridge" as const };
+    });
+
+    const session = await createRendererCdpControlSession({
+      rendererCdpEndpoint: "http://127.0.0.1:43123",
+      rendererSource: "production renderer",
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      operations: {
+        listTargets: vi.fn(async () => [target("page-1")]),
+        connect: vi.fn(async () => client),
+        installDraftPrewarmPolicy,
+      },
+    });
+    try {
+      expect(callOrder).toEqual(["Debugger.enable", "installDraftPrewarmPolicy"]);
+
+      callOrder.length = 0;
+      await session.ensureInstalled();
+      await session.ensureInstalled();
+      expect(callOrder).toEqual([]);
+
+      emit("Runtime.executionContextsCleared");
+      await session.ensureInstalled();
+      expect(callOrder).toEqual(["installDraftPrewarmPolicy"]);
+    } finally {
+      session.close();
+    }
+  });
 });

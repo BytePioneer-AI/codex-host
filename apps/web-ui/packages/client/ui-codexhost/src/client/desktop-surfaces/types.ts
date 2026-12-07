@@ -10,6 +10,9 @@ export interface DesktopThreadSummary {
   readonly cwd: string;
   readonly updatedAt: number;
   readonly running: boolean;
+  readonly parentThreadId?: string | undefined;
+  readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+  readonly failed?: boolean | undefined;
 }
 
 export interface DesktopHarnessOption {

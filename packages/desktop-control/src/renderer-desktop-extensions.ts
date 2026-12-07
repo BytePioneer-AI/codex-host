@@ -45,14 +45,18 @@ interface Target {
   enabled: boolean;
   cleanupPending?: boolean;
   surfacesCleanupPending?: boolean;
+  reconciledOnce?: boolean;
+  publishedOnce?: boolean;
+  lastPublishedPayload?: string;
   extensions: Record<string, DesktopExtensionStatus>;
   surfaces: Record<string, DesktopExtensionStatus>;
+  desktopApplications: Map<string, Application>;
   surfaceApplications: Map<string, Application>;
 }
 
 const HOST = "window.__codexhostDesktopExtensionsV1";
 const STATUS = `({extensions: ${HOST}?.status() ?? null, surfaces: ${HOST}?.modules?.status() ?? null})`;
-const RESCAN_MS = 30_000;
+const RESCAN_MS = 60_000;
 const POLL_MS = 5_000;
 const DEBOUNCE_MS = 150;
 
@@ -86,12 +90,8 @@ async function application(dataDir: string, item: Installed): Promise<Applicatio
     });
     expression = `{...${reference}, defineScript: ${factory},${style === undefined ? "" : `style: ${JSON.stringify(style)},`}}`;
   } catch (cause) {
-    expression = JSON.stringify({
-      id,
-      hash,
-      slots,
-      error: cause instanceof Error ? cause.message : String(cause),
-    });
+    const error = cause instanceof Error ? cause.message : String(cause);
+    return { id, hash, reference, error, expression: JSON.stringify({ id, hash, slots, error }) };
   }
   return { id, hash, expression, reference };
 }
@@ -163,6 +163,7 @@ export class RendererDesktopExtensions {
       surfacesCleanupPending: true,
       extensions: {},
       surfaces: {},
+      desktopApplications: new Map(),
       surfaceApplications: new Map(),
     };
     this.#target = target;
@@ -195,7 +196,14 @@ export class RendererDesktopExtensions {
 
   ensureInstalled(): void {
     const now = Date.now();
-    if (now - this.#lastEnsure < POLL_MS) return;
+    const interval =
+      this.#watchingRoot &&
+      this.#target?.reconciledOnce &&
+      !this.#target.cleanupPending &&
+      !this.#target.surfacesCleanupPending
+        ? RESCAN_MS
+        : POLL_MS;
+    if (now - this.#lastEnsure < interval) return;
     this.#lastEnsure = now;
     this.hint();
   }
@@ -333,11 +341,15 @@ export class RendererDesktopExtensions {
   async #reconcile(target: Target): Promise<void> {
     if (this.#target !== target || this.#closed) return;
     this.#ensureWatch();
-    const { configuration, extensions } = await discoverHostExtensions(this.dataDirectory);
+    const { configuration, extensions } = await discoverHostExtensions(this.dataDirectory, {
+      includeScreenshots: false,
+      includeIcon: false,
+    });
     if (this.#target !== target || this.#closed) return;
     target.enabled = false;
     const desired: Application[] = [];
     const modules: Application[] = [];
+    const nextDesktopCache = new Map<string, Application>();
     const nextCache = new Map<string, Application>();
     const surfaceStatuses: Record<string, DesktopExtensionStatus> = {};
     const statuses = new Map<string, DesktopExtensionStatus>();
@@ -390,7 +402,11 @@ export class RendererDesktopExtensions {
         continue;
       }
       target.enabled = true;
-      const item = await application(this.dataDirectory, installed);
+      const cachedDesktop = target.desktopApplications.get(id);
+      const item =
+        cachedDesktop?.hash === renderHash(installed)
+          ? cachedDesktop
+          : await application(this.dataDirectory, installed);
       const bytes = Buffer.byteLength(item.expression) + 2;
       if (bytes > remaining)
         statuses.set(id, {
@@ -401,11 +417,13 @@ export class RendererDesktopExtensions {
       else {
         remaining -= bytes;
         desired.push(item);
+        if (!item.error) nextDesktopCache.set(id, item);
       }
     }
     // Check current state even on the first reconciliation after re-attachment.
     const { extensions: before, surfaces: beforeModules } = await this.#readRenderer(target);
     if (this.#target !== target || this.#closed) return;
+    target.desktopApplications = nextDesktopCache;
     target.surfaceApplications = nextCache;
     const snapshotChanged = await this.#replaceSnapshot(target, desired, modules);
     const moduleMatches = (item: Application) =>
@@ -462,6 +480,7 @@ export class RendererDesktopExtensions {
     }
     target.surfaces = surfaceStatuses;
     await this.#publish(target);
+    if (this.#target === target && !this.#closed) target.reconciledOnce = true;
   }
 
   #pollStatus(): void {
@@ -520,18 +539,29 @@ export class RendererDesktopExtensions {
 
   async #publish(target: Target): Promise<void> {
     if (this.#target !== target || this.#closed) return;
-    const doc = {
+    const payload = {
       controllerPid: process.pid,
       targetId: target.id,
-      updatedAt: new Date().toISOString(),
       extensions: target.extensions,
       ...(Object.keys(target.surfaces).length ? { surfaces: target.surfaces } : {}),
     };
+    const payloadKey = JSON.stringify(payload);
+    if (target.publishedOnce && target.lastPublishedPayload === payloadKey) return;
+    const doc = {
+      controllerPid: payload.controllerPid,
+      targetId: payload.targetId,
+      updatedAt: new Date().toISOString(),
+      extensions: payload.extensions,
+      ...(payload.surfaces ? { surfaces: payload.surfaces } : {}),
+    };
+    target.publishedOnce = false;
     await mkdir(path.dirname(this.#statusPath), { recursive: true, mode: 0o700 });
     const temporary = `${this.#statusPath}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify(doc), { mode: 0o600, flag: "wx" });
       await rename(temporary, this.#statusPath);
+      target.publishedOnce = true;
+      target.lastPublishedPayload = payloadKey;
     } finally {
       await rm(temporary, { force: true });
     }

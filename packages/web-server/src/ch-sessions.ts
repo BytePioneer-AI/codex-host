@@ -27,6 +27,7 @@ import {
   encodeHarnessPluginRoute,
   harnessPluginRouteSchema,
   harnessModelSelectionStateSchema,
+  harnessInspectParamsSchema,
   harnessModelRefFromKey,
   harnessModelRefKey,
   nativeCodexGoalResultSchema,
@@ -2363,6 +2364,12 @@ export class ChSessions {
     });
     rpc.register("session/create", (args) => this.create(args));
     registerProjectHarnessDefault(rpc, this.workspaces, this.catalog);
+    rpc.register("codexhost/harness/inspect", (args) => {
+      const params = harnessInspectParamsSchema.safeParse(args);
+      if (!params.success)
+        throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+      return this.catalog.inspect(params.data.harnessId, params.data.cwd, params.data.refresh);
+    });
     rpc.register("session/fork", async (args) => {
       const request = requestOf<{ sessionId: string; atSeq?: number }>(args);
       if (

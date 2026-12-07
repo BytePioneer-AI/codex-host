@@ -5,11 +5,13 @@ import type {
   TurnStartAccepted,
   TurnStartCommand,
 } from "@codexhost/harness-adapter";
-import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import {
   JsonLineCollector,
+  closeFixture,
   createFixture,
   method,
   messageParams,
@@ -22,6 +24,21 @@ import {
 } from "./app-server-host-fixture.js";
 
 const text = (value: string) => [{ type: "text", text: value }];
+
+/** Restarts the Host over a persisted Pi Thread whose Session is not loaded. */
+async function restartWithUnloadedPiThread() {
+  const first = createFixture();
+  const threadId = await startPiThread(first);
+  await closeFixture(first);
+  const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  adapter.readSnapshot = vi.fn(async () => ({ ok: true as const, value: { turns: [] } }));
+  const open = vi.spyOn(adapter, "open");
+  const fixture = createFixture({
+    externalAdapters: new Map([["pi", adapter]]),
+    mappingStoreDirectory: first.mappingStoreDirectory,
+  });
+  return { fixture, threadId, adapter, open };
+}
 
 describe("External Thread follow-up queue", () => {
   it("automatically starts Web input admitted to an empty idle queue", async () => {
@@ -968,6 +985,116 @@ describe("External Thread follow-up queue", () => {
       );
     } finally {
       release.resolve(undefined);
+      await stopFixture(fixture);
+    }
+  });
+
+  it("lists an unloaded Thread's empty queue and reads it without opening a Session", async () => {
+    const { fixture, threadId, open } = await restartWithUnloadedPiThread();
+    try {
+      // Desktop lists the queue before reading when it switches to a cold external Thread.
+      writeRequest(fixture.desktopInput, {
+        id: 100,
+        method: "thread/queue/list",
+        params: { threadId },
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 101,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 100)),
+      ).resolves.toMatchObject({ result: { data: [], nextCursor: null } });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 101)),
+      ).resolves.toMatchObject({ result: { thread: { id: threadId } } });
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("keeps unloaded Thread reads behind earlier writes from the same connection", async () => {
+    const { fixture, threadId } = await restartWithUnloadedPiThread();
+    const official = new JsonLineCollector(fixture.official.stdin);
+    try {
+      writeRequest(fixture.desktopInput, {
+        id: 100,
+        method: "thread/name/set",
+        params: { threadId, name: "Renamed while cold" },
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 101,
+        method: "thread/read",
+        params: { threadId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 101)),
+      ).resolves.toMatchObject({
+        result: { thread: { id: threadId, name: "Renamed while cold" } },
+      });
+
+      writeRequest(fixture.desktopInput, {
+        id: 102,
+        method: "thread/delete",
+        params: { threadId },
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 103,
+        method: "thread/queue/list",
+        params: { threadId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 102)),
+      ).resolves.toHaveProperty("result");
+      // The deleted Thread is no longer external, so its queue is not answered as empty.
+      await official.waitFor((message) => requestId(message, 103));
+      expect(fixture.collector.messages.some((message) => requestId(message, 103))).toBe(false);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("keeps an unloaded Thread's queue list behind an earlier queue add", async () => {
+    const { fixture, threadId, adapter, open } = await restartWithUnloadedPiThread();
+    const openGate = Promise.withResolvers<undefined>();
+    const openEntered = Promise.withResolvers<undefined>();
+    open.mockImplementation(async (input) => {
+      openEntered.resolve(undefined);
+      await openGate.promise;
+      if (input.kind !== "resume") throw new Error(`Unexpected ${input.kind} open`);
+      const restored = new FakeHarnessSession(
+        adapter.harnessId,
+        adapter.catalog,
+        undefined,
+        input.nativeRef,
+      );
+      adapter.sessions.push(restored);
+      return { ok: true, value: restored };
+    });
+    try {
+      writeRequest(fixture.desktopInput, {
+        id: 100,
+        method: "thread/queue/add",
+        params: { threadId, input: text("queued while cold") },
+      });
+      await openEntered.promise;
+      writeRequest(fixture.desktopInput, {
+        id: 101,
+        method: "thread/queue/list",
+        params: { threadId },
+      });
+      openGate.resolve(undefined);
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 101)),
+      ).resolves.toMatchObject({ result: { data: [expect.anything()] } });
+      await fixture.collector.waitFor((message) => requestId(message, 100));
+      expect(
+        fixture.collector.messages.findIndex((message) => requestId(message, 100)),
+      ).toBeLessThan(fixture.collector.messages.findIndex((message) => requestId(message, 101)));
+    } finally {
+      openGate.resolve(undefined);
       await stopFixture(fixture);
     }
   });

@@ -50,6 +50,7 @@ import {
   validateHostPackageEntries,
   verifyHostPackage,
 } from "./host-extension-package.js";
+import { HostExtensionFileCache } from "./host-extension-file-cache.js";
 import { renameWithWindowsRetry } from "./rename-with-windows-retry.js";
 
 const ACTIVE = "active.json";
@@ -80,26 +81,31 @@ export class HostExtensionRevisionConflict extends Error {
 
 const discard = (directory: string) =>
   rm(directory, { recursive: true, force: true }).catch(() => undefined);
-const readPointer = (directory: string) =>
+const readPointer = (directory: string, read = readHostFile) =>
   ifMissing(async () =>
-    activeSchema.parse(JSON.parse(utf8.decode(await readHostFile(directory, ACTIVE, 8192)))),
+    activeSchema.parse(JSON.parse(utf8.decode(await read(directory, ACTIVE, 8192)))),
   );
 
-async function installationAt(parent: string, id: string, active: HostExtensionActivePointer) {
+async function installationAt(
+  parent: string,
+  id: string,
+  active: HostExtensionActivePointer,
+  readFile = readHostFile,
+) {
   const directory = await storeChild(parent, active.generation);
-  const index = await readHostPackageIndex(directory, active.digest);
-  const read = indexedRead(directory, index);
+  const index = await readHostPackageIndex(directory, active.digest, readFile);
+  const read = indexedRead(directory, index, readFile);
   const manifest = await readHostManifest(read);
   if (id !== manifest.id) throw new Error("Manifest id must match the installation directory");
   const installation: HostExtensionDiskInstallation = { ...active, directory, id, manifest };
   return { installation, read, index };
 }
 
-async function currentAt(root: string, id: string) {
+async function currentAt(root: string, id: string, read = readHostFile) {
   const parent = await ifMissing(() => storeChild(root, id));
   if (!parent) return;
-  const active = await readPointer(parent);
-  if (active) return { parent, active, ...(await installationAt(parent, id, active)) };
+  const active = await readPointer(parent, read);
+  if (active) return { parent, active, ...(await installationAt(parent, id, active, read)) };
 }
 async function current({ dataDir, id }: HostExtensionLocation) {
   hostExtensionIdSchema.parse(id);
@@ -111,11 +117,11 @@ export async function readHostExtension(location: HostExtensionLocation) {
 }
 
 const emptyConfiguration = (): HostExtensionConfiguration => ({ revision: 0, enabled: [] });
-async function readConfiguration(root: string) {
+async function readConfiguration(root: string, read = readHostFile) {
   return (
     (await ifMissing(async () =>
       hostExtensionConfigurationSchema.parse(
-        JSON.parse(utf8.decode(await readHostFile(root, ENABLED, 32 * 1024))),
+        JSON.parse(utf8.decode(await read(root, ENABLED, 32 * 1024))),
       ),
     )) ?? emptyConfiguration()
   );
@@ -159,59 +165,138 @@ export async function updateHostExtensionConfiguration(dataDir: string, change: 
   });
 }
 
-export async function discoverHostExtensions(
+interface DiscoveryOptions {
+  readonly includeScreenshots?: boolean | undefined;
+  readonly includeIcon?: boolean | undefined;
+}
+
+async function discoverInstallation(
+  root: string,
+  id: string,
+  options: DiscoveryOptions,
+  readFile = readHostFile,
+) {
+  hostExtensionIdSchema.parse(id);
+  const resolved = await currentAt(root, id, readFile);
+  if (!resolved) return;
+  const { installation, read, index } = resolved;
+  const { icon, screenshots } = await validateHostPackageEntries(installation.manifest, read, {
+    ...options,
+    hasEntry: (resource) => index.has(resource),
+  });
+  return {
+    installation,
+    ...(icon ? { iconDataUrl: `data:${icon.mime};base64,${icon.bytes.toString("base64")}` } : {}),
+    screenshots,
+  };
+}
+
+type DiscoveredInstallation = Awaited<ReturnType<typeof discoverInstallation>>;
+
+/** Validated discovery results for a single Host extension store. */
+export class HostExtensionDiscoveryCache {
+  readonly #config = new HostExtensionFileCache<HostExtensionConfiguration>();
+  readonly #metadata = new HostExtensionFileCache<DiscoveredInstallation>();
+  readonly #withIcon = new HostExtensionFileCache<DiscoveredInstallation>();
+
+  constructor(private readonly dataDir: string) {}
+
+  discover({ includeIcon = false }: { includeIcon?: boolean } = {}) {
+    const options = { includeIcon, includeScreenshots: false };
+    const entries = includeIcon ? this.#withIcon : this.#metadata;
+    return discover(this.dataDir, options, {
+      configuration: (root) => this.#readConfiguration(root),
+      installation: (root, id) =>
+        entries.read(root, id, (read) => discoverInstallation(root, id, options, read)),
+      retain: (ids) => {
+        this.#metadata.retain(ids);
+        this.#withIcon.retain(ids);
+      },
+    });
+  }
+
+  async isEnabledActivation(id: string, activationId: string): Promise<boolean> {
+    const root = await ifMissing(() => storeRoot(hostExtensionsRoot(this.dataDir), false));
+    if (!root || !(await this.#readConfiguration(root)).enabled.includes(id)) return false;
+    const discovered = await this.#metadata.read(root, id, (read) =>
+      discoverInstallation(root, id, { includeIcon: false, includeScreenshots: false }, read),
+    );
+    return discovered?.installation.activationId === activationId;
+  }
+
+  #readConfiguration(root: string): Promise<HostExtensionConfiguration> {
+    return this.#config.read(root, ENABLED, (read) => readConfiguration(root, read));
+  }
+}
+
+export function discoverHostExtensions(dataDir: string, options: DiscoveryOptions = {}) {
+  return discover(dataDir, options);
+}
+
+async function discover(
   dataDir: string,
-  options: { readonly includeScreenshots?: boolean | undefined } = {},
+  options: DiscoveryOptions,
+  cache?: {
+    configuration(root: string): Promise<HostExtensionConfiguration>;
+    installation(root: string, id: string): Promise<DiscoveredInstallation>;
+    retain(ids: ReadonlySet<string>): void;
+  },
 ): Promise<{
   configuration: HostExtensionConfiguration;
   installations: HostExtensionDiskInstallation[];
   extensions: HostExtensionListItem[];
   diagnostics: string[];
 }> {
-  const includeScreenshots = options.includeScreenshots ?? true;
   const diagnostics: string[] = [];
-  const configuration = await readHostExtensionConfiguration(dataDir).catch((error: unknown) => {
-    diagnostics.push(`Invalid extension configuration: ${errorMessage(error)}`);
-    return emptyConfiguration();
-  });
+  const root = await ifMissing(() => storeRoot(hostExtensionsRoot(dataDir), false));
+  const configuration = root
+    ? await (cache ? cache.configuration(root) : readConfiguration(root)).catch(
+        (error: unknown) => {
+          diagnostics.push(`Invalid extension configuration: ${errorMessage(error)}`);
+          return emptyConfiguration();
+        },
+      )
+    : emptyConfiguration();
   const installations: HostExtensionDiskInstallation[] = [];
   const extensions: HostExtensionListItem[] = [];
-  const root = await ifMissing(() => storeRoot(hostExtensionsRoot(dataDir), false));
-  if (!root) return { configuration, installations, extensions, diagnostics };
+  if (!root) {
+    cache?.retain(new Set());
+    return { configuration, installations, extensions, diagnostics };
+  }
   const ids = (await readdir(root, { withFileTypes: true }))
     .filter(
       (entry) => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()),
     )
     .map(({ name }) => name)
     .sort();
+  cache?.retain(new Set(ids));
   let screenshotBudget = DESKTOP_EXTENSION_LIST_SCREENSHOTS_MAX_BYTES;
   let omitted = false;
   for (const id of ids) {
     const enabled = configuration.enabled.includes(id);
     try {
-      hostExtensionIdSchema.parse(id);
-      const resolved = await currentAt(root, id);
+      const resolved = await (cache
+        ? cache.installation(root, id)
+        : discoverInstallation(root, id, options));
       if (!resolved) continue;
-      const { installation, read } = resolved;
-      const metadata = hostExtensionInstallationMetadata(installation);
-      const { icon, screenshots } = await validateHostPackageEntries(metadata.manifest, read);
-      const toDataUrl = ({ mime, bytes }: { mime: string | undefined; bytes: Buffer }) =>
-        `data:${mime};base64,${bytes.toString("base64")}`;
+      const { installation, iconDataUrl, screenshots } = resolved;
       let screenshotDataUrls: string[] | undefined;
-      if (includeScreenshots && screenshots.length > 0) {
+      if (screenshots.length > 0) {
         const size = screenshots.reduce((sum, { bytes }) => sum + bytes.length, 0);
         if (size <= screenshotBudget) {
           screenshotBudget -= size;
-          screenshotDataUrls = screenshots.map(toDataUrl);
+          screenshotDataUrls = screenshots.map(
+            ({ mime, bytes }) => `data:${mime};base64,${bytes.toString("base64")}`,
+          );
         } else {
           omitted = true;
         }
       }
       extensions.push({
         state: "valid",
-        ...metadata,
+        ...hostExtensionInstallationMetadata(installation),
         enabled,
-        ...(icon ? { iconDataUrl: toDataUrl(icon) } : {}),
+        ...(iconDataUrl ? { iconDataUrl } : {}),
         ...(screenshotDataUrls ? { screenshotDataUrls } : {}),
       });
       installations.push(installation);

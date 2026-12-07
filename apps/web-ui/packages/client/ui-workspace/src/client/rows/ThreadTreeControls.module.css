@@ -84,9 +84,45 @@
   --dsh-thread-guide-stem-start: max(0px, var(--dsh-thread-guide-start));
 }
 
-.children[data-thread-guide] > .branch:last-child::before {
+.children[data-thread-guide] > .branch:last-of-type::before {
   --dsh-thread-guide-stem-end: 8px;
   bottom: calc(100% - var(--dsh-thread-icon-center-y));
+}
+
+.moreChildren {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  border: 0;
+  border-radius: 6px;
+  padding: 0 12px 0 calc(8px + var(--dsh-workspace-indent, 0px) + var(--dsh-thread-indent, 0px));
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (hover: hover) {
+  .moreChildren:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+.moreChildren:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.moreChildren:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 .summary {
@@ -145,6 +181,10 @@
   .summary {
     min-height: 24px;
     padding-block: 3px;
+  }
+
+  .moreChildren {
+    min-height: 44px;
   }
 }
 

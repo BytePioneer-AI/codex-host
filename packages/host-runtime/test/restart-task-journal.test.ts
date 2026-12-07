@@ -60,6 +60,7 @@ import {
   type RestartTaskRecord,
 } from "../src/restart-task-journal.js";
 import {
+  closeFixture,
   createFixture,
   messageParams,
   requestId,
@@ -1313,12 +1314,12 @@ describe("AppServerHost restart task continuity", () => {
     await waitUntil(() => journalFiles(journalDir).length === 0);
   });
 
-  it("uses hasGroupFlightForThread to prevent double-accounting and double-resuming official group members in delegateCreates mode", async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), "codexhost-restart-journal-"));
+  it("uses hasGroupFlightForThread to prevent double-accounting and double-resuming official group members across externalOnly and delegateCreates Hosts", async () => {
+    const dataDir = tempDirectory();
     const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
     const boot = Math.round(Date.now() / 1_000 - process.uptime());
 
-    // Live group-flight written by the externalOnly service host.
+    // Live group-flight written by an externalOnly service host.
     const serviceJournal = new RestartTaskJournal({
       store: new FileRestartTaskJournalStore(journalDir, undefined, { pid: process.pid, boot }),
     });
@@ -1340,7 +1341,7 @@ describe("AppServerHost restart task continuity", () => {
     });
     await serviceJournal.flush();
 
-    // Seed a stale standalone-flight from a prior process to verify recovery also skips it.
+    // Seed a stale standalone-flight from a prior process.
     const sfId = standaloneFlightRecordId(officialThreadId);
     writeFileSync(
       path.join(journalDir, `${sfId}.json`),
@@ -1374,15 +1375,19 @@ describe("AppServerHost restart task continuity", () => {
       diagnose: () => undefined,
     });
 
-    const officialRequests: Array<{ method: string; params: JsonObject }> = [];
-    let officialStdout: PassThrough | undefined;
-    const fixture = createFixture({
+    const sharedMappingStore = new MappingStore({ directory: dataDir });
+    await sharedMappingStore.initialize();
+    const proxyOfficialRequests: Array<{ method: string; params: JsonObject }> = [];
+    let proxyOfficialStdout: PassThrough | undefined;
+    const proxyFixture = createFixture({
+      mappingStore: sharedMappingStore,
+      closeMappingStoreOnExit: false,
       mappingStoreDirectory: dataDir,
       sharedThreads: bridge,
       createOfficialConnection: () => {
         const stdin = new PassThrough();
         const stdout = new PassThrough();
-        officialStdout = stdout;
+        proxyOfficialStdout = stdout;
         const stderr = new PassThrough();
         const closed = Promise.withResolvers<{
           code: number | null;
@@ -1396,7 +1401,7 @@ describe("AppServerHost restart task continuity", () => {
             const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
             buffer = buffer.slice(nl + 1);
             if (typeof msg.method === "string" && "id" in msg) {
-              officialRequests.push({
+              proxyOfficialRequests.push({
                 method: msg.method,
                 params: (msg.params ?? {}) as JsonObject,
               });
@@ -1419,15 +1424,16 @@ describe("AppServerHost restart task continuity", () => {
         };
       },
     });
-    cleanups.push(() => stopFixture(fixture));
-    await fixture.ready;
+    cleanups.push(() => closeFixture(proxyFixture));
+    await proxyFixture.ready;
 
-    // Duplicate sf-* must be removed without issuing turn/start, and gf-* must stay untouched.
-    await waitUntil(() => !journalFiles(journalDir).includes(`${sfId}.json`));
-    expect(officialRequests.some((r) => r.method === "turn/start")).toBe(false);
+    // delegateCreates proxy must NOT adopt sf-* (the externalOnly shared Host owns all recovery),
+    // and observing turn/started on the shared official scope must NOT re-create sf-*.json.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(journalFiles(journalDir)).toContain(`${sfId}.json`);
+    expect(proxyOfficialRequests.some((r) => r.method === "turn/start")).toBe(false);
 
-    // Observing turn/started on the shared official scope must NOT re-create sf-*.json.
-    officialStdout!.write(
+    proxyOfficialStdout!.write(
       `${JSON.stringify({
         method: "turn/started",
         params: {
@@ -1437,10 +1443,622 @@ describe("AppServerHost restart task continuity", () => {
       })}\n`,
     );
     await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(journalFiles(journalDir)).not.toContain(`${sfId}.json`);
     expect(journalFiles(journalDir)).toContain(
       `${groupFlightRecordId("room-shared", "codex-member")}.json`,
     );
+
+    // An externalOnly Host adopts sf-*, sees gf-* via hasGroupFlightForThread, and drops sf-* without turn/start.
+    const extRequests: Array<{ method: string; params: JsonObject }> = [];
+    const extScope = new OfficialRuntimeScope({
+      permanentHome: path.join(dataDir, ".codex"),
+      diagnosticOutput: new PassThrough(),
+      createBackend: () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const connClosed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        const backendClosed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        let buffer = "";
+        stdin.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf8");
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
+            buffer = buffer.slice(nl + 1);
+            if (typeof msg.method === "string" && "id" in msg) {
+              extRequests.push({
+                method: msg.method,
+                params: (msg.params ?? {}) as JsonObject,
+              });
+              stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+            }
+          }
+        });
+        const finish = () => {
+          stdin.end();
+          stdout.end();
+          connClosed.resolve({ code: 0, signal: null });
+          backendClosed.resolve({ code: 0, signal: null });
+        };
+        return {
+          closed: backendClosed.promise,
+          start: async () => undefined,
+          connect: async () => ({
+            stdin,
+            stdout,
+            stderr,
+            closed: connClosed.promise,
+            close: finish,
+          }),
+          stop: async () => finish(),
+        };
+      },
+    });
+    const extFixture = createFixture({
+      externalOnly: true,
+      officialRuntimeScope: extScope,
+      mappingStore: sharedMappingStore,
+      closeMappingStoreOnExit: false,
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_091,
+        boot,
+      }),
+    });
+    cleanups.push(async () => {
+      await closeFixture(extFixture);
+      await extScope.close();
+      await sharedMappingStore.close();
+    });
+
+    await waitUntil(() => !journalFiles(journalDir).includes(`${sfId}.json`));
+    expect(extRequests.some((r) => r.method === "turn/start")).toBe(false);
+    expect(journalFiles(journalDir)).toContain(
+      `${groupFlightRecordId("room-shared", "codex-member")}.json`,
+    );
+  });
+
+  it("lazily initializes official runtime and resumes an interrupted 1:1 official Codex Turn in externalOnly mode", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    mkdirSync(journalDir, { recursive: true });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+
+    const officialThreadId = "official-ext-thread-1";
+    const sfId = standaloneFlightRecordId(officialThreadId);
+    writeFileSync(
+      path.join(journalDir, `${sfId}.json`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_999_991, boot: 1 },
+        record: {
+          id: sfId,
+          kind: "standalone-flight",
+          threadId: officialThreadId,
+          harnessId: "codex",
+          isOfficial: true,
+          cwd: "/synthetic",
+          turnId: "official-turn-before",
+          startedAtMs: Date.now() - 5_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+
+    const officialRequests: Array<{ method: string; params: JsonObject }> = [];
+    let backendStartCount = 0;
+    let officialStdout: PassThrough | undefined;
+    const scope = new OfficialRuntimeScope({
+      permanentHome: path.join(dataDir, ".codex"),
+      diagnosticOutput: new PassThrough(),
+      createBackend: () => {
+        backendStartCount += 1;
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        officialStdout = stdout;
+        const stderr = new PassThrough();
+        const connClosed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        const backendClosed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        let buffer = "";
+        stdin.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf8");
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
+            buffer = buffer.slice(nl + 1);
+            if (typeof msg.method === "string" && "id" in msg) {
+              const params = (msg.params ?? {}) as JsonObject;
+              officialRequests.push({ method: msg.method, params });
+              if (msg.method === "thread/read") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: msg.id,
+                    result: {
+                      thread: {
+                        id: officialThreadId,
+                        cwd: "/synthetic",
+                        status: { type: "idle" },
+                        turns: [{ id: "official-turn-before", status: "interrupted", items: [] }],
+                      },
+                    },
+                  })}\n`,
+                );
+              } else if (msg.method === "thread/resume") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: msg.id,
+                    result: {
+                      thread: {
+                        id: officialThreadId,
+                        cwd: "/synthetic",
+                        status: { type: "idle" },
+                      },
+                    },
+                  })}\n`,
+                );
+              } else if (msg.method === "turn/start") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: msg.id,
+                    result: { turn: { id: "official-turn-resumed", status: "inProgress" } },
+                  })}\n`,
+                );
+              } else {
+                stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+              }
+            }
+          }
+        });
+        const finish = () => {
+          stdin.end();
+          stdout.end();
+          connClosed.resolve({ code: 0, signal: null });
+          backendClosed.resolve({ code: 0, signal: null });
+        };
+        return {
+          closed: backendClosed.promise,
+          start: async () => undefined,
+          connect: async () => ({
+            stdin,
+            stdout,
+            stderr,
+            closed: connClosed.promise,
+            close: finish,
+          }),
+          stop: async () => finish(),
+        };
+      },
+    });
+    // Scope intentionally remains unstarted (deferred) before AppServerHost.run().
+    expect(scope.gate.phase).toBe("unavailable");
+
+    const mappingStore = new MappingStore({ directory: dataDir });
+    await mappingStore.initialize();
+    const fixture = createFixture({
+      externalOnly: true,
+      officialRuntimeScope: scope,
+      mappingStore,
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_101,
+        boot,
+      }),
+    });
+    cleanups.push(async () => {
+      await stopFixture(fixture);
+      await scope.close();
+    });
+
+    const events: Array<{ type: string; threadId?: string; method?: string }> = [];
+    const unsubscribeEvents = fixture.host.clientEvents.subscribe((event) => {
+      events.push(event);
+    });
+    cleanups.push(unsubscribeEvents);
+
+    await waitUntil(() => officialRequests.some((r) => r.method === "turn/start"));
+    expect(backendStartCount).toBe(1);
+    expect(officialRequests.map((r) => r.method)).toEqual([
+      "initialize",
+      "thread/read",
+      "thread/resume",
+      "turn/start",
+    ]);
+    expect(officialRequests.find((r) => r.method === "turn/start")?.params).toMatchObject({
+      threadId: officialThreadId,
+      input: [{ type: "text", text: RESTART_CONTINUATION_PROMPT }],
+    });
+
+    // Even if turn/started notification arrives after turn/start response, resumeAttemptCount must remain 1.
+    officialStdout!.write(
+      `${JSON.stringify({
+        method: "turn/started",
+        params: {
+          threadId: officialThreadId,
+          turn: { id: "official-turn-resumed", status: "inProgress" },
+        },
+      })}\n`,
+    );
+    await waitUntil(() => {
+      try {
+        const persisted = JSON.parse(readFileSync(path.join(journalDir, `${sfId}.json`), "utf8"));
+        return (
+          persisted.record?.resumeAttemptCount === 1 &&
+          persisted.record?.turnId === "official-turn-resumed"
+        );
+      } catch {
+        return false;
+      }
+    });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "changed" &&
+          event.threadId === officialThreadId &&
+          event.method === "turn/start",
+      ),
+    ).toBe(true);
+
+    // Completing the resumed turn clears the standalone-flight record.
+    officialStdout!.write(
+      `${JSON.stringify({
+        method: "turn/completed",
+        params: {
+          threadId: officialThreadId,
+          turn: { id: "official-turn-resumed", status: "completed", items: [] },
+        },
+      })}\n`,
+    );
+    await waitUntil(() => journalFiles(journalDir).length === 0);
+  });
+
+  it("releases resuming state when lazy official initialization fails in externalOnly mode", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    mkdirSync(journalDir, { recursive: true });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+
+    const officialThreadId = "official-ext-fail-thread";
+    const sfId = standaloneFlightRecordId(officialThreadId);
+    writeFileSync(
+      path.join(journalDir, `${sfId}.json`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_999_992, boot: 1 },
+        record: {
+          id: sfId,
+          kind: "standalone-flight",
+          threadId: officialThreadId,
+          harnessId: "codex",
+          isOfficial: true,
+          cwd: "/synthetic",
+          turnId: "official-turn-fail",
+          startedAtMs: Date.now() - 5_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+
+    const scope = new OfficialRuntimeScope({
+      permanentHome: path.join(dataDir, ".codex"),
+      diagnosticOutput: new PassThrough(),
+      createBackend: () => {
+        const closed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        return {
+          closed: closed.promise,
+          start: async () => {
+            closed.resolve({ code: 1, signal: null });
+            throw new Error("codex binary unavailable");
+          },
+          connect: async () => {
+            throw new Error("unreachable");
+          },
+          stop: async () => {
+            closed.resolve({ code: 1, signal: null });
+          },
+        };
+      },
+    });
+
+    let delegationApi: { isRestartResuming?: (threadId: string) => boolean } | undefined;
+    const mappingStore = new MappingStore({ directory: dataDir });
+    await mappingStore.initialize();
+    const fixture = createFixture({
+      externalOnly: true,
+      officialRuntimeScope: scope,
+      mappingStore,
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_102,
+        boot,
+      }),
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    cleanups.push(async () => {
+      await stopFixture(fixture);
+      await scope.close();
+    });
+
+    await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === false);
+    expect(existsSync(path.join(journalDir, `${sfId}.json`))).toBe(true);
+  });
+
+  it("does not adopt any restart records in delegateCreates proxy mode", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    mkdirSync(journalDir, { recursive: true });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+
+    const officialSfId = standaloneFlightRecordId("proxy-official-1");
+    const externalSfId = standaloneFlightRecordId("proxy-external-1");
+    for (const [id, threadId, harnessId, isOfficial] of [
+      [officialSfId, "proxy-official-1", "codex", true],
+      [externalSfId, "proxy-external-1", "pi", false],
+    ] as const) {
+      writeFileSync(
+        path.join(journalDir, `${id}.json`),
+        JSON.stringify({
+          formatVersion: 1,
+          owner: { pid: 999_999_993, boot: 1 },
+          record: {
+            id,
+            kind: "standalone-flight",
+            threadId,
+            harnessId,
+            isOfficial,
+            cwd: "/synthetic",
+            turnId: `turn-${threadId}`,
+            startedAtMs: Date.now() - 2_000,
+            resumeAttemptCount: 0,
+          },
+        }),
+      );
+    }
+
+    const owner = new SharedThreadOwner();
+    cleanups.push(() => owner.close());
+    const bridge = new SharedThreadBridge({
+      connect: async () => owner.connect(),
+      delegateCreates: true,
+      diagnose: () => undefined,
+    });
+    const officialRequests: string[] = [];
+    const fixture = createFixture({
+      mappingStoreDirectory: dataDir,
+      sharedThreads: bridge,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_103,
+        boot,
+      }),
+      createOfficialConnection: () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const closed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        let buffer = "";
+        stdin.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf8");
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
+            buffer = buffer.slice(nl + 1);
+            if (typeof msg.method === "string" && "id" in msg) {
+              officialRequests.push(msg.method);
+              stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+            }
+          }
+        });
+        const finish = () => {
+          stdin.end();
+          stdout.end();
+          closed.resolve({ code: 0, signal: null });
+        };
+        return {
+          stdin,
+          stdout,
+          stderr,
+          closed: closed.promise,
+          close: finish,
+          stopProcess: async () => finish(),
+        };
+      },
+    });
+    cleanups.push(() => stopFixture(fixture));
+    await fixture.ready;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Neither record was adopted (still owned by dead pid 999_999_993) and no turn/start was issued.
+    expect(officialRequests.includes("turn/start")).toBe(false);
+    const persistedOfficial = JSON.parse(
+      readFileSync(path.join(journalDir, `${officialSfId}.json`), "utf8"),
+    );
+    expect(persistedOfficial.owner.pid).toBe(999_999_993);
+  });
+
+  it("persists standalone-flight immediately on client-channel official turn/start and resumes on restart", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+    const officialThreadId = "official-client-thread-1";
+    const sfId = standaloneFlightRecordId(officialThreadId);
+
+    const createScope = (onTurnStart?: (params: JsonObject) => void) => {
+      const requests: Array<{ method: string; params: JsonObject }> = [];
+      const scope = new OfficialRuntimeScope({
+        permanentHome: path.join(dataDir, ".codex"),
+        diagnosticOutput: new PassThrough(),
+        createBackend: () => {
+          const stdin = new PassThrough();
+          const stdout = new PassThrough();
+          const stderr = new PassThrough();
+          const connClosed = Promise.withResolvers<{
+            code: number | null;
+            signal: NodeJS.Signals | null;
+          }>();
+          const backendClosed = Promise.withResolvers<{
+            code: number | null;
+            signal: NodeJS.Signals | null;
+          }>();
+          let buffer = "";
+          stdin.on("data", (chunk: Buffer) => {
+            buffer += chunk.toString("utf8");
+            let nl: number;
+            while ((nl = buffer.indexOf("\n")) >= 0) {
+              const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
+              buffer = buffer.slice(nl + 1);
+              if (typeof msg.method === "string" && "id" in msg) {
+                const params = (msg.params ?? {}) as JsonObject;
+                requests.push({ method: msg.method, params });
+                if (msg.method === "thread/read") {
+                  stdout.write(
+                    `${JSON.stringify({
+                      id: msg.id,
+                      result: {
+                        thread: {
+                          id: officialThreadId,
+                          cwd: "/synthetic",
+                          status: { type: "idle" },
+                          turns: [{ id: "client-turn-1", status: "interrupted", items: [] }],
+                        },
+                      },
+                    })}\n`,
+                  );
+                } else if (msg.method === "thread/resume") {
+                  stdout.write(
+                    `${JSON.stringify({
+                      id: msg.id,
+                      result: {
+                        thread: {
+                          id: officialThreadId,
+                          cwd: "/synthetic",
+                          status: { type: "idle" },
+                        },
+                      },
+                    })}\n`,
+                  );
+                } else if (msg.method === "turn/start") {
+                  onTurnStart?.(params);
+                  stdout.write(
+                    `${JSON.stringify({
+                      id: msg.id,
+                      result: { turn: { id: "client-turn-1", status: "inProgress" } },
+                    })}\n`,
+                  );
+                } else {
+                  stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+                }
+              }
+            }
+          });
+          const finish = () => {
+            stdin.end();
+            stdout.end();
+            connClosed.resolve({ code: 0, signal: null });
+            backendClosed.resolve({ code: 0, signal: null });
+          };
+          return {
+            closed: backendClosed.promise,
+            start: async () => undefined,
+            connect: async () => ({
+              stdin,
+              stdout,
+              stderr,
+              closed: connClosed.promise,
+              close: finish,
+            }),
+            stop: async () => finish(),
+          };
+        },
+      });
+      return { scope, requests };
+    };
+
+    const firstScope = createScope();
+    const firstStore = new MappingStore({ directory: dataDir });
+    await firstStore.initialize();
+    const first = createFixture({
+      externalOnly: true,
+      officialRuntimeScope: firstScope.scope,
+      mappingStore: firstStore,
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_111,
+        boot,
+      }),
+    });
+    cleanups.push(async () => {
+      await stopFixture(first);
+      await firstScope.scope.close();
+    });
+    await first.ready;
+
+    // Submit turn/start over the client channel (without emitting turn/started notification).
+    const reply = await first.host.handleClientRequest("turn/start", {
+      threadId: officialThreadId,
+      input: [{ type: "text", text: "run via web client" }],
+    });
+    expect(reply).not.toHaveProperty("error");
+
+    await waitUntil(() => existsSync(path.join(journalDir, `${sfId}.json`)));
+    const persisted = JSON.parse(readFileSync(path.join(journalDir, `${sfId}.json`), "utf8"));
+    expect(persisted.record).toMatchObject({
+      kind: "standalone-flight",
+      threadId: officialThreadId,
+      harnessId: "codex",
+      isOfficial: true,
+      cwd: "/synthetic",
+      turnId: "client-turn-1",
+    });
+
+    // Simulate Host restart while the turn is still in flight.
+    first.host.close();
+    await first.running;
+    await firstScope.scope.close();
+
+    const resumedTurnStarts: JsonObject[] = [];
+    const secondScope = createScope((params) => resumedTurnStarts.push(params));
+    const secondStore = new MappingStore({ directory: dataDir });
+    await secondStore.initialize();
+    const second = createFixture({
+      externalOnly: true,
+      officialRuntimeScope: secondScope.scope,
+      mappingStore: secondStore,
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_112,
+        boot,
+      }),
+    });
+    cleanups.push(async () => {
+      await stopFixture(second);
+      await secondScope.scope.close();
+    });
+
+    await waitUntil(() => resumedTurnStarts.length === 1);
+    expect(resumedTurnStarts[0]).toMatchObject({
+      threadId: officialThreadId,
+      input: [{ type: "text", text: RESTART_CONTINUATION_PROMPT }],
+    });
   });
 
   it("clears waitingForInteraction on official Codex flights across Desktop reply and externalOnly serverRequest/resolved", async () => {

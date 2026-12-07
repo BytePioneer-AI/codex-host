@@ -513,17 +513,22 @@ export class RestartTaskJournal {
     waitingForInteraction?: boolean | undefined;
   }): void {
     if (this.#closed) return;
+    const existing = this.#standaloneFlights.get(input.threadId);
+    const sameTurn =
+      input.turnId !== undefined && existing !== undefined && existing.turnId === input.turnId;
     const record: StandaloneFlightRecord = {
       id: standaloneFlightRecordId(input.threadId),
       kind: "standalone-flight",
       threadId: input.threadId,
       harnessId: input.harnessId,
       isOfficial: input.isOfficial,
-      cwd: input.cwd,
+      cwd: input.cwd || (sameTurn ? existing.cwd : ""),
       ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
-      startedAtMs: input.startedAtMs ?? this.#now(),
-      resumeAttemptCount: input.resumeAttemptCount ?? 0,
-      ...(input.waitingForInteraction ? { waitingForInteraction: true } : {}),
+      startedAtMs: input.startedAtMs ?? (sameTurn ? existing.startedAtMs : this.#now()),
+      resumeAttemptCount: input.resumeAttemptCount ?? (sameTurn ? existing.resumeAttemptCount : 0),
+      ...((input.waitingForInteraction ?? (sameTurn ? existing.waitingForInteraction : false))
+        ? { waitingForInteraction: true }
+        : {}),
     };
     this.#standaloneFlights.set(input.threadId, record);
     this.#saveToStore(record);

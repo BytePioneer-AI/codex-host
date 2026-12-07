@@ -30,6 +30,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { HostObservable, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
+  Button,
   IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
@@ -250,7 +251,10 @@ function GroupEditorModalContent({
           kind !== "existing" && harnessId ? [harnessId] : [],
         )
       : [];
-  const permissionModes = useGroupMemberPermissionModes(defaultCwd.trim(), permissionHarnessIds);
+  const { permissionModes, retryPermissions } = useGroupMemberPermissionModes(
+    defaultCwd.trim(),
+    permissionHarnessIds,
+  );
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
   const leaderRadioGroupName = useId();
@@ -1333,15 +1337,19 @@ function GroupEditorModalContent({
                 const hasThinkingSelect = thinkingEfforts.length > 0;
                 const hasHarnessSelectors =
                   item.kind === "harness" && (hasModelSelect || hasThinkingSelect);
-                const memberModes =
-                  item.kind !== "existing" ? permissionModes.get(item.harnessId ?? "") : undefined;
+                const permissionHarnessId = item.kind !== "existing" ? item.harnessId : undefined;
+                const memberModes = permissionHarnessId
+                  ? permissionModes.get(permissionHarnessId)
+                  : undefined;
+                const showPermissionRetry = memberModes === null;
                 const chosenPermission = item.permissionModeId ?? "";
                 const permissionUnavailable =
                   chosenPermission !== "" &&
                   !memberModes?.some(({ id }) => id === chosenPermission);
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
                 const showWorktree = item.kind !== "existing" && canUseWorktree;
-                const isCompactCard = !hasHarnessSelectors && !showPermission && !showWorktree;
+                const isCompactCard =
+                  !hasHarnessSelectors && !showPermission && !showPermissionRetry && !showWorktree;
 
                 return (
                   <div
@@ -1539,6 +1547,20 @@ function GroupEditorModalContent({
                           })
                         }
                       />
+                    )}
+
+                    {showPermissionRetry && permissionHarnessId && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={submitting}
+                        onClick={() => retryPermissions(permissionHarnessId)}
+                        aria-label={t("editor.permissionRetryAria", {
+                          name: item.displayName.trim() || item.defaultName,
+                        })}
+                      >
+                        {t("editor.permissionRetry")}
+                      </Button>
                     )}
 
                     {!isCompactCard && (item.kind !== "harness" || showWorktree) && (

@@ -6,6 +6,7 @@ import {
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
+import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { groupFinalText } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
@@ -50,11 +51,18 @@ export async function createOfficialGroupThread(request: Request, input: NewGrou
   const { thread } = created;
   const threadId = hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
   if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created)) {
-    await request("thread/delete", { threadId }).catch(() => undefined);
-    throw new DelegationControlError(
-      "DELEGATION_FAILED",
-      "Codex did not confirm the selected Permission Mode on the new Thread",
-    );
+    const message = "Codex did not confirm the selected Permission Mode on the new Thread";
+    try {
+      result(await request("thread/delete", { threadId }));
+    } catch (error) {
+      const cleanupError = errorMessage(error);
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `${message}. Could not discard unused Thread ${threadId}: ${cleanupError}`,
+        { retainedThreadId: threadId, cleanupError },
+      );
+    }
+    throw new DelegationControlError("DELEGATION_FAILED", message);
   }
   return threadId;
 }

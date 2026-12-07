@@ -171,10 +171,11 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
     null,
     harnessPermissionModeCatalogSchema.parse({
       modes: [
+        { id: "ask", label: "Ask" },
         { id: "review", label: "Review" },
         { id: "edit", label: "Edit" },
       ],
-      defaultModeId: "review",
+      defaultModeId: "ask",
     }),
   );
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
@@ -556,6 +557,42 @@ it("starts official Codex Turns natively and reads only the matching completed T
       { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
     ]),
   );
+});
+
+it("reports a retained Codex Thread when permission confirmation and cleanup fail", async () => {
+  const { fixture, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  writeRequest(fixture.desktopInput, {
+    id: 301,
+    method: GROUPS_CREATE_METHOD,
+    params: {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "codex", permissionModeId: ":read-only" }],
+    },
+  });
+  await nativeReply("thread/start", {
+    thread: { id: "native-retained" },
+    activePermissionProfile: { id: ":workspace" },
+  });
+
+  const deletion = await readJsonLine(fixture.official.stdin);
+  expect(deletion).toMatchObject({
+    method: "thread/delete",
+    params: { threadId: "native-retained" },
+  });
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(deletion),
+    error: { code: -32000, message: "Native deletion failed" },
+  });
+
+  const reply = await fixture.collector.waitFor((message) => requestId(message, 301));
+  expect(reply).toMatchObject({
+    error: {
+      message: expect.stringContaining("native-retained: Native deletion failed"),
+      data: { retainedThreadId: "native-retained", cleanupError: "Native deletion failed" },
+    },
+  });
+  expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [] });
 });
 
 it("stops after ten agent hops by default and clears the breaker on the next human post", async () => {

@@ -20,7 +20,7 @@ import {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   harnessInspectionSchema,
-  type HarnessPermissionModeCatalog,
+  type HarnessPermissionMode,
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
@@ -313,15 +313,16 @@ export const groupsApi = {
   async inspectPermissions(
     harnessId: string,
     cwd: string,
-  ): Promise<HarnessPermissionModeCatalog | undefined> {
+    refresh: boolean,
+  ): Promise<readonly HarnessPermissionMode[] | undefined> {
     const inspection = harnessInspectionSchema.parse(
       await groupCall(
         "codexhost/harness/inspect",
-        { harnessId, ...(cwd ? { cwd } : {}) },
+        { harnessId, ...(cwd ? { cwd } : {}), ...(refresh ? { refresh: true } : {}) },
         READ_CALL_OPTIONS,
       ),
     );
-    return inspection.status === "ready" ? inspection.permissionModes : undefined;
+    return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);

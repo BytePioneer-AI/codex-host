@@ -1,26 +1,50 @@
-/** Compact `← Back to Group` return pill shown atop any active Group Chat member's native Thread. */
-import { useSyncExternalStore, type ReactNode } from "react";
-import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+/** Compact `← Back to Group` return pill shown atop any active Group Chat member's Thread or delegated descendant. */
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { findRoomForThreadOrDescendant } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./ReturnToGroupBanner.module.css";
 
+const NOOP_SUBSCRIBE = () => () => {};
+const EMPTY_SESSION_LIST: SessionListState = {
+  ids: [],
+  byId: {},
+  phase: "ready",
+  projectionsBySession: {},
+};
+
 export interface ReturnToGroupBannerFace {
   readonly groupStore: GroupStore;
+  readonly sessionsList?: HostObservable<SessionListState> | undefined;
 }
 
 export function ReturnToGroupBanner({
   sessionId,
   groupStore,
+  sessionsList,
   t,
 }: PropsRuntime<"conversation.header.notice"> &
   ReturnToGroupBannerFace &
   PropsLocale<"codexhostGroups">): ReactNode {
-  const state = useSyncExternalStore(
-    (fn) => groupStore.store.subscribe(fn),
-    () => groupStore.store.getSnapshot(),
+  const subscribeGroup = useCallback(
+    (fn: () => void) => groupStore.store.subscribe(fn),
+    [groupStore],
   );
+  const getGroup = useCallback(() => groupStore.store.getSnapshot(), [groupStore]);
+  const subscribeSessions = useCallback(
+    (fn: () => void) => (sessionsList ? sessionsList.subscribe(fn) : NOOP_SUBSCRIBE()),
+    [sessionsList],
+  );
+  const getSessions = useCallback(
+    () => (sessionsList ? sessionsList.getSnapshot() : EMPTY_SESSION_LIST),
+    [sessionsList],
+  );
+
+  const state = useSyncExternalStore(subscribeGroup, getGroup, getGroup);
+  const sessionList = useSyncExternalStore(subscribeSessions, getSessions, getSessions);
 
   if (sessionId === undefined) return null;
 
@@ -30,11 +54,7 @@ export function ReturnToGroupBanner({
       ? state.rooms.find((item) => item.roomId === state.returnToGroupRoomId)
       : undefined;
 
-  const room =
-    explicitRoom ??
-    state.rooms.find((item) =>
-      item.members.some((member) => member.threadId === sessionId && member.status !== "removed"),
-    );
+  const room = explicitRoom ?? findRoomForThreadOrDescendant(state.rooms, sessionId, sessionList);
 
   if (room === undefined) return null;
   if (state.dismissedReturnKeys.includes(`${room.roomId}:${sessionId}`)) return null;

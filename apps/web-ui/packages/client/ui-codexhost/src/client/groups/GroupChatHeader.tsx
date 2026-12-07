@@ -55,6 +55,7 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
+  deriveRoomDelegatedThreads,
   getRoomMemoryMaxBytesCoordinator,
   groupMemoryMaxBytesToKb,
   isGroupMemberVisibleInSidebar,
@@ -64,6 +65,7 @@ import {
   type MemoryMaxBytesQueueObserver,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import {
   GroupMemberHandoffModal,
   type GroupMemberHandoffSubmitInput,
@@ -352,6 +354,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
+  const delegatedThreads = useMemo(
+    () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
+    [room, sessionList, sessionStatuses],
+  );
   const effectiveLeaderMember =
     effectiveLeaderMemberId !== undefined
       ? members.find((member) => member.memberId === effectiveLeaderMemberId)
@@ -674,6 +680,13 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         </div>
 
         <div className={css.headerActions}>
+          <GroupSubsessionsMenu
+            roomId={room.roomId}
+            summary={delegatedThreads}
+            onOpenSubsession={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+            t={t}
+          />
+
           {sharedMemorySupported && (
             <Tooltip
               label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
@@ -1243,6 +1256,25 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
           const isLeader = effectiveLeaderMemberId === member.memberId;
+          const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
+          const subsessionActiveCount = memberSubActivity?.activeCount ?? 0;
+          const subsessionTone =
+            (memberSubActivity?.needsYouCount ?? 0) > 0 ? "warning" : "running";
+          const subsessionTooltipSuffix =
+            subsessionActiveCount > 0
+              ? ` · ${t(
+                  subsessionTone === "warning"
+                    ? "subsessions.memberNeedsYouTooltip"
+                    : "subsessions.memberRunningTooltip",
+                  {
+                    count: String(
+                      subsessionTone === "warning"
+                        ? memberSubActivity!.needsYouCount
+                        : subsessionActiveCount,
+                    ),
+                  },
+                )}`
+              : "";
 
           return (
             <div
@@ -1259,7 +1291,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               <Tooltip
                 label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
                   name: member.displayName,
-                })} · ${statusLabel}`}
+                })} · ${statusLabel}${subsessionTooltipSuffix}`}
                 side="bottom"
               >
                 <button
@@ -1267,7 +1299,29 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   className={css.memberPillJump}
                   onClick={() => handleJumpMemberThread(member)}
                 >
-                  <MemberAvatar member={member} size={18} />
+                  <span className={css.memberAvatarWrap}>
+                    <MemberAvatar member={member} size={18} />
+                    {subsessionActiveCount > 0 && (
+                      <span
+                        className={clsx(
+                          css.memberSubsessionBadge,
+                          subsessionTone === "warning"
+                            ? css.memberSubsessionBadgeWarning
+                            : css.memberSubsessionBadgeRunning,
+                          subsessionActiveCount > 1 && css.memberSubsessionBadgeCount,
+                        )}
+                        data-member-subsession-badge={subsessionTone}
+                        data-member-subsession-count={String(subsessionActiveCount)}
+                        aria-hidden="true"
+                      >
+                        {subsessionActiveCount > 1
+                          ? subsessionActiveCount > 9
+                            ? "9+"
+                            : String(subsessionActiveCount)
+                          : null}
+                      </span>
+                    )}
+                  </span>
                   <span className={css.memberPillName}>{member.displayName}</span>
                   {isLeader && (
                     <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>

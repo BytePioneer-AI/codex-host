@@ -14,6 +14,7 @@ interface RoomCacheEntry {
   status: RoomMemberConfigCacheStatus;
   snapshots: Record<string, GroupMemberConfigSnapshot>;
   inFlight: Promise<RoomMemberConfigCacheSnapshot> | null;
+  generation: number;
   readonly listeners: Set<() => void>;
 }
 
@@ -37,6 +38,7 @@ export interface RoomMemberConfigCache {
   subscribe(roomId: string, listener: () => void): () => void;
   inspect(roomId: string, memberId?: string): Promise<RoomMemberConfigCacheSnapshot>;
   prefetch(roomId: string): void;
+  invalidate(roomId: string): void;
   patchMember(
     roomId: string,
     memberId: string,
@@ -60,6 +62,7 @@ export function createRoomMemberConfigCache(
         status: "idle",
         snapshots: {},
         inFlight: null,
+        generation: 0,
         listeners: new Set(),
       };
       rooms.set(roomId, entry);
@@ -84,11 +87,15 @@ export function createRoomMemberConfigCache(
       return entry.inFlight;
     }
 
+    const generation = entry.generation;
     const request = fetcher({
       roomId,
       ...(memberId !== undefined ? { memberId } : {}),
     })
       .then((result) => {
+        if (entry.generation !== generation) {
+          return toSnapshot(entry);
+        }
         const next: Record<string, GroupMemberConfigSnapshot> =
           memberId === undefined ? {} : { ...entry.snapshots };
         for (const snapshot of result.members) {
@@ -100,6 +107,9 @@ export function createRoomMemberConfigCache(
         return toSnapshot(entry);
       })
       .catch((error: unknown) => {
+        if (entry.generation !== generation) {
+          return toSnapshot(entry);
+        }
         if (isUnsupportedMemberConfigError(error)) {
           entry.status = "unsupported";
           emit(entry);
@@ -136,6 +146,12 @@ export function createRoomMemberConfigCache(
       const entry = rooms.get(roomId);
       if (entry?.status === "unsupported") return;
       void inspect(roomId).catch(() => undefined);
+    },
+    invalidate(roomId: string): void {
+      const entry = rooms.get(roomId);
+      if (!entry) return;
+      entry.generation += 1;
+      entry.inFlight = null;
     },
     patchMember(
       roomId: string,

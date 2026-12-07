@@ -72,6 +72,13 @@
   padding: 18px 18px 12px 22px;
 }
 
+.headerTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .title {
   margin: 0;
   font-size: 16px;
@@ -79,6 +86,78 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--dsw-alias-label-primary);
+}
+
+.remoteHostPill {
+  --ch-peer-dot-color: #3b76cc;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  max-width: 160px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ch-peer-dot-color) 12%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.remoteHostPill[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.remoteHostPill[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.remoteHostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.remoteHostPill[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.remoteHostPill[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.remoteHostPill[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.remoteHostPill[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+
+.remoteHostPillDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.remoteHostPillName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .closeButton {
@@ -449,6 +528,13 @@
   font-size: 12.5px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.pickerEmptyStack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .pickerStatus {

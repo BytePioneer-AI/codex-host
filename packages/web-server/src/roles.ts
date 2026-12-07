@@ -29,6 +29,44 @@ export type RoleHostClient = Pick<ChHostClient, "request"> & {
   readonly realtime?: Pick<NonNullable<ChHostClient["realtime"]>, "subscribe"> | undefined;
 };
 
+export interface RemoteRolePeer {
+  readonly hostId: string;
+  readonly online: boolean;
+  readonly host: Pick<ChHostClient, "request">;
+}
+
+export interface RemoteRolePeerSource {
+  peer(hostId: string): RemoteRolePeer | undefined;
+}
+
+function isUnsupportedRolesMethodError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null) {
+    const record = error as { code?: unknown; details?: unknown };
+    const code = record.code;
+    if (
+      code === -32601 ||
+      code === "rpc/method-not-found" ||
+      code === "gateway/not-found" ||
+      code === "host/method-unavailable"
+    ) {
+      return true;
+    }
+    if (typeof record.details === "object" && record.details !== null) {
+      const details = record.details as { hostCode?: unknown; code?: unknown };
+      if (
+        details.hostCode === -32601 ||
+        details.hostCode === "gateway/not-found" ||
+        details.code === "gateway/not-found" ||
+        details.code === "rpc/method-not-found"
+      ) {
+        return true;
+      }
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /unknown .*method|method is not available|method not found|no handler for/iu.test(message);
+}
+
 /** Agent Roles live in the local shared Host; Web validates, forwards, and relays change events. */
 export class WebRoles {
   private readonly unsubscribe: (() => void) | undefined;
@@ -38,6 +76,7 @@ export class WebRoles {
   constructor(
     private readonly host: RoleHostClient,
     private readonly events: Pick<EventHub, "emit">,
+    private readonly remotePeers?: RemoteRolePeerSource,
   ) {
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
@@ -68,7 +107,36 @@ export class WebRoles {
         return value;
       });
     };
-    proxy(ROLES_LIST_METHOD, rolesListParamsSchema, rolesListResultSchema);
+    rpc.register(ROLES_LIST_METHOD, async (args) => {
+      const rawHostId = args.hostId;
+      if (rawHostId !== undefined) {
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("roles/invalid", "Invalid Role request.");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const parsed = rolesListParamsSchema.safeParse(rest);
+        if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+        const peer = this.remotePeers?.peer(rawHostId);
+        if (!peer || !peer.online) {
+          throw new RpcError("remote/offline", "Remote peer is offline.");
+        }
+        try {
+          return rolesListResultSchema.parse(
+            await peer.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
+          );
+        } catch (error) {
+          if (isUnsupportedRolesMethodError(error)) {
+            return { roles: [] };
+          }
+          throw error;
+        }
+      }
+      const parsed = rolesListParamsSchema.safeParse(args);
+      if (!parsed.success) throw new RpcError("roles/invalid", "Invalid Role request.");
+      return rolesListResultSchema.parse(
+        await this.host.request(ROLES_LIST_METHOD, parsed.data as Record<string, unknown>),
+      );
+    });
     proxy(ROLES_GET_METHOD, rolesGetParamsSchema, rolesGetResultSchema);
     proxy(ROLES_SAVE_METHOD, rolesSaveParamsSchema, rolesSaveResultSchema, true);
     proxy(ROLES_DELETE_METHOD, rolesDeleteParamsSchema, rolesDeleteResultSchema, true);

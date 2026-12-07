@@ -3,6 +3,7 @@
  * Keeps member running status and `Needs You` items zero-duplication with Session Controller.
  */
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SidebarGroupRoomItem } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -199,6 +200,56 @@ export function canConfigureGroupLeaderMode(room: Pick<GroupRoom, "remote">): bo
 /** Whether per-room shared memory max size configuration is supported for this room. */
 export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "remote">): boolean {
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
+}
+
+/** True when a remote Group Chat's owning Peer is known to be offline or disconnected. */
+export function isRemoteGroupPeerOffline(
+  room: Pick<GroupRoom, "remote">,
+  workspaces?: Pick<WorkspaceSnapshot, "items"> | undefined,
+): boolean {
+  const remote = room.remote;
+  if (remote === undefined) return false;
+  if (remote.state !== undefined && remote.state !== "connected") return true;
+  if (workspaces !== undefined) {
+    const peerWorkspaces = workspaces.items.filter((item) => item.remote?.hostId === remote.hostId);
+    if (
+      peerWorkspaces.length > 0 &&
+      peerWorkspaces.every((item) => item.remote?.state !== "connected")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Decode the owning `hostId` from a projected `web-remote:` session ID (excluding remote drafts). */
+export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
+    return undefined;
+  }
+  const encoded = sessionId.slice("web-remote:".length);
+  try {
+    const base64 = encoded.replace(/-/gu, "+").replace(/_/gu, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length > 0 &&
+      parsed[0] !== "local" &&
+      parsed[0] !== "durable" &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */

@@ -469,6 +469,7 @@ export class KimiAdapter implements HarnessAdapter {
       try {
         sourceSnapshot = await readKimiSessionSnapshot(sourceSessionId, {
           kimiCodeHome,
+          includePendingNotifications: true,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
         });
       } catch (error) {
@@ -632,7 +633,10 @@ export class KimiAdapter implements HarnessAdapter {
         const snapshot = await source.readSnapshot();
         if (!snapshot.ok) return snapshot;
       }
-      const snapshot = await readKimiSessionSnapshot(sourceId, historyOptions);
+      const snapshot = await readKimiSessionSnapshot(sourceId, {
+        ...historyOptions,
+        includePendingNotifications: true,
+      });
       const commands = await readKimiCommandHistory(sourceId, historyOptions);
       const latest = [...snapshot.turns, ...commands]
         .sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0))

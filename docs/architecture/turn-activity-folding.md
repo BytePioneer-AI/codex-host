@@ -47,6 +47,8 @@ Web 通常直接消费 Host 已投影的消息阶段，无需启动 Codex Deskto
 
 Kimi Code 的普通 Prompt 在原生回合身份与结果确认后才完成末段正文：成功且含工具调用时标为 `final_answer`；失败、取消或原生身份验证失败时保留为 `commentary`，条目结果也不报告成功。共享投影与 Desktop 折叠规则不变。
 
+Kimi 后台通知产生的独立回合仅在原生确认结束后进入历史并推送完整回复。尚在处理的通知回合不以 `unknown` 历史结果投影，避免出现没有内容的“已结束”；取消请求本身不算终止证据。详见 [Kimi 后台通知回复](../harnesses/capability-boundaries.md#kimi-后台通知回复)。
+
 ## Pi 实时与历史消息身份
 
 Pi 1.4 的 RPC 精简格式会从 `message_update` 删除 `message` 和 `partial`，所以 Provider 的 `responseId` 虽已存在，Host 仍要到 `message_end` 才收到。实时消息不能依赖它提前确定身份。

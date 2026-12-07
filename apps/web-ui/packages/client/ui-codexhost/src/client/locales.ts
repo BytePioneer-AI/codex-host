@@ -878,6 +878,9 @@ export const en = {
   "extensions.platform.webOnly": "CH Web Only",
   "extensions.platform.desktopOnlyNotice":
     "Runs in Codex Desktop only. You can still install or toggle it from CH Web.",
+  "extensions.platform.webOnlyNotice":
+    "Runs in CH Web only. You can still install or toggle it from Codex Desktop.",
+  "extensions.openExtensionSettings": "Open plugin settings",
   "extensions.badge.page": "Page",
   "extensions.badge.widget": "Widget",
   "extensions.badge.backend": "Backend",
@@ -1770,6 +1773,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.platform.webOnly": "仅 CH Web",
   "extensions.platform.desktopOnlyNotice":
     "此插件仅在 Codex Desktop 界面生效，CH Web 仅支持安装与启停管理。",
+  "extensions.platform.webOnlyNotice":
+    "此插件仅在 CH Web 界面生效，Codex Desktop 仅支持安装与启停管理。",
+  "extensions.openExtensionSettings": "打开插件设置",
   "extensions.badge.page": "独立页面",
   "extensions.badge.widget": "挂件",
   "extensions.badge.backend": "后台",

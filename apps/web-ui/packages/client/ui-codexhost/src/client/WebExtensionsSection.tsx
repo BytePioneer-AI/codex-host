@@ -30,13 +30,11 @@ import {
   type HostExtensionsListResult,
 } from "@codexhost/shared-contracts";
 import type { HostSettingsSource } from "./HostSettingsSection.tsx";
-import { subscribeHostExtensionEvents } from "./host-extensions-events.ts";
-import {
-  hostExtensionsApi,
-  isHostExtensionAuthDisabledError,
-  isHostExtensionRevisionConflictError,
-  isHostExtensionUnavailableError,
-} from "./web-native-extension-management-api.ts";
+import type {
+  ExtensionsFeedback,
+  ExtensionsHostAdapter,
+  ExtensionsHostKind,
+} from "./extensions-host-adapter.ts";
 import {
   CAPABILITY_FILTER_ORDER,
   CATEGORY_ORDER,
@@ -58,7 +56,6 @@ import {
   matchesInstalledSearch,
   needsAttention,
   rankHostExtensionCatalogEntries,
-  resolveHostIconUrl,
   resolveOptionalLocalizedText,
   selectFeaturedCatalogEntries,
   sortModeLabel,
@@ -78,7 +75,6 @@ import {
   type InstallWebExtensionRequest,
 } from "./InstallWebExtensionDialog.tsx";
 import { CreateWebExtensionDialog } from "./CreateWebExtensionDialog.tsx";
-import { HostExtensionPageView } from "./HostExtensionPageView.tsx";
 import css from "./WebExtensionsSection.module.css";
 
 type NavView = "all" | "installed" | DesktopExtensionCategory;
@@ -102,7 +98,7 @@ type SelectedRef =
   | { readonly kind: "installed"; readonly id: string }
   | { readonly kind: "market"; readonly id: string };
 
-type Feedback = { readonly tone: "success" | "warning" | "danger"; readonly text: string };
+type Feedback = ExtensionsFeedback;
 
 interface WorkspaceCacheSnapshot {
   listData: HostExtensionsListResult | null;
@@ -111,32 +107,47 @@ interface WorkspaceCacheSnapshot {
 
 const workspaceSnapshots = new Map<string, WorkspaceCacheSnapshot>();
 
-function workspaceCacheKey(): string {
+function workspaceCacheKey(host: ExtensionsHostKind): string {
   try {
-    return typeof document !== "undefined" ? document.baseURI : "default";
+    const base = typeof document !== "undefined" ? document.baseURI : "default";
+    return `${host}:${base}`;
   } catch {
-    return "default";
+    return `${host}:default`;
   }
 }
 
-function readWorkspaceSnapshot(): WorkspaceCacheSnapshot | undefined {
-  return workspaceSnapshots.get(workspaceCacheKey());
+function readWorkspaceSnapshot(host: ExtensionsHostKind): WorkspaceCacheSnapshot | undefined {
+  return workspaceSnapshots.get(workspaceCacheKey(host));
 }
 
-function writeWorkspaceSnapshot(patch: Partial<WorkspaceCacheSnapshot>): void {
-  const key = workspaceCacheKey();
+function writeWorkspaceSnapshot(
+  host: ExtensionsHostKind,
+  patch: Partial<WorkspaceCacheSnapshot>,
+): void {
+  const key = workspaceCacheKey(host);
   const prev = workspaceSnapshots.get(key) ?? { listData: null, marketEntries: null };
   workspaceSnapshots.set(key, { ...prev, ...patch });
 }
 
+function isEventInside(event: Event, container: HTMLElement | null): boolean {
+  if (!container) return false;
+  if (typeof event.composedPath === "function" && event.composedPath().includes(container)) {
+    return true;
+  }
+  return event.target instanceof Node && container.contains(event.target);
+}
+
 export interface WebExtensionsFace {
+  adapter: ExtensionsHostAdapter;
   locale: HostSettingsSource<string>;
   colorScheme: HostSettingsSource<"light" | "dark">;
   contentLocale: ExtensionLocale;
   contentLocalePref: ContentLocalePreference;
   selectContentLocale: (next: ContentLocalePreference) => void;
-  selectedPage: HostExtensionInstallation | null;
-  selectPage: (page: HostExtensionInstallation) => void;
+  selectedPage?: HostExtensionInstallation | null | undefined;
+  selectPage?: ((page: HostExtensionInstallation) => void) | undefined;
+  renderStandalonePage?:
+    ((page: HostExtensionInstallation, catalogIcon?: string) => ReactNode) | undefined;
   hasPageTabs?: boolean | undefined;
   onUpdatesChange?: (hasUpdates: boolean) => void;
 }
@@ -281,17 +292,25 @@ function InstalledSkeleton(): ReactNode {
 
 export function WebExtensionsSection({
   t,
-  locale,
-  colorScheme,
+  adapter,
   contentLocale,
   contentLocalePref,
   selectContentLocale,
-  selectedPage,
+  selectedPage = null,
   selectPage,
+  renderStandalonePage,
   hasPageTabs = false,
   onUpdatesChange,
 }: PropsLocale<"codexhostImport"> & WebExtensionsFace): ReactNode {
-  const initialSnapshot = useMemo(() => readWorkspaceSnapshot(), []);
+  const hostKind = adapter.host;
+  const transport = adapter.transport;
+  const media = adapter.media;
+  const transportCaps = transport.getCapabilities?.();
+  const canInstall = transportCaps?.canInstall ?? true;
+  const canUninstall = transportCaps?.canUninstall ?? true;
+  const canCatalog = transportCaps?.canCatalog ?? true;
+
+  const initialSnapshot = useMemo(() => readWorkspaceSnapshot(hostKind), [hostKind]);
   const [listView, setListView] = useState<ListView>(() =>
     initialSnapshot?.listData
       ? { kind: "ready", data: initialSnapshot.listData }
@@ -300,8 +319,9 @@ export function WebExtensionsSection({
   const [market, setMarket] = useState<MarketState>(() =>
     initialSnapshot?.marketEntries
       ? { loading: false, loaded: true, entries: initialSnapshot.marketEntries, error: null }
-      : { loading: true, loaded: false, entries: [], error: null },
+      : { loading: canCatalog, loaded: !canCatalog, entries: [], error: null },
   );
+  const [, setCustomSettingsRev] = useState(0);
   const [activeView, setActiveView] = useState<NavView>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [capabilityFilter, setCapabilityFilter] = useState<ExtensionCapabilityFilter>("all");
@@ -347,23 +367,30 @@ export function WebExtensionsSection({
     };
   }, []);
 
-  // Dismiss dropdown menus on outside pointerdown or Escape.
+  useEffect(() => {
+    return adapter.subscribeCustomSettingsPages?.(() => {
+      if (mountedRef.current) setCustomSettingsRev((rev) => rev + 1);
+    });
+  }, [adapter]);
+
+  // Dismiss dropdown menus on outside pointerdown or Escape (Shadow DOM safe via composedPath).
   useEffect(() => {
     if (!sortMenuOpen && !filterMenuOpen && !moreMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (sortMenuOpen && sortWrapRef.current && !sortWrapRef.current.contains(target)) {
+      if (sortMenuOpen && !isEventInside(event, sortWrapRef.current)) {
         setSortMenuOpen(false);
       }
-      if (filterMenuOpen && filterWrapRef.current && !filterWrapRef.current.contains(target)) {
+      if (filterMenuOpen && !isEventInside(event, filterWrapRef.current)) {
         setFilterMenuOpen(false);
       }
-      if (moreMenuOpen && moreWrapRef.current && !moreWrapRef.current.contains(target)) {
+      if (moreMenuOpen && !isEventInside(event, moreWrapRef.current)) {
         setMoreMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         setSortMenuOpen(false);
         setFilterMenuOpen(false);
         setMoreMenuOpen(false);
@@ -388,25 +415,30 @@ export function WebExtensionsSection({
       const token = ++listRequestTokenRef.current;
       const task = (async (): Promise<HostExtensionsListResult | null> => {
         try {
-          const data = await hostExtensionsApi.list(signal);
+          const data = await transport.list(signal);
           if (signal?.aborted || !mountedRef.current || token !== listRequestTokenRef.current)
             return null;
           configRevisionRef.current = data.configuration.revision;
-          writeWorkspaceSnapshot({ listData: data });
+          writeWorkspaceSnapshot(hostKind, { listData: data });
           setListView({ kind: "ready", data });
+          adapter.onExtensionsSynced?.(data);
           return data;
         } catch (cause: unknown) {
           if (signal?.aborted || !mountedRef.current || token !== listRequestTokenRef.current)
             return null;
-          if (isHostExtensionAuthDisabledError(cause)) {
+          const errorKind = transport.classifyError(cause);
+          if (errorKind === "auth-disabled") {
             setListView({ kind: "disabled" });
-          } else if (isHostExtensionUnavailableError(cause)) {
+          } else if (errorKind === "unavailable") {
             setListView({ kind: "unavailable" });
           } else {
             setListView((prev) =>
               prev.kind === "ready"
                 ? prev
-                : { kind: "failed", message: formatManagementError(cause, t) },
+                : {
+                    kind: "failed",
+                    message: formatManagementError(cause, t, transport.classifyError),
+                  },
             );
           }
           return null;
@@ -421,19 +453,23 @@ export function WebExtensionsSection({
       }
       return task;
     },
-    [t],
+    [adapter, hostKind, t, transport],
   );
 
   const refreshMarket = useCallback(
     async (forceRefresh = false, signal?: AbortSignal): Promise<void> => {
+      if (!canCatalog) {
+        setMarket({ loading: false, loaded: true, entries: [], error: null });
+        return;
+      }
       setMarket((prev) => ({ ...prev, loading: true }));
       try {
-        const result = await hostExtensionsApi.catalog(
+        const result = await transport.catalog(
           { forceRefresh, ...(forceRefresh ? {} : { staleWhileRevalidate: true }) },
           signal,
         );
         if (signal?.aborted || !mountedRef.current) return;
-        writeWorkspaceSnapshot({ marketEntries: result.extensions });
+        writeWorkspaceSnapshot(hostKind, { marketEntries: result.extensions });
         setMarket({
           loading: Boolean(result.stale),
           loaded: true,
@@ -442,11 +478,11 @@ export function WebExtensionsSection({
         });
         if (result.stale && !forceRefresh) {
           // Background refresh to pick up newly hydrated catalog once SWR finishes.
-          void hostExtensionsApi
+          void transport
             .catalog({ forceRefresh: false, staleWhileRevalidate: false }, signal)
             .then((fresh) => {
               if (signal?.aborted || !mountedRef.current) return;
-              writeWorkspaceSnapshot({ marketEntries: fresh.extensions });
+              writeWorkspaceSnapshot(hostKind, { marketEntries: fresh.extensions });
               setMarket({
                 loading: false,
                 loaded: true,
@@ -464,7 +500,7 @@ export function WebExtensionsSection({
         setMarket((prev) => ({ ...prev, loading: false, error: { cause } }));
       }
     },
-    [],
+    [canCatalog, hostKind, transport],
   );
 
   useEffect(() => {
@@ -473,26 +509,19 @@ export function WebExtensionsSection({
     return () => controller.abort();
   }, [refreshMarket]);
 
-  // Initial load + live synchronization on `extensions-changed` client channel events.
+  // Initial load + live synchronization via host adapter event subscription.
   useEffect(() => {
     const controller = new AbortController();
     void refreshList(controller.signal);
-    const unsubscribe = subscribeHostExtensionEvents({
-      document,
-      onExtensionsChanged: () => {
-        if (!mountedRef.current) return;
-        void refreshList(undefined, { force: true });
-      },
-      onReconnect: () => {
-        if (!mountedRef.current) return;
-        void refreshList(undefined, { force: true });
-      },
+    const unsubscribe = adapter.subscribeChanged?.(() => {
+      if (!mountedRef.current) return;
+      void refreshList(undefined, { force: true });
     });
     return () => {
       controller.abort();
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, [refreshList]);
+  }, [adapter, refreshList]);
 
   const runExtensionMutation = useCallback(
     async <T = void,>(
@@ -552,15 +581,16 @@ export function WebExtensionsSection({
         return true;
       } catch (cause: unknown) {
         if (!mountedRef.current) return false;
-        if (isHostExtensionAuthDisabledError(cause)) {
+        const errorKind = transport.classifyError(cause);
+        if (errorKind === "auth-disabled") {
           setListView({ kind: "disabled" });
           setInstallOpen(false);
           selectedRefCurrent.current = null;
           setSelectedRef(null);
           return false;
         }
-        const message = formatManagementError(cause, t);
-        if (isHostExtensionRevisionConflictError(cause)) {
+        const message = formatManagementError(cause, t, transport.classifyError);
+        if (errorKind === "revision-conflict") {
           void refreshList(undefined, { force: true });
         } else {
           options?.onFailure?.();
@@ -575,7 +605,7 @@ export function WebExtensionsSection({
         if (mountedRef.current) setPendingById(new Map(pendingByIdRef.current));
       }
     },
-    [refreshList, t],
+    [refreshList, t, transport],
   );
 
   const runManualInstall = useCallback(
@@ -603,13 +633,13 @@ export function WebExtensionsSection({
         return true;
       } catch (cause: unknown) {
         if (!mountedRef.current) return false;
-        if (isHostExtensionAuthDisabledError(cause)) {
+        if (transport.classifyError(cause) === "auth-disabled") {
           setListView({ kind: "disabled" });
           setInstallOpen(false);
           setSelectedRef(null);
           return false;
         }
-        const message = formatManagementError(cause, t);
+        const message = formatManagementError(cause, t, transport.classifyError);
         setInstallError(t("extensions.actionFailed", { message }));
         return false;
       } finally {
@@ -617,7 +647,7 @@ export function WebExtensionsSection({
         if (mountedRef.current) setManualInstalling(false);
       }
     },
-    [refreshList, t],
+    [refreshList, t, transport],
   );
 
   const listData = listView.kind === "ready" ? listView.data : null;
@@ -728,7 +758,7 @@ export function WebExtensionsSection({
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
         communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
-          host: "web",
+          host: hostKind,
           sortMode,
           query: normalizedQuery,
           applyDiversity: false,
@@ -740,22 +770,22 @@ export function WebExtensionsSection({
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
         communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
-          host: "web",
+          host: hostKind,
           sortMode: "recommended",
           applyDiversity: true,
         }),
       };
     }
-    const featured = selectFeaturedCatalogEntries(filteredMarket, 3);
+    const featured = selectFeaturedCatalogEntries(filteredMarket, 3, hostKind);
     const featuredIds = new Set(featured.map((entry) => entry.id));
     const remaining = filteredMarket.filter((entry) => !featuredIds.has(entry.id));
     const community = rankHostExtensionCatalogEntries(remaining, {
-      host: "web",
+      host: hostKind,
       sortMode: "recommended",
       applyDiversity: true,
     });
     return { featuredEntries: featured, communityEntries: community };
-  }, [isDefaultMarketplaceHome, filteredMarket, sortMode, normalizedQuery]);
+  }, [isDefaultMarketplaceHome, filteredMarket, hostKind, sortMode, normalizedQuery]);
 
   const detailTarget: DetailModalTarget | null = useMemo(() => {
     if (selectedRef === null) return null;
@@ -791,8 +821,8 @@ export function WebExtensionsSection({
         const task = toggleQueueRef.current.then(async () => {
           const expectedRevision = configRevisionRef.current;
           const res = enabled
-            ? await hostExtensionsApi.enable({ id: item.id, expectedRevision })
-            : await hostExtensionsApi.disable({ id: item.id, expectedRevision });
+            ? await transport.enable({ id: item.id, expectedRevision })
+            : await transport.disable({ id: item.id, expectedRevision });
           listRequestTokenRef.current += 1;
           if (res.state === "saved") {
             configRevisionRef.current = res.configuration.revision;
@@ -867,7 +897,7 @@ export function WebExtensionsSection({
       entry.id,
       "install",
       async () => {
-        const installed = await hostExtensionsApi.install({
+        const installed = await transport.install({
           source: {
             type: "catalog",
             id: entry.id,
@@ -888,7 +918,7 @@ export function WebExtensionsSection({
       item.id,
       "update",
       async () => {
-        return hostExtensionsApi.update({
+        return transport.update({
           id: item.id,
           expectedDigest: item.digest,
           expectedActivationId: item.activationId,
@@ -918,7 +948,7 @@ export function WebExtensionsSection({
       item.id,
       "uninstall",
       async () => {
-        await hostExtensionsApi.uninstall({ id: item.id });
+        await transport.uninstall({ id: item.id });
       },
       {
         successText: t("extensions.uninstalledSuccess", { name }),
@@ -941,7 +971,7 @@ export function WebExtensionsSection({
     setFeedback(null);
     void (async () => {
       try {
-        const res = await hostExtensionsApi.recover({
+        const res = await transport.recover({
           expectedRevision: configRevisionRef.current,
         });
         if (!mountedRef.current) return;
@@ -958,15 +988,16 @@ export function WebExtensionsSection({
         setRecoverOpen(false);
       } catch (cause: unknown) {
         if (!mountedRef.current) return;
-        if (isHostExtensionAuthDisabledError(cause)) {
+        const errorKind = transport.classifyError(cause);
+        if (errorKind === "auth-disabled") {
           setListView({ kind: "disabled" });
           setInstallOpen(false);
           selectedRefCurrent.current = null;
           setSelectedRef(null);
           return;
         }
-        const message = formatManagementError(cause, t);
-        if (isHostExtensionRevisionConflictError(cause)) {
+        const message = formatManagementError(cause, t, transport.classifyError);
+        if (errorKind === "revision-conflict") {
           void refreshList(undefined, { force: true });
         }
         setFeedback({ tone: "danger", text: t("extensions.actionFailed", { message }) });
@@ -979,7 +1010,7 @@ export function WebExtensionsSection({
 
   const handleManualInstall = (request: InstallWebExtensionRequest): Promise<boolean> => {
     if (request.kind === "zip") {
-      return runManualInstall(() => hostExtensionsApi.uploadZip(request.file), {
+      return runManualInstall(() => transport.uploadZip(request.file), {
         resolveFeedback: (installed, refreshed) =>
           buildInstallFeedback(installed, refreshed, request.file.name),
         onSuccess: () => {
@@ -989,7 +1020,7 @@ export function WebExtensionsSection({
       });
     }
     if (request.kind === "github") {
-      return runManualInstall(() => hostExtensionsApi.install({ source: request.source }), {
+      return runManualInstall(() => transport.install({ source: request.source }), {
         resolveFeedback: (installed, refreshed) =>
           buildInstallFeedback(installed, refreshed, request.source.repository),
         onSuccess: () => {
@@ -1000,7 +1031,7 @@ export function WebExtensionsSection({
     }
     return runManualInstall(
       () =>
-        hostExtensionsApi.install({
+        transport.install({
           source: { type: "localDir", localDir: request.localDir },
         }),
       {
@@ -1018,21 +1049,22 @@ export function WebExtensionsSection({
     if (recovering) return;
     setFeedback(null);
     void refreshList(undefined, { force: true });
-    if (!market.loading) void refreshMarket(true);
+    if (canCatalog && !market.loading) void refreshMarket(true);
   };
 
-  if (selectedPage !== null) {
+  const handleOpenPage = (item: HostExtensionValidItem) => {
+    if (adapter.openPage) {
+      adapter.openPage(item, catalogById.get(item.id));
+    } else {
+      selectPage?.(item);
+    }
+  };
+  const supportsOpenPage = Boolean(adapter.openPage || selectPage);
+
+  if (selectedPage !== null && renderStandalonePage) {
     return (
       <div className={css.standalone} data-web-extensions data-page-open={selectedPage.id}>
-        <HostExtensionPageView
-          key={`${selectedPage.id}:${selectedPage.activationId}:${selectedPage.digest}`}
-          item={selectedPage}
-          catalogIcon={catalogById.get(selectedPage.id)?.icon}
-          locale={locale}
-          colorScheme={colorScheme}
-          contentLocale={contentLocale}
-          t={t}
-        />
+        {renderStandalonePage(selectedPage, catalogById.get(selectedPage.id)?.icon)}
       </div>
     );
   }
@@ -1054,8 +1086,22 @@ export function WebExtensionsSection({
     const isEntryBusy = entryAction !== null;
     const isInstalling = entryAction === "install";
     const isUpdating = entryAction === "update";
-    const controlsDisabled = isEntryBusy || recovering || !canMutate;
+    const controlsDisabled = isEntryBusy || recovering || !canMutate || !canInstall;
     const desktopOnly = entry.targets.includes("desktop") && !entry.targets.includes("web");
+    const webOnly = entry.targets.includes("web") && !entry.targets.includes("desktop");
+    const incompatiblePlatformLabel =
+      hostKind === "web"
+        ? desktopOnly
+          ? t("extensions.platform.desktopOnlyShort")
+          : undefined
+        : webOnly
+          ? t("extensions.platform.webOnlyShort")
+          : undefined;
+    const incompatiblePlatformTarget = hostKind === "web" ? "desktop" : "web";
+    const marketIconUrl = media.resolveIconSync(installed, entry);
+    const loadMarketIcon =
+      !marketIconUrl && media.loadCatalogIcon ? () => media.loadCatalogIcon!(entry) : undefined;
+    const loadMarketIconKey = loadMarketIcon ? `${entry.id}@${entry.version}` : undefined;
     const installState = !installed
       ? "available"
       : updateAvailable && validInstalled
@@ -1154,7 +1200,9 @@ export function WebExtensionsSection({
         installState={installState}
         displayName={displayName}
         description={description}
-        iconUrl={resolveHostIconUrl(installed, entry)}
+        iconUrl={marketIconUrl}
+        loadIcon={loadMarketIcon}
+        loadIconKey={loadMarketIconKey}
         author={entry.author}
         version={
           updateAvailable && validInstalled ? validInstalled.manifest.version : entry.version
@@ -1173,9 +1221,8 @@ export function WebExtensionsSection({
               }
             : undefined
         }
-        incompatiblePlatformLabel={
-          desktopOnly ? t("extensions.platform.desktopOnlyShort") : undefined
-        }
+        incompatiblePlatformLabel={incompatiblePlatformLabel}
+        incompatiblePlatformTarget={incompatiblePlatformTarget}
         attention={marketAttention}
         busy={isEntryBusy}
         contentLocale={contentLocale}
@@ -1204,6 +1251,23 @@ export function WebExtensionsSection({
     const blocked = isHostToggleBlocked(item);
     const targets = itemTargets(item);
     const desktopOnly = targets.includes("desktop") && !targets.includes("web");
+    const webOnly = targets.includes("web") && !targets.includes("desktop");
+    const incompatiblePlatformLabel =
+      hostKind === "web"
+        ? desktopOnly
+          ? t("extensions.platform.desktopOnlyShort")
+          : undefined
+        : webOnly
+          ? t("extensions.platform.webOnlyShort")
+          : undefined;
+    const incompatiblePlatformTarget = hostKind === "web" ? "desktop" : "web";
+    const installedIconUrl = media.resolveIconSync(item, catalogEntry);
+    const loadInstalledIcon =
+      !installedIconUrl && catalogEntry && media.loadCatalogIcon
+        ? () => media.loadCatalogIcon!(catalogEntry)
+        : undefined;
+    const loadInstalledIconKey =
+      loadInstalledIcon && catalogEntry ? `${catalogEntry.id}@${catalogEntry.version}` : undefined;
 
     const statusDot =
       item.state !== "valid"
@@ -1241,7 +1305,9 @@ export function WebExtensionsSection({
                 }
               : undefined;
 
-    const canOpenPage = Boolean(validItem && validItem.enabled && validItem.manifest.page);
+    const canOpenPage = Boolean(
+      supportsOpenPage && validItem && validItem.enabled && validItem.manifest.page,
+    );
     const stateBadge =
       item.state === "valid" && !item.enabled && !statusDot
         ? { tone: "neutral" as const, label: t("extensions.disabled") }
@@ -1256,15 +1322,16 @@ export function WebExtensionsSection({
         layout="row"
         displayName={displayName}
         description={description}
-        iconUrl={resolveHostIconUrl(item, catalogEntry)}
+        iconUrl={installedIconUrl}
+        loadIcon={loadInstalledIcon}
+        loadIconKey={loadInstalledIconKey}
         author={validItem?.manifest.author ?? catalogEntry?.author}
         version={validItem?.manifest.version}
         downloads={catalogEntry?.downloads}
         trustTier={catalogEntry?.trustTier}
         categories={validItem?.manifest.categories ?? catalogEntry?.categories}
-        incompatiblePlatformLabel={
-          desktopOnly ? t("extensions.platform.desktopOnlyShort") : undefined
-        }
+        incompatiblePlatformLabel={incompatiblePlatformLabel}
+        incompatiblePlatformTarget={incompatiblePlatformTarget}
         statusDot={statusDot}
         stateBadge={stateBadge}
         update={
@@ -1279,7 +1346,7 @@ export function WebExtensionsSection({
                     type="button"
                     className={css.inlineUpdateButton}
                     data-action="update-extension"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || !canInstall}
                     aria-busy={isUpdating}
                     title={t("extensions.updateToVersion", {
                       version: catalogEntry.version.replace(/^v/u, ""),
@@ -1313,7 +1380,7 @@ export function WebExtensionsSection({
               data-action="open-page"
               data-extension-id={validItem.id}
               disabled={controlsDisabled}
-              onClick={() => selectPage(validItem)}
+              onClick={() => handleOpenPage(validItem)}
             >
               {t("extensions.page.open")}
             </button>
@@ -1364,7 +1431,7 @@ export function WebExtensionsSection({
               type="button"
               className={css.importHeaderButton}
               data-action="open-import"
-              disabled={!canMutate || recovering || manualInstalling}
+              disabled={!canMutate || !canInstall || recovering || manualInstalling}
               onClick={() => {
                 setInstallError(null);
                 setInstallOpen(true);
@@ -1655,23 +1722,55 @@ export function WebExtensionsSection({
                       </button>
                     </>
                   )}
-                  <div className={css.menuDivider} role="separator" />
-                  <a
-                    className={css.menuItem}
-                    role="menuitem"
-                    href="/extensions"
-                    onClick={() => setMoreMenuOpen(false)}
-                  >
-                    {t("extensions.legacyDshRecovery")}
-                  </a>
-                  <a
-                    className={css.menuItem}
-                    role="menuitem"
-                    href="/?extensions=off"
-                    onClick={() => setMoreMenuOpen(false)}
-                  >
-                    {t("extensions.builtinsOnly")}
-                  </a>
+                  {(adapter.extraMenuActions ?? []).map((extra) => (
+                    <div key={extra.id}>
+                      {extra.dividerBefore && <div className={css.menuDivider} role="separator" />}
+                      {extra.kind === "link" ? (
+                        <a
+                          className={css.menuItem}
+                          role="menuitem"
+                          href={extra.href}
+                          onClick={() => setMoreMenuOpen(false)}
+                        >
+                          {extra.sublabel ? (
+                            <span className={css.menuItemCopy}>
+                              <span>{extra.label}</span>
+                              <code className={css.menuItemSub}>{extra.sublabel}</code>
+                            </span>
+                          ) : (
+                            extra.label
+                          )}
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={css.menuItem}
+                          data-extra-menu-action={extra.id}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void Promise.resolve(extra.onSelect()).then(
+                              (result) => {
+                                if (result && mountedRef.current) setFeedback(result);
+                              },
+                              () => {
+                                // Action callback handles its own failure feedback.
+                              },
+                            );
+                          }}
+                        >
+                          {extra.sublabel ? (
+                            <span className={css.menuItemCopy}>
+                              <span>{extra.label}</span>
+                              <code className={css.menuItemSub}>{extra.sublabel}</code>
+                            </span>
+                          ) : (
+                            extra.label
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -1825,7 +1924,11 @@ export function WebExtensionsSection({
                   <div className={css.emptyCopy}>
                     <h3 className={css.emptyTitle}>
                       {t("extensions.marketLoadFailed", {
-                        message: formatManagementError(market.error.cause, t),
+                        message: formatManagementError(
+                          market.error.cause,
+                          t,
+                          transport.classifyError,
+                        ),
                       })}
                     </h3>
                     <p className={css.emptyDesc}>{t("extensions.marketEmptyDescription")}</p>
@@ -1913,6 +2016,7 @@ export function WebExtensionsSection({
         open={installOpen}
         busy={manualInstalling}
         error={installError}
+        defaultMode={adapter.defaultImportTab ?? "zip"}
         onClose={() => setInstallOpen(false)}
         onInstall={handleManualInstall}
       />
@@ -1948,6 +2052,14 @@ export function WebExtensionsSection({
               : null
         }
         locale={contentLocale}
+        host={hostKind}
+        transport={transport}
+        media={media}
+        canInstall={canInstall}
+        canUninstall={canUninstall}
+        hasCustomSettingsPage={adapter.hasCustomSettingsPage}
+        onOpenCustomSettingsPage={adapter.openCustomSettingsPage}
+        onSettingsSaved={adapter.onSettingsSaved}
         t={t}
         onClose={() => {
           setSelectedRef(null);
@@ -1957,7 +2069,7 @@ export function WebExtensionsSection({
         onInstallMarket={(entry) => handleInstallMarket(entry)}
         onUpdate={(item, entry) => handleUpdate(item, entry)}
         onUninstall={handleUninstall}
-        onOpenPage={selectPage}
+        onOpenPage={supportsOpenPage ? handleOpenPage : undefined}
       />
 
       <Modal

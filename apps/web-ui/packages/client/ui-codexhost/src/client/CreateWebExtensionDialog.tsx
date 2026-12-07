@@ -7,9 +7,8 @@ import {
   IconRightUpOutlineRegular,
   Modal,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { copyText } from "./api.ts";
 import { en, zh, type ImportLocaleKey } from "./locales.ts";
-import type { ExtensionLocale } from "./web-extensions-helpers.ts";
+import { copyTextToClipboard, type ExtensionLocale } from "./web-extensions-helpers.ts";
 import css from "./CreateWebExtensionDialog.module.css";
 
 const EXTENSION_DOCS_URL =
@@ -47,7 +46,7 @@ export function CreateWebExtensionDialog({ open, onClose, contentLocale }: Props
   }, [open]);
 
   const handleCopy = () => {
-    void copyText(prompt).then(
+    void copyTextToClipboard(prompt).then(
       () => {
         setCopyState("copied");
         if (resetTimerRef.current !== null) clearTimeout(resetTimerRef.current);

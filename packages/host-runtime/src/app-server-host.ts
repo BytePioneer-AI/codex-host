@@ -4145,6 +4145,19 @@ export class AppServerHost {
         this.#diagnose(error),
       );
     } else {
+      if (input.permissionModeId) {
+        await this.#waitForPlugins();
+        const inspection = await this.#externalAdapters.get(harnessId)?.inspect({ cwd: input.cwd });
+        if (
+          inspection?.status !== "ready" ||
+          !inspection.permissionModes?.modes.some(({ id }) => id === input.permissionModeId)
+        ) {
+          throw new DelegationControlError(
+            "INVALID_ARGUMENT",
+            `Permission Mode is unavailable for Harness '${harnessId}'`,
+          );
+        }
+      }
       let reply: JsonObject | undefined;
       const model = input.model ? parseRoleModelRef(input.model) : undefined;
       await this.#startExternalThread(
@@ -4157,6 +4170,7 @@ export class AppServerHost {
             model: encodeExternalTransportSelection(harnessId, {
               ...(model ? { model } : {}),
               ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+              ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
             }),
           },
         },

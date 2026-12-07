@@ -62,8 +62,13 @@ describe("Group Chat contracts", () => {
 
   it("distinguishes all three member sources and rejects cross-variant and unknown fields", () => {
     const schema = contracts.groupCreateMemberInputSchema;
-    for (const input of [roleInput, harnessInput, existingInput])
+    for (const input of [
+      { ...roleInput, permissionModeId: "acceptEdits" },
+      { ...harnessInput, permissionModeId: ":read-only" },
+      existingInput,
+    ]) {
       expect(schema.parse(input)).toEqual(input);
+    }
     expect(schema.parse({ kind: "existing", threadId: "thread-1" })).toMatchObject({
       includeRecentHistory: true,
     });
@@ -73,6 +78,8 @@ describe("Group Chat contracts", () => {
       { ...roleInput, includeRecentHistory: true },
       { ...harnessInput, futureOption: true },
       { ...existingInput, worktree: true },
+      { ...existingInput, permissionModeId: ":read-only" },
+      { ...roleInput, permissionModeId: "read only" },
     ]) {
       expect(schema.safeParse(input).success).toBe(false);
     }

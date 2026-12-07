@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
@@ -247,6 +248,7 @@ const newThreadOptions = {
   ...optionalMemberEdits,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   worktree: z.boolean().optional(),
 };
 

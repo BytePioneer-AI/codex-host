@@ -135,6 +135,27 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
+it("refreshes cached Harness inspection results on explicit Web RPC refresh", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc } = setupSectionRpc(t, host);
+  const method = "codexhost/harness/inspect";
+  const args = { cwd: root, harnessId: "fake" };
+  const first = await rpc.dispatch(method, { args });
+  assert.ok(first.ok);
+
+  host.inspection.permissionModes.modes.push({ id: "review", label: "Review" });
+  assert.ok(!JSON.stringify(first).includes('"review"'));
+  assert.deepEqual(await rpc.dispatch(method, { args }), first);
+  const refreshed = await rpc.dispatch(method, { args: { ...args, refresh: true } });
+  assert.ok(refreshed.ok);
+  assert.deepEqual(
+    (refreshed.value as { permissionModes: { modes: { id: string }[] } }).permissionModes.modes.map(
+      ({ id }) => id,
+    ),
+    ["ask", "auto", "review"],
+  );
+});
+
 function setupSectionRpc(t: TestContext, host: FakeChHost) {
   const root = mkdtempSync(join(tmpdir(), "ch-section-rpc-"));
   const workspaces = new Workspaces(new DataDir(root), root);

@@ -43,6 +43,7 @@ it("packs only unread public messages from other Threads and includes rules and 
     "Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget).",
   );
   expect(context).toContain("use a non-blocking/daemon schedule and finish this turn");
+  expect(context).toContain("background wake replies automatically post back to this group");
   expect(context).toContain(`"$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..."`);
   expect(context).toContain("<roster>\n");
   expect(context).toContain('<member name="pi"/>');

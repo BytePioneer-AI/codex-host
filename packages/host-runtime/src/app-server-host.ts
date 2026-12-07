@@ -1903,7 +1903,11 @@ export class AppServerHost {
             (revision) => this.clientEvents.extensionsChanged(revision),
             (message) => this.#diagnose(message),
             {
-              readActivity: async () => this.#ensureExtensionActivity().read(),
+              readActivity: async () => {
+                const activity = this.#ensureExtensionActivity();
+                await activity.whenSeeded();
+                return activity.read();
+              },
               releaseActivity: () => this.#releaseExtensionActivity(),
               describeHarness: async (id) => {
                 if (id === "codex") return { id: harnessIdSchema.parse("codex"), name: "Codex" };
@@ -2564,11 +2568,34 @@ export class AppServerHost {
     return this.#client.respondClient(input);
   }
 
+  #activeExtensionActivityThreadIds(): string[] {
+    const ids = new Set<string>();
+    if (this.#options.externalOnly) {
+      for (const id of this.#activeOfficialThreadIds()) ids.add(id);
+      for (const id of this.#activeOfficialTurns.keys()) ids.add(id);
+      for (const { threadId } of this.#pendingOfficialTurnStarts.values()) ids.add(threadId);
+      for (const id of this.#client.pendingNativeInteractionThreadIds()) ids.add(id);
+    }
+    for (const thread of this.#externalRuntime.values()) {
+      if (thread.running || thread.activeTurnId !== null || thread.admittingTurnId !== null)
+        ids.add(thread.id);
+    }
+    for (const { thread } of this.#pendingDesktopApprovals.values()) ids.add(thread.id);
+    for (const { thread } of this.#pendingDesktopQuestions.values()) ids.add(thread.id);
+    for (const { thread } of this.#questions.clientQuestions().values()) ids.add(thread.id);
+    for (const [id, status] of this.#subagentThreadStatuses) {
+      if (status === "active") ids.add(id);
+    }
+    for (const id of this.#runningSubagentsByParent.keys()) ids.add(id);
+    return [...ids];
+  }
+
   #ensureExtensionActivity(): ExtensionActivity {
     if (this.#extensionActivity) return this.#extensionActivity;
     const activity = new ExtensionActivity({
       events: this.clientEvents,
       snapshot: (id) => this.#readExtensionActivitySnapshot(id),
+      seedActiveThreadIds: () => this.#activeExtensionActivityThreadIds(),
       readMetadata: (id) => this.#readExtensionActivityMetadata(id),
       describeHarness: (id) => this.#describeExtensionActivityHarness(id),
       diagnose: (error) => this.#diagnose(error),

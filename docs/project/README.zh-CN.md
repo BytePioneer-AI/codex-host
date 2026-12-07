@@ -32,7 +32,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-hero-zh-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-hero-zh-light.png" />
-  <img src="../imgs/readme-hero-zh-light.png" alt="CodexHost 桌面工作台实景：侧栏委派树与 Codex、Claude Code、Grok 多会话并行委派" width="100%" />
+  <img src="../imgs/readme-hero-zh-light.png" alt="CodexHost 桌面工作台与手机端实时同步实景：多 Agent 群聊、侧栏委派树，以及 Antigravity（Gemini 4 Neon）、Claude Code、Codex、Grok 多会话并行委派" width="100%" />
 </picture>
 
 </div>
@@ -80,7 +80,7 @@
 
 ### Agent 间真正分工
 
-`#` 派发并行原生子会话，跑完自动回流结果。
+在**多 Agent 群聊**里组合自定义角色协作，或打 `#` 派发并行原生子会话、跑完自动回流结果。
 
 聊到一半还能跨 Agent 无损交接上下文。
 
@@ -244,9 +244,9 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
 
 ---
 
-## 多 Agent 协作：不只是并排，而是分工与接力
+## 多 Agent 协作：群聊、并行委派与无损交接
 
-一个 Agent 忙不过来，或者不同任务适合不同模型——在输入框打 `#` 选择目标 Agent，即可拆出独立原生子会话并行执行；聊到一半也能用 **[跨 Agent 无损交接（Handoff）](../architecture/cross-harness-handoff.md)** 把完整上下文无缝交给另一款 Agent 接着干。
+把多个 Agent 与自定义角色拉进同一个**多 Agent 群聊**共享记忆并 `@成员` 接力；在任意输入框打 `#` 拆出独立原生子会话并行执行；聊到一半也能用 **[跨 Agent 无损交接（Handoff）](../architecture/cross-harness-handoff.md)** 把完整上下文无缝交给另一款 Agent 接着干。
 
 <p align="center">
   <picture>
@@ -254,6 +254,15 @@ CodexHost 的本地 Host 作为唯一真相源常驻运行，你可以按场景�
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-diagram-teamwork-zh-light.svg" />
     <img src="../imgs/readme-diagram-teamwork-zh-light.svg" alt="多 Agent 并行委派与跨 Agent 无损交接流程" width="100%" />
   </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-groupchat-zh-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-groupchat-zh-light.png" />
+    <img src="../imgs/readme-feat-groupchat-zh-light.png" alt="多 Agent 协作群实景：Antigravity、Claude Code、Codex、前端设计师角色与 Grok 共享记忆并按分工接力" width="100%" />
+  </picture>
+  <sub><b>多 Agent 群聊与自定义角色</b> — 把多个原生 Harness 与自定义角色拉进同一群聊，开启共享记忆、明确职责边界并用 <code>@成员</code> 直接接力协作。</sub>
 </p>
 
 > 让 `#claude-code` 独立审查这次修改并指出兼容性风险。  

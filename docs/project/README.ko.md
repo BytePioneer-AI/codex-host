@@ -32,7 +32,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-hero-en-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-hero-en-light.png" />
-  <img src="../imgs/readme-hero-en-light.png" alt="CodexHost 데스크톱 워크벤치 실제 화면: 사이드바 위임 트리와 Codex·Claude Code·Grok 멀티 세션 병렬 위임" width="100%" />
+  <img src="../imgs/readme-hero-en-light.png" alt="CodexHost 데스크톱 워크벤치와 모바일 실시간 동기화 화면: 멀티 Agent 그룹 채팅, 사이드바 위임 트리, Antigravity(Gemini 4 Neon)·Claude Code·Codex·Grok 병렬 위임" width="100%" />
 </picture>
 
 </div>
@@ -80,7 +80,7 @@
 
 ### 진짜 Agent 협업
 
-`#`으로 병렬 네이티브 하위 세션을 위임하고 완료 결과를 자동 회수합니다.
+커스텀 역할 기반 **멀티 Agent 그룹 채팅**으로 협업하거나 `#`으로 병렬 네이티브 하위 세션을 위임해 결과를 자동 회수합니다.
 
 대화 도중 다른 Agent로 컨텍스트를 무손실 인계할 수 있습니다.
 
@@ -244,9 +244,9 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
 
 ---
 
-## 멀티 Agent 협업: 위임과 무손실 인계
+## 멀티 Agent 협업: 그룹 채팅 · 병렬 위임 · 무손실 인계
 
-입력창에서 `#`을 입력해 다른 Agent에게 독립적인 네이티브 하위 세션을 병렬로 맡기고, 완료 결과를 원래 세션으로 자동 회수합니다. 대화 중 **[크로스 Agent 무손실 인계(Handoff)](../architecture/cross-harness-handoff.md)**로 전체 맥락을 그대로 넘길 수도 있습니다.
+여러 Agent와 커스텀 역할을 하나의 **그룹 채팅**에 모아 공유 메모리와 `@멘션`으로 릴레이 협업하고, 입력창에서 `#`을 입력해 독립적인 네이티브 하위 세션을 병렬로 맡길 수 있습니다. 대화 중 **[크로스 Agent 무손실 인계(Handoff)](../architecture/cross-harness-handoff.md)**로 전체 맥락을 그대로 넘길 수도 있습니다.
 
 <p align="center">
   <picture>
@@ -254,6 +254,15 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-diagram-teamwork-en-light.svg" />
     <img src="../imgs/readme-diagram-teamwork-en-light.svg" alt="멀티 Agent 병렬 위임 및 무손실 인계 흐름" width="100%" />
   </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-groupchat-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-groupchat-en-light.png" />
+    <img src="../imgs/readme-feat-groupchat-en-light.png" alt="Antigravity, Claude Code, Codex, Frontend Designer 역할, Grok이 공유 메모리와 @멘션으로 협업하는 멀티 Agent 그룹 채팅 화면" width="100%" />
+  </picture>
+  <sub><b>멀티 Agent 그룹 채팅 &amp; 커스텀 역할</b> — 여러 네이티브 Harness와 커스텀 역할을 한 방에 모아 공유 메모리로 맥락을 맞추고 <code>@멘션</code>으로 바로 역할을 넘깁니다.</sub>
 </p>
 
 > `#claude-code`에게 이번 변경 사항을 독립적으로 리뷰하고 호환성 리스크를 짚어달라고 요청하세요.  

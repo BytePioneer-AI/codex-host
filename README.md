@@ -32,7 +32,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-hero-en-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-hero-en-light.png" />
-  <img src="docs/imgs/readme-hero-en-light.png" alt="CodexHost desktop workbench with Sidebar Thread Tree and parallel multi-agent delegation across Codex, Claude Code, and Grok" width="100%" />
+  <img src="docs/imgs/readme-hero-en-light.png" alt="CodexHost desktop workbench and synced Mobile UI showing multi-agent Group Chats, Sidebar Thread Tree, and parallel delegation across Antigravity (Gemini 4 Neon), Claude Code, Codex, and Grok" width="100%" />
 </picture>
 
 </div>
@@ -80,7 +80,7 @@ Standalone, official Desktop, Web, and mobile stay live-synced in real time.
 
 ### Real Agent Teamwork
 
-Type `#` to dispatch parallel native child sessions that report back automatically.
+Team up in **multi-agent Group Chats** with custom roles, or type `#` to dispatch parallel native child sessions that report back automatically.
 
 Hand off full context across agents mid-task.
 
@@ -244,9 +244,9 @@ Full responsive Web UI paired with the native Android APK and iOS PWA to inspect
 
 ---
 
-## Multi-Agent Teamwork: Delegate & Hand Off
+## Multi-Agent Teamwork: Group Chats, Delegate & Hand Off
 
-When one agent isn't enough—or different tasks fit different models—type `#` in the composer to spin up isolated native child sessions in parallel, or use **[Cross-Harness Handoff](docs/architecture/cross-harness-handoff.md)** to transfer full conversation context cleanly to another agent mid-thread.
+Bring multiple agents and custom roles into one **Group Chat** with shared memory and `@mention` handoffs, type `#` in any composer to spin up isolated native child sessions in parallel, or use **[Cross-Harness Handoff](docs/architecture/cross-harness-handoff.md)** to transfer full conversation context cleanly to another agent mid-thread.
 
 <p align="center">
   <picture>
@@ -254,6 +254,15 @@ When one agent isn't enough—or different tasks fit different models—type `#`
     <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-diagram-teamwork-en-light.svg" />
     <img src="docs/imgs/readme-diagram-teamwork-en-light.svg" alt="Multi-Agent Parallel Delegation and Lossless Cross-Agent Handoff" width="100%" />
   </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-groupchat-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-groupchat-en-light.png" />
+    <img src="docs/imgs/readme-feat-groupchat-en-light.png" alt="Multi-Agent Group Chat room combining Antigravity, Claude Code, Codex, Frontend Designer role, and Grok with shared memory and @mention relay" width="100%" />
+  </picture>
+  <sub><b>Multi-Agent Group Chats &amp; Custom Roles</b> — combine native Harnesses and custom role personas in one room with shared memory, clear ownership splits, and direct <code>@mention</code> handoffs.</sub>
 </p>
 
 > Ask `#claude-code` to review this diff independently and call out compatibility risks.  

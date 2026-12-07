@@ -1748,12 +1748,18 @@ export class AppServerHost {
           })
           .catch((error) => this.#diagnose(error));
       },
+      onTurnNotification: (event) => {
+        this.clientEvents.groupTurnNotification(event);
+      },
       diagnose: (error) => this.#diagnose(error),
     });
+    this.clientEvents.setTurnNotificationClassifier((threadId, turnId) =>
+      this.#groups.classifyTurnNotification(threadId, turnId),
+    );
     this.#unsubscribeGroupTurns = groupProxy
       ? () => undefined
       : owner.onTurnCompleted((id, turn) => {
-          if (typeof turn.id === "string")
+          if (typeof turn.id === "string" && turn.id.length > 0)
             this.#groups.turnCompleted(
               id,
               turn.id,
@@ -1919,7 +1925,7 @@ export class AppServerHost {
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
-        if (typeof turn.id === "string")
+        if (typeof turn.id === "string" && turn.id.length > 0)
           this.#groups.turnCompleted(
             thread.id,
             turn.id,

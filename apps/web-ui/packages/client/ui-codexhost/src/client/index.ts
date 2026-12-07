@@ -398,6 +398,21 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStore | undefined;
+  let pendingOpenRoomId: string | undefined;
+  const openGroupRoom = (roomId: string): void => {
+    if (activeGroupStore === undefined) {
+      pendingOpenRoomId = roomId;
+      return;
+    }
+    pendingOpenRoomId = undefined;
+    const snap = activeGroupStore.store.getSnapshot();
+    if (snap.listStatus === "idle") {
+      void activeGroupStore.loadRooms().catch(() => undefined);
+    } else if (!snap.rooms.some((room) => room.roomId === roomId)) {
+      void activeGroupStore.refreshRooms().catch(() => undefined);
+    }
+    activeGroupStore.openRoom(roomId);
+  };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
     groupMemberships: (sessionId) =>
@@ -1107,6 +1122,11 @@ export function apply(ctx: ClientContext): void {
         GroupOverlays,
       ),
     );
+    if (pendingOpenRoomId !== undefined) {
+      const targetRoomId = pendingOpenRoomId;
+      pendingOpenRoomId = undefined;
+      openGroupRoom(targetRoomId);
+    }
   });
   const hostIdOfSession = (sessionId: SessionId): string => {
     const row = ctx.sessions.list.getSnapshot().byId[sessionId];
@@ -1607,7 +1627,7 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: canonical CH identity",
   );
 
-  // Deep links (`?session=<id>`, used by notification clicks) and service-worker messages.
+  // Deep links (`?session=<id>` or `?room=<id>`, used by notification clicks) and service-worker messages.
   ensureServiceWorker();
   resubmitNotifications();
   const shellNotifications = getShellNotificationBridge();
@@ -1624,9 +1644,11 @@ export function apply(ctx: ClientContext): void {
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+              ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
               isSessionInMainView: (sessionId) =>
                 (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy
                   .mainView ?? 0) > 0,
+              isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
             });
             if (!deliver) return;
             await shellNotifications
@@ -1636,6 +1658,7 @@ export function apply(ctx: ClientContext): void {
                 body: message.body,
                 ...(message.tag === undefined ? {} : { tag: message.tag }),
                 ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+                ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
               })
               .catch(() => undefined);
           })();
@@ -1644,8 +1667,10 @@ export function apply(ctx: ClientContext): void {
     );
     ctx.effect(
       () =>
-        shellNotifications.onClick(({ sessionId }) => {
-          if (typeof sessionId === "string" && sessionId.length > 0) face.openSession(sessionId);
+        shellNotifications.onClick(({ sessionId, roomId }) => {
+          if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
+          else if (typeof sessionId === "string" && sessionId.length > 0)
+            face.openSession(sessionId);
         }),
       "ui-codexhost: shell notification clicks",
     );
@@ -1665,17 +1690,25 @@ export function apply(ctx: ClientContext): void {
   );
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
+    const roomId = url.searchParams.get("room");
     const sessionId = url.searchParams.get("session");
-    if (sessionId === null) return;
-    url.searchParams.delete("session");
+    if (roomId === null && sessionId === null) return;
+    if (roomId !== null) url.searchParams.delete("room");
+    if (sessionId !== null) url.searchParams.delete("session");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    face.openSession(sessionId);
+    if (roomId !== null && roomId.length > 0) openGroupRoom(roomId);
+    else if (sessionId !== null && sessionId.length > 0) face.openSession(sessionId);
   };
   openFromUrl();
   const onMessage = (event: MessageEvent): void => {
-    const data = event.data as { type?: string; sessionId?: string } | undefined;
-    if (data?.type === "codexhost/open-session" && typeof data.sessionId === "string")
-      face.openSession(data.sessionId);
+    const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
+    if (data?.type === "codexhost/open-session") {
+      if (typeof data.roomId === "string" && data.roomId.length > 0) {
+        openGroupRoom(data.roomId);
+      } else if (typeof data.sessionId === "string" && data.sessionId.length > 0) {
+        face.openSession(data.sessionId);
+      }
+    }
   };
   if (getShellNotificationBridge() === undefined && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", onMessage);

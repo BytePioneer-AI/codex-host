@@ -46,6 +46,7 @@ declare module "@deepseek-ai/cordis" {
       body: string;
       tag?: string;
       sessionId?: string;
+      roomId?: string;
       url?: string;
     }): void;
   }

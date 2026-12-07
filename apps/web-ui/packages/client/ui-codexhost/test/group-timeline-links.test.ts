@@ -11,7 +11,13 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
-import { setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
+import {
+  canUploadGroupAttachments,
+  groupAttachmentDownloadUrl,
+  groupAttachmentImageUrl,
+  setGroupAttachmentsEnabled,
+} from "../src/client/groups/api.ts";
+import { GroupComposer } from "../src/client/groups/GroupComposer.tsx";
 import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { GroupTimeline, resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
 import {
@@ -391,12 +397,15 @@ describe("GroupTimeline Markdown links, images, citations, and attachments", () 
     expect(html).toContain("spec.md");
   });
 
-  it("keeps remote file attachments read-only even when remote.filePreview is enabled", () => {
+  it("makes remote file attachments previewable when remote.filePreview is enabled, falls back to direct download when no member session is present, and renders remote web-image attachments via the group image proxy", () => {
+    const remoteRoomId = "remote:WyJyZW1vdGUtcGVlcjpwZWVyLTEiLCJyZW1vdGUtcm9vbS0xIl0";
     const room = makeRoom({
+      roomId: remoteRoomId,
       remote: {
-        peerId: "peer-1",
-        peerName: "Remote",
-        roomId: "remote-room-1",
+        hostId: "remote-peer:peer-1",
+        displayName: "Remote",
+        state: "connected",
+        attachments: true,
         filePreview: true,
       },
     });
@@ -411,19 +420,32 @@ describe("GroupTimeline Markdown links, images, citations, and attachments", () 
         content: "远程附件",
         attachments: [
           {
-            attachmentId: "att-1",
+            attachmentId:
+              "web-image:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+            kind: "image",
+            name: "shot.png",
+            path: "/remote/attachments/images/aaa.png",
+            bytes: 512,
+            mediaType: "image/png",
+            width: 100,
+            height: 100,
+          },
+          {
+            attachmentId:
+              "web-file:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/spec.md",
             kind: "file",
             name: "spec.md",
-            mimeType: "text/markdown",
             path: "/remote/docs/spec.md",
             bytes: 1024,
           },
         ],
+        mentionedMemberIds: [],
+        hopCount: 0,
         createdAt: "2026-06-01T10:01:00.000Z",
       },
     ];
 
-    const html = renderToStaticMarkup(
+    const htmlWithMember = renderToStaticMarkup(
       createElement(GroupTimeline, {
         room,
         messages,
@@ -441,8 +463,117 @@ describe("GroupTimeline Markdown links, images, citations, and attachments", () 
       }),
     );
 
-    expect(html).not.toMatch(/<button[^>]*title="\/remote\/docs\/spec\.md"[^>]*>/u);
-    expect(html).toContain('title="/remote/docs/spec.md"');
+    expect(htmlWithMember).toContain(
+      `src="${groupAttachmentImageUrl(
+        "web-image:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+        remoteRoomId,
+      ).replaceAll("&", "&amp;")}"`,
+    );
+    expect(htmlWithMember).toMatch(/<button[^>]*title="\/remote\/docs\/spec\.md"[^>]*>/u);
+
+    // Without active members, images still render via group proxy and files become direct downloads.
+    const emptyMemberRoom = makeRoom({
+      roomId: remoteRoomId,
+      members: [],
+      remote: {
+        hostId: "remote-peer:peer-1",
+        displayName: "Remote",
+        state: "connected",
+        attachments: true,
+        filePreview: false,
+      },
+    });
+    const htmlWithoutMember = renderToStaticMarkup(
+      createElement(GroupTimeline, {
+        room: emptyMemberRoom,
+        messages,
+        hasMore: false,
+        loadingOlder: false,
+        liveEntries: [],
+        harnessLabelOf: () => "Antigravity CLI",
+        cwdOfThread: () => "/remote",
+        groupStore: makeGroupStore(emptyMemberRoom),
+        onLoadEarlier: () => {},
+        onJumpThread: () => {},
+        onReply: () => {},
+        onOpenFile: () => {},
+        t,
+      }),
+    );
+
+    expect(htmlWithoutMember).toContain(
+      `src="${groupAttachmentImageUrl(
+        "web-image:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+        remoteRoomId,
+      ).replaceAll("&", "&amp;")}"`,
+    );
+    expect(htmlWithoutMember).toContain(
+      `href="${groupAttachmentDownloadUrl(
+        "web-file:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/spec.md",
+        { roomId: remoteRoomId, name: "spec.md" },
+      ).replaceAll("&", "&amp;")}"`,
+    );
+  });
+
+  it("gates remote group composer upload controls on remote.attachments capability", () => {
+    const supportedRemote = makeRoom({
+      remote: {
+        hostId: "remote-peer:peer-1",
+        displayName: "Remote",
+        state: "connected",
+        attachments: true,
+        filePreview: true,
+      },
+    });
+    const legacyRemote = makeRoom({
+      remote: {
+        hostId: "remote-peer:peer-1",
+        displayName: "Legacy Remote",
+        state: "connected",
+        filePreview: true,
+      },
+    });
+
+    expect(canUploadGroupAttachments(makeRoom())).toBe(true);
+    expect(canUploadGroupAttachments(supportedRemote)).toBe(true);
+    expect(canUploadGroupAttachments(legacyRemote)).toBe(false);
+
+    const previousDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = { body: {} };
+    let supportedHtml = "";
+    let legacyHtml = "";
+    try {
+      supportedHtml = renderToStaticMarkup(
+        createElement(GroupComposer, {
+          room: supportedRemote,
+          replyTarget: null,
+          onClearReply: () => {},
+          onSend: async () => {},
+          onChangePolicy: async () => {},
+          t,
+        }),
+      );
+      legacyHtml = renderToStaticMarkup(
+        createElement(GroupComposer, {
+          room: legacyRemote,
+          replyTarget: null,
+          onClearReply: () => {},
+          onSend: async () => {},
+          onChangePolicy: async () => {},
+          t,
+        }),
+      );
+    } finally {
+      if (previousDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = previousDocument;
+      }
+    }
+    expect(supportedHtml).toContain('aria-label="Upload image"');
+    expect(supportedHtml).toContain('aria-label="Upload file"');
+    expect(legacyHtml).not.toContain('aria-label="Upload image"');
+    expect(legacyHtml).not.toContain('aria-label="Upload file"');
   });
 
   it("stores shell-level notice toasts in GroupStore and only clears matching seq", () => {

@@ -31,7 +31,12 @@ import {
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment } from "./api.ts";
+import {
+  canUploadGroupAttachments,
+  formatAttachmentBytes,
+  isGroupAttachmentsEnabled,
+  uploadGroupAttachment,
+} from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
@@ -520,10 +525,16 @@ export const GroupComposer = memo(function GroupComposer({
     });
   };
 
-  const attachmentsSupported = room.remote === undefined && isGroupAttachmentsEnabled();
+  const attachmentsSupported = canUploadGroupAttachments(room);
 
   const enqueueFiles = (fileList: readonly File[]): void => {
-    if (!attachmentsSupported || fileList.length === 0 || sending) return;
+    if (fileList.length === 0 || sending) return;
+    if (!attachmentsSupported) {
+      if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
+        setError(t("composer.remoteAttachmentsUnsupported"));
+      }
+      return;
+    }
     setError(null);
     const roomId = room.roomId;
     const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
@@ -625,7 +636,7 @@ export const GroupComposer = memo(function GroupComposer({
   const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
-    if (!dragging) setDragging(true);
+    if (attachmentsSupported && !dragging) setDragging(true);
   };
 
   const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {

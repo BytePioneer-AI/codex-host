@@ -2062,6 +2062,7 @@
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
   text-align: left;
+  text-decoration: none;
   font-family: inherit;
 }
 

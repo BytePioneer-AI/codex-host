@@ -511,6 +511,22 @@
   color: var(--dsw-alias-label-primary);
 }
 
+@media (pointer: coarse) {
+  .memberPill {
+    height: 44px;
+  }
+
+  .memberPillJump {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .memberPillMenuBtn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 /* ==================== Settings Popover ==================== */
 
 .settingsPopover {
@@ -2386,7 +2402,7 @@
   }
 
   .headerRow1 {
-    padding-inline-start: 0;
+    padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 56px));
   }
 
   .headerIdentity {

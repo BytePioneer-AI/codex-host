@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-platform"
-version = "0.37.1"
+version = "0.37.2"
 dependencies = [
  "libproc",
  "nix",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "codexhost-shell"
-version = "0.37.1"
+version = "0.37.2"
 dependencies = [
  "cc",
  "codexhost-platform",

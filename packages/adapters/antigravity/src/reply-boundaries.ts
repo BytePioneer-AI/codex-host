@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { projectReplayedEventsToTurns } from "./acp-projection.js";
 import { decodeNativeHistory } from "./native-replay.js";
 import type { AntigravityPromptWindow } from "./prompt-windows.js";
@@ -11,7 +11,7 @@ interface ReplyMessage {
 
 /** ACP text deltas have no reply identity. Use committed native responses, never an idle timer. */
 export class AntigravityReplyBoundaries {
-  #db: DatabaseSync | undefined;
+  #db: { handle: DatabaseSync; dataVersion: StatementSync } | undefined;
   #version: number | undefined;
   #messages: ReplyMessage[] = [];
   #warned = false;
@@ -26,19 +26,21 @@ export class AntigravityReplyBoundaries {
     try {
       if (!this.#db) {
         if (!existsSync(this.dbPath)) return this.#messages;
-        this.#db = new DatabaseSync(this.dbPath, { readOnly: true });
+        const handle = new DatabaseSync(this.dbPath, { readOnly: true });
+        this.#db = { handle, dataVersion: handle.prepare("PRAGMA data_version") };
       }
-      const version = Number(this.#db.prepare("PRAGMA data_version").get()?.data_version);
+      const { handle, dataVersion } = this.#db;
+      const version = Number(dataVersion.get()?.data_version);
       if (version === this.#version) return this.#messages;
-      this.#db.exec("BEGIN");
+      handle.exec("BEGIN");
       let events: ReturnType<typeof decodeNativeHistory>["events"];
       try {
-        ({ events } = decodeNativeHistory(this.#db, {
+        ({ events } = decodeNativeHistory(handle, {
           afterStepIndex: this.afterStepIndex,
           promptWindows,
         }));
       } finally {
-        this.#db.exec("ROLLBACK");
+        handle.exec("ROLLBACK");
       }
       const messages = projectReplayedEventsToTurns({
         nativeSessionId: "reply-boundaries",
@@ -67,7 +69,7 @@ export class AntigravityReplyBoundaries {
   }
 
   close(): void {
-    this.#db?.close();
+    this.#db?.handle.close();
     this.#db = undefined;
   }
 }

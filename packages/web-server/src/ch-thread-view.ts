@@ -225,6 +225,7 @@ function finalAssistantItemIds(items: readonly ChItem[]): string[] {
     }
     if (candidate !== null && isSynchronousToolItem(item)) blocked = true;
   }
+  flush();
   return [...selected]
     .sort((left, right) => left - right)
     .map((index) => items[index]?.id)

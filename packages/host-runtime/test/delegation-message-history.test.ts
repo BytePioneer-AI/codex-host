@@ -233,6 +233,34 @@ describe("delegation Turn-range messages", () => {
     expect(running.result).toEqual({ availability: "pending" });
   });
 
+  it.each([undefined, "final"] as const)(
+    "keeps the trailing unmarked reply after a steer even when an earlier reply is marked (%s)",
+    (firstPhase) => {
+      const turns: JsonObject[] = [
+        {
+          id: "t",
+          status: "completed",
+          items: [
+            user("u1", "Question"),
+            agent("a1", "First reply", firstPhase),
+            user("u2", "Follow up"),
+            agent("a2", "Second reply"),
+          ],
+        },
+      ];
+      expect(read(turns).turns?.[0]?.messages).toEqual([
+        { id: "u1", role: "user", text: "Question" },
+        { id: "a1", role: "agent", phase: "final", text: "First reply" },
+        { id: "u2", role: "user", text: "Follow up" },
+        { id: "a2", role: "agent", phase: "final", text: "Second reply" },
+      ]);
+      expect(read(turns, { view: "result" }).result).toEqual({
+        availability: "available",
+        text: "Second reply",
+      });
+    },
+  );
+
   it.each(["failed", "interrupted", "cancelled"])(
     "preserves historical %s status with or without a reply",
     (status) => {

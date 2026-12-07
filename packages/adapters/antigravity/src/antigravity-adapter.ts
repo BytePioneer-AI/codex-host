@@ -1979,7 +1979,11 @@ export class AntigravitySession implements HarnessSession {
     }
     if (outcome.status === "succeeded") {
       this.#syncReplyBoundaries(turn);
-      if (turn.textItem?.type === "agentMessage" && turn.textItem.phase === undefined) {
+      if (
+        turn.textItem?.type === "agentMessage" &&
+        turn.textItem.phase === undefined &&
+        turn.textItem.text.trim()
+      ) {
         turn.textItem.phase = "final_answer";
       }
     }

@@ -72,6 +72,7 @@ function isSynchronousTool(item: JsonObject): boolean {
   return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
 }
 
+/** Include every explicit final and the last unmarked reply of each user-steer segment. */
 function messageTurn(
   turn: JsonObject,
   turnNumber: number,
@@ -80,17 +81,13 @@ function messageTurn(
   const status = running ? "running" : turnStatus(turn.status);
   const items = Array.isArray(turn.items) ? turn.items : [];
   const selectedReplies = new Set<number>();
-  let hasExplicitFinal = false;
   let candidate: number | null = null;
   let candidateBlocked = false;
   let segmentHasFinal = false;
-  let lastReply: { index: number; item: JsonObject } | null = null;
-  let lastReplyBlocked = false;
   if (status !== "running") {
     for (const [index, item] of items.entries()) {
       if (!isRecord(item)) {
         if (candidate !== null) candidateBlocked = true;
-        if (lastReply) lastReplyBlocked = true;
         continue;
       }
       if (item.type === "userMessage") {
@@ -105,29 +102,20 @@ function messageTurn(
       if (item.type === "agentMessage") {
         const text = agentText(item);
         if (isFinalPhase(item.phase)) {
-          hasExplicitFinal = true;
           segmentHasFinal = true;
           if (text !== null && stringValue(item.id)) selectedReplies.add(index);
         } else if (isUnmarkedPhase(item.phase)) {
           if (text !== null) {
             candidate = index;
             candidateBlocked = false;
-            lastReply = { index, item };
-            lastReplyBlocked = false;
           }
-        } else {
-          if (candidate !== null) candidateBlocked = true;
-          if (lastReply) lastReplyBlocked = true;
-        }
+        } else if (candidate !== null) candidateBlocked = true;
         continue;
       }
-      if (isSynchronousTool(item)) {
-        if (candidate !== null) candidateBlocked = true;
-        if (lastReply) lastReplyBlocked = true;
-      }
+      if (isSynchronousTool(item) && candidate !== null) candidateBlocked = true;
     }
-    if (!hasExplicitFinal && lastReply && !lastReplyBlocked) {
-      selectedReplies.add(lastReply.index);
+    if (!segmentHasFinal && candidate !== null && !candidateBlocked) {
+      selectedReplies.add(candidate);
     }
   }
   const messages: DelegationMessage[] = [];

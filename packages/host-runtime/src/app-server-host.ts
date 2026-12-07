@@ -2501,6 +2501,7 @@ export class AppServerHost {
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
+    this.#groups.forgetThread(threadId);
     for (const delegation of await this.#repository.listDelegations()) {
       if (delegation.childHostThreadId === threadId || delegation.parentHostThreadId === threadId)
         await this.#repository.removeDelegation(delegation.delegationId);
@@ -3550,7 +3551,8 @@ export class AppServerHost {
           request.method === "turn/steer" ||
           request.method === "thread/queue/add" ||
           request.method === "thread/queue/start" ||
-          request.method === "review/start") &&
+          request.method === "review/start" ||
+          request.method === "thread/goal/set") &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
       ) {
@@ -10406,7 +10408,25 @@ export class AppServerHost {
       }
       if (!turn) {
         // A concurrent native-history read may already have installed this Turn.
-        this.clientEvents.changed(thread.id, "turn/completed");
+        const installed = this.#externalRuntime.findInstalledAutonomousTurn(thread, event.snapshot);
+        const installedTurnId =
+          installed && typeof installed.id === "string" && installed.id.length > 0
+            ? installed.id
+            : undefined;
+        if (installed && installedTurnId !== undefined) {
+          this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          this.#groups.turnCompleted(
+            thread.id,
+            installedTurnId,
+            () =>
+              installed.status === "completed" && Array.isArray(installed.items)
+                ? groupFinalText(installed.items)
+                : undefined,
+            extractGroupTurnCompletion(installed),
+          );
+        } else {
+          this.clientEvents.changed(thread.id, "turn/completed");
+        }
         return;
       }
       const threadId = thread.id;

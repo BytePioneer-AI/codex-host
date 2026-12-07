@@ -860,4 +860,387 @@ it("preserves sticky across AUTOMATIC_THREAD_DELIVERY and clears sticky on direc
   });
   await new Promise((r) => setTimeout(r, 40));
   expect(await read(room.roomId)).toHaveLength(14);
+
+  // 5. Re-bind Official Codex via group wake, then /goal activation (thread/goal/set) clears sticky
+  //    so subsequent autonomous goal turns NEVER leak into the group!
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("CodexMember", officialMember!.memberId)} rebind before goal`,
+  );
+  await nativeReply("turn/start", {
+    turn: { id: "official-group-turn-3", status: "inProgress", items: [] },
+  });
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: officialThreadId,
+      turn: {
+        id: "official-group-turn-3",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "Codex rebound before goal" }],
+      },
+    },
+  });
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(16));
+
+  writeRequest(fixture.desktopInput, {
+    id: 203,
+    method: "thread/goal/set",
+    params: { threadId: officialThreadId, objective: "Private 1:1 goal", status: "active" },
+  });
+  await nativeReply("thread/goal/set", {
+    goal: { threadId: officialThreadId, objective: "Private 1:1 goal", status: "active" },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 203));
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: officialThreadId,
+      turn: {
+        id: "official-goal-turn-1",
+        status: "completed",
+        items: [{ type: "agentMessage", text: "Private goal turn must stay out of group" }],
+      },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  expect(await read(room.roomId)).toHaveLength(16);
+});
+
+it("routes sticky turn notifications to the bound room, preserves early background turns during startTurn, deduplicates turnless autonomous CLI posts, enforces maxAgentHops/leaderMode, and cleans up on forgetThread", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+  let holdStartTurn: (() => void) | undefined;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-l3-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (holdStartTurn) {
+        const gate = new Promise<void>((resolve) => {
+          const prev = holdStartTurn;
+          holdStartTurn = () => {
+            prev?.();
+            resolve();
+          };
+        });
+        await gate;
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-l3-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      maxAgentHops: 1,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+        { kind: "harness", harnessId: "pi", handle: "gamma", displayName: "Gamma" },
+      ],
+    });
+    const [alpha, beta, gamma] = room.members;
+
+    // Leader mode: Alpha is leader; Beta cannot directly relay to Gamma.
+    await host.update({ roomId: room.roomId, leaderMemberId: alpha!.memberId });
+
+    // 1. Bind Alpha and Beta to room.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} bind both`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    for (const item of delivered) {
+      activeTurns.delete(item.threadId);
+      host.turnCompleted(item.threadId, item.turnId, () => GROUP_NO_REPLY_MARKER);
+    }
+    await vi.waitFor(() => expect(notifications).toHaveLength(2));
+    notifications.length = 0;
+
+    // 2. Notification routing for sticky reply, [[NO_REPLY]], failed turn, and turnless CLI post.
+    expect(host.classifyTurnNotification(alpha!.threadId, "sticky-notify-1")).toEqual({
+      kind: "pending",
+    });
+    host.turnCompleted(alpha!.threadId, "sticky-notify-1", () => "Sticky news", {
+      status: "completed",
+    });
+    await vi.waitFor(() =>
+      expect(notifications).toContainEqual(
+        expect.objectContaining({
+          threadId: alpha!.threadId,
+          turnId: "sticky-notify-1",
+          roomId: room.roomId,
+          silent: false,
+        }),
+      ),
+    );
+
+    expect(host.classifyTurnNotification(alpha!.threadId, "sticky-silent-1")).toEqual({
+      kind: "pending",
+    });
+    host.turnCompleted(alpha!.threadId, "sticky-silent-1", () => GROUP_NO_REPLY_MARKER, {
+      status: "completed",
+    });
+    await vi.waitFor(() =>
+      expect(notifications).toContainEqual(
+        expect.objectContaining({
+          threadId: alpha!.threadId,
+          turnId: "sticky-silent-1",
+          roomId: room.roomId,
+          silent: true,
+        }),
+      ),
+    );
+
+    expect(host.classifyTurnNotification(alpha!.threadId, "sticky-failed-1")).toEqual({
+      kind: "pending",
+    });
+    host.turnCompleted(alpha!.threadId, "sticky-failed-1", () => "ignored", {
+      status: "failed",
+      errorMessage: "boom",
+    });
+    expect(notifications).toContainEqual(
+      expect.objectContaining({
+        threadId: alpha!.threadId,
+        turnId: "sticky-failed-1",
+        roomId: room.roomId,
+        silent: true,
+      }),
+    );
+
+    // Turnless CLI post (autonomous snapshot harness where activeTurn is null) deduplicates
+    // the completing turn's wrap-up AND keeps the next autonomous turn working normally.
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI during autonomous snapshot turn" },
+      [],
+      alpha!.threadId,
+    );
+    expect(host.classifyTurnNotification(alpha!.threadId, "agy-turnless-1")).toEqual({
+      kind: "pending",
+    });
+    host.turnCompleted(
+      alpha!.threadId,
+      "agy-turnless-1",
+      () => "Wrap-up text that must be deduplicated",
+      { status: "completed" },
+    );
+    await vi.waitFor(() =>
+      expect(notifications).toContainEqual(
+        expect.objectContaining({
+          threadId: alpha!.threadId,
+          turnId: "agy-turnless-1",
+          roomId: room.roomId,
+          silent: false,
+        }),
+      ),
+    );
+    const msgsAfterTurnless = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgsAfterTurnless.at(-1)?.content).toBe(
+      "Posted via CLI during autonomous snapshot turn",
+    );
+
+    // Next autonomous turn is NOT suppressed by the consumed turnless CLI marker.
+    host.turnCompleted(alpha!.threadId, "agy-turnless-2", () => "Next tick update", {
+      status: "completed",
+    });
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+        "Next tick update",
+      ),
+    );
+
+    // 3. Leader mode & maxAgentHops enforcement on sticky background turns:
+    //    Non-leader Beta mentioning @Gamma must NOT wake Gamma (leader mode blocks peer relay).
+    const deliveredBeforeBeta = delivered.length;
+    host.turnCompleted(
+      beta!.threadId,
+      "beta-sticky-peer-mention",
+      () => `Hey @${gamma!.displayName} look here`,
+      { status: "completed" },
+    );
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.sourceTurnId).toBe(
+        "beta-sticky-peer-mention",
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(delivered).toHaveLength(deliveredBeforeBeta);
+
+    //    Leader Alpha mentioning @Beta consumes the 1-hop budget (wakes Beta);
+    //    a second sticky background relay in the same humanEpoch trips maxAgentHops -> relayPaused!
+    host.turnCompleted(
+      alpha!.threadId,
+      "alpha-sticky-hop-1",
+      () => `@${beta!.displayName} task 1`,
+      { status: "completed" },
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(deliveredBeforeBeta + 1));
+    expect(delivered.at(-1)?.threadId).toBe(beta!.threadId);
+    activeTurns.delete(beta!.threadId);
+    host.turnCompleted(beta!.threadId, delivered.at(-1)!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    host.turnCompleted(
+      alpha!.threadId,
+      "alpha-sticky-hop-2",
+      () => `@${gamma!.displayName} task 2 exceeds budget`,
+      { status: "completed" },
+    );
+    await vi.waitFor(async () =>
+      expect((await host.get({ roomId: room.roomId })).room?.relayPaused).toBe(true),
+    );
+    expect(delivered).toHaveLength(deliveredBeforeBeta + 1);
+
+    // 4. Early background turn completing while a new group wake is awaiting startTurn
+    //    must NOT be silently dropped!
+    let releaseStart: (() => void) | undefined;
+    holdStartTurn = () => {};
+    const postPromise = host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} wake while bg finishes`,
+    });
+    await postPromise;
+    await new Promise((r) => setTimeout(r, 20));
+    // Background turn completes while flight.turnId is still undefined!
+    host.turnCompleted(
+      alpha!.threadId,
+      "bg-during-start-window",
+      () => "Finished right during startTurn",
+      { status: "completed" },
+    );
+    releaseStart = holdStartTurn;
+    holdStartTurn = undefined;
+    releaseStart?.();
+    await vi.waitFor(async () =>
+      expect(
+        (await host.read({ roomId: room.roomId })).messages.some(
+          (m) => m.sourceTurnId === "bg-during-start-window",
+        ),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(deliveredBeforeBeta + 2));
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, delivered.at(-1)!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 5. forgetThread cleans sticky state so a deleted thread never auto-posts.
+    host.forgetThread(alpha!.threadId);
+    expect(host.classifyTurnNotification(alpha!.threadId, "post-delete-turn")).toEqual({
+      kind: "none",
+    });
+    const countBeforeForget = (await host.read({ roomId: room.roomId })).messages.length;
+    host.turnCompleted(alpha!.threadId, "post-delete-turn", () => "Zombie reply after delete", {
+      status: "completed",
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(countBeforeForget);
+  } finally {
+    host.close();
+  }
+});
+
+it("still auto-posts turn.autonomous.completed when a concurrent history read already installed the turn", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+  const post = async (roomId: string, content: string) =>
+    groupsPostMessageResultSchema.parse(
+      await call(GROUPS_POST_MESSAGE_METHOD, { roomId, content }),
+    );
+  const read = async (roomId: string) =>
+    groupsReadMessagesResultSchema.parse(await call(GROUPS_READ_MESSAGES_METHOD, { roomId }))
+      .messages;
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "ext", displayName: "Ext" }],
+    }),
+  ).room;
+  const member = room.members[0]!;
+  const session = fixture.adapter.sessions[0]!;
+
+  // Bind sticky via initial group wake.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Ext", member.memberId)} start`);
+  const startMsg = await fixture.collector.waitFor((message) => {
+    const params = messageParams(message);
+    return message.method === "turn/started" && params.threadId === member.threadId;
+  });
+  const initialTurnId = String((messageParams(startMsg).turn as JsonObject).id);
+  session.appendText("Initial ack");
+  session.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", initialTurnId));
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+  // Simulate an autonomous turn already hydrated into history by a concurrent read, followed by
+  // turn.autonomous.completed (where appendAutonomousTurn returns undefined).
+  const snapshot = {
+    nativeTurnRef: {
+      harnessId: session.harnessId,
+      nativeSessionId: session.state.nativeRef!.nativeSessionId,
+      nativeTurnKey: "already-hydrated-turn-1",
+      formatVersion: 1,
+    },
+    input: [],
+    items: [
+      {
+        item: {
+          type: "agentMessage" as const,
+          itemId: hostItemIdSchema.parse("hydrated-item-1"),
+          text: "Autonomous reply installed via history read",
+        },
+        outcome: { status: "succeeded" as const },
+      },
+    ],
+    outcome: { status: "succeeded" as const },
+  };
+  const originalRead = session.readSnapshot.bind(session);
+  session.readSnapshot = async () => {
+    const result = await originalRead();
+    if (!result.ok) return result;
+    result.value.turns.push(snapshot);
+    return result;
+  };
+  await call("thread/turns/list", { threadId: member.threadId, limit: 10 });
+
+  session.emitEvent({ type: "turn.autonomous.completed", snapshot });
+  await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(3));
+  expect((await read(room.roomId)).at(-1)).toMatchObject({
+    senderMemberId: member.memberId,
+    content: "Autonomous reply installed via history read",
+  });
+
+  // Emitting the same turn.autonomous.completed again stays strictly idempotent.
+  session.emitEvent({ type: "turn.autonomous.completed", snapshot });
+  await new Promise((r) => setTimeout(r, 40));
+  expect(await read(room.roomId)).toHaveLength(3);
 });

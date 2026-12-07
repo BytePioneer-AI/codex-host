@@ -519,7 +519,9 @@ export class ClientChannelHost {
           method === "turn/steer" ||
           method === "thread/queue/add" ||
           method === "thread/queue/start" ||
-          method === "codexhost/thread/queue/send-now")
+          method === "codexhost/thread/queue/send-now" ||
+          (method === NATIVE_CODEX_GOAL_METHOD &&
+            (params.action === "create" || params.action === "resume" || params.action === "edit")))
       ) {
         this.#host.onNativeDirectInput?.(params.threadId);
       }

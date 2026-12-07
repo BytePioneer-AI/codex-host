@@ -149,8 +149,10 @@ interface PublishOptions {
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
+const MAX_STICKY_REPLIES = 2048;
 const MAX_STICKY_DEDUPE_ENTRIES = 512;
 const MAX_DETACHED_STICKY_THREADS = 2048;
+const MAX_PENDING_STICKY_NOTIFICATIONS = 256;
 const RECENT_CLI_DEDUPE_MESSAGES = 20;
 const MAX_SETTLED_TURN_NOTIFICATIONS = 256;
 const GROUP_FAILURE_REASON_MAX_LENGTH = 240;
@@ -282,7 +284,10 @@ export class GroupRoomHost {
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
   readonly #detachedStickyThreads = new Set<string>();
   readonly #cliPostedTurns = new Set<string>();
+  readonly #cliPostedWithoutTurn = new Set<string>();
   readonly #handledStickyTurns = new Set<string>();
+  readonly #activeStickyTurns = new Set<string>();
+  readonly #pendingStickyNotifications = new Set<string>();
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
   readonly #handoffPausedThreads = new Set<string>();
@@ -319,7 +324,10 @@ export class GroupRoomHost {
     this.#stickyReplies.clear();
     this.#detachedStickyThreads.clear();
     this.#cliPostedTurns.clear();
+    this.#cliPostedWithoutTurn.clear();
     this.#handledStickyTurns.clear();
+    this.#activeStickyTurns.clear();
+    this.#pendingStickyNotifications.clear();
     this.#handoffPausedThreads.clear();
     this.#stoppingRooms.clear();
     this.#pausingRelayRooms.clear();
@@ -349,20 +357,63 @@ export class GroupRoomHost {
     }
   }
 
+  #clearCliPostedWithoutTurnForThread(threadId: string): void {
+    const suffix = `\0${threadId}`;
+    for (const key of this.#cliPostedWithoutTurn) {
+      if (key.endsWith(suffix)) this.#cliPostedWithoutTurn.delete(key);
+    }
+  }
+
   #bindStickyReply(threadId: string, target: StickyReplyTarget): void {
     if (this.#closed) return;
     this.#detachedStickyThreads.delete(threadId);
+    this.#stickyReplies.delete(threadId);
     this.#stickyReplies.set(threadId, target);
+    while (this.#stickyReplies.size > MAX_STICKY_REPLIES) {
+      const oldest = this.#stickyReplies.keys().next().value;
+      if (oldest === undefined) break;
+      this.#stickyReplies.delete(oldest);
+    }
+  }
+
+  #validExplicitStickyTarget(
+    threadId: string,
+    override?: StickyReplyTarget,
+  ): StickyReplyTarget | undefined {
+    const target = override ?? this.#stickyReplies.get(threadId);
+    if (!target) return undefined;
+    if (
+      this.#stoppingRooms.has(target.roomId) ||
+      this.#stopGeneration(target.roomId) !== target.stopGeneration ||
+      this.#memberBindingGeneration(target.roomId, target.memberId) !== target.bindingGeneration
+    ) {
+      return undefined;
+    }
+    return target;
   }
 
   /** Detach a Thread from sticky group auto-reply (e.g. when a direct 1:1 turn starts). */
   clearStickyReply(threadId: string): void {
     if (this.#closed) return;
     this.#stickyReplies.delete(threadId);
+    this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
   }
 
+  /** Clean up in-memory sticky tracking when an underlying Thread is deleted. */
+  forgetThread(threadId: string): void {
+    if (this.#closed) return;
+    this.#stickyReplies.delete(threadId);
+    this.#clearCliPostedWithoutTurnForThread(threadId);
+    if (this.#memberRoomsByThread.has(threadId)) {
+      this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    } else {
+      this.#detachedStickyThreads.delete(threadId);
+    }
+  }
+
   #invalidateStickyForRoomMember(roomId: string, memberId: string, threadId: string): void {
+    this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
     const existing = this.#stickyReplies.get(threadId);
     if (existing !== undefined) {
       if (existing.roomId !== roomId || existing.memberId !== memberId) return;
@@ -372,6 +423,10 @@ export class GroupRoomHost {
   }
 
   #invalidateStickyForRoom(roomId: string, members?: readonly GroupMember[]): void {
+    const cliPrefix = `${roomId}\0`;
+    for (const key of this.#cliPostedWithoutTurn) {
+      if (key.startsWith(cliPrefix)) this.#cliPostedWithoutTurn.delete(key);
+    }
     for (const [threadId, target] of this.#stickyReplies) {
       if (target.roomId === roomId) {
         this.#stickyReplies.delete(threadId);
@@ -1870,8 +1925,23 @@ export class GroupRoomHost {
         : {}),
     });
     publishOptions?.onAppended?.();
-    if (publishOptions?.viaCli && sameFlightRoomAndMember) {
-      matchingFlight.cliAppended = true;
+    if (publishOptions?.viaCli && sender) {
+      if (sameFlightRoomAndMember) {
+        matchingFlight.cliAppended = true;
+      }
+      if (resolvedSourceTurnId !== undefined) {
+        this.#recordBoundedSet(
+          this.#cliPostedTurns,
+          roomThreadTurnKey(room.roomId, sender.threadId, resolvedSourceTurnId),
+          MAX_STICKY_DEDUPE_ENTRIES,
+        );
+      } else {
+        this.#recordBoundedSet(
+          this.#cliPostedWithoutTurn,
+          roomThreadKey(room.roomId, sender.threadId),
+          MAX_STICKY_DEDUPE_ENTRIES,
+        );
+      }
     }
     if (sender) room.lastSpeakerMemberId = sender.memberId;
     else {
@@ -1928,13 +1998,6 @@ export class GroupRoomHost {
       } else if (actualNewTargets.length > 0) {
         this.#recordRelayBudget(budgetKey, currentUsed + actualNewTargets.length);
       }
-    }
-    if (publishOptions?.viaCli && sender && resolvedSourceTurnId !== undefined) {
-      this.#recordBoundedSet(
-        this.#cliPostedTurns,
-        roomThreadTurnKey(room.roomId, sender.threadId, resolvedSourceTurnId),
-        MAX_STICKY_DEDUPE_ENTRIES,
-      );
     }
     if (publishOptions?.viaCli && sameFlightRoomAndMember) {
       matchingFlight.cliPostedContents.push(
@@ -2220,6 +2283,7 @@ export class GroupRoomHost {
         claimed = true;
         return true;
       };
+      const priorStickyTarget = this.#stickyReplies.get(threadId);
       try {
         const turnId = await this.options.startTurn(
           threadId,
@@ -2302,12 +2366,12 @@ export class GroupRoomHost {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         if (!flight.turnId) {
           this.#flights.delete(threadId);
-          this.#drainEarlyTurnNotifications(threadId, flight.early);
+          this.#drainEarlyTurnNotifications(threadId, flight.early, undefined, priorStickyTarget);
         }
       }
       if (flight.turnId) {
         const early = flight.early.get(flight.turnId);
-        this.#drainEarlyTurnNotifications(threadId, flight.early, flight.turnId);
+        this.#drainEarlyTurnNotifications(threadId, flight.early, flight.turnId, priorStickyTarget);
         if (early) {
           this.turnCompleted(threadId, flight.turnId, early.finalText, early.details);
         }
@@ -2330,6 +2394,24 @@ export class GroupRoomHost {
     const settled = this.#settledTurnNotifications.get(roomThreadKey(threadId, turnId));
     if (settled) {
       return { kind: "resolved", roomId: settled.roomId, silent: settled.silent };
+    }
+    const turnKey = threadTurnKey(threadId, turnId);
+    if (this.#activeStickyTurns.has(turnKey)) {
+      return { kind: "pending" };
+    }
+    const explicitTarget = this.#validExplicitStickyTarget(threadId);
+    const fallbackCandidate =
+      explicitTarget === undefined &&
+      !this.#detachedStickyThreads.has(threadId) &&
+      this.#compactionIndexLoaded &&
+      this.#memberRoomsByThread.get(threadId)?.size === 1;
+    if (explicitTarget !== undefined || fallbackCandidate) {
+      this.#recordBoundedSet(
+        this.#pendingStickyNotifications,
+        turnKey,
+        MAX_PENDING_STICKY_NOTIFICATIONS,
+      );
+      return { kind: "pending" };
     }
     return { kind: "none" };
   }
@@ -2363,9 +2445,21 @@ export class GroupRoomHost {
     threadId: string,
     earlyMap: Map<string, EarlyTurnCompletion>,
     excludeTurnId?: string,
+    priorStickyTarget?: StickyReplyTarget,
   ): void {
     for (const [earlyTurnId, early] of earlyMap) {
       if (earlyTurnId === excludeTurnId) continue;
+      if (
+        this.#maybeCompleteStickyReply(threadId, earlyTurnId, early.finalText, early.details, {
+          explicitOverride: { target: priorStickyTarget },
+          forceNotifyPending: true,
+        })
+      ) {
+        continue;
+      }
+      if (this.#settledTurnNotifications.has(roomThreadKey(threadId, earlyTurnId))) {
+        continue;
+      }
       const status = early.details?.status;
       this.#recordTurnNotification(
         threadId,
@@ -2451,33 +2545,115 @@ export class GroupRoomHost {
     turnId: string,
     finalText: FinalText,
     details?: GroupTurnCompletionDetails,
+    options?: {
+      readonly explicitOverride?: { readonly target: StickyReplyTarget | undefined };
+      readonly forceNotifyPending?: boolean;
+    },
   ): boolean {
     if (this.#closed) return false;
-    if (details?.status !== undefined && details.status !== "completed") return false;
-    const explicitTarget = this.#stickyReplies.get(threadId);
-    if (!explicitTarget) {
-      if (this.#detachedStickyThreads.has(threadId)) return false;
-      if (this.#compactionIndexLoaded) {
-        const rooms = this.#memberRoomsByThread.get(threadId);
-        if (!rooms || rooms.size !== 1) return false;
+    const dedupeKey = threadTurnKey(threadId, turnId);
+    const wasPending =
+      this.#pendingStickyNotifications.delete(dedupeKey) || Boolean(options?.forceNotifyPending);
+    const rawTarget = options?.explicitOverride
+      ? options.explicitOverride.target
+      : this.#stickyReplies.get(threadId);
+    const explicitTarget = rawTarget
+      ? this.#validExplicitStickyTarget(threadId, rawTarget)
+      : undefined;
+    const status = details?.status;
+    if (status !== undefined && status !== "completed") {
+      this.#clearCliPostedWithoutTurnForThread(threadId);
+      if (wasPending) {
+        if (explicitTarget) {
+          this.#recordTurnNotification(threadId, turnId, explicitTarget.roomId, true);
+        } else if (!options?.forceNotifyPending) {
+          this.#recordTurnNotification(
+            threadId,
+            turnId,
+            undefined,
+            status === "interrupted" || status === "cancelled",
+            status === "failed",
+          );
+        }
       }
-    } else {
-      if (
-        this.#stoppingRooms.has(explicitTarget.roomId) ||
-        this.#stopGeneration(explicitTarget.roomId) !== explicitTarget.stopGeneration ||
-        this.#memberBindingGeneration(explicitTarget.roomId, explicitTarget.memberId) !==
-          explicitTarget.bindingGeneration ||
-        this.#cliPostedTurns.has(roomThreadTurnKey(explicitTarget.roomId, threadId, turnId))
-      ) {
+      return false;
+    }
+    if (rawTarget !== undefined && explicitTarget === undefined) {
+      this.#clearCliPostedWithoutTurnForThread(threadId);
+      if (wasPending && !options?.forceNotifyPending) {
+        this.#recordTurnNotification(threadId, turnId, undefined, false);
+      }
+      return false;
+    }
+    if (!explicitTarget) {
+      if (this.#detachedStickyThreads.has(threadId)) {
+        if (wasPending && !options?.forceNotifyPending) {
+          this.#recordTurnNotification(threadId, turnId, undefined, false);
+        }
         return false;
       }
+      if (this.#compactionIndexLoaded) {
+        const rooms = this.#memberRoomsByThread.get(threadId);
+        if (!rooms || rooms.size !== 1) {
+          if (wasPending && !options?.forceNotifyPending) {
+            this.#recordTurnNotification(threadId, turnId, undefined, false);
+          }
+          return false;
+        }
+      }
+    } else if (
+      this.#cliPostedTurns.has(roomThreadTurnKey(explicitTarget.roomId, threadId, turnId))
+    ) {
+      this.#cliPostedWithoutTurn.delete(roomThreadKey(explicitTarget.roomId, threadId));
+      this.#recordTurnNotification(threadId, turnId, explicitTarget.roomId, false);
+      return false;
     }
-    const dedupeKey = threadTurnKey(threadId, turnId);
-    if (this.#handledStickyTurns.has(dedupeKey)) return false;
+    if (this.#handledStickyTurns.has(dedupeKey)) {
+      if (wasPending && !options?.forceNotifyPending) {
+        const settled = this.#settledTurnNotifications.get(roomThreadKey(threadId, turnId));
+        if (!settled) this.#recordTurnNotification(threadId, turnId, undefined, false);
+      }
+      return false;
+    }
     this.#recordBoundedSet(this.#handledStickyTurns, dedupeKey, MAX_STICKY_DEDUPE_ENTRIES);
-    void this.#completeSticky(threadId, turnId, explicitTarget, finalText)
-      .catch(this.options.diagnose)
+    this.#activeStickyTurns.add(dedupeKey);
+    let notified = false;
+    let publishedRoomId: string | undefined;
+    let resolvedRoomId: string | undefined = explicitTarget?.roomId;
+    void this.#completeSticky(
+      threadId,
+      turnId,
+      explicitTarget,
+      finalText,
+      wasPending,
+      () => {
+        notified = true;
+      },
+      (roomId) => {
+        publishedRoomId = roomId;
+      },
+      (roomId) => {
+        resolvedRoomId = roomId;
+      },
+    )
+      .catch(async (error: unknown) => {
+        this.options.diagnose(error);
+        if (!notified && !this.#closed) {
+          if (resolvedRoomId !== undefined) {
+            await this.#lock(resolvedRoomId, async () => {});
+          }
+          if (notified || this.#closed) return;
+          if (publishedRoomId !== undefined) {
+            this.#recordTurnNotification(threadId, turnId, publishedRoomId, false);
+          } else if (resolvedRoomId !== undefined) {
+            this.#recordTurnNotification(threadId, turnId, resolvedRoomId, true);
+          } else if (wasPending) {
+            this.#recordTurnNotification(threadId, turnId, undefined, false);
+          }
+        }
+      })
       .finally(() => {
+        this.#activeStickyTurns.delete(dedupeKey);
         this.threadIdle(threadId);
       });
     return true;
@@ -2523,56 +2699,98 @@ export class GroupRoomHost {
     turnId: string,
     explicitTarget: StickyReplyTarget | undefined,
     finalText: FinalText,
+    wasPending: boolean,
+    markNotified: () => void,
+    markPublished: (roomId: string) => void,
+    noteResolvedRoom: (roomId: string) => void,
   ): Promise<void> {
+    const emit = (roomId: string | undefined, silent: boolean) => {
+      if (this.#closed) return;
+      markNotified();
+      this.#recordTurnNotification(threadId, turnId, roomId, silent);
+    };
     const isFallback = explicitTarget === undefined;
     const target = explicitTarget ?? (await this.#resolveRestartFallbackSticky(threadId));
-    if (!target || this.#closed) return;
-    if (this.#cliPostedTurns.has(roomThreadTurnKey(target.roomId, threadId, turnId))) return;
+    if (this.#closed) return;
+    if (!target) {
+      this.#clearCliPostedWithoutTurnForThread(threadId);
+      if (wasPending) emit(undefined, false);
+      return;
+    }
+    noteResolvedRoom(target.roomId);
+    if (this.#cliPostedTurns.has(roomThreadTurnKey(target.roomId, threadId, turnId))) {
+      this.#cliPostedWithoutTurn.delete(roomThreadKey(target.roomId, threadId));
+      emit(target.roomId, false);
+      return;
+    }
     const content = await finalText();
-    if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
-    await this.#lock(target.roomId, async () => {
-      if (
-        this.#closed ||
-        this.#stoppingRooms.has(target.roomId) ||
-        this.#stopGeneration(target.roomId) !== target.stopGeneration ||
-        this.#memberBindingGeneration(target.roomId, target.memberId) !== target.bindingGeneration
-      ) {
-        return;
-      }
-      if (isFallback) {
-        if (this.#detachedStickyThreads.has(threadId)) return;
-        const rooms = this.#memberRoomsByThread.get(threadId);
-        if (!rooms || rooms.size !== 1 || !rooms.has(target.roomId)) return;
-      }
-      if (this.#cliPostedTurns.has(roomThreadTurnKey(target.roomId, threadId, turnId))) return;
-      const room = await this.options.store.getGroupRoom(target.roomId);
-      const sender = room?.members.find(
-        (m) => m.memberId === target.memberId && m.threadId === threadId && m.status === "active",
-      );
-      if (!room || !sender) return;
-      if (isFallback) {
+    if (this.#closed) return;
+    const outcome = await this.#lock(
+      target.roomId,
+      async (): Promise<"published" | "silent" | "none"> => {
+        const cliWithoutTurn = this.#cliPostedWithoutTurn.delete(
+          roomThreadKey(target.roomId, threadId),
+        );
         if (
-          room.relayPaused ||
-          sender.showInSidebar !== false ||
-          (sender.lastDeliveredSeq <= 0 && sender.lastRosterVersion <= 0)
+          this.#closed ||
+          this.#stoppingRooms.has(target.roomId) ||
+          this.#stopGeneration(target.roomId) !== target.stopGeneration ||
+          this.#memberBindingGeneration(target.roomId, target.memberId) !== target.bindingGeneration
         ) {
-          return;
+          return isFallback ? "none" : "silent";
         }
-      }
-      const recent = await this.options.store.readGroupMessages(target.roomId, {
-        limit: RECENT_CLI_DEDUPE_MESSAGES,
-      });
-      if (
-        recent.messages.some(
-          (msg) => msg.senderThreadId === threadId && msg.sourceTurnId === turnId,
-        )
-      ) {
-        return;
-      }
-      await this.#publish(room, { roomId: target.roomId, content }, sender, undefined, turnId, {
-        stickyReply: true,
-      });
-    });
+        if (isFallback) {
+          if (this.#detachedStickyThreads.has(threadId)) return "none";
+          const rooms = this.#memberRoomsByThread.get(threadId);
+          if (!rooms || rooms.size !== 1 || !rooms.has(target.roomId)) return "none";
+        }
+        const room = await this.options.store.getGroupRoom(target.roomId);
+        const sender = room?.members.find(
+          (m) => m.memberId === target.memberId && m.threadId === threadId && m.status === "active",
+        );
+        if (!room || !sender) return isFallback ? "none" : "silent";
+        if (isFallback) {
+          if (
+            room.relayPaused ||
+            sender.showInSidebar !== false ||
+            (sender.lastDeliveredSeq <= 0 && sender.lastRosterVersion <= 0)
+          ) {
+            return "none";
+          }
+        }
+        if (
+          cliWithoutTurn ||
+          this.#cliPostedTurns.has(roomThreadTurnKey(target.roomId, threadId, turnId))
+        ) {
+          return "published";
+        }
+        if (!content?.trim() || isGroupNoReply(content)) {
+          return "silent";
+        }
+        const recent = await this.options.store.readGroupMessages(target.roomId, {
+          limit: RECENT_CLI_DEDUPE_MESSAGES,
+        });
+        if (
+          recent.messages.some(
+            (msg) => msg.senderThreadId === threadId && msg.sourceTurnId === turnId,
+          )
+        ) {
+          return "published";
+        }
+        await this.#publish(room, { roomId: target.roomId, content }, sender, undefined, turnId, {
+          stickyReply: true,
+          onAppended: () => markPublished(target.roomId),
+        });
+        return "published";
+      },
+    );
+    if (outcome === "published") {
+      emit(target.roomId, false);
+    } else if (outcome === "silent") {
+      emit(target.roomId, true);
+    } else if (wasPending) {
+      emit(undefined, false);
+    }
   }
 
   async #appendFailureNotice(input: {
@@ -2658,6 +2876,7 @@ export class GroupRoomHost {
     const content = await finalText();
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
+      this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
       if (!content?.trim() || isGroupNoReply(content)) {
         return hasCliPost;

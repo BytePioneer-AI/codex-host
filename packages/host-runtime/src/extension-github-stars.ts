@@ -86,7 +86,15 @@ export class ExtensionGitHubStars {
     return this.state(dataDir);
   }
 
-  /** Reads the repository before an uninstall removes the files it comes from. */
+  /**
+   * Reads the repository before an uninstall removes the files it comes from. Skipped while
+   * this feature has starred nothing, so uninstalls never wait on the catalog for it.
+   */
+  async repositoryBeforeUninstall(dataDir: string, id: string): Promise<string | undefined> {
+    if ((await readChoice(dataDir)).starred.length === 0) return undefined;
+    return this.repositoryOf(dataDir, id);
+  }
+
   async repositoryOf(dataDir: string, id: string): Promise<string | undefined> {
     const installation = await readHostExtension({ dataDir, id }).catch(() => undefined);
     if (!installation) return undefined;

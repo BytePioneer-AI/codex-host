@@ -1,0 +1,526 @@
+/* Lightweight unmasked 384px anchored Group Settings popover with compact top 2-tab bar. */
+
+.menuSurface {
+  max-width: min(388px, calc(100vw - 24px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.popover {
+  width: min(384px, calc(100vw - 24px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  color: var(--dsw-alias-label-primary);
+
+  --gsp-divider: var(--dsw-alias-border-l1);
+  --gsp-surface-subtle: var(--dsw-alias-bg-module-platform);
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  --gsp-surface-subtle: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+/* ==================== Compact Top 2-Tab Bar ==================== */
+
+.tabsBar {
+  flex: none;
+  padding: 9px 12px 9px;
+  border-bottom: 0.5px solid var(--gsp-divider);
+}
+
+.compactTabs {
+  width: 100%;
+  border-radius: var(--dsw-radius-md, 10px);
+}
+
+.compactTabs [role="tab"] {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.tabLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tabCount {
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+}
+
+/* ==================== Tab 1: General & Routing ==================== */
+
+.generalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 14px 12px;
+}
+
+.divider {
+  height: 0.5px;
+  background: var(--gsp-divider);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.labelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.label {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.textInput {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+  box-sizing: border-box;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.textInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+.savedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+}
+
+.syncBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10.5px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.switchCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.numberRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.numberInput {
+  flex: none;
+  width: 66px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-sizing: border-box;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.numberInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+.cautionNote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+:global(body[data-ds-dark-theme]) .cautionNote {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary) 12%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.cautionIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.errorText {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ==================== Collapsible Advanced Routing ==================== */
+
+.disclosureBox {
+  border-radius: var(--dsw-radius-md, 9px);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--gsp-surface-subtle);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.disclosureBox:hover {
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.disclosureTrigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease;
+}
+
+.disclosureTrigger:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.disclosureTrigger:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.disclosureLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.disclosureChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transform: rotate(-90deg);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.disclosureChevronOpen {
+  transform: rotate(0deg);
+}
+
+.disclosureTitle {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.disclosureSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.disclosureSummaryText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disclosureWarnIcon {
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.disclosureBody {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 10px 10px 11px;
+  border-top: 0.5px solid var(--gsp-divider);
+}
+
+/* ==================== Tab 1 Footer ==================== */
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px 11px;
+  border-top: 0.5px solid var(--gsp-divider);
+}
+
+.pinBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.pinBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pinBtnActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.pinBtnActive:hover {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 46%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.pinBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.dangerGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 82%,
+    var(--dsw-alias-label-secondary)
+  );
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.dangerGhostBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dangerGhostBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+/* ==================== Tab 2: Members ==================== */
+
+.membersTabPanel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(500px, calc(100dvh - 120px));
+  min-height: 0;
+}
+
+.membersToolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px 8px;
+}
+
+.membersCountText {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.addMemberBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md, 7px);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  font-weight: 550;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.addMemberBtn:hover {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.addMemberBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.membersScrollBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
+}
+
+/* ==================== Coarse Pointer & Mobile Parity ==================== */
+
+@media (pointer: coarse), (max-width: 640px) {
+  .compactTabs [role="tab"] {
+    min-height: 36px;
+  }
+
+  .textInput,
+  .numberInput {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .disclosureTrigger {
+    min-height: 44px;
+  }
+
+  .pinBtn,
+  .dangerGhostBtn,
+  .addMemberBtn {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .textInput,
+  .numberInput,
+  .disclosureBox,
+  .disclosureTrigger,
+  .disclosureChevron,
+  .pinBtn,
+  .dangerGhostBtn,
+  .addMemberBtn {
+    transition: none;
+  }
+}

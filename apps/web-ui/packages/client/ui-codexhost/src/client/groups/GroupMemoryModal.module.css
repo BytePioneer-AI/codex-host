@@ -340,6 +340,87 @@
   font-weight: 600;
 }
 
+.limitControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.limitTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0.5px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.limitTrigger:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.limitTrigger:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.limitEditIcon {
+  flex: none;
+  opacity: 0.65;
+  transition: opacity 120ms ease;
+}
+
+.limitTrigger:hover .limitEditIcon {
+  opacity: 1;
+}
+
+.limitEditor {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.limitInput {
+  width: 54px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-state-business-primary);
+  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.limitUnit {
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
 .toolbarDivider {
   width: 1px;
   height: 12px;
@@ -666,6 +747,7 @@
   }
 
   .sheetToolbar {
+    flex-wrap: wrap;
     padding: 6px 8px;
     gap: 6px;
   }
@@ -673,6 +755,17 @@
   .modeTab {
     height: 28px;
     padding: 0 10px;
+  }
+
+  .limitTrigger {
+    min-height: 36px;
+    padding: 0 8px;
+  }
+
+  .limitInput {
+    width: 64px;
+    min-height: 36px;
+    font-size: 16px;
   }
 
   .refreshBtnLabel {
@@ -723,6 +816,17 @@
 @media (pointer: coarse) {
   .shortcutHint {
     display: none;
+  }
+
+  .limitTrigger {
+    min-height: 44px;
+    padding: 0 8px;
+  }
+
+  .limitInput {
+    width: 68px;
+    min-height: 44px;
+    font-size: 16px;
   }
 }
 

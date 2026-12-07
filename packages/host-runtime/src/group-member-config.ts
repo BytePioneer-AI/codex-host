@@ -49,6 +49,73 @@ export interface GroupMemberConfigAccess {
   ): Promise<HarnessConfigurationState>;
 }
 
+export const DEFAULT_MEMBER_HARNESS_INSPECT_TTL_MS = 60_000;
+
+export interface CachedMemberHarnessInspector {
+  inspect(harnessId: HarnessId, cwd?: string): Promise<HarnessInspection>;
+  invalidate(harnessId?: string): void;
+}
+
+/**
+ * Short-TTL in-memory cache + in-flight coalescing for full-catalog member Harness inspections.
+ * Only `status === "ready"` results are cached so transient errors retry immediately.
+ */
+export function createCachedMemberHarnessInspector(
+  inspectHarness: (harnessId: HarnessId, cwd?: string) => Promise<HarnessInspection>,
+  options: { readonly ttlMs?: number; readonly now?: () => number } = {},
+): CachedMemberHarnessInspector {
+  const ttlMs = options.ttlMs ?? DEFAULT_MEMBER_HARNESS_INSPECT_TTL_MS;
+  const now = options.now ?? Date.now;
+  const entries = new Map<
+    string,
+    { readonly expiresAt: number; readonly value: HarnessInspection }
+  >();
+  const inFlight = new Map<string, Promise<HarnessInspection>>();
+
+  return {
+    inspect(harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> {
+      const key = `${harnessId}\0${cwd ?? ""}`;
+      const cached = entries.get(key);
+      if (cached && cached.expiresAt > now()) {
+        return Promise.resolve(cached.value);
+      }
+      if (cached) entries.delete(key);
+
+      const pending = inFlight.get(key);
+      if (pending) return pending;
+
+      const request = inspectHarness(harnessId, cwd)
+        .then((result) => {
+          if (inFlight.get(key) === request && result.status === "ready") {
+            entries.set(key, { expiresAt: now() + ttlMs, value: result });
+          }
+          return result;
+        })
+        .finally(() => {
+          if (inFlight.get(key) === request) {
+            inFlight.delete(key);
+          }
+        });
+      inFlight.set(key, request);
+      return request;
+    },
+    invalidate(harnessId?: string): void {
+      if (harnessId === undefined) {
+        entries.clear();
+        inFlight.clear();
+        return;
+      }
+      const prefix = `${harnessId}\0`;
+      for (const key of entries.keys()) {
+        if (key.startsWith(prefix)) entries.delete(key);
+      }
+      for (const key of inFlight.keys()) {
+        if (key.startsWith(prefix)) inFlight.delete(key);
+      }
+    },
+  };
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : String(error);
   const trimmed = raw.trim();

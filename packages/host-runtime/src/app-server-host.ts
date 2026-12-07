@@ -102,7 +102,12 @@ import { isRoleMethod } from "./roles-host.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
-import type { GroupMemberConfigAccess, InspectedGroupMemberThread } from "./group-member-config.js";
+import {
+  createCachedMemberHarnessInspector,
+  type CachedMemberHarnessInspector,
+  type GroupMemberConfigAccess,
+  type InspectedGroupMemberThread,
+} from "./group-member-config.js";
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
@@ -1316,6 +1321,7 @@ export class AppServerHost {
   #usagePluginsReady: Promise<void> | undefined;
   #sharedUsageGeneration: number | undefined;
   readonly #desktopRequests = new DesktopRequestQueue();
+  #memberHarnessInspector: CachedMemberHarnessInspector | undefined;
   #drainActiveWorkOnInputEnd = false;
   #desktopInputEnded = false;
 
@@ -1543,7 +1549,10 @@ export class AppServerHost {
         if (gate.phase !== "ready") return;
         const replaced = readyGeneration !== undefined && readyGeneration !== owner.generation;
         readyGeneration = owner.generation;
-        if (replaced) this.clientEvents.harnessInspectionChanged("codex");
+        if (replaced) {
+          this.#memberHarnessInspector?.invalidate("codex");
+          this.clientEvents.harnessInspectionChanged("codex");
+        }
         if (replaced) this.#scheduleSectionReconciliation();
         return;
       }
@@ -2263,6 +2272,7 @@ export class AppServerHost {
     try {
       // The cache may be shared by several connections; each forwards changes to its clients.
       this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {
+        this.#memberHarnessInspector?.invalidate(harnessId as HarnessId);
         this.clientEvents.harnessInspectionChanged(harnessId);
         // Desktop treats notInstalled and ready as settled and does not poll them.
         void this.#writer
@@ -4253,21 +4263,26 @@ export class AppServerHost {
           error: message,
         };
       },
-      inspectHarness: async (harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> => {
-        const reply = await this.#handleControlRequest(
-          "codexhost/harness/inspect",
-          {
-            harnessId,
-            ...(cwd ? { cwd } : {}),
+      inspectHarness: (harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> => {
+        this.#memberHarnessInspector ??= createCachedMemberHarnessInspector(
+          async (targetHarnessId, targetCwd) => {
+            const reply = await this.#handleControlRequest(
+              "codexhost/harness/inspect",
+              {
+                harnessId: targetHarnessId,
+                ...(targetCwd ? { cwd: targetCwd } : {}),
+              },
+              undefined,
+              "client",
+            );
+            return unwrapReply(
+              reply,
+              (value) => harnessInspectionSchema.parse(value),
+              `Harness '${targetHarnessId}' is unavailable`,
+            );
           },
-          undefined,
-          "client",
         );
-        return unwrapReply(
-          reply,
-          (value) => harnessInspectionSchema.parse(value),
-          `Harness '${harnessId}' is unavailable`,
-        );
+        return this.#memberHarnessInspector.inspect(harnessId, cwd);
       },
       isBusy: (threadId: HostThreadId): boolean => {
         const live = this.#externalRuntime.get(threadId);
@@ -6644,7 +6659,10 @@ export class AppServerHost {
           }),
         );
       } finally {
-        if (params.data.refresh) this.clientEvents.harnessInspectionChanged(params.data.harnessId);
+        if (params.data.refresh) {
+          this.#memberHarnessInspector?.invalidate(params.data.harnessId);
+          this.clientEvents.harnessInspectionChanged(params.data.harnessId);
+        }
       }
       return;
     }
@@ -6679,7 +6697,10 @@ export class AppServerHost {
       );
       return;
     } finally {
-      if (params.data.refresh) this.clientEvents.harnessInspectionChanged(params.data.harnessId);
+      if (params.data.refresh) {
+        this.#memberHarnessInspector?.invalidate(params.data.harnessId);
+        this.clientEvents.harnessInspectionChanged(params.data.harnessId);
+      }
     }
     const validated = harnessInspectionSchema.safeParse(inspection);
     if (!validated.success) {

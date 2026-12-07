@@ -3,7 +3,6 @@ import {
   memo,
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -13,11 +12,6 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  GROUP_MEMORY_BYTES_PER_KB,
-  GROUP_MEMORY_MAX_KB,
-  GROUP_MEMORY_MIN_KB,
-  MAX_GROUP_AGENT_HOPS,
-  resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
   resolveRemotePeerColor,
   type GroupMember,
@@ -33,22 +27,16 @@ import {
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconPanelLeftOutlineRegular,
-  IconPinFillRegular,
-  IconPinOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
   IconTrashOutlineRegular,
-  IconWarningOutlineRegular,
   Menu,
   MenuItemButton,
   Modal,
-  PortalContainerProvider,
-  Switch,
   Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { SelectField } from "../SelectField.tsx";
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupLeaderMode,
@@ -56,15 +44,9 @@ import {
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
-  getRoomMemoryMaxBytesCoordinator,
-  groupMemoryMaxBytesToKb,
-  parseGroupMaxAgentHopsInput,
-  parseGroupMemoryMaxKbInput,
   visibleRoomMembers,
-  type MemoryMaxBytesQueueObserver,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
-import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import {
   GroupMemberHandoffModal,
@@ -72,15 +54,8 @@ import {
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
+import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
 import { useImeGuard } from "./ime-guard.ts";
-import {
-  applyPendingReplyPolicy,
-  createLatestPolicyQueue,
-  resolveReplyPolicySelectionId,
-  type LatestPolicyQueue,
-  type PendingReplyPolicy,
-  type ReplyPolicySelectionId,
-} from "./reply-target.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -132,37 +107,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   onOpenWorkspaceFiles,
   t,
 }: GroupChatHeaderProps): ReactNode {
-  const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
-  const effectiveMemoryMaxKb = groupMemoryMaxBytesToKb(effectiveMemoryMaxBytes);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const settingsOpenRef = useRef(settingsOpen);
-  settingsOpenRef.current = settingsOpen;
-  const [nameDraft, setNameDraft] = useState(room.title);
-  const [hopsDraft, setHopsDraft] = useState(String(effectiveMaxAgentHops));
-  const [hopsError, setHopsError] = useState<string | null>(null);
-  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
-  const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState(() =>
-    String(
-      groupMemoryMaxBytesToKb(
-        memoryCoordinator.getPendingBytes(room.roomId) ?? effectiveMemoryMaxBytes,
-      ),
-    ),
-  );
-  const [memoryMaxKbError, setMemoryMaxKbError] = useState<string | null>(null);
-  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(() =>
-    memoryCoordinator.getPendingBytes(room.roomId),
-  );
-  const memoryMaxKbDirtyRef = useRef(false);
-  const effectiveMemoryMaxKbRef = useRef(effectiveMemoryMaxKb);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
-  const hopsInputId = useId();
-  const hopsHintId = `${hopsInputId}-hint`;
-  const memoryMaxKbInputId = useId();
-  const memoryMaxKbHintId = `${memoryMaxKbInputId}-hint`;
-  const [memberNamesOpen, setMemberNamesOpen] = useState(false);
-  const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
   const [editDisplayName, setEditDisplayName] = useState("");
@@ -180,18 +128,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     readonly memberId: string;
   } | null>(null);
   const [jumpHint, setJumpHint] = useState<string | null>(null);
-  const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
-  const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
-  policyQueueRef.current ??= createLatestPolicyQueue({
-    onPendingChange: (next) => setPendingPolicy(next),
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      setJumpHint(translateRef.current("composer.policyUpdateFailed", { message: msg }));
-    },
-  });
   const subscribeGroupStore = useCallback(
     (fn: () => void) => groupStore.store.subscribe(fn),
     [groupStore],
@@ -215,70 +154,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     getRoomLeaderError,
   );
   const [memoryOpen, setMemoryOpen] = useState(false);
-  const settingsIme = useImeGuard(
-    `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
-  );
   const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
-
-  useEffect(() => {
-    setNameDraft(room.title);
-    setHopsDraft(String(effectiveMaxAgentHops));
-    setHopsError(null);
-  }, [room.title, effectiveMaxAgentHops]);
-
-  useEffect(() => {
-    effectiveMemoryMaxKbRef.current = effectiveMemoryMaxKb;
-  }, [effectiveMemoryMaxKb]);
-
-  useEffect(() => {
-    const observer: MemoryMaxBytesQueueObserver = {
-      onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
-      onRollback: (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        memoryMaxKbDirtyRef.current = false;
-        setMemoryMaxKbDraft(String(effectiveMemoryMaxKbRef.current));
-        setMemoryMaxKbError(msg);
-        if (!settingsOpenRef.current) {
-          groupStore.showNotice(msg);
-        }
-      },
-    };
-    const activePending = memoryCoordinator.attach(room.roomId, observer);
-    setPendingMemoryMaxBytes(activePending);
-    memoryMaxKbDirtyRef.current = false;
-    setMemoryMaxKbDraft(
-      String(
-        activePending !== null
-          ? groupMemoryMaxBytesToKb(activePending)
-          : effectiveMemoryMaxKbRef.current,
-      ),
-    );
-    setMemoryMaxKbError(null);
-    return () => {
-      memoryCoordinator.detach(room.roomId, observer);
-    };
-  }, [groupStore, memoryCoordinator, room.roomId]);
-
-  useEffect(() => {
-    if (memoryCoordinator.getPendingBytes(room.roomId) !== null || memoryMaxKbDirtyRef.current) {
-      return;
-    }
-    setMemoryMaxKbDraft(String(effectiveMemoryMaxKb));
-  }, [
-    memoryCoordinator,
-    room.roomId,
-    effectiveMemoryMaxBytes,
-    effectiveMemoryMaxKb,
-    pendingMemoryMaxBytes,
-  ]);
 
   useEffect(() => {
     const roomChanged = prevRoomIdRef.current !== room.roomId;
     prevRoomIdRef.current = room.roomId;
     if (!roomChanged) return;
-    setMemberNamesOpen(false);
-    policyQueueRef.current?.reset();
-    setHopsError(null);
     setJumpHint(null);
     setMemoryOpen(false);
     setHandoffMemberSnapshot(null);
@@ -294,13 +175,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       }),
     );
   }, [groupStore, room.roomId, roomLeaderError]);
-
-  useEffect(
-    () => () => {
-      policyQueueRef.current?.reset();
-    },
-    [],
-  );
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
   const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
@@ -325,34 +199,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
   );
-  const effectiveLeaderMember =
-    effectiveLeaderMemberId !== undefined
-      ? members.find((member) => member.memberId === effectiveLeaderMemberId)
-      : undefined;
-  const displayRoom = useMemo(
-    () => applyPendingReplyPolicy(room, pendingPolicy),
-    [room, pendingPolicy],
-  );
-  const savedPolicyId = resolveReplyPolicySelectionId(room);
-  const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
-  const defaultMemberId = displayRoom.unmentionedMemberId;
-  const leaderModeActive = leaderModeSupported && effectiveLeaderMemberId !== undefined;
-  const isDefaultSyncedWithLeader =
-    leaderModeActive &&
-    pendingPolicy === null &&
-    room.leaderSyncedDefaultMember === true &&
-    displayRoom.unmentionedPolicy === "none" &&
-    displayRoom.unmentionedMemberId === effectiveLeaderMemberId;
-  const allowMentionsLabel = t(
-    leaderModeActive ? "settings.allowAgentMentions.leader" : "settings.allowAgentMentions",
-  );
-  const allowMentionsDesc = t(
-    leaderModeActive
-      ? "settings.allowAgentMentions.leaderDesc"
-      : "settings.allowAgentMentions.desc",
-  );
-  const showRoomSection =
-    (sharedMemorySupported && sharedMemoryMaxBytesSupported) || members.length > 0;
   const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
     room,
     supportsMemberSidebarVisibility,
@@ -373,65 +219,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       return;
     }
     groupStore.jumpToMemberThread(room.roomId, member.threadId);
-  };
-
-  const saveRoomName = (): void => {
-    const trimmed = nameDraft.trim();
-    if (!trimmed || trimmed === room.title) return;
-    void groupStore.updateRoom({ roomId: room.roomId, title: trimmed }).catch(() => undefined);
-  };
-
-  const commitHops = (): void => {
-    const parsed = parseGroupMaxAgentHopsInput(hopsDraft);
-    if (parsed === null) {
-      setHopsDraft(String(effectiveMaxAgentHops));
-      setHopsError(null);
-      return;
-    }
-    setHopsDraft(String(parsed));
-    setHopsError(null);
-    if (parsed !== effectiveMaxAgentHops) {
-      const targetRoomId = room.roomId;
-      const previousHops = effectiveMaxAgentHops;
-      void groupStore
-        .updateRoom({ roomId: targetRoomId, maxAgentHops: parsed })
-        .catch((err: unknown) => {
-          if (activeRoomIdRef.current !== targetRoomId) return;
-          setHopsDraft(String(previousHops));
-          setHopsError(err instanceof Error ? err.message : String(err));
-        });
-    }
-  };
-
-  const commitMemoryMaxKb = (explicit = false): void => {
-    if (!sharedMemoryMaxBytesSupported) return;
-    const wasDirty = memoryMaxKbDirtyRef.current;
-    if (!wasDirty && !explicit) return;
-    const parsedKb = parseGroupMemoryMaxKbInput(memoryMaxKbDraft);
-    memoryMaxKbDirtyRef.current = false;
-    if (parsedKb === null) {
-      const fallbackBytes =
-        memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes;
-      setMemoryMaxKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
-      setMemoryMaxKbError(null);
-      return;
-    }
-    setMemoryMaxKbDraft(String(parsedKb));
-    setMemoryMaxKbError(null);
-    const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
-    const targetRoomId = room.roomId;
-    memoryCoordinator.submit(
-      targetRoomId,
-      nextBytes,
-      effectiveMemoryMaxBytes,
-      async (bytes) => {
-        await groupStore.updateRoom({ roomId: targetRoomId, memoryMaxBytes: bytes });
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        groupStore.showNotice(msg);
-      },
-    );
   };
 
   const startEditMember = (member: GroupMember): void => {
@@ -635,29 +422,30 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </Tooltip>
           )}
 
-          <Menu
+          <GroupSettingsPopover
             open={settingsOpen}
-            onClose={() => {
-              settingsOpenRef.current = false;
-              setSettingsOpen(false);
-              setMemberNamesOpen(false);
-              setHopsError(null);
-              memoryMaxKbDirtyRef.current = false;
-              setMemoryMaxKbDraft(
-                String(
-                  groupMemoryMaxBytesToKb(
-                    memoryCoordinator.reassociatePending(room.roomId) ?? effectiveMemoryMaxBytes,
-                  ),
-                ),
-              );
-              setMemoryMaxKbError(null);
+            room={room}
+            members={members}
+            effectiveLeaderMemberId={effectiveLeaderMemberId}
+            leaderModeSupported={leaderModeSupported}
+            leaderError={leaderError}
+            onSelectLeader={selectLeader}
+            sessionList={sessionList}
+            sessionStatuses={sessionStatuses}
+            groupStore={groupStore}
+            harnessLabelOf={harnessLabelOf}
+            memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
+            canAddMembers={room.remote === undefined}
+            onOpenAddMember={onOpenAddMember}
+            onJumpMemberThread={handleJumpMemberThread}
+            onRequestRemoveMember={(member) => {
+              setRemoveError(null);
+              setRemovingMember(member);
             }}
-            align="end"
-            portal
-            listClassName={clsx(
-              css.settingsMenuSurface,
-              memberNamesOpen && css.settingsMenuSurfaceWide,
-            )}
+            onRequestDeleteRoom={() => groupStore.openDeleteModal(room.roomId)}
+            onNotify={setJumpHint}
+            onClose={() => setSettingsOpen(false)}
+            t={t}
             anchor={
               <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
@@ -667,382 +455,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   aria-expanded={settingsOpen}
                   onClick={() => setSettingsOpen((prev) => !prev)}
                 >
-                  <IconSettingsOutlineRegular size={14} />
+                  <IconSettingsOutlineRegular size={16} />
                 </button>
               </Tooltip>
             }
-          >
-            <div
-              ref={setPopoverPortalHost}
-              className={clsx(css.settingsPopover, memberNamesOpen && css.settingsPopoverWide)}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <PortalContainerProvider container={popoverPortalHost}>
-                <div className={css.settingsTitle}>{t("settings.title")}</div>
-
-                <div className={css.settingsField}>
-                  <span className={css.settingsLabel}>{t("settings.name")}</span>
-                  <div className={css.settingsNameRow}>
-                    <input
-                      type="text"
-                      className={css.settingsInput}
-                      value={nameDraft}
-                      onChange={(e) => setNameDraft(e.target.value)}
-                      onCompositionStart={settingsIme.onCompositionStart}
-                      onCompositionEnd={settingsIme.onCompositionEnd}
-                      onBlur={settingsIme.onBlur}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                          e.preventDefault();
-                          saveRoomName();
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={nameDraft.trim() === "" || nameDraft.trim() === room.title}
-                      onClick={saveRoomName}
-                    >
-                      {t("save")}
-                    </Button>
-                  </div>
-                </div>
-
-                <div className={css.settingsDivider} />
-
-                <div className={css.settingsSection}>
-                  <div className={css.settingsSectionTitle}>{t("settings.section.routing")}</div>
-
-                  {leaderModeSupported && members.length > 0 && (
-                    <div className={css.settingsField}>
-                      <span className={css.settingsLabel}>{t("settings.leaderMode")}</span>
-                      <SelectField<string>
-                        size="sm"
-                        portal={false}
-                        ariaLabel={t("settings.leaderMode")}
-                        value={effectiveLeaderMemberId ?? ""}
-                        options={[
-                          { value: "", label: t("settings.leaderMode.off") },
-                          ...members
-                            .filter(
-                              (member) =>
-                                member.status === "active" ||
-                                member.memberId === effectiveLeaderMemberId,
-                            )
-                            .map((member) => ({
-                              value: member.memberId,
-                              label: t(
-                                member.status === "muted"
-                                  ? "settings.leaderMode.memberMuted"
-                                  : "settings.leaderMode.member",
-                                { name: member.displayName },
-                              ),
-                            })),
-                        ]}
-                        onChange={(nextLeaderId) => {
-                          selectLeader(nextLeaderId === "" ? null : nextLeaderId);
-                        }}
-                      />
-                      <div className={css.settingsHint}>
-                        {t(
-                          leaderModeActive
-                            ? "settings.leaderMode.hint"
-                            : "settings.leaderMode.offHint",
-                        )}
-                      </div>
-                      {effectiveLeaderMember?.status === "muted" && (
-                        <div
-                          className={css.settingsCautionNote}
-                          role="note"
-                          data-group-leader-muted-note=""
-                        >
-                          <IconWarningOutlineRegular
-                            size={13}
-                            className={css.settingsCautionIcon}
-                          />
-                          <span>{t("settings.leaderMode.mutedCaution")}</span>
-                        </div>
-                      )}
-                      {leaderError !== null && (
-                        <div
-                          className={css.settingsMemberError}
-                          role="alert"
-                          data-group-leader-error=""
-                        >
-                          {leaderError}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className={css.settingsField}>
-                    <div className={css.settingsLabelRow}>
-                      <span className={css.settingsLabel}>{t("settings.unmentioned")}</span>
-                      {isDefaultSyncedWithLeader && (
-                        <span
-                          className={css.settingsSyncBadge}
-                          data-group-default-follows-leader=""
-                        >
-                          {t("settings.unmentioned.followsLeader")}
-                        </span>
-                      )}
-                    </div>
-                    <SelectField<ReplyPolicySelectionId>
-                      size="sm"
-                      portal={false}
-                      ariaLabel={t("settings.unmentioned")}
-                      value={selectedPolicyId}
-                      options={[
-                        { value: "policy:none", label: t("settings.unmentioned.none") },
-                        {
-                          value: "policy:last_speaker",
-                          label: t("settings.unmentioned.last_speaker"),
-                        },
-                        { value: "policy:all", label: t("settings.unmentioned.all") },
-                        ...members
-                          .filter(
-                            (member) =>
-                              member.status === "active" || member.memberId === defaultMemberId,
-                          )
-                          .map((member) => ({
-                            value: `member:${member.memberId}` as const,
-                            label: t(
-                              member.status === "muted"
-                                ? "settings.unmentioned.memberMuted"
-                                : "settings.unmentioned.member",
-                              { name: member.displayName },
-                            ),
-                          })),
-                      ]}
-                      onChange={(next) => {
-                        policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
-                          await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-                        });
-                      }}
-                    />
-                    {isDefaultSyncedWithLeader && (
-                      <div className={css.settingsHint}>
-                        {t("settings.unmentioned.followsLeaderHint")}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className={css.settingsRelayGroup}>
-                    <div className={css.settingsSwitchRow}>
-                      <div className={css.settingsSwitchCopy}>
-                        <span className={css.settingsLabel}>{allowMentionsLabel}</span>
-                        <div className={css.settingsHint}>{allowMentionsDesc}</div>
-                      </div>
-                      <Switch
-                        checked={room.allowAgentMentions}
-                        label={allowMentionsLabel}
-                        onChange={(next) => {
-                          void groupStore
-                            .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
-                            .catch(() => undefined);
-                        }}
-                      />
-                    </div>
-
-                    {leaderModeActive && !room.allowAgentMentions && (
-                      <div
-                        className={css.settingsCautionNote}
-                        role="note"
-                        data-group-leader-relay-off-note=""
-                      >
-                        <IconWarningOutlineRegular size={13} className={css.settingsCautionIcon} />
-                        <span>{t("settings.allowAgentMentions.leaderOffCaution")}</span>
-                      </div>
-                    )}
-
-                    {room.allowAgentMentions && (
-                      <div className={css.settingsSubField}>
-                        <div className={css.settingsHopsRow}>
-                          <div>
-                            <label className={css.settingsLabel} htmlFor={hopsInputId}>
-                              {t("settings.maxAgentHops")}
-                            </label>
-                            <div className={css.settingsHint} id={hopsHintId}>
-                              {t("settings.maxAgentHops.hint")}
-                            </div>
-                          </div>
-                          <input
-                            id={hopsInputId}
-                            aria-describedby={hopsHintId}
-                            type="number"
-                            min={0}
-                            max={MAX_GROUP_AGENT_HOPS}
-                            className={css.hopsInput}
-                            value={hopsDraft}
-                            onChange={(e) => {
-                              setHopsDraft(e.target.value);
-                              setHopsError(null);
-                            }}
-                            onCompositionStart={settingsIme.onCompositionStart}
-                            onCompositionEnd={settingsIme.onCompositionEnd}
-                            onBlur={() => {
-                              settingsIme.onBlur();
-                              commitHops();
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                                e.preventDefault();
-                                commitHops();
-                              }
-                            }}
-                          />
-                        </div>
-                        {hopsError !== null && (
-                          <div className={css.settingsMemberError} role="alert">
-                            {hopsError}
-                          </div>
-                        )}
-                        {effectiveMaxAgentHops === 0 ? (
-                          <div className={css.settingsCautionNote} role="note">
-                            <IconWarningOutlineRegular
-                              size={13}
-                              className={css.settingsCautionIcon}
-                            />
-                            <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
-                          </div>
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {showRoomSection && (
-                  <>
-                    <div className={css.settingsDivider} />
-
-                    <div className={css.settingsSection}>
-                      <div className={css.settingsSectionTitle}>{t("settings.section.room")}</div>
-
-                      {sharedMemorySupported && sharedMemoryMaxBytesSupported && (
-                        <>
-                          <div className={css.settingsHopsRow}>
-                            <div>
-                              <label className={css.settingsLabel} htmlFor={memoryMaxKbInputId}>
-                                {t("settings.memoryMaxKb")}
-                              </label>
-                              <div className={css.settingsHint} id={memoryMaxKbHintId}>
-                                {t("settings.memoryMaxKb.hint")}
-                              </div>
-                            </div>
-                            <input
-                              id={memoryMaxKbInputId}
-                              aria-describedby={memoryMaxKbHintId}
-                              type="number"
-                              min={GROUP_MEMORY_MIN_KB}
-                              max={GROUP_MEMORY_MAX_KB}
-                              step={1}
-                              className={css.hopsInput}
-                              value={memoryMaxKbDraft}
-                              onChange={(e) => {
-                                memoryMaxKbDirtyRef.current = true;
-                                memoryCoordinator.markEdited(room.roomId);
-                                setMemoryMaxKbDraft(e.target.value);
-                                setMemoryMaxKbError(null);
-                              }}
-                              onCompositionStart={settingsIme.onCompositionStart}
-                              onCompositionEnd={settingsIme.onCompositionEnd}
-                              onBlur={() => {
-                                settingsIme.onBlur();
-                                commitMemoryMaxKb(false);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !settingsIme.isComposing(e)) {
-                                  e.preventDefault();
-                                  commitMemoryMaxKb(true);
-                                }
-                              }}
-                            />
-                          </div>
-                          {memoryMaxKbError !== null && (
-                            <div className={css.settingsMemberError} role="alert">
-                              {memoryMaxKbError}
-                            </div>
-                          )}
-                        </>
-                      )}
-
-                      {members.length > 0 && (
-                        <GroupMemberManagement
-                          room={room}
-                          members={members}
-                          effectiveLeaderMemberId={effectiveLeaderMemberId}
-                          sessionList={sessionList}
-                          sessionStatuses={sessionStatuses}
-                          groupStore={groupStore}
-                          harnessLabelOf={harnessLabelOf}
-                          open={memberNamesOpen}
-                          onToggleOpen={() => setMemberNamesOpen((v) => !v)}
-                          memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
-                          canAddMembers={room.remote === undefined}
-                          onOpenAddMember={() => {
-                            settingsOpenRef.current = false;
-                            setSettingsOpen(false);
-                            setMemberNamesOpen(false);
-                            onOpenAddMember();
-                          }}
-                          onJumpMemberThread={(member) => {
-                            settingsOpenRef.current = false;
-                            setSettingsOpen(false);
-                            setMemberNamesOpen(false);
-                            handleJumpMemberThread(member);
-                          }}
-                          onRequestRemoveMember={(member) => {
-                            settingsOpenRef.current = false;
-                            setSettingsOpen(false);
-                            setMemberNamesOpen(false);
-                            setRemoveError(null);
-                            setRemovingMember(member);
-                          }}
-                          t={t}
-                        />
-                      )}
-                    </div>
-                  </>
-                )}
-
-                <div className={css.settingsDivider} />
-
-                <div className={css.settingsFooterActions}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    icon={
-                      room.pinned ? (
-                        <IconPinFillRegular size={13} />
-                      ) : (
-                        <IconPinOutlineRegular size={13} />
-                      )
-                    }
-                    onClick={() => {
-                      void groupStore
-                        .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
-                        .catch(() => undefined);
-                    }}
-                  >
-                    {room.pinned ? t("settings.unpin") : t("settings.pin")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className={css.dangerTextBtn}
-                    icon={<IconTrashOutlineRegular size={13} />}
-                    onClick={() => {
-                      setSettingsOpen(false);
-                      groupStore.openDeleteModal(room.roomId);
-                    }}
-                  >
-                    {t("settings.delete")}
-                  </Button>
-                </div>
-              </PortalContainerProvider>
-            </div>
-          </Menu>
+          />
 
           {canOpenWorkspaceSidebar && (
             <Tooltip
@@ -1058,6 +475,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 type="button"
                 className={clsx(
                   css.headerActionBtn,
+                  css.headerIconOnlyBtn,
+                  css.workspaceCornerBtn,
                   workspaceSidebarExpanded && css.headerMemoryActiveBtn,
                 )}
                 aria-label={t(
@@ -1069,8 +488,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-workspace-btn
                 onClick={onToggleWorkspaceSidebar}
               >
-                <IconPanelLeftOutlineRegular size={14} className={css.workspaceSidebarIcon} />
-                <span className={css.actionBtnLabel}>{t("header.workspaceButton")}</span>
+                <IconPanelLeftOutlineRegular size={16} className={css.workspaceSidebarIcon} />
               </button>
             </Tooltip>
           )}
@@ -1391,6 +809,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           roomId={room.roomId}
           roomMemoryVersion={room.memoryVersion}
           roomMemoryMaxBytes={effectiveMemoryMaxBytes}
+          canConfigureMaxBytes={sharedMemoryMaxBytesSupported}
           groupStore={groupStore}
           onClose={() => setMemoryOpen(false)}
           onNotify={setJumpHint}

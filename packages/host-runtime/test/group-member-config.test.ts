@@ -9,6 +9,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "../src/delegation-types.js";
 import {
+  createCachedMemberHarnessInspector,
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
   type GroupMemberConfigAccess,
@@ -288,5 +289,60 @@ describe("group-member-config", () => {
     expect(idleAccess.selectModel).toHaveBeenCalledTimes(1);
     expect(idleAccess.selectThinking).toHaveBeenCalledTimes(1);
     expect(idleAccess.selectPermissionMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches ready Harness inspections within TTL, coalesces concurrent calls, skips errors, and invalidates by harness", async () => {
+    let clock = 1_000;
+    let calls = 0;
+    const inspect = vi.fn(async (harnessId: HarnessId, _cwd?: string) => {
+      calls += 1;
+      if (harnessId === ("pi" as HarnessId) && calls === 1) {
+        return harnessInspectionSchema.parse({
+          status: "error",
+          error: { code: "unavailable", message: "transient", retryable: true },
+        });
+      }
+      return harnessInspectionSchema.parse({
+        status: "ready",
+        catalog: { models: [{ ref: { id: "m1" }, label: "Model 1" }], thinkingOptions: [] },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      });
+    });
+
+    const cached = createCachedMemberHarnessInspector(inspect, { ttlMs: 10_000, now: () => clock });
+    // Error results are not cached.
+    await cached.inspect("pi" as HarnessId, "/repo");
+    await cached.inspect("pi" as HarnessId, "/repo");
+    expect(inspect).toHaveBeenCalledTimes(2);
+
+    // Ready result is served from cache within TTL and coalesced when concurrent.
+    const [a, b] = await Promise.all([
+      cached.inspect("codex" as HarnessId, "/repo"),
+      cached.inspect("codex" as HarnessId, "/repo"),
+    ]);
+    expect(a.status).toBe("ready");
+    expect(b.status).toBe("ready");
+    expect(inspect).toHaveBeenCalledTimes(3);
+
+    await cached.inspect("codex" as HarnessId, "/repo");
+    expect(inspect).toHaveBeenCalledTimes(3);
+
+    // Explicit invalidation forces a fresh probe for that harness only.
+    cached.invalidate("codex");
+    await cached.inspect("codex" as HarnessId, "/repo");
+    await cached.inspect("pi" as HarnessId, "/repo");
+    expect(inspect).toHaveBeenCalledTimes(4);
+
+    // TTL expiration refreshes automatically.
+    clock += 10_001;
+    await cached.inspect("codex" as HarnessId, "/repo");
+    expect(inspect).toHaveBeenCalledTimes(5);
   });
 });

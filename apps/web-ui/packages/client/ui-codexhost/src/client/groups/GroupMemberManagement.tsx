@@ -21,7 +21,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular,
+  IconEditOutlineRegular,
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
@@ -32,10 +32,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField, type SelectFieldOption } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
-import { GroupRequestError, groupsApi } from "./api.ts";
+import { groupsApi } from "./api.ts";
 import { deriveMemberRuntimeStatus, isGroupMemberVisibleInSidebar } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupMemberManagement.module.css";
 
@@ -47,8 +48,8 @@ export interface GroupMemberManagementProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly harnessLabelOf: (harnessId: string) => string;
-  readonly open: boolean;
-  readonly onToggleOpen: () => void;
+  readonly active: boolean;
+  readonly hideHeader?: boolean | undefined;
   readonly memberSidebarVisibilitySupported: boolean;
   readonly canAddMembers: boolean;
   readonly onOpenAddMember: () => void;
@@ -137,16 +138,6 @@ function permissionModeIcon(modeId: string | undefined): ReactNode {
   return <PermissionIconWorkspaceWriteRegular size={13} />;
 }
 
-function isUnsupportedConfigError(error: unknown): boolean {
-  if (error instanceof GroupRequestError) {
-    if (error.code === "groups/unsupported" || error.code === "rpc/method-not-found") return true;
-  }
-  const msg = error instanceof Error ? error.message : String(error);
-  return /unknown group room method|unsupported desktop surface method|method not found|unavailable on this host/iu.test(
-    msg,
-  );
-}
-
 function buildModelOptions(
   catalog: HarnessModelCatalog | undefined,
   effectiveModel: HarnessModelRef | undefined,
@@ -212,8 +203,8 @@ export function GroupMemberManagement({
   sessionStatuses,
   groupStore,
   harnessLabelOf,
-  open,
-  onToggleOpen,
+  active,
+  hideHeader = false,
   memberSidebarVisibilitySupported,
   canAddMembers,
   onOpenAddMember,
@@ -221,17 +212,19 @@ export function GroupMemberManagement({
   onRequestRemoveMember,
   t,
 }: GroupMemberManagementProps): ReactNode {
+  const memberConfigCache = getRoomMemberConfigCache(groupStore);
+  const [editingNameId, setEditingNameId] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
   const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [configsByMemberId, setConfigsByMemberId] = useState<
-    Record<string, GroupMemberConfigSnapshot>
-  >({});
+    Readonly<Record<string, GroupMemberConfigSnapshot>>
+  >(() => memberConfigCache.getSnapshot(room.roomId).snapshots);
   const [configState, setConfigState] = useState<
     "idle" | "loading" | "ready" | "unsupported" | "error"
-  >("idle");
+  >(() => memberConfigCache.getSnapshot(room.roomId).status);
   const [globalError, setGlobalError] = useState<string | null>(null);
   const [savingConfigByMember, setSavingConfigByMember] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -243,7 +236,7 @@ export function GroupMemberManagement({
   const savedTimersRef = useRef<Map<string, number>>(new Map());
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
-  const ime = useImeGuard(`${room.roomId}:${String(open)}`);
+  const ime = useImeGuard(`${room.roomId}:${String(active)}:${editingNameId ?? ""}`);
 
   const memberKey = useMemo(
     () => members.map((m) => `${m.memberId}:${m.threadId}:${m.harnessId}`).join("|"),
@@ -260,46 +253,50 @@ export function GroupMemberManagement({
   useEffect(() => () => clearSavedTimers(), [clearSavedTimers]);
 
   useEffect(() => {
+    const syncFromCache = (): void => {
+      const cached = memberConfigCache.getSnapshot(room.roomId);
+      setConfigsByMemberId(cached.snapshots);
+      if (cached.status === "ready" || cached.status === "unsupported") {
+        setConfigState(cached.status);
+        setGlobalError(null);
+      }
+    };
+    setEditingNameId(null);
     setNameDrafts({});
-    setConfigsByMemberId({});
-    setConfigState("idle");
+    const cached = memberConfigCache.getSnapshot(room.roomId);
+    setConfigsByMemberId(cached.snapshots);
+    setConfigState(cached.status);
     setGlobalError(null);
     setMemberErrors({});
     setSavingConfigByMember(new Set());
     setSavedMemberIds(new Set());
     clearSavedTimers();
-  }, [room.roomId, clearSavedTimers]);
+    return memberConfigCache.subscribe(room.roomId, syncFromCache);
+  }, [memberConfigCache, room.roomId, clearSavedTimers]);
 
   const loadMemberConfigs = useCallback(
     async (memberId?: string): Promise<void> => {
       const targetRoomId = room.roomId;
       const seq = ++inspectSeqRef.current;
       if (memberId === undefined) {
+        const cached = memberConfigCache.getSnapshot(targetRoomId);
+        if (cached.status === "unsupported") {
+          setConfigState("unsupported");
+          return;
+        }
+        // Only enter loading state for members without cached snapshots so cached cards never flash skeletons.
         setConfigState("loading");
         setGlobalError(null);
       }
       try {
-        const result = await groupsApi.inspectMemberConfig({
-          roomId: targetRoomId,
-          ...(memberId !== undefined ? { memberId } : {}),
-        });
+        const next = await memberConfigCache.inspect(targetRoomId, memberId);
         if (activeRoomIdRef.current !== targetRoomId) return;
         if (memberId === undefined && inspectSeqRef.current !== seq) return;
-        setConfigsByMemberId((prev) => {
-          const next = memberId === undefined ? {} : { ...prev };
-          for (const snapshot of result.members) {
-            next[snapshot.memberId] = snapshot;
-          }
-          return next;
-        });
-        setConfigState("ready");
+        setConfigsByMemberId(next.snapshots);
+        setConfigState(next.status);
       } catch (error: unknown) {
         if (activeRoomIdRef.current !== targetRoomId) return;
         if (memberId === undefined && inspectSeqRef.current !== seq) return;
-        if (isUnsupportedConfigError(error)) {
-          setConfigState("unsupported");
-          return;
-        }
         const message = error instanceof Error ? error.message : String(error);
         if (memberId !== undefined) {
           setMemberErrors((prev) => ({
@@ -307,18 +304,19 @@ export function GroupMemberManagement({
             [memberId]: t("settings.members.inspectError", { message }),
           }));
         } else {
-          setConfigState("error");
+          const cached = memberConfigCache.getSnapshot(targetRoomId);
+          setConfigState(Object.keys(cached.snapshots).length > 0 ? "ready" : "error");
           setGlobalError(t("settings.members.loadFailed"));
         }
       }
     },
-    [room.roomId, t],
+    [memberConfigCache, room.roomId, t],
   );
 
   useEffect(() => {
-    if (!open || members.length === 0) return;
+    if (!active || members.length === 0) return;
     void loadMemberConfigs();
-  }, [open, room.roomId, memberKey, members.length, loadMemberConfigs]);
+  }, [active, room.roomId, memberKey, members.length, loadMemberConfigs]);
 
   const flashSaved = useCallback((memberId: string): void => {
     const existing = savedTimersRef.current.get(memberId);
@@ -341,14 +339,22 @@ export function GroupMemberManagement({
     savedTimersRef.current.set(memberId, timer);
   }, []);
 
+  const cancelInlineEdit = (memberId: string): void => {
+    setEditingNameId((prev) => (prev === memberId ? null : prev));
+    setNameDrafts((prev) => {
+      if (!(memberId in prev)) return prev;
+      const { [memberId]: _cleared, ...rest } = prev;
+      return rest;
+    });
+  };
+
   const saveInlineMemberName = async (member: GroupMember): Promise<void> => {
     const draft = (nameDrafts[member.memberId] ?? member.displayName).trim();
-    if (
-      !draft ||
-      draft === member.displayName ||
-      savingNameId !== null ||
-      togglingVisibilityIds.has(member.memberId)
-    ) {
+    if (!draft || draft === member.displayName) {
+      cancelInlineEdit(member.memberId);
+      return;
+    }
+    if (savingNameId !== null || togglingVisibilityIds.has(member.memberId)) {
       return;
     }
     setSavingNameId(member.memberId);
@@ -362,10 +368,7 @@ export function GroupMemberManagement({
         memberId: member.memberId,
         displayName: draft,
       });
-      setNameDrafts((prev) => {
-        const { [member.memberId]: _cleared, ...rest } = prev;
-        return rest;
-      });
+      cancelInlineEdit(member.memberId);
       flashSaved(member.memberId);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -430,31 +433,35 @@ export function GroupMemberManagement({
       });
       if (activeRoomIdRef.current !== targetRoomId) return;
       const conf = updated.configuration;
-      setConfigsByMemberId((prev) => {
-        const current = prev[member.memberId];
-        if (!current) return prev;
+      const applyConf = (current: GroupMemberConfigSnapshot): GroupMemberConfigSnapshot => {
         const nextAvailableThinking =
           conf.availableThinkingOptions ??
           (patch.model !== undefined ? undefined : current.availableThinkingOptions);
         return {
-          ...prev,
-          [member.memberId]: {
-            ...current,
-            ...(conf.effectiveModel ? { effectiveModel: conf.effectiveModel } : {}),
-            ...(conf.resolvedModelLabel ? { resolvedModelLabel: conf.resolvedModelLabel } : {}),
-            ...(conf.effectiveThinkingOptionId !== undefined
-              ? { effectiveThinkingOptionId: conf.effectiveThinkingOptionId }
-              : patch.model !== undefined
-                ? { effectiveThinkingOptionId: undefined }
-                : {}),
-            ...(nextAvailableThinking !== undefined
-              ? { availableThinkingOptions: nextAvailableThinking }
-              : { availableThinkingOptions: undefined }),
-            ...(conf.effectivePermissionModeId
-              ? { effectivePermissionModeId: conf.effectivePermissionModeId }
+          ...current,
+          ...(conf.effectiveModel ? { effectiveModel: conf.effectiveModel } : {}),
+          ...(conf.resolvedModelLabel ? { resolvedModelLabel: conf.resolvedModelLabel } : {}),
+          ...(conf.effectiveThinkingOptionId !== undefined
+            ? { effectiveThinkingOptionId: conf.effectiveThinkingOptionId }
+            : patch.model !== undefined
+              ? { effectiveThinkingOptionId: undefined }
               : {}),
-            error: undefined,
-          },
+          ...(nextAvailableThinking !== undefined
+            ? { availableThinkingOptions: nextAvailableThinking }
+            : { availableThinkingOptions: undefined }),
+          ...(conf.effectivePermissionModeId
+            ? { effectivePermissionModeId: conf.effectivePermissionModeId }
+            : {}),
+          error: undefined,
+        };
+      };
+      memberConfigCache.patchMember(targetRoomId, member.memberId, applyConf);
+      setConfigsByMemberId((prev) => {
+        const current = prev[member.memberId];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [member.memberId]: applyConf(current),
         };
       });
       flashSaved(member.memberId);
@@ -477,37 +484,29 @@ export function GroupMemberManagement({
 
   return (
     <div className={css.section} data-group-member-management="">
-      <div className={css.headerBar}>
-        <button
-          type="button"
-          className={css.toggleBtn}
-          aria-expanded={open}
-          data-group-members-toggle=""
-          onClick={onToggleOpen}
-        >
-          <span className={css.toggleTitle}>
-            <span>{t("settings.memberNames", { count: String(members.length) })}</span>
+      {!hideHeader && (
+        <div className={css.headerBar}>
+          <span className={css.memberCountSummary}>
+            {t("settings.members.countSummary", { count: String(members.length) })}
           </span>
-          <IconChevronDownOutlineRegular
-            size={12}
-            className={clsx(css.chevron, open && css.chevronOpen)}
-          />
-        </button>
 
-        {open && canAddMembers && (
-          <button
-            type="button"
-            className={css.addMemberBtn}
-            data-group-members-add=""
-            onClick={onOpenAddMember}
-          >
-            <IconPlusOutlineRegular size={12} />
-            <span>{t("settings.members.add")}</span>
-          </button>
-        )}
-      </div>
+          {canAddMembers && (
+            <button
+              type="button"
+              className={css.addMemberBtn}
+              data-group-members-add=""
+              onClick={onOpenAddMember}
+            >
+              <IconPlusOutlineRegular size={12} />
+              <span>{t("settings.members.add")}</span>
+            </button>
+          )}
+        </div>
+      )}
 
-      {open && (
+      {members.length === 0 ? (
+        <div className={css.emptyState}>{t("settings.members.empty")}</div>
+      ) : (
         <div className={css.list} role="list">
           {configState === "error" && globalError !== null && (
             <div className={css.globalError} role="alert">
@@ -630,49 +629,72 @@ export function GroupMemberManagement({
 
                   <div className={css.identityCol}>
                     <div className={css.nameRow}>
-                      <input
-                        type="text"
-                        className={clsx(css.nameInput, dirty && css.nameInputDirty)}
-                        aria-label={t("member.displayNameLabel")}
-                        placeholder={t("member.displayNamePlaceholder")}
-                        value={draft}
-                        disabled={nameBusy}
-                        onChange={(e) => {
-                          setNameDrafts((prev) => ({
-                            ...prev,
-                            [member.memberId]: e.target.value,
-                          }));
-                          setMemberErrors((prev) => {
-                            if (!(member.memberId in prev)) return prev;
-                            const { [member.memberId]: _cleared, ...rest } = prev;
-                            return rest;
-                          });
-                        }}
-                        onCompositionStart={ime.onCompositionStart}
-                        onCompositionEnd={ime.onCompositionEnd}
-                        onBlur={ime.onBlur}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !ime.isComposing(e) && dirty) {
-                            e.preventDefault();
-                            void saveInlineMemberName(member);
-                          } else if (e.key === "Escape" && dirty) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setNameDrafts((prev) => {
-                              const { [member.memberId]: _cleared, ...rest } = prev;
-                              return rest;
-                            });
-                          }
-                        }}
-                      />
-                      {dirty && (
+                      {editingNameId === member.memberId ? (
+                        <>
+                          <input
+                            type="text"
+                            autoFocus
+                            className={clsx(css.nameInput, dirty && css.nameInputDirty)}
+                            aria-label={t("member.displayNameLabel")}
+                            placeholder={t("member.displayNamePlaceholder")}
+                            value={draft}
+                            disabled={nameBusy}
+                            onChange={(e) => {
+                              setNameDrafts((prev) => ({
+                                ...prev,
+                                [member.memberId]: e.target.value,
+                              }));
+                              setMemberErrors((prev) => {
+                                if (!(member.memberId in prev)) return prev;
+                                const { [member.memberId]: _cleared, ...rest } = prev;
+                                return rest;
+                              });
+                            }}
+                            onCompositionStart={ime.onCompositionStart}
+                            onCompositionEnd={ime.onCompositionEnd}
+                            onBlur={() => {
+                              ime.onBlur();
+                              void saveInlineMemberName(member);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !ime.isComposing(e)) {
+                                e.preventDefault();
+                                void saveInlineMemberName(member);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                cancelInlineEdit(member.memberId);
+                              }
+                            }}
+                          />
+                          {dirty && (
+                            <button
+                              type="button"
+                              className={css.saveNameBtn}
+                              disabled={nameBusy}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => void saveInlineMemberName(member)}
+                            >
+                              {t("save")}
+                            </button>
+                          )}
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          className={css.saveNameBtn}
+                          className={css.nameTrigger}
+                          aria-label={t("settings.members.editName", { name: member.displayName })}
                           disabled={nameBusy}
-                          onClick={() => void saveInlineMemberName(member)}
+                          onClick={() => {
+                            setEditingNameId(member.memberId);
+                            setNameDrafts((prev) => ({
+                              ...prev,
+                              [member.memberId]: member.displayName,
+                            }));
+                          }}
                         >
-                          {t("save")}
+                          <span className={css.nameText}>{member.displayName}</span>
+                          <IconEditOutlineRegular size={11} className={css.editNameIcon} />
                         </button>
                       )}
                     </div>

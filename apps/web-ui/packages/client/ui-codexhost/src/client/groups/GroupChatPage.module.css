@@ -383,6 +383,10 @@
   padding: 0;
 }
 
+.workspaceCornerBtn {
+  margin-right: -16px;
+}
+
 .actionBtnLabel {
   line-height: 1;
 }
@@ -605,62 +609,12 @@
   }
 }
 
-/* ==================== Settings Popover ==================== */
-
-.settingsMenuSurface {
-  max-width: min(360px, calc(100vw - 24px));
-}
-
-.settingsMenuSurfaceWide {
-  max-width: min(472px, calc(100vw - 20px));
-}
-
-.settingsPopover {
-  width: min(324px, calc(100vw - 32px));
-  padding: 13px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  box-sizing: border-box;
-  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.settingsPopoverWide {
-  width: min(456px, calc(100vw - 28px));
-}
-
-.settingsTitle {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
-
-.settingsSection {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.settingsSectionTitle {
-  font-size: 11px;
-  line-height: 15px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--dsw-alias-label-tertiary);
-}
+/* ==================== Inline Modal Form Controls ==================== */
 
 .settingsField {
   display: flex;
   flex-direction: column;
   gap: 5px;
-}
-
-.settingsLabelRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
 }
 
 .settingsLabel {
@@ -669,144 +623,39 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.settingsSyncBadge {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-  color: var(--dsw-alias-state-business-primary);
-  font-size: 10.5px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex: none;
-}
-
-.settingsNameRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.settingsInput,
-.settingsSelect {
+.settingsInput {
   flex: 1 1 auto;
   min-width: 0;
-  height: 30px;
-  padding: 0 9px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: var(--dsw-radius-md, 8px);
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-family: inherit;
   box-sizing: border-box;
 }
 
-.settingsInput:focus,
-.settingsSelect:focus {
+.settingsInput:focus {
   outline: none;
   border-color: var(--dsw-alias-state-business-primary);
 }
 
-.settingsRelayGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.settingsSwitchRow,
-.settingsHopsRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.settingsSwitchCopy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.settingsHint,
-.settingsHopsHint {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-.settingsSubField {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-left: 10px;
-  border-left: 1.5px solid var(--dsw-alias-border-l1);
-}
-
-.hopsInput {
-  flex: none;
-  width: 64px;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--dsw-radius-md, 8px);
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
-  color: var(--dsw-alias-label-primary);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
-.settingsCautionNote {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 7px 9px;
-  border-radius: var(--dsw-radius-md, 8px);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-base));
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-
-:global(body[data-ds-dark-theme]) .settingsCautionNote {
-  background: color-mix(
-    in srgb,
-    var(--dsw-alias-state-warn-primary) 12%,
-    var(--dsw-alias-bg-layer-1)
-  );
-}
-
-.settingsCautionIcon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--dsw-alias-state-warn-primary);
-}
-
-.settingsMemberError {
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.settingsDivider {
-  height: 0.5px;
-  background: var(--dsw-alias-border-l1);
-}
-
-.settingsFooterActions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+@media (pointer: coarse), (max-width: 720px) {
+  .settingsInput {
+    min-height: 44px;
+    font-size: 16px;
+  }
 }
 
 .dangerTextBtn {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.modalError {
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--dsw-alias-state-error-primary);
 }
 
@@ -2401,6 +2250,10 @@
     height: 30px;
     padding: 0;
     border-radius: 999px;
+  }
+
+  .workspaceCornerBtn {
+    margin-right: 0;
   }
 
   .timelineScroll {

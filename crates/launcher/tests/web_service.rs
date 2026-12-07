@@ -96,6 +96,10 @@ if (args[0] === '--pair') {
     console.log(JSON.stringify({url:value('--public-url'), token:'fixture-public', proxy:value('--trusted-proxy') ?? null, lang:value('--lang') ?? null}));
     process.exit(0);
   }
+  if (args.length === 3 && args[1] === '--login-url-file') {
+    console.log('fixture-interactive-pair');
+    process.exit(0);
+  }
   if (!args.includes('--json') || value('--relay') !== 'relay.example.test') process.exit(3);
   console.log(JSON.stringify({url:'https://device.example.test/', token:'fixture-remote'}));
   process.exit(0);
@@ -655,7 +659,26 @@ fn web_pair_and_alias_reuse_background_services_and_keep_clean_json_output() {
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
             serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
         );
+
+        let wrapped = fixture
+            .public_command("web")
+            .args([action, "--json", "--relay", "relay.example.test"])
+            .output()
+            .unwrap();
+        assert!(wrapped.status.success(), "{wrapped:?}");
+        assert!(wrapped.stderr.is_empty(), "{wrapped:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&wrapped.stdout).unwrap(),
+            serde_json::json!({ "url": "https://device.example.test/", "token": "fixture-remote" })
+        );
     }
+    let wrapped_bare = fixture.public_command("web").arg("pair").output().unwrap();
+    assert!(wrapped_bare.status.success(), "{wrapped_bare:?}");
+    assert!(wrapped_bare.stderr.is_empty(), "{wrapped_bare:?}");
+    assert_eq!(
+        String::from_utf8(wrapped_bare.stdout).unwrap().trim(),
+        "fixture-interactive-pair"
+    );
     let events = fs::read_to_string(fixture.root.join("events")).unwrap();
     assert_eq!(
         events.lines().collect::<Vec<_>>(),

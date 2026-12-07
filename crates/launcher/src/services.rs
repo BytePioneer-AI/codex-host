@@ -519,23 +519,22 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         println!("Autostart: {}", crate::autostart::status_line());
         return Ok(());
     }
-    let pairing = action == "web"
-        && arguments
-            .first()
-            .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair"));
-    let ssh_handshake_args = if action == "web" {
-        extract_web_ssh_handshake_args(arguments)
+    let pairing_args = if action == "web" {
+        extract_web_subcommand_args(arguments, &["pair", "--pair"])
+    } else {
+        None
+    };
+    let pairing = pairing_args.is_some();
+    let ssh_handshake_args = if action == "web" && !pairing {
+        extract_web_subcommand_args(arguments, &["ssh-handshake"])
     } else {
         None
     };
     let ssh_handshake = ssh_handshake_args.is_some();
-    let arguments = if pairing {
-        &arguments[1..]
-    } else if let Some(ref stripped) = ssh_handshake_args {
-        stripped.as_slice()
-    } else {
-        arguments
-    };
+    let arguments = pairing_args
+        .as_deref()
+        .or(ssh_handshake_args.as_deref())
+        .unwrap_or(arguments);
     let mut node = None;
     let mut host = None;
     let mut web = None;
@@ -710,16 +709,17 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn extract_web_ssh_handshake_args(arguments: &[String]) -> Option<Vec<String>> {
+fn extract_web_subcommand_args(arguments: &[String], names: &[&str]) -> Option<Vec<String>> {
     let mut index = 0;
     while index < arguments.len() {
-        match arguments[index].as_str() {
-            "ssh-handshake" => {
-                let mut rest = Vec::with_capacity(arguments.len() - 1);
-                rest.extend_from_slice(&arguments[..index]);
-                rest.extend_from_slice(&arguments[index + 1..]);
-                return Some(rest);
-            }
+        let argument = arguments[index].as_str();
+        if names.contains(&argument) {
+            let mut rest = Vec::with_capacity(arguments.len() - 1);
+            rest.extend_from_slice(&arguments[..index]);
+            rest.extend_from_slice(&arguments[index + 1..]);
+            return Some(rest);
+        }
+        match argument {
             "--node" | "--host-runtime" | "--web-runtime" => {
                 index += 2;
             }
@@ -1347,10 +1347,10 @@ mod tests {
     }
 
     #[test]
-    fn extract_web_ssh_handshake_args_handles_direct_and_npm_injected_options() {
+    fn extract_web_subcommand_args_handles_direct_and_npm_injected_options() {
         let direct = ["ssh-handshake", "--data", "/srv/data", "--json"].map(String::from);
         assert_eq!(
-            extract_web_ssh_handshake_args(&direct),
+            extract_web_subcommand_args(&direct, &["ssh-handshake"]),
             Some(["--data", "/srv/data", "--json"].map(String::from).to_vec())
         );
 
@@ -1366,7 +1366,7 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            extract_web_ssh_handshake_args(&wrapped),
+            extract_web_subcommand_args(&wrapped, &["ssh-handshake"]),
             Some(
                 [
                     "--node",
@@ -1382,8 +1382,45 @@ mod tests {
             )
         );
 
+        for action in ["pair", "--pair"] {
+            let wrapped_pair = [
+                "--node",
+                "/usr/bin/node",
+                "--host-runtime",
+                "/opt/host.mjs",
+                "--web-runtime",
+                "/opt/web.mjs",
+                action,
+            ]
+            .map(String::from);
+            assert_eq!(
+                extract_web_subcommand_args(&wrapped_pair, &["pair", "--pair"]),
+                Some(
+                    [
+                        "--node",
+                        "/usr/bin/node",
+                        "--host-runtime",
+                        "/opt/host.mjs",
+                        "--web-runtime",
+                        "/opt/web.mjs",
+                    ]
+                    .map(String::from)
+                    .to_vec()
+                )
+            );
+        }
+
         let value_collision = ["--node", "ssh-handshake"].map(String::from);
-        assert_eq!(extract_web_ssh_handshake_args(&value_collision), None);
+        assert_eq!(
+            extract_web_subcommand_args(&value_collision, &["ssh-handshake"]),
+            None
+        );
+
+        let pair_value_collision = ["--node", "pair"].map(String::from);
+        assert_eq!(
+            extract_web_subcommand_args(&pair_value_collision, &["pair", "--pair"]),
+            None
+        );
     }
 
     #[test]

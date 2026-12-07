@@ -9,6 +9,7 @@ import {
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -16,6 +17,7 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -32,6 +34,8 @@ import {
   type GroupsGetResult,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
+  type GroupsInspectMemberConfigParams,
+  type GroupsInspectMemberConfigResult,
   type GroupsListParams,
   type GroupsListResult,
   type GroupsPostMessageParams,
@@ -46,6 +50,8 @@ import {
   type GroupsRemoveMemberResult,
   type GroupsStopParams,
   type GroupsStopResult,
+  type GroupsUpdateMemberConfigParams,
+  type GroupsUpdateMemberConfigResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemberResult,
   type GroupsUpdateMemoryParams,
@@ -326,5 +332,23 @@ export const groupsApi = {
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);
+  },
+  inspectMemberConfig(
+    params: GroupsInspectMemberConfigParams,
+  ): Promise<GroupsInspectMemberConfigResult> {
+    return groupCall<GroupsInspectMemberConfigResult>(
+      GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
+  },
+  updateMemberConfig(
+    params: GroupsUpdateMemberConfigParams,
+  ): Promise<GroupsUpdateMemberConfigResult> {
+    return groupCall<GroupsUpdateMemberConfigResult>(
+      GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
   },
 };

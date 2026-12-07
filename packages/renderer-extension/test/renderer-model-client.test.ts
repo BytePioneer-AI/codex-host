@@ -1289,6 +1289,13 @@ describe("Renderer fixed Model request client", () => {
     const sendRequest = vi
       .fn()
       .mockResolvedValueOnce({ rooms: [] })
+      .mockResolvedValueOnce({ roomId: "11111111-1111-4111-8111-111111111111", members: [] })
+      .mockResolvedValueOnce({
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "22222222-2222-4222-8222-222222222222",
+        threadId: "thread-1",
+        configuration: { effectivePermissionModeId: ":workspace" },
+      })
       .mockResolvedValueOnce({ parents: { "t-2": "t-1" } })
       .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
     let capturedHandler: ((notification: unknown) => void) | undefined;
@@ -1307,6 +1314,18 @@ describe("Renderer fixed Model request client", () => {
       rooms: [],
     });
     await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/member/config/inspect", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+      }),
+    ).resolves.toBeDefined();
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/member/config/update", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "22222222-2222-4222-8222-222222222222",
+        permissionModeId: ":workspace",
+      }),
+    ).resolves.toBeDefined();
+    await expect(
       client.sendDesktopSurfaceRequest?.("codexhost/thread/tree/read", {}),
     ).resolves.toEqual({
       parents: { "t-2": "t-1" },
@@ -1320,6 +1339,18 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       ["codexhost/groups/list", {}],
+      [
+        "codexhost/groups/member/config/inspect",
+        { roomId: "11111111-1111-4111-8111-111111111111" },
+      ],
+      [
+        "codexhost/groups/member/config/update",
+        {
+          roomId: "11111111-1111-4111-8111-111111111111",
+          memberId: "22222222-2222-4222-8222-222222222222",
+          permissionModeId: ":workspace",
+        },
+      ],
       ["codexhost/thread/tree/read", {}],
       ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
     ]);

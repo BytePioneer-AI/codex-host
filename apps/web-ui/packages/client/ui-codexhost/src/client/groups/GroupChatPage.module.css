@@ -607,12 +607,26 @@
 
 /* ==================== Settings Popover ==================== */
 
+.settingsMenuSurface {
+  max-width: min(360px, calc(100vw - 24px));
+}
+
+.settingsMenuSurfaceWide {
+  max-width: min(472px, calc(100vw - 20px));
+}
+
 .settingsPopover {
-  width: 316px;
+  width: min(324px, calc(100vw - 32px));
   padding: 13px 14px;
   display: flex;
   flex-direction: column;
   gap: 11px;
+  box-sizing: border-box;
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settingsPopoverWide {
+  width: min(456px, calc(100vw - 28px));
 }
 
 .settingsTitle {
@@ -772,142 +786,6 @@
   flex: none;
   margin-top: 2px;
   color: var(--dsw-alias-state-warn-primary);
-}
-
-.settingsMembersSection {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.settingsMembersToggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-md, 8px);
-  background: var(--dsw-alias-bg-layer-1);
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
-}
-
-.settingsMembersToggle:hover {
-  border-color: var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.settingsMembersChevron {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.settingsMembersChevronOpen {
-  transform: rotate(180deg);
-}
-
-.settingsMembersList {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 210px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.settingsMemberRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.settingsMemberInput {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: var(--dsw-radius-md, 8px);
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
-  color: var(--dsw-alias-label-primary);
-  font-size: 12px;
-  font-family: inherit;
-  box-sizing: border-box;
-}
-
-.settingsMemberInput:focus {
-  outline: none;
-  border-color: var(--dsw-alias-state-business-primary);
-}
-
-.settingsMemberVisibilityBtn {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.settingsMemberVisibilityBtn:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.settingsMemberVisibilityBtnVisible {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.settingsMemberVisibilityBtnVisible:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.settingsMemberVisibilityBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.settingsMemberRemoveBtn {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.settingsMemberRemoveBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.settingsMemberRemoveBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .settingsMemberError {

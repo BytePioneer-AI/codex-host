@@ -308,6 +308,57 @@ describe("Group Chat contracts", () => {
       contracts.groupsInspectCwdResultSchema,
       { isGitRepo: true },
     ],
+    [
+      "member/config/inspect",
+      contracts.GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+      contracts.groupsInspectMemberConfigParamsSchema,
+      { roomId, memberId },
+      contracts.groupsInspectMemberConfigResultSchema,
+      {
+        roomId,
+        members: [
+          {
+            memberId,
+            threadId: "thread-1",
+            harnessId: "codex",
+            cwd: "/workspace",
+            effectiveModel: { id: "gpt-5.4" },
+            effectiveThinkingOptionId: "high",
+            effectivePermissionModeId: ":workspace",
+            capabilities: {
+              selectModel: true,
+              selectThinkingOption: true,
+              selectPermissionMode: true,
+              permissionModeScope: "live",
+            },
+            running: false,
+          },
+        ],
+      },
+    ],
+    [
+      "member/config/update",
+      contracts.GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+      contracts.groupsUpdateMemberConfigParamsSchema,
+      {
+        roomId,
+        memberId,
+        model: { id: "gpt-5.4" },
+        thinkingOptionId: "high",
+        permissionModeId: ":workspace",
+      },
+      contracts.groupsUpdateMemberConfigResultSchema,
+      {
+        roomId,
+        memberId,
+        threadId: "thread-1",
+        configuration: {
+          effectiveModel: { id: "gpt-5.4" },
+          effectiveThinkingOptionId: "high",
+          effectivePermissionModeId: ":workspace",
+        },
+      },
+    ],
   ] as const)(
     "round-trips %s and registers it in the client channel",
     (suffix, method, paramsSchema, params, resultSchema, result) => {
@@ -346,6 +397,9 @@ describe("Group Chat contracts", () => {
       roomId,
       leaderMemberId: memberId,
     });
+    expect(
+      contracts.groupsUpdateMemberConfigParamsSchema.safeParse({ roomId, memberId }).success,
+    ).toBe(false);
     expect(contracts.groupsUpdateParamsSchema.parse({ roomId, leaderMemberId: null })).toEqual({
       roomId,
       leaderMemberId: null,

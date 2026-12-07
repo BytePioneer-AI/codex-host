@@ -135,7 +135,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     try {
       vi.useFakeTimers();
       client = { listHarnessPlugins, inspectHarness } as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       lifecycle.refresh();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -297,7 +297,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         inspectHarness: vi.fn(() => clientBInspect.promise),
       };
       client = clientB as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(resolved).toBe(false);
       expect(latestItems.map(({ id }) => id)).toEqual(["codex"]);
 
@@ -308,7 +308,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
       // Disconnect while open resets listeners; reconnecting while closed stays lazy.
       client = null;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(resets).toBe(1);
 
       // Resolving retired clientB inspection after disconnect must not re-publish stale items.
@@ -322,7 +322,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         inspectHarness: vi.fn(async () => ready),
       };
       client = clientC as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(clientC.listHarnessPlugins).not.toHaveBeenCalled();
 
       lifecycle.open("roles");
@@ -473,7 +473,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
   });
 
-  it("rebinds group notifications after Host client replacement and paginates thread/list", async () => {
+  it("invalidates the group list on the first Host connection and after replacement", async () => {
     setupCodexDesktopDom();
     let capturedAdapter:
       Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
@@ -512,13 +512,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     });
 
     type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
-    let activeClient = {
+    const firstClient = {
       sendDesktopSurfaceRequest: vi.fn(async () => ({ data: [] })),
       subscribeGroupsChanged: vi.fn((cb: (event: { roomId?: string }) => void) => {
         emit1 = cb;
         return unsub1;
       }),
     } as unknown as Client;
+    let activeClient: Client = null;
 
     const lifecycle = installDesktopSurfacesLifecycle(window, {
       getClient: () => activeClient,
@@ -529,8 +530,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
     const received: Array<{ roomId?: string }> = [];
     const stop = capturedAdapter!.subscribeGroupsChanged((event) => received.push(event));
+    expect(received).toEqual([]);
+
+    activeClient = firstClient;
+    lifecycle.syncLocalHostClient();
+    lifecycle.refresh();
+    expect(received).toEqual([{}]);
     emit1?.({ roomId: "room-a" });
-    expect(received).toEqual([{ roomId: "room-a" }]);
+    expect(received).toEqual([{}, { roomId: "room-a" }]);
 
     // Replace the local Host client and refresh; subscription should move to the new client.
     activeClient = {
@@ -542,10 +549,10 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     } as unknown as Client;
     lifecycle.refresh();
     expect(unsub1).toHaveBeenCalledTimes(1);
-    expect(received).toEqual([{ roomId: "room-a" }, {}]);
+    expect(received).toEqual([{}, { roomId: "room-a" }, {}]);
 
     emit2?.({ roomId: "room-b" });
-    expect(received).toEqual([{ roomId: "room-a" }, {}, { roomId: "room-b" }]);
+    expect(received).toEqual([{}, { roomId: "room-a" }, {}, { roomId: "room-b" }]);
 
     // Paginate thread/list across nextCursor, deduplicate IDs, and coalesce concurrent calls.
     const [threads, concurrentThreads] = await Promise.all([

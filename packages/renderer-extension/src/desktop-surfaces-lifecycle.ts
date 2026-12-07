@@ -140,7 +140,7 @@ export interface DesktopSurfacesLifecycleControl {
   close(): void;
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
-  syncHarnessCatalogClient(): void;
+  syncLocalHostClient(): void;
   dispose(): void;
 }
 
@@ -341,7 +341,7 @@ export function installDesktopSurfacesLifecycle(
       close: () => {},
       setLocale: () => {},
       refresh: () => false,
-      syncHarnessCatalogClient: () => {},
+      syncLocalHostClient: () => {},
       dispose: () => {},
     };
   }
@@ -933,22 +933,27 @@ export function installDesktopSurfacesLifecycle(
 
   const syncGroupsClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
-    if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
+    if (groupChangeListeners.size === 0 || !client?.sendDesktopSurfaceRequest) {
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
       return;
     }
-    if (client === subscribedGroupsClient && unsubscribeGroupsClient) return;
-    const reconnected = subscribedGroupsClient !== null;
+    if (client === subscribedGroupsClient) return;
     unsubscribeGroupsClient?.();
     subscribedGroupsClient = client;
-    unsubscribeGroupsClient = client.subscribeGroupsChanged((event) => {
-      for (const listener of [...groupChangeListeners]) listener(event);
-    });
-    if (reconnected) {
-      for (const listener of [...groupChangeListeners]) listener({});
-    }
+    unsubscribeGroupsClient =
+      client.subscribeGroupsChanged?.((event) => {
+        for (const listener of [...groupChangeListeners]) listener(event);
+      }) ?? null;
+    // A usable client is required before the sidebar can load its first room list.
+    for (const listener of [...groupChangeListeners]) listener({});
+  };
+
+  const syncLocalHostClient = (): void => {
+    const client = options.getClient();
+    syncGroupsClientSubscription(client);
+    syncHarnessCatalogClient(client);
   };
 
   const sharedAdapter: DesktopSurfacesAdapter = {
@@ -980,8 +985,8 @@ export function installDesktopSurfacesLifecycle(
       ]);
     },
     async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-      syncGroupsClientSubscription();
       const client = options.getClient();
+      syncGroupsClientSubscription(client);
       if (!client?.sendDesktopSurfaceRequest) {
         throw new Error("Local Host client is unavailable");
       }
@@ -1126,9 +1131,7 @@ export function installDesktopSurfacesLifecycle(
       mountedAny = true;
     }
     ensureSidebarGroupsMounted();
-    const client = options.getClient();
-    syncGroupsClientSubscription(client);
-    syncHarnessCatalogClient(client);
+    syncLocalHostClient();
     if (hostContainer) syncHostBounds();
     updateSelectionState();
     return mountedAny || Boolean(sidebarHost?.isConnected);
@@ -1152,7 +1155,7 @@ export function installDesktopSurfacesLifecycle(
       for (const listener of [...localeListeners]) listener(locale);
     },
     refresh,
-    syncHarnessCatalogClient,
+    syncLocalHostClient,
     dispose(): void {
       if (disposed) return;
       disposed = true;

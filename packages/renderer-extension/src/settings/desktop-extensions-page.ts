@@ -46,6 +46,9 @@ export interface RendererDesktopExtensionsClient {
   readHostExtensionCatalogScreenshot?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>>;
+  likeHostExtension?(
+    input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like> | string,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.like>>;
   installHostExtension?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -122,6 +125,9 @@ export interface DesktopExtensionsHostAdapter {
     catalog(
       params?: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalog>,
     ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalog>>;
+    like(
+      params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like>,
+    ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.like>>;
     install(
       params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
     ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -155,6 +161,7 @@ export interface DesktopExtensionsHostAdapter {
       readonly canInstall: boolean;
       readonly canUninstall: boolean;
       readonly canCatalog: boolean;
+      readonly canLike: boolean;
     };
   };
   readonly media: {
@@ -264,6 +271,13 @@ export function createDesktopExtensionsHostAdapter(options: {
         }
         return client.listHostExtensionCatalog(params);
       },
+      async like(params) {
+        const client = requireClient();
+        if (!client.likeHostExtension) {
+          throw unavailableMethod("codexhost/extensions/like");
+        }
+        return client.likeHostExtension(params);
+      },
       async install(params) {
         const client = requireClient();
         if (!client.installHostExtension) {
@@ -343,6 +357,7 @@ export function createDesktopExtensionsHostAdapter(options: {
           canInstall: Boolean(client?.installHostExtension),
           canUninstall: Boolean(client?.uninstallHostExtension),
           canCatalog: Boolean(client?.listHostExtensionCatalog),
+          canLike: Boolean(client?.likeHostExtension),
         };
       },
     },

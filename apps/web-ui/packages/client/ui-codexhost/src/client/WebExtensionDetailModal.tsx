@@ -17,6 +17,7 @@ import {
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  EXTENSION_LIKES_MAX_PER_EXTENSION,
   compareExtensionVersions,
   resolveLocalizedExtensionText,
   type HostExtensionCatalogEntry,
@@ -37,6 +38,7 @@ import {
   categoryLabelForLocale,
   deriveHostCapabilityBadges,
   derivePlatformBadge,
+  formatExtensionCount,
   formatPositiveExtensionCount,
   hasHostCatalogUpdate,
   hostDescription,
@@ -50,7 +52,11 @@ import {
   type HostExtensionValidItem,
   type Translate,
 } from "./web-extensions-helpers.ts";
-import { ExtensionIcon, WebExtensionPlatformBadge } from "./WebExtensionCard.tsx";
+import {
+  ExtensionHeartIcon,
+  ExtensionIcon,
+  WebExtensionPlatformBadge,
+} from "./WebExtensionCard.tsx";
 import { WebExtensionMarkdown } from "./WebExtensionMarkdown.tsx";
 import { WebExtensionSettingsForm } from "./WebExtensionSettingsForm.tsx";
 import css from "./WebExtensionDetailModal.module.css";
@@ -89,6 +95,9 @@ export interface WebExtensionDetailModalProps {
   readonly onUpdate: (item: HostExtensionValidItem, entry: HostExtensionCatalogEntry) => void;
   readonly onUninstall: (item: HostExtensionListItem) => void;
   readonly onOpenPage?: ((item: HostExtensionValidItem) => void) | undefined;
+  readonly likes?: number | undefined;
+  readonly myLikes?: number | undefined;
+  readonly onLike?: ((extensionId: string) => void) | undefined;
 }
 
 const MARKDOWN_CLASSES = {
@@ -264,6 +273,9 @@ export function WebExtensionDetailModal({
   onUpdate,
   onUninstall,
   onOpenPage,
+  likes,
+  myLikes = 0,
+  onLike,
 }: WebExtensionDetailModalProps): ReactNode {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
   const [activeScreenshot, setActiveScreenshot] = useState<number | null>(null);
@@ -272,6 +284,11 @@ export function WebExtensionDetailModal({
   );
   const [asyncScreenshots, setAsyncScreenshots] = useState<Readonly<Record<string, string>>>({});
   const [activeTab, setActiveTab] = useState<DetailViewTab>("overview");
+  const [likePopSeq, setLikePopSeq] = useState(0);
+  const prevLikeTargetRef = useRef<{ readonly key: string; readonly myLikes: number }>({
+    key: "",
+    myLikes: 0,
+  });
 
   const targetSignature =
     target === null ? "" : `host:${target.item?.id ?? target.catalog?.id ?? ""}`;
@@ -291,7 +308,19 @@ export function WebExtensionDetailModal({
   useEffect(() => {
     setActiveScreenshot(null);
     setActiveTab("overview");
+    setLikePopSeq(0);
+    prevLikeTargetRef.current = { key: targetSignature, myLikes };
   }, [targetSignature, open]);
+
+  useEffect(() => {
+    if (
+      prevLikeTargetRef.current.key === targetSignature &&
+      myLikes > prevLikeTargetRef.current.myLikes
+    ) {
+      setLikePopSeq((seq) => seq + 1);
+    }
+    prevLikeTargetRef.current = { key: targetSignature, myLikes };
+  }, [targetSignature, myLikes]);
 
   useEffect(() => {
     setFallbackScreenshots(new Set());
@@ -357,6 +386,27 @@ export function WebExtensionDetailModal({
   );
   const formattedStars = formatPositiveExtensionCount(catalogEntry?.stars);
   const formattedDownloads = formatPositiveExtensionCount(catalogEntry?.downloads);
+  const rawLikes = likes ?? catalogEntry?.likes;
+  const normalizedLikes =
+    typeof rawLikes === "number" && Number.isFinite(rawLikes) && rawLikes >= 0
+      ? Math.floor(rawLikes)
+      : 0;
+  const showDetailLike =
+    catalogEntry !== undefined && (onLike !== undefined || normalizedLikes > 0);
+  const formattedLikes = formatExtensionCount(normalizedLikes);
+  const detailLiked = myLikes > 0;
+  const detailLikeMaxed = myLikes >= EXTENSION_LIKES_MAX_PER_EXTENSION;
+  const detailLikeTooltip = onLike
+    ? detailLikeMaxed
+      ? t("extensions.likeMaxed", {
+          myLikes: String(myLikes),
+          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+        })
+      : t("extensions.likeHint", {
+          myLikes: String(myLikes),
+          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+        })
+    : t("extensions.likeCountLabel", { count: formattedLikes });
 
   const resolvedScreenshotEntries: {
     readonly key: string;
@@ -592,6 +642,55 @@ export function WebExtensionDetailModal({
                       <span>{formattedDownloads}</span>
                     </span>
                   )}
+                  {showDetailLike &&
+                    catalogEntry &&
+                    (onLike ? (
+                      <button
+                        type="button"
+                        className={`${css.likeButton} ${detailLiked ? css.likeButtonActive : ""} ${detailLikeMaxed ? css.likeButtonMaxed : ""}`}
+                        aria-label={t("extensions.likeAria", {
+                          name: displayName,
+                          myLikes: String(myLikes),
+                          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+                        })}
+                        aria-disabled={detailLikeMaxed ? "true" : undefined}
+                        title={detailLikeTooltip}
+                        data-detail-like-button={catalogEntry.id}
+                        data-liked={detailLiked ? "true" : undefined}
+                        data-like-maxed={detailLikeMaxed ? "true" : undefined}
+                        data-my-likes={String(myLikes)}
+                        onClick={() => {
+                          if (!detailLikeMaxed) onLike(catalogEntry.id);
+                        }}
+                      >
+                        <span
+                          key={likePopSeq}
+                          className={
+                            likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart
+                          }
+                        >
+                          <ExtensionHeartIcon filled={detailLiked} size={12} />
+                        </span>
+                        <span className={css.likeCount}>{formattedLikes}</span>
+                        {detailLiked && (
+                          <span className={css.likeRatio}>
+                            {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
+                          </span>
+                        )}
+                      </button>
+                    ) : (
+                      <span
+                        className={`${css.likeButton} ${css.likeButtonStatic}`}
+                        aria-label={detailLikeTooltip}
+                        title={detailLikeTooltip}
+                        data-detail-like-count={catalogEntry.id}
+                      >
+                        <span className={css.likeHeart}>
+                          <ExtensionHeartIcon filled={false} size={12} />
+                        </span>
+                        <span className={css.likeCount}>{formattedLikes}</span>
+                      </span>
+                    ))}
                 </div>
               </div>
             </div>

@@ -50,6 +50,7 @@ export interface ExtensionsTransportCapabilities {
   readonly canInstall?: boolean | undefined;
   readonly canUninstall?: boolean | undefined;
   readonly canCatalog?: boolean | undefined;
+  readonly canLike?: boolean | undefined;
 }
 
 export interface ExtensionsTransport {
@@ -61,6 +62,9 @@ export interface ExtensionsTransport {
     params?: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalog>,
     signal?: AbortSignal,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalog>>;
+  like?(
+    params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like>,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.like>>;
   install(
     params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -211,6 +215,7 @@ export const webExtensionsTransport: ExtensionsTransport = {
   list: (signal) => hostExtensionsApi.list(signal),
   snapshot: (signal) => hostExtensionsApi.snapshot(signal),
   catalog: (params, signal) => hostExtensionsApi.catalog(params, signal),
+  like: (params) => hostExtensionsApi.like(params),
   install: (params) => hostExtensionsApi.install(params),
   update: (params) => hostExtensionsApi.update(params),
   enable: (params) => hostExtensionsApi.enable(params),

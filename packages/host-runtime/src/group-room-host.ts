@@ -48,6 +48,7 @@ import { DelegationControlError } from "./delegation-types.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
+import { GroupWakeSuperseded } from "./group-native-turns.js";
 import {
   planGroupMember,
   validateGroupRoster,
@@ -94,13 +95,23 @@ interface Wake {
   triggerSeq?: number | undefined;
 }
 type FinalText = () => string | undefined | Promise<string | undefined>;
+export interface GroupTurnCompletionDetails {
+  readonly status?: string | undefined;
+  readonly errorMessage?: string | undefined;
+}
+interface EarlyTurnCompletion {
+  readonly finalText: FinalText;
+  readonly details?: GroupTurnCompletionDetails | undefined;
+}
 interface Flight {
   wake: Wake;
   bindingGeneration: number;
+  stopGeneration: number;
   previousDeliveredSeq: number;
   startedAtMs: number;
   turnId?: string;
-  early: Map<string, FinalText>;
+  interrupted?: boolean;
+  early: Map<string, EarlyTurnCompletion>;
   completing?: boolean;
   cliPostedContents: string[];
   cliAwakenedMemberIds: Set<string>;
@@ -111,6 +122,10 @@ interface PublishOptions {
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
+const GROUP_FAILURE_REASON_MAX_LENGTH = 240;
+const ANSI_ESCAPE_RE =
+  /[\u001b\u009b](?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/gu;
+const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu;
 const now = () => new Date().toISOString();
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
@@ -119,6 +134,70 @@ const nonBlankErrorMessage = (error: unknown, fallback: string): string => {
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : fallback;
 };
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const rawErrorMessage = (error: unknown): string | undefined => {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  if (isPlainRecord(error) && typeof error.message === "string") return error.message;
+  return undefined;
+};
+
+export function extractGroupTurnErrorMessage(error: unknown): string | undefined {
+  if (typeof error === "string") return error.trim() ? error : undefined;
+  if (!isPlainRecord(error)) return undefined;
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+  const additionalDetails =
+    typeof error.additionalDetails === "string" ? error.additionalDetails.trim() : "";
+  if (message && additionalDetails) {
+    return message.includes(additionalDetails) ? message : `${message}: ${additionalDetails}`;
+  }
+  if (message) return message;
+  if (additionalDetails) return additionalDetails;
+  if (typeof error.codexErrorInfo === "string" && error.codexErrorInfo.trim()) {
+    return error.codexErrorInfo;
+  }
+  if (typeof error.code === "string" && error.code.trim()) {
+    return error.code;
+  }
+  return undefined;
+}
+
+export function extractGroupTurnCompletion(
+  turn: Record<string, unknown>,
+): GroupTurnCompletionDetails {
+  const status = typeof turn.status === "string" ? turn.status : undefined;
+  const errorMessage = status === "failed" ? extractGroupTurnErrorMessage(turn.error) : undefined;
+  return {
+    ...(status !== undefined ? { status } : {}),
+    ...(errorMessage !== undefined ? { errorMessage } : {}),
+  };
+}
+
+export function sanitizeGroupFailureReason(
+  raw: string | undefined,
+  maxLength = GROUP_FAILURE_REASON_MAX_LENGTH,
+): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(CONTROL_CHAR_RE, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return "";
+  const chars = Array.from(cleaned);
+  if (chars.length <= maxLength) return cleaned;
+  if (maxLength <= 1) return "…";
+  return `${chars
+    .slice(0, maxLength - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+function formatMemberFailureNotice(displayName: string, rawReason: string | undefined): string {
+  const reason = sanitizeGroupFailureReason(rawReason);
+  return reason ? `${displayName} failed to reply: ${reason}` : `${displayName} failed to reply.`;
+}
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) =>
@@ -1959,9 +2038,13 @@ export class GroupRoomHost {
       }
       if (wakes.get(key) !== wake || this.#closed) continue;
       if (this.#handoffPausedThreads.has(threadId)) return;
+      // Claim only at the native send boundary. New posts can cancel or coalesce until then.
+      let claimed = false;
+      let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const flight: Flight = {
         wake: { ...wake },
         bindingGeneration: prepared.bindingGeneration,
+        stopGeneration: claimedStopGeneration,
         previousDeliveredSeq: prepared.member.lastDeliveredSeq,
         startedAtMs: performance.now(),
         early: new Map(),
@@ -1969,9 +2052,6 @@ export class GroupRoomHost {
         cliAwakenedMemberIds: new Set(),
       };
       this.#flights.set(threadId, flight);
-      // Claim only at the native send boundary. New posts can cancel or coalesce until then.
-      let claimed = false;
-      let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const claimWake = () => {
         if (
           this.#closed ||
@@ -1987,6 +2067,7 @@ export class GroupRoomHost {
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
+        flight.stopGeneration = claimedStopGeneration;
         if (wake.hop === 0) {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }
@@ -2045,17 +2126,37 @@ export class GroupRoomHost {
           return;
         }
         if (wakes.get(key) === wake) wakes.delete(key);
+        if (error instanceof GroupWakeSuperseded) return;
         this.options.diagnose(error);
+        if (!flight.turnId && !flight.interrupted && !this.#closed) {
+          await this.#appendFailureNotice({
+            roomId: wake.roomId,
+            memberId: wake.memberId,
+            threadId,
+            bindingGeneration: prepared.bindingGeneration,
+            stopGeneration: claimedStopGeneration,
+            hopCount: wake.hop,
+            rawReason: rawErrorMessage(error),
+            flight,
+          }).catch(this.options.diagnose);
+        }
       } finally {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         if (!flight.turnId) this.#flights.delete(threadId);
       }
       if (flight.turnId) {
-        const finalText = flight.early.get(flight.turnId);
+        const early = flight.early.get(flight.turnId);
         flight.early.clear();
-        if (finalText) this.turnCompleted(threadId, flight.turnId, finalText);
+        if (early) this.turnCompleted(threadId, flight.turnId, early.finalText, early.details);
       }
     }
+  }
+
+  markTurnInterrupted(threadId: string, turnId?: string): void {
+    const flight = this.#flights.get(threadId);
+    if (!flight) return;
+    if (turnId && flight.turnId !== undefined && flight.turnId !== turnId) return;
+    flight.interrupted = true;
   }
 
   releaseFlights(predicate: (threadId: string) => boolean): void {
@@ -2066,20 +2167,25 @@ export class GroupRoomHost {
     }
   }
 
-  turnCompleted(threadId: string, turnId: string, finalText: FinalText): void {
+  turnCompleted(
+    threadId: string,
+    turnId: string,
+    finalText: FinalText,
+    details?: GroupTurnCompletionDetails,
+  ): void {
     const flight = this.#flights.get(threadId);
     if (!flight) {
       this.threadIdle(threadId);
       return;
     }
     if (!flight.turnId) {
-      flight.early.set(turnId, finalText);
+      flight.early.set(turnId, { finalText, details });
       this.threadIdle(threadId);
       return;
     }
     if (flight.turnId !== turnId || flight.completing) return;
     flight.completing = true;
-    void this.#complete(threadId, turnId, flight, finalText)
+    void this.#complete(threadId, turnId, flight, finalText, details)
       .catch(this.options.diagnose)
       .finally(() => {
         this.#flights.delete(threadId);
@@ -2087,8 +2193,69 @@ export class GroupRoomHost {
       });
   }
 
-  async #complete(threadId: string, turnId: string, flight: Flight, finalText: FinalText) {
-    const { roomId, memberId } = flight.wake;
+  async #appendFailureNotice(input: {
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    bindingGeneration: number;
+    stopGeneration: number;
+    hopCount: number;
+    rawReason: string | undefined;
+    flight?: Flight;
+  }): Promise<void> {
+    if (input.flight?.interrupted) return;
+    await this.#lock(input.roomId, async () => {
+      if (
+        this.#closed ||
+        input.flight?.interrupted ||
+        this.#stoppingRooms.has(input.roomId) ||
+        this.#stopGeneration(input.roomId) !== input.stopGeneration ||
+        this.#memberBindingGeneration(input.roomId, input.memberId) !== input.bindingGeneration
+      ) {
+        return;
+      }
+      const room = await this.options.store.getGroupRoom(input.roomId);
+      const member = room?.members.find(
+        (m) =>
+          m.memberId === input.memberId && m.threadId === input.threadId && m.status !== "removed",
+      );
+      if (!room || !member) return;
+      const displayName = member.displayName.trim() || member.handle || "Member";
+      await this.#append(room, {
+        senderType: "system",
+        content: formatMemberFailureNotice(displayName, input.rawReason),
+        mentionedMemberIds: [],
+        hopCount: input.hopCount,
+      });
+      await this.#save(room);
+    });
+  }
+
+  async #complete(
+    threadId: string,
+    turnId: string,
+    flight: Flight,
+    finalText: FinalText,
+    details?: GroupTurnCompletionDetails,
+  ) {
+    const { roomId, memberId, hop } = flight.wake;
+    if (details?.status === "failed") {
+      if (flight.interrupted) return;
+      await this.#appendFailureNotice({
+        roomId,
+        memberId,
+        threadId,
+        bindingGeneration: flight.bindingGeneration,
+        stopGeneration: flight.stopGeneration,
+        hopCount: hop,
+        rawReason: details.errorMessage,
+        flight,
+      });
+      return;
+    }
+    if (details?.status === "interrupted" || details?.status === "cancelled") {
+      return;
+    }
     const content = await finalText();
     if (this.#closed || !content?.trim() || isGroupNoReply(content)) return;
     await this.#lock(roomId, async () => {

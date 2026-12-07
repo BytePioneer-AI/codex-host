@@ -6673,3 +6673,310 @@ it("restores nativeConnection projection on an open Peer thread view after recon
   await remote.refresh();
   assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
 });
+
+it("keeps a connected Peer online across transient catalog pagination errors and retries automatically", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-catalog-transient-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-catalog-transient";
+  const epoch = "22222222-2222-4222-8222-222222222222";
+  let peerOnline = true;
+  let failPage2Mode: "none" | "timeout-once" | "offline" = "none";
+  let page2Name = "Page 2 Initial";
+  let page2Attempts = 0;
+  const thread1 = {
+    id: "t-1",
+    cwd: "/remote/repo",
+    name: "Page 1 Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" as const },
+  };
+  const makeThread2 = () => ({
+    id: "t-2",
+    cwd: "/remote/repo",
+    name: page2Name,
+    modelProvider: "openai",
+    createdAt: 90,
+    updatedAt: 150,
+    status: { type: "idle" as const },
+  });
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route === "snapshot") {
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...thread1, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method, params } = body as {
+        method: string;
+        params?: { officialCursor?: { live?: string | null } };
+      };
+      if (method === "codexhost/thread/catalog/read") {
+        if (!params?.officialCursor?.live) {
+          return {
+            threads: [{ ...thread1, turns: [] }],
+            ownership: [{ threadId: thread1.id, owner: "codex" }],
+            officialCursor: { live: "cursor-page-2" },
+            archivedThreadIds: [],
+          } as T;
+        }
+        page2Attempts += 1;
+        if (failPage2Mode === "timeout-once") {
+          failPage2Mode = "none";
+          throw new RpcError("remote/timeout", "Remote peer request timed out");
+        }
+        if (failPage2Mode === "offline") {
+          throw new RpcError("remote/offline", "Remote peer is unreachable");
+        }
+        const row2 = makeThread2();
+        return {
+          threads: [{ ...row2, turns: [] }],
+          ownership: [{ threadId: row2.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/thread/usage/inspect") return { usage: null } as T;
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", available: true } as T;
+      }
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "peer-box",
+      epoch,
+      projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1", "t-2"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  rpc.register("session/list", () => ({ items: [] }));
+  workspaces.register(rpc, streams);
+
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) =>
+      h === peerHostId ? ({ state: peerOnline ? "connected" : "offline" } as never) : undefined,
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: () => undefined,
+    onConnection: (online) => peerProvider.onConnection?.(peerHostId, online),
+    onReset: (e, full) => peerProvider.onReset?.(peerHostId, e, full),
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-catalog-transient"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: peerOnline,
+            epoch,
+            displayName: "Peer Box",
+            projects: [{ id: "p1", name: "Repo", path: "/remote/repo", threadIds: ["t-1", "t-2"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  remote.install(rpc, streams);
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  const sid1 = remoteSessionId(peerHostId, "t-1");
+  const view = await remote.read(sid1);
+  assert.deepEqual(view.log.projections.nativeConnection, { state: "connected" });
+
+  // Page 2 hits a transient timeout while the Peer event stream remains connected.
+  failPage2Mode = "timeout-once";
+  page2Name = "Page 2 Recovered";
+  await remote.refresh(peerHostId);
+  assert.deepEqual(
+    view.log.projections.nativeConnection,
+    { state: "connected" },
+    "transient catalog page timeout must not flip a connected peer thread to reconnecting",
+  );
+  assert.equal(
+    (view.log.projections.remoteHost as { state?: string } | undefined)?.state,
+    "connected",
+    "transient catalog page timeout must not flip remoteHost state to disconnected",
+  );
+
+  // Automatic retry completes the failed catalog refresh without manual intervention.
+  const attemptsAfterFailure = page2Attempts;
+  for (let i = 0; i < 40 && page2Attempts === attemptsAfterFailure; i++) {
+    await sleep(50);
+  }
+  assert.ok(
+    page2Attempts > attemptsAfterFailure,
+    "transient catalog failure must schedule an automatic background retry",
+  );
+  await sleep(50);
+  const listed = await rpc.dispatch("session/list", { args: {} });
+  assert.equal(listed.ok, true);
+  const thread2Summary = (
+    listed.ok
+      ? (
+          listed.value as {
+            items: Array<{ sessionId: string; projections?: { values?: { title?: string } } }>;
+          }
+        ).items
+      : []
+  ).find((item) => item.sessionId === remoteSessionId(peerHostId, "t-2"));
+  assert.equal(thread2Summary?.projections?.values?.title, "Page 2 Recovered");
+
+  // Deterministic remote/offline errors still mark the Peer and open thread offline.
+  failPage2Mode = "offline";
+  await remote.refresh(peerHostId);
+  assert.deepEqual(view.log.projections.nativeConnection, {
+    state: "reconnecting",
+    message: "Remote peer offline; check its connection.",
+  });
+});
+
+it("waits for an adaptive cooldown after a slow in-flight Peer catalog refresh instead of re-scraping back-to-back", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-catalog-cooldown-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const peerHostId = "remote-peer:peer-slow-cooldown";
+  const epoch = "33333333-3333-4333-8333-333333333333";
+  let catalogReads = 0;
+  let slowDelayMs = 0;
+  const threadRow: ChThread = {
+    id: "t-slow",
+    cwd: "/remote/slow",
+    name: "Slow Thread",
+    modelProvider: "openai",
+    createdAt: 100,
+    updatedAt: 200,
+    status: { type: "idle" },
+    turns: [],
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route, body) {
+      if (route !== "rpc") throw new Error(`Unexpected peer route: ${route}`);
+      const { method } = body as { method: string };
+      if (method === "codexhost/thread/catalog/read") {
+        catalogReads += 1;
+        if (slowDelayMs > 0) await sleep(slowDelayMs);
+        return {
+          threads: [threadRow],
+          ownership: [{ threadId: threadRow.id, owner: "codex" }],
+          officialCursor: { live: null },
+          archivedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/pins/list") return { threadIds: [] } as T;
+      if (method === "codexhost/thread/tree/read") return { parents: {} } as T;
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+      throw new Error(`Unexpected peer rpc: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => {};
+    },
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "slow-peer",
+      epoch,
+      projects: [{ id: "p-slow", name: "Slow", path: "/remote/slow", threadIds: ["t-slow"] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === peerHostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId: peerHostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(peerHostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === peerHostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    new EventHub("remote-peer-catalog-cooldown"),
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId: peerHostId,
+            online: true,
+            epoch,
+            displayName: "Slow Peer",
+            projects: [{ id: "p-slow", name: "Slow", path: "/remote/slow", threadIds: ["t-slow"] }],
+          },
+        ];
+      }
+      throw new Error(`Unexpected op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  await remote.refresh();
+  assert.equal(catalogReads, 1);
+
+  // Trigger a slow (~750ms) refresh, then emit burst hostsChanged events while it is in flight.
+  slowDelayMs = 750;
+  const slowRefresh = remote.refresh(peerHostId);
+  await sleep(50);
+  assert.equal(catalogReads, 2);
+  remote.hostsChanged(peerHostId);
+  remote.hostsChanged(peerHostId);
+  await slowRefresh;
+
+  // Immediately after the slow refresh finishes, cooldown (~750ms) must prevent back-to-back re-scraping.
+  await sleep(250);
+  assert.equal(
+    catalogReads,
+    2,
+    "burst hostsChanged during a slow in-flight catalog refresh must wait for cooldown after completion",
+  );
+
+  // Once the post-completion cooldown elapses, the coalesced deferred refresh runs once.
+  for (let i = 0; i < 30 && catalogReads < 3; i++) {
+    await sleep(50);
+  }
+  assert.equal(catalogReads, 3);
+});

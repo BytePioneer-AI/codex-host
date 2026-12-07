@@ -51,6 +51,12 @@
   overflow-wrap: normal;
 }
 
+@supports (font: -apple-system-body) {
+  .renderer .code > [data-code-block-content] > pre {
+    will-change: opacity;
+  }
+}
+
 .renderer[data-wrap="true"] .code {
   --dsl-code-block-line-white-space: pre-wrap;
 }

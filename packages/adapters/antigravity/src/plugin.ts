@@ -1,9 +1,14 @@
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
+import { statSync } from "node:fs";
+import { BrokeredHarnessAdapter } from "@codexhost/harness-broker";
 
 import { createHarnessInstaller } from "@codexhost/harness-discovery";
 import { AntigravityAdapter } from "./antigravity-adapter.js";
 import { createAntigravityInstallation } from "./installation.js";
+import { resolveAntigravityExecutable } from "./command.js";
+import { ANTIGRAVITY_COMMAND_CATALOG } from "./slash-commands.js";
+import { createAntigravityUsageStatistics } from "./usage-statistics.js";
 
 export const ANTIGRAVITY_COMMAND_ENV = "CODEXHOST_ANTIGRAVITY_COMMAND";
 /** agy's documented switch for its background self-updater. */
@@ -43,29 +48,57 @@ export function antigravityProcessEnvironment(
     : { ...cleanEnvironment, [ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV]: "true" };
 }
 
-export function createHarnessAdapter(context: HarnessPluginContext): AntigravityAdapter {
-  const environment = { ...context.environment };
-  return Object.assign(
-    new AntigravityAdapter({
-      ...(environment[ANTIGRAVITY_COMMAND_ENV]
-        ? { command: environment[ANTIGRAVITY_COMMAND_ENV] }
-        : {}),
-      environment: antigravityProcessEnvironment(environment, context.platform),
-    }),
-    {
-      install: createHarnessInstaller(environment, {
-        posix: "https://antigravity.google/cli/install.sh",
-        windows: "https://antigravity.google/cli/install.ps1",
-      }),
-      installation: createAntigravityInstallation(
-        environment,
-        environment[ANTIGRAVITY_COMMAND_ENV],
-      ),
-    },
+function usesDesktopBroker(context: HarnessPluginContext): boolean {
+  if (context.platform !== "darwin") return false;
+  const env = context.environment;
+  const sshSharedHost =
+    env.CODEXHOST_UPDATE_SERVICE === "1" &&
+    Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+  if (!context.managedRemoteHost && !sshSharedHost) return false;
+  if (context.brokerDescriptorPath) return true;
+  const uid = process.getuid?.();
+  return (
+    uid !== undefined &&
+    uid !== 0 &&
+    statSync("/dev/console", { throwIfNoEntry: false })?.uid === uid
   );
 }
 
+export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdapter {
+  const environment = { ...context.environment };
+  const adapter = usesDesktopBroker(context)
+    ? Object.assign(
+        new BrokeredHarnessAdapter({
+          harnessId: "antigravity",
+          sessionImport: true,
+          refreshNativeCredits: true,
+          forwardDelegationEnvironment: true,
+          commandCatalog: ANTIGRAVITY_COMMAND_CATALOG,
+          liveCommandCatalog: true,
+          environment,
+          prepareMissingLaunchAgent: true,
+          isInstalled: () => Boolean(resolveAntigravityExecutable({ environment })),
+          ...(context.brokerDescriptorPath ? { descriptorPath: context.brokerDescriptorPath } : {}),
+        }),
+        { usageStatistics: createAntigravityUsageStatistics(environment) },
+      )
+    : new AntigravityAdapter({
+        ...(environment[ANTIGRAVITY_COMMAND_ENV]
+          ? { command: environment[ANTIGRAVITY_COMMAND_ENV] }
+          : {}),
+        environment: antigravityProcessEnvironment(environment, context.platform),
+      });
+  return Object.assign(adapter, {
+    install: createHarnessInstaller(environment, {
+      posix: "https://antigravity.google/cli/install.sh",
+      windows: "https://antigravity.google/cli/install.ps1",
+    }),
+    installation: createAntigravityInstallation(environment, environment[ANTIGRAVITY_COMMAND_ENV]),
+  });
+}
+
 export async function warmup(adapter: Pick<HarnessAdapter, "inspect">): Promise<void> {
+  if (adapter instanceof BrokeredHarnessAdapter) return;
   try {
     await adapter.inspect();
   } catch {

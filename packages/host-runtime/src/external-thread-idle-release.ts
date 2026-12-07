@@ -315,6 +315,10 @@ export class ExternalThreadIdleRelease {
         .run(thread.id, async () => {
           // Requests and settings may have changed while this candidate was queued.
           if (!this.#eligible(thread)) return;
+          if (thread.session.readBackgroundWork) {
+            if (await thread.session.readBackgroundWork()) return;
+            if (!this.#eligible(thread)) return;
+          }
           const closing = this.#close(thread);
           this.#closing.set(thread.id, closing);
           try {

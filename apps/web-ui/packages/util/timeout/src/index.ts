@@ -93,6 +93,26 @@ export interface IdleWatchdog {
  * @param code Capability-owned code stamped onto the timeout's {@link TimeoutReason}.
  * @returns The fused {@link Deadline} (signal + timer cleanup).
  */
+function bindUpstreamAbort(
+  upstream: AbortSignal | undefined,
+  target: AbortController,
+  onAbort?: () => void,
+): () => void {
+  if (upstream === undefined) return () => {};
+  if (upstream.aborted) {
+    target.abort(upstream.reason);
+    return () => {};
+  }
+  const forward = (): void => {
+    onAbort?.();
+    target.abort(upstream.reason);
+  };
+  upstream.addEventListener("abort", forward, { once: true });
+  return () => {
+    upstream.removeEventListener("abort", forward);
+  };
+}
+
 export function deadline(
   upstream: AbortSignal | undefined,
   timeoutMs: number,
@@ -107,16 +127,30 @@ export function deadline(
   assertTimerDelay(timeoutMs, "deadline timeoutMs");
 
   const timer = new AbortController();
-  const id = setTimeout(() => {
+  if (upstream?.aborted) {
+    timer.abort(upstream.reason);
+    return { signal: timer.signal, [Symbol.dispose]() {} };
+  }
+  let id: ReturnType<typeof setTimeout> | undefined;
+  const unlinkUpstream = bindUpstreamAbort(upstream, timer, () => {
+    if (id !== undefined) {
+      clearTimeout(id);
+      id = undefined;
+    }
+  });
+  id = setTimeout(() => {
+    id = undefined;
+    unlinkUpstream();
     timer.abort(new TimeoutReason(code, timeoutMs));
   }, timeoutMs);
   return {
-    // AbortSignal.any adopts the reason of whichever source aborts FIRST, so a
-    // race resolves to a single cause: timeoutOf() reads TimeoutReason only
-    // when the timeout won, and upstream-wins leaves an ordinary abort reason.
-    signal: upstream !== undefined ? AbortSignal.any([upstream, timer.signal]) : timer.signal,
+    signal: timer.signal,
     [Symbol.dispose]() {
-      clearTimeout(id);
+      if (id !== undefined) {
+        clearTimeout(id);
+        id = undefined;
+      }
+      unlinkUpstream();
     },
   };
 }
@@ -139,21 +173,29 @@ export function idleWatchdog(
 ): IdleWatchdog {
   assertTimerDelay(timeoutMs, "idleWatchdog timeoutMs");
   const timeout = new AbortController();
-  const signal =
-    upstream === undefined ? timeout.signal : AbortSignal.any([upstream, timeout.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let outstanding = false;
   let disposed = false;
 
+  const unlinkUpstream = bindUpstreamAbort(upstream, timeout, () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
+
   const arm = (): void => {
     if (timer !== undefined) clearTimeout(timer);
+    if (timeout.signal.aborted) return;
     timer = setTimeout(() => {
+      timer = undefined;
+      unlinkUpstream();
       timeout.abort(new TimeoutReason(code, timeoutMs));
     }, timeoutMs);
   };
 
   return {
-    signal,
+    signal: timeout.signal,
     async next<T>(iterator: AsyncIterator<T>): Promise<IteratorResult<T>> {
       if (disposed) throw new Error("idleWatchdog is disposed");
       if (outstanding) throw new Error("idleWatchdog next is already outstanding");
@@ -176,6 +218,7 @@ export function idleWatchdog(
       disposed = true;
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
+      unlinkUpstream();
     },
   };
 }

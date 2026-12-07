@@ -47,6 +47,8 @@ interface Target {
   surfacesCleanupPending?: boolean;
   extensions: Record<string, DesktopExtensionStatus>;
   surfaces: Record<string, DesktopExtensionStatus>;
+  /** Built injection scripts by extension id; reused while the render hash is unchanged. */
+  desktopApplications: Map<string, Application>;
   surfaceApplications: Map<string, Application>;
 }
 
@@ -86,12 +88,8 @@ async function application(dataDir: string, item: Installed): Promise<Applicatio
     });
     expression = `{...${reference}, defineScript: ${factory},${style === undefined ? "" : `style: ${JSON.stringify(style)},`}}`;
   } catch (cause) {
-    expression = JSON.stringify({
-      id,
-      hash,
-      slots,
-      error: cause instanceof Error ? cause.message : String(cause),
-    });
+    const error = cause instanceof Error ? cause.message : String(cause);
+    return { id, hash, reference, error, expression: JSON.stringify({ id, hash, slots, error }) };
   }
   return { id, hash, expression, reference };
 }
@@ -163,6 +161,7 @@ export class RendererDesktopExtensions {
       surfacesCleanupPending: true,
       extensions: {},
       surfaces: {},
+      desktopApplications: new Map(),
       surfaceApplications: new Map(),
     };
     this.#target = target;
@@ -333,11 +332,15 @@ export class RendererDesktopExtensions {
   async #reconcile(target: Target): Promise<void> {
     if (this.#target !== target || this.#closed) return;
     this.#ensureWatch();
-    const { configuration, extensions } = await discoverHostExtensions(this.dataDirectory);
+    const { configuration, extensions } = await discoverHostExtensions(this.dataDirectory, {
+      includeScreenshots: false,
+      includeIcon: false,
+    });
     if (this.#target !== target || this.#closed) return;
     target.enabled = false;
     const desired: Application[] = [];
     const modules: Application[] = [];
+    const nextDesktopCache = new Map<string, Application>();
     const nextCache = new Map<string, Application>();
     const surfaceStatuses: Record<string, DesktopExtensionStatus> = {};
     const statuses = new Map<string, DesktopExtensionStatus>();
@@ -390,7 +393,11 @@ export class RendererDesktopExtensions {
         continue;
       }
       target.enabled = true;
-      const item = await application(this.dataDirectory, installed);
+      const cachedDesktop = target.desktopApplications.get(id);
+      const item =
+        cachedDesktop?.hash === renderHash(installed)
+          ? cachedDesktop
+          : await application(this.dataDirectory, installed);
       const bytes = Buffer.byteLength(item.expression) + 2;
       if (bytes > remaining)
         statuses.set(id, {
@@ -401,11 +408,13 @@ export class RendererDesktopExtensions {
       else {
         remaining -= bytes;
         desired.push(item);
+        if (!item.error) nextDesktopCache.set(id, item);
       }
     }
     // Check current state even on the first reconciliation after re-attachment.
     const { extensions: before, surfaces: beforeModules } = await this.#readRenderer(target);
     if (this.#target !== target || this.#closed) return;
+    target.desktopApplications = nextDesktopCache;
     target.surfaceApplications = nextCache;
     const snapshotChanged = await this.#replaceSnapshot(target, desired, modules);
     const moduleMatches = (item: Application) =>

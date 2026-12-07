@@ -516,6 +516,7 @@ fn validate_secure_plist(
 fn atomic_write_plist(
     plan: &NativeHarnessBrokerLaunchAgentPlan,
     uid: u32,
+    replace: bool,
 ) -> Result<(), PlatformError> {
     if let Ok(metadata) = fs::symlink_metadata(&plan.plist_path) {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -545,7 +546,17 @@ fn atomic_write_plist(
             .open(&temporary_path)?;
         temporary.write_all(plan.plist_xml.as_bytes())?;
         temporary.sync_all()?;
-        fs::rename(&temporary_path, &plan.plist_path)?;
+        if replace {
+            fs::rename(&temporary_path, &plan.plist_path)?;
+        } else {
+            // Publish complete bytes without clobbering a concurrent installer.
+            match fs::hard_link(&temporary_path, &plan.plist_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+            fs::remove_file(&temporary_path)?;
+        }
         validate_secure_plist(plan, uid)?;
         Ok(())
     })();
@@ -683,6 +694,17 @@ pub fn inspect_native_harness_broker(
 }
 
 #[cfg(target_os = "macos")]
+pub fn prepare_native_harness_broker(
+    paths: NativeHarnessBrokerPaths<'_>,
+    environment: &[(String, String)],
+) -> Result<(), PlatformError> {
+    let (plan, _) = broker_context(paths, environment)?;
+    let uid = require_current_aqua_uid(paths.home)?;
+    ensure_managed_directories(&plan, uid)?;
+    atomic_write_plist(&plan, uid, false)
+}
+
+#[cfg(target_os = "macos")]
 pub fn install_native_harness_broker(
     paths: NativeHarnessBrokerPaths<'_>,
     environment: &[(String, String)],
@@ -696,7 +718,7 @@ pub fn install_native_harness_broker(
     for step in &steps {
         match step {
             NativeHarnessBrokerInstallStep::Bootout => execute_required(&commands.bootout)?,
-            NativeHarnessBrokerInstallStep::WritePlist => atomic_write_plist(&plan, uid)?,
+            NativeHarnessBrokerInstallStep::WritePlist => atomic_write_plist(&plan, uid, true)?,
             NativeHarnessBrokerInstallStep::Bootstrap => {
                 validate_secure_plist(&plan, uid)?;
                 execute_required(&commands.bootstrap)?;
@@ -1027,7 +1049,19 @@ mod tests {
             .expect("Library permissions");
 
         super::ensure_managed_directories(&plan, uid).expect("secure directories");
-        super::atomic_write_plist(&plan, uid).expect("atomic plist publish");
+        super::atomic_write_plist(&plan, uid, false).expect("publish missing plist");
+        let mut updated = plan.clone();
+        updated.plist_xml.push('\n');
+        super::atomic_write_plist(&updated, uid, false).expect("preserve existing plist");
+        assert_eq!(
+            fs::read_to_string(&plan.plist_path).unwrap(),
+            plan.plist_xml
+        );
+        super::atomic_write_plist(&updated, uid, true).expect("explicit reinstall");
+        assert_eq!(
+            fs::read_to_string(&plan.plist_path).unwrap(),
+            updated.plist_xml
+        );
 
         let metadata = fs::symlink_metadata(&plan.plist_path).expect("plist metadata");
         assert!(metadata.is_file());

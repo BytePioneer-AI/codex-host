@@ -64,6 +64,15 @@
   flex-direction: column;
 }
 
+/* When ChatView owns its own overflow scroller (outside [data-conversation-scroll]),
+   promote `.column` on Apple WebKit so scrolled-contents stays non-drawing and
+   does not leak WKCompositingLayer/CAIOSurface backing stores across switches. */
+@supports (font: -apple-system-body) {
+  .root:not(:global([data-conversation-scroll]) *) .scroll > .column {
+    will-change: opacity;
+  }
+}
+
 /* `hidden="until-found"` retains a zero-height box so browser find can reveal
    its subtree. Direct Chat Node Seats and auxiliary rows share one flow;
    hidden and genuinely empty Seats do not contribute spacing.

@@ -656,6 +656,34 @@ function unreadNonSystemMessages(
 }
 
 /**
+ * True when an unread non-self/non-system message routes directly to `member` in isolated mode
+ * without needing parent-lookup for `replyToSeq`. Shared by `#drain()` and `classifyIsolatedGroupMessages`.
+ */
+export function isDirectIsolatedGroupMessageWithoutReplyLookup(
+  room: GroupRoom,
+  member: GroupMember,
+  msg: GroupMessage,
+): boolean {
+  const isLeader = room.leaderMemberId !== undefined && member.memberId === room.leaderMemberId;
+  const mentionedSelf = msg.mentionedMemberIds.includes(member.memberId) || msg.mentionAll === true;
+  const unmentionedUserHit =
+    msg.senderType === "user" &&
+    msg.mentionedMemberIds.length === 0 &&
+    msg.mentionAll !== true &&
+    (room.unmentionedPolicy === "all" ||
+      (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
+      (room.unmentionedPolicy === "last_speaker" && room.lastSpeakerMemberId === member.memberId));
+  const unmentionedWorkerHandbackToLeader =
+    isLeader &&
+    msg.senderType === "agent" &&
+    msg.mentionedMemberIds.length === 0 &&
+    msg.mentionAll !== true &&
+    msg.hopCount > 0;
+
+  return mentionedSelf || unmentionedUserHit || unmentionedWorkerHandbackToLeader;
+}
+
+/**
  * Partition unread messages for isolated context mode using the exact visibility predicate shared
  * between `#drain()` and `packGroupContextWithImages()`.
  */
@@ -675,35 +703,19 @@ export function classifyIsolatedGroupMessages(
     }
   }
   const unread = unreadNonSystemMessages(member, messages);
-  const isLeader = room.leaderMemberId !== undefined && member.memberId === room.leaderMemberId;
   const directUnread: GroupMessage[] = [];
   const directSeqs = new Set<number>();
 
   for (const msg of unread) {
-    const mentionedSelf =
-      msg.mentionedMemberIds.includes(member.memberId) || msg.mentionAll === true;
+    const directWithoutReply = isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg);
     const replyTarget =
       msg.replyToSeq !== undefined ? resolvedTargets.get(msg.replyToSeq) : undefined;
     const repliesToSelf =
       replyTarget !== undefined &&
       replyTarget.senderType !== "system" &&
       isSelfGroupMessage(replyTarget, member);
-    const unmentionedUserHit =
-      msg.senderType === "user" &&
-      msg.mentionedMemberIds.length === 0 &&
-      msg.mentionAll !== true &&
-      (room.unmentionedPolicy === "all" ||
-        (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
-        (room.unmentionedPolicy === "last_speaker" &&
-          room.lastSpeakerMemberId === member.memberId));
-    const unmentionedWorkerHandbackToLeader =
-      isLeader &&
-      msg.senderType === "agent" &&
-      msg.mentionedMemberIds.length === 0 &&
-      msg.mentionAll !== true &&
-      msg.hopCount > 0;
 
-    if (mentionedSelf || repliesToSelf || unmentionedUserHit || unmentionedWorkerHandbackToLeader) {
+    if (directWithoutReply || repliesToSelf) {
       directUnread.push(msg);
       directSeqs.add(msg.seq);
     }
@@ -725,6 +737,7 @@ export function classifyIsolatedGroupMessages(
   }
   const attachedParents = [...attachedParentBySeq.values()].sort((a, b) => a.seq - b.seq);
   const visibleMessages = [...directUnread, ...attachedParents].sort((a, b) => a.seq - b.seq);
+  const isLeader = room.leaderMemberId !== undefined && member.memberId === room.leaderMemberId;
   const bypassUnread = isLeader
     ? unread.filter((msg) => !directSeqs.has(msg.seq) && !attachedParentBySeq.has(msg.seq))
     : [];

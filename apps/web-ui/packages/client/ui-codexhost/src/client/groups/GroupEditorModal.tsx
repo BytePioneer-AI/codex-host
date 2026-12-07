@@ -311,6 +311,7 @@ function GroupEditorModalContent({
     setSelected([]);
     setLeaderModeEnabled(false);
     setLeaderDraftKey(null);
+    setContextScope("shared");
     setSubmitting(false);
     setError(null);
     setExistingVisibleLimit(60);

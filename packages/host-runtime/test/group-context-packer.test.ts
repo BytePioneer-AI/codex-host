@@ -7,6 +7,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
+  classifyIsolatedGroupMessages,
   groupRosterFits,
   packGroupContext,
   packGroupContextWithImages,

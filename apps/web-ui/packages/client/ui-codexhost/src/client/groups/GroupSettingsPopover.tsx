@@ -114,7 +114,10 @@ export function GroupSettingsPopover({
   const lastSubmittedHopsRef = useRef<number | null>(null);
 
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
-  const [contextScopeSaving, setContextScopeSaving] = useState(false);
+  const [savingContextScopeRoomId, setSavingContextScopeRoomId] = useState<string | null>(null);
+  const contextScopeOpRef = useRef<{ roomId: string; seq: number } | null>(null);
+  const contextScopeSeqRef = useRef(0);
+  const contextScopeSaving = savingContextScopeRoomId === room.roomId;
 
   const tabsId = useId();
   const nameInputId = useId();
@@ -183,6 +186,8 @@ export function GroupSettingsPopover({
     setHopsError(null);
     lastSubmittedTitleRef.current = null;
     lastSubmittedHopsRef.current = null;
+    contextScopeOpRef.current = null;
+    setSavingContextScopeRoomId(null);
     policyQueueRef.current?.reset();
   }, [room.roomId]);
 
@@ -520,17 +525,33 @@ export function GroupSettingsPopover({
                       ]}
                       onChange={(nextScope) => {
                         const targetRoomId = room.roomId;
-                        setContextScopeSaving(true);
+                        const seq = ++contextScopeSeqRef.current;
+                        contextScopeOpRef.current = { roomId: targetRoomId, seq };
+                        setSavingContextScopeRoomId(targetRoomId);
                         void groupStore
                           .updateRoom({ roomId: targetRoomId, contextScope: nextScope })
                           .catch((err: unknown) => {
+                            if (
+                              contextScopeOpRef.current?.roomId !== targetRoomId ||
+                              contextScopeOpRef.current?.seq !== seq
+                            ) {
+                              return;
+                            }
                             const message = err instanceof Error ? err.message : String(err);
                             groupStore.showNotice(
                               t("settings.contextScope.updateFailed", { message }),
                             );
                           })
                           .finally(() => {
-                            setContextScopeSaving(false);
+                            if (
+                              contextScopeOpRef.current?.roomId === targetRoomId &&
+                              contextScopeOpRef.current?.seq === seq
+                            ) {
+                              contextScopeOpRef.current = null;
+                              setSavingContextScopeRoomId((prev) =>
+                                prev === targetRoomId ? null : prev,
+                              );
+                            }
                           });
                       }}
                     />

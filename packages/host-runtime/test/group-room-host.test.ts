@@ -8009,3 +8009,119 @@ it("enforces end-to-end isolated context across room wakes, replyToSeq parent fe
     host.close();
   }
 });
+
+it("prioritizes direct-message replyToSeq lookups over >8 newer unread side-chat messages in isolated #drain()", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-prio-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-prio-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "isolated",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // Seed 11 older messages (seq 1..11) and wake Beta once so Beta.lastDeliveredSeq === 11.
+    const seedPosts: number[] = [];
+    for (let i = 1; i <= 11; i += 1) {
+      const posted = await host.post({
+        roomId: room.roomId,
+        content: `Seed topic #${i}`,
+        targetMemberIds: i === 11 ? [beta!.memberId] : [alpha!.memberId],
+      });
+      seedPosts.push(posted.message.seq);
+    }
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(1),
+    );
+    const betaSeedTurn = delivered.find((d) => d.threadId === beta!.threadId)!;
+    // Keep Beta busy while direct + side-chat messages accumulate so #drain sees all of them together.
+
+    // Lead posts a direct @Beta message referencing seq 1 (<= Beta.lastDeliveredSeq === 11) while Beta is busy.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} check beta`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === lead!.threadId)).toHaveLength(1),
+    );
+    const leadTurn = delivered.find((d) => d.threadId === lead!.threadId)!;
+    await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: "@Beta inspect seed topic #1",
+        replyToSeq: seedPosts[0],
+      },
+      ["b"],
+      lead!.threadId,
+    );
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, leadTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // Append 10 newer side-chat messages for @Alpha, each referencing distinct older seqs (2..11).
+    for (let i = 1; i <= 10; i += 1) {
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} side note ${i}`,
+        replyToSeq: seedPosts[i],
+      });
+    }
+
+    // Now Beta finishes its seed turn, triggering #drain() on the queued wake with all 11+ unread messages.
+    activeTurns.delete(beta!.threadId);
+    host.turnCompleted(beta!.threadId, betaSeedTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(2),
+    );
+    const betaSecondTurn = delivered.filter((d) => d.threadId === beta!.threadId)[1]!;
+    // Direct @Beta message's replyToSeq (seq 1) must NOT be starved by the 10 newer side-chat replyToSeqs!
+    expect(betaSecondTurn.context).toContain(
+      '<msg seq="1" from="user" sender_type="user">Seed topic #1</msg>',
+    );
+    expect(betaSecondTurn.context).toContain('reply_to="1"');
+    expect(betaSecondTurn.context).toContain("inspect seed topic #1");
+    expect(betaSecondTurn.context).not.toContain("side note");
+  } finally {
+    host.close();
+  }
+});

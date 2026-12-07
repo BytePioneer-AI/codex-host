@@ -54,6 +54,7 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import {
   classifyIsolatedGroupMessages,
+  isDirectIsolatedGroupMessageWithoutReplyLookup,
   packGroupContextWithImages,
   type GroupMemberActivity,
 } from "./group-context-packer.js";
@@ -2303,9 +2304,11 @@ export class GroupRoomHost {
           for (const msg of messages) {
             replyTargetsBySeq.set(msg.seq, msg);
           }
+          const maxMissingReplyFetch = 8;
           const missingReplySeqs: number[] = [];
           const seenMissing = new Set<number>();
-          for (let i = messages.length - 1; i >= 0 && missingReplySeqs.length < 8; i--) {
+          const unreadCandidates: GroupMessage[] = [];
+          for (let i = messages.length - 1; i >= 0; i--) {
             const msg = messages[i]!;
             if (msg.seq <= member.lastDeliveredSeq) continue;
             if (
@@ -2315,13 +2318,31 @@ export class GroupRoomHost {
             ) {
               continue;
             }
+            unreadCandidates.push(msg);
+          }
+          const pushMissingReplySeq = (msg: GroupMessage) => {
             if (
+              missingReplySeqs.length < maxMissingReplyFetch &&
               msg.replyToSeq !== undefined &&
-              !replyTargetsBySeq.has(msg.replyToSeq) &&
+              !replyTargetsBySeq!.has(msg.replyToSeq) &&
               !seenMissing.has(msg.replyToSeq)
             ) {
               seenMissing.add(msg.replyToSeq);
               missingReplySeqs.push(msg.replyToSeq);
+            }
+          };
+          // Pass 1: prioritize direct messages so side-chat replyToSeq pointers cannot starve them.
+          for (const msg of unreadCandidates) {
+            if (missingReplySeqs.length >= maxMissingReplyFetch) break;
+            if (isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg)) {
+              pushMissingReplySeq(msg);
+            }
+          }
+          // Pass 2: use remaining cap for unmentioned messages that may reply to member's earlier posts.
+          for (const msg of unreadCandidates) {
+            if (missingReplySeqs.length >= maxMissingReplyFetch) break;
+            if (!isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg)) {
+              pushMissingReplySeq(msg);
             }
           }
           for (const seq of missingReplySeqs) {

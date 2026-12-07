@@ -1395,7 +1395,8 @@ it("gates contextScope isolated updates by remote groupContextScope capability w
   }
   assert.equal(legacyForwarded.length, 0);
 
-  // Legacy peers still accept explicit "shared" updates for backward compatibility.
+  // Legacy peers still accept explicit "shared" updates, and contextScope is stripped from the forwarded payload
+  // so v0.37.2 z.strictObject schemas never reject it.
   const sharedAllowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
     args: {
       roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID),
@@ -1408,6 +1409,7 @@ it("gates contextScope isolated updates by remote groupContextScope capability w
     assert.equal(room.remote?.contextScope, undefined);
   }
   assert.equal(legacyForwarded.length, 1);
+  assert.equal(Object.hasOwn(legacyForwarded[0]!.params, "contextScope"), false);
 
   const isolatedAllowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
     args: {

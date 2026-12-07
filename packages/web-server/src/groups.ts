@@ -435,10 +435,14 @@ export class WebGroups {
         );
       }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {
+      const forwardParams: Record<string, unknown> = {
         ...parsed,
         roomId: nativeRoomId,
-      });
+      };
+      if (peer !== undefined && peer.contextScope !== true) {
+        delete forwardParams.contextScope;
+      }
+      const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, forwardParams);
       const result = groupsUpdateResultSchema.parse(raw);
       const projected =
         peer === undefined ? result : { room: projectRemoteRoom(peer, result.room) };

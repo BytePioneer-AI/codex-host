@@ -1879,7 +1879,7 @@ export class ExternalThreadRuntime {
     turn: JsonObject,
   ): Promise<void> {
     if (event.outcome.status !== "failed") return;
-    const code = event.outcome.error.code;
+    const { code, message } = event.outcome.error;
     const error = code === "authenticationRequired" ? "authenticationRequired" : "executionFailed";
     await this.#historyWrites.run(thread.id, async () => {
       const afterTurnId = thread.record.turnMappings.findLast(
@@ -1899,7 +1899,7 @@ export class ExternalThreadRuntime {
               (item.type === "userMessage" || item.type === "agentMessage"),
           )
         : [];
-      live.set(event.turnId, { failure, items });
+      live.set(event.turnId, { failure, items, error: { message } });
       this.#liveFailures.set(thread.id, live);
       this.#diagnose(
         `External Turn failed (harnessId=${thread.harnessId}, threadId=${thread.id}, turnId=${event.turnId}, phase=execute, code=${code})`,

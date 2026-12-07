@@ -14,12 +14,13 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { RequestError } from "@agentclientprotocol/sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { HarnessOutput, HarnessResult, HostSubagentState } from "@codexhost/harness-adapter";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { projectMiniMaxSessionObservation } from "../src/acp-transport.js";
 import { Configuration } from "../src/configuration.js";
-import { supportsCliVersion } from "../src/native.js";
+import { nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
 const nativeSessionId = `mvs_${"1".repeat(32)}`;
@@ -97,7 +98,7 @@ beforeEach(async () => {
     CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, workspace_dir TEXT, history_relative_dir TEXT, parent_session_id TEXT, session_kind TEXT, title TEXT);
     CREATE TABLE local_runtime_background_tasks (task_id TEXT PRIMARY KEY, owner_session_id TEXT, kind TEXT, status TEXT, created_at_ms INTEGER, record_json TEXT);
     CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT NOT NULL, role TEXT, turn_id TEXT, data_json TEXT NOT NULL, UNIQUE(session_id,msg_id));
-    CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER);
+    CREATE TABLE local_runtime_turn_ingress (session_id TEXT, turn_id TEXT PRIMARY KEY, status TEXT, accepted_at_ms INTEGER, completed_at_ms INTEGER, accepted_sequence INTEGER, input_metadata_json TEXT);
     CREATE TABLE questionnaire_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, msg_id TEXT, status TEXT NOT NULL);`);
   db.prepare(
     "INSERT INTO local_runtime_sessions (session_id, workspace_dir, history_relative_dir, session_kind) VALUES (?, ?, ?, 'conversation')",
@@ -811,6 +812,47 @@ test.each([
   expect(result.outcome.status).toBe(status);
   if (result.outcome.status === "failed") expect(result.outcome.error.code).toBe(code);
   expect(result.nativeTurnRef).toBeUndefined();
+});
+
+test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
+  "retains an output-free failure's identity only with unique current-process ownership (%s)",
+  async (ownership) => {
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    for (let i = 0; i < 2; i++) {
+      value(await session.execute(start(`quota ${ownership}`)));
+      const result = await completed(outputs);
+      expect(result.outcome).toMatchObject({
+        status: "failed",
+        error: { code: "nativeFailure", message: expect.stringContaining("usage limit") },
+      });
+      if (ownership === "owned") {
+        expect(result.nativeTurnRef?.nativeTurnKey).toBe(`quota-${i}`);
+        const snapshot = value(await session.readSnapshot());
+        expect(snapshot.turns[i]?.nativeTurnRef).toEqual(result.nativeTurnRef);
+        expect(snapshot.turns[i]?.items).toEqual([]);
+      } else {
+        expect(result.nativeTurnRef).toBeUndefined();
+      }
+    }
+  },
+);
+
+test("preserves native request failure reasons without copying credentials or RPC data", () => {
+  const error = nativeError(
+    new RequestError(
+      -32603,
+      "MiniMax Code Runtime failed: 429 usage limit; api_key=private-key Bearer private-bearer",
+      {
+        headers: { Authorization: "private-payload" },
+      },
+    ),
+  );
+  expect(error.message).toContain("429 usage limit");
+  expect(JSON.stringify(error)).not.toMatch(/private-(?:key|bearer|payload)/u);
+  expect(nativeError(new Error("private transport details")).message).toBe(
+    "MiniMax Code reported a native failure",
+  );
 });
 
 test.each([

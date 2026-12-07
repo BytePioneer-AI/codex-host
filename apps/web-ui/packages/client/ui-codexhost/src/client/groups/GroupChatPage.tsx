@@ -9,12 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import type {
-  AgentRole,
-  GroupCreateMemberInput,
-  GroupMessage,
-  GroupRoom,
-  GroupsUpdateParams,
+import {
+  resolveGroupMemoryMaxBytes,
+  type AgentRole,
+  type GroupCreateMemberInput,
+  type GroupMessage,
+  type GroupRoom,
+  type GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -28,8 +29,14 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import { deriveMemberRuntimeStatus, deriveRoomNeedsYou, visibleRoomMembers } from "./derive.ts";
+import {
+  canAccessGroupSharedMemory,
+  deriveMemberRuntimeStatus,
+  deriveRoomNeedsYou,
+  visibleRoomMembers,
+} from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
+import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
@@ -74,6 +81,8 @@ export interface GroupChatPageFace {
   readonly openFile?: GroupOpenFileHandler | undefined;
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
   readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
+  readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
+  readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
 }
 
@@ -140,6 +149,8 @@ export function GroupChatPage({
   openFile,
   workspaceSidebarExpanded,
   openWorkspaceSidebar,
+  sharedMemoryActive,
+  openSharedMemory,
   hideLocalFileActions,
   t,
 }: GroupChatPageProps): ReactNode {
@@ -180,6 +191,14 @@ export function GroupChatPage({
     () => (workspaceSidebarExpanded ? workspaceSidebarExpanded.getSnapshot() : false),
     [workspaceSidebarExpanded],
   );
+  const subscribeSharedMemoryActive = useCallback(
+    (fn: () => void) => (sharedMemoryActive ? sharedMemoryActive.subscribe(fn) : noopUnsubscribe),
+    [sharedMemoryActive],
+  );
+  const getSharedMemoryActive = useCallback(
+    () => (sharedMemoryActive ? sharedMemoryActive.getSnapshot() : false),
+    [sharedMemoryActive],
+  );
 
   const state = useSyncExternalStore(
     subscribeGroupStore,
@@ -211,6 +230,11 @@ export function GroupChatPage({
     getWorkspaceExpanded,
     getWorkspaceExpanded,
   );
+  const isSharedMemorySidebarActive = useSyncExternalStore(
+    subscribeSharedMemoryActive,
+    getSharedMemoryActive,
+    getSharedMemoryActive,
+  );
   const isPanelActive =
     panelInfo === undefined || groupPanelId === undefined || currentPanelId === groupPanelId;
 
@@ -223,6 +247,7 @@ export function GroupChatPage({
   );
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [fallbackMemoryOpen, setFallbackMemoryOpen] = useState(false);
   const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -417,6 +442,37 @@ export function GroupChatPage({
           },
     [openWorkspaceSidebar],
   );
+  const handleOpenSharedMemory = useCallback(() => {
+    const currentRoom = roomRef.current;
+    if (currentRoom === undefined) return;
+    if (openSharedMemory === undefined) {
+      setFallbackMemoryOpen((prev) => !prev);
+      return;
+    }
+    void Promise.resolve(openSharedMemory(currentRoom.roomId))
+      .then((handled) => {
+        if (!handled && roomRef.current?.roomId === currentRoom.roomId) {
+          setFallbackMemoryOpen((prev) => !prev);
+        }
+      })
+      .catch(() => {
+        if (roomRef.current?.roomId === currentRoom.roomId) {
+          setFallbackMemoryOpen(true);
+        }
+      });
+  }, [openSharedMemory]);
+  const handleCloseFallbackMemory = useCallback(() => {
+    setFallbackMemoryOpen(false);
+  }, []);
+  const handleMemoryNotify = useCallback(
+    (message: string) => {
+      groupStore.showNotice(message);
+    },
+    [groupStore],
+  );
+  useEffect(() => {
+    setFallbackMemoryOpen(false);
+  }, [activeRoomId]);
 
   const handleLoadEarlier = useCallback(() => {
     const currentRoomId = roomRef.current?.roomId;
@@ -783,139 +839,163 @@ export function GroupChatPage({
     (liveTargets.length > 0 &&
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
+  const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
+  const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
+
   return (
     <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
-      <GroupChatHeader
-        room={room}
-        sessionList={sessionList}
-        sessionStatuses={sessionStatuses}
-        groupStore={groupStore}
-        harnessLabelOf={harnessLabelOf}
-        onOpenAddMember={handleOpenAddMember}
-        loadModelCatalog={loadModelCatalog}
-        onHandoffMember={handoffMember}
-        supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
-        workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
-        onToggleWorkspaceSidebar={handleToggleWorkspaceSidebar}
-        onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
-        t={t}
-      />
-
-      {stopRoomError !== null && (
-        <div className={css.stopErrorBar} role="alert" data-group-stop-error-banner="true">
-          <div className={css.stopErrorItem}>
-            <div className={css.stopErrorInfo}>
-              <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
-              <span>{t("stopRoom.failed", { message: stopRoomError })}</span>
-            </div>
-            <div className={css.stopErrorActions}>
-              <button
-                type="button"
-                className={css.stopErrorAction}
-                disabled={stoppingRoomId === room.roomId}
-                onClick={handleRetryStopRoom}
-              >
-                {stoppingRoomId === room.roomId ? t("stopRoom.retrying") : t("stopRoom.retry")}
-              </button>
-              <button
-                type="button"
-                className={css.stopErrorDismiss}
-                aria-label={t("stopRoom.dismiss")}
-                onClick={() => groupStore.clearStopError(room.roomId)}
-              >
-                {t("stopRoom.dismiss")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {topNeedsYouItems.length > 0 && (
-        <div className={css.needsYouBar} role="region" aria-label={t("needsYou.title")}>
-          {topNeedsYouItems.map((item) => (
-            <div key={item.member.memberId} className={css.needsYouItem}>
-              <div className={css.needsYouInfo}>
-                <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
-                <MemberAvatar member={item.member} size={18} />
-                <span className={css.needsYouMemberName}>{item.member.displayName}</span>
-                <span className={css.needsYouHarness}>
-                  · {harnessLabelOf(item.member.harnessId)}
-                </span>
-                <span className={css.needsYouKind}>· {t(`needsYou.${item.kind}`)}</span>
-              </div>
-              <button
-                type="button"
-                className={css.needsYouAction}
-                onClick={() => groupStore.jumpToMemberThread(room.roomId, item.member.threadId)}
-              >
-                {t("needsYou.action")}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div ref={bodyRef} className={css.pageBody}>
-        <GroupWidthControls containerRef={bodyRef} />
-        {state.roomError !== null && messages.length === 0 ? (
-          <div className={css.centerState} role="alert">
-            <IconWarningOutlineRegular size={18} />
-            <span>{t("load.failed", { message: state.roomError })}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                void groupStore.loadRoom(room.roomId).catch(() => undefined);
-              }}
-            >
-              {t("retry")}
-            </Button>
-          </div>
-        ) : loadingRoom ? (
-          <div className={css.centerState}>
-            <StateDot state="ongoing" />
-            <span>{t("loading")}</span>
-          </div>
-        ) : (
-          <GroupTimeline
+      <div className={css.pageSplit}>
+        <div className={css.pageMain}>
+          <GroupChatHeader
             room={room}
-            messages={messages}
-            hasMore={hasMore}
-            loadingOlder={loadingOlder}
-            liveObserver={liveObserver}
-            hasLiveEntries={hasLiveEntries}
-            harnessLabelOf={harnessLabelOf}
-            cwdOfThread={cwdOfThread}
+            sessionList={sessionList}
+            sessionStatuses={sessionStatuses}
             groupStore={groupStore}
-            onLoadEarlier={handleLoadEarlier}
+            harnessLabelOf={harnessLabelOf}
+            onOpenAddMember={handleOpenAddMember}
+            loadModelCatalog={loadModelCatalog}
+            onHandoffMember={handoffMember}
+            supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
+            workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
+            onToggleWorkspaceSidebar={handleToggleWorkspaceSidebar}
+            onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
+            sharedMemoryActive={effectiveSharedMemoryActive}
+            onOpenSharedMemory={handleOpenSharedMemory}
+            t={t}
+          />
+
+          {stopRoomError !== null && (
+            <div className={css.stopErrorBar} role="alert" data-group-stop-error-banner="true">
+              <div className={css.stopErrorItem}>
+                <div className={css.stopErrorInfo}>
+                  <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
+                  <span>{t("stopRoom.failed", { message: stopRoomError })}</span>
+                </div>
+                <div className={css.stopErrorActions}>
+                  <button
+                    type="button"
+                    className={css.stopErrorAction}
+                    disabled={stoppingRoomId === room.roomId}
+                    onClick={handleRetryStopRoom}
+                  >
+                    {stoppingRoomId === room.roomId ? t("stopRoom.retrying") : t("stopRoom.retry")}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.stopErrorDismiss}
+                    aria-label={t("stopRoom.dismiss")}
+                    onClick={() => groupStore.clearStopError(room.roomId)}
+                  >
+                    {t("stopRoom.dismiss")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {topNeedsYouItems.length > 0 && (
+            <div className={css.needsYouBar} role="region" aria-label={t("needsYou.title")}>
+              {topNeedsYouItems.map((item) => (
+                <div key={item.member.memberId} className={css.needsYouItem}>
+                  <div className={css.needsYouInfo}>
+                    <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
+                    <MemberAvatar member={item.member} size={18} />
+                    <span className={css.needsYouMemberName}>{item.member.displayName}</span>
+                    <span className={css.needsYouHarness}>
+                      · {harnessLabelOf(item.member.harnessId)}
+                    </span>
+                    <span className={css.needsYouKind}>· {t(`needsYou.${item.kind}`)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={css.needsYouAction}
+                    onClick={() => groupStore.jumpToMemberThread(room.roomId, item.member.threadId)}
+                  >
+                    {t("needsYou.action")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div ref={bodyRef} className={css.pageBody}>
+            <GroupWidthControls containerRef={bodyRef} />
+            {state.roomError !== null && messages.length === 0 ? (
+              <div className={css.centerState} role="alert">
+                <IconWarningOutlineRegular size={18} />
+                <span>{t("load.failed", { message: state.roomError })}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void groupStore.loadRoom(room.roomId).catch(() => undefined);
+                  }}
+                >
+                  {t("retry")}
+                </Button>
+              </div>
+            ) : loadingRoom ? (
+              <div className={css.centerState}>
+                <StateDot state="ongoing" />
+                <span>{t("loading")}</span>
+              </div>
+            ) : (
+              <GroupTimeline
+                room={room}
+                messages={messages}
+                hasMore={hasMore}
+                loadingOlder={loadingOlder}
+                liveObserver={liveObserver}
+                hasLiveEntries={hasLiveEntries}
+                harnessLabelOf={harnessLabelOf}
+                cwdOfThread={cwdOfThread}
+                groupStore={groupStore}
+                onLoadEarlier={handleLoadEarlier}
+                onJumpThread={handleJumpThread}
+                onStopMember={handleStopMember}
+                stoppingMemberIds={stoppingMemberIds}
+                onReply={handleReply}
+                onFollowingTailChange={setFollowingTail}
+                onOpenFile={openFile}
+                hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
+                t={t}
+              />
+            )}
+
+            <GroupComposer
+              key={room.roomId}
+              room={room}
+              leaderMemberId={
+                state.pendingLeaderByRoom[room.roomId] !== undefined
+                  ? state.pendingLeaderByRoom[room.roomId]
+                  : (room.leaderMemberId ?? null)
+              }
+              replyTarget={replyTarget}
+              runningCount={liveTargets.length}
+              stoppingAll={allTargetsStopping}
+              onStopAll={handleStopAll}
+              onClearReply={handleClearReply}
+              onSend={handleSend}
+              onChangePolicy={handleChangePolicy}
+              t={t}
+            />
+          </div>
+        </div>
+
+        {sharedMemorySupported && fallbackMemoryOpen && (
+          <GroupMemoryModal
+            open={fallbackMemoryOpen}
+            roomId={room.roomId}
+            roomMemoryVersion={room.memoryVersion}
+            roomMemoryMaxBytes={effectiveMemoryMaxBytes}
+            groupStore={groupStore}
+            onClose={handleCloseFallbackMemory}
+            onNotify={handleMemoryNotify}
             onJumpThread={handleJumpThread}
-            onStopMember={handleStopMember}
-            stoppingMemberIds={stoppingMemberIds}
-            onReply={handleReply}
-            onFollowingTailChange={setFollowingTail}
-            onOpenFile={openFile}
-            hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
             t={t}
           />
         )}
-
-        <GroupComposer
-          key={room.roomId}
-          room={room}
-          leaderMemberId={
-            state.pendingLeaderByRoom[room.roomId] !== undefined
-              ? state.pendingLeaderByRoom[room.roomId]
-              : (room.leaderMemberId ?? null)
-          }
-          replyTarget={replyTarget}
-          runningCount={liveTargets.length}
-          stoppingAll={allTargetsStopping}
-          onStopAll={handleStopAll}
-          onClearReply={handleClearReply}
-          onSend={handleSend}
-          onChangePolicy={handleChangePolicy}
-          t={t}
-        />
       </div>
 
       <GroupEditorModal

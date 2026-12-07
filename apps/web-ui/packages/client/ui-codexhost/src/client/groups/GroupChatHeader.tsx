@@ -37,7 +37,6 @@ import {
   IconPinOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
-  IconSparkleRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
@@ -71,7 +70,7 @@ import {
   type GroupMemberHandoffSubmitInput,
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
-import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
+import { GroupMemoryIcon } from "./GroupSharedMemoryView.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
   applyPendingReplyPolicy,
@@ -98,6 +97,8 @@ export interface GroupChatHeaderProps {
   readonly workspaceSidebarExpanded?: boolean | undefined;
   readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
+  readonly sharedMemoryActive?: boolean | undefined;
+  readonly onOpenSharedMemory?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -130,6 +131,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   workspaceSidebarExpanded = false,
   onToggleWorkspaceSidebar,
   onOpenWorkspaceFiles,
+  sharedMemoryActive = false,
+  onOpenSharedMemory,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
@@ -214,7 +217,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     getRoomLeaderError,
     getRoomLeaderError,
   );
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const settingsIme = useImeGuard(
     `${room.roomId}:${String(settingsOpen)}:${String(memberNamesOpen)}`,
   );
@@ -280,7 +282,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     policyQueueRef.current?.reset();
     setHopsError(null);
     setJumpHint(null);
-    setMemoryOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
   }, [room.roomId]);
@@ -597,25 +598,24 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             t={t}
           />
 
-          {sharedMemorySupported && (
+          {sharedMemorySupported && onOpenSharedMemory !== undefined && (
             <Tooltip
               label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
               side="bottom"
             >
               <button
                 type="button"
-                className={clsx(
-                  css.headerActionBtn,
-                  room.memoryVersion > 0 && css.headerMemoryActiveBtn,
-                )}
+                className={clsx(css.headerActionBtn, sharedMemoryActive && css.headerMemoryOpenBtn)}
                 aria-label={t("header.memory")}
-                data-group-memory-btn
-                onClick={() => setMemoryOpen(true)}
+                aria-pressed={sharedMemoryActive}
+                data-group-memory-btn=""
+                data-group-memory-active={sharedMemoryActive ? "true" : undefined}
+                onClick={onOpenSharedMemory}
               >
-                <IconSparkleRegular size={13} />
+                <GroupMemoryIcon size={14} />
                 <span className={css.actionBtnLabel}>{t("header.memory")}</span>
                 {room.memoryVersion > 0 && (
-                  <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
+                  <span className={css.memoryVersionText}>v{room.memoryVersion}</span>
                 )}
               </button>
             </Tooltip>
@@ -1384,19 +1384,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           </div>
         )}
       </Modal>
-
-      {sharedMemorySupported && (
-        <GroupMemoryModal
-          open={memoryOpen}
-          roomId={room.roomId}
-          roomMemoryVersion={room.memoryVersion}
-          roomMemoryMaxBytes={effectiveMemoryMaxBytes}
-          groupStore={groupStore}
-          onClose={() => setMemoryOpen(false)}
-          onNotify={setJumpHint}
-          t={t}
-        />
-      )}
 
       {canHandoffMember && loadModelCatalog !== undefined && handoffMember !== null && (
         <GroupMemberHandoffModal

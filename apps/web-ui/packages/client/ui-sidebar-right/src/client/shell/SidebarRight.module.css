@@ -31,6 +31,18 @@
 .panel {
   --dsh-dockkit-dock-layer: 10;
   --dsh-dockkit-float-layer: 60;
+  /* Codex Desktop threadWorkspace floating island metrics:
+     6px top inset + 40px card toolbar = 46px, aligning flush with the 46px chat header. */
+  --dsh-dockkit-toolbar-height: 40px;
+  --dsh-dockkit-card-inset: 6px 8px 8px 4px;
+  --dsh-dockkit-card-inset-start: 6px 4px 8px 4px;
+  --dsh-dockkit-card-inset-end: 6px 8px 8px 4px;
+  --dsh-dockkit-card-radius: 14px;
+  --dsh-dockkit-card-bg: var(--dsw-alias-bg-base);
+  --dsh-dockkit-card-elevation:
+    0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-border-l3) 82%, transparent),
+    0 3px 7.5px rgb(0 0 0 / 0.032), 0 0 16px rgb(0 0 0 / 0.02);
+  --dsh-dockkit-divider-opacity: 0;
   position: absolute;
   top: 0;
   right: 0;
@@ -39,6 +51,23 @@
   flex-direction: column;
   min-width: 0;
   pointer-events: none;
+}
+
+:global(body[data-ds-dark-theme]) .panel {
+  --dsh-dockkit-card-bg: color-mix(
+    in srgb,
+    var(--dsw-alias-bg-layer-1) 58%,
+    var(--dsw-alias-bg-base)
+  );
+  --dsh-dockkit-card-elevation:
+    0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-border-l3) 76%, transparent),
+    0 4px 12px rgb(0 0 0 / 0.28), 0 0 18px rgb(0 0 0 / 0.16);
+}
+
+:global(body[data-codexhost-wallpaper]) .panel {
+  --dsh-dockkit-card-elevation:
+    0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-border-l3) 64%, transparent),
+    0 4px 14px rgb(0 0 0 / 0.08);
 }
 
 /* Only docked Grid items and the split owner bar slide. Their common ancestor remains untransformed,
@@ -89,6 +118,19 @@
 
 .panel[data-sidebar-right-panel="fullscreen"] {
   --dsh-dockkit-dock-layer: 40;
+  --dsh-dockkit-toolbar-height: 46px;
+  --dsh-dockkit-card-inset: 0px;
+  --dsh-dockkit-card-inset-start: 0px;
+  --dsh-dockkit-card-inset-end: 0px;
+  --dsh-dockkit-card-radius: 0px;
+  --dsh-dockkit-card-bg: var(--dsw-alias-bg-base);
+  --dsh-dockkit-card-elevation: none;
+  --dsh-dockkit-divider-opacity: 1;
+}
+
+:global(body[data-ds-dark-theme]) .panel[data-sidebar-right-panel="fullscreen"] {
+  --dsh-dockkit-card-bg: var(--dsw-alias-bg-base);
+  --dsh-dockkit-card-elevation: none;
 }
 
 /* No whole-box subtraction here: Electron drag regions are window geometry,
@@ -176,8 +218,7 @@
   display: none;
 }
 
-/* The geometry of a message's action row button (ui-chat MessageIconActions),
-   shared with the kit's split control beside it: a 28px circle around a 15px glyph. */
+/* Unified 28px circular ghost control matching dockkit's strip buttons. */
 .iconButton {
   display: inline-flex;
   flex: 0 0 auto;
@@ -186,11 +227,11 @@
   width: 28px;
   height: 28px;
   padding: 6px;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 84%, transparent);
   line-height: 1;
   background: transparent;
   border: none;
-  border-radius: 50%;
+  border-radius: 9999px;
   corner-shape: round;
   cursor: pointer;
   transition:
@@ -199,8 +240,8 @@
 }
 
 .iconButton svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 @media (hover: hover) {
@@ -208,6 +249,56 @@
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
   }
+}
+
+/* Clear pill control in desktop fullscreen mode to return to side-by-side split view. */
+.returnSplitButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px 0 9px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5.5%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 80%, transparent);
+  border-radius: 9999px;
+  corner-shape: round;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.returnSplitButton svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+@media (hover: hover) {
+  .returnSplitButton:hover {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+    border-color: var(--dsw-alias-border-l3);
+  }
+}
+
+:global(body[data-ds-dark-theme]) .returnSplitButton {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+}
+
+.returnSplitButton:focus-visible,
+.iconButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 /* The expand button's glyph, so collapse and expand share one affordance. */
@@ -249,22 +340,15 @@
   overflow: hidden;
 }
 
-/* Narrow-viewport split overlay: float over the right edge with soft depth instead of collapsing splits. */
-.panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
-.panel[data-sidebar-right-overlay="true"] :global([data-dockkit-empty]) {
-  box-shadow:
-    -10px 0 28px -8px rgb(15 17 21 / 0.16),
-    -1px 0 0 0 var(--dsw-alias-border-l2);
+/* Narrow-viewport split overlay: deeper lift on the floating island card over the conversation. */
+.panel[data-sidebar-right-overlay="true"] {
+  --dsh-dockkit-card-elevation:
+    0 0 0 0.5px var(--dsw-alias-border-l2), -10px 4px 28px -6px rgb(15 17 21 / 0.16),
+    0 0 16px rgb(15 17 21 / 0.04);
 }
 
-:global(body[data-ds-dark-theme])
-  .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-host="dock"][data-dockkit-column="0"]),
-:global(body[data-ds-dark-theme])
-  .panel[data-sidebar-right-overlay="true"]
-  :global([data-dockkit-empty]) {
-  box-shadow:
-    -12px 0 32px -6px rgb(0 0 0 / 0.44),
-    -1px 0 0 0 var(--dsw-alias-border-l2);
+:global(body[data-ds-dark-theme]) .panel[data-sidebar-right-overlay="true"] {
+  --dsh-dockkit-card-elevation:
+    0 0 0 0.5px var(--dsw-alias-border-l2), -12px 4px 32px -6px rgb(0 0 0 / 0.48),
+    0 0 18px rgb(0 0 0 / 0.24);
 }

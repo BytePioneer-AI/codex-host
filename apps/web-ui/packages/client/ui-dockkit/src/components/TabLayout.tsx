@@ -239,6 +239,7 @@ export function TabLayout(props: LayoutProps): ReactNode {
             key={pane.id}
             className={css.emptyTabHost}
             data-dockkit-empty
+            data-dockkit-column={panes.indexOf(pane)}
             style={{ gridColumn: panes.indexOf(pane) * 2 + 1, gridRow: 1 }}
           >
             <TabPanel state={state} pane={pane} callbacks={callbacks} />

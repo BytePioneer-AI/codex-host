@@ -39,6 +39,25 @@
   --dsh-composer-side-clearance: 16px;
 }
 
+.pageSplit {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pageMain {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .pageBody {
   position: relative;
   display: flex;
@@ -343,23 +362,21 @@
   color: var(--dsw-alias-state-warn-primary);
 }
 
-.headerMemoryActiveBtn {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent);
+.headerMemoryOpenBtn {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   color: var(--dsw-alias-label-primary);
 }
 
-.memoryVersionPill {
-  display: inline-flex;
-  align-items: center;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
-  color: var(--dsw-alias-state-business-primary);
-  font-size: 10.5px;
-  font-weight: 600;
+:global(body[data-ds-dark-theme]) .headerMemoryOpenBtn {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
+}
+
+.memoryVersionText {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 @container (max-width: 600px) {
@@ -368,7 +385,7 @@
   }
 
   .actionBtnLabel,
-  .memoryVersionPill {
+  .memoryVersionText {
     display: none;
   }
 

@@ -398,6 +398,7 @@ function ExitFullscreenGlyph(): ReactNode {
 function PanelChrome({
   sessionId,
   fullscreen,
+  autoFullscreen,
   actions,
   t,
   shortcuts,
@@ -408,7 +409,14 @@ function PanelChrome({
   expanded,
 }: Pick<
   PanelProps,
-  "sessionId" | "actions" | "t" | "fullscreen" | "shortcuts" | "toggleFullscreen" | "renderSlot"
+  | "sessionId"
+  | "actions"
+  | "t"
+  | "fullscreen"
+  | "autoFullscreen"
+  | "shortcuts"
+  | "toggleFullscreen"
+  | "renderSlot"
 > & {
   readonly activeTabId: TabId | undefined;
   readonly activeTabKind: string | undefined;
@@ -418,6 +426,7 @@ function PanelChrome({
   const modeLabel = fullscreen ? t("chrome.exitFullscreen") : t("chrome.toFullscreen");
   const mode = shortcuts.find((entry) => entry.id === "pane.fullscreen.toggle");
   const toggle = shortcuts.find((entry) => entry.id === "sidebar.right.toggle");
+  const showReturnPill = fullscreen && !autoFullscreen;
   return (
     <>
       <div className={css.stripActions} data-sidebar-right-strip-actions>
@@ -430,13 +439,14 @@ function PanelChrome({
       <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
         <button
           type="button"
-          className={css.iconButton}
+          className={showReturnPill ? css.returnSplitButton : css.iconButton}
           aria-label={modeLabel}
           aria-keyshortcuts={mode?.aria}
           data-sidebar-right-mode={next}
           onClick={toggleFullscreen}
         >
           {fullscreen ? <ExitFullscreenGlyph /> : <FullscreenGlyph />}
+          {showReturnPill && <span>{t("chrome.exitFullscreen")}</span>}
         </button>
       </Tooltip>
       <Tooltip label={t("chrome.collapse")} shortcutKeys={toggle?.keys} side="bottom" delayMs={500}>
@@ -558,6 +568,7 @@ function SidebarPanel(
             <PanelChrome
               sessionId={sessionId}
               fullscreen={fullscreen}
+              autoFullscreen={panel.autoFullscreen}
               actions={actions}
               t={t}
               shortcuts={panel.shortcuts}

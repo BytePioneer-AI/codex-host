@@ -22,11 +22,9 @@
 </p>
 
 <p>
-  <b><a href="#下载与安装">下载安装</a></b> &nbsp;·&nbsp;
-  <a href="#多-agent-协作">群聊与委派</a> &nbsp;·&nbsp;
-  <a href="#多机互联">多机互联</a> &nbsp;·&nbsp;
+  <b><a href="#下载与安装">下载 CodexHost</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev">访问官网 →</a> &nbsp;·&nbsp;
   <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
-  <b><a href="https://chost.dev">访问官网 →</a></b> &nbsp;·&nbsp;
   <a href="#微信交流群">微信交流群</a>
 </p>
 

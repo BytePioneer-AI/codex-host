@@ -5,8 +5,13 @@ export const en = {
   subtitle: "Reusable teammates that start a chat with the right Harness, model, and instructions.",
   count: "{count}",
   new: "New Role",
-  "prompt.copyCreate": "AI create prompt",
-  "prompt.copyOptimize": "AI improve prompt",
+  "prompt.copyCreate": "Create with AI",
+  "prompt.copyOptimize": "Improve with AI",
+  "prompt.createGuide":
+    "Copy and paste into any chat with your requirements. After you confirm, the agent writes the Role file and refreshes automatically.",
+  "prompt.optimizeGuide":
+    "Copy and paste back into a chat that just used this Role so the agent can review pitfalls and update it.",
+  "prompt.copyAction": "Copy prompt",
   "prompt.copied": "Copied",
   "prompt.copyFailed": "Couldn’t copy prompt.",
   "prompt.createTemplate":
@@ -185,8 +190,12 @@ export const zh: Record<RolesLocaleKey, string> = {
   subtitle: "可复用的同事：带着合适的 Harness、模型与指令，一键开始对话。",
   count: "{count}",
   new: "新建角色",
-  "prompt.copyCreate": "AI 创建提示词",
-  "prompt.copyOptimize": "AI 优化提示词",
+  "prompt.copyCreate": "AI 创建角色",
+  "prompt.copyOptimize": "AI 优化角色",
+  "prompt.createGuide":
+    "复制后粘贴到任意对话并补上需求，Agent 确认后会直接写入角色文件并自动刷新。",
+  "prompt.optimizeGuide": "复制后粘贴回刚用过该角色的对话，让 Agent 结合踩坑点分析并更新角色。",
+  "prompt.copyAction": "复制提示词",
   "prompt.copied": "已复制",
   "prompt.copyFailed": "无法复制到剪贴板。",
   "prompt.createTemplate":

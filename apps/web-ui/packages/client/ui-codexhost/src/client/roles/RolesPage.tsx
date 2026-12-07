@@ -24,18 +24,16 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import {
   Button,
   IconAgentPresetOutlineRegular,
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { copyText } from "../api.ts";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
+import { RolePromptPopover } from "./RolePromptPopover.tsx";
 import { RoleSubmitModal } from "./RoleSubmitModal.tsx";
 import { compareCatalogRole } from "./role-diff.ts";
 import css from "./RolesPage.module.css";
@@ -137,16 +135,9 @@ export function RolesPage({
   const [deleting, setDeleting] = useState(false);
   const [startingSlug, setStartingSlug] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [createPromptCopied, setCreatePromptCopied] = useState(false);
-  const createPromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [createPromptOpen, setCreatePromptOpen] = useState(false);
   const myLikesRef = useRef<Record<string, number>>({});
   const inflightLikesRef = useRef<Record<string, number>>({});
-
-  useEffect(() => {
-    return () => {
-      if (createPromptTimerRef.current !== null) clearTimeout(createPromptTimerRef.current);
-    };
-  }, []);
 
   useEffect(() => {
     void loadRoles().catch(() => {
@@ -500,21 +491,6 @@ export function RolesPage({
     });
   };
 
-  const handleCopyCreatePrompt = async () => {
-    setActionError(null);
-    try {
-      await copyText(t("prompt.createTemplate"));
-      setCreatePromptCopied(true);
-      if (createPromptTimerRef.current !== null) clearTimeout(createPromptTimerRef.current);
-      createPromptTimerRef.current = setTimeout(() => {
-        createPromptTimerRef.current = null;
-        setCreatePromptCopied(false);
-      }, 2_000);
-    } catch {
-      setActionError(t("prompt.copyFailed"));
-    }
-  };
-
   const liveEditorRole =
     editorTarget?.mode === "edit"
       ? roleState.status === "ready"
@@ -551,28 +527,29 @@ export function RolesPage({
             </p>
           </div>
           <div className={css.headerActions}>
-            <button
-              type="button"
-              className={clsx(
-                css.promptCopyButton,
-                createPromptCopied && css.promptCopyButtonCopied,
-              )}
-              data-role-copy-create-prompt=""
-              onClick={() => void handleCopyCreatePrompt()}
-            >
-              {createPromptCopied ? (
-                <IconCheckOutlineRegular size={13} />
-              ) : (
-                <IconCopyOutlineRegular size={13} />
-              )}
-              <span>{createPromptCopied ? t("prompt.copied") : t("prompt.copyCreate")}</span>
-            </button>
+            <RolePromptPopover
+              kind="create"
+              open={createPromptOpen}
+              onOpenChange={setCreatePromptOpen}
+              triggerLabel={t("prompt.copyCreate")}
+              triggerClassName={css.promptCopyButton}
+              preferredSide="bottom"
+              preferredAlign="end"
+              guide={t("prompt.createGuide")}
+              promptText={t("prompt.createTemplate")}
+              copyLabel={t("prompt.copyAction")}
+              copiedLabel={t("prompt.copied")}
+              closeLabel={t("editor.close")}
+              copyFailedLabel={t("prompt.copyFailed")}
+              onCopyError={(message) => setActionError(message)}
+            />
             <Button
               variant="primary"
               size="sm"
               className={css.newButton}
               icon={<IconPlusOutlineRegular size={14} />}
               onClick={() => {
+                setCreatePromptOpen(false);
                 setActionError(null);
                 setNotice(null);
                 setEditorTarget({ mode: "create" });

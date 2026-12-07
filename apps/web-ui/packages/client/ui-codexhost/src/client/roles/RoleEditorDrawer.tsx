@@ -25,9 +25,7 @@ import {
 import type { ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   Button,
-  IconCheckOutlineRegular,
   IconCloseOutlineRegular,
-  IconCopyOutlineRegular,
   IconPlusOutlineRegular,
   IconWarningOutlineRegular,
   ROLE_ACCENT_SWATCHES,
@@ -38,10 +36,10 @@ import {
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { copyText } from "../api.ts";
 import { SelectField } from "../SelectField.tsx";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
+import { RolePromptPopover } from "./RolePromptPopover.tsx";
 import { isRoleAvatarUploadEnabled, RoleAvatarUploadError, uploadRoleAvatar } from "./api.ts";
 import css from "./RoleEditorDrawer.module.css";
 
@@ -211,8 +209,7 @@ export function RoleEditorDrawer({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [baselineRole, setBaselineRole] = useState<AgentRole | null>(null);
   const [externalConflictRole, setExternalConflictRole] = useState<AgentRole | null>(null);
-  const [optimizePromptCopied, setOptimizePromptCopied] = useState(false);
-  const optimizePromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [optimizePopoverOpen, setOptimizePopoverOpen] = useState(false);
 
   const applyRoleToForm = (role: AgentRole) => {
     setName(role.name);
@@ -232,18 +229,8 @@ export function RoleEditorDrawer({
   };
 
   useEffect(() => {
-    return () => {
-      if (optimizePromptTimerRef.current !== null) clearTimeout(optimizePromptTimerRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
     editSessionRef.current += 1;
-    setOptimizePromptCopied(false);
-    if (optimizePromptTimerRef.current !== null) {
-      clearTimeout(optimizePromptTimerRef.current);
-      optimizePromptTimerRef.current = null;
-    }
+    setOptimizePopoverOpen(false);
     if (target === null) {
       setBaselineRole(null);
       setExternalConflictRole(null);
@@ -281,7 +268,12 @@ export function RoleEditorDrawer({
 
   useEffect(() => {
     if (target?.mode !== "edit") return;
-    if (liveRole === undefined || liveRole === null) {
+    if (liveRole === null) {
+      setOptimizePopoverOpen(false);
+      setExternalConflictRole(null);
+      return;
+    }
+    if (liveRole === undefined) {
       setExternalConflictRole(null);
       return;
     }
@@ -321,6 +313,10 @@ export function RoleEditorDrawer({
 
   const handleRequestClose = () => {
     if (saving) return;
+    if (optimizePopoverOpen) {
+      setOptimizePopoverOpen(false);
+      return;
+    }
     if (expandedInstructions) {
       setExpandedInstructions(false);
       return;
@@ -430,27 +426,6 @@ export function RoleEditorDrawer({
       }
     } finally {
       if (editSessionRef.current === session) setUploading(false);
-    }
-  };
-
-  const handleCopyOptimizePrompt = async () => {
-    if (!isEdit || effectiveEditRole === null) return;
-    setSaveError(null);
-    try {
-      await copyText(
-        t("prompt.optimizeTemplate", {
-          name: effectiveEditRole.name,
-          slug: effectiveEditRole.slug,
-        }),
-      );
-      setOptimizePromptCopied(true);
-      if (optimizePromptTimerRef.current !== null) clearTimeout(optimizePromptTimerRef.current);
-      optimizePromptTimerRef.current = setTimeout(() => {
-        optimizePromptTimerRef.current = null;
-        setOptimizePromptCopied(false);
-      }, 2_000);
-    } catch {
-      setSaveError(t("prompt.copyFailed"));
     }
   };
 
@@ -905,26 +880,28 @@ export function RoleEditorDrawer({
             </div>
           ) : isEdit || onSaveAndSubmit !== undefined ? (
             <div className={css.footerSubmitGroup}>
-              {isEdit && !externallyDeleted && (
-                <button
-                  type="button"
-                  className={clsx(
-                    css.submitShortcutButton,
-                    optimizePromptCopied && css.submitShortcutButtonCopied,
-                  )}
-                  data-role-editor-copy-optimize-prompt=""
+              {isEdit && !externallyDeleted && effectiveEditRole !== null && (
+                <RolePromptPopover
+                  kind="optimize"
+                  open={optimizePopoverOpen}
+                  onOpenChange={setOptimizePopoverOpen}
+                  triggerLabel={t("prompt.copyOptimize")}
+                  triggerClassName={css.submitShortcutButton}
+                  triggerIconSize={12.5}
                   disabled={saving}
-                  onClick={() => void handleCopyOptimizePrompt()}
-                >
-                  {optimizePromptCopied ? (
-                    <IconCheckOutlineRegular size={12.5} />
-                  ) : (
-                    <IconCopyOutlineRegular size={12.5} />
-                  )}
-                  <span>
-                    {optimizePromptCopied ? t("prompt.copied") : t("prompt.copyOptimize")}
-                  </span>
-                </button>
+                  preferredSide="top"
+                  preferredAlign="start"
+                  guide={t("prompt.optimizeGuide")}
+                  promptText={t("prompt.optimizeTemplate", {
+                    name: effectiveEditRole.name,
+                    slug: effectiveEditRole.slug,
+                  })}
+                  copyLabel={t("prompt.copyAction")}
+                  copiedLabel={t("prompt.copied")}
+                  closeLabel={t("editor.close")}
+                  copyFailedLabel={t("prompt.copyFailed")}
+                  onCopyError={(message) => setSaveError(message)}
+                />
               )}
               {onSaveAndSubmit !== undefined && (
                 <>

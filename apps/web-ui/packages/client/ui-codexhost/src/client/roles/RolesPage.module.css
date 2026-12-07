@@ -153,13 +153,6 @@
   outline-offset: 2px;
 }
 
-.promptCopyButtonCopied,
-.promptCopyButtonCopied:hover {
-  border-color: color-mix(in srgb, #2e8b57 32%, transparent);
-  background: color-mix(in srgb, #2e8b57 11%, rgb(255 255 255 / 84%));
-  color: #1f6b43;
-}
-
 :global(body[data-ds-dark-theme]) .promptCopyButton {
   border-color: rgb(255 255 255 / 14%);
   background: rgb(26 30 42 / 72%);
@@ -173,13 +166,6 @@
   background: rgb(40 45 60 / 88%);
   border-color: rgb(255 255 255 / 24%);
   color: #ffffff;
-}
-
-:global(body[data-ds-dark-theme]) .promptCopyButtonCopied,
-:global(body[data-ds-dark-theme]) .promptCopyButtonCopied:hover {
-  border-color: color-mix(in srgb, #5ad695 34%, transparent);
-  background: color-mix(in srgb, #32a86b 18%, rgb(24 30 38 / 82%));
-  color: #8ee8b6;
 }
 
 /* Elevated glossy primary pill CTA with subtle hover sheen */

@@ -1,0 +1,209 @@
+/* Compact glassmorphic popover for AI Role create/improve prompt preview & copy. */
+
+.triggerActive {
+  color: var(--dsw-alias-label-primary);
+}
+
+.popover {
+  position: fixed;
+  z-index: 80;
+  width: min(376px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px 12px;
+  border-radius: 16px;
+  border: 0.5px solid rgb(15 23 42 / 14%);
+  background: linear-gradient(165deg, rgb(255 255 255 / 96%) 0%, rgb(246 248 252 / 94%) 100%);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  box-shadow:
+    0 18px 44px -14px rgb(15 23 42 / 24%),
+    0 4px 14px -4px rgb(15 23 42 / 10%),
+    inset 0 1px 0 rgb(255 255 255 / 95%);
+  opacity: 0;
+  transform: translateY(3px) scale(0.985);
+  transition:
+    opacity 130ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.popoverReady {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  border-color: rgb(255 255 255 / 15%);
+  background: linear-gradient(165deg, rgb(28 31 42 / 96%) 0%, rgb(18 20 28 / 97%) 100%);
+  box-shadow:
+    0 22px 52px -12px rgb(0 0 0 / 74%),
+    0 4px 16px -4px rgb(0 0 0 / 50%),
+    inset 0 1px 0 rgb(255 255 255 / 12%);
+}
+
+.guideRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.guideText {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.closeButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px -2px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.closeButton:hover {
+  background: rgb(15 23 42 / 7%);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .closeButton:hover {
+  background: rgb(255 255 255 / 10%);
+  color: #ffffff;
+}
+
+.closeButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.previewBox {
+  border-radius: 11px;
+  border: 0.5px solid rgb(15 23 42 / 10%);
+  background: rgb(244 246 250 / 84%);
+  padding: 10px 11px;
+  max-height: min(176px, 30vh);
+  overflow-y: auto;
+}
+
+:global(body[data-ds-dark-theme]) .previewBox {
+  border-color: rgb(255 255 255 / 10%);
+  background: rgb(11 13 19 / 76%);
+}
+
+.previewText {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.copyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 0.5px solid rgb(15 23 42 / 16%);
+  background: linear-gradient(180deg, #272b37 0%, #111319 100%);
+  color: #ffffff;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 580;
+  cursor: pointer;
+  box-shadow:
+    0 3px 10px -4px rgb(15 23 42 / 36%),
+    inset 0 1px 0 rgb(255 255 255 / 22%);
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 140ms ease;
+}
+
+.copyButton:hover {
+  background: linear-gradient(180deg, #313646 0%, #171a24 100%);
+}
+
+:global(body[data-ds-dark-theme]) .copyButton {
+  border-color: rgb(255 255 255 / 24%);
+  background: linear-gradient(180deg, #ffffff 0%, #e4e9f4 100%);
+  color: #0e1118;
+  box-shadow:
+    0 3px 12px -4px rgb(120 170 255 / 28%),
+    inset 0 1px 0 #ffffff;
+}
+
+:global(body[data-ds-dark-theme]) .copyButton:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #f1f5fc 100%);
+}
+
+.copyButtonCopied,
+.copyButtonCopied:hover {
+  border-color: color-mix(in srgb, #2e8b57 42%, transparent);
+  background: #1f7a48;
+  color: #ffffff;
+  box-shadow: 0 3px 10px -4px rgb(31 122 72 / 42%);
+}
+
+:global(body[data-ds-dark-theme]) .copyButtonCopied,
+:global(body[data-ds-dark-theme]) .copyButtonCopied:hover {
+  border-color: color-mix(in srgb, #5ad695 45%, transparent);
+  background: #238c54;
+  color: #ffffff;
+  box-shadow: 0 3px 12px -4px rgb(50 180 110 / 40%);
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .copyButton {
+    min-height: 40px;
+    padding: 0 15px;
+  }
+
+  .closeButton {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover {
+    transition: none;
+    transform: none;
+  }
+}

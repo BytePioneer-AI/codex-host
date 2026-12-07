@@ -14,11 +14,13 @@ import clsx from "clsx";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   harnessThinkingOptionIdSchema,
+  localizeHarnessPresentation,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupRoom,
   type GroupUnmentionedPolicy,
+  type HarnessPermissionModeId,
   type RoleAccentColor,
   type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
@@ -44,6 +46,7 @@ import { groupsApi } from "./api.ts";
 import { resolveGroupEditorWorktreeState, type GroupEditorCwdInspection } from "./derive.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import { useGroupMemberPermissionModes } from "./use-group-member-permission-modes.ts";
 import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
@@ -63,6 +66,7 @@ interface DraftMember {
   readonly displayName: string;
   readonly model?: string | undefined;
   readonly thinkingOptionId?: string | undefined;
+  readonly permissionModeId?: HarnessPermissionModeId | undefined;
   readonly worktree: boolean;
 }
 
@@ -240,6 +244,13 @@ function GroupEditorModalContent({
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
+  const permissionHarnessIds =
+    mode === "create"
+      ? selected.flatMap(({ kind, harnessId }) =>
+          kind !== "existing" && harnessId ? [harnessId] : [],
+        )
+      : [];
+  const permissionModes = useGroupMemberPermissionModes(defaultCwd.trim(), permissionHarnessIds);
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
   const leaderRadioGroupName = useId();
@@ -717,6 +728,7 @@ function GroupEditorModalContent({
           kind: "role",
           roleSlug: item.roleSlug,
           displayName,
+          ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
           ...(canUseWorktree && item.worktree ? { worktree: true } : {}),
         };
       }
@@ -739,6 +751,7 @@ function GroupEditorModalContent({
         kind: "harness",
         harnessId: item.harnessId ?? "codex",
         displayName,
+        ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
         ...(trimmedModel.length > 0 ? { model: selectionKeyToRoleModel(trimmedModel) } : {}),
         ...(trimmedThinking.length > 0
           ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(trimmedThinking) }
@@ -767,6 +780,20 @@ function GroupEditorModalContent({
     if (submitting) return;
     if (selected.length === 0) {
       setError(t("editor.membersRequired"));
+      return;
+    }
+
+    const invalidMember = selected.find(
+      ({ permissionModeId, harnessId }) =>
+        permissionModeId !== undefined &&
+        !permissionModes.get(harnessId ?? "")?.some(({ id }) => id === permissionModeId),
+    );
+    if (invalidMember) {
+      setError(
+        t("editor.permissionInvalid", {
+          name: invalidMember.displayName.trim() || invalidMember.defaultName,
+        }),
+      );
       return;
     }
 
@@ -1306,8 +1333,15 @@ function GroupEditorModalContent({
                 const hasThinkingSelect = thinkingEfforts.length > 0;
                 const hasHarnessSelectors =
                   item.kind === "harness" && (hasModelSelect || hasThinkingSelect);
+                const memberModes =
+                  item.kind !== "existing" ? permissionModes.get(item.harnessId ?? "") : undefined;
+                const chosenPermission = item.permissionModeId ?? "";
+                const permissionUnavailable =
+                  chosenPermission !== "" &&
+                  !memberModes?.some(({ id }) => id === chosenPermission);
+                const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
                 const showWorktree = item.kind !== "existing" && canUseWorktree;
-                const isCompactCard = !hasHarnessSelectors && !showWorktree;
+                const isCompactCard = !hasHarnessSelectors && !showPermission && !showWorktree;
 
                 return (
                   <div
@@ -1464,6 +1498,47 @@ function GroupEditorModalContent({
                           />
                         )}
                       </div>
+                    )}
+
+                    {showPermission && (
+                      <SelectField<"" | HarnessPermissionModeId>
+                        size="sm"
+                        showSelectedDescription={false}
+                        className={css.compactSelect}
+                        ariaLabel={t("editor.permissionAria", {
+                          name: item.displayName.trim() || item.defaultName,
+                        })}
+                        value={chosenPermission}
+                        invalid={permissionUnavailable}
+                        options={[
+                          { value: "", label: t("editor.permissionDefault") },
+                          ...(memberModes ?? []).map((permission) => {
+                            const { label, description } = localizeHarnessPresentation(
+                              permission,
+                              document.documentElement.lang || "en",
+                            );
+                            return {
+                              value: permission.id,
+                              label,
+                              ...(description !== undefined ? { description } : {}),
+                            };
+                          }),
+                          ...(permissionUnavailable
+                            ? [
+                                {
+                                  value: chosenPermission,
+                                  label: t("editor.permissionUnavailable"),
+                                  disabled: true,
+                                },
+                              ]
+                            : []),
+                        ]}
+                        onChange={(permissionModeId) =>
+                          updateDraft(item.key, {
+                            permissionModeId: permissionModeId || undefined,
+                          })
+                        }
+                      />
                     )}
 
                     {!isCompactCard && (item.kind !== "harness" || showWorktree) && (

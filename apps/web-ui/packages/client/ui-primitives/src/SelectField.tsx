@@ -26,6 +26,7 @@ export interface SelectFieldProps<T extends string = string> {
   readonly placeholder?: string;
   readonly ariaLabel?: string;
   readonly leadingIcon?: ReactNode;
+  readonly showSelectedDescription?: boolean;
   readonly size?: "sm" | "md";
   readonly invalid?: boolean;
   readonly disabled?: boolean;
@@ -45,6 +46,7 @@ export function SelectField<T extends string = string>({
   placeholder,
   ariaLabel,
   leadingIcon,
+  showSelectedDescription = true,
   size = "md",
   invalid = false,
   disabled = false,
@@ -129,7 +131,7 @@ export function SelectField<T extends string = string>({
               {triggerIcon}
             </span>
           )}
-          {displayDesc ? (
+          {showSelectedDescription && displayDesc ? (
             <span className={css.triggerPair}>
               <span className={css.triggerTitle}>{displayLabel}</span>
               <span className={css.triggerDesc}>{displayDesc}</span>

@@ -117,7 +117,7 @@ impl ChildProcessGuard {
         if forks_before.is_none() {
             state.events = None;
         }
-        let owned = match state.tree.observe() {
+        let owned = match state.tree.observe_descendants() {
             Err(PlatformError::Io(error))
                 if matches!(error.raw_os_error(), Some(EMFILE | ENFILE))
                     && state
@@ -125,7 +125,7 @@ impl ChildProcessGuard {
                         .as_mut()
                         .is_some_and(ProcessEvents::release_watches) =>
             {
-                state.tree.observe()?
+                state.tree.observe_descendants()?
             }
             result => result?,
         };
@@ -725,17 +725,25 @@ mod tests {
         command
             .args([
                 "-c",
-                r#"(setsid /bin/sh -c 'echo "$$"; exec /bin/sleep 30' & read -r release); exec /bin/sleep 30"#,
+                r#"(/bin/sleep 30 </dev/null >/dev/null & echo "$!")
+                   (setsid /bin/sh -c 'echo "$$"; exec /bin/sleep 30' & read -r release); exec /bin/sleep 30"#,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut child = spawn_supervised(&mut command).unwrap();
-        let mut line = String::new();
-        BufReader::new(child.take_stdout().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let leaf: u32 = line.trim().parse().unwrap();
+        let mut output = BufReader::new(child.take_stdout().unwrap());
+        let mut read_pid = || {
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            line.trim().parse::<u32>().unwrap()
+        };
+        let orphan = read_pid();
+        let leaf = read_pid();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The first subshell has exited before the second reports its leaf.
+            let orphan_snapshot = unix_process_snapshot(orphan).unwrap();
+            assert_eq!(orphan_snapshot.process_group_id, child.process_group_id());
+            assert_ne!(orphan_snapshot.parent_id, child.id());
             let before = unix_process_snapshot(leaf).unwrap();
             assert_eq!(
                 unix_process_snapshot(before.parent_id).unwrap().parent_id,
@@ -743,11 +751,20 @@ mod tests {
             );
             assert_ne!(before.process_group_id, child.process_group_id());
             child.retain_descendants().unwrap();
+            assert!(matches!(
+                child.force_terminate(),
+                Err(crate::PlatformError::Invalid(message)) if message.contains(&format!("unattributed PID {orphan}"))
+            ));
+            assert!(child.try_wait().unwrap().is_none());
+            assert!(unix_process_snapshot(orphan).is_ok());
+            crate::terminate_process_instance(&orphan_snapshot, true).unwrap();
             child.take_stdin().unwrap().write_all(b"release\n").unwrap();
 
             let deadline = Instant::now() + Duration::from_secs(5);
-            while unix_process_snapshot(leaf).unwrap().parent_id == before.parent_id {
-                assert!(Instant::now() < deadline, "intermediate did not exit");
+            while unix_process_snapshot(leaf).unwrap().parent_id == before.parent_id
+                || unix_process_snapshot(orphan).is_ok()
+            {
+                assert!(Instant::now() < deadline, "processes did not exit");
                 std::thread::sleep(Duration::from_millis(10));
             }
             child.force_terminate().unwrap();
@@ -755,10 +772,13 @@ mod tests {
             assert!(unix_process_snapshot(leaf).is_err());
         }));
         if result.is_err() {
-            if let Ok(snapshot) = unix_process_snapshot(leaf) {
-                let _ = crate::terminate_process_instance(&snapshot, true);
+            for pid in [leaf, orphan] {
+                if let Ok(snapshot) = unix_process_snapshot(pid) {
+                    let _ = crate::terminate_process_instance(&snapshot, true);
+                }
             }
             let _ = child.force_terminate();
+            let _ = child.child.kill();
             let _ = child.wait();
         }
         result.unwrap();

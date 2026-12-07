@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
@@ -61,13 +61,13 @@ beforeEach(async () => {
       writeFile(join(install, "current"), "0.7.1"),
       writeFile(
         join(install, "install.json"),
-        JSON.stringify({
+        `\uFEFF${JSON.stringify({
           schemaVersion: 2,
           product: "minimax-code",
           packageName: "@minimax-ai/code",
           layoutVersion: 2,
-          nodeExecutable: process.execPath,
-        }),
+          npmExecutable: join(dirname(process.execPath), "npm.cmd"),
+        })}`,
       ),
       writeFile(
         join(pkg, "package.json"),

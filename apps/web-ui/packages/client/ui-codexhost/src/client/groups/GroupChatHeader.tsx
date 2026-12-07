@@ -12,7 +12,6 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  resolveGroupMemoryMaxBytes,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
@@ -29,7 +28,6 @@ import {
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
-  IconSparkleRegular,
   IconTrashOutlineRegular,
   Menu,
   MenuItemButton,
@@ -40,7 +38,6 @@ import {
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupLeaderMode,
-  canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
@@ -53,7 +50,7 @@ import {
   type GroupMemberHandoffSubmitInput,
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
-import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
+import { GroupMemoryIcon } from "./GroupSharedMemoryView.tsx";
 import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
@@ -73,6 +70,8 @@ export interface GroupChatHeaderProps {
   readonly workspaceSidebarExpanded?: boolean | undefined;
   readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
+  readonly sharedMemoryActive?: boolean | undefined;
+  readonly onOpenSharedMemory?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -105,9 +104,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   workspaceSidebarExpanded = false,
   onToggleWorkspaceSidebar,
   onOpenWorkspaceFiles,
+  sharedMemoryActive = false,
+  onOpenSharedMemory,
   t,
 }: GroupChatHeaderProps): ReactNode {
-  const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
@@ -153,7 +153,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     getRoomLeaderError,
     getRoomLeaderError,
   );
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
 
   useEffect(() => {
@@ -161,7 +160,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     prevRoomIdRef.current = room.roomId;
     if (!roomChanged) return;
     setJumpHint(null);
-    setMemoryOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
   }, [room.roomId]);
@@ -177,7 +175,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   }, [groupStore, room.roomId, roomLeaderError]);
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
-  const sharedMemoryMaxBytesSupported = canConfigureGroupSharedMemoryMaxBytes(room);
   const leaderModeSupported = canConfigureGroupLeaderMode(room);
   const effectiveLeaderMemberId =
     pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
@@ -384,25 +381,24 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             t={t}
           />
 
-          {sharedMemorySupported && (
+          {sharedMemorySupported && onOpenSharedMemory !== undefined && (
             <Tooltip
               label={t("header.memoryTooltip", { version: String(room.memoryVersion) })}
               side="bottom"
             >
               <button
                 type="button"
-                className={clsx(
-                  css.headerActionBtn,
-                  room.memoryVersion > 0 && css.headerMemoryActiveBtn,
-                )}
+                className={clsx(css.headerActionBtn, sharedMemoryActive && css.headerMemoryOpenBtn)}
                 aria-label={t("header.memory")}
-                data-group-memory-btn
-                onClick={() => setMemoryOpen(true)}
+                aria-pressed={sharedMemoryActive}
+                data-group-memory-btn=""
+                data-group-memory-active={sharedMemoryActive ? "true" : undefined}
+                onClick={onOpenSharedMemory}
               >
-                <IconSparkleRegular size={13} />
+                <GroupMemoryIcon size={14} />
                 <span className={css.actionBtnLabel}>{t("header.memory")}</span>
                 {room.memoryVersion > 0 && (
-                  <span className={css.memoryVersionPill}>v{room.memoryVersion}</span>
+                  <span className={css.memoryVersionText}>v{room.memoryVersion}</span>
                 )}
               </button>
             </Tooltip>
@@ -802,20 +798,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           </div>
         )}
       </Modal>
-
-      {sharedMemorySupported && (
-        <GroupMemoryModal
-          open={memoryOpen}
-          roomId={room.roomId}
-          roomMemoryVersion={room.memoryVersion}
-          roomMemoryMaxBytes={effectiveMemoryMaxBytes}
-          canConfigureMaxBytes={sharedMemoryMaxBytesSupported}
-          groupStore={groupStore}
-          onClose={() => setMemoryOpen(false)}
-          onNotify={setJumpHint}
-          t={t}
-        />
-      )}
 
       {canHandoffMember && loadModelCatalog !== undefined && handoffMember !== null && (
         <GroupMemberHandoffModal

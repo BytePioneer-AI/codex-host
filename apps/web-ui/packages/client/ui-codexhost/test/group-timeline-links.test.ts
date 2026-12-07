@@ -23,11 +23,14 @@ import { GroupTimeline, resolveGroupFileImageUrl } from "../src/client/groups/Gr
 import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
+  openGroupMemorySidebar,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
   resolveGroupWorkspaceSessionId,
   waitForSidebarMounted,
 } from "../src/client/groups/open-file.ts";
+import { parseThreadIdFromMemoryLink } from "../src/client/groups/GroupSharedMemoryView.tsx";
+import { GROUP_MEMORY_TAB_KIND } from "../src/client/groups/register-group-memory-sidebar.tsx";
 import { GroupStore } from "../src/client/groups/store.ts";
 
 function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
@@ -1528,5 +1531,61 @@ describe("openGroupWorkspaceFile", () => {
         { threadId: sessionId },
       ),
     ).rejects.toBeInstanceOf(GroupSidebarUnavailableError);
+  });
+
+  it("opens shared memory as a native right-sidebar tab and falls back cleanly when unavailable", async () => {
+    const room = makeRoom({ roomId: "room-mem", defaultCwd: "/workspace/default" });
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const ready = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    let tabs: Array<{ id: string; kind: string; contentId: string; title: string }> = [
+      { id: "tab-guide", kind: "guide", contentId: "sidebar://guide", title: "Start" },
+    ];
+    const deps = {
+      getActiveRoom: () => room,
+      getSessionCwd: () => "/workspace/default",
+      selectGroupSidebarSession: vi.fn(),
+      getSidebarRight: () => ({
+        mounted,
+        ready,
+        openTabIn,
+        openResourceIn: vi.fn(),
+        tabsIn: () => tabs as never,
+      }),
+      isNavigationCancelled: () => false,
+    };
+
+    // Replaces a sole guide tab on first open.
+    await expect(openGroupMemorySidebar(deps, "room-mem")).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, GROUP_MEMORY_TAB_KIND, {
+      params: { roomId: "room-mem" },
+      replaceTab: "tab-guide",
+    });
+
+    // Preserves existing content tabs when opening alongside Files/Browser.
+    tabs = [{ id: "tab-files", kind: "files", contentId: "sidebar://files", title: "Files" }];
+    openTabIn.mockClear();
+    await expect(openGroupMemorySidebar(deps, "room-mem")).resolves.toBe(true);
+    expect(openTabIn).toHaveBeenCalledWith(sessionId, GROUP_MEMORY_TAB_KIND, {
+      params: { roomId: "room-mem" },
+    });
+
+    // Returns false when sidebarRight is absent (Codex Desktop fallback) or room has no members.
+    await expect(
+      openGroupMemorySidebar({ ...deps, getSidebarRight: () => undefined }, "room-mem"),
+    ).resolves.toBe(false);
+    await expect(
+      openGroupMemorySidebar(
+        { ...deps, getActiveRoom: () => makeRoom({ roomId: "room-empty", members: [] }) },
+        "room-empty",
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("parses codex://threads and thread:// links for shared memory jump-to-thread", () => {
+    expect(parseThreadIdFromMemoryLink("codex://threads/thr_abc123?foo=1")).toBe("thr_abc123");
+    expect(parseThreadIdFromMemoryLink("thread://session-42#top")).toBe("session-42");
+    expect(parseThreadIdFromMemoryLink("https://example.com/docs")).toBeUndefined();
+    expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
   });
 });

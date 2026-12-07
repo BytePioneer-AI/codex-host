@@ -838,7 +838,7 @@
   min-height: 20px;
   margin: -2px -2px -2px 0;
   padding: 2px 2px 2px 0;
-  overflow: hidden;
+  overflow: visible;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 17px;
@@ -899,9 +899,57 @@
   }
 }
 
+@keyframes likeFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 3px) scale(0.9);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -12px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -17px) scale(0.96);
+  }
+}
+
 .metaLikeSegment {
   flex: none;
   overflow: visible;
+}
+
+.likeAnchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.likeFloatBadge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 1px);
+  z-index: 6;
+  pointer-events: none;
+  user-select: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #d43f5e;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: likeFloatUp 920ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+:global(body[data-ds-dark-theme]) .likeFloatBadge {
+  color: #f4728c;
 }
 
 .metaLikeStatic {
@@ -1707,6 +1755,7 @@
   }
 
   .likeHeartPop,
+  .likeFloatBadge,
   .skeletonBar,
   .skeletonIcon,
   .skeletonBtn {

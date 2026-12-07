@@ -29,6 +29,13 @@
   gap: 12px;
 }
 
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+
 .hero {
   display: flex;
   align-items: flex-start;
@@ -260,6 +267,25 @@
   }
 }
 
+@keyframes detailLikeFloat {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -3px) scale(0.92);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, 1px) scale(1);
+  }
+  64% {
+    opacity: 0.96;
+    transform: translate(-50%, 4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.98);
+  }
+}
+
 .metaLikesStatic {
   display: inline-flex;
   align-items: center;
@@ -269,33 +295,39 @@
   font-variant-numeric: tabular-nums;
 }
 
+.likeWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
 .likeButton {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-base);
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   cursor: pointer;
   transition:
     transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 140ms ease,
-    border-color 140ms ease,
     color 140ms ease;
 }
 
 .likeButton:hover:not([aria-disabled="true"]) {
   background: var(--dsw-alias-interactive-bg-hover);
-  border-color: var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
   color: var(--dsw-alias-label-primary);
 }
 
@@ -304,25 +336,15 @@
 }
 
 .likeButton:active:not([aria-disabled="true"]) {
-  transform: scale(0.95);
+  transform: scale(0.94);
 }
 
 .likeButtonActive {
-  background: var(--dsw-alias-bg-base);
-  border-color: var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-primary);
 }
 
 .likeButtonActive .likeHeart {
   color: #d43f5e;
-}
-
-:global(body[data-ds-dark-theme]) .likeButton {
-  background: var(--dsw-alias-bg-layer-3);
-}
-
-:global(body[data-ds-dark-theme]) .likeButton:hover:not([aria-disabled="true"]) {
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 :global(body[data-ds-dark-theme]) .likeButton:hover:not([aria-disabled="true"]) .likeHeart,
@@ -356,22 +378,35 @@
   line-height: 1;
 }
 
-.likeDivider {
-  width: 1px;
-  height: 11px;
-  flex: none;
-  background: var(--dsw-alias-border-l2);
+.likeFloat {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #d43f5e;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  animation: detailLikeFloat 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-.likeRatio {
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--dsw-alias-label-tertiary);
+:global(body[data-ds-dark-theme]) .likeFloat {
+  color: #f4728c;
 }
 
 @media (pointer: coarse) {
-  .likeButton {
-    min-height: 36px;
+  .likeButton::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
   }
 }
 
@@ -381,8 +416,13 @@
     transition: none;
   }
 
-  .likeHeartPop {
+  .likeHeartPop,
+  .likeFloat {
     animation: none;
+  }
+
+  .likeFloat {
+    transform: translate(-50%, 2px);
   }
 }
 

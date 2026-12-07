@@ -285,6 +285,11 @@ export function WebExtensionDetailModal({
   const [asyncScreenshots, setAsyncScreenshots] = useState<Readonly<Record<string, string>>>({});
   const [activeTab, setActiveTab] = useState<DetailViewTab>("overview");
   const [likePopSeq, setLikePopSeq] = useState(0);
+  const [likeFloat, setLikeFloat] = useState<{
+    readonly seq: number;
+    readonly label: string;
+  } | null>(null);
+  const likeSeqRef = useRef(0);
   const prevLikeTargetRef = useRef<{ readonly key: string; readonly myLikes: number }>({
     key: "",
     myLikes: 0,
@@ -309,6 +314,7 @@ export function WebExtensionDetailModal({
     setActiveScreenshot(null);
     setActiveTab("overview");
     setLikePopSeq(0);
+    setLikeFloat(null);
     prevLikeTargetRef.current = { key: targetSignature, myLikes };
   }, [targetSignature, open]);
 
@@ -317,10 +323,26 @@ export function WebExtensionDetailModal({
       prevLikeTargetRef.current.key === targetSignature &&
       myLikes > prevLikeTargetRef.current.myLikes
     ) {
-      setLikePopSeq((seq) => seq + 1);
+      const nextSeq = likeSeqRef.current + 1;
+      likeSeqRef.current = nextSeq;
+      setLikePopSeq(nextSeq);
+      setLikeFloat({
+        seq: nextSeq,
+        label: `${myLikes}/${EXTENSION_LIKES_MAX_PER_EXTENSION}`,
+      });
     }
     prevLikeTargetRef.current = { key: targetSignature, myLikes };
   }, [targetSignature, myLikes]);
+
+  useEffect(() => {
+    if (likeFloat === null) return;
+    const timer = window.setTimeout(() => {
+      setLikeFloat((current) => (current?.seq === likeFloat.seq ? null : current));
+    }, 920);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [likeFloat]);
 
   useEffect(() => {
     setFallbackScreenshots(new Set());
@@ -659,15 +681,60 @@ export function WebExtensionDetailModal({
               </div>
             </div>
 
-            <button
-              type="button"
-              className={css.closeButton}
-              aria-label={t("extensions.close")}
-              title={t("extensions.close")}
-              onClick={onClose}
-            >
-              <IconCloseOutlineRegular size={15} />
-            </button>
+            <div className={css.headerActions}>
+              {showDetailLike && catalogEntry && onLike && (
+                <span className={css.likeWrap}>
+                  <button
+                    type="button"
+                    className={`${css.likeButton} ${detailLiked ? css.likeButtonActive : ""} ${detailLikeMaxed ? css.likeButtonMaxed : ""}`}
+                    aria-label={t("extensions.likeAria", {
+                      name: displayName,
+                      myLikes: String(myLikes),
+                      maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+                    })}
+                    aria-disabled={detailLikeMaxed ? "true" : undefined}
+                    title={detailLikeTooltip}
+                    data-detail-like-button={catalogEntry.id}
+                    data-liked={detailLiked ? "true" : undefined}
+                    data-like-maxed={detailLikeMaxed ? "true" : undefined}
+                    data-my-likes={String(myLikes)}
+                    onClick={() => {
+                      if (!detailLikeMaxed) onLike(catalogEntry.id);
+                    }}
+                  >
+                    <span
+                      key={likePopSeq}
+                      className={
+                        likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart
+                      }
+                    >
+                      <ExtensionHeartIcon filled={detailLiked} size={14} />
+                    </span>
+                    <span className={css.likeCount}>{formattedLikes}</span>
+                  </button>
+                  {likeFloat !== null && (
+                    <span
+                      key={likeFloat.seq}
+                      className={css.likeFloat}
+                      aria-hidden="true"
+                      data-detail-like-float={catalogEntry.id}
+                    >
+                      {likeFloat.label}
+                    </span>
+                  )}
+                </span>
+              )}
+
+              <button
+                type="button"
+                className={css.closeButton}
+                aria-label={t("extensions.close")}
+                title={t("extensions.close")}
+                onClick={onClose}
+              >
+                <IconCloseOutlineRegular size={15} />
+              </button>
+            </div>
           </div>
 
           <div className={css.actionBar}>
@@ -742,45 +809,6 @@ export function WebExtensionDetailModal({
                     onChange={(next) => onToggle(item, next)}
                   />
                 </>
-              )}
-
-              {showDetailLike && catalogEntry && onLike && (
-                <button
-                  type="button"
-                  className={`${css.likeButton} ${detailLiked ? css.likeButtonActive : ""} ${detailLikeMaxed ? css.likeButtonMaxed : ""}`}
-                  aria-label={t("extensions.likeAria", {
-                    name: displayName,
-                    myLikes: String(myLikes),
-                    maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
-                  })}
-                  aria-disabled={detailLikeMaxed ? "true" : undefined}
-                  title={detailLikeTooltip}
-                  data-detail-like-button={catalogEntry.id}
-                  data-liked={detailLiked ? "true" : undefined}
-                  data-like-maxed={detailLikeMaxed ? "true" : undefined}
-                  data-my-likes={String(myLikes)}
-                  onClick={() => {
-                    if (!detailLikeMaxed) onLike(catalogEntry.id);
-                  }}
-                >
-                  <span
-                    key={likePopSeq}
-                    className={
-                      likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart
-                    }
-                  >
-                    <ExtensionHeartIcon filled={detailLiked} size={13} />
-                  </span>
-                  <span className={css.likeCount}>{formattedLikes}</span>
-                  {detailLiked && (
-                    <>
-                      <span className={css.likeDivider} aria-hidden="true" />
-                      <span className={css.likeRatio}>
-                        {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
-                      </span>
-                    </>
-                  )}
-                </button>
               )}
 
               {!isInstalled && catalogEntry && catalogEntry.trustTier === "community" && (

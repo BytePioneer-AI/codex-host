@@ -317,13 +317,21 @@ export function WebExtensionCard({
   const liked = myLikes > 0;
   const maxed = myLikes >= EXTENSION_LIKES_MAX_PER_EXTENSION;
   const [likePopSeq, setLikePopSeq] = useState(0);
+  const [likeFloatVisible, setLikeFloatVisible] = useState(false);
   const prevMyLikesRef = useRef(myLikes);
   useEffect(() => {
     if (myLikes > prevMyLikesRef.current) {
       setLikePopSeq((seq) => seq + 1);
+      setLikeFloatVisible(true);
     }
     prevMyLikesRef.current = myLikes;
   }, [myLikes]);
+
+  useEffect(() => {
+    if (!likeFloatVisible) return;
+    const timer = window.setTimeout(() => setLikeFloatVisible(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [likeFloatVisible, likePopSeq]);
 
   const metaParts: string[] = [];
   if (primaryCategory) metaParts.push(primaryCategory);
@@ -426,39 +434,51 @@ export function WebExtensionCard({
   const likeNode = showLikePill ? (
     onLike ? (
       <span className={`${css.metaSegment} ${css.metaLikeSegment}`}>
-        <button
-          type="button"
-          className={`${css.likeInlineBtn} ${liked ? css.likeInlineBtnActive : ""} ${maxed ? css.likeInlineBtnMaxed : ""}`}
-          aria-label={t("extensions.likeAria", {
-            name: displayName,
-            myLikes: String(myLikes),
-            maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
-          })}
-          aria-disabled={maxed ? "true" : undefined}
-          title={likeTooltip}
-          data-extension-like-button={extensionId}
-          data-liked={liked ? "true" : undefined}
-          data-like-maxed={maxed ? "true" : undefined}
-          data-my-likes={String(myLikes)}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (!maxed) onLike();
-          }}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            if (maxed && (event.key === "Enter" || event.key === " ")) {
-              event.preventDefault();
-            }
-          }}
-        >
-          <span
-            key={likePopSeq}
-            className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
+        <span className={css.likeAnchor}>
+          <button
+            type="button"
+            className={`${css.likeInlineBtn} ${liked ? css.likeInlineBtnActive : ""} ${maxed ? css.likeInlineBtnMaxed : ""}`}
+            aria-label={t("extensions.likeAria", {
+              name: displayName,
+              myLikes: String(myLikes),
+              maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+            })}
+            aria-disabled={maxed ? "true" : undefined}
+            title={likeTooltip}
+            data-extension-like-button={extensionId}
+            data-liked={liked ? "true" : undefined}
+            data-like-maxed={maxed ? "true" : undefined}
+            data-my-likes={String(myLikes)}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!maxed) onLike();
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (maxed && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+              }
+            }}
           >
-            <ExtensionHeartIcon filled={liked} size={11.5} />
-          </span>
-          <span className={css.likeCount}>{formattedLikes}</span>
-        </button>
+            <span
+              key={likePopSeq}
+              className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
+            >
+              <ExtensionHeartIcon filled={liked} size={11.5} />
+            </span>
+            <span className={css.likeCount}>{formattedLikes}</span>
+          </button>
+          {likeFloatVisible && myLikes > 0 && (
+            <span
+              key={likePopSeq}
+              className={css.likeFloatBadge}
+              aria-hidden="true"
+              data-extension-like-float={extensionId}
+            >
+              {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
+            </span>
+          )}
+        </span>
       </span>
     ) : (
       <span

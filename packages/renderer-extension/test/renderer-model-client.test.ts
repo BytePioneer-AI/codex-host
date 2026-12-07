@@ -1289,6 +1289,7 @@ describe("Renderer fixed Model request client", () => {
     const sendRequest = vi
       .fn()
       .mockResolvedValueOnce({ rooms: [] })
+      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } })
       .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
     let capturedHandler: ((notification: unknown) => void) | undefined;
     const addNotificationCallback = vi.fn(
@@ -1305,6 +1306,11 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.sendDesktopSurfaceRequest?.("codexhost/groups/list", {})).resolves.toEqual({
       rooms: [],
     });
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/thread/tree/read", {}),
+    ).resolves.toEqual({
+      parents: { "t-2": "t-1" },
+    });
     await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
       /Unsupported Desktop surface method/u,
     );
@@ -1314,6 +1320,7 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       ["codexhost/groups/list", {}],
+      ["codexhost/thread/tree/read", {}],
       ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
     ]);
 

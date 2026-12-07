@@ -378,6 +378,7 @@ test("inspects 0.7.10 through ACP and projects advertised configuration", async 
       modes: [
         { id: "default", label: "Ask" },
         { id: "auto", label: "Auto" },
+        { id: "bypassPermissions", label: "Full access" },
       ],
     },
     capabilities: {
@@ -388,6 +389,41 @@ test("inspects 0.7.10 through ACP and projects advertised configuration", async 
   expect(await adapter.inspect({ cwd })).toMatchObject({
     status: "unavailable",
     error: { code: "unavailable", message: expect.stringContaining("no ready Model") },
+  });
+});
+
+test("opens unattended Sessions in native full-access mode", async () => {
+  const session = value(
+    await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
+  );
+  expect(session.initialState.effectivePermissionModeId).toBe("bypassPermissions");
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  expect((await completed(outputs)).outcome.status).toBe("succeeded");
+  await session.close();
+});
+
+test("rejects an explicit non-full-access mode for unattended Sessions", async () => {
+  expect(
+    await adapter.open({
+      kind: "create",
+      cwd,
+      executionPolicy: "unattended-full-access",
+      permissionModeId: "auto",
+    }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "invalidRequest", message: expect.stringContaining("bypassPermissions") },
+  });
+});
+
+test("refuses unattended Sessions when the native CLI does not advertise full access", async () => {
+  await writeFile(join(cwd, "no-bypass"), "");
+  expect(
+    await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
+  ).toMatchObject({
+    ok: false,
+    error: { code: "unsupported", message: expect.stringContaining("does not advertise") },
   });
 });
 

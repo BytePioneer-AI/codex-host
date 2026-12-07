@@ -8,6 +8,7 @@ import {
 } from "@codexhost/harness-adapter";
 
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
+export const BYPASS_PERMISSIONS = "bypassPermissions";
 const SEMVER_VERSION =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 

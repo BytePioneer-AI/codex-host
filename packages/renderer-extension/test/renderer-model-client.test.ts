@@ -638,6 +638,7 @@ describe("Renderer fixed Model request client", () => {
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
       "subscribeHarnessDisplaySettings",
+      "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
       "subscribeSkillsChanged",
@@ -1187,6 +1188,30 @@ describe("Renderer fixed Model request client", () => {
       "Invalid params",
     );
     expect(sendRequest).toHaveBeenCalledOnce();
+  });
+
+  it("drops awaitHistoryCapabilities only when a Host rejects it as invalid params", async () => {
+    const threadId = hostThreadIdSchema.parse("thread-1");
+    const invalid = Object.assign(new Error("Invalid params"), { code: -32602 });
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(invalid)
+      .mockResolvedValueOnce({ owner: "codex", locked: true })
+      .mockRejectedValueOnce(new Error("Host connection lost"));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Model client was not created");
+
+    await expect(
+      client.inspectThread({ threadId, awaitHistoryCapabilities: true }),
+    ).resolves.toEqual({ owner: "codex", locked: true });
+    await expect(
+      client.inspectThread({ threadId, awaitHistoryCapabilities: true }),
+    ).rejects.toThrow("Host connection lost");
+    expect(sendRequest.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId, awaitHistoryCapabilities: true },
+      { threadId },
+      { threadId, awaitHistoryCapabilities: true },
+    ]);
   });
 
   it("validates and sends Thread handoff requests through THREAD_HANDOFF_METHOD", async () => {

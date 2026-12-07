@@ -38,6 +38,7 @@ export {
   updateHostExtensionConfiguration,
   rollbackHostExtension,
   uninstallHostExtension,
+  HostExtensionDiscoveryCache,
   HostExtensionInstallConflict,
   HostExtensionRevisionConflict,
   type HostExtensionActivePointer,

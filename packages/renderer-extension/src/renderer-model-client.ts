@@ -55,6 +55,8 @@ import {
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -306,6 +308,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
+  /** Background availability revalidation changed this Harness's cached inspection. */
+  subscribeHarnessInspectionChanged?(listener: (harnessId: string) => void): () => void;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -710,6 +714,18 @@ export function createRendererModelClient(
         ) ?? (() => {})
       );
     },
+    subscribeHarnessInspectionChanged(listener: (harnessId: string) => void) {
+      return (
+        notificationTarget(source)?.addNotificationCallback?.(
+          HARNESS_INSPECTION_CHANGED_METHOD,
+          (value) => {
+            if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
+            const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
+            if (parsed.success) listener(parsed.data.harnessId);
+          },
+        ) ?? (() => {})
+      );
+    },
     async getHarnessDisplaySettings() {
       return harnessDisplaySettingsSchema.parse(
         await manager.sendRequest(HARNESS_DISPLAY_GET_METHOD, {}),
@@ -791,7 +807,12 @@ export function createRendererModelClient(
       const params = threadInspectionParamsSchema.parse(input);
       let result: unknown;
       try {
-        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params);
+        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params).catch((error) => {
+          // Hosts that predate the flag reject it and always await the capabilities.
+          if (!params.awaitHistoryCapabilities || !isInvalidParams(error)) throw error;
+          const { awaitHistoryCapabilities: _, ...base } = params;
+          return manager.sendRequest(THREAD_INSPECT_METHOD, base);
+        });
       } catch (error) {
         if (!(error instanceof RendererMethodUnavailableError)) throw error;
 

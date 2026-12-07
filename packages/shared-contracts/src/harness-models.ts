@@ -384,6 +384,12 @@ export const harnessInspectParamsSchema = z
 
 export type HarnessInspectParams = z.infer<typeof harnessInspectParamsSchema>;
 
+/** Host notification: an availability probe changed or dropped a Harness's cached answer. */
+export const HARNESS_INSPECTION_CHANGED_METHOD = "codexhost/harness/inspection/changed";
+export const harnessInspectionChangedParamsSchema = z
+  .object({ harnessId: harnessIdSchema })
+  .strict();
+
 export const harnessWebUiOpenParamsSchema = z
   .object({
     harnessId: harnessIdSchema,
@@ -418,6 +424,8 @@ export const threadInspectionParamsSchema = z
   .object({
     threadId: hostThreadIdSchema,
     includeReferenceCapability: z.boolean().optional(),
+    /** An explicit history action waits for the Harness's authoritative capabilities. */
+    awaitHistoryCapabilities: z.boolean().optional(),
   })
   .strict();
 

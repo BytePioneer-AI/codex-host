@@ -234,6 +234,7 @@ export class CdpClient {
   #nextId = 1;
   #pending = new Map<number, PendingCommand>();
   #listeners = new Map<string, Set<CdpEventListener>>();
+  #closeListeners = new Set<() => void>();
 
   private constructor(socket: CdpSocket, commandTimeoutMs?: number) {
     this.#socket = socket;
@@ -275,6 +276,25 @@ export class CdpClient {
       socket.addEventListener("error", onError);
     });
     return new CdpClient(socket, options.commandTimeoutMs);
+  }
+
+  get isClosed(): boolean {
+    return this.#closed;
+  }
+
+  onClose(listener: () => void): () => void {
+    if (this.#closed) {
+      try {
+        listener();
+      } catch {
+        // Close observers must not break callers after disconnect.
+      }
+      return () => {};
+    }
+    this.#closeListeners.add(listener);
+    return () => {
+      this.#closeListeners.delete(listener);
+    };
   }
 
   command(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
@@ -378,6 +398,15 @@ export class CdpClient {
     this.#closed = true;
     this.#fail(error);
     this.#listeners.clear();
+    const closeListeners = [...this.#closeListeners];
+    this.#closeListeners.clear();
+    for (const listener of closeListeners) {
+      try {
+        listener();
+      } catch {
+        // Close observers must not prevent socket cleanup or other observers.
+      }
+    }
     this.#socket.close();
   }
 

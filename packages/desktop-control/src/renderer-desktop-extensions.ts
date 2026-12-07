@@ -45,16 +45,18 @@ interface Target {
   enabled: boolean;
   cleanupPending?: boolean;
   surfacesCleanupPending?: boolean;
+  reconciledOnce?: boolean;
+  publishedOnce?: boolean;
+  lastPublishedPayload?: string;
   extensions: Record<string, DesktopExtensionStatus>;
   surfaces: Record<string, DesktopExtensionStatus>;
-  /** Built injection scripts by extension id; reused while the render hash is unchanged. */
   desktopApplications: Map<string, Application>;
   surfaceApplications: Map<string, Application>;
 }
 
 const HOST = "window.__codexhostDesktopExtensionsV1";
 const STATUS = `({extensions: ${HOST}?.status() ?? null, surfaces: ${HOST}?.modules?.status() ?? null})`;
-const RESCAN_MS = 30_000;
+const RESCAN_MS = 60_000;
 const POLL_MS = 5_000;
 const DEBOUNCE_MS = 150;
 
@@ -194,7 +196,14 @@ export class RendererDesktopExtensions {
 
   ensureInstalled(): void {
     const now = Date.now();
-    if (now - this.#lastEnsure < POLL_MS) return;
+    const interval =
+      this.#watchingRoot &&
+      this.#target?.reconciledOnce &&
+      !this.#target.cleanupPending &&
+      !this.#target.surfacesCleanupPending
+        ? RESCAN_MS
+        : POLL_MS;
+    if (now - this.#lastEnsure < interval) return;
     this.#lastEnsure = now;
     this.hint();
   }
@@ -471,6 +480,7 @@ export class RendererDesktopExtensions {
     }
     target.surfaces = surfaceStatuses;
     await this.#publish(target);
+    if (this.#target === target && !this.#closed) target.reconciledOnce = true;
   }
 
   #pollStatus(): void {
@@ -529,18 +539,29 @@ export class RendererDesktopExtensions {
 
   async #publish(target: Target): Promise<void> {
     if (this.#target !== target || this.#closed) return;
-    const doc = {
+    const payload = {
       controllerPid: process.pid,
       targetId: target.id,
-      updatedAt: new Date().toISOString(),
       extensions: target.extensions,
       ...(Object.keys(target.surfaces).length ? { surfaces: target.surfaces } : {}),
     };
+    const payloadKey = JSON.stringify(payload);
+    if (target.publishedOnce && target.lastPublishedPayload === payloadKey) return;
+    const doc = {
+      controllerPid: payload.controllerPid,
+      targetId: payload.targetId,
+      updatedAt: new Date().toISOString(),
+      extensions: payload.extensions,
+      ...(payload.surfaces ? { surfaces: payload.surfaces } : {}),
+    };
+    target.publishedOnce = false;
     await mkdir(path.dirname(this.#statusPath), { recursive: true, mode: 0o700 });
     const temporary = `${this.#statusPath}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify(doc), { mode: 0o600, flag: "wx" });
       await rename(temporary, this.#statusPath);
+      target.publishedOnce = true;
+      target.lastPublishedPayload = payloadKey;
     } finally {
       await rm(temporary, { force: true });
     }

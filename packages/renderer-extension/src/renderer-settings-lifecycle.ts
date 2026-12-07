@@ -42,6 +42,10 @@ const UPDATE_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000] as const;
 const UPDATE_PERIODIC_REFRESH_MS = 15 * 60_000;
 const PLUGIN_PAGES_SYNC_INTERVAL_MS = 5_000;
 
+type SubscribableDesktopExtensionsClient = RendererDesktopExtensionsClient & {
+  subscribeHostExtensionsChanged?: (listener: () => void) => (() => void) | undefined;
+};
+
 export interface RendererSettingsLifecycleOptions {
   harnessSchedules?: HarnessSchedulesPageOptions;
   getUpdateClient?(): RendererUpdateClient | null;
@@ -92,15 +96,59 @@ export function installRendererSettingsLifecycle(
   let pluginPagesSyncTimer: number | null = null;
   let pluginPagesSyncGeneration = 0;
   let pluginPagesSyncInFlight = false;
+  let pluginPagesSyncPending = false;
+  let pluginPagesSubscribedClient: RendererDesktopExtensionsClient | null = null;
+  let pluginPagesExtensionsUnsubscribe: (() => void) | null = null;
   let openGeneration = 0;
   let disposed = false;
 
   const clearPluginPagesSync = (): void => {
     pluginPagesSyncGeneration += 1;
     pluginPagesSyncInFlight = false;
+    pluginPagesSyncPending = false;
+    pluginPagesExtensionsUnsubscribe?.();
+    pluginPagesExtensionsUnsubscribe = null;
+    pluginPagesSubscribedClient = null;
     if (pluginPagesSyncTimer === null) return;
     ownerWindow.clearTimeout(pluginPagesSyncTimer);
     pluginPagesSyncTimer = null;
+  };
+
+  const ensurePluginPagesSubscription = (
+    targetPluginPages: RendererSettingsPluginPagesSource,
+    generation: number,
+    client: RendererDesktopExtensionsClient | null | undefined,
+  ): void => {
+    const nextClient = client ?? null;
+    if (nextClient === pluginPagesSubscribedClient) return;
+    pluginPagesExtensionsUnsubscribe?.();
+    pluginPagesExtensionsUnsubscribe = null;
+    pluginPagesSubscribedClient = nextClient;
+    const subscribe = (nextClient as SubscribableDesktopExtensionsClient | null)
+      ?.subscribeHostExtensionsChanged;
+    if (typeof subscribe !== "function") return;
+    const unsubscribe = subscribe.call(nextClient, () => {
+      if (
+        disposed ||
+        !settingsOpen ||
+        generation !== pluginPagesSyncGeneration ||
+        pluginPages !== targetPluginPages
+      ) {
+        return;
+      }
+      if (pluginPagesSyncInFlight) {
+        pluginPagesSyncPending = true;
+        return;
+      }
+      if (pluginPagesSyncTimer !== null) {
+        ownerWindow.clearTimeout(pluginPagesSyncTimer);
+        pluginPagesSyncTimer = null;
+      }
+      syncPluginPages(targetPluginPages, generation);
+    });
+    if (typeof unsubscribe === "function") {
+      pluginPagesExtensionsUnsubscribe = unsubscribe;
+    }
   };
 
   const scheduleNextPluginPagesSync = (
@@ -135,11 +183,12 @@ export function installRendererSettingsLifecycle(
     ) {
       return;
     }
+    const client = options.getDesktopExtensionsClient?.();
+    ensurePluginPagesSubscription(targetPluginPages, generation, client);
     if (ownerWindow.document?.visibilityState === "hidden") {
       scheduleNextPluginPagesSync(targetPluginPages, generation);
       return;
     }
-    const client = options.getDesktopExtensionsClient?.();
     if (!client?.listHostExtensions) return;
     pluginPagesSyncInFlight = true;
     let stopPolling = false;
@@ -160,9 +209,14 @@ export function installRendererSettingsLifecycle(
       .finally(() => {
         if (generation !== pluginPagesSyncGeneration) return;
         pluginPagesSyncInFlight = false;
-        if (!stopPolling) {
-          scheduleNextPluginPagesSync(targetPluginPages, generation);
+        const rerun = pluginPagesSyncPending;
+        pluginPagesSyncPending = false;
+        if (stopPolling) return;
+        if (rerun) {
+          syncPluginPages(targetPluginPages, generation);
+          return;
         }
+        scheduleNextPluginPagesSync(targetPluginPages, generation);
       });
   };
 

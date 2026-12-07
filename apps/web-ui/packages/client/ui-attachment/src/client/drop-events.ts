@@ -1,15 +1,11 @@
-/** Document drag-and-drop listeners owned by one mounted attachment view. */
+/** Document drag-and-drop routing shared by all mounted attachment views. */
 import type {
   ComposerAttachmentsProps,
   DroppedDirectories,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { modalSelector } from "@deepseek-ai/dsh-client-ui-primitives";
 
-/**
- * Members of a drop that are directories, with their entries. The `File` a
- * directory drop yields is indistinguishable from an empty file, so the entry
- * API is the only source of that fact; browsers without it report no
- * directories.
- */
+/** Directory entries must be read synchronously while the drop payload is available. */
 function droppedDirectories(
   dataTransfer: DataTransfer,
   files: readonly File[],
@@ -27,95 +23,305 @@ function droppedDirectories(
   return directories;
 }
 
-/**
- * Install one attachment view's file-drop listeners.
- * @param canAcceptDrop - whether this view accepts the dropped files.
- * @param onAddFiles - attachment intake callback.
- * @param dragDepth - the view's retained nested-drag counter.
- * @param setDragActive - publish whether a file drag is active.
- * @returns cleanup for exactly these listeners.
- */
-export function installDocumentDropEvents(
-  canAcceptDrop: ComposerAttachmentsProps["canAcceptDrop"],
-  onAddFiles: ComposerAttachmentsProps["onAddFiles"],
-  dragDepth: { current: number },
-  setDragActive: (active: boolean) => void,
-): () => void {
-  // A drag the page started from its own draggable="true" element (sidebar rows,
-  // Thread rows) is never a file drop. WebKit on macOS can replay an earlier
-  // image drag's file data into every later element drag of the same view, so
-  // `types` alone would show these drags as files. A source that left the
-  // document can no longer receive dragend, so it stops counting.
-  let elementDragSource: Element | null = null;
-  const fileTransfer = (event: globalThis.DragEvent): DataTransfer | null => {
+interface DropTarget {
+  readonly root: HTMLElement;
+  readonly canAcceptDrop: ComposerAttachmentsProps["canAcceptDrop"];
+  readonly onAddFiles: ComposerAttachmentsProps["onAddFiles"];
+  readonly dragDepth: { current: number };
+  readonly setDragActive: (active: boolean) => void;
+}
+
+interface DropRegistry {
+  readonly document: Document;
+  readonly targets: Set<DropTarget>;
+  elementDragSource: Element | null;
+  active: DropTarget | undefined;
+  uninstall?: () => void;
+}
+
+const registries = new WeakMap<Document, DropRegistry>();
+const GROUP_CHAT_SURFACE = "[data-group-chat-page]";
+const EMBEDDED_CONTENT = '[data-conversation-variant="embedded"]';
+
+function isElementHidden(element: Element): boolean {
+  if (element.closest("[inert], [hidden]") !== null) return true;
+  const view = element.ownerDocument.defaultView;
+  if (view === null) return false;
+  for (let current: Element | null = element; current !== null; current = current.parentElement) {
+    const style = view.getComputedStyle(current);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    )
+      return true;
+  }
+  return false;
+}
+
+function eventElement(event: DragEvent): Element | null {
+  const first = event.composedPath()[0];
+  if (first instanceof Element) return first;
+  if (first instanceof Node) return first.parentElement;
+  if (event.target instanceof Element) return event.target;
+  return event.target instanceof Node ? event.target.parentElement : null;
+}
+
+function pointPane(document: Document, event: DragEvent): Element | null {
+  if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
+  for (const pane of document.querySelectorAll<HTMLElement>("[data-split-pane-id]")) {
+    if (isElementHidden(pane)) continue;
+    const rect = pane.getBoundingClientRect();
+    if (
+      event.clientX >= rect.left &&
+      event.clientX <= rect.right &&
+      event.clientY >= rect.top &&
+      event.clientY <= rect.bottom
+    )
+      return pane;
+  }
+  return null;
+}
+
+function foregroundModal(document: Document): Element | undefined {
+  return [...document.querySelectorAll(modalSelector)]
+    .filter((element) => !isElementHidden(element))
+    .at(-1);
+}
+
+function isRoutableTarget(target: DropTarget, foreground: Element | undefined): boolean {
+  return (
+    target.root.isConnected &&
+    !isElementHidden(target.root) &&
+    target.root.closest("[data-content-phase='settling'], [data-phase='settling']") === null &&
+    (foreground === undefined || foreground.contains(target.root))
+  );
+}
+
+function targetAt(
+  registry: DropRegistry,
+  event: DragEvent,
+  origin: Element | null = eventElement(event),
+): DropTarget | undefined {
+  const foreground = foregroundModal(registry.document);
+  const group = origin?.closest(GROUP_CHAT_SURFACE) ?? null;
+  const candidates = [...registry.targets].filter(
+    (target) =>
+      isRoutableTarget(target, foreground) && target.root.closest(GROUP_CHAT_SURFACE) === group,
+  );
+  if (candidates.length === 0) return undefined;
+  if (origin !== null && isElementHidden(origin)) return undefined;
+  if (foreground !== undefined && (origin === null || !foreground.contains(origin)))
+    return undefined;
+
+  const containing = candidates.filter((target) => origin !== null && target.root.contains(origin));
+  if (containing.length > 0)
+    return containing.find(
+      (target) =>
+        !containing.some((other) => other.root !== target.root && target.root.contains(other.root)),
+    );
+
+  const content = origin?.closest("[data-conversation-content]");
+  if (content !== null && content !== undefined) {
+    return candidates.find(
+      (target) => target.root.closest("[data-conversation-content]") === content,
+    );
+  }
+  const pane =
+    origin?.closest("[data-split-pane-id]") ??
+    (origin === null ||
+    origin === registry.document.body ||
+    origin === registry.document.documentElement
+      ? pointPane(registry.document, event)
+      : null);
+  if (pane !== null && pane !== undefined) {
+    return candidates.find(
+      (target) =>
+        target.root.closest("[data-split-pane-id]") === pane &&
+        target.root.closest(EMBEDDED_CONTENT) === null &&
+        target.root
+          .closest("[data-conversation-content]")
+          ?.parentElement?.closest("[data-conversation-content]") == null,
+    );
+  }
+
+  // A single main pane keeps the full-window drop experience. Split views
+  // and embedded conversations require an explicit landing surface.
+  const main = candidates.filter((target) => {
+    const content = target.root.closest("[data-conversation-content]");
+    return (
+      target.root.closest(EMBEDDED_CONTENT) === null &&
+      content?.parentElement?.closest("[data-conversation-content]") == null
+    );
+  });
+  if (group !== null || registry.document.activeElement?.closest(GROUP_CHAT_SURFACE) != null)
+    return undefined;
+  if (registry.document.querySelector('[data-split-pane="true"]') !== null) return undefined;
+  const inWorkspace = main.filter((target) => target.root.closest("[data-split-pane-id]") !== null);
+  return inWorkspace.length === 1 ? inWorkspace[0] : main.length === 1 ? main[0] : undefined;
+}
+
+function resetTarget(target: DropTarget): void {
+  target.dragDepth.current = 0;
+  target.setDragActive(false);
+}
+
+function resetAll(registry: DropRegistry): void {
+  for (const target of registry.targets) resetTarget(target);
+  registry.active = undefined;
+}
+
+function activate(registry: DropRegistry, target: DropTarget): void {
+  if (registry.active !== target) {
+    if (registry.active !== undefined) resetTarget(registry.active);
+    registry.active = target;
+  }
+}
+
+function installRegistry(registry: DropRegistry): void {
+  const document = registry.document;
+  const view = document.defaultView;
+  const fileTransfer = (event: DragEvent): DataTransfer | null => {
     const dataTransfer = event.dataTransfer;
     if (dataTransfer === null || !dataTransfer.types.includes("Files")) return null;
-    if (elementDragSource?.isConnected) return null;
+    // WebKit replays an earlier image drag's Files on later draggable rows.
+    // A detached source cannot receive dragend and must stop blocking intake.
+    if (registry.elementDragSource?.isConnected) return null;
     return dataTransfer;
   };
-  const reset = (): void => {
-    dragDepth.current = 0;
-    setDragActive(false);
-  };
-  const onDragStart = (event: globalThis.DragEvent): void => {
+  const onDragStart = (event: DragEvent): void => {
+    if (registry.active !== undefined) resetAll(registry);
     const source = event.target;
-    elementDragSource =
+    registry.elementDragSource =
       source instanceof Element && source.getAttribute("draggable") === "true" ? source : null;
   };
   const onDragEnd = (): void => {
-    elementDragSource = null;
-    reset();
+    registry.elementDragSource = null;
+    resetAll(registry);
   };
-  const onDragEnter = (event: globalThis.DragEvent): void => {
+  const onDragEnter = (event: DragEvent): void => {
     if (fileTransfer(event) === null) return;
+    const target = targetAt(registry, event);
+    if (target === undefined) {
+      resetAll(registry);
+      return;
+    }
     event.preventDefault();
-    dragDepth.current += 1;
-    setDragActive(true);
+    activate(registry, target);
+    target.dragDepth.current += 1;
+    target.setDragActive(true);
   };
-  const onDragOver = (event: globalThis.DragEvent): void => {
+  const onDragOver = (event: DragEvent): void => {
     const dataTransfer = fileTransfer(event);
     if (dataTransfer === null) return;
+    const target = targetAt(registry, event);
+    if (target === undefined) {
+      resetAll(registry);
+      return;
+    }
     event.preventDefault();
-    dataTransfer.dropEffect = canAcceptDrop ? "copy" : "none";
+    if (registry.active !== target || target.dragDepth.current === 0) {
+      activate(registry, target);
+      target.dragDepth.current = 1;
+      target.setDragActive(true);
+    }
+    dataTransfer.dropEffect = target.canAcceptDrop ? "copy" : "none";
   };
-  const onDragLeave = (event: globalThis.DragEvent): void => {
-    if (fileTransfer(event) === null) return;
-    dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDragActive(false);
-    const leftViewport =
-      event.clientX <= 0 ||
-      event.clientY <= 0 ||
-      event.clientX >= window.innerWidth ||
-      event.clientY >= window.innerHeight;
+  const onDragLeave = (event: DragEvent): void => {
+    if (fileTransfer(event) === null || registry.active === undefined) return;
     if (
-      (event.target === document.documentElement || event.target === document.body) &&
-      leftViewport
-    )
-      reset();
-  };
-  const onDrop = (event: globalThis.DragEvent): void => {
-    const dataTransfer = fileTransfer(event);
-    if (dataTransfer === null) return;
-    event.preventDefault();
-    reset();
-    if (canAcceptDrop) {
-      const files = [...dataTransfer.files];
-      onAddFiles(files, droppedDirectories(dataTransfer, files));
+      event.relatedTarget == null &&
+      (event.clientX <= 0 ||
+        event.clientY <= 0 ||
+        event.clientX >= (view?.innerWidth ?? Infinity) ||
+        event.clientY >= (view?.innerHeight ?? Infinity))
+    ) {
+      resetAll(registry);
+      return;
+    }
+    if (!isRoutableTarget(registry.active, foregroundModal(registry.document))) {
+      resetTarget(registry.active);
+      registry.active = undefined;
+      return;
+    }
+    const target = targetAt(registry, event);
+    const related = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+    // Entering the next pane can precede the previous pane's final leave.
+    if (target !== registry.active) return;
+    const relatedElement = related instanceof Element ? related : (related?.parentElement ?? null);
+    if (related !== null && targetAt(registry, event, relatedElement) !== target) {
+      resetAll(registry);
+      return;
+    }
+    if (related !== null) {
+      target.dragDepth.current = Math.max(1, target.dragDepth.current - 1);
+      return;
+    }
+    registry.active.dragDepth.current = Math.max(0, registry.active.dragDepth.current - 1);
+    if (registry.active.dragDepth.current === 0) {
+      resetTarget(registry.active);
+      registry.active = undefined;
     }
   };
-  // Capture: a row's own handler may stop the event before it bubbles here.
+  const onDrop = (event: DragEvent): void => {
+    const dataTransfer = fileTransfer(event);
+    if (dataTransfer === null) return;
+    const target = targetAt(registry, event);
+    resetAll(registry);
+    if (target === undefined) return;
+    event.preventDefault();
+    if (target.canAcceptDrop) {
+      const files = [...dataTransfer.files];
+      target.onAddFiles(files, droppedDirectories(dataTransfer, files));
+    }
+  };
   document.addEventListener("dragstart", onDragStart, true);
   document.addEventListener("dragenter", onDragEnter);
   document.addEventListener("dragover", onDragOver);
   document.addEventListener("dragleave", onDragLeave);
   document.addEventListener("drop", onDrop);
-  window.addEventListener("dragend", onDragEnd, true);
-  return () => {
+  view?.addEventListener("dragend", onDragEnd, true);
+  view?.addEventListener("blur", onDragEnd);
+  registry.uninstall = () => {
     document.removeEventListener("dragstart", onDragStart, true);
     document.removeEventListener("dragenter", onDragEnter);
     document.removeEventListener("dragover", onDragOver);
     document.removeEventListener("dragleave", onDragLeave);
     document.removeEventListener("drop", onDrop);
-    window.removeEventListener("dragend", onDragEnd, true);
+    view?.removeEventListener("dragend", onDragEnd, true);
+    view?.removeEventListener("blur", onDragEnd);
+  };
+}
+
+/** Install one attachment view's file-drop listener and register its DOM owner. */
+export function installDocumentDropEvents(
+  canAcceptDrop: ComposerAttachmentsProps["canAcceptDrop"],
+  onAddFiles: ComposerAttachmentsProps["onAddFiles"],
+  dragDepth: { current: number },
+  setDragActive: (active: boolean) => void,
+  root: HTMLElement = globalThis.document.body,
+): () => void {
+  const document = root.ownerDocument;
+  let registry = registries.get(document);
+  if (registry === undefined) {
+    registry = { document, targets: new Set(), elementDragSource: null, active: undefined };
+    registries.set(document, registry);
+    installRegistry(registry);
+  }
+  const target: DropTarget = {
+    root,
+    canAcceptDrop,
+    onAddFiles,
+    dragDepth,
+    setDragActive,
+  };
+  registry.targets.add(target);
+  return () => {
+    if (!registry.targets.delete(target)) return;
+    resetTarget(target);
+    if (registry.active === target) registry.active = undefined;
+    if (registry.targets.size > 0) return;
+    registry.uninstall?.();
+    registries.delete(document);
   };
 }

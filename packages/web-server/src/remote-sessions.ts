@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
+  harnessModelRefFromKey,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
   remotePeerColorSchema,
@@ -32,6 +33,7 @@ import {
   type SkillsListResult,
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
+import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
@@ -745,6 +747,23 @@ export class RemoteSessions {
     const peerSource = this.peers?.source(draft.target.hostId);
     if (peerSource) return () => peerSource.catalog.models();
     return () => loadCatalog(draft.target, (op) => this.invoke(op));
+  }
+  /** Persist a Peer draft's Harness/Model as that Peer's new-thread default; the saved choice
+   * replaces the whole per-Harness entry, so an existing permission mode is carried over. */
+  private async rememberPeerSelection(
+    peerSource: PeerThreadSource,
+    selection: ModelSelection,
+  ): Promise<void> {
+    const { provider, model, reasoningEffort } = selection;
+    const preferences = peerSource.preferences;
+    const configuration = await preferences.configuration(provider).catch(() => undefined);
+    await preferences.remember(provider, {
+      model: harnessModelRefFromKey(model),
+      thinkingOptionId: reasoningEffort,
+      ...(configuration?.permissionModeId
+        ? { permissionModeId: configuration.permissionModeId }
+        : {}),
+    });
   }
   private async invoke(
     operation: RemoteSessionOperation,
@@ -3418,6 +3437,17 @@ export class RemoteSessions {
             for (const sink of this.controls)
               for (const [key, value] of Object.entries(summary.projections.values))
                 sink.push({ type: "projection", sessionId: id, key, value, seq: 0 });
+            // Same as local drafts: a Peer draft's choice becomes that Peer's new-thread default.
+            // Saved on the Peer itself so each remote Host keeps its own last Harness and Model.
+            const selection = draft.selection;
+            const peerSource = selection && this.peers?.source(draft.target.hostId);
+            if (peerSource && selection)
+              await this.rememberPeerSelection(peerSource, selection).catch(() =>
+                this.events.emit(
+                  "codexhost/preferences-error",
+                  "New session defaults could not be saved.",
+                ),
+              );
             return {};
           }
           case "workspace/deleteSession":

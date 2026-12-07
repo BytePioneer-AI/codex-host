@@ -177,39 +177,19 @@
   pointer-events: auto;
 }
 
-.tabCell[data-dockkit-host="dock"] {
-  box-sizing: border-box;
-  padding: var(--dsh-dockkit-card-inset, 0px);
-}
-
-.emptyTabHost {
-  box-sizing: border-box;
-  padding: var(--dsh-dockkit-card-inset, 0px);
-  background: transparent;
-}
-
-.tabLayout[data-dockkit-split] > .tabCell[data-dockkit-host="dock"][data-dockkit-column="0"],
-.tabLayout[data-dockkit-split] > .emptyTabHost[data-dockkit-column="0"] {
-  padding: var(--dsh-dockkit-card-inset-start, var(--dsh-dockkit-card-inset, 0px));
-}
-
-.tabLayout[data-dockkit-split] > .tabCell[data-dockkit-host="dock"][data-dockkit-column="1"],
-.tabLayout[data-dockkit-split] > .emptyTabHost[data-dockkit-column="1"] {
-  padding: var(--dsh-dockkit-card-inset-end, var(--dsh-dockkit-card-inset, 0px));
-}
-
 .tabHost:not(.float),
-.emptyTabHost > .pane {
-  background: var(--dsh-dockkit-card-bg, var(--dsw-alias-bg-base));
-  border-radius: var(--dsh-dockkit-card-radius, 0px);
-  corner-shape: round;
-  box-shadow: var(--dsh-dockkit-card-elevation, none);
+.emptyTabHost {
+  background: var(--dsw-alias-bg-base);
 }
 
-:global(body[data-codexhost-wallpaper]) :is(.tabHost:not(.float), .emptyTabHost > .pane) {
+:global(body[data-codexhost-wallpaper]) :is(.tabHost:not(.float), .emptyTabHost) {
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 28%, transparent);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
+}
+
+.tabCell[data-dockkit-host="dock"][data-dockkit-column="0"] > .tabHost {
+  border-left: 0.5px solid var(--dsw-alias-border-l4);
 }
 
 .tabHostHeader {
@@ -233,7 +213,6 @@
   bottom: 0;
   left: -0.25px;
   width: 0.5px;
-  opacity: var(--dsh-dockkit-divider-opacity, 1);
 }
 
 .tabLayoutDivider::after {
@@ -265,21 +244,30 @@
   outline: none;
 }
 
-/* Toolbar strip aligned with the conversation header (46px total: 40px inside a
-   6px-inset docked card, or 46px edge-to-edge in fullscreen). Chips and 28px round
-   ghost controls share one vertical centre line and consistent 4px rhythm. */
+/* A 38px row whose 28px content band sits at its bottom: chips fill the band,
+   so they end flush with the strip's bottom edge, and the 28px add control, the
+   28px split control, and the embedder's 28px chrome centre on the band's one
+   centre line, so chip text and control glyphs never sit at different heights.
+   The 10px above is the strip's own top margin, inside its box so the hit
+   area stays one element; the 10px at the start is the first chip's inset
+   from the edge, and the 6px at the end puts the last control's glyph 12px
+   from the edge. The strip draws no border: a body
+   that wants a rule under it draws its own. A floating panel's header is
+   this same row.
+
+   The strip never clips: the chip box below is its one shrinking part, and
+   every control after it is `flex: none`, so a narrow pane costs chips, never
+   controls. */
 .tabStrip {
-  box-sizing: border-box;
   display: flex;
   flex: none;
   gap: 4px;
   align-items: center;
-  height: var(--dsh-dockkit-toolbar-height, 46px);
+  height: 28px;
   /* The start inset is a published variable so a host that pins the surface
      against window chrome (the right sidebar fullscreen under macOS traffic
-     lights) can widen it per pane; the fallback is 10px. */
-  padding: 0 8px 0 var(--dsh-dockkit-strip-inline-start, 10px);
-  border-bottom: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 55%, transparent);
+     lights) can widen it per pane; the fallback is the design's own 10px. */
+  padding: 10px 6px 0 var(--dsh-dockkit-strip-inline-start, 10px);
   touch-action: pan-x pinch-zoom;
 }
 
@@ -331,14 +319,16 @@
   min-width: 0;
 }
 
-/* Embedder controls at the strip's end, sharing the uniform 4px control rhythm
-   with the kit's own split control beside them. */
+/* Embedder controls at the strip's end, spaced from the kit's own split
+   control as they are from each other: the strip's 4px gap plus this 4px
+   margin equals the 8px between the controls. */
 .stripChrome {
   display: flex;
   flex: none;
-  gap: 4px;
+  gap: 8px;
   align-items: center;
   height: 28px;
+  margin-left: 4px;
 }
 
 /* macOS desktop: an embedder may pin this surface at the window's top edge (the
@@ -360,134 +350,141 @@
   -webkit-app-region: no-drag;
 }
 
-/* Drop slot between neighbouring chips: clean 4px breathing gap at rest, and a
-   2px accent caret when targeted by a tab drag so surrounding chips never shift. */
+/* The slot between two chips: a 10px box with a hairline down its centre.
+   Targeted by a drag, the same box draws the caret instead, so the chips
+   around it never move. */
 .slot {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 4px;
+  width: 10px;
   height: 28px;
 }
 
 .slot::before {
   content: "";
-  width: 2px;
-  height: 18px;
-  border-radius: 999px;
+  width: 0.5px;
+  height: 14px;
+  background: var(--dsw-alias-border-l4);
+}
+
+/* The active chip is a filled tab and needs no rule against it: the two
+   slots beside it go blank, so the row reads as the tab between bare
+   chips. A caret in either slot still draws. */
+.tabActive + .slot:not(.slotCaret)::before,
+.slot:not(.slotCaret):has(+ .tabActive)::before {
   background: transparent;
 }
 
 .slotCaret::before {
+  width: 2px;
+  height: 20px;
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
 }
 
-/* The chip: a 28px rounded tab whose title and close control sit cleanly in flex
-   flow so short titles are never faded, squished, or clipped under the close glyph. */
+/* The chip: a 28px tab whose title runs to the right inset. The close
+   control is not in the flow — it sits over the title's last 14px and shows
+   while the chip is active, hovered, or holds focus — so a chip is the same
+   width with and without it and nothing shifts on hover. */
 .tab {
   position: relative;
   display: flex;
-  flex: none;
-  gap: 4px;
+  flex: 0 1 auto;
   align-items: center;
-  max-width: 184px;
+  min-width: 80px;
+  max-width: 170px;
   height: 28px;
   padding: 0 10px;
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-weight: 400;
-  letter-spacing: -0.005em;
   line-height: 1;
   white-space: nowrap;
-  border-radius: var(--dsw-radius-md, 8px);
-  corner-shape: round;
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
   touch-action: pan-x pinch-zoom;
   user-select: none;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
 }
 
-.tab:has(.tabClose) {
-  padding-right: 5px;
-}
-
-/* Flex row keeping leading icon and label vertically aligned; overflows truncate
-   cleanly with an ellipsis rather than eroding short labels with a mask. */
+/* A flex row with a 5px gap, so an embedder's leading glyph (`renderTabTitle`)
+   centres on the text's line rather than sitting on its baseline and keeps
+   one distance from it. The clip is horizontal in intent; the line box must
+   hold the descenders it would otherwise cut, hence a line-height above the
+   chip's own 1. No ellipsis: a title wider than its box (`TabTitle` sets
+   `data-dockkit-tab-clipped`) fades out over its last 16px instead. A mask on
+   the title rather than a painted gradient: the chip's fill is bare,
+   translucent hover, or the active tag colour, and a mask matches every one
+   without naming it. */
 .tabTitle {
-  display: inline-flex;
+  display: flex;
   flex: 1 1 auto;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   line-height: 1.4;
 }
 
-.tabTitle svg {
-  flex: none;
-}
-
 .tabTitle[data-dockkit-tab-clipped] {
-  mask-image: linear-gradient(to right, black calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 
-/* An 18px circular ghost close button in flex flow beside the title. */
+/* While the close shows, the title is gone under the close's circle and fades
+   out over the 16px before it: the circle spans the chip's last 24px and the
+   title ends 10px inside the chip, so the title's last 14px are under it.
+   Later than the clipped mask, so a clipped chip showing its close fades
+   under the close. A floating panel's header chip has no close, so it keeps
+   the clipped mask alone. */
+.tab:not(.floatTitle):focus-within .tabTitle,
+.tabActive .tabTitle {
+  mask-image: linear-gradient(to right, black calc(100% - 30px), transparent calc(100% - 14px));
+}
+
+/* A 20px icon button inset 4px from the chip's end, holding a 14px glyph in
+   the tertiary ink, so it sits back from the title beside it. */
 .tabClose {
+  position: absolute;
+  top: 4px;
+  right: 4px;
   display: flex;
-  flex: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   color: var(--dsw-alias-label-tertiary);
   line-height: 1;
   background: transparent;
   border: none;
-  border-radius: 9999px;
-  corner-shape: round;
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
   opacity: 0;
-  transition:
-    opacity 120ms ease,
-    background-color 120ms ease,
-    color 120ms ease;
   /* Hidden means untouchable too: without this a touch press on the chip's
-     trailing 18px would close the tab instead of activating it. */
+     trailing 20px would close the tab instead of activating it. */
   pointer-events: none;
 }
 
 /* Hover-only controls must not appear on a phone's emulated hover: Safari
    can consume the first tap to reveal them instead of activating the tab. */
 @media (hover: hover) and (pointer: fine) {
-  .tab:hover .tabClose {
-    opacity: 0.82;
-    pointer-events: auto;
+  .tab:not(.floatTitle):hover .tabTitle {
+    mask-image: linear-gradient(to right, black calc(100% - 30px), transparent calc(100% - 14px));
   }
 
-  .tab:hover .tabClose:hover {
+  .tab:hover .tabClose {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
 /* The active chip and keyboard-focused controls remain closable without hover. */
 .tab:focus-within .tabClose,
 .tabActive .tabClose {
-  opacity: 0.78;
+  opacity: 1;
   pointer-events: auto;
 }
 
-.tabActive .tabClose:hover,
-.tab:focus-within .tabClose:hover {
-  opacity: 1;
-}
-
-/* Circular 28px ghost add control matching the strip's other icon buttons. */
+/* The chip's height and corner, so it reads as one more tab in the row. */
 .addTab {
   display: flex;
   flex: none;
@@ -496,16 +493,12 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 84%, transparent);
+  color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
   border: none;
-  border-radius: 9999px;
-  corner-shape: round;
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
 }
 
 .addTab:hover {
@@ -519,43 +512,41 @@
 }
 
 .tab:hover {
-  color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Active tab uses a restrained translucent neutral surface rather than flat grey tag fill. */
+/* The active chip is the filled tab, in the tag fill; the rest are bare text. */
 .tabActive {
   color: var(--dsw-alias-label-primary);
-  font-weight: 500;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  background: var(--dsw-alias-markdown-tag);
 }
 
-:global(body[data-ds-dark-theme]) .tabActive {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
-}
-
-.tabActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9.5%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .tabActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
-}
-
-/* A pane's lone unclosable chip is a quiet title label with no tab chrome. */
+/* A pane's lone unclosable chip is a label, not a choice: no tab, no
+   hover fill — the primary ink on the pane's own ground. Its title never
+   yields to a close control, so it keeps the clipped fade alone. */
 .tab.tabQuiet,
 .tab.tabQuiet:hover {
   color: var(--dsw-alias-label-primary);
-  font-weight: 500;
   background: transparent;
   cursor: default;
+}
+
+.tab.tabQuiet .tabTitle,
+.tab.tabQuiet:hover .tabTitle,
+.tab.tabQuiet:focus-within .tabTitle {
+  mask-image: none;
+}
+
+.tab.tabQuiet .tabTitle[data-dockkit-tab-clipped] {
+  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
 
 .tabDragging {
   opacity: 0.5;
 }
 
-/* Unified 28px circular ghost icon button across dockkit and SidebarRight chrome. */
+/* The geometry of a message's action row button (ui-chat MessageIconActions):
+   a 28px circle around a 15px glyph. */
 .iconButton {
   display: inline-flex;
   flex: none;
@@ -564,16 +555,12 @@
   width: 28px;
   height: 28px;
   padding: 6px;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 84%, transparent);
+  color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
   border: none;
-  border-radius: 9999px;
-  corner-shape: round;
+  border-radius: var(--dsw-radius-sm);
   cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
 }
 
 .iconButton svg {
@@ -582,7 +569,6 @@
 }
 
 .iconButton:hover:not(:disabled) {
-  color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -834,9 +820,9 @@
    and casts the same shadow, and a heavier or darker frame read as a defect.
    `data-dockkit-float-active` stays on the element for tests. */
 
-/* The panel's header is the pane strip's row and the whole of it is the move grip. */
+/* The panel's header is the pane strip's row (`.tabStrip` supplies the
+   metrics) and the whole of it is the move grip. */
 .floatHeader {
-  height: 44px;
   cursor: move;
   user-select: none;
 }

@@ -30,6 +30,7 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly restartNote?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -821,6 +822,20 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawSupersededNote
       : "";
+  const rawRestartNote =
+    options?.restartNote !== undefined && options.restartNote.trim().length > 0
+      ? `<note>${escape(options.restartNote.trim())}</note>\n`
+      : "";
+  const restartNote =
+    rawRestartNote.length > 0 &&
+    bytes(basePrefix) +
+      bytes(supersededNote) +
+      bytes(rawRestartNote) +
+      envelopeOverhead +
+      omissionOverhead <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawRestartNote
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -830,6 +845,7 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
       bytes(supersededNote) -
+      bytes(restartNote) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
@@ -840,7 +856,7 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
+  const prefix = `${basePrefix}${memorySection}${supersededNote}${restartNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>

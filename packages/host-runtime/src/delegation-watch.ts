@@ -267,8 +267,10 @@ export class DelegationWatchService {
   readonly #store: DelegationWatchStore | undefined;
   readonly #clientEvents: ClientEventSink | undefined;
   readonly #restoreGraceMs: number;
+  readonly #isAutoResuming: ((threadId: string) => boolean) | undefined;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
+  readonly #resumedAfterRestart = new Set<string>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightRemoteTargets = new Map<string, Promise<void>>();
   readonly #closeAbort = new AbortController();
@@ -292,6 +294,7 @@ export class DelegationWatchService {
       store?: DelegationWatchStore;
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
+      isAutoResuming?: (threadId: string) => boolean;
     } = {},
   ) {
     this.#api = api;
@@ -305,6 +308,7 @@ export class DelegationWatchService {
     this.#store = options.store;
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
+    this.#isAutoResuming = options.isAutoResuming;
     this.#ready = this.#store ? this.#restore(this.#store) : Promise.resolve();
   }
 
@@ -664,6 +668,17 @@ export class DelegationWatchService {
     this.#requestImmediateTick();
   }
 
+  /** Clears crossed-restart interruption flag once a thread has been auto-resumed by the Host. */
+  markRestartResumed(threadId: string): void {
+    this.#resumedAfterRestart.add(threadId);
+    for (const watch of this.#watches) {
+      if (!watch.hostId && watch.threadId === threadId) {
+        delete watch.crossedRestart;
+      }
+    }
+    this.nudge(threadId);
+  }
+
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
@@ -698,7 +713,9 @@ export class DelegationWatchService {
           watch.nudgeEpoch = 0;
         } else {
           watch.observeGraceUntil = graceUntil;
-          watch.crossedRestart = true;
+          if (!this.#resumedAfterRestart.has(watch.threadId)) {
+            watch.crossedRestart = true;
+          }
         }
       }
       if (watch.state === "pendingDelivery" && now >= (watch.deliveryDeadline ?? 0)) {
@@ -960,6 +977,9 @@ export class DelegationWatchService {
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined
   > {
+    if (this.#isAutoResuming?.(watch.threadId)) {
+      return undefined;
+    }
     try {
       const snapshot = await this.#api.read({ threadId: watch.threadId, view: "result" });
       return this.#evaluateSnapshot(watch, snapshot);

@@ -190,6 +190,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),
       ...(options.watchStore ? { store: options.watchStore } : {}),
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
+      isAutoResuming: (threadId) =>
+        [...this.#registrations].some(
+          (registration) => registration.isRestartResuming?.(threadId) === true,
+        ),
     });
   }
 
@@ -571,8 +575,12 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     const unsubscribeIdle = registration.onThreadIdle?.((threadId) =>
       this.#watchService.nudge(threadId),
     );
+    const unsubscribeResumed = registration.onRestartResumed?.((threadId) =>
+      this.#watchService.markRestartResumed(threadId),
+    );
     return () => {
       unsubscribeIdle?.();
+      unsubscribeResumed?.();
       if (this.#registrations.delete(registration)) this.#registrationGeneration += 1;
       if (this.#harnessCatalog === registration) this.#harnessCatalog = undefined;
     };

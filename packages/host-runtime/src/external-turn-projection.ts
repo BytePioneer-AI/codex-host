@@ -176,6 +176,7 @@ export interface ExternalTurnProjectionHost {
     "getDelegationByChild" | "setDelegationStatus"
   >;
   readonly steering: Pick<ExternalTurnSteering, "hasPending" | "terminal">;
+  onAutonomousTurnStarted?(thread: ExternalThread, turnId: HostTurnId): void;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
   readonly queue: Pick<ExternalThreadQueue, "pause">;
@@ -260,6 +261,7 @@ export class ExternalTurnProjection {
       if (thread.unsubmittedPrewarm && (await this.#host.submitPrewarm(thread))) {
         await this.#host.notifyExternalThreadStarted(thread.thread);
       }
+      this.#host.onAutonomousTurnStarted?.(thread, event.turnId);
       return;
     }
 

@@ -39,6 +39,7 @@ export class QuestionInteractions {
       run<T>(threadId: string, operation: () => Promise<T>): Promise<T>;
       resolved(threadId: string, requestId: string | number): Promise<void>;
       diagnose(error: unknown): void;
+      onChanged?(threadId: string): void;
     },
   ) {}
 
@@ -56,6 +57,7 @@ export class QuestionInteractions {
         Math.max(0, deadline - Date.now()),
       );
     }
+    this.effects.onChanged?.(request.threadId);
   }
 
   read(threadId: string): DelegationPendingQuestion[] {
@@ -150,6 +152,7 @@ export class QuestionInteractions {
 
   async #retire(request: PendingQuestion, notify: boolean): Promise<void> {
     request.retire?.();
+    this.effects.onChanged?.(request.threadId);
     if (notify)
       await this.effects.resolved(request.threadId, request.requestId).catch(this.effects.diagnose);
   }
@@ -179,6 +182,7 @@ export class QuestionInteractions {
       this.effects.diagnose(error);
     } finally {
       request.retire?.();
+      this.effects.onChanged?.(request.threadId);
     }
   }
 

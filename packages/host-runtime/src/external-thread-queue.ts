@@ -248,6 +248,24 @@ export class ExternalThreadQueue {
     );
   }
 
+  restorePersisted(threadId: string, items: readonly ExternalQueuedSubmission[]): void {
+    if (items.length === 0) return;
+    const state = this.#state(threadId);
+    for (const item of items) {
+      if (state.items.length >= MAX_QUEUED_SUBMISSIONS) break;
+      if (state.items.some((existing) => existing.id === item.id)) continue;
+      const clone = structuredClone(item);
+      state.items.push(clone);
+      if (clone.clientUserMessageId) {
+        this.#receipts.set(this.#receiptKey(threadId, clone.clientUserMessageId), clone);
+        if (this.#receipts.size > 256) {
+          const oldest = this.#receipts.keys().next();
+          if (!oldest.done) this.#receipts.delete(oldest.value);
+        }
+      }
+    }
+  }
+
   pause(threadId: string, reason: ExternalQueuePausedReason): boolean {
     const state = this.#states.get(threadId);
     if (!state?.items.length || state.pausedReason === reason) return false;

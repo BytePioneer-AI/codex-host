@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import type { Context } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  $getRoot,
+  $isParagraphNode,
+  $isTextNode,
+  BEFORE_INPUT_COMMAND,
+  UNDO_COMMAND,
+} from "lexical";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_PERSIST_DEBOUNCE_MS, SessionInputShell } from "../src/client/input/facade.ts";
 import { readConversationDraft, writeConversationDraft } from "../src/client/stores.ts";
@@ -127,6 +134,97 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
       root.dispatchEvent(new Event("compositionend"));
       expect(track).toHaveBeenCalledTimes(callsAfterHash + 1);
       expect(track.mock.calls.at(-1)?.[0]).toBe("#委派");
+    } finally {
+      shell.dispose();
+    }
+  });
+
+  it("applies beforeinput insertReplacementText to targetRanges even when selection is non-collapsed", () => {
+    const { shell } = createShell();
+    const root = document.createElement("div");
+    root.contentEditable = "true";
+    document.body.append(root);
+    shell.editor.setRootElement(root);
+
+    try {
+      const original =
+        "今天下午我们讨论了很长一段关于语音输入法的问题，特别是用户在手机端使用百度输入法的时候";
+      shell.setDraft(original);
+
+      // Select the entire text non-collapsed, then send a tail-only insertReplacementText.
+      shell.editor.update(
+        () => {
+          const paragraph = $getRoot().getFirstChild();
+          if ($isParagraphNode(paragraph)) {
+            const first = paragraph.getFirstChild();
+            if ($isTextNode(first)) first.select(0, original.length);
+          }
+        },
+        { discrete: true },
+      );
+
+      const textDomNode = root.querySelector("span")?.firstChild;
+      expect(textDomNode).toBeTruthy();
+      const range = document.createRange();
+      range.setStart(textDomNode!, original.length - 6);
+      range.setEnd(textDomNode!, original.length);
+
+      const event = {
+        inputType: "insertReplacementText",
+        data: "后面一小段校正",
+        dataTransfer: null,
+        getTargetRanges: () => [range],
+        preventDefault: vi.fn(),
+      } as unknown as InputEvent;
+
+      const readText = (): string =>
+        shell.editor.getEditorState().read(() => $getRoot().getTextContent());
+
+      shell.editor.update(
+        () => {
+          shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, event);
+        },
+        { discrete: true },
+      );
+
+      expect(readText()).toBe(
+        "今天下午我们讨论了很长一段关于语音输入法的问题，特别是用户在手机端使用百度后面一小段校正",
+      );
+
+      // Undo restores the pre-replacement text cleanly.
+      shell.editor.update(
+        () => {
+          shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
+        },
+        { discrete: true },
+      );
+      expect(readText()).toBe(original);
+
+      // Empty targetRanges keeps standard replacement over the active non-collapsed selection.
+      shell.editor.update(
+        () => {
+          const paragraph = $getRoot().getFirstChild();
+          if ($isParagraphNode(paragraph)) {
+            const first = paragraph.getFirstChild();
+            if ($isTextNode(first)) first.select(0, original.length);
+          }
+        },
+        { discrete: true },
+      );
+      const fallbackEvent = {
+        inputType: "insertReplacementText",
+        data: "整段替换",
+        dataTransfer: null,
+        getTargetRanges: () => [],
+        preventDefault: vi.fn(),
+      } as unknown as InputEvent;
+      shell.editor.update(
+        () => {
+          shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, fallbackEvent);
+        },
+        { discrete: true },
+      );
+      expect(readText()).toBe("整段替换");
     } finally {
       shell.dispose();
     }

@@ -28,6 +28,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import {
+  AUTOMATIC_THREAD_DELIVERY,
   DELEGATION_THREAD_ID_ENV,
   DelegationControlError,
   type DelegationConfigurationResult,
@@ -188,11 +189,13 @@ export class HarnessDelegationCoordinator {
     text: string,
     turnId: string,
     sourceHostId?: string,
+    automaticDelivery?: boolean,
   ) => Promise<void>;
   readonly #steerExternalTurn: (
     thread: ExternalThread,
     text: string,
     sourceHostId?: string,
+    automaticDelivery?: boolean,
   ) => Promise<string>;
   readonly #notifyThreadStarted: (thread: JsonObject) => Promise<void>;
   readonly #notifyTreeChanged: (threadId: string) => void;
@@ -239,8 +242,14 @@ export class HarnessDelegationCoordinator {
       text: string,
       turnId: string,
       sourceHostId?: string,
+      automaticDelivery?: boolean,
     ): Promise<void>;
-    steerExternalTurn(thread: ExternalThread, text: string, sourceHostId?: string): Promise<string>;
+    steerExternalTurn(
+      thread: ExternalThread,
+      text: string,
+      sourceHostId?: string,
+      automaticDelivery?: boolean,
+    ): Promise<string>;
     notifyThreadStarted(thread: JsonObject): Promise<void>;
     notifyTreeChanged(threadId: string): void;
     readDelegationDefault?: ReadDelegationDefault;
@@ -623,7 +632,12 @@ export class HarnessDelegationCoordinator {
       if (!input.steer) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
-      const turnId = await this.#steerExternalTurn(thread, input.message, input.sourceHostId);
+      const turnId = await this.#steerExternalTurn(
+        thread,
+        input.message,
+        input.sourceHostId,
+        Boolean(input[AUTOMATIC_THREAD_DELIVERY]),
+      );
       return this.#turnResult(thread.id, turnId, thread.harnessId);
     }
     // Queued follow-ups go first; only an explicit steer or interrupt goes ahead of them.
@@ -635,7 +649,13 @@ export class HarnessDelegationCoordinator {
     }
     const turnId = hostTurnIdSchema.parse(randomUUID());
     try {
-      await this.#startExternalTurn(thread, input.message, turnId, input.sourceHostId);
+      await this.#startExternalTurn(
+        thread,
+        input.message,
+        turnId,
+        input.sourceHostId,
+        Boolean(input[AUTOMATIC_THREAD_DELIVERY]),
+      );
     } catch (error) {
       if (error instanceof DelegationControlError) throw error;
       throw new DelegationControlError(

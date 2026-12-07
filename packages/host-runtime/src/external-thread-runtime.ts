@@ -1855,6 +1855,17 @@ export class ExternalThreadRuntime {
     return turn;
   }
 
+  /** Finds an autonomous Turn already installed in memory by a concurrent history read. */
+  findInstalledAutonomousTurn(
+    thread: ExternalThread,
+    snapshot: HostTurnSnapshot,
+  ): JsonObject | undefined {
+    const key = nativeTurnKey(snapshot);
+    const existing = thread.record.turnMappings.find((mapping) => nativeTurnKey(mapping) === key);
+    if (!existing) return undefined;
+    return thread.turns.find(({ id }) => id === existing.hostTurnId);
+  }
+
   /**
    * Marks a Turn starting or ending as Thread activity. Status notifications reach only the
    * connection that runs the Turn; other clients' thread catalogs re-read only rows whose

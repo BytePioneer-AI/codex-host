@@ -1416,6 +1416,7 @@ export class AppServerHost {
       readThreadHandoff: (threadId) => this.#repository.getThreadHandoff(threadId),
       readThreadRoleSnapshot: (threadId) => this.#repository.getOfficialRoleSnapshot(threadId),
       onNativeTurnStart: () => this.#options.productTelemetry?.recordHarness("codex"),
+      onNativeDirectInput: (threadId) => this.#groups.clearStickyReply(threadId),
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
       ...(this.#options.externalOnly
         ? {
@@ -1687,10 +1688,17 @@ export class AppServerHost {
       externalRuntime: this.#externalRuntime,
       repository: this.#repository,
       registerExternalThread: (input) => this.#registerExternalThread(input),
-      startExternalTurn: (thread, text, turnId, sourceHostId) =>
-        this.#startDelegatedExternalTurn(thread, text, turnId, sourceHostId),
-      steerExternalTurn: (thread, text, sourceHostId) =>
-        this.#steerDelegatedExternalTurn(thread, text, sourceHostId),
+      startExternalTurn: (thread, text, turnId, sourceHostId, automaticDelivery) =>
+        this.#startDelegatedExternalTurn(
+          thread,
+          text,
+          turnId,
+          sourceHostId,
+          undefined,
+          automaticDelivery,
+        ),
+      steerExternalTurn: (thread, text, sourceHostId, automaticDelivery) =>
+        this.#steerDelegatedExternalTurn(thread, text, sourceHostId, automaticDelivery),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
@@ -2516,6 +2524,7 @@ export class AppServerHost {
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
+    this.#groups.forgetThread(threadId);
     for (const delegation of await this.#repository.listDelegations()) {
       if (delegation.childHostThreadId === threadId || delegation.parentHostThreadId === threadId)
         await this.#repository.removeDelegation(delegation.delegationId);
@@ -3559,6 +3568,18 @@ export class AppServerHost {
       }
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
+      }
+      if (
+        (request.method === "turn/start" ||
+          request.method === "turn/steer" ||
+          request.method === "thread/queue/add" ||
+          request.method === "thread/queue/start" ||
+          request.method === "review/start" ||
+          request.method === "thread/goal/set") &&
+        isRecord(request.params) &&
+        typeof request.params.threadId === "string"
+      ) {
+        this.#groups.clearStickyReply(request.params.threadId);
       }
       if (
         request.method === "turn/interrupt" &&
@@ -4880,6 +4901,9 @@ export class AppServerHost {
       if (!input.steer || !turnId) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
+      if (!input[AUTOMATIC_THREAD_DELIVERY]) {
+        this.#groups.clearStickyReply(input.threadId);
+      }
       const response = await this.#requestOfficial("turn/steer", {
         ...turnInput,
         expectedTurnId: turnId,
@@ -4936,6 +4960,9 @@ export class AppServerHost {
         "Official Thread is not idle after resume",
         { notStarted: true },
       );
+    }
+    if (!input[AUTOMATIC_THREAD_DELIVERY]) {
+      this.#groups.clearStickyReply(input.threadId);
     }
     const response = await this.#requestOfficial("turn/start", turnInput);
     if (isRecord(response.error)) {
@@ -7256,6 +7283,9 @@ export class AppServerHost {
         await this.#writer.json(rpcEnvelope(request, resumed));
         return;
       }
+      if (commandId === "review") {
+        this.#groups.clearStickyReply(threadId);
+      }
       const response = await this.#requestClientNative(
         commandId === "compact" ? "thread/compact/start" : "review/start",
         commandId === "compact"
@@ -7394,6 +7424,7 @@ export class AppServerHost {
     requestedTurnId?: HostTurnId,
     sourceHostId?: unknown,
     assertActive?: () => void,
+    preserveGroupSticky = false,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     const commands = thread.session.commands;
     if (!commands) {
@@ -7465,6 +7496,9 @@ export class AppServerHost {
         );
       }
       assertActive?.();
+      if (!manualCompaction && !preserveGroupSticky) {
+        this.#groups.clearStickyReply(thread.id);
+      }
       const result = await commands.execute({
         turnId,
         commandId: descriptor.id,
@@ -9213,6 +9247,7 @@ export class AppServerHost {
     requestedTurnId: string,
     sourceHostId?: string,
     beforeGroupStart?: () => void,
+    automaticDelivery = false,
   ): Promise<void> {
     if (this.#externalThreadBusy(thread)) {
       throw new DelegationControlError("THREAD_BUSY", "External Thread already has an active Turn");
@@ -9258,6 +9293,9 @@ export class AppServerHost {
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : withInjectedText(stored, await this.#rewriteExternalDelegationMentions(text));
       beforeGroupStart?.();
+      if (!beforeGroupStart && !automaticDelivery) {
+        this.#groups.clearStickyReply(thread.id);
+      }
       const result = await thread.session.execute({
         type: "turn.start",
         turnId,
@@ -9785,6 +9823,7 @@ export class AppServerHost {
     thread: ExternalThread,
     text: string,
     sourceHostId?: string,
+    automaticDelivery = false,
   ): Promise<string> {
     if (this.#externalSteering.hasPending(thread.id) || !thread.running || !thread.activeTurnId) {
       throw new DelegationControlError("THREAD_BUSY", "Thread is not ready for steering");
@@ -9801,8 +9840,9 @@ export class AppServerHost {
             undefined,
             true,
             sourceHostId ?? this.#executionHosts.get(thread),
+            automaticDelivery,
           ),
-        (input) => this.#insertExternalInput(thread, input),
+        (input) => this.#insertExternalInput(thread, input, automaticDelivery),
       );
       started.gate.resolve();
       return started.turnId;
@@ -9951,7 +9991,11 @@ export class AppServerHost {
   async #insertExternalInput(
     thread: ExternalThread,
     input: { turnId: HostTurnId; text: string; clientUserMessageId?: string },
+    preserveGroupSticky = false,
   ): Promise<{ turnId: HostTurnId; gate: TurnProjectionGate }> {
+    if (!preserveGroupSticky) {
+      this.#groups.clearStickyReply(thread.id);
+    }
     await insertNativeSteer(thread, input, {
       rewriteMentions: (text) => this.#rewriteExternalDelegationMentions(text),
       project: async (turnId, item, clientUserMessageId) => {
@@ -9988,6 +10032,7 @@ export class AppServerHost {
     clientUserMessageId?: string,
     publishInput = false,
     sourceHostId?: unknown,
+    preserveGroupSticky = false,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     const text = restoreHarnessCommandMentions(inputText);
     const commands = thread.session.commands;
@@ -10000,6 +10045,7 @@ export class AppServerHost {
         publishInput,
         sourceHostId,
         assertActive,
+        preserveGroupSticky,
       );
     }
     this.#pendingExternalCommandRequests.add(thread.id);
@@ -10021,6 +10067,7 @@ export class AppServerHost {
           publishInput,
           sourceHostId,
           assertActive,
+          preserveGroupSticky,
         );
       }
       return await this.#beginExternalCommand(
@@ -10030,6 +10077,7 @@ export class AppServerHost {
         undefined,
         sourceHostId,
         assertActive,
+        preserveGroupSticky,
       );
     } catch (error) {
       busyRefusal = isUnacceptedSessionBusyError(error);
@@ -10082,6 +10130,7 @@ export class AppServerHost {
     publishInput = false,
     sourceHostId?: unknown,
     assertActive?: () => void,
+    preserveGroupSticky = false,
   ): Promise<{
     turnId: HostTurnId;
     turn: JsonObject;
@@ -10148,6 +10197,9 @@ export class AppServerHost {
         );
       }
       assertActive?.();
+      if (!preserveGroupSticky) {
+        this.#groups.clearStickyReply(thread.id);
+      }
       const result = await thread.session.execute({
         type: "turn.start",
         turnId,
@@ -10379,7 +10431,25 @@ export class AppServerHost {
       }
       if (!turn) {
         // A concurrent native-history read may already have installed this Turn.
-        this.clientEvents.changed(thread.id, "turn/completed");
+        const installed = this.#externalRuntime.findInstalledAutonomousTurn(thread, event.snapshot);
+        const installedTurnId =
+          installed && typeof installed.id === "string" && installed.id.length > 0
+            ? installed.id
+            : undefined;
+        if (installed && installedTurnId !== undefined) {
+          this.clientEvents.changed(thread.id, "turn/completed", installedTurnId);
+          this.#groups.turnCompleted(
+            thread.id,
+            installedTurnId,
+            () =>
+              installed.status === "completed" && Array.isArray(installed.items)
+                ? groupFinalText(installed.items)
+                : undefined,
+            extractGroupTurnCompletion(installed),
+          );
+        } else {
+          this.clientEvents.changed(thread.id, "turn/completed");
+        }
         return;
       }
       const threadId = thread.id;
@@ -10405,6 +10475,15 @@ export class AppServerHost {
         await this.#writer.json({ method: "item/completed", params: { threadId, turnId, item } });
       }
       await this.#writer.json({ method: "turn/completed", params: { threadId, turn } });
+      this.#groups.turnCompleted(
+        threadId,
+        turnId,
+        () =>
+          turn.status === "completed" && Array.isArray(turn.items)
+            ? groupFinalText(turn.items)
+            : undefined,
+        extractGroupTurnCompletion(turn),
+      );
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {

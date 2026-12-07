@@ -205,6 +205,38 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.leaderContextScopeRow {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ge-hairline);
+  min-width: 0;
+}
+
+.leaderContextScopeCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.leaderContextScopeLabel {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.leaderContextScopeControl {
+  flex: none;
+  max-width: 100%;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -1305,6 +1337,10 @@
 
   .leaderModeCopy {
     flex: 1 1 0;
+  }
+
+  .leaderContextScopeControl {
+    width: 100%;
   }
 
   .splitBody {

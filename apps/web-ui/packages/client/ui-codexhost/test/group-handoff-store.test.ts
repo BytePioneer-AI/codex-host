@@ -9,6 +9,7 @@ function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
     title: "Demo Squad",
     defaultCwd: "/workspace/demo",
     unmentionedPolicy: "none",
+    contextScope: "shared",
     allowAgentMentions: true,
     maxAgentHops: 5,
     rosterVersion: 2,

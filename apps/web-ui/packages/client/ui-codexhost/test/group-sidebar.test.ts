@@ -13,6 +13,7 @@ import {
 } from "../src/client/groups/api.ts";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupContextScope,
   canConfigureGroupLeaderMode,
   canConfigureGroupSharedMemoryMaxBytes,
   canToggleMemberSidebarVisibility,
@@ -57,6 +58,7 @@ function makeRoom(
     title,
     defaultCwd: "/workspace/demo",
     unmentionedPolicy: "none",
+    contextScope: "shared",
     allowAgentMentions: true,
     maxAgentHops: 5,
     rosterVersion: 1,
@@ -1165,6 +1167,18 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       }),
     ).toBe(false);
 
+    expect(canConfigureGroupContextScope({ remote: undefined })).toBe(true);
+    expect(
+      canConfigureGroupContextScope({
+        remote: { hostId: "h1", displayName: "Modern", contextScope: true },
+      }),
+    ).toBe(true);
+    expect(
+      canConfigureGroupContextScope({
+        remote: { hostId: "h2", displayName: "Legacy", leaderMode: true },
+      }),
+    ).toBe(false);
+
     const leaderKeys: GroupsLocaleKey[] = [
       "editor.leaderMode",
       "editor.leaderModeDesc",
@@ -1190,6 +1204,17 @@ describe("groups mobile visibility, timeout, recovery, and remote failures", () 
       "settings.leaderMode.hint",
       "settings.leaderMode.mutedCaution",
       "settings.leaderMode.updateFailed",
+      "settings.contextScope",
+      "settings.contextScope.shared",
+      "settings.contextScope.isolated",
+      "settings.contextScope.sharedHint",
+      "settings.contextScope.isolatedHint",
+      "settings.contextScope.updateFailed",
+      "editor.contextScope",
+      "editor.contextScope.shared",
+      "editor.contextScope.isolated",
+      "editor.contextScope.sharedDesc",
+      "editor.contextScope.isolatedDesc",
     ];
     for (const key of leaderKeys) {
       expect(groupsEn[key].trim().length).toBeGreaterThan(0);

@@ -3,6 +3,8 @@ import {
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
   maskGroupMentionCode,
+  resolveGroupContextScope,
+  stripGroupMentionLinks,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -24,6 +26,14 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly replyTargetsBySeq?: ReadonlyMap<number, GroupMessage> | undefined;
+}
+
+export interface IsolatedGroupMessageClassification {
+  readonly directUnread: readonly GroupMessage[];
+  readonly attachedParents: readonly GroupMessage[];
+  readonly visibleMessages: readonly GroupMessage[];
+  readonly bypassUnread: readonly GroupMessage[];
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -67,16 +77,35 @@ function leaderRuleSentence(
     (member) => member.memberId === room.leaderMemberId && member.status !== "removed",
   );
   if (!leader) return "";
+  const isolated = resolveGroupContextScope(room) === "isolated";
   if (self.memberId !== undefined && self.memberId === leader.memberId) {
+    if (isolated) {
+      return (
+        `Leader mode (isolated context): you are the group leader. Non-leader teammates only see messages addressed or replied to them and shared room memory—write self-contained task briefs (do not rely on teammates seeing user messages sent only to you), and prefer separate group post calls when dispatching unrelated modules. ` +
+        `<other_activity> shows compact summaries of side-conversations.`
+      );
+    }
     return (
       `Leader mode: you are the group leader. Break down tasks, @mention teammates only when needed, ` +
       `and synthesize results for the user.`
     );
   }
   if (leader.status === "muted") {
+    if (isolated) {
+      return (
+        `Leader mode (isolated context): ${leader.displayName} is the group leader (muted). ` +
+        `You only see messages directed to you and shared room memory. Report concisely (outcome, changed paths, cross-module impacts, blockers; write long details to files) without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+      );
+    }
     return (
       `Leader mode: ${leader.displayName} is the group leader (muted). ` +
       `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+    );
+  }
+  if (isolated) {
+    return (
+      `Leader mode (isolated context): ${leader.displayName} is the group leader. ` +
+      `You only see messages directed to you and shared room memory. Focus on your assigned task, keep reports concise (outcome, changed paths, cross-module impacts, blockers; write long details to files), and only @mention @${leader.displayName}—do not @mention other teammates.`
     );
   }
   return (
@@ -212,10 +241,12 @@ export function groupRosterFits(room: GroupRoom): boolean {
 
 const MAX_TRUNCATED_FROM_BYTES = 128;
 
-function messageParts(message: GroupMessage, fromOverride?: string) {
+function messageParts(message: GroupMessage, fromOverride?: string, includeReplyTo = false) {
   const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
+  const replyAttr =
+    includeReplyTo && message.replyToSeq !== undefined ? ` reply_to="${message.replyToSeq}"` : "";
   return [
-    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}">`,
+    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${replyAttr}>`,
     "</msg>\n",
   ] as const;
 }
@@ -261,17 +292,18 @@ function resolveTruncatedMessageEnvelope(
   msg: GroupMessage,
   maxBytes: number,
   reservedBytes: number,
+  includeReplyTo = false,
 ): { readonly open: string; readonly close: string; readonly budget: number } | null {
-  let [open, close] = messageParts(msg);
+  let [open, close] = messageParts(msg, undefined, includeReplyTo);
   let budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
   if (budget < 0) {
     const rawFrom = msg.senderName || msg.senderHandle || "user";
     const clippedFrom = `${truncateAttributeValue(rawFrom, MAX_TRUNCATED_FROM_BYTES)}…`;
-    [open, close] = messageParts(msg, clippedFrom);
+    [open, close] = messageParts(msg, clippedFrom, includeReplyTo);
     budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
   }
   if (budget < 0) {
-    [open, close] = messageParts(msg, "…");
+    [open, close] = messageParts(msg, "…", includeReplyTo);
     budget = maxBytes - bytes(open) - bytes(close) - reservedBytes;
   }
   return budget >= 0 ? { open, close, budget } : null;
@@ -481,8 +513,14 @@ function serializeTruncatedMessageForBudget(
   maxBytes: number,
   truncation: string,
   selfMemberId?: string,
+  includeReplyTo = false,
 ): string | null {
-  const envelope = resolveTruncatedMessageEnvelope(msg, maxBytes, bytes(truncation));
+  const envelope = resolveTruncatedMessageEnvelope(
+    msg,
+    maxBytes,
+    bytes(truncation),
+    includeReplyTo,
+  );
   if (envelope === null) return null;
   const attachmentLines = formatAttachmentLines(msg);
   if (attachmentLines.length > 0) {
@@ -526,9 +564,10 @@ function serializeMessageWithinBudget(
   msg: GroupMessage,
   maxBytes: number,
   selfMemberId?: string,
+  includeReplyTo = false,
 ): { readonly serialized: string; readonly truncated: boolean } | null {
   const body = formatMessageBody(msg);
-  const [open, close] = messageParts(msg);
+  const [open, close] = messageParts(msg, undefined, includeReplyTo);
   const full = `${open}${escape(body)}${close}`;
   if (bytes(full) <= maxBytes) {
     return { serialized: full, truncated: false };
@@ -540,6 +579,7 @@ function serializeMessageWithinBudget(
     maxBytes,
     preferredTruncation,
     selfMemberId,
+    includeReplyTo,
   );
   if (withPreferred !== null) {
     return { serialized: withPreferred, truncated: true };
@@ -549,6 +589,7 @@ function serializeMessageWithinBudget(
     maxBytes,
     "\n… [truncated]",
     selfMemberId,
+    includeReplyTo,
   );
   if (withCompactNewline !== null) {
     return { serialized: withCompactNewline, truncated: true };
@@ -558,6 +599,7 @@ function serializeMessageWithinBudget(
     maxBytes,
     "… [truncated]",
     selfMemberId,
+    includeReplyTo,
   );
   if (withCompact !== null) {
     return { serialized: withCompact, truncated: true };
@@ -569,15 +611,17 @@ function serializeUnreadMessage(
   room: GroupRoom,
   msg: GroupMessage,
   selfMemberId?: string,
+  includeReplyTo = false,
 ): { readonly serialized: string; readonly truncated: boolean } {
   const fitted = serializeMessageWithinBudget(
     room,
     msg,
     GROUP_SINGLE_MESSAGE_MAX_BYTES,
     selfMemberId,
+    includeReplyTo,
   );
   if (fitted !== null) return fitted;
-  const [fallbackOpen, fallbackClose] = messageParts(msg, "…");
+  const [fallbackOpen, fallbackClose] = messageParts(msg, "…", includeReplyTo);
   return {
     serialized: `${fallbackOpen}… [truncated]${fallbackClose}`,
     truncated: true,
@@ -586,6 +630,198 @@ function serializeUnreadMessage(
 
 const MAX_GROUP_TURN_IMAGES = 8;
 const MIN_MESSAGES_BUDGET_BYTES = 512;
+const OTHER_ACTIVITY_MAX_BYTES = 1024;
+const MAX_OTHER_ACTIVITY_RUNS = 8;
+const OTHER_ACTIVITY_PREVIEW_CHARS = 40;
+
+function isSelfGroupMessage(
+  msg: GroupMessage,
+  member: Pick<GroupMember, "memberId" | "threadId">,
+): boolean {
+  return msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId;
+}
+
+function unreadNonSystemMessages(
+  member: Pick<GroupMember, "memberId" | "threadId" | "lastDeliveredSeq">,
+  messages: readonly GroupMessage[],
+): GroupMessage[] {
+  return messages
+    .filter(
+      (msg) =>
+        msg.seq > member.lastDeliveredSeq &&
+        !isSelfGroupMessage(msg, member) &&
+        msg.senderType !== "system",
+    )
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * Partition unread messages for isolated context mode using the exact visibility predicate shared
+ * between `#drain()` and `packGroupContextWithImages()`.
+ */
+export function classifyIsolatedGroupMessages(
+  room: GroupRoom,
+  member: GroupMember,
+  messages: readonly GroupMessage[],
+  replyTargetsBySeq?: ReadonlyMap<number, GroupMessage>,
+): IsolatedGroupMessageClassification {
+  const resolvedTargets = new Map<number, GroupMessage>();
+  for (const msg of messages) {
+    resolvedTargets.set(msg.seq, msg);
+  }
+  if (replyTargetsBySeq) {
+    for (const [seq, msg] of replyTargetsBySeq) {
+      resolvedTargets.set(seq, msg);
+    }
+  }
+  const unread = unreadNonSystemMessages(member, messages);
+  const isLeader = room.leaderMemberId !== undefined && member.memberId === room.leaderMemberId;
+  const directUnread: GroupMessage[] = [];
+  const directSeqs = new Set<number>();
+
+  for (const msg of unread) {
+    const mentionedSelf =
+      msg.mentionedMemberIds.includes(member.memberId) || msg.mentionAll === true;
+    const replyTarget =
+      msg.replyToSeq !== undefined ? resolvedTargets.get(msg.replyToSeq) : undefined;
+    const repliesToSelf =
+      replyTarget !== undefined &&
+      replyTarget.senderType !== "system" &&
+      isSelfGroupMessage(replyTarget, member);
+    const unmentionedUserHit =
+      msg.senderType === "user" &&
+      msg.mentionedMemberIds.length === 0 &&
+      msg.mentionAll !== true &&
+      (room.unmentionedPolicy === "all" ||
+        (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
+        (room.unmentionedPolicy === "last_speaker" &&
+          room.lastSpeakerMemberId === member.memberId));
+    const unmentionedWorkerHandbackToLeader =
+      isLeader &&
+      msg.senderType === "agent" &&
+      msg.mentionedMemberIds.length === 0 &&
+      msg.mentionAll !== true &&
+      msg.hopCount > 0;
+
+    if (mentionedSelf || repliesToSelf || unmentionedUserHit || unmentionedWorkerHandbackToLeader) {
+      directUnread.push(msg);
+      directSeqs.add(msg.seq);
+    }
+  }
+
+  const attachedParentBySeq = new Map<number, GroupMessage>();
+  for (const msg of directUnread) {
+    if (msg.replyToSeq === undefined) continue;
+    const parent = resolvedTargets.get(msg.replyToSeq);
+    if (
+      parent === undefined ||
+      parent.senderType === "system" ||
+      directSeqs.has(parent.seq) ||
+      isSelfGroupMessage(parent, member)
+    ) {
+      continue;
+    }
+    attachedParentBySeq.set(parent.seq, parent);
+  }
+  const attachedParents = [...attachedParentBySeq.values()].sort((a, b) => a.seq - b.seq);
+  const visibleMessages = [...directUnread, ...attachedParents].sort((a, b) => a.seq - b.seq);
+  const bypassUnread = isLeader
+    ? unread.filter((msg) => !directSeqs.has(msg.seq) && !attachedParentBySeq.has(msg.seq))
+    : [];
+
+  return {
+    directUnread,
+    attachedParents,
+    visibleMessages,
+    bypassUnread,
+  };
+}
+
+function messageSenderLabel(msg: GroupMessage): string {
+  return msg.senderName || msg.senderHandle || (msg.senderType === "user" ? "user" : "agent");
+}
+
+function formatOtherActivityPreview(msg: GroupMessage): string {
+  const stripped = stripGroupMentionLinks(msg.content).replace(/\s+/gu, " ").trim();
+  const base =
+    stripped.length > 0
+      ? stripped
+      : msg.attachments?.length
+        ? `[${msg.attachments[0]!.kind}: ${msg.attachments[0]!.name}]`
+        : "";
+  const chars = Array.from(base);
+  if (chars.length <= OTHER_ACTIVITY_PREVIEW_CHARS) return base;
+  return `${chars
+    .slice(0, OTHER_ACTIVITY_PREVIEW_CHARS - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+function formatOtherActivityParticipants(room: GroupRoom, run: readonly GroupMessage[]): string {
+  const memberNames = new Map(room.members.map((m) => [m.memberId, m.displayName]));
+  const participants: string[] = [];
+  const seen = new Set<string>();
+  const push = (label: string) => {
+    const trimmed = label.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    participants.push(trimmed);
+  };
+  for (const msg of run) {
+    push(messageSenderLabel(msg));
+    for (const targetId of msg.mentionedMemberIds) {
+      const name = memberNames.get(targetId);
+      if (name) push(name);
+    }
+    if (msg.mentionAll) push("all");
+  }
+  if (participants.length === 2) return participants.join(" ↔ ");
+  if (participants.length <= 4) return participants.join(", ");
+  return `${participants.slice(0, 4).join(", ")} +${participants.length - 4}`;
+}
+
+function otherActivityBlock(
+  room: GroupRoom,
+  unreadOrdered: readonly GroupMessage[],
+  bypassUnread: readonly GroupMessage[],
+  maxBytes: number,
+): string {
+  if (bypassUnread.length === 0 || maxBytes <= 0) return "";
+  const bypassSeqs = new Set(bypassUnread.map((m) => m.seq));
+  const runs: GroupMessage[][] = [];
+  let current: GroupMessage[] | null = null;
+  for (const msg of unreadOrdered) {
+    if (bypassSeqs.has(msg.seq)) {
+      if (current === null) current = [];
+      current.push(msg);
+    } else if (current !== null) {
+      runs.push(current);
+      current = null;
+    }
+  }
+  if (current !== null) runs.push(current);
+  if (runs.length === 0) return "";
+
+  const candidateRuns = runs.slice(-MAX_OTHER_ACTIVITY_RUNS);
+  const formattedLines = candidateRuns.map((run) => {
+    const first = run[0]!;
+    const latest = run[run.length - 1]!;
+    const participants = formatOtherActivityParticipants(room, run);
+    const preview = formatOtherActivityPreview(latest);
+    if (run.length === 1) {
+      return `seq ${first.seq}: ${participants} (1 msg; "${preview}")`;
+    }
+    return `seq ${first.seq}-${latest.seq}: ${participants} (${run.length} msgs; latest by ${messageSenderLabel(latest)}: "${preview}")`;
+  });
+  const footer = `Use "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from <start> --to <end> --format text to inspect full text only if cross-module sync is needed.`;
+
+  for (let start = 0; start < formattedLines.length; start += 1) {
+    const body = [...formattedLines.slice(start), footer].map((line) => escape(line)).join("\n");
+    const block = `<other_activity>\n${body}\n</other_activity>\n`;
+    if (bytes(block) <= maxBytes) return block;
+  }
+  return "";
+}
 
 export function packGroupContextWithImages(
   room: GroupRoom,
@@ -649,24 +885,50 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
-  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
-  const unread = messages.filter(
-    (msg) =>
-      msg.seq > member.lastDeliveredSeq &&
-      msg.senderThreadId !== member.threadId &&
-      msg.senderMemberId !== member.memberId &&
-      msg.senderType !== "system",
+  const isIsolated = resolveGroupContextScope(room) === "isolated";
+  const unreadOrdered = unreadNonSystemMessages(member, messages);
+  const isolatedClassification = isIsolated
+    ? classifyIsolatedGroupMessages(room, member, messages, options?.replyTargetsBySeq)
+    : null;
+  const messagesToPack = isolatedClassification
+    ? isolatedClassification.visibleMessages
+    : unreadOrdered;
+  const unreadMessageCount = isolatedClassification
+    ? isolatedClassification.directUnread.length
+    : unreadOrdered.length;
+  const maxOtherActivityBudget = Math.min(
+    OTHER_ACTIVITY_MAX_BYTES,
+    Math.max(
+      0,
+      GROUP_CONTEXT_MAX_BYTES -
+        bytes(basePrefix) -
+        bytes(memorySection) -
+        bytes(supersededNote) -
+        envelopeOverhead -
+        omissionOverhead -
+        MIN_MESSAGES_BUDGET_BYTES,
+    ),
   );
+  const otherActivitySection =
+    isolatedClassification && isolatedClassification.bypassUnread.length > 0
+      ? otherActivityBlock(
+          room,
+          unreadOrdered,
+          isolatedClassification.bypassUnread,
+          maxOtherActivityBudget,
+        )
+      : "";
+  const prefix = `${basePrefix}${memorySection}${supersededNote}${otherActivitySection}`;
+  const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];
   let remaining = available;
   let omittedThrough = 0;
-  for (let index = unread.length - 1; index >= 0; index--) {
-    const msg = unread[index]!;
-    const { serialized } = serializeUnreadMessage(room, msg, member.memberId);
+  for (let index = messagesToPack.length - 1; index >= 0; index--) {
+    const msg = messagesToPack[index]!;
+    const { serialized } = serializeUnreadMessage(room, msg, member.memberId, isIsolated);
     const needed =
-      bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
+      bytes(serialized) + (index > 0 ? bytes(omission(room, messagesToPack[index - 1]!.seq)) : 0);
     if (needed <= remaining) {
       packed.push(serialized);
       packedMessages.push(msg);
@@ -681,6 +943,7 @@ export function packGroupContextWithImages(
         msg,
         fallbackBudget,
         member.memberId,
+        isIsolated,
       );
       if (fallbackFitted !== null) {
         packed.push(fallbackFitted.serialized);
@@ -711,7 +974,7 @@ export function packGroupContextWithImages(
     imagePaths,
     memoryDelivered,
     packedMessageCount: packedMessages.length,
-    unreadMessageCount: unread.length,
+    unreadMessageCount,
   };
 }
 

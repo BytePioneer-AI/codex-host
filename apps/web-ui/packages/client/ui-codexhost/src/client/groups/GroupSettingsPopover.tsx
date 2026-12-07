@@ -3,7 +3,9 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
+  resolveGroupContextScope,
   resolveGroupMaxAgentHops,
+  type GroupContextScope,
   type GroupMember,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -20,11 +22,12 @@ import {
   IconWarningOutlineRegular,
   Menu,
   PortalContainerProvider,
+  SegmentedControl,
   SegmentedTabs,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { parseGroupMaxAgentHopsInput } from "./derive.ts";
+import { canConfigureGroupContextScope, parseGroupMaxAgentHopsInput } from "./derive.ts";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
@@ -47,6 +50,7 @@ export interface GroupSettingsPopoverProps {
   readonly room: GroupRoom;
   readonly members: readonly GroupMember[];
   readonly effectiveLeaderMemberId?: string | undefined;
+  readonly leaderPending?: boolean | undefined;
   readonly leaderModeSupported: boolean;
   readonly leaderError: string | null;
   readonly onSelectLeader: (nextLeaderId: string | null) => void;
@@ -71,6 +75,7 @@ export function GroupSettingsPopover({
   room,
   members,
   effectiveLeaderMemberId,
+  leaderPending = false,
   leaderModeSupported,
   leaderError,
   onSelectLeader,
@@ -109,9 +114,11 @@ export function GroupSettingsPopover({
   const lastSubmittedHopsRef = useRef<number | null>(null);
 
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
+  const [contextScopeSaving, setContextScopeSaving] = useState(false);
 
   const tabsId = useId();
   const nameInputId = useId();
+  const contextScopeControlId = useId();
   const hopsInputId = useId();
   const hopsHintId = `${hopsInputId}-hint`;
 
@@ -201,6 +208,8 @@ export function GroupSettingsPopover({
   const selectedPolicyId = pendingPolicy?.id ?? savedPolicyId;
   const defaultMemberId = displayRoom.unmentionedMemberId;
   const leaderModeActive = leaderModeSupported && effectiveLeaderMemberId !== undefined;
+  const contextScopeSupported = canConfigureGroupContextScope(room);
+  const effectiveContextScope = resolveGroupContextScope(room);
   const isDefaultSyncedWithLeader =
     leaderModeActive &&
     pendingPolicy === null &&
@@ -493,6 +502,45 @@ export function GroupSettingsPopover({
                         {leaderError}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {leaderModeActive && contextScopeSupported && (
+                  <div className={css.field} data-group-context-scope="">
+                    <span className={css.label}>{t("settings.contextScope")}</span>
+                    <SegmentedControl<GroupContextScope>
+                      id={contextScopeControlId}
+                      label={t("settings.contextScope")}
+                      value={effectiveContextScope}
+                      disabled={contextScopeSaving || leaderPending}
+                      className={css.segmented}
+                      options={[
+                        { value: "shared", label: t("settings.contextScope.shared") },
+                        { value: "isolated", label: t("settings.contextScope.isolated") },
+                      ]}
+                      onChange={(nextScope) => {
+                        const targetRoomId = room.roomId;
+                        setContextScopeSaving(true);
+                        void groupStore
+                          .updateRoom({ roomId: targetRoomId, contextScope: nextScope })
+                          .catch((err: unknown) => {
+                            const message = err instanceof Error ? err.message : String(err);
+                            groupStore.showNotice(
+                              t("settings.contextScope.updateFailed", { message }),
+                            );
+                          })
+                          .finally(() => {
+                            setContextScopeSaving(false);
+                          });
+                      }}
+                    />
+                    <div className={css.hint}>
+                      {t(
+                        effectiveContextScope === "isolated"
+                          ? "settings.contextScope.isolatedHint"
+                          : "settings.contextScope.sharedHint",
+                      )}
+                    </div>
                   </div>
                 )}
 

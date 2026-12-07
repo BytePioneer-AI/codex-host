@@ -39,6 +39,7 @@ function makeRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
     title: "Release Desk",
     defaultCwd: "/workspace/default",
     unmentionedPolicy: "none",
+    contextScope: "shared",
     allowAgentMentions: true,
     maxAgentHops: 5,
     rosterVersion: 1,

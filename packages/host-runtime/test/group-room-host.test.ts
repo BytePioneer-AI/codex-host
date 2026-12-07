@@ -7754,3 +7754,258 @@ it("tracks transient retry budgets per wake when two rooms share the same member
     host.close();
   }
 });
+
+it("validates isolated contextScope lifecycle: requires leader, bumps rosterVersion on toggle, and resets on leader clear/remove", async () => {
+  const { call, create } = await setup();
+
+  await expect(
+    create(
+      [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+      ],
+      { contextScope: "isolated" },
+    ),
+  ).rejects.toThrow(/requires Leader mode/i);
+
+  const created = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "eng", displayName: "Eng" },
+    ],
+    { leaderMemberIndex: 0, contextScope: "isolated" },
+  );
+  const [lead, eng] = created.members;
+  expect(created.contextScope).toBe("isolated");
+  expect(created.leaderMemberId).toBe(lead!.memberId);
+
+  // Toggling isolated -> shared -> isolated bumps rosterVersion each time.
+  const toShared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, contextScope: "shared" }),
+  ).room;
+  expect(toShared.contextScope).toBe("shared");
+  expect(toShared.rosterVersion).toBe(created.rosterVersion + 1);
+
+  const backToIsolated = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, contextScope: "isolated" }),
+  ).room;
+  expect(backToIsolated.contextScope).toBe("isolated");
+  expect(backToIsolated.rosterVersion).toBe(toShared.rosterVersion + 1);
+
+  // Clearing leader automatically resets contextScope to "shared" and preserves leaderClearedRosterVersion === rosterVersion.
+  const clearedLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, leaderMemberId: null }),
+  ).room;
+  expect(clearedLeader.leaderMemberId).toBeUndefined();
+  expect(clearedLeader.contextScope).toBe("shared");
+  expect(clearedLeader.leaderClearedRosterVersion).toBe(clearedLeader.rosterVersion);
+
+  // Cannot enable isolated while leader is unset.
+  await expect(
+    call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, contextScope: "isolated" }),
+  ).rejects.toThrow(/requires Leader mode/i);
+
+  // Setting leader + isolated together succeeds, and removing the leader resets contextScope to "shared".
+  const promotedIsolated = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: created.roomId,
+      leaderMemberId: eng!.memberId,
+      contextScope: "isolated",
+    }),
+  ).room;
+  expect(promotedIsolated.leaderMemberId).toBe(eng!.memberId);
+  expect(promotedIsolated.contextScope).toBe("isolated");
+
+  const afterRemoveLeader = groupsUpdateResultSchema.parse(
+    await call(GROUPS_REMOVE_MEMBER_METHOD, { roomId: created.roomId, memberId: eng!.memberId }),
+  ).room;
+  expect(afterRemoveLeader.leaderMemberId).toBeUndefined();
+  expect(afterRemoveLeader.contextScope).toBe("shared");
+  expect(afterRemoveLeader.leaderClearedRosterVersion).toBe(afterRemoveLeader.rosterVersion);
+});
+
+it("enforces end-to-end isolated context across room wakes, replyToSeq parent fetching, and leader <other_activity>", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-iso-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-iso-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "isolated",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // 1. User posts unmentioned prompt (seq 1) -> wakes Lead.
+    const kick = await host.post({
+      roomId: room.roomId,
+      content: "Ship isolated auth and billing modules",
+    });
+    expect(kick.awakenedMemberIds).toEqual([lead!.memberId]);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === lead!.threadId)).toHaveLength(1),
+    );
+    const leadTurn1 = delivered.find((d) => d.threadId === lead!.threadId)!;
+    expect(leadTurn1.context).toContain("Ship isolated auth and billing modules");
+
+    // 2. Lead dispatches @Alpha & @Beta with replyToSeq: 1 (referencing User's prompt).
+    await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: "@Alpha implement auth module",
+        replyToSeq: kick.message.seq,
+      },
+      ["a"],
+      lead!.threadId,
+    );
+    await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: "@Beta implement billing module",
+        replyToSeq: kick.message.seq,
+      },
+      ["b"],
+      lead!.threadId,
+    );
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, leadTurn1.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    await vi.waitFor(() => {
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(1);
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(1);
+    });
+    const alphaTurn1 = delivered.find((d) => d.threadId === alpha!.threadId)!;
+    const betaTurn1 = delivered.find((d) => d.threadId === beta!.threadId)!;
+
+    // Both Alpha and Beta see User's seq 1 attached via replyToSeq, plus only their own dispatch.
+    expect(alphaTurn1.context).toContain("Ship isolated auth and billing modules");
+    expect(alphaTurn1.context).toContain('reply_to="1"');
+    expect(alphaTurn1.context).toContain("implement auth module");
+    expect(alphaTurn1.context).not.toContain("implement billing module");
+
+    expect(betaTurn1.context).toContain("Ship isolated auth and billing modules");
+    expect(betaTurn1.context).toContain('reply_to="1"');
+    expect(betaTurn1.context).toContain("implement billing module");
+    expect(betaTurn1.context).not.toContain("implement auth module");
+
+    // 3. Alpha finishes & reports back to Lead (seq 4); Beta finishes silently (advancing Beta's lastDeliveredSeq past seq 1).
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(
+      alpha!.threadId,
+      alphaTurn1.turnId,
+      () =>
+        `${formatGroupMemberMentionLink("Lead", lead!.memberId)} Auth module complete in auth.ts`,
+    );
+    activeTurns.delete(beta!.threadId);
+    host.turnCompleted(beta!.threadId, betaTurn1.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === lead!.threadId)).toHaveLength(2),
+    );
+    const leadTurn2 = delivered.filter((d) => d.threadId === lead!.threadId)[1]!;
+    expect(leadTurn2.context).toContain("Auth module complete in auth.ts");
+
+    // 4. User has a private side-chat with @Alpha (seq 5 & seq 6); Lead finishes turn 2.
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, leadTurn2.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    const sideChatUser = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} secret alpha-only detail`,
+    });
+    expect(sideChatUser.awakenedMemberIds).toEqual([alpha!.memberId]);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(2),
+    );
+    const alphaTurn2 = delivered.filter((d) => d.threadId === alpha!.threadId)[1]!;
+    expect(alphaTurn2.context).toContain("secret alpha-only detail");
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn2.turnId, () => "Alpha side-chat done");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+        "Alpha side-chat done",
+      ),
+    );
+
+    // 5. User wakes @Lead (seq 7), Lead dispatches @Beta referencing seq 1 (now <= Beta.lastDeliveredSeq!).
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} have Beta verify billing`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === lead!.threadId)).toHaveLength(3),
+    );
+    const leadTurn3 = delivered.filter((d) => d.threadId === lead!.threadId)[2]!;
+    // Lead sees User<->Alpha side-chat ONLY inside <other_activity>, not as full <msg> entries.
+    expect(leadTurn3.context).toContain("<other_activity>");
+    expect(leadTurn3.context).toContain("Alpha");
+    expect(leadTurn3.context).not.toContain(`<msg seq="${sideChatUser.message.seq}"`);
+    expect(leadTurn3.context).not.toContain("Alpha side-chat done</msg>");
+    expect(leadTurn3.context).toContain("have Beta verify billing");
+
+    await host.postFromCli(
+      {
+        roomId: room.roomId,
+        content: "@Beta verify billing against initial prompt",
+        replyToSeq: kick.message.seq,
+      },
+      ["b"],
+      lead!.threadId,
+    );
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, leadTurn3.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(2),
+    );
+    const betaTurn2 = delivered.filter((d) => d.threadId === beta!.threadId)[1]!;
+    // Beta NEVER sees Alpha's report or User<->Alpha side-chat, and DOES see older seq 1 fetched via replyToSeq!
+    expect(betaTurn2.context).toContain("Ship isolated auth and billing modules");
+    expect(betaTurn2.context).toContain('reply_to="1"');
+    expect(betaTurn2.context).toContain("verify billing against initial prompt");
+    expect(betaTurn2.context).not.toContain("Auth module complete in auth.ts");
+    expect(betaTurn2.context).not.toContain("secret alpha-only detail");
+    expect(betaTurn2.context).not.toContain("Alpha side-chat done");
+    expect(betaTurn2.context).not.toContain("<other_activity>");
+  } finally {
+    host.close();
+  }
+});

@@ -109,6 +109,7 @@ export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
 export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
+export const groupContextScopeSchema = z.enum(["shared", "isolated"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
 
 const nonnegativeInteger = z.int().nonnegative();
@@ -157,6 +158,7 @@ export const groupRoomRemoteHostSchema = z.object({
   memberSidebarVisibility: z.boolean().optional(),
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
+  contextScope: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
 });
 
@@ -169,6 +171,7 @@ const groupRoomObjectSchema = z
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
     unmentionedMemberId: groupMemberIdSchema.optional(),
     leaderMemberId: groupMemberIdSchema.optional(),
+    contextScope: groupContextScopeSchema.default("shared"),
     leaderSyncedDefaultMember: z.boolean().optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
     allowAgentMentions: z.boolean().default(true),
@@ -299,6 +302,7 @@ const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
 const roomEdits = {
   title: nonblankString.optional(),
   unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
+  contextScope: groupContextScopeSchema.optional(),
   allowAgentMentions: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
@@ -582,12 +586,22 @@ export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
+export type GroupContextScope = z.infer<typeof groupContextScopeSchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
 export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspaceSchema>;
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+
+/** Resolve a room's effective context scope (`"isolated"` requires an active leader). */
+export function resolveGroupContextScope(
+  room: Pick<GroupRoom, "contextScope" | "leaderMemberId">,
+): GroupContextScope {
+  return room.contextScope === "isolated" && room.leaderMemberId !== undefined
+    ? "isolated"
+    : "shared";
+}
 
 /** Resolve a room's effective shared memory byte limit (defaults to `GROUP_MEMORY_MAX_BYTES`). */
 export function resolveGroupMemoryMaxBytes(

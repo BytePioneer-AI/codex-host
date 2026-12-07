@@ -23,6 +23,7 @@ const room = {
   title: "Review",
   defaultCwd: "/workspace",
   unmentionedPolicy: "none",
+  contextScope: "shared",
   allowAgentMentions: true,
   maxAgentHops: 10,
   lastSeq: 1,
@@ -88,6 +89,7 @@ describe("Group Chat contracts", () => {
   it("provides room defaults and lets removed members' handles be reused", () => {
     const {
       unmentionedPolicy,
+      contextScope,
       allowAgentMentions,
       maxAgentHops,
       memoryVersion,
@@ -100,8 +102,18 @@ describe("Group Chat contracts", () => {
         members: [memberWithoutDefault],
       }),
     ).toEqual(room);
+    expect(contextScope).toBe("shared");
     expect(memoryVersion).toBe(0);
     expect(lastMemoryVersion).toBe(0);
+    expect(
+      contracts.resolveGroupContextScope({ contextScope: "isolated", leaderMemberId: memberId }),
+    ).toBe("isolated");
+    expect(
+      contracts.resolveGroupContextScope({ contextScope: "isolated", leaderMemberId: undefined }),
+    ).toBe("shared");
+    expect(
+      contracts.resolveGroupContextScope({ contextScope: "shared", leaderMemberId: memberId }),
+    ).toBe("shared");
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,

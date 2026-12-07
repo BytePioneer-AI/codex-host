@@ -156,6 +156,13 @@ export const en = {
   "settings.leaderMode.mutedCaution":
     "The current leader is muted. Teammates’ @leader reports still post to the group, but automatic leader wakes stay paused until you unmute or pick another leader.",
   "settings.leaderMode.updateFailed": "Couldn’t update leader mode. {message}",
+  "settings.contextScope": "Context scope",
+  "settings.contextScope.shared": "Shared",
+  "settings.contextScope.isolated": "Isolated",
+  "settings.contextScope.sharedHint": "All members see the full group timeline.",
+  "settings.contextScope.isolatedHint":
+    "Teammates only see messages directed to them and shared memory; leader sees side-chat summaries.",
+  "settings.contextScope.updateFailed": "Couldn’t update context scope. {message}",
   "settings.maxAgentHops": "Relay hop limit",
   "settings.maxAgentHops.hint": "0 = unlimited",
   "settings.maxAgentHops.unlimitedCaution":
@@ -384,6 +391,12 @@ export const en = {
   "editor.setAsLeader": "Set as lead",
   "editor.leaderCurrent": "Leader: {name}",
   "editor.leaderPickHint": "Pick members below to assign a leader",
+  "editor.contextScope": "Context scope",
+  "editor.contextScope.shared": "Shared",
+  "editor.contextScope.isolated": "Isolated",
+  "editor.contextScope.sharedDesc": "All members see the full group timeline",
+  "editor.contextScope.isolatedDesc":
+    "Teammates only see messages directed to them and shared memory",
   "editor.worktreeAutoInitProjectless":
     "No workspace bound: Git will be auto-initialized with an empty commit in the auto-allocated directory.",
   "editor.worktreeAutoInitChecking":
@@ -607,6 +620,13 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "settings.leaderMode.mutedCaution":
     "当前领队已静音：成员的 @领队 汇报仍会发布到群聊，但不会自动唤醒领队，请取消静音或更换领队。",
   "settings.leaderMode.updateFailed": "更新领队模式失败。{message}",
+  "settings.contextScope": "上下文范围",
+  "settings.contextScope.shared": "共享",
+  "settings.contextScope.isolated": "隔离",
+  "settings.contextScope.sharedHint": "全员共享完整群聊时间线，适合自由协作。",
+  "settings.contextScope.isolatedHint":
+    "非领队成员仅见指派给自己的消息与共享记忆；领队可见旁路对话摘要。",
+  "settings.contextScope.updateFailed": "更新上下文模式失败。{message}",
   "settings.maxAgentHops": "自动接力跳数上限",
   "settings.maxAgentHops.hint": "0 表示不限制",
   "settings.maxAgentHops.unlimitedCaution":
@@ -829,6 +849,11 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.setAsLeader": "设为领队",
   "editor.leaderCurrent": "领队：{name}",
   "editor.leaderPickHint": "请先在下方选择成员",
+  "editor.contextScope": "上下文范围",
+  "editor.contextScope.shared": "共享",
+  "editor.contextScope.isolated": "隔离",
+  "editor.contextScope.sharedDesc": "全员共享完整群聊时间线",
+  "editor.contextScope.isolatedDesc": "成员仅见指派给自己的消息与共享记忆",
   "editor.worktreeAutoInitProjectless":
     "未绑定工作区：将在自动分配的目录中自动初始化 Git（仅空初始提交）以创建独立 Worktree。",
   "editor.worktreeAutoInitChecking":

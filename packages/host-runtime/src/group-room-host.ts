@@ -10,6 +10,7 @@ import {
   hasGroupNoReplyDirective,
   isGroupNoReply,
   maskGroupMentionCode,
+  resolveGroupContextScope,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
@@ -51,7 +52,11 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import {
+  classifyIsolatedGroupMessages,
+  packGroupContextWithImages,
+  type GroupMemberActivity,
+} from "./group-context-packer.js";
 import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
@@ -1009,6 +1014,7 @@ export class GroupRoomHost {
       title: input.title ?? "Group Chat",
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
+      contextScope: input.contextScope ?? "shared",
       allowAgentMentions: input.allowAgentMentions ?? true,
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
@@ -1040,6 +1046,9 @@ export class GroupRoomHost {
         room.unmentionedMemberId = leader.memberId;
         room.leaderSyncedDefaultMember = true;
       }
+    }
+    if (room.contextScope === "isolated" && room.leaderMemberId === undefined) {
+      throw invalid("Isolated context mode requires Leader mode");
     }
     validateGroupRoster(room);
     if (input.defaultCwd === undefined) {
@@ -1091,6 +1100,8 @@ export class GroupRoomHost {
     return this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
+      const previousContextScope = room.contextScope ?? "shared";
+      let leaderRosterBumped = false;
       const explicitUnmentionedChange =
         patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
       if (patch.unmentionedMemberId !== undefined && patch.unmentionedMemberId !== null) {
@@ -1130,6 +1141,7 @@ export class GroupRoomHost {
             delete room.leaderSyncedDefaultMember;
             delete room.leaderMemberId;
             room.rosterVersion++;
+            leaderRosterBumped = true;
             room.leaderClearedRosterVersion = room.rosterVersion;
           }
         } else {
@@ -1146,6 +1158,7 @@ export class GroupRoomHost {
             room.leaderMemberId = patch.leaderMemberId;
             delete room.leaderClearedRosterVersion;
             room.rosterVersion++;
+            leaderRosterBumped = true;
           } else {
             delete room.leaderClearedRosterVersion;
           }
@@ -1160,6 +1173,18 @@ export class GroupRoomHost {
             }
           }
         }
+      }
+      if (patch.leaderMemberId === null && patch.contextScope === undefined) {
+        room.contextScope = "shared";
+      }
+      if (patch.contextScope !== undefined) {
+        if (patch.contextScope === "isolated" && room.leaderMemberId === undefined) {
+          throw invalid("Isolated context mode requires Leader mode");
+        }
+        room.contextScope = patch.contextScope;
+      }
+      if (room.contextScope !== previousContextScope && !leaderRosterBumped) {
+        room.rosterVersion++;
       }
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
@@ -1309,6 +1334,7 @@ export class GroupRoomHost {
         }
         delete room.leaderSyncedDefaultMember;
         delete room.leaderMemberId;
+        room.contextScope = "shared";
         clearedLeader = true;
       }
       if (rosterChanged) room.rosterVersion++;
@@ -2269,15 +2295,65 @@ export class GroupRoomHost {
         const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
           fromSeq: member.lastDeliveredSeq + 1,
         });
+        const isIsolated = resolveGroupContextScope(room) === "isolated";
+        let replyTargetsBySeq: Map<number, GroupMessage> | undefined;
+        let directUnreadForSuperseded: readonly GroupMessage[] | undefined;
+        if (isIsolated) {
+          replyTargetsBySeq = new Map<number, GroupMessage>();
+          for (const msg of messages) {
+            replyTargetsBySeq.set(msg.seq, msg);
+          }
+          const missingReplySeqs: number[] = [];
+          const seenMissing = new Set<number>();
+          for (let i = messages.length - 1; i >= 0 && missingReplySeqs.length < 8; i--) {
+            const msg = messages[i]!;
+            if (msg.seq <= member.lastDeliveredSeq) continue;
+            if (
+              msg.senderType === "system" ||
+              msg.senderThreadId === member.threadId ||
+              msg.senderMemberId === member.memberId
+            ) {
+              continue;
+            }
+            if (
+              msg.replyToSeq !== undefined &&
+              !replyTargetsBySeq.has(msg.replyToSeq) &&
+              !seenMissing.has(msg.replyToSeq)
+            ) {
+              seenMissing.add(msg.replyToSeq);
+              missingReplySeqs.push(msg.replyToSeq);
+            }
+          }
+          for (const seq of missingReplySeqs) {
+            const { messages: parentMessages } = await this.options.store.readGroupMessages(
+              wake.roomId,
+              { fromSeq: seq, toSeq: seq },
+            );
+            for (const parent of parentMessages) {
+              replyTargetsBySeq.set(parent.seq, parent);
+            }
+          }
+          directUnreadForSuperseded = classifyIsolatedGroupMessages(
+            room,
+            member,
+            messages,
+            replyTargetsBySeq,
+          ).directUnread;
+        }
         let latestSelfSeq = 0;
         let latestUnreadOtherSeq = 0;
         for (const msg of messages) {
           if (msg.senderType === "system") continue;
           if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
             if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
-          } else if (msg.seq > latestUnreadOtherSeq) {
-            latestUnreadOtherSeq = msg.seq;
           }
+        }
+        const otherCandidates = directUnreadForSuperseded ?? messages;
+        for (const msg of otherCandidates) {
+          if (msg.senderType === "system") continue;
+          if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId)
+            continue;
+          if (msg.seq > latestUnreadOtherSeq) latestUnreadOtherSeq = msg.seq;
         }
         const supersededBySelfSeq =
           wake.hop > 0 &&
@@ -2324,6 +2400,7 @@ export class GroupRoomHost {
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+          ...(replyTargetsBySeq !== undefined ? { replyTargetsBySeq } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {

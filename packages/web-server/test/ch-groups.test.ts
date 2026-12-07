@@ -63,6 +63,7 @@ const ROOM: GroupRoom = {
   title: "Architecture Room",
   defaultCwd: "/tmp/project",
   unmentionedPolicy: "none",
+  contextScope: "shared",
   allowAgentMentions: true,
   maxAgentHops: 5,
   lastSeq: 1,
@@ -1319,6 +1320,110 @@ it("blocks leaderMemberId updates to legacy remote peers without leaderMode capa
     const { room } = allowed.value as { room: GroupRoom };
     assert.equal(room.leaderMemberId, MEMBER_ID);
     assert.equal(room.remote?.leaderMode, true);
+  }
+  assert.equal(modernForwarded.length, 1);
+  groups.close();
+});
+
+it("gates contextScope isolated updates by remote groupContextScope capability while keeping shared backward-compatible", async () => {
+  const LEGACY_HOST_ID = "peer-legacy-ctx";
+  const MODERN_HOST_ID = "peer-modern-ctx";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999999";
+  const legacyForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    leaderMode: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyForwarded.push({ method, params });
+        return { room: { ...ROOM, roomId: REMOTE_ROOM_ID, leaderMemberId: MEMBER_ID } } as T;
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST_ID,
+    displayName: "modern",
+    state: "connected",
+    online: true,
+    leaderMode: true,
+    contextScope: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        modernForwarded.push({ method, params });
+        return {
+          room: {
+            ...ROOM,
+            roomId: REMOTE_ROOM_ID,
+            leaderMemberId: MEMBER_ID,
+            contextScope: "isolated",
+          },
+        } as T;
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (hostId) =>
+        hostId === LEGACY_HOST_ID ? legacyPeer : hostId === MODERN_HOST_ID ? modernPeer : undefined,
+    },
+  );
+  groups.register(rpc);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID),
+      contextScope: "isolated",
+    },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(legacyForwarded.length, 0);
+
+  // Legacy peers still accept explicit "shared" updates for backward compatibility.
+  const sharedAllowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID),
+      contextScope: "shared",
+    },
+  });
+  assert.equal(sharedAllowed.ok, true);
+  if (sharedAllowed.ok) {
+    const { room } = sharedAllowed.value as { room: GroupRoom };
+    assert.equal(room.remote?.contextScope, undefined);
+  }
+  assert.equal(legacyForwarded.length, 1);
+
+  const isolatedAllowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: {
+      roomId: remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID),
+      contextScope: "isolated",
+    },
+  });
+  assert.equal(
+    isolatedAllowed.ok,
+    true,
+    isolatedAllowed.ok ? undefined : isolatedAllowed.error.message,
+  );
+  if (isolatedAllowed.ok) {
+    const { room } = isolatedAllowed.value as { room: GroupRoom };
+    assert.equal(room.contextScope, "isolated");
+    assert.equal(room.remote?.contextScope, true);
   }
   assert.equal(modernForwarded.length, 1);
   groups.close();

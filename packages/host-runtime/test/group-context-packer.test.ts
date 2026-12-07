@@ -826,3 +826,284 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   expect(Buffer.byteLength(tightBody, "utf8")).toBeLessThan(517);
   expect(tightPacked.context).toContain(`\n…\n${escapedHeavyLink}`);
 });
+
+it("isolates non-leader context to directed messages, attaches non-self replyToSeq parents, and updates leader-mode guidance", () => {
+  const lead = groupMember("lead", { displayName: "Architect", lastRosterVersion: 0 });
+  const frontend = groupMember("fe", {
+    displayName: "Frontend",
+    lastDeliveredSeq: 2,
+    lastRosterVersion: 0,
+  });
+  const backend = groupMember("be", {
+    displayName: "Backend",
+    lastDeliveredSeq: 2,
+    lastRosterVersion: 0,
+  });
+  const room = groupRoom([lead, frontend, backend], {
+    leaderMemberId: lead.memberId,
+    unmentionedPolicy: "none",
+    unmentionedMemberId: lead.memberId,
+    contextScope: "isolated",
+  });
+
+  // seq 1: older user prompt (already <= frontend.lastDeliveredSeq, passed via replyTargetsBySeq)
+  const userPromptSeq1 = groupMessage(room.roomId, 1, "Build auth + dashboard");
+  // seq 2: frontend's own previous report (should NOT be attached when replied to)
+  const frontendSelfSeq2 = groupMessage(room.roomId, 2, "Drafted layout", {
+    senderType: "agent",
+    senderMemberId: frontend.memberId,
+    senderHandle: "fe",
+    senderName: "Frontend",
+    senderThreadId: frontend.threadId,
+    hopCount: 1,
+  });
+  const messages = [
+    // seq 3: user unmentioned -> routes to lead, hidden from frontend
+    groupMessage(room.roomId, 3, "User follow-up only for leader"),
+    // seq 4: user side-chat to @Backend -> hidden from frontend
+    groupMessage(room.roomId, 4, "@Backend adjust token TTL", {
+      mentionedMemberIds: [backend.memberId],
+    }),
+    // seq 5: Backend reply -> hidden from frontend
+    groupMessage(room.roomId, 5, "Token TTL updated to 15m", {
+      senderType: "agent",
+      senderMemberId: backend.memberId,
+      senderHandle: "be",
+      senderName: "Backend",
+      senderThreadId: backend.threadId,
+      hopCount: 1,
+    }),
+    // seq 6: Leader dispatches @Frontend referencing userPromptSeq1 (seq 1 <= lastDeliveredSeq)
+    groupMessage(room.roomId, 6, "@Frontend implement login screen", {
+      senderType: "agent",
+      senderMemberId: lead.memberId,
+      senderHandle: "lead",
+      senderName: "Architect",
+      senderThreadId: lead.threadId,
+      mentionedMemberIds: [frontend.memberId],
+      replyToSeq: 1,
+      hopCount: 1,
+    }),
+    // seq 7: Leader replies to Frontend's own seq 2 without explicit @mention (reply-to-self hits!)
+    groupMessage(room.roomId, 7, "Please also add remember-me toggle", {
+      senderType: "agent",
+      senderMemberId: lead.memberId,
+      senderHandle: "lead",
+      senderName: "Architect",
+      senderThreadId: lead.threadId,
+      replyToSeq: 2,
+      hopCount: 1,
+    }),
+    // seq 8: User @all announcement
+    groupMessage(room.roomId, 8, "@all freeze schema at 5pm", {
+      mentionAll: true,
+    }),
+  ];
+  const replyTargetsBySeq = new Map([
+    [1, userPromptSeq1],
+    [2, frontendSelfSeq2],
+  ]);
+
+  const classified = classifyIsolatedGroupMessages(room, frontend, messages, replyTargetsBySeq);
+  expect(classified.directUnread.map((m) => m.seq)).toEqual([6, 7, 8]);
+  expect(classified.attachedParents.map((m) => m.seq)).toEqual([1]);
+  expect(classified.visibleMessages.map((m) => m.seq)).toEqual([1, 6, 7, 8]);
+  expect(classified.bypassUnread).toEqual([]);
+
+  const packed = packGroupContextWithImages(room, frontend, messages, { replyTargetsBySeq });
+  expect(packed.unreadMessageCount).toBe(3);
+  expect(packed.packedMessageCount).toBe(4);
+  expect(packed.context).toContain(
+    "Leader mode (isolated context): Architect is the group leader.",
+  );
+  expect(packed.context).toContain(
+    '<msg seq="1" from="user" sender_type="user">Build auth + dashboard</msg>',
+  );
+  expect(packed.context).toContain('seq="6" from="Architect" sender_type="agent" reply_to="1"');
+  expect(packed.context).toContain('seq="7" from="Architect" sender_type="agent" reply_to="2"');
+  expect(packed.context).toContain(
+    '<msg seq="8" from="user" sender_type="user">@all freeze schema at 5pm</msg>',
+  );
+  expect(packed.context).not.toContain("User follow-up only for leader");
+  expect(packed.context).not.toContain("adjust token TTL");
+  expect(packed.context).not.toContain("Token TTL updated to 15m");
+  expect(packed.context).not.toContain("Drafted layout");
+  expect(packed.context).not.toContain("<other_activity>");
+
+  // Unmentioned routing policies ("all" and "last_speaker") deliver unmentioned user messages to non-leaders.
+  const allRoom = groupRoom([lead, frontend, backend], {
+    leaderMemberId: lead.memberId,
+    unmentionedPolicy: "all",
+    contextScope: "isolated",
+  });
+  expect(
+    classifyIsolatedGroupMessages(allRoom, frontend, [
+      groupMessage(allRoom.roomId, 3, "broadcast"),
+    ]).directUnread.map((m) => m.seq),
+  ).toEqual([3]);
+
+  const lastSpeakerRoom = groupRoom([lead, frontend, backend], {
+    leaderMemberId: lead.memberId,
+    unmentionedPolicy: "last_speaker",
+    lastSpeakerMemberId: frontend.memberId,
+    contextScope: "isolated",
+  });
+  expect(
+    classifyIsolatedGroupMessages(lastSpeakerRoom, frontend, [
+      groupMessage(lastSpeakerRoom.roomId, 3, "continue"),
+    ]).directUnread.map((m) => m.seq),
+  ).toEqual([3]);
+
+  // Mid-room isolated toggle delivers <leader_mode> with isolated guidance, including when leader is muted.
+  const midSwitch = packGroupContext(
+    { ...room, rosterVersion: 2 },
+    { ...frontend, lastRosterVersion: 1 },
+    messages,
+    { replyTargetsBySeq },
+  );
+  expect(midSwitch).toContain(
+    "<leader_mode>Leader mode (isolated context): Architect is the group leader.",
+  );
+
+  const mutedLeader = { ...lead, status: "muted" as const };
+  const mutedRoom = groupRoom([mutedLeader, frontend], {
+    leaderMemberId: mutedLeader.memberId,
+    contextScope: "isolated",
+    rosterVersion: 2,
+  });
+  expect(
+    packGroupContext(mutedRoom, { ...frontend, lastRosterVersion: 1 }, [
+      groupMessage(mutedRoom.roomId, 1, "@Frontend status?", {
+        mentionedMemberIds: [frontend.memberId],
+      }),
+    ]),
+  ).toContain("Leader mode (isolated context): Architect is the group leader (muted).");
+});
+
+it("gives the leader direct messages + worker handbacks and folds side-conversations into budgeted <other_activity>", () => {
+  const lead = groupMember("lead", { displayName: "Architect", lastRosterVersion: 0 });
+  const fe = groupMember("fe", { displayName: "Frontend" });
+  const be = groupMember("be", { displayName: "Backend" });
+  const room = groupRoom([lead, fe, be], {
+    leaderMemberId: lead.memberId,
+    unmentionedPolicy: "none",
+    unmentionedMemberId: lead.memberId,
+    contextScope: "isolated",
+  });
+
+  const messages = [
+    // Run 1: seq 1-2 user <-> Frontend side-chat
+    groupMessage(
+      room.roomId,
+      1,
+      "[Frontend](group-member://" + fe.memberId + ") tweak button spacing",
+      {
+        mentionedMemberIds: [fe.memberId],
+      },
+    ),
+    groupMessage(room.roomId, 2, "Adjusted padding to 8px in Header.tsx", {
+      senderType: "agent",
+      senderMemberId: fe.memberId,
+      senderHandle: "fe",
+      senderName: "Frontend",
+      senderThreadId: fe.threadId,
+      mentionedMemberIds: [],
+      hopCount: 0,
+    }),
+    // seq 3: direct unmentioned user msg to leader (splits runs!)
+    groupMessage(room.roomId, 3, "Status check on release?"),
+    // seq 4: worker handback (hopCount > 0, no @leader) -> direct to leader!
+    groupMessage(room.roomId, 4, "API migration done without mentioning lead", {
+      senderType: "agent",
+      senderMemberId: be.memberId,
+      senderHandle: "be",
+      senderName: "Backend",
+      senderThreadId: be.threadId,
+      mentionedMemberIds: [],
+      hopCount: 1,
+    }),
+    // Run 2: seq 5 single side-chat message with long text (>40 chars) & whitespace
+    groupMessage(
+      room.roomId,
+      5,
+      "@Backend   verify   rate   limiter   thresholds   across   all   public   routes   now",
+      { mentionedMemberIds: [be.memberId] },
+    ),
+  ];
+
+  const packed = packGroupContextWithImages(room, lead, messages);
+  expect(packed.unreadMessageCount).toBe(2);
+  expect(packed.packedMessageCount).toBe(2);
+  expect(packed.context).toContain("Leader mode (isolated context): you are the group leader.");
+  expect(packed.context).toContain("<other_activity>\n");
+  expect(packed.context).toContain(
+    "seq 1-2: user ↔ Frontend (2 msgs; latest by Frontend: &quot;Adjusted padding to 8px in Header.tsx&quot;)",
+  );
+  expect(packed.context).toContain(
+    "seq 5: user ↔ Backend (1 msg; &quot;@Backend verify rate limiter thresholds…&quot;)",
+  );
+  expect(packed.context).toContain(
+    `&quot;$CODEXHOST_CLI_PATH&quot; group read ${room.roomId} --from &lt;start&gt; --to &lt;end&gt; --format text`,
+  );
+  // Placed right before <messages>
+  expect(packed.context.indexOf("</other_activity>")).toBeLessThan(
+    packed.context.indexOf("<messages>"),
+  );
+  expect(packed.context).toContain("Status check on release?");
+  expect(packed.context).toContain("API migration done without mentioning lead");
+  // Side-chat bodies must NOT appear as <msg> inside <messages>
+  expect(packed.context).not.toContain('<msg seq="1"');
+  expect(packed.context).not.toContain('<msg seq="2"');
+  expect(packed.context).not.toContain('<msg seq="5"');
+
+  // Verify <other_activity> caps at 8 runs and <= 1024 bytes, and omits cleanly when budget is tight.
+  const manyBypass: ReturnType<typeof groupMessage>[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    const baseSeq = i * 2 + 1;
+    manyBypass.push(
+      groupMessage(room.roomId, baseSeq, `@Frontend side task ${i} ` + "x".repeat(40), {
+        mentionedMemberIds: [fe.memberId],
+      }),
+      groupMessage(room.roomId, baseSeq + 1, `Leader ping ${i}`, {
+        mentionedMemberIds: [lead.memberId],
+      }),
+    );
+  }
+  const capped = packGroupContextWithImages(room, lead, manyBypass);
+  const oaMatch = /<other_activity>\n[\s\S]*?\n<\/other_activity>\n/u.exec(capped.context);
+  expect(oaMatch).not.toBeNull();
+  expect(Buffer.byteLength(oaMatch![0], "utf8")).toBeLessThanOrEqual(1024);
+  const seqLines = oaMatch![0].split("\n").filter((line) => line.startsWith("seq "));
+  expect(seqLines.length).toBeLessThanOrEqual(8);
+  expect(Buffer.byteLength(capped.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Tight memory trims older <other_activity> runs first, then omits <other_activity> completely when exhausted.
+  const trimmedOa = packGroupContextWithImages(
+    { ...room, memoryVersion: 2 },
+    { ...lead, lastRosterVersion: 1, lastMemoryVersion: 1 },
+    messages,
+    {
+      memory: { version: 2, content: "M".repeat(15_200) },
+      includeMemory: true,
+    },
+  );
+  expect(trimmedOa.context).toContain("<other_activity>");
+  expect(trimmedOa.context).not.toContain("seq 1-2:");
+  expect(trimmedOa.context).toContain("seq 5:");
+  expect(Buffer.byteLength(trimmedOa.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  const tightPacked = packGroupContextWithImages(
+    { ...room, memoryVersion: 2 },
+    { ...lead, lastRosterVersion: 1, lastMemoryVersion: 1 },
+    messages,
+    {
+      memory: { version: 2, content: "M".repeat(16_000) },
+      includeMemory: true,
+    },
+  );
+  expect(tightPacked.context).not.toContain("<other_activity>");
+  expect(tightPacked.context).toContain("Status check on release?");
+  expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
+});

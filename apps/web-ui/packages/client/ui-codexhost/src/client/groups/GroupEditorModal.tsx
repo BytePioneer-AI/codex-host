@@ -17,6 +17,7 @@ import {
   localizeHarnessPresentation,
   selectionKeyToRoleModel,
   type AgentRole,
+  type GroupContextScope,
   type GroupCreateMemberInput,
   type GroupRoom,
   type GroupUnmentionedPolicy,
@@ -39,6 +40,7 @@ import {
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
+  SegmentedControl,
   Switch,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
@@ -100,6 +102,7 @@ export interface GroupEditorModalProps {
         title?: string;
         defaultCwd?: string;
         unmentionedPolicy: GroupUnmentionedPolicy;
+        contextScope?: GroupContextScope;
         allowAgentMentions: boolean;
         maxAgentHops: number;
         leaderMemberIndex?: number;
@@ -269,6 +272,8 @@ function GroupEditorModalContent({
   }, [permissionModes]);
   const [leaderModeEnabled, setLeaderModeEnabled] = useState(false);
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
+  const [contextScope, setContextScope] = useState<GroupContextScope>("shared");
+  const contextScopeControlId = useId();
   const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -833,7 +838,7 @@ function GroupEditorModalContent({
           unmentionedPolicy: "none",
           allowAgentMentions: true,
           maxAgentHops: DEFAULT_GROUP_MAX_AGENT_HOPS,
-          ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
+          ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex, contextScope } : {}),
           members: memberInputs,
         });
       } else if (mode === "add-member" && onAddMembers) {
@@ -1015,11 +1020,40 @@ function GroupEditorModalContent({
                   disabled={submitting}
                   onChange={(checked) => {
                     setLeaderModeEnabled(checked);
-                    if (!checked) setLeaderDraftKey(null);
+                    if (!checked) {
+                      setLeaderDraftKey(null);
+                      setContextScope("shared");
+                    }
                   }}
                 />
               </span>
             </div>
+            {leaderModeEnabled && (
+              <div className={css.leaderContextScopeRow} data-group-context-scope="">
+                <div className={css.leaderContextScopeCopy}>
+                  <span className={css.leaderContextScopeLabel}>{t("editor.contextScope")}</span>
+                  <span className={css.leaderModeDesc}>
+                    {t(
+                      contextScope === "isolated"
+                        ? "editor.contextScope.isolatedDesc"
+                        : "editor.contextScope.sharedDesc",
+                    )}
+                  </span>
+                </div>
+                <SegmentedControl<GroupContextScope>
+                  id={contextScopeControlId}
+                  label={t("editor.contextScope")}
+                  value={contextScope}
+                  disabled={submitting}
+                  className={css.leaderContextScopeControl}
+                  options={[
+                    { value: "shared", label: t("editor.contextScope.shared") },
+                    { value: "isolated", label: t("editor.contextScope.isolated") },
+                  ]}
+                  onChange={setContextScope}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

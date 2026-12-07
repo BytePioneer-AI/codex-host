@@ -423,6 +423,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             room={room}
             members={members}
             effectiveLeaderMemberId={effectiveLeaderMemberId}
+            leaderPending={pendingLeaderId !== undefined}
             leaderModeSupported={leaderModeSupported}
             leaderError={leaderError}
             onSelectLeader={selectLeader}

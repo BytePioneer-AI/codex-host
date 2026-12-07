@@ -77,6 +77,11 @@
   gap: 5px;
 }
 
+.segmented {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .labelRow {
   display: flex;
   align-items: center;

@@ -15,6 +15,7 @@ import {
   writeRendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { mountRendererRailTooltip } from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 
 export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
@@ -256,7 +257,6 @@ function createRolesRailTrigger(
   const button = doc.createElement("button");
   button.type = "button";
   button.setAttribute("aria-label", label);
-  button.title = label;
   button.style.position = "relative";
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
@@ -273,6 +273,7 @@ function createRolesRailTrigger(
   button.style.outlineOffset = "2px";
   button.append(createRolesSvgIcon(doc));
   root.append(button);
+  const tooltip = mountRendererRailTooltip(button, label);
 
   let selected = false;
   let hovered = false;
@@ -302,9 +303,10 @@ function createRolesRailTrigger(
     },
     setLabel(nextLabel: string): void {
       button.setAttribute("aria-label", nextLabel);
-      button.title = nextLabel;
+      tooltip.setLabel(nextLabel);
     },
     dispose(): void {
+      tooltip.dispose();
       button.removeEventListener("pointerenter", onEnter);
       button.removeEventListener("pointerleave", onLeave);
       button.removeEventListener("click", onClick);
@@ -1055,7 +1057,8 @@ export function installDesktopSurfacesLifecycle(
     const container = doc.createElement("div");
     container.setAttribute(DESKTOP_SURFACE_HOST_ATTRIBUTE, kind);
     container.style.position = "fixed";
-    container.style.zIndex = "2147482900";
+    // Rail pages share the Settings layer so native rail tooltips can overlap them.
+    container.style.zIndex = kind === "group-modal" ? "2147482900" : "40";
     container.style.display = "block";
     container.style.overflow = "hidden";
     container.style.background =

@@ -21,6 +21,14 @@
   box-sizing: border-box;
   min-height: 76px;
   padding: 10px 28px 0 20px;
+  /* Window chrome (title crumbs, view tabs, actions) is not selectable text. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.header :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .header:where(:not(:has(.tabs))) {

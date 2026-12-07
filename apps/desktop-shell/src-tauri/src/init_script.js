@@ -803,6 +803,22 @@ function __codexhostDesktopShellInit(config) {
       .catch(() => {});
   };
 
+  // The webview's default menu is a browser's (Back, Reload, Inspect), which
+  // has no place in an app window. Menus the page builds itself have already
+  // called preventDefault by the time this bubbles up; of the rest, keep only
+  // the text-editing menu over fields and the Copy / Look Up menu over a
+  // selection.
+  window.addEventListener("contextmenu", (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) {
+      return;
+    }
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
+    event.preventDefault();
+  });
+
   if (isWindows || isMacos) {
     document.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || event.detail > 1) return;

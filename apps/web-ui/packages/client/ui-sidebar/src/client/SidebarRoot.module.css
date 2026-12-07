@@ -34,6 +34,15 @@
      scrollbar uses the l2 pair. .quietBars hides it without changing layout. */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  /* App chrome: the brand, navigation and Thread list are controls, not text,
+     so a drag or select-all does not paint them; fields opt back in below. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.root :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :global(body[data-ds-dark-theme]) .root {

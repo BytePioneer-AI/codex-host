@@ -3,6 +3,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const pluginFileMocks = vi.hoisted(() => ({
+  discoverHostExtensions: undefined as unknown as ReturnType<typeof vi.fn>,
+  readHostExtensionAsset: undefined as unknown as ReturnType<typeof vi.fn>,
+}));
+vi.mock("@codexhost/harness-plugin-files", async (original) => {
+  const actual = await original<typeof import("@codexhost/harness-plugin-files")>();
+  pluginFileMocks.discoverHostExtensions = vi.fn(actual.discoverHostExtensions);
+  pluginFileMocks.readHostExtensionAsset = vi.fn(actual.readHostExtensionAsset);
+  return {
+    ...actual,
+    discoverHostExtensions: pluginFileMocks.discoverHostExtensions,
+    readHostExtensionAsset: pluginFileMocks.readHostExtensionAsset,
+  };
+});
+
 import {
   desktopExtensionsStatusPath,
   installHostExtension,
@@ -24,6 +40,8 @@ const controllers: RendererDesktopExtensions[] = [];
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), "extension-controller-"));
   root = path.join(directory, "host-extensions");
+  pluginFileMocks.discoverHostExtensions.mockClear();
+  pluginFileMocks.readHostExtensionAsset.mockClear();
 });
 afterEach(async () => {
   await Promise.all(controllers.splice(0).map(closeController));
@@ -473,4 +491,24 @@ it("reads before injecting on restart and clears the registered and live snapsho
   third.attach("target", recovered);
   await third.refresh();
   expect(recovered.reloads).toBe(0);
+});
+
+it("reuses a Desktop extension script until its generation changes and skips image reads", async () => {
+  await install("cached", "/* cached-v1 */ define({activate(){}})");
+  await enable("cached");
+  const c = controller();
+  c.attach("target", fakeRenderer());
+  await c.refresh();
+  expect(pluginFileMocks.discoverHostExtensions).toHaveBeenCalledWith(directory, {
+    includeScreenshots: false,
+    includeIcon: false,
+  });
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(1);
+
+  await c.refresh();
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(1);
+
+  await install("cached", "/* cached-v2 */ define({activate(){}})");
+  await c.refresh();
+  expect(pluginFileMocks.readHostExtensionAsset).toHaveBeenCalledTimes(2);
 });

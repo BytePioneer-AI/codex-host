@@ -181,18 +181,31 @@ async function image(read: ReadResource, resource: string, limit: number) {
   if (!valid) throw new Error(`Invalid image signature: ${resource}`);
   return { bytes, mime };
 }
+/** Image reads are optional: metadata-only callers check only that the image is indexed. */
 export async function validateHostPackageEntries(
   manifest: HostExtensionManifest,
   read: ReadResource,
+  options: {
+    readonly includeIcon?: boolean | undefined;
+    readonly includeScreenshots?: boolean | undefined;
+    readonly hasEntry?: ((resource: string) => boolean) | undefined;
+  } = {},
 ) {
+  const skipped = (resource: string) => {
+    if (options.hasEntry && !options.hasEntry(resource))
+      throw new Error(`File is missing from the package index: ${resource}`);
+  };
   for (const script of [...hostFrontendEntries(manifest), manifest.backend?.entry])
     if (script) utf8.decode(await read(script, DESKTOP_EXTENSION_SCRIPT_MAX_BYTES));
   for (const style of hostFrontendStyles(manifest))
     if (style) utf8.decode(await read(style, DESKTOP_EXTENSION_STYLE_MAX_BYTES));
-  const icon =
-    manifest.icon && (await image(read, manifest.icon, DESKTOP_EXTENSION_ICON_MAX_BYTES));
+  let icon;
+  if (manifest.icon && options.includeIcon === false) skipped(manifest.icon);
+  else if (manifest.icon) icon = await image(read, manifest.icon, DESKTOP_EXTENSION_ICON_MAX_BYTES);
   const screenshots = [];
-  for (const resource of manifest.screenshots ?? [])
-    screenshots.push(await image(read, resource, DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES));
+  for (const resource of manifest.screenshots ?? []) {
+    if (options.includeScreenshots === false) skipped(resource);
+    else screenshots.push(await image(read, resource, DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES));
+  }
   return { icon, screenshots };
 }

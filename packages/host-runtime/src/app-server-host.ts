@@ -1027,6 +1027,17 @@ function turnProjectionGate(): TurnProjectionGate {
 }
 
 class OrderedWriter {
+  /** Backpressured writes share one close listener instead of one per pending frame. */
+  readonly #closeWaiters = new Set<(error: Error) => void>();
+  #closeListenerAttached = false;
+  readonly #onStreamClose = (): void => {
+    this.#closeListenerAttached = false;
+    const error =
+      this.stream.errored ?? new Error("Protocol stream closed before pending write completed");
+    for (const reject of this.#closeWaiters) reject(error);
+    this.#closeWaiters.clear();
+  };
+
   constructor(
     private readonly stream: Writable,
     /** Returns true for a message it consumed instead of the stream. */
@@ -1044,18 +1055,39 @@ class OrderedWriter {
   }
 
   private write(frame: Buffer<ArrayBufferLike>): Promise<void> {
+    if (this.stream.destroyed || this.stream.writableEnded) {
+      return Promise.reject(
+        this.stream.errored ?? new Error("Protocol stream closed before pending write completed"),
+      );
+    }
     return new Promise((resolve, reject) => {
       // Accepted writes must not hold Host state updates until a next-tick callback.
       // A backpressured write waits only for its own completion, not a global drain.
-      const closed = () =>
-        reject(new Error("Protocol stream closed before pending write completed"));
+      const closed = (error: Error) => {
+        this.#closeWaiters.delete(closed);
+        reject(error);
+      };
       const accepted = this.stream.write(frame, (error) => {
-        this.stream.off("close", closed);
+        if (
+          this.#closeWaiters.delete(closed) &&
+          this.#closeWaiters.size === 0 &&
+          this.#closeListenerAttached
+        ) {
+          this.stream.off("close", this.#onStreamClose);
+          this.#closeListenerAttached = false;
+        }
         if (error) reject(error);
         else resolve();
       });
-      if (accepted) resolve();
-      else this.stream.once("close", closed);
+      if (accepted) {
+        resolve();
+      } else {
+        this.#closeWaiters.add(closed);
+        if (!this.#closeListenerAttached) {
+          this.#closeListenerAttached = true;
+          this.stream.once("close", this.#onStreamClose);
+        }
+      }
     });
   }
 }
@@ -2018,6 +2050,9 @@ export class AppServerHost {
       executeThreadCommand: (request) => this.#executeThreadCommand(request),
       sendQueuedExternalTurnNow: (request, thread) =>
         this.#sendQueuedExternalTurnNow(request, thread),
+      hasExternalQueuedItems: (threadId) => this.#externalQueue.has(threadId),
+      listUnloadedExternalQueue: (request, threadId) =>
+        this.#listUnloadedExternalQueue(request, threadId),
       handleExternalQueueRequest: (request, thread) =>
         this.#handleExternalQueueRequest(request, thread),
       listSectionThreads: (request, frame, query) =>
@@ -9206,6 +9241,19 @@ export class AppServerHost {
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
       if (this.#externalQueue.pause(thread.id, "failed"))
         await this.#publishExternalQueue(thread.id);
+    }
+  }
+
+  async #listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void> {
+    try {
+      await this.#writer.json(
+        rpcEnvelope(request, {
+          result: this.#externalQueue.list(threadId, requestObject(request)),
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof ExternalQueueError)) throw error;
+      await this.#writer.json(rpcError(request, error.code, error.message));
     }
   }
 

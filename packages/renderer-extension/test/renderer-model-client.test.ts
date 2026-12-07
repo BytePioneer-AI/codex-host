@@ -942,6 +942,43 @@ describe("Renderer fixed Model request client", () => {
     unsubscribe?.();
   });
 
+  it("coalesces concurrent Thread Usage notifications per Thread into one in-flight inspect plus one trailing follow-up", async () => {
+    let notify: ((notification: unknown) => void) | undefined;
+    const addNotificationCallback = vi.fn(
+      (_methods: string | readonly string[], callback: (notification: unknown) => void) => {
+        notify = callback;
+        return vi.fn();
+      },
+    );
+    const resolvers: Array<(value: unknown) => void> = [];
+    const sendRequest = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const client = createRendererModelClient([{ addNotificationCallback, sendRequest }]);
+    const onUsage = vi.fn();
+    const unsubscribe = client?.subscribeThreadUsage?.(onUsage);
+
+    for (let i = 0; i < 6; i += 1) {
+      notify?.({
+        method: i % 2 === 0 ? THREAD_USAGE_UPDATED_METHOD : THREAD_TOKEN_USAGE_UPDATED_METHOD,
+        params: { threadId: "thread-1" },
+      });
+    }
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    resolvers.shift()?.({ threadId: "thread-1", usage: { totalCostUsd: 0.01 } });
+    await vi.waitFor(() => expect(sendRequest).toHaveBeenCalledTimes(2));
+    expect(onUsage).toHaveBeenCalledTimes(1);
+
+    resolvers.shift()?.({ threadId: "thread-1", usage: { totalCostUsd: 0.02 } });
+    await vi.waitFor(() => expect(onUsage).toHaveBeenCalledTimes(2));
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+    unsubscribe?.();
+  });
+
   it("defers Usage notification registration until a request manager is available", () => {
     const relay = createThreadUsageSubscriptionRelay();
     const listener = vi.fn();

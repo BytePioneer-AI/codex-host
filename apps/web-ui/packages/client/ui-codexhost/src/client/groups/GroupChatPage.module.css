@@ -2,6 +2,25 @@
  * clean flat base surface, native user bubble, open typography-first Agent replies,
  * native rounded composer card with circular send button, and mobile-safe layout. */
 
+/* Register width-axis inputs without inheritance on .page so sidebar transitions
+ * updating them every frame do not restyle every message node below. */
+@property --dsh-conversation-column-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --dsh-chat-user-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-chat-content-width-resolved {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .page {
   position: relative;
   display: flex;
@@ -11,10 +30,11 @@
   overflow: hidden;
   background: var(--dsw-alias-bg-base);
   /* Match main ConversationRoot width axis so Group Chat widens/narrows identically. */
-  --dsh-chat-content-width: var(
+  --dsh-chat-content-width-resolved: var(
     --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px)
+    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
+  --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
 }
@@ -983,7 +1003,11 @@
 .timelineScroll {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: clip;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: none;
+  will-change: scroll-position;
   padding: 20px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 24px;
 }
 

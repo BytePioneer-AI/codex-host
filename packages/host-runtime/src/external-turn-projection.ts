@@ -23,7 +23,7 @@ export interface ProjectedTurn {
 }
 
 export type ExternalThreadStatus = { type: "active"; activeFlags: [] } | { type: "idle" };
-export type LiveFailedTurn = { failure: FailedTurn; items: JsonObject[] };
+export type LiveFailedTurn = { failure: FailedTurn; items: JsonObject[]; error?: JsonObject };
 
 function isJsonObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -113,12 +113,16 @@ export function withFailedTurns(
       id: failure.hostTurnId,
       items,
       status: "failed",
-      error: {
-        message:
-          failure.error === "authenticationRequired"
-            ? "External Harness authentication required during execution; sign in and retry"
-            : "External Harness failed during execution",
-      },
+      error:
+        live?.get(failure.hostTurnId)?.error ??
+        (isJsonObject(original?.error)
+          ? original.error
+          : {
+              message:
+                failure.error === "authenticationRequired"
+                  ? "External Harness authentication required during execution; sign in and retry"
+                  : "External Harness failed during execution",
+            }),
     };
     if (original) {
       turns[index] = failed;

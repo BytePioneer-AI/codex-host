@@ -108,6 +108,7 @@ const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
 const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
 /** A Peer preference write is retried once past the edit that invalidated the read revision. */
 const PEER_PREFERENCE_WRITE_ATTEMPTS = 2;
+const PEER_CATALOG_REFRESH_MAX_COOLDOWN_MS = 10_000;
 const hostsSchema = z.array(
   z.object({
     hostId: z.string().min(1),
@@ -532,6 +533,7 @@ export class RemoteSessions {
       pendingLookup.resolve(false);
     }
     this.syncedPeerSources.delete(hostId);
+    this.deferredPeerChanges.delete(hostId);
     this.peerResetRevisions.set(hostId, (this.peerResetRevisions.get(hostId) ?? 0) + 1);
     this.peerTreeRetryAttempts.delete(hostId);
     this.clearPeerChangeTimer(hostId);
@@ -864,9 +866,10 @@ export class RemoteSessions {
   private pendingPeerLookups = new Map<string, PromiseWithResolvers<boolean>>();
   private syncedPeerSources = new Map<
     string,
-    { source: PeerThreadSource; epoch: string | undefined; listedAt: number }
+    { source: PeerThreadSource; epoch: string | undefined; listedAt: number; durationMs: number }
   >();
   private inFlightPeerSources = new Map<string, PeerThreadSource>();
+  private deferredPeerChanges = new Set<string>();
   private peerChangeTimers = new Map<string, NodeJS.Timeout>();
   private peerTreeRetryAttempts = new Map<string, number>();
   private peerResetRevisions = new Map<string, number>();
@@ -876,18 +879,28 @@ export class RemoteSessions {
     clearTimeout(timer);
     this.peerChangeTimers.delete(hostId);
   }
-  private schedulePeerTreeRetry(hostId: string): void {
+  private peerCatalogCooldownMs(durationMs: number): number {
+    return Math.min(
+      PEER_CATALOG_REFRESH_MAX_COOLDOWN_MS,
+      Math.max(PEER_CATALOG_REFRESH_MIN_INTERVAL_MS, durationMs),
+    );
+  }
+  private schedulePeerCatalogRefresh(hostId: string, delayMs: number): void {
     if (this.closed || this.peerChangeTimers.has(hostId)) return;
-    const attempt = this.peerTreeRetryAttempts.get(hostId) ?? 0;
-    this.peerTreeRetryAttempts.set(hostId, attempt + 1);
-    const delay = Math.min(PEER_CATALOG_REFRESH_MIN_INTERVAL_MS * 2 ** attempt, 30_000);
     const timer = setTimeout(() => {
       this.peerChangeTimers.delete(hostId);
       if (this.closed) return;
       this.queueHostRefresh(hostId);
-    }, delay);
+    }, delayMs);
     timer.unref();
     this.peerChangeTimers.set(hostId, timer);
+  }
+  private schedulePeerCatalogRetry(hostId: string): void {
+    if (this.closed || this.peerChangeTimers.has(hostId)) return;
+    const attempt = this.peerTreeRetryAttempts.get(hostId) ?? 0;
+    this.peerTreeRetryAttempts.set(hostId, attempt + 1);
+    const delay = Math.min(PEER_CATALOG_REFRESH_MIN_INTERVAL_MS * 2 ** attempt, 30_000);
+    this.schedulePeerCatalogRefresh(hostId, delay);
   }
   private isPeerSynced(host: RemoteWorkspaceHost, source: PeerThreadSource): boolean {
     const synced = this.syncedPeerSources.get(host.hostId);
@@ -944,6 +957,7 @@ export class RemoteSessions {
   }
   private queueHostRefresh(hostId: string): void {
     this.clearPeerChangeTimer(hostId);
+    this.deferredPeerChanges.delete(hostId);
     this.pendingHostIds.add(hostId);
     if (this.listing || this.hasActiveWrites) {
       this.refreshPending = true;
@@ -955,6 +969,7 @@ export class RemoteSessions {
     if (this.closed) return;
     if (!hostId) {
       for (const id of [...this.peerChangeTimers.keys()]) this.clearPeerChangeTimer(id);
+      this.deferredPeerChanges.clear();
       this.fullRefreshPending = true;
       if (this.listing || this.hasActiveWrites) {
         this.refreshPending = true;
@@ -966,27 +981,22 @@ export class RemoteSessions {
     const peerSource = this.peers?.source(hostId);
     if (!peerSource) {
       this.syncedPeerSources.delete(hostId);
+      this.deferredPeerChanges.delete(hostId);
       this.queueHostRefresh(hostId);
+      return;
+    }
+    if (this.inFlightPeerSources.get(hostId) === peerSource) {
+      this.deferredPeerChanges.add(hostId);
       return;
     }
     const synced = this.syncedPeerSources.get(hostId);
     const sameSynced = synced !== undefined && synced.source === peerSource;
-    const inFlight = this.inFlightPeerSources.get(hostId) === peerSource;
-    const elapsed = sameSynced
-      ? Date.now() - synced.listedAt
+    const cooldownMs = sameSynced
+      ? this.peerCatalogCooldownMs(synced.durationMs)
       : PEER_CATALOG_REFRESH_MIN_INTERVAL_MS;
-    if (inFlight || (sameSynced && elapsed < PEER_CATALOG_REFRESH_MIN_INTERVAL_MS)) {
-      if (this.peerChangeTimers.has(hostId)) return;
-      const delay = inFlight
-        ? PEER_CATALOG_REFRESH_MIN_INTERVAL_MS
-        : Math.max(50, PEER_CATALOG_REFRESH_MIN_INTERVAL_MS - elapsed);
-      const timer = setTimeout(() => {
-        this.peerChangeTimers.delete(hostId);
-        if (this.closed) return;
-        this.queueHostRefresh(hostId);
-      }, delay);
-      timer.unref();
-      this.peerChangeTimers.set(hostId, timer);
+    const elapsed = sameSynced ? Date.now() - synced.listedAt : cooldownMs;
+    if (sameSynced && elapsed < cooldownMs) {
+      this.schedulePeerCatalogRefresh(hostId, Math.max(50, cooldownMs - elapsed));
       return;
     }
     this.queueHostRefresh(hostId);
@@ -1003,9 +1013,11 @@ export class RemoteSessions {
   refresh(hostId?: string): Promise<void> {
     if (hostId) {
       this.clearPeerChangeTimer(hostId);
+      this.deferredPeerChanges.delete(hostId);
       this.pendingHostIds.add(hostId);
     } else {
       for (const id of [...this.peerChangeTimers.keys()]) this.clearPeerChangeTimer(id);
+      this.deferredPeerChanges.clear();
       this.fullRefreshPending = true;
     }
     if (this.hasActiveWrites) {
@@ -1138,6 +1150,12 @@ export class RemoteSessions {
       const host = this.hosts.get(hostId);
       if (!host || !host.online || !this.peers?.source(hostId)) {
         this.peerTreeRetryAttempts.delete(hostId);
+      }
+    }
+    for (const hostId of [...this.deferredPeerChanges]) {
+      const host = this.hosts.get(hostId);
+      if (!host || !host.online || !this.peers?.source(hostId)) {
+        this.deferredPeerChanges.delete(hostId);
       }
     }
     const present = new Set(hosts.filter((host) => host.online).map((host) => host.hostId));
@@ -1416,6 +1434,7 @@ export class RemoteSessions {
         this.hosts.get(host.hostId)?.epoch === undefined ||
         this.hosts.get(host.hostId)?.epoch === startHostEpoch);
     this.inFlightPeerSources.set(host.hostId, source);
+    const listStartedAt = Date.now();
     // Warm plugin metadata/icons in parallel with catalog paging so harness names
     // and sidebar logos are ready as soon as page 1 renders, without blocking list commit.
     void source.catalog
@@ -1671,19 +1690,35 @@ export class RemoteSessions {
       this.syncPins();
       if (listed.treeStale) {
         this.syncedPeerSources.delete(host.hostId);
-        this.schedulePeerTreeRetry(host.hostId);
+        this.schedulePeerCatalogRetry(host.hostId);
         return "failed";
       }
       this.peerTreeRetryAttempts.delete(host.hostId);
+      const finishedAt = Date.now();
       this.syncedPeerSources.set(host.hostId, {
         source,
         epoch: host.epoch,
-        listedAt: Date.now(),
+        listedAt: finishedAt,
+        durationMs: Math.max(0, finishedAt - listStartedAt),
       });
       return "confirmed";
-    } catch {
+    } catch (error) {
       if (!isCurrentList()) return canRetrySuperseded();
       this.syncedPeerSources.delete(host.hostId);
+      const peer = this.peerEndpoint(host.hostId);
+      const isDeterministicOffline =
+        error instanceof RpcError &&
+        (error.code === "remote/offline" || error.code === "remote/auth-error");
+      const peerConnected =
+        !isDeterministicOffline &&
+        this.peers?.source(host.hostId) === source &&
+        (peer === undefined ? host.online : peer.state === "connected");
+      if (peerConnected) {
+        // The Peer event stream owns connection state; transient catalog HTTP failures
+        // retain the connected state and schedule a background retry.
+        this.schedulePeerCatalogRetry(host.hostId);
+        return "failed";
+      }
       this.clearPeerInteractions(host.hostId);
       host.online = false;
       for (const entry of this.entries.values()) {
@@ -1694,6 +1729,19 @@ export class RemoteSessions {
     } finally {
       if (this.inFlightPeerSources.get(host.hostId) === source) {
         this.inFlightPeerSources.delete(host.hostId);
+      }
+      if (
+        this.deferredPeerChanges.delete(host.hostId) &&
+        !this.closed &&
+        this.peers?.source(host.hostId) === source &&
+        !this.peerChangeTimers.has(host.hostId)
+      ) {
+        const synced = this.syncedPeerSources.get(host.hostId);
+        const delayMs =
+          synced && synced.source === source
+            ? this.peerCatalogCooldownMs(synced.durationMs)
+            : PEER_CATALOG_REFRESH_MIN_INTERVAL_MS;
+        this.schedulePeerCatalogRefresh(host.hostId, delayMs);
       }
     }
   }
@@ -4191,6 +4239,7 @@ export class RemoteSessions {
     this.peerResetRevisions.clear();
     this.syncedPeerSources.clear();
     this.inFlightPeerSources.clear();
+    this.deferredPeerChanges.clear();
     this.followLifetime.abort();
     if (this.peers) {
       if (this.peers.onThreadChanged === this.peerHandlers.onThreadChanged)

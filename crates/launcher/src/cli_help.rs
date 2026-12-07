@@ -1,13 +1,8 @@
 pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     let (command, options) = arguments.split_first()?;
     let (synopsis, switches): (&str, Option<&[&str]>) = match command.as_str() {
-        "web"
-            if options
-                .first()
-                .is_some_and(|option| matches!(option.as_str(), "pair" | "--pair")) =>
-        {
-            (
-                "codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
+        "web" if is_web_subcommand_options(options, &["pair", "--pair"]) => (
+            "codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]\n\
              Alias: codexhost web --pair\n\
              Starts or reuses background Web and Shared Host, then runs the interactive pairing wizard or prints the remote URL and access token.\n\
              --lang selects the terminal wizard language (zh or en).\n\
@@ -16,17 +11,16 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
              --public-url configures a custom public URL (with optional --trusted-proxy) and prints pairing credentials.\n\
              --json prints a single-line JSON object with url and token fields.\n\
              --yes / --non-interactive skip interactive prompts.",
-                Some(&[
-                    "pair",
-                    "--pair",
-                    "--json",
-                    "--lan",
-                    "--yes",
-                    "--non-interactive",
-                ]),
-            )
-        }
-        "web" if is_web_ssh_handshake_options(options) => (
+            Some(&[
+                "pair",
+                "--pair",
+                "--json",
+                "--lan",
+                "--yes",
+                "--non-interactive",
+            ]),
+        ),
+        "web" if is_web_subcommand_options(options, &["ssh-handshake"]) => (
             "codexhost web ssh-handshake [--data <dir>] [--json]\n\
              Ensures background Web and Shared Host are running on loopback, retrieves the remote access token, verifies it against /api/peer/v1/manifest, and emits a single delimited JSON line.",
             Some(&["ssh-handshake", "--json"]),
@@ -109,11 +103,14 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
     help_requested.then_some(synopsis)
 }
 
-fn is_web_ssh_handshake_options(options: &[String]) -> bool {
+fn is_web_subcommand_options(options: &[String], names: &[&str]) -> bool {
     let mut index = 0;
     while index < options.len() {
-        match options[index].as_str() {
-            "ssh-handshake" => return true,
+        let option = options[index].as_str();
+        if names.contains(&option) {
+            return true;
+        }
+        match option {
             "--node" | "--host-runtime" | "--web-runtime" => index += 2,
             _ => return false,
         }
@@ -150,6 +147,15 @@ mod tests {
     fn help_options_do_not_override_values_or_delegated_help() {
         for arguments in [
             ["web", "--host", "--help"].as_slice(),
+            [
+                "web",
+                "--node",
+                "/usr/bin/node",
+                "pair",
+                "--relay",
+                "--help",
+            ]
+            .as_slice(),
             ["inspect", "--custom-install", "-h"].as_slice(),
             ["launch", "--pi", "--help"].as_slice(),
             ["desktop-screenshot", "--display", "--help"].as_slice(),
@@ -166,5 +172,29 @@ mod tests {
                 .is_none()
             );
         }
+    }
+
+    #[test]
+    fn web_pair_help_handles_npm_injected_options_without_value_collision() {
+        for action in ["pair", "--pair"] {
+            let wrapped = [
+                "web",
+                "--node",
+                "/usr/bin/node",
+                "--host-runtime",
+                "/opt/host.mjs",
+                "--web-runtime",
+                "/opt/web.mjs",
+                action,
+                "--help",
+            ]
+            .map(String::from);
+            let usage = subcommand_usage(&wrapped).expect("wrapped web pair help should match");
+            assert!(usage.starts_with("codexhost web pair "));
+        }
+
+        let collision = ["web", "--node", "pair", "--help"].map(String::from);
+        let usage = subcommand_usage(&collision).expect("generic web help should still match");
+        assert!(usage.starts_with("codexhost web [--background]"));
     }
 }

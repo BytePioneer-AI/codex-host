@@ -250,6 +250,8 @@ describe("macOS Aqua Harness broker", () => {
     ).resolves.toBeUndefined();
     await expect(adapter.inspectAccount()).resolves.toEqual(account);
     expect(native.inspectAccount).toHaveBeenCalledWith();
+    await expect(adapter.inspectAccount({ refresh: true })).resolves.toEqual(account);
+    expect(native.inspectAccount).toHaveBeenLastCalledWith({ refresh: true });
     expect(nativeOpen).not.toHaveBeenCalled();
     const opened = await adapter.open({
       kind: "create",

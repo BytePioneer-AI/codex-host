@@ -10,26 +10,27 @@ export interface DropOverlayLabels {
 }
 
 /**
- * Full-viewport invitation shown while a file drag is over the page
- * (DeepSeek Chat's DragMask). Decoration only: `pointer-events: none` keeps
- * drag targeting on the page below, so the owner's document-level listeners
- * keep an accurate enter/leave count and own accept/reject. Rendered through
- * a body portal for the same transformed-ancestor reason as the lightbox.
+ * File-drop invitation over a positioned container or the full viewport.
+ * Decoration only: `pointer-events: none` keeps drag targeting on the page
+ * below, so the owner's listeners own accept/reject and enter/leave counts.
  *
  * @param props.disabled - drops are currently refused; renders the blocked
  * illustration and drops the desc line.
  * @param props.labels - resolved title and limits strings.
+ * @param props.container - positioned local surface; defaults to a full-viewport body portal.
  * @returns the overlay layer.
  */
 export function DropOverlay({
   disabled,
   labels,
+  container,
 }: {
   disabled: boolean;
   labels: DropOverlayLabels;
+  container?: HTMLElement | null;
 }) {
   return createPortal(
-    <div className={css.mask} role="status">
+    <div className={container == null ? css.mask : `${css.mask} ${css.local}`} role="status">
       <div className={css.wrap}>
         <div className={css.illustration} aria-hidden="true">
           {disabled ? <UploadDisabledIllustration /> : <UploadIllustration />}
@@ -38,7 +39,7 @@ export function DropOverlay({
         {!disabled && labels.desc !== undefined && <div className={css.desc}>{labels.desc}</div>}
       </div>
     </div>,
-    document.body,
+    container ?? document.body,
   );
 }
 

@@ -609,7 +609,7 @@ export const en = {
   "remotePeers.syncMesh.button": "Sync connections",
   "remotePeers.syncMesh.title": "Sync connections",
   "remotePeers.syncMesh.description":
-    "Pick the missing connections to add below, or click two hosts on the map to toggle their link.",
+    "Pick connections to add (initiator → target), or click two hosts on the map. Each link uses the target host's incoming channel.",
   "remotePeers.syncMesh.legend.existing": "Connected",
   "remotePeers.syncMesh.legend.planned": "New",
   "remotePeers.syncMesh.legend.ssh": "SSH pairing",
@@ -646,6 +646,8 @@ export const en = {
   "remotePeers.syncMesh.allConnected": "All connected hosts are already linked",
   "remotePeers.syncMesh.noFilteredLinks": "No pending connections involve “{name}”.",
   "remotePeers.syncMesh.channelLabel": "Connection channel for {from} to {to}",
+  "remotePeers.syncMesh.channelMenuHeader": "Incoming channel on {target}",
+  "remotePeers.syncMesh.channelViaTarget": "Via {target}",
   "remotePeers.syncMesh.channel.ssh": "SSH pairing",
   "remotePeers.syncMesh.channel.sshDesc": "Dedicated SSH key",
   "remotePeers.syncMesh.channel.sshTooltip":
@@ -878,6 +880,9 @@ export const en = {
   "extensions.platform.webOnly": "CH Web Only",
   "extensions.platform.desktopOnlyNotice":
     "Runs in Codex Desktop only. You can still install or toggle it from CH Web.",
+  "extensions.platform.webOnlyNotice":
+    "Runs in CH Web only. You can still install or toggle it from Codex Desktop.",
+  "extensions.openExtensionSettings": "Open plugin settings",
   "extensions.badge.page": "Page",
   "extensions.badge.widget": "Widget",
   "extensions.badge.backend": "Backend",
@@ -1770,6 +1775,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.platform.webOnly": "仅 CH Web",
   "extensions.platform.desktopOnlyNotice":
     "此插件仅在 Codex Desktop 界面生效，CH Web 仅支持安装与启停管理。",
+  "extensions.platform.webOnlyNotice":
+    "此插件仅在 CH Web 界面生效，Codex Desktop 仅支持安装与启停管理。",
+  "extensions.openExtensionSettings": "打开插件设置",
   "extensions.badge.page": "独立页面",
   "extensions.badge.widget": "挂件",
   "extensions.badge.backend": "后台",
@@ -2270,7 +2278,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.syncMesh.button": "一键互通",
   "remotePeers.syncMesh.title": "一键互通",
   "remotePeers.syncMesh.description":
-    "在下方勾选要建立的连线，或直接点击拓扑图中的两台主机快速连线。",
+    "勾选要建立的连线（发起方 → 目标方），或点选拓扑图中的两台主机；每条连接使用目标方的接入通道。",
   "remotePeers.syncMesh.legend.existing": "已连通",
   "remotePeers.syncMesh.legend.planned": "本次新增",
   "remotePeers.syncMesh.legend.ssh": "SSH 互通",
@@ -2302,6 +2310,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.syncMesh.allConnected": "当前在线主机已全部互通",
   "remotePeers.syncMesh.noFilteredLinks": "暂无与「{name}」相关的待建连接。",
   "remotePeers.syncMesh.channelLabel": "{from} 连接 {to} 的通道",
+  "remotePeers.syncMesh.channelMenuHeader": "目标「{target}」的接入方式",
+  "remotePeers.syncMesh.channelViaTarget": "经由「{target}」接入",
   "remotePeers.syncMesh.channel.ssh": "SSH 互通",
   "remotePeers.syncMesh.channel.sshDesc": "自动授权专用密钥",
   "remotePeers.syncMesh.channel.sshTooltip": "自动为该连接签发专用 SSH 密钥并经由加密隧道直连",

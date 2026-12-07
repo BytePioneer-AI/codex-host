@@ -5,6 +5,7 @@ import {
   clientSnapshotRequestSchema,
   CLIENT_REQUEST_LIMIT_BYTES,
   GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -80,6 +81,8 @@ export async function serveChClientGateway(
         : undefined;
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
+      const supportsGroupTurnNotifications =
+        url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -107,7 +110,8 @@ export async function serveChClientGateway(
         // Legacy clients still need to advance the cursor for hidden capability-gated events.
         const hidden =
           (event.type === "sections-changed" && !supportsSections) ||
-          (event.type === "groups-changed" && !supportsGroups);
+          (event.type === "groups-changed" && !supportsGroups) ||
+          (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;

@@ -218,7 +218,15 @@ export class ClientChannelHost {
         this.#host.loadedThread(id)
       ) {
         this.#clientOwnedThreads.add(id);
-        this.clientEvents.changed(id, value.method);
+        const turnId =
+          value.method === "turn/completed" &&
+          isRecord(params.turn) &&
+          typeof params.turn.id === "string" &&
+          params.turn.id.length > 0
+            ? params.turn.id
+            : undefined;
+        if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
+        else this.clientEvents.changed(id, value.method);
       }
     }
   }

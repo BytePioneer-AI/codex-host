@@ -790,6 +790,7 @@ export function GroupChatPage({
         sessionList={sessionList}
         sessionStatuses={sessionStatuses}
         groupStore={groupStore}
+        harnessLabelOf={harnessLabelOf}
         onOpenAddMember={handleOpenAddMember}
         loadModelCatalog={loadModelCatalog}
         onHandoffMember={handoffMember}

@@ -13,6 +13,7 @@ import {
 } from "../../src/desktop-extension-host.js";
 import { createRendererSettingsPageRegistry } from "../../src/settings/core.js";
 import { createDesktopExtensionPluginPagesSource } from "../../src/settings/desktop-extension-settings-pages.js";
+import type { DesktopExtensionsHostAdapter } from "../../src/settings/desktop-extensions-page.js";
 import {
   CONTENT_LOCALE_STORAGE_KEY,
   type HostExtensionValidItem,
@@ -44,6 +45,7 @@ if (typeof HTMLDialogElement.prototype.close !== "function") {
 
 afterEach(async () => {
   for (const dispose of disposables.splice(0).reverse()) await dispose();
+  delete window.__codexhostDesktopSurfacesV1;
   document.body.replaceChildren();
   window.localStorage.removeItem(CONTENT_LOCALE_STORAGE_KEY);
 });
@@ -169,6 +171,22 @@ function createHarness(locale: "en" | "zh-CN" = "zh-CN") {
       ];
     });
 
+  let mountedExtensionsAdapter: DesktopExtensionsHostAdapter | null = null;
+  window.__codexhostDesktopSurfacesV1 = {
+    mount: vi.fn(),
+    mountSettingsSurface: vi.fn((_kind, _shadowRoot, surfaceAdapter) => {
+      const adapter = (surfaceAdapter as { extensions: DesktopExtensionsHostAdapter }).extensions;
+      mountedExtensionsAdapter = adapter;
+      void adapter.transport.list().then((result) => adapter.onExtensionsSynced(result));
+      return {
+        hasOpenOverlay: () => false,
+        unmount: () => {
+          if (mountedExtensionsAdapter === adapter) mountedExtensionsAdapter = null;
+        },
+      };
+    }),
+  };
+
   const messages = rendererSettingsMessages(locale);
   const pluginPages = createDesktopExtensionPluginPagesSource({
     messages,
@@ -235,10 +253,8 @@ function createHarness(locale: "en" | "zh-CN" = "zh-CN") {
     navButton(id: string) {
       return shadow.querySelector<HTMLButtonElement>(`button[data-extension-id="${id}"]`);
     },
-    async card(id: string) {
-      return vi.waitFor(() =>
-        must(content.querySelector<HTMLElement>(`article[data-extension-id="${id}"]`)),
-      );
+    async adapter() {
+      return vi.waitFor(() => must(mountedExtensionsAdapter));
     },
   };
 }
@@ -346,15 +362,20 @@ describe("Settings shell plugin pages", () => {
     ]);
     harness.setListing(listing([schemaOnly]));
     harness.shell.openSettings(undefined, "desktop-extensions");
-    (await harness.card(schemaOnly.id)).click();
+    const adapter = await harness.adapter();
+    const loaded = await adapter.transport.list();
+    adapter.onExtensionsSynced(loaded);
     expect(harness.navButton(schemaOnly.id)).toBeNull();
     expect(harness.navSections().map(({ id }) => id)).toEqual(["general", "other"]);
-    const dialog = must(harness.content.querySelector("dialog[open]"));
-    expect(dialog.querySelector("[data-action=open-page], [data-action=open-settings]")).toBeNull();
-    const range = must(dialog.querySelector<HTMLInputElement>("input[type=range]"));
-    await vi.waitFor(() => expect(range.value).toBe("65"));
-    range.value = "90";
-    range.dispatchEvent(new Event("change"));
+    expect(adapter.hasCustomSettingsPage(schemaOnly.id)).toBe(false);
+
+    const saved = await adapter.transport.settingsSet({
+      id: schemaOnly.id,
+      expectedSettingsRevision: 1,
+      values: { opacity: 90 },
+    });
+    adapter.onSettingsSaved(schemaOnly.id, saved.values, saved.settingsRevision);
+
     expect(harness.desktopClient.setHostExtensionSettings).toHaveBeenCalledWith({
       id: schemaOnly.id,
       expectedSettingsRevision: 1,
@@ -373,15 +394,14 @@ describe("Settings shell plugin pages", () => {
     await harness.host.reconcile([legacyPage(item.id, "v1", cleanupV1)]);
     harness.setListing(listing([item]));
     harness.shell.openSettings(undefined, "desktop-extensions");
-    (await harness.card(item.id)).click();
+    const adapter = await harness.adapter();
+    await vi.waitFor(() => expect(adapter.hasCustomSettingsPage(item.id)).toBe(true));
     expect(harness.navSections().map(({ text }) => text)).toEqual([
       "General",
       "Plugin Pages",
       "Other",
     ]);
-    must(
-      harness.content.querySelector<HTMLButtonElement>("dialog[open] [data-action=open-settings]"),
-    ).click();
+    adapter.openCustomSettingsPage(item.id);
     const pageId = must(harness.navButton(item.id)).dataset.pageId;
     expect(harness.shell.activePageId).toBe(pageId);
     expect(harness.content.textContent).toContain("Custom Studio v1 (en)");
@@ -397,31 +417,25 @@ describe("Settings shell plugin pages", () => {
     expect(harness.shell.activePageId).toBe("desktop-extensions");
   });
 
-  it.each(["card", "detail"] as const)(
-    "routes Open Page from the %s to the selected sidebar page",
-    async (entry) => {
-      const harness = createHarness();
-      const item = pageExtension();
-      window.localStorage.setItem(CONTENT_LOCALE_STORAGE_KEY, "en");
-      harness.setListing(listing([item]));
-      harness.shell.openSettings(undefined, "desktop-extensions");
-      const card = await harness.card(item.id);
-      if (entry === "detail") card.click();
-      const buttonScope =
-        entry === "card" ? card : must(harness.content.querySelector("dialog[open]"));
-      expect(buttonScope.querySelector("[data-action=open-settings]")).toBeNull();
-      must(buttonScope.querySelector<HTMLButtonElement>("[data-action=open-page]")).click();
+  it("routes Open Page from the unified extensions surface to the selected sidebar page", async () => {
+    const harness = createHarness();
+    const item = pageExtension();
+    window.localStorage.setItem(CONTENT_LOCALE_STORAGE_KEY, "en");
+    harness.setListing(listing([item]));
+    harness.shell.openSettings(undefined, "desktop-extensions");
+    const adapter = await harness.adapter();
+    await vi.waitFor(() => expect(harness.navButton(item.id)).not.toBeNull());
+    adapter.openPage(item);
 
-      const nav = must(harness.navButton(item.id));
-      expect(harness.shell.activePageId).toBe(nav.dataset.pageId);
-      expect(nav.getAttribute("aria-current")).toBe("page");
-      expect(
-        harness.content.querySelector("dialog[open], .settings-extensions__list-view"),
-      ).toBeNull();
-      expect(harness.content.querySelector("h1")?.textContent).toBe("Focus Timer");
-      await vi.waitFor(() => expect(harness.mountedPages[0]?.api.locale).toBe("en"));
-    },
-  );
+    const nav = must(harness.navButton(item.id));
+    expect(harness.shell.activePageId).toBe(nav.dataset.pageId);
+    expect(nav.getAttribute("aria-current")).toBe("page");
+    expect(
+      harness.content.querySelector("dialog[open], .settings-extensions__surface-host"),
+    ).toBeNull();
+    expect(harness.content.querySelector("h1")?.textContent).toBe("Focus Timer");
+    await vi.waitFor(() => expect(harness.mountedPages[0]?.api.locale).toBe("en"));
+  });
 
   it("uses the manifest name and puzzle icon as fallbacks and ignores stale snapshots after disable", async () => {
     const harness = createHarness();

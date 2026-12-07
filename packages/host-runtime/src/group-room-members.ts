@@ -8,6 +8,7 @@ import {
   type GroupMember,
   type GroupProjectlessWorkspace,
   type GroupRoom,
+  type HarnessPermissionModeId,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
@@ -22,6 +23,7 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
   role?: AgentRole | undefined;
   model?: AgentRole["model"];
   thinkingOptionId?: AgentRole["thinkingOptionId"];
+  permissionModeId?: HarnessPermissionModeId;
   projectlessWorkspace?: GroupProjectlessWorkspace | undefined;
 };
 export interface GroupMemberThreads {
@@ -147,6 +149,7 @@ export async function planGroupMember(
             role,
             model: input.model ?? role?.model,
             thinkingOptionId: input.thinkingOptionId ?? role?.thinkingOptionId,
+            ...(input.permissionModeId ? { permissionModeId: input.permissionModeId } : {}),
             ...(room.projectlessWorkspace
               ? { projectlessWorkspace: room.projectlessWorkspace }
               : {}),

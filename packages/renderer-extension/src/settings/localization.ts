@@ -8,17 +8,51 @@ import {
   delegationChinese,
   type DelegationMessages,
 } from "./delegation-messages.js";
-import {
-  desktopExtensionsEnglish,
-  desktopExtensionsChinese,
-  type DesktopExtensionsMessages,
-} from "./desktop-extensions-messages.js";
 import type { DefaultRendererSettingsPageId } from "./pages.js";
 import {
   harnessVersionEnglish,
   harnessVersionChinese,
   type HarnessVersionMessages,
 } from "./harness-version-messages.js";
+
+export interface DesktopExtensionsMessages {
+  readonly copyDirectoryPath: string;
+  readonly copiedDirectoryPath: string;
+  readonly copyPathFailed: string;
+  readonly retry: string;
+  readonly pageBack: string;
+  readonly pageReload: string;
+  readonly pageLoading: string;
+  readonly pageLoadFailedTitle: string;
+  readonly pageLoadFailed: string;
+  readonly pageNoBackend: string;
+}
+
+const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze({
+  copyDirectoryPath: "Copy plugins folder path",
+  copiedDirectoryPath: "Copied plugins folder path ($CODEXHOST_DATA_DIR/host-extensions/).",
+  copyPathFailed: "Could not copy plugins folder path.",
+  retry: "Retry",
+  pageBack: "Back to Plugins",
+  pageReload: "Reload page",
+  pageLoading: "Loading plugin page…",
+  pageLoadFailedTitle: "Could not load plugin page",
+  pageLoadFailed: "Failed to load plugin page: {message}",
+  pageNoBackend: "Plugin “{id}” does not declare a backend.",
+});
+
+const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze({
+  copyDirectoryPath: "复制扩展目录路径",
+  copiedDirectoryPath: "已复制扩展目录路径（$CODEXHOST_DATA_DIR/host-extensions/）。",
+  copyPathFailed: "无法复制扩展目录路径。",
+  retry: "重试",
+  pageBack: "返回插件列表",
+  pageReload: "重新加载页面",
+  pageLoading: "正在加载插件页面…",
+  pageLoadFailedTitle: "无法加载插件页面",
+  pageLoadFailed: "加载插件页面失败：{message}",
+  pageNoBackend: "插件“{id}”未声明 Node.js 后台。",
+});
 
 export const RENDERER_SETTINGS_LOCALES = ["en", "zh-CN"] as const;
 export type RendererSettingsLocale = (typeof RENDERER_SETTINGS_LOCALES)[number];

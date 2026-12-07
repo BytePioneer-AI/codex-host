@@ -1053,29 +1053,9 @@ export class PeerHostManager {
       });
     });
     const linkOptions = { allowLoopback: this.allowLoopback };
-    const localOnlyActions = new Set([
-      "add",
-      "update",
-      "remove",
-      "test",
-      "syncMesh",
-      "syncLinks",
-      "enableRelay",
-      "listSshConfigHosts",
-      "testSsh",
-      "addSsh",
-      "installSsh",
-      "respondSshAuth",
-    ]);
     for (const [action, method] of Object.entries(c.REMOTE_PEERS_METHODS))
       rpc.register(method, async (args, ctx) => {
         if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
-        if (localOnlyActions.has(action) && ctx.auth.local !== true) {
-          throw new RpcError(
-            "auth/local-required",
-            "Managing remote peers requires a local authenticated session",
-          );
-        }
         const input = requestOf(args);
         if (action === "list")
           return {
@@ -1503,7 +1483,7 @@ export class PeerHostManager {
           }
           case "reconnect": {
             if (isSshPeerRecord(client.record) && client.record.ssh && client.record.enabled) {
-              const interactive = ctx.auth.local === true;
+              const interactive = true;
               const sessionId =
                 input &&
                 typeof input === "object" &&

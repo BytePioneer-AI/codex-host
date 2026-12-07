@@ -59,16 +59,24 @@ export function shouldDeliverShellNotification(options: {
   visibilityState: DocumentVisibilityState;
   hasFocus: boolean;
   sessionId?: string;
+  roomId?: string;
   isSessionInMainView: (sessionId: string) => boolean;
+  isRoomInMainView?: (roomId: string) => boolean;
 }): boolean {
   if (!options.enabled || options.permission !== "granted") return false;
-  const viewingSameSession =
-    options.visibilityState === "visible" &&
-    options.hasFocus &&
-    typeof options.sessionId === "string" &&
-    options.sessionId.length > 0 &&
-    options.isSessionInMainView(options.sessionId);
-  return !viewingSameSession;
+  if (options.visibilityState === "visible" && options.hasFocus) {
+    if (typeof options.roomId === "string" && options.roomId.length > 0) {
+      return options.isRoomInMainView?.(options.roomId) !== true;
+    }
+    if (
+      typeof options.sessionId === "string" &&
+      options.sessionId.length > 0 &&
+      options.isSessionInMainView(options.sessionId)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function registration(win: Window): Promise<ServiceWorkerRegistration> {

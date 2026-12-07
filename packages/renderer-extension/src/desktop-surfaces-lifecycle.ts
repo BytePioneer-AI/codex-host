@@ -90,6 +90,9 @@ interface DesktopSurfacesAdapter {
       readonly cwd: string;
       readonly updatedAt: number;
       readonly running: boolean;
+      readonly parentThreadId?: string | undefined;
+      readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+      readonly failed?: boolean | undefined;
     }[]
   >;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
@@ -100,6 +103,11 @@ interface DesktopSurfacesAdapter {
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+}
+
+interface DesktopSettingsSurfaceHandle {
+  hasOpenOverlay(): boolean;
+  unmount(): void;
 }
 
 interface DesktopSurfacesRuntime {
@@ -114,6 +122,11 @@ interface DesktopSurfacesRuntime {
     adapter: DesktopSurfacesAdapter,
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
+  mountSettingsSurface?(
+    kind: "extensions",
+    shadowRoot: ShadowRoot,
+    adapter: unknown,
+  ): DesktopSettingsSurfaceHandle;
   resolveRoleAvatarUrl?(avatar: string): string;
 }
 
@@ -557,6 +570,9 @@ export function installDesktopSurfacesLifecycle(
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[]
     >;
   } | null = null;
@@ -568,21 +584,34 @@ export function installDesktopSurfacesLifecycle(
       return inFlightThreads.promise;
     }
     const work = (async () => {
+      const treeParentsPromise = sendRequest<{ parents?: Record<string, string> }>(
+        "codexhost/thread/tree/read",
+        {},
+      )
+        .then((res) =>
+          res && typeof res.parents === "object" && res.parents !== null ? res.parents : {},
+        )
+        .catch(() => ({}) as Record<string, string>);
       const result: {
         id: string;
         title: string;
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[] = [];
       const seenIds = new Set<string>();
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
+      let treeParents: Record<string, string> | undefined;
       for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
         const raw = await sendRequest<{
           data?: readonly Record<string, unknown>[];
           nextCursor?: string | null;
         }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+        treeParents ??= await treeParentsPromise;
         const rows = Array.isArray(raw?.data) ? raw.data : [];
         for (const row of rows) {
           if (!row || typeof row !== "object") continue;
@@ -595,13 +624,27 @@ export function installDesktopSurfacesLifecycle(
             (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
             id.slice(0, 8);
           const cwd = typeof row.cwd === "string" ? row.cwd : "";
-          const status = row.status as { type?: unknown } | undefined;
+          const status = row.status as { type?: unknown; activeFlags?: unknown } | undefined;
+          const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
+          const pendingInteractionKind = activeFlags.includes("waitingOnApproval")
+            ? ("approval" as const)
+            : activeFlags.includes("waitingOnUserInput")
+              ? ("question" as const)
+              : undefined;
+          const failed = status?.type === "systemError";
+          const parentThreadId =
+            Object.hasOwn(treeParents, id) && typeof treeParents[id] === "string" && treeParents[id]
+              ? treeParents[id]
+              : undefined;
           result.push({
             id,
             title,
             cwd,
             updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
             running: status?.type === "active",
+            ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+            ...(pendingInteractionKind !== undefined ? { pendingInteractionKind } : {}),
+            ...(failed ? { failed: true } : {}),
           });
         }
         const nextCursor =

@@ -2,11 +2,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostExtensionCatalogEntry, HostExtensionListItem } from "@codexhost/shared-contracts";
 import {
   formatHostExtensionOperationError,
+  formatManagementError,
   needsAttention,
   resolveScreenshotUrls,
   selectFeaturedCatalogEntries,
   type Translate,
 } from "../src/client/web-extensions-helpers.ts";
+import {
+  DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
+  WEB_CONTENT_LOCALE_STORAGE_KEY,
+  classifyDefaultExtensionError,
+  readStoredContentLocalePreference,
+} from "../src/client/extensions-host-adapter.ts";
 
 function makeEntry(
   id: string,
@@ -57,6 +64,75 @@ describe("selectFeaturedCatalogEntries", () => {
 
     const selected = selectFeaturedCatalogEntries(entries, 3);
     expect(selected.map((entry) => entry.id)).toEqual(["beta", "gamma", "delta"]);
+  });
+
+  it("prioritizes host-compatible entries in fallback ranking for web vs desktop", () => {
+    const entries: HostExtensionCatalogEntry[] = [
+      makeEntry("desktop-only-popular", {
+        downloads: 9000,
+        targets: ["desktop"],
+        apis: { desktop: 1 },
+      }),
+      makeEntry("web-only-modest", {
+        downloads: 500,
+        targets: ["web"],
+        apis: { web: 1 },
+      }),
+      makeEntry("cross-platform", {
+        downloads: 1000,
+        targets: ["desktop", "web"],
+        apis: { page: 1 },
+      }),
+    ];
+
+    expect(selectFeaturedCatalogEntries(entries, 2, "web").map((e) => e.id)).toEqual([
+      "cross-platform",
+      "web-only-modest",
+    ]);
+    expect(selectFeaturedCatalogEntries(entries, 2, "desktop").map((e) => e.id)).toEqual([
+      "desktop-only-popular",
+      "cross-platform",
+    ]);
+  });
+});
+
+describe("ExtensionsHostAdapter error classification & locale fallback", () => {
+  it("classifies unavailable and revision conflict errors and formats them via custom classifiers", () => {
+    const methodUnavailable = Object.assign(new Error("Method missing"), {
+      name: "RendererMethodUnavailableError",
+    });
+    expect(classifyDefaultExtensionError(methodUnavailable)).toBe("unavailable");
+    expect(classifyDefaultExtensionError(new Error("revision conflict"))).toBe("revision-conflict");
+
+    const t = ((key: string) => `t:${key}`) as unknown as Translate;
+    expect(formatManagementError(methodUnavailable, t, classifyDefaultExtensionError)).toBe(
+      "t:extensions.unavailable",
+    );
+    expect(formatManagementError(new Error("boom"), t, () => "auth-disabled")).toBe(
+      "t:extensions.authDisabled",
+    );
+  });
+
+  it("falls back to legacy content locale storage keys when primary key is unset", () => {
+    const store = new Map<string, string>([[DESKTOP_CONTENT_LOCALE_STORAGE_KEY, "en"]]);
+    const storage = {
+      getItem: (key: string) => store.get(key) ?? null,
+    };
+    expect(
+      readStoredContentLocalePreference(
+        WEB_CONTENT_LOCALE_STORAGE_KEY,
+        [DESKTOP_CONTENT_LOCALE_STORAGE_KEY],
+        storage,
+      ),
+    ).toBe("en");
+    store.set(WEB_CONTENT_LOCALE_STORAGE_KEY, "zh-CN");
+    expect(
+      readStoredContentLocalePreference(
+        WEB_CONTENT_LOCALE_STORAGE_KEY,
+        [DESKTOP_CONTENT_LOCALE_STORAGE_KEY],
+        storage,
+      ),
+    ).toBe("zh-CN");
   });
 });
 

@@ -999,6 +999,17 @@ describe("Claude Code Composer cache countdown", () => {
           }),
         }),
       );
+      const countBeforeDuplicate = outputs.filter(
+        (output) => output.kind === "event" && output.event.type === "session.usage.changed",
+      ).length;
+      session.publishPlanLimit({ fiveHour: { utilizationPercent: 11 } });
+      session.replacePlanLimit({ fiveHour: { utilizationPercent: 11 } });
+      await Promise.resolve();
+      expect(
+        outputs.filter(
+          (output) => output.kind === "event" && output.event.type === "session.usage.changed",
+        ),
+      ).toHaveLength(countBeforeDuplicate);
       transport.finish({ status: "succeeded" });
     } finally {
       await adapter.close();
@@ -7889,6 +7900,41 @@ describe("Claude Code HarnessAdapter", () => {
     expect((await nextEvent(iterator)).type).toBe("turn.completed");
     await session.close();
   });
+
+  it.each(["plan-limit replacement", "usage result"])(
+    "publishes identical %s usage for each Turn",
+    async (source) => {
+      const { adapter, transports } = fixture();
+      const session = await openSession(adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+
+      try {
+        for (const [index, turnId] of ["usage-first", "usage-second"].entries()) {
+          await session.execute(textTurn(turnId));
+          for (let event = 0; event < (index === 0 ? 3 : 2); event += 1) await nextEvent(iterator);
+          const transport = transports.at(-1);
+          if (!transport) throw new Error("Fake Claude transport was not created");
+          if (source === "plan-limit replacement") {
+            session.replacePlanLimit({ fiveHour: { utilizationPercent: 45 } });
+          } else {
+            transport.event({
+              type: "usage.result",
+              modelUsage: [{ model: "claude-sonnet-4-6", inputTokens: 10, outputTokens: 2 }],
+            });
+          }
+          transport.finish({ status: "succeeded" });
+          expect(await nextEvent(iterator)).toMatchObject({
+            type: "session.usage.changed",
+            observedForTurnId: turnId,
+          });
+          expect((await nextEvent(iterator)).type).toBe("item.completed");
+          expect((await nextEvent(iterator)).type).toBe("turn.completed");
+        }
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
 
   it("publishes a Claude.ai five-hour plan window and preserves it across a later seven-day window", async () => {
     const { adapter, transports } = fixture();

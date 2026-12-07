@@ -215,6 +215,8 @@ export {
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   harnessInspectionSchema,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   harnessModelCatalogSchema,
   catalogModelForRef,
   harnessModelRefIdSchema,

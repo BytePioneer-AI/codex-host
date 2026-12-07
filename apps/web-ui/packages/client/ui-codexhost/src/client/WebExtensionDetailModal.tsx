@@ -319,17 +319,18 @@ export function WebExtensionDetailModal({
   }, [targetSignature, open]);
 
   useEffect(() => {
-    if (
-      prevLikeTargetRef.current.key === targetSignature &&
-      myLikes > prevLikeTargetRef.current.myLikes
-    ) {
-      const nextSeq = likeSeqRef.current + 1;
-      likeSeqRef.current = nextSeq;
-      setLikePopSeq(nextSeq);
-      setLikeFloat({
-        seq: nextSeq,
-        label: `${myLikes}/${EXTENSION_LIKES_MAX_PER_EXTENSION}`,
-      });
+    if (prevLikeTargetRef.current.key === targetSignature) {
+      if (myLikes > prevLikeTargetRef.current.myLikes) {
+        const nextSeq = likeSeqRef.current + 1;
+        likeSeqRef.current = nextSeq;
+        setLikePopSeq(nextSeq);
+        setLikeFloat({
+          seq: nextSeq,
+          label: `${myLikes}/${EXTENSION_LIKES_MAX_PER_EXTENSION}`,
+        });
+      } else if (myLikes < prevLikeTargetRef.current.myLikes) {
+        setLikeFloat(null);
+      }
     }
     prevLikeTargetRef.current = { key: targetSignature, myLikes };
   }, [targetSignature, myLikes]);

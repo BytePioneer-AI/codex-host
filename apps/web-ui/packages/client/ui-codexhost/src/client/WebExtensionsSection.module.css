@@ -1042,7 +1042,7 @@
   .likeInlineBtn::after {
     content: "";
     position: absolute;
-    inset: -11px -6px;
+    inset: -12px -8px;
   }
 }
 

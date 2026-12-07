@@ -94,6 +94,7 @@ interface MarketState {
   readonly loaded: boolean;
   readonly entries: readonly HostExtensionCatalogEntry[];
   readonly likes: Readonly<Record<string, number>>;
+  readonly rankingLikes: Readonly<Record<string, number>>;
   readonly myLikes: Readonly<Record<string, number>>;
   readonly error: { readonly cause: unknown } | null;
 }
@@ -345,6 +346,7 @@ export function WebExtensionsSection({
           loaded: true,
           entries: initialSnapshot.marketEntries,
           likes: initialSnapshot.marketLikes ?? {},
+          rankingLikes: initialSnapshot.marketLikes ?? {},
           myLikes: initialSnapshot.marketMyLikes ?? {},
           error: null,
         }
@@ -353,6 +355,7 @@ export function WebExtensionsSection({
           loaded: !canCatalog,
           entries: [],
           likes: {},
+          rankingLikes: {},
           myLikes: {},
           error: null,
         },
@@ -530,6 +533,7 @@ export function WebExtensionsSection({
           loaded: true,
           entries: result.extensions,
           likes: nextLikes,
+          rankingLikes: nextLikes,
           myLikes: nextMyLikes,
           error: null,
         };
@@ -546,6 +550,7 @@ export function WebExtensionsSection({
           loaded: true,
           entries: [],
           likes: {},
+          rankingLikes: {},
           myLikes: {},
           error: null,
         });
@@ -739,6 +744,12 @@ export function WebExtensionsSection({
     return map;
   }, [extensions]);
 
+  useEffect(() => {
+    setMarket((prev) =>
+      prev.rankingLikes === prev.likes ? prev : { ...prev, rankingLikes: prev.likes },
+    );
+  }, [sortMode, activeView, capabilityFilter]);
+
   const marketEntriesWithLikes = useMemo(
     () =>
       market.entries.map((entry) => {
@@ -748,6 +759,19 @@ export function WebExtensionsSection({
           : entry;
       }),
     [market.entries, market.likes],
+  );
+
+  // Use a stable likes baseline for ranking so clicking Like while sorted by Most Liked
+  // does not jump cards out from under the cursor mid-click burst.
+  const marketEntriesForRanking = useMemo(
+    () =>
+      market.entries.map((entry) => {
+        const baselineLikes = market.rankingLikes[entry.id];
+        return baselineLikes !== undefined && baselineLikes !== entry.likes
+          ? { ...entry, likes: baselineLikes }
+          : entry;
+      }),
+    [market.entries, market.rankingLikes],
   );
 
   const catalogById = useMemo(() => {
@@ -824,7 +848,7 @@ export function WebExtensionsSection({
   }, [filteredInstalled, contentLocale, catalogById]);
 
   const filteredMarket = useMemo(() => {
-    return marketEntriesWithLikes.filter((entry) => {
+    return marketEntriesForRanking.filter((entry) => {
       if (!matchesCapabilityFilter(capabilityFilter, catalogCapabilities(entry), entry.targets)) {
         return false;
       }
@@ -833,7 +857,7 @@ export function WebExtensionsSection({
       }
       return matchesCatalogSearch(entry, normalizedQuery, t);
     });
-  }, [marketEntriesWithLikes, capabilityFilter, selectedCategory, normalizedQuery, t]);
+  }, [marketEntriesForRanking, capabilityFilter, selectedCategory, normalizedQuery, t]);
 
   const isDefaultMarketplaceHome =
     activeView === "all" &&
@@ -941,20 +965,38 @@ export function WebExtensionsSection({
                 ? res.myLikes
                 : Math.max(myLikesRef.current[extensionId] ?? 0, res.myLikes),
           };
-          if (!mountedRef.current) return;
+          const resolveNextCounts = (
+            prevLikes: Readonly<Record<string, number>>,
+            prevMyLikes: Readonly<Record<string, number>>,
+          ) => {
+            const resolvedLikes = res.limitReached
+              ? Math.max(Math.max(0, (prevLikes[extensionId] ?? 1) - 1), res.likes)
+              : remaining === 0
+                ? res.likes
+                : Math.max(prevLikes[extensionId] ?? 0, res.likes);
+            const resolvedMyLikes =
+              remaining === 0 ? res.myLikes : Math.max(prevMyLikes[extensionId] ?? 0, res.myLikes);
+            return {
+              nextLikes: { ...prevLikes, [extensionId]: resolvedLikes },
+              nextMyLikes: { ...prevMyLikes, [extensionId]: resolvedMyLikes },
+            };
+          };
+          if (!mountedRef.current) {
+            const snap = readWorkspaceSnapshot(hostKind);
+            if (snap) {
+              const { nextLikes, nextMyLikes } = resolveNextCounts(
+                snap.marketLikes ?? {},
+                snap.marketMyLikes ?? {},
+              );
+              writeWorkspaceSnapshot(hostKind, {
+                marketLikes: nextLikes,
+                marketMyLikes: nextMyLikes,
+              });
+            }
+            return;
+          }
           setMarket((prev) => {
-            const nextLikes = {
-              ...prev.likes,
-              [extensionId]:
-                remaining === 0 ? res.likes : Math.max(prev.likes[extensionId] ?? 0, res.likes),
-            };
-            const nextMyLikes = {
-              ...prev.myLikes,
-              [extensionId]:
-                remaining === 0
-                  ? res.myLikes
-                  : Math.max(prev.myLikes[extensionId] ?? 0, res.myLikes),
-            };
+            const { nextLikes, nextMyLikes } = resolveNextCounts(prev.likes, prev.myLikes);
             writeWorkspaceSnapshot(hostKind, {
               marketLikes: nextLikes,
               marketMyLikes: nextMyLikes,
@@ -981,16 +1023,35 @@ export function WebExtensionsSection({
             ...myLikesRef.current,
             [extensionId]: Math.max(0, (myLikesRef.current[extensionId] ?? 1) - 1),
           };
-          if (!mountedRef.current) return;
+          const rollbackCounts = (
+            prevLikes: Readonly<Record<string, number>>,
+            prevMyLikes: Readonly<Record<string, number>>,
+          ) => ({
+            nextLikes: {
+              ...prevLikes,
+              [extensionId]: Math.max(0, (prevLikes[extensionId] ?? 1) - 1),
+            },
+            nextMyLikes: {
+              ...prevMyLikes,
+              [extensionId]: Math.max(0, (prevMyLikes[extensionId] ?? 1) - 1),
+            },
+          });
+          if (!mountedRef.current) {
+            const snap = readWorkspaceSnapshot(hostKind);
+            if (snap) {
+              const { nextLikes, nextMyLikes } = rollbackCounts(
+                snap.marketLikes ?? {},
+                snap.marketMyLikes ?? {},
+              );
+              writeWorkspaceSnapshot(hostKind, {
+                marketLikes: nextLikes,
+                marketMyLikes: nextMyLikes,
+              });
+            }
+            return;
+          }
           setMarket((prev) => {
-            const nextLikes = {
-              ...prev.likes,
-              [extensionId]: Math.max(0, (prev.likes[extensionId] ?? 1) - 1),
-            };
-            const nextMyLikes = {
-              ...prev.myLikes,
-              [extensionId]: Math.max(0, (prev.myLikes[extensionId] ?? 1) - 1),
-            };
+            const { nextLikes, nextMyLikes } = rollbackCounts(prev.likes, prev.myLikes);
             writeWorkspaceSnapshot(hostKind, {
               marketLikes: nextLikes,
               marketMyLikes: nextMyLikes,
@@ -1780,6 +1841,11 @@ export function WebExtensionsSection({
                           className={`${css.menuItem} ${css.menuItemRadio}`}
                           onClick={() => {
                             setSortMode(mode);
+                            setMarket((prev) =>
+                              prev.rankingLikes === prev.likes
+                                ? prev
+                                : { ...prev, rankingLikes: prev.likes },
+                            );
                             setSortMenuOpen(false);
                           }}
                         >

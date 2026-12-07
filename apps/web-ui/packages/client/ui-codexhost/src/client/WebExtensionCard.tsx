@@ -333,6 +333,8 @@ export function WebExtensionCard({
     if (myLikes > prevMyLikesRef.current) {
       setLikePopSeq((seq) => seq + 1);
       setLikeFloatVisible(true);
+    } else if (myLikes < prevMyLikesRef.current) {
+      setLikeFloatVisible(false);
     }
     prevMyLikesRef.current = myLikes;
   }, [myLikes]);

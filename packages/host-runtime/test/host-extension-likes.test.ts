@@ -311,4 +311,70 @@ describe("HostExtensionManager likes", () => {
       fetchCalls.some((url) => url.includes("/extensions/like") || url.includes("stats.json")),
     ).toBe(false);
   });
+
+  it("preserves last-known remote likes on transient stats outage and enforces the in-memory cap if disk write fails", async () => {
+    let statsAvailable = true;
+    let remoteLikes = 18;
+    let postCount = 0;
+    const diagnostics: string[] = [];
+
+    vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "https://stats.example/");
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === HOST_EXTENSION_CATALOG_URL || url === HOST_EXTENSION_CATALOG_MIRROR_URL) {
+        return jsonResponse(SAMPLE_CATALOG);
+      }
+      if (url === "https://stats.example/stats.json") {
+        if (!statsAvailable) return jsonResponse({ error: "unavailable" }, 503);
+        return jsonResponse({
+          generatedAt: "2026-12-07T00:00:00.000Z",
+          downloads: { "sidebar-thread-tree": 120 },
+          likes: { "sidebar-thread-tree": 33, "focus-pomodoro": remoteLikes },
+        });
+      }
+      if (url === "https://stats.example/extensions/like" && init?.method === "POST") {
+        postCount += 1;
+        remoteLikes += 1;
+        return jsonResponse({ ok: true, id: "focus-pomodoro", likes: remoteLikes });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const manager = new HostExtensionManager(
+      dataDir,
+      () => undefined,
+      (msg) => diagnostics.push(msg),
+    );
+    cleanup.push(() => manager.close());
+
+    const initial = await manager.catalog({ forceRefresh: true });
+    expect(initial.likes).toEqual({ "sidebar-thread-tree": 33, "focus-pomodoro": 18 });
+
+    // Transient stats outage on a later refresh must not zero out previously known remote likes.
+    statsAvailable = false;
+    const duringOutage = await manager.catalog({ forceRefresh: true });
+    expect(duringOutage.likes).toEqual({ "sidebar-thread-tree": 33, "focus-pomodoro": 18 });
+    expect(duringOutage.extensions.find((e) => e.id === "sidebar-thread-tree")?.likes).toBe(33);
+
+    // Block .likes.json persistence by placing a directory at the target path; cap must still hold in memory.
+    const likesPath = path.join(dataDir, "host-extensions", ".likes.json");
+    await mkdir(likesPath, { recursive: true });
+    for (let i = 1; i <= EXTENSION_LIKES_MAX_PER_EXTENSION; i += 1) {
+      const reply = await manager.like({ id: "focus-pomodoro" });
+      expect(reply.myLikes).toBe(i);
+      expect(reply.limitReached).toBeUndefined();
+    }
+    const capped = await manager.like({ id: "focus-pomodoro" });
+    expect(capped).toEqual({
+      id: "focus-pomodoro",
+      likes: 23,
+      myLikes: EXTENSION_LIKES_MAX_PER_EXTENSION,
+      maxLikes: EXTENSION_LIKES_MAX_PER_EXTENSION,
+      limitReached: true,
+    });
+    expect(postCount).toBe(EXTENSION_LIKES_MAX_PER_EXTENSION);
+    expect(diagnostics.some((line) => line.includes("Extension likes cache write failed"))).toBe(
+      true,
+    );
+  });
 });

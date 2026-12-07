@@ -67,6 +67,7 @@ export class HostExtensionLikesStore {
   readonly #diagnose: (message: string) => void;
   readonly #remoteLikes = new Map<string, number>();
   readonly #knownMinLikes = new Map<string, number>();
+  readonly #memoryMyLikes = new Map<string, number>();
   #likeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(options: HostExtensionLikesStoreOptions) {
@@ -82,25 +83,39 @@ export class HostExtensionLikesStore {
     const myLikes = await this.#readLocalLikes();
     const mergedLikes: Record<string, number> = {};
 
-    if (catalog.likes) {
-      for (const [id, count] of Object.entries(catalog.likes)) {
-        if (
-          hostExtensionIdSchema.safeParse(id).success &&
-          Number.isSafeInteger(count) &&
-          count >= 0
-        ) {
-          this.#remoteLikes.set(id, count);
-          mergedLikes[id] = Math.max(mergedLikes[id] ?? 0, count);
+    const hasFreshRemoteLikes =
+      catalog.likes !== undefined ||
+      catalog.extensions.some(
+        (entry) =>
+          entry.likes !== undefined && Number.isSafeInteger(entry.likes) && entry.likes >= 0,
+      );
+
+    if (hasFreshRemoteLikes) {
+      if (catalog.likes) {
+        for (const [id, count] of Object.entries(catalog.likes)) {
+          if (
+            hostExtensionIdSchema.safeParse(id).success &&
+            Number.isSafeInteger(count) &&
+            count >= 0
+          ) {
+            this.#remoteLikes.set(id, count);
+            mergedLikes[id] = Math.max(mergedLikes[id] ?? 0, count);
+          }
         }
       }
-    }
-    for (const entry of catalog.extensions) {
-      if (entry.likes !== undefined && Number.isSafeInteger(entry.likes) && entry.likes >= 0) {
-        this.#remoteLikes.set(
-          entry.id,
-          Math.max(this.#remoteLikes.get(entry.id) ?? 0, entry.likes),
-        );
-        mergedLikes[entry.id] = Math.max(mergedLikes[entry.id] ?? 0, entry.likes);
+      for (const entry of catalog.extensions) {
+        if (entry.likes !== undefined && Number.isSafeInteger(entry.likes) && entry.likes >= 0) {
+          this.#remoteLikes.set(
+            entry.id,
+            Math.max(this.#remoteLikes.get(entry.id) ?? 0, entry.likes),
+          );
+          mergedLikes[entry.id] = Math.max(mergedLikes[entry.id] ?? 0, entry.likes);
+        }
+      }
+    } else {
+      // Preserve last-known remote likes when stats.json timed out or failed transiently.
+      for (const [id, count] of this.#remoteLikes) {
+        mergedLikes[id] = Math.max(mergedLikes[id] ?? 0, count);
       }
     }
     for (const [id, minCount] of this.#knownMinLikes) {
@@ -198,6 +213,7 @@ export class HostExtensionLikesStore {
     }
 
     const updatedLocal = { ...myLikes, [id]: nextMy };
+    this.#memoryMyLikes.set(id, nextMy);
     await this.#writeLocalLikes(updatedLocal);
 
     this.#knownMinLikes.set(id, nextLikes);
@@ -212,13 +228,20 @@ export class HostExtensionLikesStore {
   }
 
   async #readLocalLikes(): Promise<Record<string, number>> {
+    let fromDisk: Record<string, number> = {};
     try {
       const text = await readFile(this.#likesFile, "utf8");
       const parsed = localLikesFileSchema.safeParse(JSON.parse(text));
-      return parsed.success ? parsed.data.likes : {};
+      if (parsed.success) fromDisk = parsed.data.likes;
     } catch {
-      return {};
+      fromDisk = {};
     }
+    if (this.#memoryMyLikes.size === 0) return fromDisk;
+    const merged: Record<string, number> = { ...fromDisk };
+    for (const [id, count] of this.#memoryMyLikes) {
+      merged[id] = Math.max(merged[id] ?? 0, count);
+    }
+    return merged;
   }
 
   async #writeLocalLikes(likes: Record<string, number>): Promise<void> {

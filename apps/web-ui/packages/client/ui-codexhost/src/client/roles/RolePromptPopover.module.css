@@ -1,62 +1,36 @@
-/* Dimensional porcelain / obsidian-velvet popover aligned with RoleBadgeCard & RoleEditorDrawer. */
+/* Clean, minimal floating popover for AI Role prompt preview and copy. */
 
 .triggerActive[aria-expanded="true"] {
-  border-color: color-mix(in srgb, var(--popover-accent, #6f86b8) 54%, rgb(15 23 42 / 20%));
-  background: rgb(255 255 255 / 98%);
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  border-color: var(--dsw-alias-border-l3);
   color: var(--dsw-alias-label-primary);
-  box-shadow:
-    0 0 0 2.5px color-mix(in srgb, var(--popover-accent, #6f86b8) 18%, transparent),
-    0 3px 10px -4px color-mix(in srgb, var(--popover-accent, #6f86b8) 32%, rgb(15 23 42 / 14%)),
-    inset 0 1px 0 #ffffff;
-}
-
-:global(body[data-ds-dark-theme]) .triggerActive[aria-expanded="true"] {
-  border-color: color-mix(in srgb, var(--popover-accent, #7e97cf) 62%, rgb(255 255 255 / 26%));
-  background: color-mix(in srgb, var(--popover-accent, #7e97cf) 16%, rgb(36 41 56 / 94%));
-  color: #ffffff;
-  box-shadow:
-    0 0 0 2.5px color-mix(in srgb, var(--popover-accent, #7e97cf) 24%, transparent),
-    0 4px 14px -4px rgb(0 0 0 / 56%),
-    inset 0 1px 0 rgb(255 255 255 / 16%);
+  box-shadow: none;
 }
 
 .popover {
-  --popover-radius: 20px;
-
   position: fixed;
   z-index: 80;
-  width: min(388px, calc(100vw - 24px));
+  width: min(380px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 0;
-  border-radius: var(--popover-radius);
-  border: 1px solid
-    color-mix(
-      in srgb,
-      color-mix(in srgb, var(--popover-accent, #6f86b8) 48%, #0f172a) 13%,
-      transparent
-    );
-  background: linear-gradient(
-    156deg,
-    color-mix(in srgb, var(--popover-accent, #6f86b8) 12%, #ffffff) 0%,
-    #fdfeff 44%,
-    color-mix(in srgb, var(--popover-accent, #6f86b8) 10%, #f2f5fb) 100%
-  );
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
   box-shadow:
-    0 1px 2px rgb(15 23 42 / 6%),
-    0 10px 26px -10px color-mix(in srgb, var(--popover-accent, #6f86b8) 24%, rgb(15 23 42 / 14%)),
-    0 24px 54px -18px rgb(15 23 42 / 22%),
-    inset 0 1px 0 rgb(255 255 255 / 96%);
-  isolation: isolate;
+    0 2px 6px -1px rgb(0 0 0 / 6%),
+    0 12px 32px -4px rgb(0 0 0 / 12%),
+    0 24px 48px -12px rgb(0 0 0 / 8%);
   outline: none;
   opacity: 0;
-  transform: translateY(-6px) scale(0.978);
+  transform: translateY(-4px) scale(0.985);
   transform-origin: top right;
   transition:
-    opacity 140ms ease,
-    transform 190ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 130ms ease,
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .popover[data-side="bottom"][data-align="start"] {
@@ -68,7 +42,7 @@
 }
 
 .popover[data-side="top"] {
-  transform: translateY(6px) scale(0.978);
+  transform: translateY(4px) scale(0.985);
 }
 
 .popover[data-side="top"][data-align="start"] {
@@ -86,175 +60,34 @@
 }
 
 :global(body[data-ds-dark-theme]) .popover {
-  border-color: color-mix(
-    in srgb,
-    color-mix(in srgb, var(--popover-accent, #7e97cf) 48%, #ffffff) 22%,
-    transparent
-  );
-  background: linear-gradient(
-    158deg,
-    color-mix(in srgb, var(--popover-accent, #7e97cf) 22%, #222634) 0%,
-    #181c27 46%,
-    color-mix(in srgb, var(--popover-accent, #7e97cf) 14%, #12151f) 100%
-  );
   box-shadow:
-    0 0 0 1px rgb(0 0 0 / 52%),
-    0 8px 20px -4px rgb(0 0 0 / 58%),
-    0 26px 60px -12px rgb(0 0 0 / 84%),
-    0 0 36px -10px color-mix(in srgb, var(--popover-accent, #7e97cf) 34%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 16%);
+    0 4px 14px -2px rgb(0 0 0 / 42%),
+    0 20px 48px -8px rgb(0 0 0 / 64%);
 }
-
-/* Clipped atmospheric & tactile surface layers matching RoleBadgeCard */
-.surfaceClip {
-  position: absolute;
-  inset: 0;
-  border-radius: calc(var(--popover-radius) - 1px);
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.auraWash {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(
-      ellipse 78% 54% at 14% 0%,
-      color-mix(in srgb, var(--popover-accent, #6f86b8) 24%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(circle 130px at 88% 8%, rgb(214 156 196 / 15%) 0%, transparent 72%),
-    radial-gradient(circle 110px at 56% 0%, rgb(126 196 192 / 12%) 0%, transparent 74%);
-}
-
-.popover[data-role-prompt-popover="optimize"] .auraWash {
-  background:
-    radial-gradient(
-      ellipse 84% 58% at 16% 0%,
-      color-mix(in srgb, var(--popover-accent, #8e8a84) 30%, transparent) 0%,
-      transparent 74%
-    ),
-    radial-gradient(
-      circle 120px at 88% 6%,
-      color-mix(in srgb, var(--popover-accent, #8e8a84) 14%, transparent) 0%,
-      transparent 72%
-    );
-}
-
-:global(body[data-ds-dark-theme]) .auraWash {
-  background:
-    radial-gradient(
-      ellipse 82% 56% at 14% 0%,
-      color-mix(in srgb, var(--popover-accent, #7e97cf) 34%, transparent) 0%,
-      transparent 72%
-    ),
-    radial-gradient(circle 130px at 88% 8%, rgb(192 118 255 / 14%) 0%, transparent 72%),
-    radial-gradient(circle 110px at 54% 0%, rgb(82 214 202 / 10%) 0%, transparent 74%);
-}
-
-:global(body[data-ds-dark-theme]) .popover[data-role-prompt-popover="optimize"] .auraWash {
-  background:
-    radial-gradient(
-      ellipse 86% 60% at 16% 0%,
-      color-mix(in srgb, var(--popover-accent, #8e8a84) 40%, transparent) 0%,
-      transparent 74%
-    ),
-    radial-gradient(
-      circle 130px at 88% 6%,
-      color-mix(in srgb, var(--popover-accent, #8e8a84) 18%, transparent) 0%,
-      transparent 72%
-    );
-}
-
-.dotGrid {
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--popover-accent, #6f86b8) 36%, rgb(15 23 42 / 14%)) 1px,
-    transparent 1px
-  );
-  background-size: 16px 16px;
-  opacity: 0.24;
-  mask-image: radial-gradient(ellipse 84% 52% at 24% 0%, black 0%, transparent 82%);
-  -webkit-mask-image: radial-gradient(ellipse 84% 52% at 24% 0%, black 0%, transparent 82%);
-}
-
-:global(body[data-ds-dark-theme]) .dotGrid {
-  background-image: radial-gradient(rgb(255 255 255 / 20%) 1px, transparent 1px);
-  opacity: 0.3;
-}
-
-.innerRim {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 90%),
-    inset 0 0 0 0.5px rgb(255 255 255 / 50%);
-}
-
-:global(body[data-ds-dark-theme]) .innerRim {
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 15%);
-}
-
-/* ==================== HEADER ZONE ==================== */
 
 .header {
-  position: relative;
-  z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px 11px;
+  gap: 6px;
 }
 
 .headerTop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .titleGroup {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   min-width: 0;
 }
 
-.titleBadge {
+.titleIcon {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 9px;
-  border: 0.5px solid color-mix(in srgb, var(--popover-accent, #6f86b8) 34%, rgb(15 23 42 / 10%));
-  background: linear-gradient(
-    160deg,
-    rgb(255 255 255 / 98%) 0%,
-    color-mix(in srgb, var(--popover-accent, #6f86b8) 16%, #f4f7fc) 100%
-  );
-  box-shadow:
-    0 2px 6px -2px color-mix(in srgb, var(--popover-accent, #6f86b8) 30%, rgb(15 23 42 / 12%)),
-    inset 0 1px 0 #ffffff;
-  color: color-mix(in srgb, var(--popover-accent, #6f86b8) 76%, #0f172a);
-}
-
-:global(body[data-ds-dark-theme]) .titleBadge {
-  border-color: color-mix(in srgb, var(--popover-accent, #7e97cf) 46%, rgb(255 255 255 / 16%));
-  background: linear-gradient(
-    160deg,
-    color-mix(in srgb, var(--popover-accent, #7e97cf) 26%, rgb(34 39 54 / 92%)) 0%,
-    rgb(22 25 36 / 90%) 100%
-  );
-  box-shadow:
-    0 3px 10px -3px rgb(0 0 0 / 54%),
-    0 0 12px -4px color-mix(in srgb, var(--popover-accent, #7e97cf) 44%, transparent),
-    inset 0 1px 0 rgb(255 255 255 / 16%);
-  color: color-mix(in srgb, var(--popover-accent, #7e97cf) 46%, #ffffff);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .title {
@@ -262,10 +95,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
-  line-height: 18px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--dsw-alias-label-primary);
 }
 
@@ -276,42 +109,21 @@
   justify-content: center;
   width: 28px;
   height: 28px;
+  margin: -4px -4px -4px 0;
   padding: 0;
-  border: 0.5px solid rgb(15 23 42 / 10%);
-  border-radius: 9px;
-  background: rgb(255 255 255 / 78%);
-  box-shadow:
-    0 1px 2px rgb(15 23 42 / 4%),
-    inset 0 1px 0 rgb(255 255 255 / 92%);
-  color: var(--dsw-alias-label-secondary);
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
     background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-:global(body[data-ds-dark-theme]) .closeButton {
-  border-color: rgb(255 255 255 / 13%);
-  background: rgb(255 255 255 / 7%);
-  box-shadow:
-    0 1px 4px rgb(0 0 0 / 34%),
-    inset 0 1px 0 rgb(255 255 255 / 11%);
-  color: rgb(202 208 220);
+    color 140ms ease;
 }
 
 .closeButton:hover {
-  transform: translateY(-0.5px);
-  background: rgb(255 255 255 / 98%);
-  border-color: color-mix(in srgb, var(--popover-accent, #6f86b8) 44%, rgb(15 23 42 / 16%));
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
-}
-
-:global(body[data-ds-dark-theme]) .closeButton:hover {
-  background: rgb(255 255 255 / 15%);
-  border-color: color-mix(in srgb, var(--popover-accent, #7e97cf) 54%, rgb(255 255 255 / 22%));
-  color: #ffffff;
 }
 
 .closeButton:focus-visible {
@@ -321,42 +133,22 @@
 
 .guideText {
   margin: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: var(--dsw-alias-label-secondary);
 }
 
-/* ==================== RECESSED PROMPT DOSSIER WELL ==================== */
-
-.body {
-  position: relative;
-  z-index: 1;
-  padding: 0 16px 14px;
-}
-
 .previewBox {
-  border-radius: 13px;
-  border: 0.5px solid color-mix(in srgb, var(--popover-accent, #6f86b8) 22%, rgb(15 23 42 / 12%));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--popover-accent, #6f86b8) 6%, #eef2f8) 0%,
-    #f5f7fc 100%
-  );
-  box-shadow:
-    inset 0 1px 3px rgb(15 23 42 / 6%),
-    0 1px 0 rgb(255 255 255 / 95%);
-  padding: 11px 13px;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--dsw-static-neutral-bluish-60);
   max-height: min(210px, 34vh);
   overflow-y: auto;
   scrollbar-width: thin;
 }
 
 :global(body[data-ds-dark-theme]) .previewBox {
-  border-color: color-mix(in srgb, var(--popover-accent, #7e97cf) 24%, rgb(255 255 255 / 10%));
-  background: linear-gradient(180deg, rgb(9 11 17 / 88%) 0%, rgb(13 16 23 / 80%) 100%);
-  box-shadow:
-    inset 0 1px 3px rgb(0 0 0 / 48%),
-    0 1px 0 rgb(255 255 255 / 6%);
+  background: var(--dsw-alias-markdown-code-block);
 }
 
 .previewText {
@@ -370,126 +162,45 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* ==================== FLUSH FROSTED FOOTER BAR ==================== */
-
 .footer {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 10px 16px 12px;
-  border-radius: 0 0 calc(var(--popover-radius) - 1px) calc(var(--popover-radius) - 1px);
-  border-top: 0.5px solid color-mix(in srgb, var(--popover-accent, #6f86b8) 14%, rgb(15 23 42 / 7%));
-  background: rgb(255 255 255 / 64%);
-}
-
-:global(body[data-ds-dark-theme]) .footer {
-  border-top-color: rgb(255 255 255 / 8%);
-  background: rgb(10 12 18 / 48%);
 }
 
 .copyButton {
-  position: relative;
-  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   height: 32px;
-  padding: 0 15px;
+  padding: 0 14px;
+  border: none;
   border-radius: 999px;
-  corner-shape: round;
-  border: 0.5px solid rgb(15 23 42 / 18%);
-  background: linear-gradient(180deg, #272b37 0%, #111319 100%);
-  color: #ffffff;
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
   font: inherit;
   font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 500;
   cursor: pointer;
-  box-shadow:
-    0 4px 12px -4px rgb(15 23 42 / 38%),
-    0 1px 2px rgb(15 23 42 / 14%),
-    inset 0 1px 0 rgb(255 255 255 / 24%);
   transition:
-    background 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 180ms ease,
-    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.copyButton::after {
-  content: "";
-  position: absolute;
-  inset: -40% -30%;
-  background: linear-gradient(115deg, transparent 35%, rgb(255 255 255 / 28%) 50%, transparent 65%);
-  transform: translateX(-120%);
-  transition: transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
-  pointer-events: none;
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .copyButton:hover {
-  transform: translateY(-1px);
-  background: linear-gradient(180deg, #313646 0%, #171a24 100%);
-  box-shadow:
-    0 7px 18px -5px rgb(15 23 42 / 44%),
-    0 2px 4px rgb(15 23 42 / 16%),
-    inset 0 1px 0 rgb(255 255 255 / 30%);
-}
-
-.copyButton:hover::after {
-  transform: translateX(120%);
-}
-
-.copyButton:active {
-  transform: translateY(0);
-}
-
-:global(body[data-ds-dark-theme]) .copyButton {
-  border-color: rgb(255 255 255 / 28%);
-  background: linear-gradient(180deg, #ffffff 0%, #e4e9f4 100%);
-  color: #0e1118;
-  box-shadow:
-    0 4px 16px -4px color-mix(in srgb, var(--popover-accent, #7e97cf) 42%, rgb(0 0 0 / 50%)),
-    0 2px 5px rgb(0 0 0 / 42%),
-    inset 0 1px 0 #ffffff;
-}
-
-:global(body[data-ds-dark-theme]) .copyButton::after {
-  background: linear-gradient(115deg, transparent 35%, rgb(138 190 255 / 40%) 50%, transparent 65%);
-}
-
-:global(body[data-ds-dark-theme]) .copyButton:hover {
-  background: linear-gradient(180deg, #ffffff 0%, #f1f5fc 100%);
-  box-shadow:
-    0 7px 22px -5px color-mix(in srgb, var(--popover-accent, #7e97cf) 54%, rgb(0 0 0 / 56%)),
-    0 3px 7px rgb(0 0 0 / 48%),
-    inset 0 1px 0 #ffffff;
+  background: var(--dsw-alias-button-primary-hover);
 }
 
 .copyButtonCopied,
 .copyButtonCopied:hover {
-  transform: none;
-  border-color: color-mix(in srgb, #2e8b57 30%, transparent);
-  background: color-mix(in srgb, #2e8b57 12%, rgb(255 255 255 / 92%));
-  color: #1f6b43;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 80%);
-}
-
-.copyButtonCopied::after {
-  display: none;
+  background: var(--dsw-alias-state-success-tertiary);
+  color: color-mix(in srgb, var(--dsw-static-green-500) 68%, var(--dsw-alias-label-primary));
 }
 
 :global(body[data-ds-dark-theme]) .copyButtonCopied,
 :global(body[data-ds-dark-theme]) .copyButtonCopied:hover {
-  transform: none;
-  border-color: color-mix(in srgb, #5ad695 32%, transparent);
-  background: color-mix(in srgb, #32a86b 18%, rgb(22 28 36 / 88%));
-  color: #8ee8b6;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
+  color: var(--dsw-static-green-400);
 }
 
 .copyButton:focus-visible {
@@ -502,21 +213,19 @@
     height: auto;
     min-width: 44px;
     min-height: 44px;
-    padding: 0 18px;
+    padding: 0 16px;
   }
 
   .closeButton {
     width: 44px;
     height: 44px;
-    border-radius: 12px;
-    margin: -8px -6px -8px 0;
+    margin: -10px -10px -10px 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .popover,
   .copyButton,
-  .copyButton::after,
   .closeButton {
     transition: none;
   }

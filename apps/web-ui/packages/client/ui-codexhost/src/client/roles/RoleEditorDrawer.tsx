@@ -900,7 +900,6 @@ export function RoleEditorDrawer({
                   copiedLabel={t("prompt.copied")}
                   closeLabel={t("editor.close")}
                   copyFailedLabel={t("prompt.copyFailed")}
-                  accent={stageAccent}
                   onCopyError={(message) => setSaveError(message)}
                 />
               )}

@@ -1,4 +1,4 @@
-/** Dimensional collectible-studio popover previewing and copying an AI Role prompt. */
+/** Minimal popover previewing and copying an AI Role prompt. */
 import {
   useCallback,
   useEffect,
@@ -37,7 +37,6 @@ export interface RolePromptPopoverProps {
   readonly copiedLabel: string;
   readonly closeLabel: string;
   readonly copyFailedLabel: string;
-  readonly accent?: string | undefined;
   readonly onCopyError?: ((message: string) => void) | undefined;
 }
 
@@ -49,7 +48,7 @@ interface PopoverCoords {
 }
 
 const VIEWPORT_MARGIN = 12;
-const TRIGGER_GAP = 10;
+const TRIGGER_GAP = 8;
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
@@ -77,7 +76,6 @@ export function RolePromptPopover({
   copiedLabel,
   closeLabel,
   copyFailedLabel,
-  accent,
   onCopyError,
 }: RolePromptPopoverProps): ReactNode {
   const portalContainer = usePortalContainer();
@@ -158,7 +156,7 @@ export function RolePromptPopover({
     const panelRect = popover.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const width = Math.min(panelRect.width || 368, vw - VIEWPORT_MARGIN * 2);
+    const width = Math.min(panelRect.width || 380, vw - VIEWPORT_MARGIN * 2);
     const height = panelRect.height || 240;
 
     const idealLeft = preferredAlign === "end" ? rect.right - width : rect.left;
@@ -285,15 +283,9 @@ export function RolePromptPopover({
     }
   };
 
-  const accentStyle: CSSProperties | undefined =
-    accent !== undefined
-      ? ({ ["--popover-accent" as string]: accent } as CSSProperties)
-      : undefined;
-
   const popoverStyle: CSSProperties = {
     top: `${coords.top}px`,
     left: `${coords.left}px`,
-    ...(accent !== undefined ? { ["--popover-accent" as string]: accent } : {}),
   };
 
   return (
@@ -302,7 +294,6 @@ export function RolePromptPopover({
         ref={triggerRef}
         type="button"
         className={clsx(triggerClassName, open && css.triggerActive)}
-        style={accentStyle}
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
@@ -327,18 +318,10 @@ export function RolePromptPopover({
             data-side={coords.side}
             data-align={preferredAlign}
           >
-            <div className={css.surfaceClip} aria-hidden="true">
-              <div className={css.auraWash} />
-              <div className={css.dotGrid} />
-              <div className={css.innerRim} />
-            </div>
-
             <div className={css.header}>
               <div className={css.headerTop}>
                 <div className={css.titleGroup}>
-                  <span className={css.titleBadge} aria-hidden="true">
-                    <IconSparkleRegular size={13} />
-                  </span>
+                  <IconSparkleRegular size={15} className={css.titleIcon} aria-hidden="true" />
                   <span className={css.title}>{triggerLabel}</span>
                 </div>
                 <button
@@ -347,16 +330,14 @@ export function RolePromptPopover({
                   aria-label={closeLabel}
                   onClick={() => onOpenChange(false)}
                 >
-                  <IconCloseOutlineRegular size={12} />
+                  <IconCloseOutlineRegular size={14} />
                 </button>
               </div>
               <p className={css.guideText}>{guide}</p>
             </div>
 
-            <div className={css.body}>
-              <div className={css.previewBox}>
-                <pre className={css.previewText}>{promptText}</pre>
-              </div>
+            <div className={css.previewBox}>
+              <pre className={css.previewText}>{promptText}</pre>
             </div>
 
             <div className={css.footer}>

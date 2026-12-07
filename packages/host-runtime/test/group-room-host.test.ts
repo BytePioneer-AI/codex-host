@@ -6897,6 +6897,81 @@ it("emits a silent notification when finalText() throws without a CLI post, and 
       failed: false,
     });
     expect(diagnosed).toHaveLength(2);
+
+    // 3. finalText() throws while a CLI post is mid-#save() -> waits for room lock and stays non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI concurrently then fail finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    const turn3 = delivered[2]!;
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+    const cliPostPromise = host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI mid-save before finalText failed" },
+      [],
+      a.threadId,
+    );
+    await saveStarted.promise;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn3.turnId, async () => {
+      throw new Error("finalText read error mid-CLI-save");
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(3));
+    expect(notifications).toHaveLength(2);
+    releaseSave.resolve();
+    await cliPostPromise;
+    await vi.waitFor(() => expect(notifications).toHaveLength(3));
+    expect(notifications[2]).toEqual({
+      threadId: a.threadId,
+      turnId: turn3.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
+
+    // 4. CLI post's #save() rejects after #append() while finalText() throws -> still non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} cli save fails after append`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const turn4 = delivered[3]!;
+    const failingSaveStarted = Promise.withResolvers<void>();
+    const releaseFailingSave = Promise.withResolvers<void>();
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async () => {
+      failingSaveStarted.resolve();
+      await releaseFailingSave.promise;
+      throw new Error("save failed after append");
+    });
+    const failingCliPost = host.postFromCli(
+      { roomId: room.roomId, content: "Appended via CLI before save threw" },
+      [],
+      a.threadId,
+    );
+    await failingSaveStarted.promise;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn4.turnId, async () => {
+      throw new Error("finalText read error after failed CLI save");
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(4));
+    expect(notifications).toHaveLength(3);
+    releaseFailingSave.resolve();
+    await expect(failingCliPost).rejects.toThrow("save failed after append");
+    await vi.waitFor(() => expect(notifications).toHaveLength(4));
+    expect(notifications[3]).toEqual({
+      threadId: a.threadId,
+      turnId: turn4.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
   } finally {
     await host.close();
   }

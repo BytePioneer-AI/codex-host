@@ -3958,7 +3958,28 @@ export class AppServerHost {
       return false;
     if (this.#pendingDelegationQuestions(threadId).length > 0) return false;
     if (this.#client.hasNativeClientInterest(threadId)) return false;
+    // A bare `GET /v1/follow` watcher only bumps the idle-release follower count.
+    if (this.#nativeIdleRelease?.hasFollowers(threadId)) return false;
     return true;
+  }
+
+  /**
+   * The same guards plus the paused-queue read the idle release path applies through
+   * `#nativeThreadNeedsSubscription`: `docs/architecture/host-client-channel.md` requires an
+   * empty paused queue before unsubscribing. An unreadable queue keeps the subscription — the
+   * writer lock is cheaper than unloading a Thread that still has queued work.
+   */
+  async #canUnsubscribeIdleOfficialDelegationThreadWithQueue(threadId: string): Promise<boolean> {
+    if (!this.#canUnsubscribeIdleOfficialDelegationThread(threadId)) return false;
+    try {
+      if (await this.#nativeThreadNeedsSubscription(threadId)) return false;
+    } catch (error) {
+      this.#diagnose(error);
+      return false;
+    }
+    // The queue read yields too: re-run the cheap guards so a follow or a new Turn that landed
+    // while Codex answered still blocks the send.
+    return this.#canUnsubscribeIdleOfficialDelegationThread(threadId);
   }
 
   async #runOfficialThreadOperation<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
@@ -3992,7 +4013,18 @@ export class AppServerHost {
       // rejection. Skipping the unsubscribe is safe — the next delegation send
       // resumes the Thread before `turn/start`.
       const response = await this.#initializeSharedOfficial(false)
-        .then(() => this.#officialRuntime.request("thread/unsubscribe", { threadId }))
+        .then(async () => {
+          // The initialize wait yields to the event loop: a Web follow/resume, a new Turn, or
+          // queued work can appear meanwhile. Re-check every guard (including the paused queue)
+          // immediately before sending, not only before the wait.
+          if (!(await this.#canUnsubscribeIdleOfficialDelegationThreadWithQueue(threadId)))
+            return undefined;
+          // Wait for the receipt like `unsubscribeIdleThread` does: releasing the per-Thread
+          // barrier first would let a later `thread/resume`/`turn/start` race an unsubscribe that
+          // is still in flight, and a late success would be dropped (no cleanup below). The
+          // request broker keeps this pending until the reply or the connection closes.
+          return this.#officialRuntime.unsubscribeIdleThread(threadId);
+        })
         .catch(() => undefined);
       if (response && !isRecord(response.error)) {
         // Mirror observeOfficialResponseForIdleRelease: a successful unsubscribe

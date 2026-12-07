@@ -143,6 +143,11 @@ export class NativeThreadIdleRelease {
     };
   }
 
+  /** A `GET /v1/follow` watcher still needs the official subscription. */
+  hasFollowers(threadId: string): boolean {
+    return this.#followers.has(threadId);
+  }
+
   forget(threadId: string): void {
     this.#threads.delete(threadId);
   }

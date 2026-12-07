@@ -124,6 +124,33 @@ function nativeThread(status: "active" | "idle", turns: JsonObject[] = []): Json
   };
 }
 
+/**
+ * Answer the paused-queue read the idle unsubscribe guards perform right before sending:
+ * `thread/turns/list` (latest Turn) and, when that Turn is paused, `thread/queue/list`.
+ */
+async function answerQueueCheck(
+  fixture: ReturnType<typeof createFixture>,
+  options: { status?: "completed" | "interrupted" | "failed"; queued?: number } = {},
+): Promise<void> {
+  const status = options.status ?? "completed";
+  const turns = await readOfficialRequest(fixture);
+  expect(turns).toMatchObject({
+    method: "thread/turns/list",
+    params: { threadId: "native-child" },
+  });
+  reply(fixture, turns, { data: [{ id: "native-turn", status }], nextCursor: null });
+  if (status === "completed") return;
+  const queue = await readOfficialRequest(fixture);
+  expect(queue).toMatchObject({
+    method: "thread/queue/list",
+    params: { threadId: "native-child" },
+  });
+  reply(fixture, queue, {
+    data: Array.from({ length: options.queued ?? 0 }, (_, index) => ({ id: `queued-${index}` })),
+    nextCursor: null,
+  });
+}
+
 const asyncQuestionItem = {
   type: "agentMessage",
   id: "async-item",
@@ -184,6 +211,7 @@ describe("idle official delegation unsubscribe", () => {
         status: "completed",
       }),
     );
+    await answerQueueCheck(fixture);
     const unsubscribe = await readOfficialRequest(fixture);
     expect(unsubscribe).toMatchObject({
       method: "thread/unsubscribe",
@@ -331,6 +359,7 @@ describe("idle official delegation unsubscribe", () => {
       threadId: "native-child",
       status: "completed",
     });
+    await answerQueueCheck(fixture);
     const unsubscribe = await readOfficialRequest(fixture);
     expect(unsubscribe).toMatchObject({
       method: "thread/unsubscribe",
@@ -349,6 +378,7 @@ describe("idle official delegation unsubscribe", () => {
         status: "completed",
       }),
     );
+    await answerQueueCheck(fixture);
     const unsubscribe = await readOfficialRequest(fixture);
     expect(unsubscribe).toMatchObject({
       method: "thread/unsubscribe",
@@ -381,6 +411,60 @@ describe("idle official delegation unsubscribe", () => {
     expect(turnStart).toMatchObject({ method: "turn/start" });
     reply(fixture, turnStart, { turn: { id: "follow-up-turn" } });
     await expect(send).resolves.toMatchObject({ turnId: "follow-up-turn", status: "running" });
+    await stopFixture(fixture);
+  });
+
+  it("keeps the subscription while the paused queue still holds work", async () => {
+    const { fixture, started } = await startNativeDelegation({ externalOnly: true });
+    await expect(started).resolves.toMatchObject({ threadId: "native-child" });
+    completeTurn(fixture);
+    await vi.waitFor(async () =>
+      expect(await fixture.mappingStore.findDelegationByRequest("native-request-1")).toMatchObject({
+        status: "completed",
+      }),
+    );
+    // The Turn was interrupted and the queue still holds an item: the Thread must stay subscribed.
+    await answerQueueCheck(fixture, { status: "interrupted", queued: 1 });
+    await expectNoOfficialRequest(fixture.official.stdin);
+    await stopFixture(fixture);
+  });
+
+  it("keeps the subscription when the paused-queue read fails", async () => {
+    const { fixture, started } = await startNativeDelegation({ externalOnly: true });
+    await expect(started).resolves.toMatchObject({ threadId: "native-child" });
+    completeTurn(fixture);
+    await vi.waitFor(async () =>
+      expect(await fixture.mappingStore.findDelegationByRequest("native-request-1")).toMatchObject({
+        status: "completed",
+      }),
+    );
+    const turns = await readOfficialRequest(fixture);
+    expect(turns).toMatchObject({ method: "thread/turns/list" });
+    // Unreadable queue state: keep the writer lock rather than unload work we cannot see.
+    fixture.official.stdout.write(
+      officialLine(turns.id, { error: { code: -32603, message: "queue unavailable" } }),
+    );
+    await expectNoOfficialRequest(fixture.official.stdin);
+    await stopFixture(fixture);
+  });
+
+  it("skips the unsubscribe when a Web follow arrives while the guards are reading Codex", async () => {
+    const { fixture, started } = await startNativeDelegation({ externalOnly: true });
+    await expect(started).resolves.toMatchObject({ threadId: "native-child" });
+    completeTurn(fixture);
+    await vi.waitFor(async () =>
+      expect(await fixture.mappingStore.findDelegationByRequest("native-request-1")).toMatchObject({
+        status: "completed",
+      }),
+    );
+    const turns = await readOfficialRequest(fixture);
+    expect(turns).toMatchObject({ method: "thread/turns/list" });
+    // `GET /v1/follow` only bumps the idle-release follower count; it lands mid-check.
+    const unfollow = fixture.host.followNativeThread("native-child");
+    expect(unfollow).toBeTypeOf("function");
+    reply(fixture, turns, { data: [{ id: "native-turn", status: "completed" }], nextCursor: null });
+    await expectNoOfficialRequest(fixture.official.stdin);
+    unfollow?.();
     await stopFixture(fixture);
   });
 });

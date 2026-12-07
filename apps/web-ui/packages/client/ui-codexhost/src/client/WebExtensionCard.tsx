@@ -425,42 +425,44 @@ export function WebExtensionCard({
 
   const likeNode = showLikePill ? (
     onLike ? (
-      <button
-        type="button"
-        className={`${css.likePill} ${liked ? css.likePillActive : ""} ${maxed ? css.likePillMaxed : ""}`}
-        aria-label={t("extensions.likeAria", {
-          name: displayName,
-          myLikes: String(myLikes),
-          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
-        })}
-        aria-disabled={maxed ? "true" : undefined}
-        title={likeTooltip}
-        data-extension-like-button={extensionId}
-        data-liked={liked ? "true" : undefined}
-        data-like-maxed={maxed ? "true" : undefined}
-        data-my-likes={String(myLikes)}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (!maxed) onLike();
-        }}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (maxed && (event.key === "Enter" || event.key === " ")) {
-            event.preventDefault();
-          }
-        }}
-      >
-        <span
-          key={likePopSeq}
-          className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
+      <span className={`${css.metaSegment} ${css.metaLikeSegment}`}>
+        <button
+          type="button"
+          className={`${css.likeInlineBtn} ${liked ? css.likeInlineBtnActive : ""} ${maxed ? css.likeInlineBtnMaxed : ""}`}
+          aria-label={t("extensions.likeAria", {
+            name: displayName,
+            myLikes: String(myLikes),
+            maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+          })}
+          aria-disabled={maxed ? "true" : undefined}
+          title={likeTooltip}
+          data-extension-like-button={extensionId}
+          data-liked={liked ? "true" : undefined}
+          data-like-maxed={maxed ? "true" : undefined}
+          data-my-likes={String(myLikes)}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (!maxed) onLike();
+          }}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (maxed && (event.key === "Enter" || event.key === " ")) {
+              event.preventDefault();
+            }
+          }}
         >
-          <ExtensionHeartIcon filled={liked} size={11.5} />
-        </span>
-        <span className={css.likeCount}>{formattedLikes}</span>
-      </button>
+          <span
+            key={likePopSeq}
+            className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
+          >
+            <ExtensionHeartIcon filled={liked} size={11.5} />
+          </span>
+          <span className={css.likeCount}>{formattedLikes}</span>
+        </button>
+      </span>
     ) : (
       <span
-        className={`${css.likePill} ${css.likePillStatic}`}
+        className={`${css.metaSegment} ${css.metaLikeStatic}`}
         aria-label={likeTooltip}
         title={likeTooltip}
         data-extension-like-count={extensionId}

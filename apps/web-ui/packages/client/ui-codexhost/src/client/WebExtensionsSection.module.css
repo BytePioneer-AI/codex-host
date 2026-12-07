@@ -899,71 +899,77 @@
   }
 }
 
-.likePill {
+.metaLikeSegment {
+  flex: none;
+  overflow: visible;
+}
+
+.metaLikeStatic {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.likeInlineBtn {
   position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3.5px;
   height: 20px;
-  margin-left: 6px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 90%, transparent);
+  margin: -2px -5px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 11px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   cursor: pointer;
   transition:
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease;
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
-.likePill:first-child {
-  margin-left: 0;
+.likeInlineBtn:hover:not([aria-disabled="true"]) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
-.likePill:hover:not([aria-disabled="true"]):not(.likePillStatic) {
-  border-color: rgb(225 29 72 / 24%);
-  background: rgb(225 29 72 / 8%);
-  color: #be123c;
+.likeInlineBtn:hover:not([aria-disabled="true"]) .likeHeart {
+  color: #d43f5e;
 }
 
-.likePill:active:not([aria-disabled="true"]):not(.likePillStatic) {
-  transform: scale(0.92);
+.likeInlineBtn:active:not([aria-disabled="true"]) {
+  transform: scale(0.93);
 }
 
-.likePillActive {
-  color: #e11d48;
-  background: rgb(225 29 72 / 9%);
-  border-color: rgb(225 29 72 / 20%);
+.likeInlineBtnActive {
+  color: var(--dsw-alias-label-primary);
 }
 
-:global(body[data-ds-dark-theme]) .likePill:hover:not([aria-disabled="true"]):not(.likePillStatic) {
-  border-color: rgb(251 113 133 / 28%);
-  background: rgb(251 113 133 / 14%);
-  color: #fda4af;
+.likeInlineBtnActive .likeHeart {
+  color: #d43f5e;
 }
 
-:global(body[data-ds-dark-theme]) .likePillActive {
-  color: #fb7185;
-  background: rgb(251 113 133 / 14%);
-  border-color: rgb(251 113 133 / 26%);
+:global(body[data-ds-dark-theme]) .likeInlineBtn:hover:not([aria-disabled="true"]) .likeHeart,
+:global(body[data-ds-dark-theme]) .likeInlineBtnActive .likeHeart {
+  color: #f4728c;
 }
 
-.likePillMaxed,
-.likePillStatic {
+.likeInlineBtnMaxed {
   cursor: default;
 }
 
-.likePill:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
+.likeInlineBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
   outline-offset: 1px;
 }
 
@@ -972,6 +978,8 @@
   align-items: center;
   justify-content: center;
   flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 140ms ease;
 }
 
 .likeHeartPop {
@@ -983,10 +991,10 @@
 }
 
 @media (pointer: coarse) {
-  .likePill::after {
+  .likeInlineBtn::after {
     content: "";
     position: absolute;
-    inset: -12px -8px;
+    inset: -11px -6px;
   }
 }
 
@@ -1693,7 +1701,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .featuredCard,
-  .likePill {
+  .likeInlineBtn,
+  .likeHeart {
     transition: none;
   }
 

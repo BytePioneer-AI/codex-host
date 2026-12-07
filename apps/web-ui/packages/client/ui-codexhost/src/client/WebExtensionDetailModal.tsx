@@ -642,55 +642,19 @@ export function WebExtensionDetailModal({
                       <span>{formattedDownloads}</span>
                     </span>
                   )}
-                  {showDetailLike &&
-                    catalogEntry &&
-                    (onLike ? (
-                      <button
-                        type="button"
-                        className={`${css.likeButton} ${detailLiked ? css.likeButtonActive : ""} ${detailLikeMaxed ? css.likeButtonMaxed : ""}`}
-                        aria-label={t("extensions.likeAria", {
-                          name: displayName,
-                          myLikes: String(myLikes),
-                          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
-                        })}
-                        aria-disabled={detailLikeMaxed ? "true" : undefined}
-                        title={detailLikeTooltip}
-                        data-detail-like-button={catalogEntry.id}
-                        data-liked={detailLiked ? "true" : undefined}
-                        data-like-maxed={detailLikeMaxed ? "true" : undefined}
-                        data-my-likes={String(myLikes)}
-                        onClick={() => {
-                          if (!detailLikeMaxed) onLike(catalogEntry.id);
-                        }}
-                      >
-                        <span
-                          key={likePopSeq}
-                          className={
-                            likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart
-                          }
-                        >
-                          <ExtensionHeartIcon filled={detailLiked} size={12} />
-                        </span>
-                        <span className={css.likeCount}>{formattedLikes}</span>
-                        {detailLiked && (
-                          <span className={css.likeRatio}>
-                            {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
-                          </span>
-                        )}
-                      </button>
-                    ) : (
-                      <span
-                        className={`${css.likeButton} ${css.likeButtonStatic}`}
-                        aria-label={detailLikeTooltip}
-                        title={detailLikeTooltip}
-                        data-detail-like-count={catalogEntry.id}
-                      >
-                        <span className={css.likeHeart}>
-                          <ExtensionHeartIcon filled={false} size={12} />
-                        </span>
-                        <span className={css.likeCount}>{formattedLikes}</span>
+                  {showDetailLike && catalogEntry && !onLike && (
+                    <span
+                      className={css.metaLikesStatic}
+                      aria-label={detailLikeTooltip}
+                      title={detailLikeTooltip}
+                      data-detail-like-count={catalogEntry.id}
+                    >
+                      <span className={css.likeHeart}>
+                        <ExtensionHeartIcon filled={false} size={12} />
                       </span>
-                    ))}
+                      <span className={css.likeCount}>{formattedLikes}</span>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -721,9 +685,6 @@ export function WebExtensionDetailModal({
                       pendingAction === "install" ? "extensions.installing" : "extensions.install",
                     )}
                   </Button>
-                  {catalogEntry.trustTier === "community" && (
-                    <span className={css.communityNote}>{t("extensions.communityNotice")}</span>
-                  )}
                 </>
               )}
 
@@ -781,6 +742,49 @@ export function WebExtensionDetailModal({
                     onChange={(next) => onToggle(item, next)}
                   />
                 </>
+              )}
+
+              {showDetailLike && catalogEntry && onLike && (
+                <button
+                  type="button"
+                  className={`${css.likeButton} ${detailLiked ? css.likeButtonActive : ""} ${detailLikeMaxed ? css.likeButtonMaxed : ""}`}
+                  aria-label={t("extensions.likeAria", {
+                    name: displayName,
+                    myLikes: String(myLikes),
+                    maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+                  })}
+                  aria-disabled={detailLikeMaxed ? "true" : undefined}
+                  title={detailLikeTooltip}
+                  data-detail-like-button={catalogEntry.id}
+                  data-liked={detailLiked ? "true" : undefined}
+                  data-like-maxed={detailLikeMaxed ? "true" : undefined}
+                  data-my-likes={String(myLikes)}
+                  onClick={() => {
+                    if (!detailLikeMaxed) onLike(catalogEntry.id);
+                  }}
+                >
+                  <span
+                    key={likePopSeq}
+                    className={
+                      likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart
+                    }
+                  >
+                    <ExtensionHeartIcon filled={detailLiked} size={13} />
+                  </span>
+                  <span className={css.likeCount}>{formattedLikes}</span>
+                  {detailLiked && (
+                    <>
+                      <span className={css.likeDivider} aria-hidden="true" />
+                      <span className={css.likeRatio}>
+                        {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {!isInstalled && catalogEntry && catalogEntry.trustTier === "community" && (
+                <span className={css.communityNote}>{t("extensions.communityNotice")}</span>
               )}
 
               {isInstalled &&

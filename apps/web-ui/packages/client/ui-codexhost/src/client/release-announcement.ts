@@ -34,6 +34,37 @@ export function watchReleaseAnnouncement({
     unsubscribeTheme = null;
   };
 
+  const showDialog = (dialog: WebReleaseAnnouncementControl | null): void => {
+    stopThemeSync();
+    activeDialog = dialog;
+    if (dialog) {
+      unsubscribeTheme = colorScheme.subscribe(() => {
+        activeDialog?.setColorScheme(colorScheme.get());
+      });
+    }
+  };
+
+  // The one-time plugin Star question follows the announcement so the dialogs never stack.
+  const askExtensionAutoStar = (): void => {
+    if (stopped) return;
+    void loadHostSettings()
+      .then((pages) =>
+        stopped
+          ? null
+          : (pages.promptExtensionAutoStar?.({
+              locale: locale.get(),
+              colorScheme: colorScheme.get(),
+            }) ?? null),
+      )
+      .then((dialog) => {
+        if (stopped) dialog?.dispose();
+        else if (dialog) showDialog(dialog);
+      })
+      .catch(() => {
+        // An older Host without the RPC asks nothing.
+      });
+  };
+
   const checkOnce = (): void => {
     if (stopped || checked || connection.state.getSnapshot() !== "connected") return;
     checked = true;
@@ -43,27 +74,30 @@ export function watchReleaseAnnouncement({
       AbortSignal.any([controller.signal, AbortSignal.timeout(ANNOUNCEMENT_REQUEST_TIMEOUT_MS)]),
     )
       .then(async (result) => {
-        if (stopped || controller.signal.aborted || !result.unread || !result.announcement) return;
+        if (stopped || controller.signal.aborted) return;
+        if (!result.unread || !result.announcement) {
+          askExtensionAutoStar();
+          return;
+        }
         const pages = await loadHostSettings();
         if (stopped || controller.signal.aborted || !pages.openReleaseAnnouncement) return;
         const { announcement } = result;
-        activeDialog = pages.openReleaseAnnouncement(announcement, {
+        const dialog = pages.openReleaseAnnouncement(announcement, {
           locale: locale.get(),
           colorScheme: colorScheme.get(),
           onClose() {
             activeDialog = null;
             stopThemeSync();
             void acknowledgeReleaseAnnouncement(announcement.version).catch(() => undefined);
+            askExtensionAutoStar();
           },
         });
-        if (activeDialog) {
-          unsubscribeTheme = colorScheme.subscribe(() => {
-            activeDialog?.setColorScheme(colorScheme.get());
-          });
-        }
+        if (dialog) showDialog(dialog);
+        else askExtensionAutoStar();
       })
       .catch(() => {
         // Missing RPC, offline state, or script failure stays silent and unacknowledged.
+        askExtensionAutoStar();
       })
       .finally(() => {
         if (request === controller) request = null;

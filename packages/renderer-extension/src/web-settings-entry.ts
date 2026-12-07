@@ -29,6 +29,11 @@ import {
   type ReleaseAnnouncementDialogHandle,
 } from "./settings/release-announcement-dialog.js";
 import {
+  openExtensionAutoStarPrompt,
+  shouldPromptExtensionAutoStar,
+  type ExtensionAutoStarPromptHandle,
+} from "./settings/extension-auto-star.js";
+import {
   requestConnectionsPageFocus,
   type RendererConnectionDiagnostics,
 } from "./settings/connections-page.js";
@@ -134,6 +139,12 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     }),
     ...(modelClient.starGitHubRepository && {
       starGitHubRepository: modelClient.starGitHubRepository,
+    }),
+    ...(modelClient.getExtensionAutoStar && {
+      getExtensionAutoStar: modelClient.getExtensionAutoStar,
+    }),
+    ...(modelClient.setExtensionAutoStar && {
+      setExtensionAutoStar: modelClient.setExtensionAutoStar,
     }),
     checkUpdate: () => modelClient.checkUpdate(),
     startUpdate: () => modelClient.startUpdate(),
@@ -241,16 +252,41 @@ function openReleaseAnnouncement(
   };
 }
 
+/**
+ * Asks the one-time automatic plugin Star question when the Host has none recorded yet and
+ * the local `gh` login can star. Resolves to the open prompt, or null when nothing is asked.
+ */
+async function promptExtensionAutoStar(
+  options: Omit<WebReleaseAnnouncementOptions, "onClose">,
+): Promise<WebReleaseAnnouncementControl | null> {
+  const modelClient = createRendererModelClient([webRequestManager()]);
+  const save = modelClient?.setExtensionAutoStar;
+  const state = await modelClient?.getExtensionAutoStar?.();
+  if (!save || !state || !shouldPromptExtensionAutoStar(state)) return null;
+  const handle: ExtensionAutoStarPromptHandle | null = openExtensionAutoStarPrompt({
+    state,
+    locale: resolveRendererSettingsLocale([options.locale]),
+    ownerDocument: document,
+    colorScheme: options.colorScheme,
+    onAnswer(enabled) {
+      void save(enabled).catch(() => undefined);
+    },
+  });
+  return handle;
+}
+
 (
   window as unknown as {
     __codexhostWebSettingsV1?: {
       mount: typeof mount;
       openReleaseAnnouncement: typeof openReleaseAnnouncement;
+      promptExtensionAutoStar: typeof promptExtensionAutoStar;
       focusConnectionsAgent: typeof requestConnectionsPageFocus;
     };
   }
 ).__codexhostWebSettingsV1 = {
   mount,
   openReleaseAnnouncement,
+  promptExtensionAutoStar,
   focusConnectionsAgent: requestConnectionsPageFocus,
 };

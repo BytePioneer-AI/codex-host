@@ -32,6 +32,11 @@ import {
   type ReleaseAnnouncementDialogHandle,
 } from "./settings/release-announcement-dialog.js";
 import {
+  openExtensionAutoStarPrompt,
+  shouldPromptExtensionAutoStar,
+  type ExtensionAutoStarPromptHandle,
+} from "./settings/extension-auto-star.js";
+import {
   installRendererSettingsRailTrigger,
   type RendererSettingsRailTriggerControl,
 } from "./settings/trigger.js";
@@ -92,6 +97,8 @@ export function installRendererSettingsLifecycle(
   let announcementChecked = false;
   let announcementShown = false;
   let activeAnnouncementDialog: ReleaseAnnouncementDialogHandle | null = null;
+  let autoStarChecked = false;
+  let activeAutoStarPrompt: ExtensionAutoStarPromptHandle | null = null;
   let settingsOpen = false;
   let pluginPagesSyncTimer: number | null = null;
   let pluginPagesSyncGeneration = 0;
@@ -461,6 +468,32 @@ export function installRendererSettingsLifecycle(
       });
   };
 
+  // Asked once per Host after the announcement, so the two dialogs never stack.
+  const checkExtensionAutoStar = (): void => {
+    if (disposed || autoStarChecked) return;
+    const client = options.getUpdateClient?.() ?? null;
+    const read = client?.getExtensionAutoStar?.bind(client);
+    const save = client?.setExtensionAutoStar?.bind(client);
+    if (!read || !save) return;
+    autoStarChecked = true;
+    void read()
+      .then((state) => {
+        if (disposed || !shouldPromptExtensionAutoStar(state)) return;
+        activeAutoStarPrompt = openExtensionAutoStarPrompt({
+          state,
+          locale,
+          ownerDocument: ownerWindow.document,
+          onAnswer(enabled) {
+            activeAutoStarPrompt = null;
+            void save(enabled).catch(() => undefined);
+          },
+        });
+      })
+      .catch(() => {
+        // Missing RPC or an older Host: ask again on the next launch.
+      });
+  };
+
   const checkReleaseAnnouncement = (): void => {
     if (disposed || announcementChecked || announcementShown) return;
     const client = options.getUpdateClient?.() ?? null;
@@ -488,7 +521,11 @@ export function installRendererSettingsLifecycle(
     );
     void Promise.all([readWithTimeout, localeRequest?.catch(() => undefined)])
       .then(([result]) => {
-        if (disposed || announcementShown || !result?.unread || !result.announcement) return;
+        if (disposed || announcementShown) return;
+        if (!result?.unread || !result.announcement) {
+          checkExtensionAutoStar();
+          return;
+        }
         const { announcement } = result;
         announcementShown = true;
         activeAnnouncementDialog = openReleaseAnnouncementDialog({
@@ -498,11 +535,14 @@ export function installRendererSettingsLifecycle(
           onClose() {
             activeAnnouncementDialog = null;
             void acknowledge?.({ version: announcement.version }).catch(() => undefined);
+            checkExtensionAutoStar();
           },
         });
+        if (!activeAnnouncementDialog) checkExtensionAutoStar();
       })
       .catch(() => {
         // Missing RPC, offline state, or invalid payloads remain silent and unacknowledged.
+        checkExtensionAutoStar();
       });
   };
 
@@ -536,6 +576,8 @@ export function installRendererSettingsLifecycle(
       clearUpdatePeriodicRefresh();
       activeAnnouncementDialog?.dispose();
       activeAnnouncementDialog = null;
+      activeAutoStarPrompt?.dispose();
+      activeAutoStarPrompt = null;
       trigger?.dispose();
       shell?.dispose();
       pluginPages?.dispose?.();

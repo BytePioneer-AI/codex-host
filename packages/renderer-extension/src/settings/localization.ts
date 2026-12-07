@@ -363,6 +363,18 @@ export interface RendererSettingsMessages {
     readonly acknowledge: string;
     readonly fullNotes: string;
   };
+  readonly extensionAutoStar: {
+    readonly group: string;
+    readonly title: string;
+    readonly description: string;
+    readonly saveFailed: string;
+    readonly promptTitle: string;
+    readonly promptBody: string;
+    readonly promptExisting: (count: number) => string;
+    readonly promptHint: string;
+    readonly decline: string;
+    readonly accept: string;
+  };
   readonly updateStarCallout: string;
   readonly githubStar: string;
   readonly githubStarred: string;
@@ -739,6 +751,23 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     acknowledge: "Got it",
     fullNotes: "View full release notes",
   }),
+  extensionAutoStar: Object.freeze({
+    group: "Plugin stars",
+    title: "Star plugins I install",
+    description:
+      "Stars a plugin's GitHub repository when you install it and removes that star when you uninstall it, using your local gh login.",
+    saveFailed: "Couldn't save. Try again.",
+    promptTitle: "Star the plugins you install?",
+    promptBody:
+      "When this is on, CodexHost uses your local gh login to star a plugin's GitHub repository when you install it from the plugin center or GitHub, and removes that star when you uninstall it. Stars you added yourself are never removed.",
+    promptExisting: (count: number) =>
+      count === 1
+        ? "Your 1 installed plugin will be starred too."
+        : `Your ${count} installed plugins will be starred too.`,
+    promptHint: "You can change this anytime in Settings → About.",
+    decline: "Not now",
+    accept: "Turn on",
+  }),
   updateStarCallout: "If CodexHost has helped you, give it a star on GitHub.",
   githubStar: "Star",
   githubStarred: "Starred",
@@ -1108,6 +1137,19 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     title: "更新公告",
     acknowledge: "我知道了",
     fullNotes: "查看完整更新说明",
+  }),
+  extensionAutoStar: Object.freeze({
+    group: "插件 Star",
+    title: "自动 Star 下载的插件",
+    description: "安装插件时给它的 GitHub 仓库点 Star，卸载时取消。使用本机 gh 的登录。",
+    saveFailed: "没有保存成功，请重试。",
+    promptTitle: "给下载的插件点 Star？",
+    promptBody:
+      "开启后，从插件市场或 GitHub 安装插件时，CodexHost 会用本机 gh 的登录给插件仓库点 Star；卸载插件时取消这个 Star。你自己点过的 Star 不会被取消。",
+    promptExisting: (count: number) => `已安装的 ${count} 个插件也会一起点上。`,
+    promptHint: "之后可以在「设置 → 关于」里随时更改。",
+    decline: "暂不开启",
+    accept: "开启",
   }),
   updateStarCallout: "如果 CodexHost 帮到了你，请在 GitHub 点个 Star。",
   githubStar: "Star",

@@ -13,6 +13,7 @@ import {
   type HostExtensionManagementMethod,
 } from "@codexhost/shared-contracts";
 import type { ConsoleHostReply } from "./app-server-host.js";
+import { extensionGitHubStars } from "./extension-github-stars.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 
 const SAFE_EXACT_MESSAGES = new Set([
@@ -108,6 +109,9 @@ async function dispatch(
         method === RPC.install
           ? await manager.install(params(method, input))
           : await manager.update(params(method, input));
+      // Only a fresh install from the user stars; updates keep whatever the user chose since.
+      if (method === RPC.install && !installed.replaced)
+        void extensionGitHubStars.installed(manager.dataDir, installed.id).catch(() => undefined);
       return { ...hostExtensionInstallationMetadata(installed), replaced: installed.replaced };
     }
     case RPC.enable:
@@ -118,8 +122,14 @@ async function dispatch(
       });
     case RPC.recover:
       return manager.select({ ...params(method, input), action: "disableAll" });
-    case RPC.uninstall:
-      return manager.uninstall(params(method, input));
+    case RPC.uninstall: {
+      const request = params(method, input);
+      const repository = await extensionGitHubStars.repositoryOf(manager.dataDir, request.id);
+      const result = await manager.uninstall(request);
+      if (result.removed)
+        void extensionGitHubStars.uninstalled(manager.dataDir, repository).catch(() => undefined);
+      return result;
+    }
     case RPC.asset:
       return manager.asset(params(method, input));
     case RPC.settingsGet:

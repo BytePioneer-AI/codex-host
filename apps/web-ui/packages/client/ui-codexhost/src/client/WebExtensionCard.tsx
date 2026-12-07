@@ -189,9 +189,19 @@ export function ExtensionIcon({
   );
 }
 
-export function WebExtensionPlatformBadge({ badge }: { badge: ExtensionPlatformBadge }) {
+export function WebExtensionPlatformBadge({
+  badge,
+  incompatible = false,
+}: {
+  badge: ExtensionPlatformBadge;
+  incompatible?: boolean | undefined;
+}) {
   return (
-    <span className={css.capBadge} data-platform={badge.kind}>
+    <span
+      className={css.capBadge}
+      data-platform={badge.kind}
+      data-incompatible={incompatible ? "true" : undefined}
+    >
       {badge.label}
     </span>
   );
@@ -329,7 +339,11 @@ export function WebExtensionCard({
         </span>
       )}
       {incompatiblePlatformLabel && (
-        <span className={css.compatHint} data-platform={incompatiblePlatformTarget}>
+        <span
+          className={css.compatHint}
+          data-platform={incompatiblePlatformTarget}
+          data-incompatible="true"
+        >
           {incompatiblePlatformLabel}
         </span>
       )}

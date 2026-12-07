@@ -327,4 +327,57 @@ describe("createDesktopExtensionsHostAdapter", () => {
       text: messages.desktopExtensions.copiedDirectoryPath,
     });
   });
+
+  it("rebinds subscribeHostExtensionsChanged on poll ticks when getClient() reconnects or swaps", () => {
+    vi.useFakeTimers();
+    let currentClient: RendererDesktopExtensionsClient | null = null;
+    const adapter = createDesktopExtensionsHostAdapter({
+      document,
+      messages: rendererSettingsMessages("en"),
+      getClient: () => currentClient,
+      openInlinePage: vi.fn(),
+      syncInlinePage: vi.fn(),
+      notifyInlinePageSettings: vi.fn(),
+      syncInlinePageLocale: vi.fn(),
+    });
+
+    const listener = vi.fn();
+    const stop = adapter.subscribeChanged(listener);
+
+    let pushA: (() => void) | null = null;
+    const unsubA = vi.fn();
+    const subscribeA = vi.fn((cb: () => void) => {
+      pushA = cb;
+      return unsubA;
+    });
+    currentClient = { subscribeHostExtensionsChanged: subscribeA };
+
+    vi.advanceTimersByTime(5_000);
+    expect(subscribeA).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    must(pushA)();
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    let pushB: (() => void) | null = null;
+    const unsubB = vi.fn();
+    const subscribeB = vi.fn((cb: () => void) => {
+      pushB = cb;
+      return unsubB;
+    });
+    currentClient = { subscribeHostExtensionsChanged: subscribeB };
+
+    vi.advanceTimersByTime(5_000);
+    expect(unsubA).toHaveBeenCalledOnce();
+    expect(subscribeB).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    must(pushB)();
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    stop();
+    expect(unsubB).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(10_000);
+    expect(listener).toHaveBeenCalledTimes(4);
+  });
 });

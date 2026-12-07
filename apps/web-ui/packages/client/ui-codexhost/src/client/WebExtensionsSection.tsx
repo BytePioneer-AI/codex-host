@@ -1785,16 +1785,12 @@ export function WebExtensionsSection({
             <p className={css.emptyDesc}>{t("extensions.authDisabled")}</p>
           </div>
         </div>
-      ) : listView.kind === "unavailable" && isInstalledView ? (
+      ) : listView.kind === "unavailable" && (isInstalledView || !canCatalog) ? (
         <div className={css.emptyCard} data-web-extensions-notice="unavailable">
           <div className={css.emptyCopy}>
             <p className={css.emptyDesc}>{t("extensions.unavailable")}</p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refreshList(undefined, { force: true })}
-          >
+          <Button variant="outline" size="sm" onClick={handleRefreshAll}>
             {t("extensions.retry")}
           </Button>
         </div>
@@ -1853,6 +1849,7 @@ export function WebExtensionsSection({
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={!canMutate || !canInstall || recovering || manualInstalling}
                     onClick={() => {
                       setInstallError(null);
                       setInstallOpen(true);

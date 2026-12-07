@@ -266,7 +266,7 @@ export function WebExtensionDetailModal({
   onOpenPage,
 }: WebExtensionDetailModalProps): ReactNode {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
-  const [activeScreenshot, setActiveScreenshot] = useState<number | null>(null);
+  const [activeScreenshotKey, setActiveScreenshotKey] = useState<string | null>(null);
   const [fallbackScreenshots, setFallbackScreenshots] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -289,7 +289,7 @@ export function WebExtensionDetailModal({
   }, [targetSignature, open, isInstalledTarget]);
 
   useEffect(() => {
-    setActiveScreenshot(null);
+    setActiveScreenshotKey(null);
     setActiveTab("overview");
   }, [targetSignature, open]);
 
@@ -386,8 +386,11 @@ export function WebExtensionDetailModal({
       return next;
     });
   };
-  const clampedScreenshotIndex =
-    activeScreenshot !== null && activeScreenshot < screenshots.length ? activeScreenshot : null;
+  const activeScreenshotIndex =
+    activeScreenshotKey !== null
+      ? resolvedScreenshotEntries.findIndex((entry) => entry.key === activeScreenshotKey)
+      : -1;
+  const clampedScreenshotIndex = activeScreenshotIndex >= 0 ? activeScreenshotIndex : null;
 
   const rawDetails =
     resolveOptionalLocalizedText(validItem?.manifest.details, locale) ??
@@ -402,6 +405,8 @@ export function WebExtensionDetailModal({
       : null;
   const targets = validItem ? itemTargets(validItem) : (catalogEntry?.targets ?? []);
   const platformBadge = derivePlatformBadge(targets, t);
+  const platformIncompatible =
+    platformBadge !== null && platformBadge.kind !== "both" && platformBadge.kind !== host;
   const capabilityBadges = deriveHostCapabilityBadges(capabilities, t);
 
   const statusBadge = (() => {
@@ -517,7 +522,10 @@ export function WebExtensionDetailModal({
                   <div>
                     <div className={css.platformRow}>
                       <span>{t("extensions.platform.label")}</span>
-                      <WebExtensionPlatformBadge badge={platformBadge} />
+                      <WebExtensionPlatformBadge
+                        badge={platformBadge}
+                        incompatible={platformIncompatible}
+                      />
                     </div>
                     {host === "web" && platformBadge.kind === "desktop" && (
                       <p className={css.platformNotice}>
@@ -862,12 +870,12 @@ export function WebExtensionDetailModal({
                         key={source.key}
                         type="button"
                         className={css.thumb}
-                        aria-pressed={clampedScreenshotIndex === idx}
+                        aria-pressed={activeScreenshotKey === source.key}
                         aria-label={t("extensions.screenshotPreviewLabel", {
                           index: String(idx + 1),
                           total: String(screenshots.length),
                         })}
-                        onClick={() => setActiveScreenshot(idx)}
+                        onClick={() => setActiveScreenshotKey(source.key)}
                       >
                         <img
                           src={source.src}
@@ -934,9 +942,9 @@ export function WebExtensionDetailModal({
           activeIndex={clampedScreenshotIndex}
           displayName={displayName}
           t={t}
-          onSelect={setActiveScreenshot}
+          onSelect={(idx) => setActiveScreenshotKey(resolvedScreenshotEntries[idx]?.key ?? null)}
           onImageError={handleScreenshotError}
-          onClose={() => setActiveScreenshot(null)}
+          onClose={() => setActiveScreenshotKey(null)}
         />
       )}
     </Modal>

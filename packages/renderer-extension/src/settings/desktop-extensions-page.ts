@@ -432,13 +432,25 @@ export function createDesktopExtensionsHostAdapter(options: {
     subscribeChanged(listener) {
       let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
-      const clientUnsub = getClient()?.subscribeHostExtensionsChanged?.(() => {
-        if (!stopped) listener();
-      });
+      let boundClient: RendererDesktopExtensionsClient | null = null;
+      let clientUnsub: (() => void) | undefined;
+      const syncClientSubscription = () => {
+        if (stopped) return;
+        const nextClient = getClient();
+        if (nextClient === boundClient) return;
+        clientUnsub?.();
+        clientUnsub = undefined;
+        boundClient = nextClient;
+        clientUnsub = nextClient?.subscribeHostExtensionsChanged?.(() => {
+          if (!stopped) listener();
+        });
+      };
       const startPolling = () => {
         if (stopped || timer !== null || doc.visibilityState === "hidden") return;
         timer = setInterval(() => {
-          if (!stopped && doc.visibilityState !== "hidden") listener();
+          if (stopped || doc.visibilityState === "hidden") return;
+          syncClientSubscription();
+          listener();
         }, POLL_INTERVAL_MS);
       };
       const stopPolling = () => {
@@ -452,10 +464,12 @@ export function createDesktopExtensionsHostAdapter(options: {
         if (doc.visibilityState === "hidden") {
           stopPolling();
         } else {
+          syncClientSubscription();
           listener();
           startPolling();
         }
       };
+      syncClientSubscription();
       doc.addEventListener?.("visibilitychange", onVisibilityChange);
       startPolling();
       return () => {
@@ -463,6 +477,8 @@ export function createDesktopExtensionsHostAdapter(options: {
         stopPolling();
         doc.removeEventListener?.("visibilitychange", onVisibilityChange);
         clientUnsub?.();
+        clientUnsub = undefined;
+        boundClient = null;
       };
     },
     openPage(item, catalogEntry) {

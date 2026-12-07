@@ -127,6 +127,7 @@ interface Flight {
 interface PublishOptions {
   readonly viaCli?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
+  readonly onAppended?: () => void;
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
@@ -1745,6 +1746,7 @@ export class GroupRoomHost {
           }
         : {}),
     });
+    publishOptions?.onAppended?.();
     if (sender) room.lastSpeakerMemberId = sender.memberId;
     else {
       room.humanEpoch = epoch;
@@ -2262,18 +2264,32 @@ export class GroupRoomHost {
     if (flight.turnId !== turnId || flight.completing) return;
     flight.completing = true;
     let notified = false;
-    void this.#complete(threadId, turnId, flight, finalText, details, () => {
-      notified = true;
-    })
+    let published = false;
+    void this.#complete(
+      threadId,
+      turnId,
+      flight,
+      finalText,
+      details,
+      () => {
+        notified = true;
+      },
+      () => {
+        published = true;
+      },
+    )
       .catch((error: unknown) => {
         this.options.diagnose(error);
         if (!notified && !this.#closed) {
+          const isFailed = details?.status === "failed";
+          const hasPublished = published || flight.cliPostedContents.length > 0;
+          const silent = isFailed ? Boolean(flight.interrupted) : !hasPublished;
           this.#recordTurnNotification(
             threadId,
             turnId,
             flight.wake.roomId,
-            false,
-            details?.status === "failed",
+            silent,
+            isFailed && !flight.interrupted,
           );
         }
       })
@@ -2292,9 +2308,9 @@ export class GroupRoomHost {
     hopCount: number;
     rawReason: string | undefined;
     flight?: Flight;
-  }): Promise<void> {
-    if (input.flight?.interrupted) return;
-    await this.#lock(input.roomId, async () => {
+  }): Promise<boolean> {
+    if (input.flight?.interrupted) return false;
+    return this.#lock(input.roomId, async () => {
       if (
         this.#closed ||
         input.flight?.interrupted ||
@@ -2302,14 +2318,14 @@ export class GroupRoomHost {
         this.#stopGeneration(input.roomId) !== input.stopGeneration ||
         this.#memberBindingGeneration(input.roomId, input.memberId) !== input.bindingGeneration
       ) {
-        return;
+        return false;
       }
       const room = await this.options.store.getGroupRoom(input.roomId);
       const member = room?.members.find(
         (m) =>
           m.memberId === input.memberId && m.threadId === input.threadId && m.status !== "removed",
       );
-      if (!room || !member) return;
+      if (!room || !member) return false;
       const displayName = member.displayName.trim() || member.handle || "Member";
       await this.#append(room, {
         senderType: "system",
@@ -2318,6 +2334,7 @@ export class GroupRoomHost {
         hopCount: input.hopCount,
       });
       await this.#save(room);
+      return true;
     });
   }
 
@@ -2328,6 +2345,7 @@ export class GroupRoomHost {
     finalText: FinalText,
     details: GroupTurnCompletionDetails | undefined,
     markNotified: () => void,
+    markPublished: () => void,
   ) {
     const { roomId, memberId, hop } = flight.wake;
     const emit = (silent: boolean, failed = false) => {
@@ -2340,7 +2358,7 @@ export class GroupRoomHost {
         emit(true);
         return;
       }
-      await this.#appendFailureNotice({
+      const appended = await this.#appendFailureNotice({
         roomId,
         memberId,
         threadId,
@@ -2350,6 +2368,10 @@ export class GroupRoomHost {
         rawReason: details.errorMessage,
         flight,
       });
+      if (flight.interrupted || !appended) {
+        emit(true);
+        return;
+      }
       emit(false, true);
       return;
     }
@@ -2380,16 +2402,12 @@ export class GroupRoomHost {
       ) {
         return true;
       }
-      await this.#publish(
-        room,
-        { roomId, content },
-        sender,
-        flight,
-        turnId,
-        flight.cliAwakenedMemberIds.size > 0
+      await this.#publish(room, { roomId, content }, sender, flight, turnId, {
+        ...(flight.cliAwakenedMemberIds.size > 0
           ? { suppressMemberIds: flight.cliAwakenedMemberIds }
-          : undefined,
-      );
+          : {}),
+        onAppended: markPublished,
+      });
       return true;
     });
     emit(!posted);

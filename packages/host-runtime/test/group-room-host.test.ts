@@ -6706,3 +6706,198 @@ it("keeps interrupted and cancelled flight.early completions silent when drained
     await host.close();
   }
 });
+
+it("emits a silent notification when a failed turn is interrupted while waiting on the room lock", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-lock-int-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-lock-int-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} interrupt on lock`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    await vi.waitFor(async () => {
+      const saved = await fixture.mappingStore.getGroupRoom(room.roomId);
+      expect(saved?.members[0]?.lastDeliveredSeq).toBeGreaterThan(0);
+    });
+
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+
+    const lockHolder = host.update({ roomId: room.roomId, title: "Hold Lock" });
+    await saveStarted.promise;
+
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, delivered[0]!.turnId, () => undefined, {
+      status: "failed",
+      errorMessage: "aborted while waiting on room lock",
+    });
+    await Promise.resolve();
+    host.markTurnInterrupted(a.threadId, delivered[0]!.turnId);
+
+    releaseSave.resolve();
+    await lockHolder;
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(1));
+    expect(notifications).toEqual([
+      {
+        threadId: a.threadId,
+        turnId: delivered[0]!.turnId,
+        roomId: room.roomId,
+        silent: true,
+        failed: false,
+      },
+    ]);
+    const finalState = await host.read({ roomId: room.roomId });
+    expect(finalState.messages.filter((m) => m.senderType === "system")).toHaveLength(0);
+  } finally {
+    await host.close();
+  }
+});
+
+it("emits a silent notification when finalText() throws without a CLI post, and keeps CLI posts non-silent", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const diagnosed: unknown[] = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-final-err-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-final-err-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: (error) => diagnosed.push(error),
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+
+    // 1. finalText() throws with no prior CLI post -> must stay silent instead of pushing "已回复".
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} fail reading finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const turn1 = delivered[0]!;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn1.turnId, async () => {
+      throw new Error("finalText read error");
+    });
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(1));
+    expect(notifications[0]).toEqual({
+      threadId: a.threadId,
+      turnId: turn1.turnId,
+      roomId: room.roomId,
+      silent: true,
+      failed: false,
+    });
+    expect(diagnosed).toHaveLength(1);
+
+    // 2. finalText() throws after a CLI post already published -> remains non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI then fail finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const turn2 = delivered[1]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI before finalText failed" },
+      [],
+      a.threadId,
+    );
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn2.turnId, async () => {
+      throw new Error("finalText read error after CLI post");
+    });
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(2));
+    expect(notifications[1]).toEqual({
+      threadId: a.threadId,
+      turnId: turn2.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
+    expect(diagnosed).toHaveLength(2);
+  } finally {
+    await host.close();
+  }
+});

@@ -140,7 +140,6 @@
   position: absolute;
   inset: 0;
   border-radius: calc(var(--card-radius) - 1px);
-  clip-path: inset(0 round calc(var(--card-radius) - 1px));
   overflow: hidden;
   isolation: isolate;
   transform: translateZ(0);

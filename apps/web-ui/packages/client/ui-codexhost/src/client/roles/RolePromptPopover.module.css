@@ -170,18 +170,18 @@
 
 .copyButtonCopied,
 .copyButtonCopied:hover {
-  border-color: color-mix(in srgb, #2e8b57 42%, transparent);
-  background: #1f7a48;
-  color: #ffffff;
-  box-shadow: 0 3px 10px -4px rgb(31 122 72 / 42%);
+  border-color: rgb(15 23 42 / 14%);
+  background: rgb(15 23 42 / 7%);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: none;
 }
 
 :global(body[data-ds-dark-theme]) .copyButtonCopied,
 :global(body[data-ds-dark-theme]) .copyButtonCopied:hover {
-  border-color: color-mix(in srgb, #5ad695 45%, transparent);
-  background: #238c54;
-  color: #ffffff;
-  box-shadow: 0 3px 12px -4px rgb(50 180 110 / 40%);
+  border-color: rgb(255 255 255 / 16%);
+  background: rgb(255 255 255 / 11%);
+  color: #f3f6ff;
+  box-shadow: none;
 }
 
 .copyButton:focus-visible {

@@ -15,7 +15,7 @@ export const en = {
   "prompt.copied": "Copied",
   "prompt.copyFailed": "Couldn’t copy prompt.",
   "prompt.createTemplate":
-    "Help me create a new CodexHost Role. First run `codexhost role --help` and `codexhost role list` to check the directory and format rules, and `codexhost harness list` if you need to pick an engine. Propose the Role plan based on my requirements first; wait for my confirmation before writing the .md file and validating it with `codexhost role check`. My requirements:",
+    "Help me create a new CodexHost Role. First run `codexhost role --help` and `codexhost role list` to check the directory and format rules, and run `codexhost harness list` / `codexhost harness inspect <id>` to pick the engine, model, and thinking level. Propose the Role plan based on my requirements first; wait for my confirmation before writing the .md file and validating it with `codexhost role check`. My requirements:",
   "prompt.optimizeTemplate":
     'Based on this conversation\'s history and pitfalls, analyze how to improve the CodexHost Role "{name}" (slug: {slug}). First run `codexhost role list` to locate and read the current Role file, then review it against `codexhost role --help` and propose specific improvements; wait for my confirmation before editing the file and validating it with `codexhost role check {slug}`.',
   loading: "Loading Roles…",
@@ -199,7 +199,7 @@ export const zh: Record<RolesLocaleKey, string> = {
   "prompt.copied": "已复制",
   "prompt.copyFailed": "无法复制到剪贴板。",
   "prompt.createTemplate":
-    "帮我创建一个新的 CodexHost 角色。先运行 codexhost role --help 和 codexhost role list 了解目录与格式规范，需要选引擎时运行 codexhost harness list。先根据我的需求给出角色方案，等我确认后再写入 .md 文件并运行 codexhost role check 校验。我的需求是：",
+    "帮我创建一个新的 CodexHost 角色。先运行 codexhost role --help 和 codexhost role list 了解目录与格式规范，并运行 codexhost harness list 和 codexhost harness inspect <id> 选择合适的引擎、模型与思考档位。先根据我的需求给出角色方案，等我确认后再写入 .md 文件并运行 codexhost role check 校验。我的需求是：",
   "prompt.optimizeTemplate":
     "结合当前会话的历史过程和踩坑点，分析如何优化 CodexHost 角色「{name}」（slug: {slug}）。先通过 codexhost role list 找到并读取现行角色文件，对照 codexhost role --help 规范给出问题分析与具体改动方案；等我确认后再修改文件，并运行 codexhost role check {slug} 校验。",
   loading: "正在加载角色…",

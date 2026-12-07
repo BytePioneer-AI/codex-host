@@ -6662,10 +6662,14 @@ it("keeps interrupted and cancelled flight.early completions silent when drained
     });
     await startTurnEntered.promise;
 
-    host.turnCompleted(a.threadId, "turn-early-interrupted", () => "partial", "interrupted");
-    host.turnCompleted(a.threadId, "turn-early-cancelled", () => "partial", "cancelled");
-    host.turnCompleted(a.threadId, "turn-early-failed", () => "error", "failed");
-    host.turnCompleted(a.threadId, "turn-early-completed", () => "done", "completed");
+    host.turnCompleted(a.threadId, "turn-early-interrupted", () => "partial", {
+      status: "interrupted",
+    });
+    host.turnCompleted(a.threadId, "turn-early-cancelled", () => "partial", {
+      status: "cancelled",
+    });
+    host.turnCompleted(a.threadId, "turn-early-failed", () => "error", { status: "failed" });
+    host.turnCompleted(a.threadId, "turn-early-completed", () => "done", { status: "completed" });
 
     releaseStartTurn.resolve();
 

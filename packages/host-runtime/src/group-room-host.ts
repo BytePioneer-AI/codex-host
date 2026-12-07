@@ -2330,7 +2330,6 @@ export class GroupRoomHost {
     markNotified: () => void,
   ) {
     const { roomId, memberId, hop } = flight.wake;
-    const hasCliPost = flight.cliPostedContents.length > 0;
     const emit = (silent: boolean, failed = false) => {
       if (this.#closed) return;
       markNotified();

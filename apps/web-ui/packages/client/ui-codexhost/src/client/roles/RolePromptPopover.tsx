@@ -1,5 +1,13 @@
-/** Compact glassmorphic popover previewing and copying an AI Role prompt. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+/** Dimensional collectible-studio popover previewing and copying an AI Role prompt. */
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
@@ -29,17 +37,19 @@ export interface RolePromptPopoverProps {
   readonly copiedLabel: string;
   readonly closeLabel: string;
   readonly copyFailedLabel: string;
+  readonly accent?: string | undefined;
   readonly onCopyError?: ((message: string) => void) | undefined;
 }
 
 interface PopoverCoords {
   readonly top: number;
   readonly left: number;
+  readonly side: "top" | "bottom";
   readonly ready: boolean;
 }
 
 const VIEWPORT_MARGIN = 12;
-const TRIGGER_GAP = 8;
+const TRIGGER_GAP = 10;
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
@@ -67,6 +77,7 @@ export function RolePromptPopover({
   copiedLabel,
   closeLabel,
   copyFailedLabel,
+  accent,
   onCopyError,
 }: RolePromptPopoverProps): ReactNode {
   const portalContainer = usePortalContainer();
@@ -82,7 +93,12 @@ export function RolePromptPopover({
   const skipReturnFocusRef = useRef(false);
 
   const [copied, setCopied] = useState(false);
-  const [coords, setCoords] = useState<PopoverCoords>({ top: 0, left: 0, ready: false });
+  const [coords, setCoords] = useState<PopoverCoords>({
+    top: 0,
+    left: 0,
+    side: preferredSide,
+    ready: false,
+  });
 
   useEffect(() => {
     return () => {
@@ -159,7 +175,7 @@ export function RolePromptPopover({
 
     const rawTop = side === "top" ? rect.top - TRIGGER_GAP - height : rect.bottom + TRIGGER_GAP;
     const top = Math.max(VIEWPORT_MARGIN, Math.min(rawTop, vh - height - VIEWPORT_MARGIN));
-    setCoords({ top: Math.round(top), left: Math.round(left), ready: true });
+    setCoords({ top: Math.round(top), left: Math.round(left), side, ready: true });
   }, [preferredAlign, preferredSide]);
 
   useLayoutEffect(() => {
@@ -269,12 +285,24 @@ export function RolePromptPopover({
     }
   };
 
+  const accentStyle: CSSProperties | undefined =
+    accent !== undefined
+      ? ({ ["--popover-accent" as string]: accent } as CSSProperties)
+      : undefined;
+
+  const popoverStyle: CSSProperties = {
+    top: `${coords.top}px`,
+    left: `${coords.left}px`,
+    ...(accent !== undefined ? { ["--popover-accent" as string]: accent } : {}),
+  };
+
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
         className={clsx(triggerClassName, open && css.triggerActive)}
+        style={accentStyle}
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
@@ -291,26 +319,44 @@ export function RolePromptPopover({
             ref={popoverRef}
             tabIndex={-1}
             className={clsx(css.popover, coords.ready && css.popoverReady)}
-            style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+            style={popoverStyle}
             role="dialog"
             aria-label={triggerLabel}
             data-menu-popup=""
             data-role-prompt-popover={kind}
+            data-side={coords.side}
+            data-align={preferredAlign}
           >
-            <div className={css.guideRow}>
-              <p className={css.guideText}>{guide}</p>
-              <button
-                type="button"
-                className={css.closeButton}
-                aria-label={closeLabel}
-                onClick={() => onOpenChange(false)}
-              >
-                <IconCloseOutlineRegular size={12} />
-              </button>
+            <div className={css.surfaceClip} aria-hidden="true">
+              <div className={css.auraWash} />
+              <div className={css.dotGrid} />
+              <div className={css.innerRim} />
             </div>
 
-            <div className={css.previewBox}>
-              <pre className={css.previewText}>{promptText}</pre>
+            <div className={css.header}>
+              <div className={css.headerTop}>
+                <div className={css.titleGroup}>
+                  <span className={css.titleBadge} aria-hidden="true">
+                    <IconSparkleRegular size={13} />
+                  </span>
+                  <span className={css.title}>{triggerLabel}</span>
+                </div>
+                <button
+                  type="button"
+                  className={css.closeButton}
+                  aria-label={closeLabel}
+                  onClick={() => onOpenChange(false)}
+                >
+                  <IconCloseOutlineRegular size={12} />
+                </button>
+              </div>
+              <p className={css.guideText}>{guide}</p>
+            </div>
+
+            <div className={css.body}>
+              <div className={css.previewBox}>
+                <pre className={css.previewText}>{promptText}</pre>
+              </div>
             </div>
 
             <div className={css.footer}>

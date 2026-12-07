@@ -11,11 +11,33 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Menu, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatGroupRelativeTimeMs,
+  type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
   type GroupRoomDelegatedThreadsSummary,
 } from "./derive.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import css from "./GroupSubsessionsMenu.module.css";
+
+/** Maximum inactive (`failed` / `completed`) history items shown before expanding. */
+export const DEFAULT_HISTORY_SUBSESSIONS_LIMIT = 10;
+
+export function selectVisibleSubsessions(
+  items: readonly GroupDelegatedThreadItem[],
+  showAll: boolean,
+): readonly GroupDelegatedThreadItem[] {
+  if (showAll) return items;
+  const visible: GroupDelegatedThreadItem[] = [];
+  let historyShown = 0;
+  for (const item of items) {
+    if (item.status === "needsYou" || item.status === "running") {
+      visible.push(item);
+    } else if (historyShown < DEFAULT_HISTORY_SUBSESSIONS_LIMIT) {
+      visible.push(item);
+      historyShown += 1;
+    }
+  }
+  return visible;
+}
 
 export interface GroupSubsessionsMenuProps {
   readonly roomId: string;
@@ -74,18 +96,36 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
   t,
 }: GroupSubsessionsMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+
+  const closeMenu = (): void => {
+    setOpen(false);
+    setShowAll(false);
+  };
+
+  const toggleMenu = (): void => {
+    setOpen((prev) => {
+      if (prev) setShowAll(false);
+      return !prev;
+    });
+  };
 
   useEffect(() => {
     setOpen(false);
+    setShowAll(false);
   }, [roomId]);
 
   useEffect(() => {
-    if (summary.totalCount === 0 && open) {
+    if (summary.totalCount === 0 && (open || showAll)) {
       setOpen(false);
+      setShowAll(false);
     }
-  }, [summary.totalCount, open]);
+  }, [summary.totalCount, open, showAll]);
 
   if (summary.totalCount === 0) return null;
+
+  const visibleItems = selectVisibleSubsessions(summary.items, showAll);
+  const hasHiddenHistory = !showAll && visibleItems.length < summary.items.length;
 
   const isActive = summary.activeCount > 0;
   const hasWarning = summary.needsYouCount > 0;
@@ -118,7 +158,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
         aria-expanded={open}
         data-group-subsessions-trigger="active"
         data-subsessions-tone={hasWarning ? "warning" : "running"}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={toggleMenu}
       >
         <span
           className={clsx(
@@ -139,7 +179,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
         aria-label={tooltipLabel}
         aria-expanded={open}
         data-group-subsessions-trigger="idle"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={toggleMenu}
       >
         <SubsessionsBranchIcon />
       </button>
@@ -147,7 +187,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
   );
 
   return (
-    <Menu open={open} onClose={() => setOpen(false)} align="end" portal anchor={anchor}>
+    <Menu open={open} onClose={closeMenu} align="end" portal anchor={anchor}>
       <div
         className={css.popover}
         data-group-subsessions-popover=""
@@ -158,7 +198,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
           <span className={css.popoverMeta}>{summary.totalCount}</span>
         </div>
         <div className={css.list} role="list" data-group-subsessions-list="">
-          {summary.items.map((item) => {
+          {visibleItems.map((item) => {
             const statusText = t(`subsessions.status.${item.status}`);
             const delegatedByLabel = t("subsessions.delegatedBy", { name: item.displayName });
             return (
@@ -170,7 +210,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
                 data-group-subsession-item={item.threadId}
                 data-subsession-status={item.status}
                 onClick={() => {
-                  setOpen(false);
+                  closeMenu();
                   onOpenSubsession(item.threadId);
                 }}
               >
@@ -201,6 +241,18 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
               </button>
             );
           })}
+          {hasHiddenHistory && (
+            <div className={css.showAllWrap}>
+              <button
+                type="button"
+                className={css.showAllBtn}
+                data-group-subsessions-show-all=""
+                onClick={() => setShowAll(true)}
+              >
+                {t("subsessions.showAll", { count: String(summary.totalCount) })}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </Menu>

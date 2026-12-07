@@ -1,4 +1,6 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
@@ -22,7 +24,11 @@ import {
   findRoomForThreadOrDescendant,
   resolveThreadGroupOrigin,
 } from "../src/client/groups/derive.ts";
-import { GroupSubsessionsMenu } from "../src/client/groups/GroupSubsessionsMenu.tsx";
+import {
+  DEFAULT_HISTORY_SUBSESSIONS_LIMIT,
+  GroupSubsessionsMenu,
+  selectVisibleSubsessions,
+} from "../src/client/groups/GroupSubsessionsMenu.tsx";
 import {
   en as groupsEn,
   zh as groupsZh,
@@ -575,6 +581,8 @@ describe("group delegated subsession derivation", () => {
     // Locale key parity & delegation copy check for both locales.
     expect(groupsZh["subsessions.delegatedBy"]).toBe("由 {name} 委派");
     expect(groupsEn["subsessions.delegatedBy"]).toBe("Delegated by {name}");
+    expect(groupsZh["subsessions.showAll"]).toBe("显示全部 ({count})");
+    expect(groupsEn["subsessions.showAll"]).toBe("Show all ({count})");
     expect(groupsZh["returnBanner.backDelegated"]).toBe("← 返回群聊「{title}」· 由 {member} 委派");
     expect(groupsEn["returnBanner.backDelegated"]).toBe(
       "← Back to {title} · Delegated by {member}",
@@ -582,6 +590,148 @@ describe("group delegated subsession derivation", () => {
     for (const key of Object.keys(groupsEn) as GroupsLocaleKey[]) {
       expect(typeof groupsZh[key]).toBe("string");
       expect(groupsZh[key].length).toBeGreaterThan(0);
+    }
+  });
+
+  it("collapses inactive history beyond 10 items, expands via Show all, and resets on close or room switch", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const room = makeRoom("room-many", "Many Subsessions", [
+      { memberId: "m-alice", threadId: "t-alice", displayName: "Alice", showInSidebar: false },
+    ]);
+    const rows: SessionSummary[] = [
+      makeSummary("t-alice", { updatedAt: 100 }),
+      makeSummary("active-needs", { title: "Approve deploy", parent: "t-alice", updatedAt: 9_000 }),
+      makeSummary("active-run", {
+        title: "Run integration suite",
+        parent: "t-alice",
+        running: true,
+        updatedAt: 8_900,
+      }),
+      makeSummary("hist-failed", {
+        title: "Failed migration check",
+        parent: "t-alice",
+        failed: true,
+        updatedAt: 5_000,
+      }),
+    ];
+    for (let i = 1; i <= 14; i += 1) {
+      rows.push(
+        makeSummary(`hist-${String(i).padStart(2, "0")}`, {
+          title: `History task ${i}`,
+          parent: "t-alice",
+          updatedAt: 1_000 + i * 100,
+        }),
+      );
+    }
+    const statuses = makeStatuses([
+      [
+        "active-needs",
+        {
+          running: false,
+          pendingInteraction: {
+            key: "req-many",
+            kind: "approval",
+            sessionId: SessionId("active-needs"),
+          },
+        },
+      ],
+    ]);
+
+    const summary = deriveRoomDelegatedThreads(room, makeList(rows), statuses);
+    expect(summary.totalCount).toBe(17);
+    expect(summary.activeCount).toBe(2);
+    expect(DEFAULT_HISTORY_SUBSESSIONS_LIMIT).toBe(10);
+    expect(selectVisibleSubsessions(summary.items, false)).toHaveLength(12);
+    expect(selectVisibleSubsessions(summary.items, true)).toHaveLength(17);
+
+    const makeT = (dict: Record<GroupsLocaleKey, string>) =>
+      ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
+        let text = dict[key];
+        if (params) {
+          for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
+        }
+        return text;
+      }) as TranslateNS<"codexhostGroups">;
+
+    const host = document.createElement("div");
+    const portal = document.createElement("div");
+    document.body.append(host, portal);
+    const root = createRoot(host);
+
+    const renderWith = (roomId: string, t: TranslateNS<"codexhostGroups">) => {
+      act(() => {
+        root.render(
+          createElement(
+            PortalContainerProvider,
+            { container: portal },
+            createElement(GroupSubsessionsMenu, {
+              roomId,
+              summary,
+              onOpenSubsession: () => {},
+              t,
+            }),
+          ),
+        );
+      });
+    };
+
+    try {
+      renderWith("room-many", makeT(groupsZh));
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-group-subsessions-trigger="active"]',
+      );
+      expect(trigger).not.toBeNull();
+
+      // Open Popover -> default collapsed: 2 active + 10 history = 12 rows + "显示全部 (17)".
+      act(() => {
+        trigger!.click();
+      });
+      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
+      const showAllBtn = portal.querySelector<HTMLButtonElement>(
+        "[data-group-subsessions-show-all]",
+      );
+      expect(showAllBtn?.textContent).toBe("显示全部 (17)");
+
+      // Click "显示全部 (17)" -> renders all 17 rows and removes button.
+      act(() => {
+        showAllBtn!.click();
+      });
+      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(17);
+      expect(portal.querySelector("[data-group-subsessions-show-all]")).toBeNull();
+
+      // Close and reopen Popover -> resets back to collapsed (12 rows + button).
+      act(() => {
+        trigger!.click();
+      });
+      expect(portal.querySelector("[data-group-subsessions-popover]")).toBeNull();
+      act(() => {
+        trigger!.click();
+      });
+      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
+      expect(portal.querySelector("[data-group-subsessions-show-all]")?.textContent).toBe(
+        "显示全部 (17)",
+      );
+
+      // Expand again, then switch roomId -> closes and resets to collapsed in EN too.
+      act(() => {
+        portal.querySelector<HTMLButtonElement>("[data-group-subsessions-show-all]")!.click();
+      });
+      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(17);
+      renderWith("room-other", makeT(groupsEn));
+      expect(portal.querySelector("[data-group-subsessions-popover]")).toBeNull();
+      act(() => {
+        host.querySelector<HTMLButtonElement>('[data-group-subsessions-trigger="active"]')!.click();
+      });
+      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
+      expect(portal.querySelector("[data-group-subsessions-show-all]")?.textContent).toBe(
+        "Show all (17)",
+      );
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      host.remove();
+      portal.remove();
     }
   });
 });

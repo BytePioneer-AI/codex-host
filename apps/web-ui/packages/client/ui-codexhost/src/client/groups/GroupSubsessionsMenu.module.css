@@ -44,7 +44,8 @@
 
 .activePill:focus-visible,
 .idleBtn:focus-visible,
-.item:focus-visible {
+.item:focus-visible,
+.showAllBtn:focus-visible {
   outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
 }
@@ -295,10 +296,47 @@
   background: var(--dsw-alias-state-error-primary);
 }
 
+.showAllWrap {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.showAllBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.showAllBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
 @media (pointer: coarse) {
   .item {
     min-height: 44px;
     padding: 8px;
+  }
+
+  .showAllBtn {
+    min-height: 44px;
   }
 
   .idleBtn {

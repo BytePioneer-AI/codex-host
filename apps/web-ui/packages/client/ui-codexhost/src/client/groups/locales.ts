@@ -70,6 +70,7 @@ export const en = {
   "subsessions.memberRunningTooltip": "{count} subsession running",
   "subsessions.memberNeedsYouTooltip": "{count} subsession needs input",
   "subsessions.delegatedBy": "Delegated by {name}",
+  "subsessions.showAll": "Show all ({count})",
   "memory.title": "Shared Room Memory",
   "memory.description":
     "Durable decisions, goals, and handoff notes shared across harnesses — re-injected automatically after updates or compaction.",
@@ -466,6 +467,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "subsessions.memberRunningTooltip": "{count} 个子会话运行中",
   "subsessions.memberNeedsYouTooltip": "{count} 个子会话待输入",
   "subsessions.delegatedBy": "由 {name} 委派",
+  "subsessions.showAll": "显示全部 ({count})",
   "memory.title": "群聊共享记忆",
   "memory.description": "跨 Harness 共享的决策、目标与交接状态，更新或上下文压缩后自动回注。",
   "memory.placeholder":

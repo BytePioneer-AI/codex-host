@@ -90,6 +90,21 @@ afterEach(() => {
 });
 
 describe("external Thread idle release", () => {
+  it("keeps a brokered Session while its native Harness still has background work", async () => {
+    const f = await fixture();
+    let running = true;
+    Object.assign(f.thread.session, { readBackgroundWork: async () => running });
+    f.idle.configure({ enabled: true, timeoutMinutes: 30 });
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    await f.queue.drain();
+    expect(f.close).not.toHaveBeenCalled();
+    running = false;
+    f.idle.check();
+    await f.queue.drain();
+    expect(f.close).toHaveBeenCalledTimes(1);
+    f.idle.stop();
+  });
+
   it("is disabled until configured; validates settings before applying them", async () => {
     const f = await fixture();
     await vi.advanceTimersByTimeAsync(31 * MINUTE);

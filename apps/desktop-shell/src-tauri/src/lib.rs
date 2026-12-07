@@ -6,6 +6,8 @@ mod instance;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod linux_file_drop;
+#[cfg(target_os = "macos")]
+mod menu;
 mod navigation;
 mod notifications;
 mod preview_window;
@@ -1418,6 +1420,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             tray::install(&app_handle, &locale)?;
+            #[cfg(target_os = "macos")]
+            menu::install(&app_handle, &locale)?;
             let ready = ShellReady::publish(&launcher.data_dir)?;
             app.manage(ready);
             let worker_app = app_handle.clone();

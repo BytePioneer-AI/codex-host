@@ -266,6 +266,18 @@ function __codexhostDesktopShellInit(config) {
       },
     });
 
+    // Native macOS menu bar selections are routed into the Web UI's shortcut
+    // registry through this dispatcher. The menu only exists while the Web page
+    // is interactive, so no pending-command queue is needed.
+    window.__codexhostDispatchMenuCommand = (commandId) => {
+      if (typeof commandId !== "string" || commandId.length === 0 || commandId.length > 128) return;
+      try {
+        window.dispatchEvent(
+          new CustomEvent("codexhost:menu-command", { detail: { command: commandId } }),
+        );
+      } catch {}
+    };
+
     const downloadListeners = new Set();
     const pendingDownloadEvents = [];
     const isTerminalDownloadPhase = (phase) =>

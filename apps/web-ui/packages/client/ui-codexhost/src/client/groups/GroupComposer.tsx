@@ -69,7 +69,6 @@ import {
 import css from "./GroupChatPage.module.css";
 
 const MAX_ATTACHMENTS = 12;
-const VOICE_STACK_TOOLBAR_MIN_WIDTH = 420;
 const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 const noopVoiceSubscribe = (): (() => void) => () => {};
 
@@ -320,10 +319,8 @@ export const GroupComposer = memo(function GroupComposer({
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [voiceStacked, setVoiceStacked] = useState(false);
   const mentionPopoverRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
   const imeGuard = useImeGuard(room.roomId);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -417,25 +414,6 @@ export const GroupComposer = memo(function GroupComposer({
       revokeAllPreviews();
     };
   }, [revokeAllPreviews]);
-
-  useEffect(() => {
-    if (!voice) return;
-    const toolbar = toolbarRef.current;
-    if (!toolbar || typeof window === "undefined") return;
-    const measure = () => {
-      const mediaMatch =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(max-width: 600px), (pointer: coarse)").matches;
-      const width = toolbar.getBoundingClientRect().width;
-      const narrow = mediaMatch || (width > 0 && width < VOICE_STACK_TOOLBAR_MIN_WIDTH);
-      setVoiceStacked(narrow);
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(toolbar);
-    return () => observer.disconnect();
-  }, [voice]);
 
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
@@ -1320,83 +1298,88 @@ export const GroupComposer = memo(function GroupComposer({
             onKeyDown={handleKeyDown}
           />
 
-          <div ref={toolbarRef} className={css.composerToolbar}>
-            <div className={css.composerToolbarLeft} hidden={voiceLive && voiceStacked}>
-              {attachmentsSupported && (
-                <>
-                  <Tooltip label={t("composer.attachImage")} side="top">
+          <div className={css.composerToolbar}>
+            {!voiceLive && (
+              <div className={css.composerToolbarLeft}>
+                {attachmentsSupported && (
+                  <>
+                    <Tooltip label={t("composer.attachImage")} side="top">
+                      <button
+                        type="button"
+                        className={css.attachBtn}
+                        aria-label={t("composer.attachImage")}
+                        disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                        onClick={() => imageInputRef.current?.click()}
+                      >
+                        <ImageUploadIcon size={15} />
+                      </button>
+                    </Tooltip>
+
+                    <Tooltip label={t("composer.attach")} side="top">
+                      <button
+                        type="button"
+                        className={css.attachBtn}
+                        aria-label={t("composer.attach")}
+                        disabled={sending || attachments.length >= MAX_ATTACHMENTS}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <PaperclipIcon size={15} />
+                      </button>
+                    </Tooltip>
+                  </>
+                )}
+
+                <Menu
+                  open={replyMenuOpen}
+                  onClose={() => setReplyMenuOpen(false)}
+                  align="start"
+                  side="top"
+                  dense
+                  portal
+                  className={css.replyMenuAnchor}
+                  listClassName={css.replyMenu}
+                  items={replyMenuItems}
+                  selectedId={replyMenuSelectedId}
+                  onSelect={handleReplyMenuSelect}
+                  anchor={
                     <button
                       type="button"
-                      className={css.attachBtn}
-                      aria-label={t("composer.attachImage")}
-                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                      onClick={() => imageInputRef.current?.click()}
-                    >
-                      <ImageUploadIcon size={15} />
-                    </button>
-                  </Tooltip>
-
-                  <Tooltip label={t("composer.attach")} side="top">
-                    <button
-                      type="button"
-                      className={css.attachBtn}
-                      aria-label={t("composer.attach")}
-                      disabled={sending || attachments.length >= MAX_ATTACHMENTS}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <PaperclipIcon size={15} />
-                    </button>
-                  </Tooltip>
-                </>
-              )}
-
-              <Menu
-                open={replyMenuOpen}
-                onClose={() => setReplyMenuOpen(false)}
-                align="start"
-                side="top"
-                dense
-                portal
-                className={css.replyMenuAnchor}
-                listClassName={css.replyMenu}
-                items={replyMenuItems}
-                selectedId={replyMenuSelectedId}
-                onSelect={handleReplyMenuSelect}
-                anchor={
-                  <button
-                    type="button"
-                    className={clsx(
-                      css.replyTrigger,
-                      effectiveReply.kind === "members" && css.replyTriggerTargeted,
-                      effectiveReply.kind === "all" && css.replyTriggerAll,
-                    )}
-                    title={replyTriggerTooltip}
-                    aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
-                    aria-expanded={replyMenuOpen}
-                    onClick={() => setReplyMenuOpen((v) => !v)}
-                  >
-                    {effectiveReply.kind === "members" &&
-                      effectiveReply.members[0] !== undefined && (
-                        <MemberAvatar
-                          member={effectiveReply.members[0]}
-                          size={16}
-                          className={css.replyTriggerAvatar}
-                        />
+                      className={clsx(
+                        css.replyTrigger,
+                        effectiveReply.kind === "members" && css.replyTriggerTargeted,
+                        effectiveReply.kind === "all" && css.replyTriggerAll,
                       )}
-                    {effectiveReply.kind === "all" && (
-                      <span className={css.replyTriggerAllBadge} aria-hidden="true">
-                        <AtSignIcon size={10} />
-                      </span>
-                    )}
-                    <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
-                    <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
-                    <IconChevronDownOutlineRegular size={11} className={css.replyTriggerChevron} />
-                  </button>
-                }
-              />
-            </div>
+                      title={replyTriggerTooltip}
+                      aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
+                      aria-expanded={replyMenuOpen}
+                      onClick={() => setReplyMenuOpen((v) => !v)}
+                    >
+                      {effectiveReply.kind === "members" &&
+                        effectiveReply.members[0] !== undefined && (
+                          <MemberAvatar
+                            member={effectiveReply.members[0]}
+                            size={16}
+                            className={css.replyTriggerAvatar}
+                          />
+                        )}
+                      {effectiveReply.kind === "all" && (
+                        <span className={css.replyTriggerAllBadge} aria-hidden="true">
+                          <AtSignIcon size={10} />
+                        </span>
+                      )}
+                      <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                      <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
+                      <IconChevronDownOutlineRegular
+                        size={11}
+                        className={css.replyTriggerChevron}
+                      />
+                    </button>
+                  }
+                />
+              </div>
+            )}
 
-            {voice !== undefined && voiceLive && voiceStacked && (
+            {voice !== undefined && voiceLive && (
               <div className={css.voiceStripWrap}>
                 <VoiceComposerStrip
                   voice={voice}
@@ -1414,64 +1397,54 @@ export const GroupComposer = memo(function GroupComposer({
                   targetId={voiceKey}
                   actions={voiceActions}
                   locked={sending}
-                  stacked={voiceStacked}
+                  stacked
                   t={resolvedVoiceT}
                 />
               )}
 
-              {!(voiceLive && !voiceStacked) && (
-                <Tooltip
-                  label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
-                  side="top"
+              <Tooltip
+                label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
+                side="top"
+                disabled={voiceLive ? voiceState.phase !== "recording" || sending : primaryDisabled}
+              >
+                <button
+                  type="button"
+                  className={css.sendBtn}
+                  aria-label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
+                  title={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
                   disabled={
                     voiceLive ? voiceState.phase !== "recording" || sending : primaryDisabled
                   }
+                  data-group-composer-action={
+                    voiceLive ? "voice-send" : showStopAll ? "stop" : "send"
+                  }
+                  onClick={() => {
+                    if (voiceLive && voice !== undefined) {
+                      voice.send(voiceKey);
+                    } else if (showStopAll) {
+                      onStopAll?.();
+                    } else {
+                      void handleSend();
+                    }
+                  }}
                 >
-                  <button
-                    type="button"
-                    className={css.sendBtn}
-                    aria-label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
-                    title={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
-                    disabled={
-                      voiceLive ? voiceState.phase !== "recording" || sending : primaryDisabled
-                    }
-                    data-group-composer-action={
-                      voiceLive ? "voice-send" : showStopAll ? "stop" : "send"
-                    }
-                    onClick={() => {
-                      if (voiceLive && voice !== undefined) {
-                        voice.send(voiceKey);
-                      } else if (showStopAll) {
-                        onStopAll?.();
-                      } else {
-                        void handleSend();
-                      }
-                    }}
-                  >
-                    {!voiceLive && showStopAll ? (
-                      <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
-                        <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
-                      </svg>
-                    ) : (
-                      <svg
-                        width={15}
-                        height={15}
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
-                          stroke="currentColor"
-                          strokeWidth="1.75"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    )}
-                  </button>
-                </Tooltip>
-              )}
+                  {!voiceLive && showStopAll ? (
+                    <svg width={14} height={14} viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
+                    </svg>
+                  ) : (
+                    <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M8 13V3.5M8 3.5L4 7.5M8 3.5L12 7.5"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </button>
+              </Tooltip>
             </div>
           </div>
         </div>

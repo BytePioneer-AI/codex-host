@@ -1528,6 +1528,7 @@
   height: 26px;
   padding: 0 9px 0 5px;
   border-radius: 999px;
+  corner-shape: round;
   border: 0.5px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-secondary);
@@ -1602,6 +1603,7 @@
   width: 16px;
   height: 16px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 15%, transparent);
   color: var(--dsw-alias-button-info-fill, #4d6bfe);
 }
@@ -1782,7 +1784,7 @@
   box-sizing: border-box;
   min-height: 36px;
   max-height: 168px;
-  padding: 4px 12px 0 14px;
+  padding: 6px 14px 2px;
   border: 0;
   outline: none;
   resize: none;
@@ -1803,7 +1805,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 8px 6px;
+  padding: 2px 10px 8px;
 }
 
 .composerToolbarLeft {
@@ -2076,7 +2078,8 @@
   max-width: 100%;
   padding: 0 8px;
   border: 0.5px solid transparent;
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12.5px;
@@ -2097,14 +2100,14 @@
 }
 
 .replyTriggerTargeted {
-  padding-left: 6px;
-  border-color: var(--dsw-alias-border-l1);
-  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 82%, transparent);
+  padding-left: 4px;
+  border-color: transparent;
+  background: transparent;
   color: var(--dsw-alias-label-secondary);
 }
 
 .replyTriggerTargeted:hover {
-  border-color: var(--dsw-alias-border-l2);
+  border-color: transparent;
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
@@ -2149,6 +2152,7 @@
   width: 16px;
   height: 16px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 16%, transparent);
   color: var(--dsw-alias-button-info-fill, #4d6bfe);
 }
@@ -2204,11 +2208,12 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-button-info-fill);
   color: #ffffff;
   cursor: pointer;

@@ -22,11 +22,13 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  EXTENSION_LIKES_MAX_PER_EXTENSION,
   resolveLocalizedExtensionText,
   type DesktopExtensionCategory,
   type HostExtensionCatalogEntry,
   type HostExtensionInstallation,
   type HostExtensionListItem,
+  type HostExtensionsCatalogResult,
   type HostExtensionsListResult,
 } from "@codexhost/shared-contracts";
 import type { HostSettingsSource } from "./HostSettingsSection.tsx";
@@ -91,6 +93,9 @@ interface MarketState {
   readonly loading: boolean;
   readonly loaded: boolean;
   readonly entries: readonly HostExtensionCatalogEntry[];
+  readonly likes: Readonly<Record<string, number>>;
+  readonly rankingLikes: Readonly<Record<string, number>>;
+  readonly myLikes: Readonly<Record<string, number>>;
   readonly error: { readonly cause: unknown } | null;
 }
 
@@ -103,6 +108,8 @@ type Feedback = ExtensionsFeedback;
 interface WorkspaceCacheSnapshot {
   listData: HostExtensionsListResult | null;
   marketEntries: readonly HostExtensionCatalogEntry[] | null;
+  marketLikes: Readonly<Record<string, number>> | null;
+  marketMyLikes: Readonly<Record<string, number>> | null;
 }
 
 const workspaceSnapshots = new Map<string, WorkspaceCacheSnapshot>();
@@ -125,8 +132,23 @@ function writeWorkspaceSnapshot(
   patch: Partial<WorkspaceCacheSnapshot>,
 ): void {
   const key = workspaceCacheKey(host);
-  const prev = workspaceSnapshots.get(key) ?? { listData: null, marketEntries: null };
+  const prev = workspaceSnapshots.get(key) ?? {
+    listData: null,
+    marketEntries: null,
+    marketLikes: null,
+    marketMyLikes: null,
+  };
   workspaceSnapshots.set(key, { ...prev, ...patch });
+}
+
+function extractCatalogLikes(result: HostExtensionsCatalogResult): Record<string, number> {
+  const likes: Record<string, number> = { ...(result.likes ?? {}) };
+  for (const entry of result.extensions) {
+    if (typeof entry.likes === "number" && Number.isSafeInteger(entry.likes) && entry.likes >= 0) {
+      likes[entry.id] = Math.max(likes[entry.id] ?? 0, entry.likes);
+    }
+  }
+  return likes;
 }
 
 function isEventInside(event: Event, container: HTMLElement | null): boolean {
@@ -309,6 +331,7 @@ export function WebExtensionsSection({
   const canInstall = transportCaps?.canInstall ?? true;
   const canUninstall = transportCaps?.canUninstall ?? true;
   const canCatalog = transportCaps?.canCatalog ?? true;
+  const canLike = Boolean(transport.like) && (transportCaps?.canLike ?? true);
 
   const initialSnapshot = useMemo(() => readWorkspaceSnapshot(hostKind), [hostKind]);
   const [listView, setListView] = useState<ListView>(() =>
@@ -318,8 +341,24 @@ export function WebExtensionsSection({
   );
   const [market, setMarket] = useState<MarketState>(() =>
     initialSnapshot?.marketEntries
-      ? { loading: false, loaded: true, entries: initialSnapshot.marketEntries, error: null }
-      : { loading: canCatalog, loaded: !canCatalog, entries: [], error: null },
+      ? {
+          loading: false,
+          loaded: true,
+          entries: initialSnapshot.marketEntries,
+          likes: initialSnapshot.marketLikes ?? {},
+          rankingLikes: initialSnapshot.marketLikes ?? {},
+          myLikes: initialSnapshot.marketMyLikes ?? {},
+          error: null,
+        }
+      : {
+          loading: canCatalog,
+          loaded: !canCatalog,
+          entries: [],
+          likes: {},
+          rankingLikes: {},
+          myLikes: {},
+          error: null,
+        },
   );
   const [, setCustomSettingsRev] = useState(0);
   const [activeView, setActiveView] = useState<NavView>("all");
@@ -358,6 +397,8 @@ export function WebExtensionsSection({
   const toggleQueueRef = useRef<Promise<void>>(Promise.resolve());
   const listRequestTokenRef = useRef(0);
   const inFlightListRef = useRef<Promise<HostExtensionsListResult | null> | null>(null);
+  const myLikesRef = useRef<Record<string, number>>({ ...(initialSnapshot?.marketMyLikes ?? {}) });
+  const inflightLikesRef = useRef<Record<string, number>>({});
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -456,10 +497,63 @@ export function WebExtensionsSection({
     [adapter, hostKind, t, transport],
   );
 
+  const applyCatalogResult = useCallback(
+    (result: HostExtensionsCatalogResult, loading: boolean) => {
+      const serverLikes = extractCatalogLikes(result);
+      const serverMyLikes = result.myLikes;
+      if (serverMyLikes !== undefined) {
+        const synced: Record<string, number> = { ...serverMyLikes };
+        for (const [id, pending] of Object.entries(inflightLikesRef.current)) {
+          if (pending > 0) {
+            synced[id] = Math.max(synced[id] ?? 0, myLikesRef.current[id] ?? 0);
+          }
+        }
+        myLikesRef.current = synced;
+      }
+      setMarket((prev) => {
+        const nextMyLikes: Record<string, number> = { ...(serverMyLikes ?? prev.myLikes) };
+        for (const [id, pending] of Object.entries(inflightLikesRef.current)) {
+          if (pending > 0) {
+            nextMyLikes[id] = Math.max(nextMyLikes[id] ?? 0, myLikesRef.current[id] ?? 0);
+          }
+        }
+        const nextLikes: Record<string, number> = { ...serverLikes };
+        for (const [id, pending] of Object.entries(inflightLikesRef.current)) {
+          if (pending > 0) {
+            nextLikes[id] = Math.max(nextLikes[id] ?? 0, prev.likes[id] ?? 0, nextMyLikes[id] ?? 0);
+          }
+        }
+        writeWorkspaceSnapshot(hostKind, {
+          marketEntries: result.extensions,
+          marketLikes: nextLikes,
+          marketMyLikes: nextMyLikes,
+        });
+        return {
+          loading,
+          loaded: true,
+          entries: result.extensions,
+          likes: nextLikes,
+          rankingLikes: nextLikes,
+          myLikes: nextMyLikes,
+          error: null,
+        };
+      });
+    },
+    [hostKind],
+  );
+
   const refreshMarket = useCallback(
     async (forceRefresh = false, signal?: AbortSignal): Promise<void> => {
       if (!canCatalog) {
-        setMarket({ loading: false, loaded: true, entries: [], error: null });
+        setMarket({
+          loading: false,
+          loaded: true,
+          entries: [],
+          likes: {},
+          rankingLikes: {},
+          myLikes: {},
+          error: null,
+        });
         return;
       }
       setMarket((prev) => ({ ...prev, loading: true }));
@@ -469,26 +563,14 @@ export function WebExtensionsSection({
           signal,
         );
         if (signal?.aborted || !mountedRef.current) return;
-        writeWorkspaceSnapshot(hostKind, { marketEntries: result.extensions });
-        setMarket({
-          loading: Boolean(result.stale),
-          loaded: true,
-          entries: result.extensions,
-          error: null,
-        });
+        applyCatalogResult(result, Boolean(result.stale));
         if (result.stale && !forceRefresh) {
           // Background refresh to pick up newly hydrated catalog once SWR finishes.
           void transport
             .catalog({ forceRefresh: false, staleWhileRevalidate: false }, signal)
             .then((fresh) => {
               if (signal?.aborted || !mountedRef.current) return;
-              writeWorkspaceSnapshot(hostKind, { marketEntries: fresh.extensions });
-              setMarket({
-                loading: false,
-                loaded: true,
-                entries: fresh.extensions,
-                error: null,
-              });
+              applyCatalogResult(fresh, false);
             })
             .catch(() => {
               if (signal?.aborted || !mountedRef.current) return;
@@ -500,7 +582,7 @@ export function WebExtensionsSection({
         setMarket((prev) => ({ ...prev, loading: false, error: { cause } }));
       }
     },
-    [canCatalog, hostKind, transport],
+    [applyCatalogResult, canCatalog, transport],
   );
 
   useEffect(() => {
@@ -662,13 +744,43 @@ export function WebExtensionsSection({
     return map;
   }, [extensions]);
 
+  useEffect(() => {
+    setMarket((prev) =>
+      prev.rankingLikes === prev.likes ? prev : { ...prev, rankingLikes: prev.likes },
+    );
+  }, [sortMode, activeView, capabilityFilter]);
+
+  const marketEntriesWithLikes = useMemo(
+    () =>
+      market.entries.map((entry) => {
+        const liveLikes = market.likes[entry.id];
+        return liveLikes !== undefined && liveLikes !== entry.likes
+          ? { ...entry, likes: liveLikes }
+          : entry;
+      }),
+    [market.entries, market.likes],
+  );
+
+  // Use a stable likes baseline for ranking so clicking Like while sorted by Most Liked
+  // does not jump cards out from under the cursor mid-click burst.
+  const marketEntriesForRanking = useMemo(
+    () =>
+      market.entries.map((entry) => {
+        const baselineLikes = market.rankingLikes[entry.id];
+        return baselineLikes !== undefined && baselineLikes !== entry.likes
+          ? { ...entry, likes: baselineLikes }
+          : entry;
+      }),
+    [market.entries, market.rankingLikes],
+  );
+
   const catalogById = useMemo(() => {
     const map = new Map<string, HostExtensionCatalogEntry>();
-    for (const entry of market.entries) {
+    for (const entry of marketEntriesWithLikes) {
       map.set(entry.id, entry);
     }
     return map;
-  }, [market.entries]);
+  }, [marketEntriesWithLikes]);
 
   const hasInstalledUpdates = useMemo(
     () => extensions.some((item) => hasHostCatalogUpdate(item, catalogById.get(item.id))),
@@ -736,7 +848,7 @@ export function WebExtensionsSection({
   }, [filteredInstalled, contentLocale, catalogById]);
 
   const filteredMarket = useMemo(() => {
-    return market.entries.filter((entry) => {
+    return marketEntriesForRanking.filter((entry) => {
       if (!matchesCapabilityFilter(capabilityFilter, catalogCapabilities(entry), entry.targets)) {
         return false;
       }
@@ -745,7 +857,7 @@ export function WebExtensionsSection({
       }
       return matchesCatalogSearch(entry, normalizedQuery, t);
     });
-  }, [market.entries, capabilityFilter, selectedCategory, normalizedQuery, t]);
+  }, [marketEntriesForRanking, capabilityFilter, selectedCategory, normalizedQuery, t]);
 
   const isDefaultMarketplaceHome =
     activeView === "all" &&
@@ -796,6 +908,168 @@ export function WebExtensionsSection({
   }, [selectedRef, installedById, catalogById]);
 
   const hasPendingTasks = pendingById.size > 0 || manualInstalling || recovering;
+
+  const handleLikeExtension = useCallback(
+    (extensionId: string) => {
+      if (!canLike || !transport.like) return;
+      const currentMy = myLikesRef.current[extensionId] ?? 0;
+      if (currentMy >= EXTENSION_LIKES_MAX_PER_EXTENSION) return;
+      const nextMy = currentMy + 1;
+      myLikesRef.current = { ...myLikesRef.current, [extensionId]: nextMy };
+      inflightLikesRef.current = {
+        ...inflightLikesRef.current,
+        [extensionId]: (inflightLikesRef.current[extensionId] ?? 0) + 1,
+      };
+
+      setMarket((prev) => {
+        const updatedMy = Math.min(
+          EXTENSION_LIKES_MAX_PER_EXTENSION,
+          Math.max((prev.myLikes[extensionId] ?? 0) + 1, nextMy),
+        );
+        const nextLikes = {
+          ...prev.likes,
+          [extensionId]: Math.max((prev.likes[extensionId] ?? 0) + 1, updatedMy),
+        };
+        const nextMyLikes = {
+          ...prev.myLikes,
+          [extensionId]: updatedMy,
+        };
+        writeWorkspaceSnapshot(hostKind, {
+          marketLikes: nextLikes,
+          marketMyLikes: nextMyLikes,
+        });
+        return {
+          ...prev,
+          likes: nextLikes,
+          myLikes: nextMyLikes,
+        };
+      });
+
+      const publishLikeFeedback = (msg: Feedback) => {
+        if (selectedRefCurrent.current?.id === extensionId) {
+          setModalFeedback({ ...msg, extensionId });
+        } else {
+          setFeedback(msg);
+        }
+      };
+
+      void transport
+        .like({ id: extensionId })
+        .then((res) => {
+          const remaining = Math.max(0, (inflightLikesRef.current[extensionId] ?? 1) - 1);
+          inflightLikesRef.current = { ...inflightLikesRef.current, [extensionId]: remaining };
+          myLikesRef.current = {
+            ...myLikesRef.current,
+            [extensionId]:
+              remaining === 0
+                ? res.myLikes
+                : Math.max(myLikesRef.current[extensionId] ?? 0, res.myLikes),
+          };
+          const resolveNextCounts = (
+            prevLikes: Readonly<Record<string, number>>,
+            prevMyLikes: Readonly<Record<string, number>>,
+          ) => {
+            const resolvedLikes = res.limitReached
+              ? Math.max(Math.max(0, (prevLikes[extensionId] ?? 1) - 1), res.likes)
+              : remaining === 0
+                ? res.likes
+                : Math.max(prevLikes[extensionId] ?? 0, res.likes);
+            const resolvedMyLikes =
+              remaining === 0 ? res.myLikes : Math.max(prevMyLikes[extensionId] ?? 0, res.myLikes);
+            return {
+              nextLikes: { ...prevLikes, [extensionId]: resolvedLikes },
+              nextMyLikes: { ...prevMyLikes, [extensionId]: resolvedMyLikes },
+            };
+          };
+          if (!mountedRef.current) {
+            const snap = readWorkspaceSnapshot(hostKind);
+            if (snap) {
+              const { nextLikes, nextMyLikes } = resolveNextCounts(
+                snap.marketLikes ?? {},
+                snap.marketMyLikes ?? {},
+              );
+              writeWorkspaceSnapshot(hostKind, {
+                marketLikes: nextLikes,
+                marketMyLikes: nextMyLikes,
+              });
+            }
+            return;
+          }
+          setMarket((prev) => {
+            const { nextLikes, nextMyLikes } = resolveNextCounts(prev.likes, prev.myLikes);
+            writeWorkspaceSnapshot(hostKind, {
+              marketLikes: nextLikes,
+              marketMyLikes: nextMyLikes,
+            });
+            return {
+              ...prev,
+              likes: nextLikes,
+              myLikes: nextMyLikes,
+            };
+          });
+          if (res.limitReached) {
+            publishLikeFeedback({
+              tone: "warning",
+              text: t("extensions.likeLimitNotice", {
+                maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+              }),
+            });
+          }
+        })
+        .catch(() => {
+          const remaining = Math.max(0, (inflightLikesRef.current[extensionId] ?? 1) - 1);
+          inflightLikesRef.current = { ...inflightLikesRef.current, [extensionId]: remaining };
+          myLikesRef.current = {
+            ...myLikesRef.current,
+            [extensionId]: Math.max(0, (myLikesRef.current[extensionId] ?? 1) - 1),
+          };
+          const rollbackCounts = (
+            prevLikes: Readonly<Record<string, number>>,
+            prevMyLikes: Readonly<Record<string, number>>,
+          ) => ({
+            nextLikes: {
+              ...prevLikes,
+              [extensionId]: Math.max(0, (prevLikes[extensionId] ?? 1) - 1),
+            },
+            nextMyLikes: {
+              ...prevMyLikes,
+              [extensionId]: Math.max(0, (prevMyLikes[extensionId] ?? 1) - 1),
+            },
+          });
+          if (!mountedRef.current) {
+            const snap = readWorkspaceSnapshot(hostKind);
+            if (snap) {
+              const { nextLikes, nextMyLikes } = rollbackCounts(
+                snap.marketLikes ?? {},
+                snap.marketMyLikes ?? {},
+              );
+              writeWorkspaceSnapshot(hostKind, {
+                marketLikes: nextLikes,
+                marketMyLikes: nextMyLikes,
+              });
+            }
+            return;
+          }
+          setMarket((prev) => {
+            const { nextLikes, nextMyLikes } = rollbackCounts(prev.likes, prev.myLikes);
+            writeWorkspaceSnapshot(hostKind, {
+              marketLikes: nextLikes,
+              marketMyLikes: nextMyLikes,
+            });
+            return {
+              ...prev,
+              likes: nextLikes,
+              myLikes: nextMyLikes,
+            };
+          });
+          publishLikeFeedback({
+            tone: "warning",
+            text: t("extensions.likeFailed"),
+          });
+        });
+    },
+    [canLike, hostKind, t, transport],
+  );
 
   const handleToggle = (item: HostExtensionListItem, enabled: boolean) => {
     if (recoveringRef.current || pendingByIdRef.current.has(item.id)) return;
@@ -1208,6 +1482,9 @@ export function WebExtensionsSection({
           updateAvailable && validInstalled ? validInstalled.manifest.version : entry.version
         }
         downloads={entry.downloads}
+        likes={market.likes[entry.id] ?? entry.likes ?? 0}
+        myLikes={market.myLikes[entry.id] ?? 0}
+        onLike={canLike ? () => handleLikeExtension(entry.id) : undefined}
         trustTier={entry.trustTier}
         categories={entry.categories}
         statusDot={marketStatusDot}
@@ -1328,6 +1605,9 @@ export function WebExtensionsSection({
         author={validItem?.manifest.author ?? catalogEntry?.author}
         version={validItem?.manifest.version}
         downloads={catalogEntry?.downloads}
+        likes={catalogEntry ? (market.likes[item.id] ?? catalogEntry.likes ?? 0) : undefined}
+        myLikes={catalogEntry ? (market.myLikes[item.id] ?? 0) : undefined}
+        onLike={catalogEntry && canLike ? () => handleLikeExtension(item.id) : undefined}
         trustTier={catalogEntry?.trustTier}
         categories={validItem?.manifest.categories ?? catalogEntry?.categories}
         incompatiblePlatformLabel={incompatiblePlatformLabel}
@@ -1561,6 +1841,11 @@ export function WebExtensionsSection({
                           className={`${css.menuItem} ${css.menuItemRadio}`}
                           onClick={() => {
                             setSortMode(mode);
+                            setMarket((prev) =>
+                              prev.rankingLikes === prev.likes
+                                ? prev
+                                : { ...prev, rankingLikes: prev.likes },
+                            );
                             setSortMenuOpen(false);
                           }}
                         >
@@ -2067,6 +2352,13 @@ export function WebExtensionsSection({
         onUpdate={(item, entry) => handleUpdate(item, entry)}
         onUninstall={handleUninstall}
         onOpenPage={supportsOpenPage ? handleOpenPage : undefined}
+        likes={
+          detailTarget?.catalog
+            ? (market.likes[detailTarget.catalog.id] ?? detailTarget.catalog.likes ?? 0)
+            : undefined
+        }
+        myLikes={detailTarget?.catalog ? (market.myLikes[detailTarget.catalog.id] ?? 0) : undefined}
+        onLike={detailTarget?.catalog && canLike ? handleLikeExtension : undefined}
       />
 
       <Modal

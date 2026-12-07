@@ -196,10 +196,17 @@ describe("createDesktopExtensionsHostAdapter", () => {
       extensions: [installed],
     };
     const installHostExtension = vi.fn(async () => ({ ...installed, replaced: false }));
+    const likeHostExtension = vi.fn(async () => ({
+      id: installed.id,
+      likes: 19,
+      myLikes: 2,
+      maxLikes: 5 as const,
+    }));
     const client: RendererDesktopExtensionsClient = {
       listHostExtensions: vi.fn(async () => listResult),
+      likeHostExtension,
       installHostExtension,
-      uninstallHostExtension: vi.fn(async () => ({ uninstalled: true })),
+      uninstallHostExtension: vi.fn(async () => ({ id: installed.id, removed: true })),
     };
 
     const onSynced = vi.fn();
@@ -217,8 +224,16 @@ describe("createDesktopExtensionsHostAdapter", () => {
       canInstall: true,
       canUninstall: true,
       canCatalog: false,
+      canLike: true,
     });
     expect(await adapter.transport.list()).toBe(listResult);
+    expect(await adapter.transport.like({ id: installed.id })).toEqual({
+      id: installed.id,
+      likes: 19,
+      myLikes: 2,
+      maxLikes: 5,
+    });
+    expect(likeHostExtension).toHaveBeenCalledWith({ id: installed.id });
 
     const bytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
     const zipBlob = {
@@ -230,6 +245,19 @@ describe("createDesktopExtensionsHostAdapter", () => {
     });
 
     await expect(adapter.transport.catalog()).rejects.toBeInstanceOf(
+      RendererMethodUnavailableError,
+    );
+    const unavailableAdapter = createDesktopExtensionsHostAdapter({
+      document,
+      messages: rendererSettingsMessages("en"),
+      getClient: () => ({}),
+      openInlinePage: vi.fn(),
+      syncInlinePage: vi.fn(),
+      notifyInlinePageSettings: vi.fn(),
+      syncInlinePageLocale: vi.fn(),
+    });
+    expect(unavailableAdapter.transport.getCapabilities().canLike).toBe(false);
+    await expect(unavailableAdapter.transport.like({ id: installed.id })).rejects.toBeInstanceOf(
       RendererMethodUnavailableError,
     );
     expect(

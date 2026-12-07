@@ -13,12 +13,14 @@ import {
   IconDownloadOutlineRegular,
   IconWarningTriangleOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type {
-  DesktopExtensionCategory,
-  DesktopExtensionTrustTier,
+import {
+  EXTENSION_LIKES_MAX_PER_EXTENSION,
+  type DesktopExtensionCategory,
+  type DesktopExtensionTrustTier,
 } from "@codexhost/shared-contracts";
 import {
   categoryLabelForLocale,
+  formatExtensionCount,
   formatPositiveExtensionCount,
   parseSafeIconUrl,
   type ExtensionLocale,
@@ -189,6 +191,30 @@ export function ExtensionIcon({
   );
 }
 
+export function ExtensionHeartIcon({
+  filled,
+  size = 11.5,
+}: {
+  readonly filled: boolean;
+  readonly size?: number;
+}): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 13.4s-4.9-3.1-5.8-6C1.6 5.4 2.7 3.2 4.8 3.2c1.3 0 2.4.7 3.2 1.8.8-1.1 1.9-1.8 3.2-1.8 2.1 0 3.2 2.2 2.6 4.2-.9 2.9-5.8 6-5.8 6Z" />
+    </svg>
+  );
+}
+
 export function WebExtensionPlatformBadge({
   badge,
   incompatible = false,
@@ -220,6 +246,9 @@ export interface WebExtensionCardProps {
   readonly author?: string | undefined;
   readonly version?: string | undefined;
   readonly downloads?: number | undefined;
+  readonly likes?: number | undefined;
+  readonly myLikes?: number | undefined;
+  readonly onLike?: (() => void) | undefined;
   readonly trustTier?: DesktopExtensionTrustTier | undefined;
   readonly categories?: readonly DesktopExtensionCategory[] | undefined;
   /** Only shown when the extension is incompatible with the current host (e.g. Desktop-only in Web). */
@@ -254,6 +283,9 @@ export function WebExtensionCard({
   author,
   version,
   downloads,
+  likes,
+  myLikes = 0,
+  onLike,
   trustTier,
   categories,
   incompatiblePlatformLabel,
@@ -288,6 +320,30 @@ export function WebExtensionCard({
       : undefined;
   const formattedDownloads = formatPositiveExtensionCount(downloads);
   const trimmedDescription = description?.trim() ?? "";
+  const normalizedLikes =
+    typeof likes === "number" && Number.isFinite(likes) && likes >= 0 ? Math.floor(likes) : 0;
+  const showLikePill = onLike !== undefined || normalizedLikes > 0;
+  const formattedLikes = formatExtensionCount(normalizedLikes);
+  const liked = myLikes > 0;
+  const maxed = myLikes >= EXTENSION_LIKES_MAX_PER_EXTENSION;
+  const [likePopSeq, setLikePopSeq] = useState(0);
+  const [likeFloatVisible, setLikeFloatVisible] = useState(false);
+  const prevMyLikesRef = useRef(myLikes);
+  useEffect(() => {
+    if (myLikes > prevMyLikesRef.current) {
+      setLikePopSeq((seq) => seq + 1);
+      setLikeFloatVisible(true);
+    } else if (myLikes < prevMyLikesRef.current) {
+      setLikeFloatVisible(false);
+    }
+    prevMyLikesRef.current = myLikes;
+  }, [myLikes]);
+
+  useEffect(() => {
+    if (!likeFloatVisible) return;
+    const timer = window.setTimeout(() => setLikeFloatVisible(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [likeFloatVisible, likePopSeq]);
 
   const metaParts: string[] = [];
   if (primaryCategory) metaParts.push(primaryCategory);
@@ -379,6 +435,82 @@ export function WebExtensionCard({
     </span>
   );
 
+  const likeTooltip = onLike
+    ? maxed
+      ? t("extensions.likeMaxed", {
+          myLikes: String(myLikes),
+          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+        })
+      : t("extensions.likeHint", {
+          myLikes: String(myLikes),
+          maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+        })
+    : t("extensions.likeCountLabel", { count: formattedLikes });
+
+  const likeNode = showLikePill ? (
+    onLike ? (
+      <span className={`${css.metaSegment} ${css.metaLikeSegment}`}>
+        <span className={css.likeAnchor}>
+          <button
+            type="button"
+            className={`${css.likeInlineBtn} ${liked ? css.likeInlineBtnActive : ""} ${maxed ? css.likeInlineBtnMaxed : ""}`}
+            aria-label={t("extensions.likeAria", {
+              name: displayName,
+              myLikes: String(myLikes),
+              maxLikes: String(EXTENSION_LIKES_MAX_PER_EXTENSION),
+            })}
+            aria-disabled={maxed ? "true" : undefined}
+            title={likeTooltip}
+            data-extension-like-button={extensionId}
+            data-liked={liked ? "true" : undefined}
+            data-like-maxed={maxed ? "true" : undefined}
+            data-my-likes={String(myLikes)}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!maxed) onLike();
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (maxed && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+              }
+            }}
+          >
+            <span
+              key={likePopSeq}
+              className={likePopSeq > 0 ? `${css.likeHeart} ${css.likeHeartPop}` : css.likeHeart}
+            >
+              <ExtensionHeartIcon filled={liked} size={11.5} />
+            </span>
+            <span className={css.likeCount}>{formattedLikes}</span>
+          </button>
+          {likeFloatVisible && myLikes > 0 && (
+            <span
+              key={likePopSeq}
+              className={css.likeFloatBadge}
+              aria-hidden="true"
+              data-extension-like-float={extensionId}
+            >
+              {myLikes}/{EXTENSION_LIKES_MAX_PER_EXTENSION}
+            </span>
+          )}
+        </span>
+      </span>
+    ) : (
+      <span
+        className={`${css.metaSegment} ${css.metaLikeStatic}`}
+        aria-label={likeTooltip}
+        title={likeTooltip}
+        data-extension-like-count={extensionId}
+      >
+        <span className={css.likeHeart}>
+          <ExtensionHeartIcon filled={false} size={11.5} />
+        </span>
+        <span className={css.likeCount}>{formattedLikes}</span>
+      </span>
+    )
+  ) : null;
+
   const categorySegment = primaryCategory !== undefined && (
     <span className={`${css.metaSegment} ${css.metaCategory}`}>
       <span className={css.metaCategoryIcon} aria-hidden="true">
@@ -391,19 +523,22 @@ export function WebExtensionCard({
   const metaLine = (primaryCategory !== undefined ||
     trimmedAuthor !== undefined ||
     versionSummary !== undefined ||
-    formattedDownloads !== null) && (
+    formattedDownloads !== null ||
+    likeNode !== null) && (
     <div className={css.metaLine} title={metaTitle}>
       {categorySegment}
       {trimmedAuthor && <span className={css.metaSegment}>{trimmedAuthor}</span>}
       {versionNode}
       {downloadsNode}
+      {likeNode}
     </div>
   );
 
   const featuredMetaLine = (primaryCategory !== undefined ||
     trimmedAuthor !== undefined ||
     formattedUpdateVersion !== undefined ||
-    formattedDownloads !== null) && (
+    formattedDownloads !== null ||
+    likeNode !== null) && (
     <div className={css.metaLine} title={metaTitle}>
       {categorySegment}
       {formattedUpdateVersion ? (
@@ -414,6 +549,7 @@ export function WebExtensionCard({
         versionNode
       )}
       {downloadsNode}
+      {likeNode}
     </div>
   );
 

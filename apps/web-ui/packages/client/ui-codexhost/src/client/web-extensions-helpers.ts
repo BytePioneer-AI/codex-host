@@ -188,6 +188,8 @@ export function sortModeLabel(mode: HostExtensionMarketplaceSortMode, t: Transla
       return t("extensions.sort.recommended");
     case "downloads":
       return t("extensions.sort.downloads");
+    case "likes":
+      return t("extensions.sort.likes");
     case "newest":
       return t("extensions.sort.newest");
     case "updated":

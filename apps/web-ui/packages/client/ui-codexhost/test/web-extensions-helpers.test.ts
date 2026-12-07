@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostExtensionCatalogEntry, HostExtensionListItem } from "@codexhost/shared-contracts";
 import {
+  SORT_MODE_ORDER,
   formatHostExtensionOperationError,
   formatManagementError,
   needsAttention,
+  rankHostExtensionCatalogEntries,
   resolveScreenshotUrls,
   selectFeaturedCatalogEntries,
+  sortModeLabel,
   type Translate,
 } from "../src/client/web-extensions-helpers.ts";
 import {
@@ -93,6 +96,35 @@ describe("selectFeaturedCatalogEntries", () => {
       "desktop-only-popular",
       "cross-platform",
     ]);
+  });
+});
+
+describe("marketplace sort by likes", () => {
+  it("exposes likes in SORT_MODE_ORDER and ranks by likes desc, downloads desc, then recommended score", () => {
+    expect(SORT_MODE_ORDER).toContain("likes");
+    const t = ((key: string) => `t:${key}`) as unknown as Translate;
+    expect(sortModeLabel("likes", t)).toBe("t:extensions.sort.likes");
+
+    const entries: HostExtensionCatalogEntry[] = [
+      makeEntry("tied-low-rec", { likes: 15, downloads: 200, stars: 5 }),
+      makeEntry("tied-high-rec", {
+        likes: 15,
+        downloads: 200,
+        stars: 300,
+        icon: "https://example.com/i.png",
+      }),
+      makeEntry("tied-more-downloads", { likes: 15, downloads: 900 }),
+      makeEntry("top-liked", { likes: 42, downloads: 10 }),
+      makeEntry("zero-likes", { downloads: 5000 }),
+    ];
+
+    expect(
+      rankHostExtensionCatalogEntries(entries, {
+        host: "web",
+        sortMode: "likes",
+        nowMs: Date.parse("2026-12-07T00:00:00.000Z"),
+      }).map((entry) => entry.id),
+    ).toEqual(["top-liked", "tied-more-downloads", "tied-high-rec", "tied-low-rec", "zero-likes"]);
   });
 });
 

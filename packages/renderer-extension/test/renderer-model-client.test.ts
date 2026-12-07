@@ -180,16 +180,20 @@ describe("Renderer fixed Model request client", () => {
       replaced: false,
     };
     const uninstallResult = { id, removed: true };
+    const likeResult = { id, likes: 7, myLikes: 1, maxLikes: 5 };
     const sendRequest = vi
       .fn()
       .mockResolvedValueOnce(catalog)
       .mockResolvedValueOnce(installResult)
-      .mockResolvedValueOnce(uninstallResult);
+      .mockResolvedValueOnce(uninstallResult)
+      .mockResolvedValueOnce(likeResult)
+      .mockResolvedValueOnce(likeResult);
     const client = createRendererModelClient([{ sendRequest }]);
     if (
       !client?.listHostExtensionCatalog ||
       !client.installHostExtension ||
-      !client.uninstallHostExtension
+      !client.uninstallHostExtension ||
+      !client.likeHostExtension
     ) {
       throw new Error("Missing marketplace extension client methods");
     }
@@ -197,10 +201,15 @@ describe("Renderer fixed Model request client", () => {
     const install = { source: { type: "catalog" as const, id } };
     await expect(client.installHostExtension(install)).resolves.toEqual(installResult);
     await expect(client.uninstallHostExtension({ id })).resolves.toEqual(uninstallResult);
+    await expect(client.likeHostExtension({ id })).resolves.toEqual(likeResult);
+    await expect(client.likeHostExtension(id)).resolves.toEqual(likeResult);
+    await expect(client.likeHostExtension("Invalid_ID")).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       [HOST_EXTENSIONS_RPC.catalog, { forceRefresh: true }],
       [HOST_EXTENSIONS_RPC.install, install],
       [HOST_EXTENSIONS_RPC.uninstall, { id }],
+      [HOST_EXTENSIONS_RPC.like, { id }],
+      [HOST_EXTENSIONS_RPC.like, { id }],
     ]);
   });
 
@@ -595,6 +604,7 @@ describe("Renderer fixed Model request client", () => {
       "installHostExtension",
       "installation",
       "invokeHostExtensionBackend",
+      "likeHostExtension",
       "listCodexAccounts",
       "listHarnessAccountSources",
       "listHarnessAccounts",

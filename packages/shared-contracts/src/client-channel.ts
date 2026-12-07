@@ -54,6 +54,7 @@ export const THREAD_QUEUE_START_IF_EMPTY_PARAM = "codexhostQueueStartIfEmpty";
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";
 export const AGENT_ROLES_CAPABILITY = "agentRolesV1";
+export const GROUP_TURN_NOTIFICATIONS_CAPABILITY = "groupTurnNotificationsV1";
 const threadSectionName = z.string().trim().min(1);
 const threadSectionId = z.string().min(1);
 const threadSectionAppearance = z.object({
@@ -320,6 +321,15 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("roles-changed"), cursor: clientChannelCursorSchema }),
   z.object({
+    type: z.literal("group-turn-notification"),
+    cursor: clientChannelCursorSchema,
+    threadId: z.string().min(1),
+    turnId: z.string().min(1),
+    roomId: z.string().min(1).optional(),
+    silent: z.boolean(),
+    failed: z.boolean().optional(),
+  }),
+  z.object({
     type: z.literal("preferences-changed"),
     cursor: clientChannelCursorSchema,
     revision: z.number().int().nonnegative(),
@@ -340,6 +350,8 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     cursor: clientChannelCursorSchema,
     threadId: z.string().min(1),
     method: z.string().min(1),
+    groupNotificationPending: z.boolean().optional(),
+    groupNotificationSuppressed: z.boolean().optional(),
   }),
 ]);
 export type ClientChannelEvent = z.infer<typeof clientChannelEventSchema>;

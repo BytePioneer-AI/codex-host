@@ -610,6 +610,12 @@
   overflow: auto;
 }
 
+@supports (font: -apple-system-body) {
+  .groupsScroll > * {
+    will-change: opacity;
+  }
+}
+
 .conflictBanner {
   margin: 2px 10px 8px;
   padding: 8px 10px;

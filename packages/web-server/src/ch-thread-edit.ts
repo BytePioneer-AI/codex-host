@@ -1,7 +1,7 @@
 /** Web edit orchestration over the same revert/start operations used by Desktop. */
 import { randomUUID } from "node:crypto";
-import { threadInspectionSchema } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { inspectThreadHistory } from "./ch-thread-fork.ts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
 import { editedNativeInput } from "./native-user-input.ts";
 import { RpcError } from "./transport.ts";
@@ -31,9 +31,7 @@ export class ChThreadEditing {
     let reverted = false;
     try {
       if (!displayed) throw new Error("Edit history expired. Reopen the conversation.");
-      const owner = threadInspectionSchema.parse(
-        await host.request("codexhost/thread/inspect", { threadId }),
-      );
+      const owner = await inspectThreadHistory(host, threadId);
       if (!owner.history?.rollbackLastTurn)
         throw new Error("This Harness does not support editing the last sent message.");
       const view = await input.read();

@@ -939,6 +939,18 @@ button.crumb:hover {
   min-height: auto;
 }
 
+/* Apple WebKit retains an orphaned scrolled-contents WKCompositingLayer and
+   CAIOSurface whenever an overflow scroller paints directly onto that layer
+   across content resizes or switches. Promoting the content container via
+   `will-change: opacity` keeps scrolled-contents non-drawing while preserving
+   `position: sticky` and viewport `position: fixed` semantics. */
+@supports (font: -apple-system-body) {
+  .root[data-phase="active"] .viewArea,
+  .embeddedBody[data-content-phase="active"] .viewArea {
+    will-change: opacity;
+  }
+}
+
 .root[data-phase="active"] .composerSeat,
 .embeddedBody[data-content-phase="active"] .composerSeat {
   /* Keep the footer at the floor even while the Session view has no

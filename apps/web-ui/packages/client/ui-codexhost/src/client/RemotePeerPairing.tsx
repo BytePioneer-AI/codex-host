@@ -1304,10 +1304,14 @@ export function SyncMeshModal({
                     <SelectField
                       size="sm"
                       align="end"
+                      side="top"
                       className={css.syncLinkChannelSelect}
                       ariaLabel={t("remotePeers.syncMesh.channelLabel", {
                         from: row.fromPeer.name,
                         to: toLabel,
+                      })}
+                      menuLabel={t("remotePeers.syncMesh.channelMenuHeader", {
+                        target: toLabel,
                       })}
                       value={row.selectedChannelValue}
                       disabled={syncing}
@@ -1438,7 +1442,12 @@ export function SyncMeshModal({
                         </span>
                       </div>
 
-                      <div className={css.syncLinkChannel}>{channelControl}</div>
+                      <div className={css.syncLinkChannel}>
+                        <span className={css.syncLinkTargetHint}>
+                          {t("remotePeers.syncMesh.channelViaTarget", { target: toLabel })}
+                        </span>
+                        {channelControl}
+                      </div>
                     </div>
 
                     {showRelayError && (

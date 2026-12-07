@@ -57,6 +57,12 @@
   list-style: none;
 }
 
+@supports (font: -apple-system-body) {
+  .body > .level {
+    will-change: opacity;
+  }
+}
+
 /* Every nested level indents by one step; the root level sits under the header. */
 .level .level {
   padding-left: 18px;

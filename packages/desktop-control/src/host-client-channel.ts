@@ -9,6 +9,7 @@ import {
   hostExtensionRequestTimeoutMs,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
   jsonRpcErrorSchema,
   type ClientChannelDescriptor,
@@ -125,6 +126,7 @@ export class HostClientChannel {
       url.searchParams.set(THREAD_SECTION_CAPABILITY, "1");
       url.searchParams.set(GROUP_ROOMS_CAPABILITY, "1");
       url.searchParams.set(AGENT_ROLES_CAPABILITY, "1");
+      url.searchParams.set(GROUP_TURN_NOTIFICATIONS_CAPABILITY, "1");
       if (this.cursor) {
         url.searchParams.set("epoch", this.cursor.epoch);
         url.searchParams.set("after", String(this.cursor.sequence));

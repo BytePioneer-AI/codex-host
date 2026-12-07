@@ -22,10 +22,35 @@
 .shell *,
 .shell *::before,
 .shell *::after,
+.settingsSurface *,
+.settingsSurface *::before,
+.settingsSurface *::after,
 .sidebarHost *,
 .sidebarHost *::before,
 .sidebarHost *::after {
   box-sizing: border-box;
+}
+
+/* Embedded settings surface inside Codex Desktop's settings shell. Keeps background transparent
+   and aligns sticky-bar fade tokens with the host settings canvas (`--settings-bg`). */
+.settingsSurface {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, var(--settings-text, #1a1c1f));
+  font-family: var(--dsw-font-family);
+  --dsw-alias-bg-base: var(--settings-bg, var(--dsw-static-neutral-bluish-00));
+}
+
+:global(body[data-ds-dark-theme]) .settingsSurface {
+  --dsw-alias-bg-base: var(--settings-bg, var(--dsw-static-neutral-bluish-950));
+}
+
+.settingsSurface :global([data-web-extensions]) {
+  padding-top: 0;
+  padding-bottom: 24px;
 }
 
 .mainPane {

@@ -1,6 +1,12 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 import { hostThreadIdSchema, parseRoleModelRef } from "@codexhost/shared-contracts";
+import {
+  CODEX_APPROVE_FOR_ME_MODE,
+  codexApproveForMeSettings,
+  nativePermissionSettingsMatch,
+} from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
+import { errorMessage } from "./desktop-rpc.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { groupFinalText } from "./group-turn-text.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
@@ -23,9 +29,16 @@ function result(reply: JsonObject): JsonObject {
 }
 
 export async function createOfficialGroupThread(request: Request, input: NewGroupThread) {
-  const { thread } = result(
+  const permissionSettings =
+    input.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
+      ? codexApproveForMeSettings
+      : input.permissionModeId
+        ? { permissions: input.permissionModeId }
+        : {};
+  const created = result(
     await request("thread/start", {
       cwd: input.cwd,
+      ...permissionSettings,
       ...(input.model ? officialCodexModelSelection(parseRoleModelRef(input.model)) : {}),
       ...(input.thinkingOptionId
         ? { config: { model_reasoning_effort: input.thinkingOptionId } }
@@ -35,7 +48,23 @@ export async function createOfficialGroupThread(request: Request, input: NewGrou
       historyMode: "paginated",
     }),
   );
-  return hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
+  const { thread } = created;
+  const threadId = hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
+  if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created)) {
+    const message = "Codex did not confirm the selected Permission Mode on the new Thread";
+    try {
+      result(await request("thread/delete", { threadId }));
+    } catch (error) {
+      const cleanupError = errorMessage(error);
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `${message}. Could not discard unused Thread ${threadId}: ${cleanupError}`,
+        { retainedThreadId: threadId, cleanupError },
+      );
+    }
+    throw new DelegationControlError("DELEGATION_FAILED", message);
+  }
+  return threadId;
 }
 
 export async function startOfficialGroupTurn(input: {

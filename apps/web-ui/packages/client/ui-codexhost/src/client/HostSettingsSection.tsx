@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./HostSettingsSection.module.css";
+import { subscribeHostExtensionEvents } from "./host-extensions-events";
 
 export interface WebReleaseAnnouncementControl {
   setColorScheme(colorScheme: "light" | "dark"): void;
@@ -16,7 +17,11 @@ export interface WebSettingsPages {
   mount(
     pageId: string,
     host: HTMLElement,
-    options: { locale: string; colorScheme: "light" | "dark" },
+    options: {
+      locale: string;
+      colorScheme: "light" | "dark";
+      subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+    },
   ): () => void;
   focusConnectionsAgent?(agentKey: string): void;
   openReleaseAnnouncement?(
@@ -196,6 +201,12 @@ export function HostSettingsSection({
           unmount = pages.mount(pageId, host.current, {
             locale: activeLocale,
             colorScheme: activeScheme,
+            subscribeInspectionChanged: (listener) =>
+              subscribeHostExtensionEvents({
+                document,
+                onHarnessInspectionChanged: listener,
+                onReconnect: () => listener(),
+              }),
           });
           if (host.current.shadowRoot) {
             const extraSheets: CSSStyleSheet[] = [getBridgeSheet()];

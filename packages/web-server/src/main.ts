@@ -117,7 +117,7 @@ import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
-import { WebGroups } from "./groups.ts";
+import { remoteGroupRoomId, WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
 import {
   GROUP_ATTACHMENT_IMAGE_PATH,
@@ -587,6 +587,7 @@ const peerManager = new PeerHostManager(
         onNotification: broadcastNotification,
         hasListeners: hasNotificationListeners,
         sessionId: (threadId) => remoteSessionId(hostId, threadId),
+        roomId: (roomId) => remoteGroupRoomId(hostId, roomId),
       });
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,

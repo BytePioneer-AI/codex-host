@@ -50,6 +50,7 @@ import {
   groupsUpdateResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessPermissionModeCatalogSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -96,8 +97,8 @@ afterEach(async () => {
   for (const fixture of fixtures.splice(0)) await stopFixture(fixture);
 });
 
-async function setup() {
-  const fixture = createFixture();
+async function setup(options?: Parameters<typeof createFixture>[0]) {
+  const fixture = createFixture(options);
   fixtures.push(fixture);
   await fixture.ready;
   const call = async (method: string, params: JsonObject = {}) => {
@@ -162,8 +163,23 @@ async function setup() {
 }
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
+  const adapter = new FakeHarnessAdapter(
+    harnessIdSchema.parse("pi"),
+    undefined,
+    true,
+    true,
+    null,
+    harnessPermissionModeCatalogSchema.parse({
+      modes: [
+        { id: "ask", label: "Ask" },
+        { id: "review", label: "Review" },
+        { id: "edit", label: "Edit" },
+      ],
+      defaultModeId: "ask",
+    }),
+  );
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
-    await setup();
+    await setup({ externalAdapters: new Map([["pi", adapter]]) });
   await nativeInitialize();
   const role = rolesSaveResultSchema.parse(
     await call(ROLES_SAVE_METHOD, {
@@ -182,8 +198,8 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   fixture.host.clientEvents.subscribe((event) => events.push(event));
   const creating = create(
     [
-      { kind: "role", roleSlug: role.slug },
-      { kind: "harness", harnessId: "pi" },
+      { kind: "role", roleSlug: role.slug, permissionModeId: "review" },
+      { kind: "harness", harnessId: "pi", permissionModeId: "edit" },
       { kind: "existing", threadId: "existing-codex-thread" },
     ],
     { title: "Mixed" },
@@ -212,7 +228,9 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
     effectiveModel: { id: role.model },
     effectiveThinkingOptionId: "high",
+    effectivePermissionModeId: "review",
   });
+  expect(fixture.adapter.sessions[1]?.initialState.effectivePermissionModeId).toBe("edit");
   expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [{ roomId }] });
   expect(
     await call(GROUPS_UPDATE_METHOD, { roomId, title: "Renamed", pinned: true }),
@@ -468,13 +486,25 @@ it("starts official Codex Turns natively and reads only the matching completed T
   const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();
   const creating = create([
-    { kind: "harness", harnessId: "codex", model: "codex-test", thinkingOptionId: "high" },
+    {
+      kind: "harness",
+      harnessId: "codex",
+      model: "codex-test",
+      thinkingOptionId: "high",
+      permissionModeId: ":read-only",
+    },
   ]);
-  expect(await nativeReply("thread/start", { thread: { id: "native-member" } })).toMatchObject({
+  expect(
+    await nativeReply("thread/start", {
+      thread: { id: "native-member" },
+      activePermissionProfile: { id: ":read-only" },
+    }),
+  ).toMatchObject({
     cwd: "/synthetic",
     model: "codex-test",
     config: { model_reasoning_effort: "high" },
     ephemeral: false,
+    permissions: ":read-only",
   });
   await nativeReply("thread/name/set", {});
   const { roomId } = await creating;
@@ -527,6 +557,42 @@ it("starts official Codex Turns natively and reads only the matching completed T
       { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
     ]),
   );
+});
+
+it("reports a retained Codex Thread when permission confirmation and cleanup fail", async () => {
+  const { fixture, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  writeRequest(fixture.desktopInput, {
+    id: 301,
+    method: GROUPS_CREATE_METHOD,
+    params: {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "codex", permissionModeId: ":read-only" }],
+    },
+  });
+  await nativeReply("thread/start", {
+    thread: { id: "native-retained" },
+    activePermissionProfile: { id: ":workspace" },
+  });
+
+  const deletion = await readJsonLine(fixture.official.stdin);
+  expect(deletion).toMatchObject({
+    method: "thread/delete",
+    params: { threadId: "native-retained" },
+  });
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(deletion),
+    error: { code: -32000, message: "Native deletion failed" },
+  });
+
+  const reply = await fixture.collector.waitFor((message) => requestId(message, 301));
+  expect(reply).toMatchObject({
+    error: {
+      message: expect.stringContaining("native-retained: Native deletion failed"),
+      data: { retainedThreadId: "native-retained", cleanupError: "Native deletion failed" },
+    },
+  });
+  expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [] });
 });
 
 it("stops after ten agent hops by default and clears the breaker on the next human post", async () => {
@@ -6422,4 +6488,557 @@ it("suppresses failure notices when a single member turn fails after turn/interr
   const messages = await read(room.roomId);
   expect(messages).toHaveLength(2);
   expect(messages.filter((m) => m.senderType === "system")).toHaveLength(0);
+});
+
+it("tags group turn completions with roomId, suppresses [[NO_REPLY]], and keeps 1:1 turns unrouted", async () => {
+  const { fixture, create, post, started, answer } = await setup();
+  const events: ClientChannelEvent[] = [];
+  const stop = fixture.host.clientEvents.subscribe((event) => events.push(event));
+  try {
+    const room = await create(
+      [{ kind: "harness", harnessId: "pi", handle: "pi", displayName: "Pi" }],
+      { title: "Notify Room" },
+    );
+    const piMember = room.members[0]!;
+
+    // 1. Group-awakened visible reply -> pending changed + non-silent group-turn-notification with roomId.
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} hello`);
+    const groupReplyTurn = await started(piMember.threadId);
+    await answer(groupReplyTurn, 0, "Visible group reply");
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: groupReplyTurn,
+          roomId: room.roomId,
+          silent: false,
+          failed: false,
+        }),
+      );
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "changed",
+        threadId: piMember.threadId,
+        method: "turn/completed",
+        groupNotificationPending: true,
+      }),
+    );
+
+    // 2. Group-awakened silent [[NO_REPLY]] -> group-turn-notification with silent: true.
+    events.length = 0;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} stay quiet`);
+    const silentTurn = await started(piMember.threadId, groupReplyTurn);
+    await answer(silentTurn, 0, GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: silentTurn,
+          roomId: room.roomId,
+          silent: true,
+        }),
+      );
+    });
+
+    // 3. 1:1 private turn on the same group-bound thread -> plain changed without roomId or pending flag.
+    events.length = 0;
+    const directTurn = await startPiTurn(fixture, piMember.threadId, 901);
+    await answer(directTurn, 0, "Private 1:1 reply");
+    const directChanged = events.find(
+      (event) =>
+        event.type === "changed" &&
+        event.threadId === piMember.threadId &&
+        event.method === "turn/completed",
+    );
+    expect(directChanged).toBeDefined();
+    expect(directChanged).not.toHaveProperty("groupRoomId");
+    expect(directChanged).not.toHaveProperty("groupNotificationPending");
+    expect(directChanged).not.toHaveProperty("groupNotificationSuppressed");
+    expect(events.some((event) => event.type === "group-turn-notification")).toBe(false);
+
+    // 4. Group-awakened failed turn -> non-silent group-turn-notification with roomId and failed: true.
+    events.length = 0;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Pi", piMember.memberId)} fail now`);
+    const failedTurn = await started(piMember.threadId, directTurn);
+    fixture.adapter.sessions[0]!.failTurn({
+      code: "nativeFailure",
+      message: "boom",
+      retryable: false,
+    });
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", failedTurn));
+    await vi.waitFor(() => {
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "group-turn-notification",
+          threadId: piMember.threadId,
+          turnId: failedTurn,
+          roomId: room.roomId,
+          silent: false,
+          failed: true,
+        }),
+      );
+    });
+  } finally {
+    stop();
+  }
+});
+
+it("treats a concurrent CLI group post finishing during finalText() as non-silent even when finalText returns [[NO_REPLY]]", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-race-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-race-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const turn = delivered[0]!;
+
+    // Hold saveGroupRoom inside postFromCli while turnCompleted + finalText() run concurrently.
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+
+    const cliPostPromise = host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI while finalText was awaited" },
+      [],
+      a.threadId,
+    );
+    await saveStarted.promise;
+
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn.turnId, async () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseSave.resolve();
+    await cliPostPromise;
+
+    await vi.waitFor(() => {
+      expect(notifications).toContainEqual({
+        threadId: a.threadId,
+        turnId: turn.turnId,
+        roomId: room.roomId,
+        silent: false,
+        failed: false,
+      });
+    });
+  } finally {
+    await host.close();
+  }
+});
+
+it("keeps interrupted and cancelled flight.early completions silent when drained", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const startTurnEntered = Promise.withResolvers<void>();
+  const releaseStartTurn = Promise.withResolvers<void>();
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-early-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      startTurnEntered.resolve();
+      await releaseStartTurn.promise;
+      if (!claimWake()) return null;
+      const turnId = `turn-group-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} check early statuses`,
+    });
+    await startTurnEntered.promise;
+
+    host.turnCompleted(a.threadId, "turn-early-interrupted", () => "partial", {
+      status: "interrupted",
+    });
+    host.turnCompleted(a.threadId, "turn-early-cancelled", () => "partial", {
+      status: "cancelled",
+    });
+    host.turnCompleted(a.threadId, "turn-early-failed", () => "error", { status: "failed" });
+    host.turnCompleted(a.threadId, "turn-early-completed", () => "done", { status: "completed" });
+
+    releaseStartTurn.resolve();
+
+    await vi.waitFor(() => {
+      expect(notifications).toHaveLength(4);
+    });
+    expect(notifications).toEqual([
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-interrupted",
+        silent: true,
+        failed: false,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-cancelled",
+        silent: true,
+        failed: false,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-failed",
+        silent: false,
+        failed: true,
+      },
+      {
+        threadId: a.threadId,
+        turnId: "turn-early-completed",
+        silent: false,
+        failed: false,
+      },
+    ]);
+  } finally {
+    await host.close();
+  }
+});
+
+it("emits a silent notification when a failed turn is interrupted while waiting on the room lock", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-lock-int-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-lock-int-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} interrupt on lock`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    await vi.waitFor(async () => {
+      const saved = await fixture.mappingStore.getGroupRoom(room.roomId);
+      expect(saved?.members[0]?.lastDeliveredSeq).toBeGreaterThan(0);
+    });
+
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+
+    const lockHolder = host.update({ roomId: room.roomId, title: "Hold Lock" });
+    await saveStarted.promise;
+
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, delivered[0]!.turnId, () => undefined, {
+      status: "failed",
+      errorMessage: "aborted while waiting on room lock",
+    });
+    await Promise.resolve();
+    host.markTurnInterrupted(a.threadId, delivered[0]!.turnId);
+
+    releaseSave.resolve();
+    await lockHolder;
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(1));
+    expect(notifications).toEqual([
+      {
+        threadId: a.threadId,
+        turnId: delivered[0]!.turnId,
+        roomId: room.roomId,
+        silent: true,
+        failed: false,
+      },
+    ]);
+    const finalState = await host.read({ roomId: room.roomId });
+    expect(finalState.messages.filter((m) => m.senderType === "system")).toHaveLength(0);
+  } finally {
+    await host.close();
+  }
+});
+
+it("emits a silent notification when finalText() throws without a CLI post, and keeps CLI posts non-silent", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const knownThreads = new Map<string, { threadId: string; harnessId: string }>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string }> = [];
+  const diagnosed: unknown[] = [];
+  const notifications: Array<{
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-final-err-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-final-err-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    onTurnNotification: (event) => notifications.push(event),
+    diagnose: (error) => diagnosed.push(error),
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const a = room.members[0]!;
+
+    // 1. finalText() throws with no prior CLI post -> must stay silent instead of pushing "已回复".
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} fail reading finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const turn1 = delivered[0]!;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn1.turnId, async () => {
+      throw new Error("finalText read error");
+    });
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(1));
+    expect(notifications[0]).toEqual({
+      threadId: a.threadId,
+      turnId: turn1.turnId,
+      roomId: room.roomId,
+      silent: true,
+      failed: false,
+    });
+    expect(diagnosed).toHaveLength(1);
+
+    // 2. finalText() throws after a CLI post already published -> remains non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI then fail finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const turn2 = delivered[1]!;
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI before finalText failed" },
+      [],
+      a.threadId,
+    );
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn2.turnId, async () => {
+      throw new Error("finalText read error after CLI post");
+    });
+
+    await vi.waitFor(() => expect(notifications).toHaveLength(2));
+    expect(notifications[1]).toEqual({
+      threadId: a.threadId,
+      turnId: turn2.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
+    expect(diagnosed).toHaveLength(2);
+
+    // 3. finalText() throws while a CLI post is mid-#save() -> waits for room lock and stays non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} post via CLI concurrently then fail finalText`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    const turn3 = delivered[2]!;
+    const saveStarted = Promise.withResolvers<void>();
+    const releaseSave = Promise.withResolvers<void>();
+    const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async (nextRoom) => {
+      saveStarted.resolve();
+      await releaseSave.promise;
+      return originalSave(nextRoom);
+    });
+    const cliPostPromise = host.postFromCli(
+      { roomId: room.roomId, content: "Posted via CLI mid-save before finalText failed" },
+      [],
+      a.threadId,
+    );
+    await saveStarted.promise;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn3.turnId, async () => {
+      throw new Error("finalText read error mid-CLI-save");
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(3));
+    expect(notifications).toHaveLength(2);
+    releaseSave.resolve();
+    await cliPostPromise;
+    await vi.waitFor(() => expect(notifications).toHaveLength(3));
+    expect(notifications[2]).toEqual({
+      threadId: a.threadId,
+      turnId: turn3.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
+
+    // 4. CLI post's #save() rejects after #append() while finalText() throws -> still non-silent.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a.memberId)} cli save fails after append`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const turn4 = delivered[3]!;
+    const failingSaveStarted = Promise.withResolvers<void>();
+    const releaseFailingSave = Promise.withResolvers<void>();
+    vi.spyOn(fixture.mappingStore, "saveGroupRoom").mockImplementationOnce(async () => {
+      failingSaveStarted.resolve();
+      await releaseFailingSave.promise;
+      throw new Error("save failed after append");
+    });
+    const failingCliPost = host.postFromCli(
+      { roomId: room.roomId, content: "Appended via CLI before save threw" },
+      [],
+      a.threadId,
+    );
+    await failingSaveStarted.promise;
+    activeTurns.delete(a.threadId);
+    host.turnCompleted(a.threadId, turn4.turnId, async () => {
+      throw new Error("finalText read error after failed CLI save");
+    });
+    await vi.waitFor(() => expect(diagnosed).toHaveLength(4));
+    expect(notifications).toHaveLength(3);
+    releaseFailingSave.resolve();
+    await expect(failingCliPost).rejects.toThrow("save failed after append");
+    await vi.waitFor(() => expect(notifications).toHaveLength(4));
+    expect(notifications[3]).toEqual({
+      threadId: a.threadId,
+      turnId: turn4.turnId,
+      roomId: room.roomId,
+      silent: false,
+      failed: false,
+    });
+  } finally {
+    await host.close();
+  }
 });

@@ -23,6 +23,7 @@ import type { HostUpdateCoordinator } from "./update-coordinator.js";
 import type { HostReleaseAnnouncement } from "./release-announcement.js";
 import type { HostProductTelemetry } from "./product-telemetry.js";
 import { isDesktopContextVariable, withoutDesktopContext } from "./desktop-context-environment.js";
+import type { HarnessAvailabilityCache } from "./availability-cache.js";
 
 /** Runtime/control context is private to an authenticated Desktop connection. It
  * cannot change the service's data root, native account home or execution owner. */
@@ -80,6 +81,7 @@ export function sharedHostDesktop(
     updateCoordinator?: HostUpdateCoordinator;
     releaseAnnouncement?: HostReleaseAnnouncement;
     productTelemetry?: HostProductTelemetry;
+    availabilityCache?: HarnessAvailabilityCache;
     delegation(): DelegationControlRegistration | undefined;
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
@@ -135,6 +137,7 @@ export function sharedHostDesktop(
       ...(options.releaseAnnouncement ? { releaseAnnouncement: options.releaseAnnouncement } : {}),
       ...(options.productTelemetry ? { productTelemetry: options.productTelemetry } : {}),
       ...(options.updateCoordinator ? { updateCoordinator: options.updateCoordinator } : {}),
+      ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
       ...(entry
         ? { consoleOpener: createHostConsoleOpener({ entrypoint: entry, environment }) }
         : {}),

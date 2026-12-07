@@ -89,7 +89,7 @@ describe("Host console channel", () => {
   });
 });
 
-it("streams authenticated display invalidations and cleans up on disconnect", async () => {
+it("streams authenticated display and Harness inspection invalidations", async () => {
   const { ClientChannelEvents } = await import("../src/client-channel-events.js");
   const events = new ClientChannelEvents();
   const server = await startConsoleControlServer({
@@ -115,6 +115,10 @@ it("streams authenticated display invalidations and cleans up on disconnect", as
     expect(decoder.decode((await reader.read()).value)).toContain(
       '"type":"display-settings-changed"',
     );
+    events.harnessInspectionChanged("pi");
+    const inspection = decoder.decode((await reader.read()).value);
+    expect(inspection).toContain("event: harness-inspection-changed\n");
+    expect(inspection).toContain('"harnessId":"pi"');
     controller.abort();
   } finally {
     controller.abort();

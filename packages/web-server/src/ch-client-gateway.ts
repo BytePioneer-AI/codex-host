@@ -6,6 +6,7 @@ import {
   CLIENT_REQUEST_LIMIT_BYTES,
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -82,6 +83,8 @@ export async function serveChClientGateway(
       const supportsSections = url.searchParams.get(THREAD_SECTION_CAPABILITY) === "1";
       const supportsGroups = url.searchParams.get(GROUP_ROOMS_CAPABILITY) === "1";
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
+      const supportsGroupTurnNotifications =
+        url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -110,7 +113,8 @@ export async function serveChClientGateway(
         const hidden =
           (event.type === "sections-changed" && !supportsSections) ||
           (event.type === "groups-changed" && !supportsGroups) ||
-          (event.type === "roles-changed" && !supportsRoles);
+          (event.type === "roles-changed" && !supportsRoles) ||
+          (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;

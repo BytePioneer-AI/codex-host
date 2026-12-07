@@ -749,6 +749,7 @@ class ClaudeHarnessSession implements HarnessSession {
   #hardCancelTask: Promise<void> | null = null;
   #usageGeneration = 0;
   #latestUsage: HostUsage | null = null;
+  #latestUsageTurnId: TurnStartCommand["turnId"] | undefined;
   #lastAssistantResponseAtUnix: number | undefined;
   #promptCacheTtlSeconds: ClaudePromptCacheTtlSeconds | undefined;
   #accountCreditsSupported: boolean;
@@ -3127,15 +3128,7 @@ class ClaudeHarnessSession implements HarnessSession {
       }
     }
     if (Object.keys(next).length === 0) {
-      if (this.#latestUsage === null) return;
-      this.#latestUsage = null;
-      this.#event({
-        type: "session.usage.changed",
-        ...(this.#active?.command.turnId !== undefined
-          ? { observedForTurnId: this.#active.command.turnId }
-          : {}),
-        usage: null,
-      });
+      if (this.#latestUsage !== null) this.#publishUsage(null, this.#active?.command.turnId);
       return;
     }
     let usage: HostUsage;
@@ -3144,23 +3137,7 @@ class ClaudeHarnessSession implements HarnessSession {
     } catch {
       return;
     }
-    if (
-      this.#latestUsage &&
-      Object.keys(this.#latestUsage).length === Object.keys(usage).length &&
-      Object.keys(usage).every(
-        (key) => this.#latestUsage?.[key as keyof HostUsage] === usage[key as keyof HostUsage],
-      )
-    ) {
-      return;
-    }
-    this.#latestUsage = usage;
-    this.#event({
-      type: "session.usage.changed",
-      ...(this.#active?.command.turnId !== undefined
-        ? { observedForTurnId: this.#active.command.turnId }
-        : {}),
-      usage,
-    });
+    this.#publishUsage(usage, this.#active?.command.turnId);
   }
 
   /**
@@ -3179,18 +3156,12 @@ class ClaudeHarnessSession implements HarnessSession {
     } catch {
       return;
     }
-    if (this.#latestUsage) {
-      const latestKeys = Object.keys(this.#latestUsage);
-      const nextKeys = Object.keys(usage);
-      if (
-        latestKeys.length === nextKeys.length &&
-        nextKeys.every(
-          (key) => this.#latestUsage?.[key as keyof HostUsage] === usage[key as keyof HostUsage],
-        )
-      ) {
-        return;
-      }
-    }
+    this.#publishUsage(usage, turnId);
+  }
+
+  #publishUsage(usage: HostUsage | null, turnId: TurnStartCommand["turnId"] | undefined): void {
+    if (this.#latestUsageTurnId === turnId && isDeepStrictEqual(this.#latestUsage, usage)) return;
+    this.#latestUsageTurnId = usage === null ? undefined : turnId;
     this.#latestUsage = usage;
     this.#event({
       type: "session.usage.changed",

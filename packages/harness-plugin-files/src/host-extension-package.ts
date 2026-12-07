@@ -106,8 +106,12 @@ export async function readLocalHostPackage(root: string, { owned = false } = {})
   return files;
 }
 
-export async function readHostPackageIndex(directory: string, digest: string): Promise<Index> {
-  const bytes = await readHostFile(directory, PACKAGE_INDEX, MAX_INDEX_BYTES);
+export async function readHostPackageIndex(
+  directory: string,
+  digest: string,
+  read = readHostFile,
+): Promise<Index> {
+  const bytes = await read(directory, PACKAGE_INDEX, MAX_INDEX_BYTES);
   if (sha256(bytes) !== digest) throw new Error("Extension package index digest mismatch");
   const entries: unknown = JSON.parse(utf8.decode(bytes));
   if (!Array.isArray(entries) || entries.length > MAX_ENTRIES)
@@ -123,11 +127,11 @@ export async function readHostPackageIndex(directory: string, digest: string): P
   }
   return index;
 }
-export function indexedRead(directory: string, index: Index) {
+export function indexedRead(directory: string, index: Index, read = readHostFile) {
   return async (resource: string, limit: number) => {
     const hash = index.get(resource);
     if (!hash) throw new Error(`File is missing from the package index: ${resource}`);
-    const bytes = await readHostFile(directory, resource, limit);
+    const bytes = await read(directory, resource, limit);
     if (sha256(bytes) !== hash) throw new Error(`Extension file digest mismatch: ${resource}`);
     return bytes;
   };
@@ -181,18 +185,31 @@ async function image(read: ReadResource, resource: string, limit: number) {
   if (!valid) throw new Error(`Invalid image signature: ${resource}`);
   return { bytes, mime };
 }
+/** Image reads are optional: metadata-only callers check only that the image is indexed. */
 export async function validateHostPackageEntries(
   manifest: HostExtensionManifest,
   read: ReadResource,
+  options: {
+    readonly includeIcon?: boolean | undefined;
+    readonly includeScreenshots?: boolean | undefined;
+    readonly hasEntry?: ((resource: string) => boolean) | undefined;
+  } = {},
 ) {
+  const skipped = (resource: string) => {
+    if (options.hasEntry && !options.hasEntry(resource))
+      throw new Error(`File is missing from the package index: ${resource}`);
+  };
   for (const script of [...hostFrontendEntries(manifest), manifest.backend?.entry])
     if (script) utf8.decode(await read(script, DESKTOP_EXTENSION_SCRIPT_MAX_BYTES));
   for (const style of hostFrontendStyles(manifest))
     if (style) utf8.decode(await read(style, DESKTOP_EXTENSION_STYLE_MAX_BYTES));
-  const icon =
-    manifest.icon && (await image(read, manifest.icon, DESKTOP_EXTENSION_ICON_MAX_BYTES));
+  let icon;
+  if (manifest.icon && options.includeIcon === false) skipped(manifest.icon);
+  else if (manifest.icon) icon = await image(read, manifest.icon, DESKTOP_EXTENSION_ICON_MAX_BYTES);
   const screenshots = [];
-  for (const resource of manifest.screenshots ?? [])
-    screenshots.push(await image(read, resource, DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES));
+  for (const resource of manifest.screenshots ?? []) {
+    if (options.includeScreenshots === false) skipped(resource);
+    else screenshots.push(await image(read, resource, DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES));
+  }
   return { icon, screenshots };
 }

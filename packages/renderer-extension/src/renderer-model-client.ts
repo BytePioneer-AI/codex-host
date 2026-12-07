@@ -56,6 +56,8 @@ import {
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -307,6 +309,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
+  /** Background availability revalidation changed this Harness's cached inspection. */
+  subscribeHarnessInspectionChanged?(listener: (harnessId: string) => void): () => void;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -417,7 +421,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
-  /** Send a strictly allowlisted Group Chat, Role, thread/list, or model/list JSON-RPC request. */
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, or model/list JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -712,6 +716,18 @@ export function createRendererModelClient(
         ) ?? (() => {})
       );
     },
+    subscribeHarnessInspectionChanged(listener: (harnessId: string) => void) {
+      return (
+        notificationTarget(source)?.addNotificationCallback?.(
+          HARNESS_INSPECTION_CHANGED_METHOD,
+          (value) => {
+            if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
+            const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
+            if (parsed.success) listener(parsed.data.harnessId);
+          },
+        ) ?? (() => {})
+      );
+    },
     async getHarnessDisplaySettings() {
       return harnessDisplaySettingsSchema.parse(
         await manager.sendRequest(HARNESS_DISPLAY_GET_METHOD, {}),
@@ -793,7 +809,12 @@ export function createRendererModelClient(
       const params = threadInspectionParamsSchema.parse(input);
       let result: unknown;
       try {
-        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params);
+        result = await manager.sendRequest(THREAD_INSPECT_METHOD, params).catch((error) => {
+          // Hosts that predate the flag reject it and always await the capabilities.
+          if (!params.awaitHistoryCapabilities || !isInvalidParams(error)) throw error;
+          const { awaitHistoryCapabilities: _, ...base } = params;
+          return manager.sendRequest(THREAD_INSPECT_METHOD, base);
+        });
       } catch (error) {
         if (!(error instanceof RendererMethodUnavailableError)) throw error;
 
@@ -829,25 +850,49 @@ export function createRendererModelClient(
         throw new Error("Renderer Usage notification callback is unavailable");
       }
       let disposed = false;
-      const generations = new Map<ThreadUsageInspectionParams["threadId"], number>();
+      const states = new Map<
+        ThreadUsageInspectionParams["threadId"],
+        { inFlight: boolean; pending: boolean }
+      >();
+      const drain = (threadId: ThreadUsageInspectionParams["threadId"]): void => {
+        if (disposed) return;
+        const state = states.get(threadId);
+        if (!state || state.inFlight || !state.pending) return;
+        state.inFlight = true;
+        state.pending = false;
+        void inspectThreadUsage({ threadId })
+          .then((update) => {
+            if (!disposed && states.get(threadId) === state) listener(update);
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (disposed || states.get(threadId) !== state) return;
+            state.inFlight = false;
+            if (state.pending) {
+              drain(threadId);
+            } else {
+              states.delete(threadId);
+            }
+          });
+      };
       const removeNotificationCallback = notifications.addNotificationCallback(
         THREAD_USAGE_REFRESH_METHODS,
         (notification) => {
           const threadId = notifiedThreadId(notification);
           if (!threadId) return;
-          const generation = (generations.get(threadId) ?? 0) + 1;
-          generations.set(threadId, generation);
-          void inspectThreadUsage({ threadId })
-            .then((update) => {
-              if (!disposed && generations.get(threadId) === generation) listener(update);
-            })
-            .catch(() => undefined);
+          let state = states.get(threadId);
+          if (!state) {
+            state = { inFlight: false, pending: false };
+            states.set(threadId, state);
+          }
+          state.pending = true;
+          drain(threadId);
         },
       );
       return () => {
         if (disposed) return;
         disposed = true;
-        generations.clear();
+        states.clear();
         removeNotificationCallback();
       };
     },
@@ -1226,12 +1271,14 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  HARNESS_INSPECT_METHOD,
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,
   ROLES_SAVE_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  "codexhost/thread/tree/read",
   "thread/list",
   "model/list",
 ]);

@@ -42,8 +42,28 @@ const CLI_CHECK_CONCURRENCY = 1;
 const CLI_RPC_TIMEOUT_MS = 12_000;
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 
-function withTimeout(signal: AbortSignal): AbortSignal {
-  return AbortSignal.any([signal, AbortSignal.timeout(CLI_RPC_TIMEOUT_MS)]);
+async function runWithTimeout<T>(
+  signal: AbortSignal,
+  timeoutMs: number,
+  run: (timeoutSignal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (signal.aborted) {
+    return run(signal);
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => {
+    controller.abort(signal.reason);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = window.setTimeout(() => {
+    controller.abort(new DOMException("Timed out", "TimeoutError"));
+  }, timeoutMs);
+  try {
+    return await run(controller.signal);
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 async function mapSettledBounded<T, R>(
@@ -71,7 +91,9 @@ async function mapSettledBounded<T, R>(
 }
 
 async function fetchCliUpdates(signal: AbortSignal): Promise<OpsCliUpdate[]> {
-  const { plugins } = await opsStripApi.listHarnessPlugins(withTimeout(signal));
+  const { plugins } = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
+    opsStripApi.listHarnessPlugins(timeoutSignal),
+  );
   const sessionPlugins = plugins.filter((plugin) => plugin.kind !== "usage");
   if (signal.aborted || sessionPlugins.length === 0) return [];
   const checked = await mapSettledBounded(
@@ -79,7 +101,9 @@ async function fetchCliUpdates(signal: AbortSignal): Promise<OpsCliUpdate[]> {
     CLI_CHECK_CONCURRENCY,
     signal,
     async (plugin): Promise<HarnessCliCheckInput> => {
-      const state = await opsStripApi.checkHarnessInstallation(plugin.id, withTimeout(signal));
+      const state = await runWithTimeout(signal, CLI_RPC_TIMEOUT_MS, (timeoutSignal) =>
+        opsStripApi.checkHarnessInstallation(plugin.id, timeoutSignal),
+      );
       return { plugin, state };
     },
   );
@@ -131,7 +155,9 @@ export function SettingsLauncher({
       const controller = new AbortController();
       activeController = controller;
       // Closing settings or periodic polling refreshes the badge as background staging completes.
-      void checkHostUpdate(AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]))
+      void runWithTimeout(controller.signal, 5_000, (timeoutSignal) =>
+        checkHostUpdate(timeoutSignal),
+      )
         .then((result) => {
           if (
             !controller.signal.aborted &&

@@ -2,6 +2,25 @@
  * clean flat base surface, native user bubble, open typography-first Agent replies,
  * native rounded composer card with circular send button, and mobile-safe layout. */
 
+/* Register width-axis inputs without inheritance on .page so sidebar transitions
+ * updating them every frame do not restyle every message node below. */
+@property --dsh-conversation-column-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --dsh-chat-user-width {
+  syntax: "*";
+  inherits: false;
+}
+
+@property --dsh-chat-content-width-resolved {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .page {
   position: relative;
   display: flex;
@@ -11,10 +30,11 @@
   overflow: hidden;
   background: var(--dsw-alias-bg-base);
   /* Match main ConversationRoot width axis so Group Chat widens/narrows identically. */
-  --dsh-chat-content-width: var(
+  --dsh-chat-content-width-resolved: var(
     --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px)
+    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
+  --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
 }
@@ -93,11 +113,11 @@
 
   container-type: inline-size;
   flex: none;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: calc(10px + var(--dsh-frame-top-clearance, 0px)) 20px 10px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  gap: 6px;
+  padding: 10px 24px 6px 20px;
   background: var(--dsw-alias-bg-base);
   z-index: 4;
 }
@@ -108,6 +128,8 @@
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
+  min-height: 30px;
+  padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
 }
 
 .headerIdentity {
@@ -373,7 +395,7 @@
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-bottom: 1px;
+  padding: 2px 0 4px;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -385,7 +407,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 26px;
+  height: 22px;
   padding: 0 3px 0 4px;
   border-radius: 999px;
   border: 0.5px solid var(--dsw-alias-border-l1);
@@ -428,6 +450,63 @@
   outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
   border-radius: 999px;
+}
+
+.memberAvatarWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.memberSubsessionBadge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-2);
+  pointer-events: none;
+}
+
+.memberSubsessionBadgeRunning {
+  background: var(--dsw-alias-state-business-primary);
+  animation: group-status-pulse 1.5s ease-in-out infinite;
+}
+
+.memberSubsessionBadgeWarning {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.memberSubsessionBadgeCount {
+  right: -3px;
+  bottom: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  color: #ffffff;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  animation: none;
+}
+
+.memberPill:hover .memberSubsessionBadge {
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .memberSubsessionBadgeRunning {
+    animation: none;
+  }
 }
 
 .memberPillName {
@@ -508,6 +587,22 @@
 .memberPillMenuBtn:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+@media (pointer: coarse) {
+  .memberPill {
+    height: 44px;
+  }
+
+  .memberPillJump {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .memberPillMenuBtn {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 /* ==================== Settings Popover ==================== */
@@ -983,7 +1078,11 @@
 .timelineScroll {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: clip;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: none;
+  will-change: scroll-position;
   padding: 20px calc(var(--dsh-composer-side-clearance, 16px) + 16px) 24px;
 }
 
@@ -1055,6 +1154,14 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+/* Keep Apple WebKit's scrolled-contents layer non-drawing so room switches and
+   streaming growth do not leak WKCompositingLayer/CAIOSurface backing stores. */
+@supports (font: -apple-system-body) {
+  .timelineScroll > .timelineInner {
+    will-change: opacity;
+  }
 }
 
 .loadEarlierWrap {
@@ -2385,7 +2492,11 @@
   }
 
   .header {
-    padding: calc(10px + var(--dsh-frame-top-clearance, 0px)) 12px 9px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 6px;
+  }
+
+  .headerRow1 {
+    padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 56px));
   }
 
   .headerIdentity {

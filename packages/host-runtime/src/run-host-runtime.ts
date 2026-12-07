@@ -85,6 +85,7 @@ import {
   sharedHostLauncherPath,
   sharedHostDataDirectory,
 } from "./local-shared-host.js";
+import { HarnessAvailabilityCache } from "./availability-cache.js";
 
 const STOCK_CODEX_PATH_ENV = "CODEXHOST_STOCK_CODEX_PATH";
 export const MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE = "codexhost remote app-server listener";
@@ -474,11 +475,19 @@ export async function runHostRuntime(input: {
             accountControl: official.accountControl,
           };
           if (!remoteControlPlan) {
+            const availabilityCache = new HarnessAvailabilityCache(
+              path.join(
+                codexhostDataDirectory(delegationEnvironment),
+                "cache",
+                "harness-availability-v1.json",
+              ),
+            );
             try {
               const host = new AppServerHost({
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
+                availabilityCache,
                 ...(process.platform !== "win32"
                   ? {
                       sharedThreads: new SharedThreadBridge({
@@ -516,17 +525,26 @@ export async function runHostRuntime(input: {
                 registry,
               );
             } finally {
+              await availabilityCache.flush();
               productTelemetry.close();
               await official.close();
             }
           }
           const mappingStore = createProductionExternalThreadStore(delegationEnvironment);
+          const availabilityCache = new HarnessAvailabilityCache(
+            path.join(
+              codexhostDataDirectory(delegationEnvironment),
+              "cache",
+              "harness-availability-v1.json",
+            ),
+          );
           let listener: ReturnType<typeof createRemoteAppServerWebSocketListener> | undefined;
           try {
             await mappingStore.initialize();
             const common = {
               stockCodexPath,
               environment: delegationEnvironment,
+              availabilityCache,
               ...shared,
               ...installedHarnessPluginOptions(delegationEnvironment, false, input.hostRuntimeUrl),
               mappingStore,
@@ -577,6 +595,7 @@ export async function runHostRuntime(input: {
               registry,
             );
           } finally {
+            await availabilityCache.flush();
             productTelemetry.close();
             try {
               await listener?.close();
@@ -631,12 +650,20 @@ export async function runHostRuntime(input: {
         }));
         const mappingStore = createProductionExternalThreadStore(delegationEnvironment);
         await mappingStore.initialize();
+        const availabilityCache = new HarnessAvailabilityCache(
+          path.join(
+            codexhostDataDirectory(delegationEnvironment),
+            "cache",
+            "harness-availability-v1.json",
+          ),
+        );
         const sharedOwner = new SharedThreadOwner();
         let sharedDelegation: DelegationControlRegistration | undefined;
         const externalHost = new AppServerHost({
           ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
           modelPrices,
           usageStatistics,
+          availabilityCache,
           stockCodexPath,
           arguments: [],
           environment: delegationEnvironment,
@@ -674,6 +701,7 @@ export async function runHostRuntime(input: {
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
+              availabilityCache,
               ...(sharedDelegation ? { sharedDelegation } : {}),
               hostExtensions: externalHost.hostExtensions,
               sharedThreads: new SharedThreadBridge({
@@ -741,6 +769,7 @@ export async function runHostRuntime(input: {
           await listener.closed;
           return 0;
         } finally {
+          await availabilityCache.flush();
           productTelemetry.close();
           supervisor.close();
           process.removeListener("SIGINT", stop);

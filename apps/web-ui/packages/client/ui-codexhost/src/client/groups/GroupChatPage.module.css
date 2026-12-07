@@ -1113,12 +1113,16 @@
 }
 
 .systemPill {
-  padding: 2px 10px;
-  border-radius: 999px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px 12px;
+  border-radius: 12px;
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-tertiary);
   font-size: 11.5px;
   line-height: 18px;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 /* User message: matches native MessageItem.module.css exactly */

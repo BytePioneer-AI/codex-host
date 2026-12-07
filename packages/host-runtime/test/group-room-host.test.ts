@@ -70,7 +70,12 @@ import {
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
-import { GroupRoomHost } from "../src/group-room-host.js";
+import { GroupWakeSuperseded } from "../src/group-native-turns.js";
+import {
+  GroupRoomHost,
+  extractGroupTurnCompletion,
+  sanitizeGroupFailureReason,
+} from "../src/group-room-host.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   createFixture,
@@ -5995,4 +6000,426 @@ it("treats pending official Codex approval requests as blocked in standard Deskt
       input: [{ type: "text", text: expect.stringContaining("now unblocked") }],
     },
   });
+});
+
+it("surfaces external and official member turn failures as non-awakening system notices", async () => {
+  const { fixture, create, post, read, started, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+
+  const creating = create([
+    { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+    { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+    {
+      kind: "existing",
+      threadId: "official-fail-thread",
+      handle: "codex1",
+      displayName: "Codex",
+    },
+  ]);
+  await nativeReply("thread/read", {
+    thread: { id: "official-fail-thread", preview: "existing", cwd: "/synthetic" },
+  });
+  const room = await creating;
+  const [alpha, beta, codex] = room.members;
+
+  // Path A: External Harness turn/completed with status: "failed"
+  const events: ClientChannelEvent[] = [];
+  fixture.host.clientEvents.subscribe((event) => events.push(event));
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} test model`);
+  const alphaTurn1 = await started(alpha!.threadId);
+  fixture.adapter.sessions[0]!.failTurn({
+    code: "nativeFailure",
+    message: "Antigravity does not offer model=gemini-4-neon",
+    retryable: false,
+  });
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", alphaTurn1));
+
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs).toHaveLength(2);
+    expect(msgs[1]).toMatchObject({
+      senderType: "system",
+      content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      mentionedMemberIds: [],
+    });
+  });
+  expect(events.some((e) => e.type === "groups-changed" && e.roomId === room.roomId)).toBe(true);
+  // System failure notice must never wake other members (e.g. Beta).
+  const betaSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!betaSnap.ok) throw new Error(betaSnap.error.message);
+  expect(betaSnap.value.turns).toHaveLength(0);
+
+  // Path C: startTurn / session.execute rejects synchronously or asynchronously (non-THREAD_BUSY)
+  vi.spyOn(fixture.adapter.sessions[0]!, "execute").mockResolvedValueOnce({
+    ok: false,
+    error: {
+      code: "unsupported",
+      message: "Antigravity does not offer model=gemini-4-neon",
+      retryable: false,
+    },
+  });
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} retry model`);
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs).toHaveLength(4);
+    expect(msgs[3]).toMatchObject({
+      senderType: "system",
+      content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      mentionedMemberIds: [],
+    });
+  });
+
+  // Path B1: Official Codex turn/completed with status: "failed"
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Codex", codex!.memberId)} check official`,
+  );
+  await nativeReply("thread/resume", {
+    thread: { id: codex!.threadId, status: { type: "idle" } },
+  });
+  const codexStart1 = await nativeReply("turn/start", {
+    turn: { id: "codex-fail-1", status: "inProgress", items: [] },
+  });
+  expect(codexStart1.threadId).toBe(codex!.threadId);
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: codex!.threadId,
+      turn: {
+        id: "codex-fail-1",
+        status: "failed",
+        error: { message: "Rate limit exceeded", additionalDetails: "HTTP 429" },
+      },
+    },
+  });
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs).toHaveLength(6);
+    expect(msgs[5]).toMatchObject({
+      senderType: "system",
+      content: "Codex failed to reply: Rate limit exceeded: HTTP 429",
+      mentionedMemberIds: [],
+    });
+  });
+
+  // Path B2: Official Codex turn/completed (failed) arrives BEFORE turn/start response
+  await post(room.roomId, `${formatGroupMemberMentionLink("Codex", codex!.memberId)} early fail`);
+  const earlyStartReq = await readJsonLine(fixture.official.stdin);
+  expect(earlyStartReq.method).toBe("turn/start");
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: codex!.threadId,
+      turn: {
+        id: "codex-fail-early",
+        status: "failed",
+        error: { codexErrorInfo: "usageLimitExceeded" },
+      },
+    },
+  });
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(earlyStartReq),
+    result: { turn: { id: "codex-fail-early" } },
+  });
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs).toHaveLength(8);
+    expect(msgs[7]).toMatchObject({
+      senderType: "system",
+      content: "Codex failed to reply: usageLimitExceeded",
+      mentionedMemberIds: [],
+    });
+  });
+
+  // Excluded: interrupted / cancelled / [[NO_REPLY]] / empty completed must NOT post system notices
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} cancel me`);
+  const alphaCancelTurn = await started(alpha!.threadId, alphaTurn1);
+  writeRequest(fixture.desktopInput, {
+    id: 901,
+    method: "turn/interrupt",
+    params: { threadId: alpha!.threadId, turnId: alphaCancelTurn },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 901));
+  fixture.adapter.sessions[0]!.completeCancellation("Cancelled by user");
+  await fixture.collector.waitFor((message) =>
+    turnEvent(message, "turn/completed", alphaCancelTurn),
+  );
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("Codex", codex!.memberId)} interrupt me`);
+  await nativeReply("turn/start", {
+    turn: { id: "codex-interrupted-1", status: "inProgress", items: [] },
+  });
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: codex!.threadId,
+      turn: { id: "codex-interrupted-1", status: "interrupted" },
+    },
+  });
+
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} silent ok`);
+  const alphaSilentTurn = await started(alpha!.threadId, alphaCancelTurn);
+  fixture.adapter.sessions[0]!.appendText(GROUP_NO_REPLY_MARKER);
+  fixture.adapter.sessions[0]!.succeedTurn();
+  await fixture.collector.waitFor((message) =>
+    turnEvent(message, "turn/completed", alphaSilentTurn),
+  );
+
+  // Flush room lock to confirm no deferred system notices were emitted.
+  const finalMsgs = await read(room.roomId);
+  expect(finalMsgs.filter((m) => m.senderType === "system")).toHaveLength(4);
+  expect(beta!).toBeDefined();
+});
+
+it("suppresses failure notices for non-failure states and cleans ANSI/multiline/long errors", async () => {
+  const { fixture } = await setup();
+
+  expect(sanitizeGroupFailureReason("\u001b[31mFatal:\u001b[0m line1\n\tline2   line3")).toBe(
+    "Fatal: line1 line2 line3",
+  );
+  const longReason = "x".repeat(300);
+  const sanitizedLong = sanitizeGroupFailureReason(longReason);
+  expect(sanitizedLong).toHaveLength(240);
+  expect(sanitizedLong.endsWith("…")).toBe(true);
+  expect(sanitizeGroupFailureReason("\u001b[31m   \n\t\u001b[0m")).toBe("");
+  expect(extractGroupTurnCompletion({ status: "failed", error: null })).toEqual({
+    status: "failed",
+  });
+  expect(
+    extractGroupTurnCompletion({
+      status: "failed",
+      error: { message: "Auth failed", additionalDetails: "token expired" },
+    }),
+  ).toEqual({ status: "failed", errorMessage: "Auth failed: token expired" });
+
+  let mode: "busy" | "superseded" | "ansi" | "empty" | "stop" | "removed" | "open" = "ansi";
+  let stopBeforeFail: (() => Promise<void>) | undefined;
+  let removeBeforeFail: (() => Promise<void>) | undefined;
+  let busyCount = 0;
+  let nextTurnSeq = 0;
+  const startedTurns: Array<{ threadId: string; turnId: string }> = [];
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => undefined,
+    getThread: async (threadId) => ({
+      threadId: hostThreadIdSchema.parse(threadId),
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: "/synthetic",
+    }),
+    createThread: async () => {
+      throw new Error("unused");
+    },
+    startTurn: async (threadId, _context, claimWake) => {
+      if (mode === "busy") {
+        claimWake();
+        busyCount += 1;
+        throw new DelegationControlError("THREAD_BUSY", "busy");
+      }
+      if (mode === "superseded") {
+        throw new GroupWakeSuperseded("superseded");
+      }
+      if (mode === "stop") {
+        claimWake();
+        await stopBeforeFail?.();
+        throw new Error("should be suppressed after stop");
+      }
+      if (mode === "removed") {
+        claimWake();
+        await removeBeforeFail?.();
+        throw new Error("should be suppressed after removal");
+      }
+      if (mode === "open") {
+        claimWake();
+        const turnId = `open-turn-${++nextTurnSeq}`;
+        startedTurns.push({ threadId, turnId });
+        return turnId;
+      }
+      claimWake();
+      if (mode === "ansi") {
+        throw new Error(`\u001b[31mBroken:\u001b[0m\n${"a".repeat(260)}`);
+      }
+      const blankError = new Error("\u001b[33m   \n  \u001b[0m");
+      throw blankError;
+    },
+    activeTurn: () => null,
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: "t-ansi", handle: "a", displayName: "MemberA" },
+        { kind: "existing", threadId: "t-rem", handle: "b", displayName: "MemberB" },
+        { kind: "existing", threadId: "t-rem2", handle: "c", displayName: "MemberC" },
+      ],
+    });
+    const [a, b, c] = room.members;
+    const mentionA = formatGroupMemberMentionLink("MemberA", a!.memberId);
+    const mentionB = formatGroupMemberMentionLink("MemberB", b!.memberId);
+    const mentionC = formatGroupMemberMentionLink("MemberC", c!.memberId);
+
+    // 1. ANSI + multiline + >240 char error sanitized & truncated once
+    mode = "ansi";
+    await host.post({ roomId: room.roomId, content: `${mentionA} fail ansi` });
+    await vi.waitFor(async () => {
+      const msgs = (await host.read({ roomId: room.roomId })).messages;
+      expect(msgs).toHaveLength(2);
+      expect(msgs[1]?.senderType).toBe("system");
+      expect(msgs[1]?.content).toBe(`MemberA failed to reply: Broken: ${"a".repeat(231)}…`);
+    });
+
+    // 2. Empty/whitespace/ANSI-only error uses clean fallback without trailing colon or "undefined"
+    mode = "empty";
+    await host.post({ roomId: room.roomId, content: `${mentionA} fail empty` });
+    await vi.waitFor(async () => {
+      const msgs = (await host.read({ roomId: room.roomId })).messages;
+      expect(msgs).toHaveLength(4);
+      expect(msgs[3]).toMatchObject({
+        senderType: "system",
+        content: "MemberA failed to reply.",
+        mentionedMemberIds: [],
+      });
+    });
+
+    // 3. THREAD_BUSY & GroupWakeSuperseded emit no failure notice
+    mode = "busy";
+    await host.post({ roomId: room.roomId, content: `${mentionA} busy` });
+    await vi.waitFor(() => expect(busyCount).toBe(1));
+    mode = "superseded";
+    host.threadIdle(a!.threadId);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
+    ).toHaveLength(2);
+
+    // 4. Cancelled and empty completed turns emit no failure notice
+    mode = "open";
+    await host.post({ roomId: room.roomId, content: `${mentionA} cancel turn` });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(1));
+    host.turnCompleted(a!.threadId, startedTurns[0]!.turnId, () => "should not publish", {
+      status: "cancelled",
+    });
+    await host.post({ roomId: room.roomId, content: `${mentionA} empty completed turn` });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(2));
+    host.turnCompleted(a!.threadId, startedTurns[1]!.turnId, () => "", { status: "completed" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
+    ).toHaveLength(2);
+
+    // 5. Failed completion after member removal emits no failure notice
+    await host.post({ roomId: room.roomId, content: `${mentionC} remove mid-turn` });
+    await vi.waitFor(() => expect(startedTurns).toHaveLength(3));
+    await host.removeMember({ roomId: room.roomId, memberId: c!.memberId });
+    host.turnCompleted(c!.threadId, startedTurns[2]!.turnId, () => undefined, {
+      status: "failed",
+      errorMessage: "late failure after removal",
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
+    ).toHaveLength(2);
+
+    // 6. Stop room while startTurn fails -> suppressed
+    mode = "stop";
+    stopBeforeFail = async () => {
+      await host.stop({ roomId: room.roomId });
+    };
+    await host.post({ roomId: room.roomId, content: `${mentionA} stop race` });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
+    ).toHaveLength(2);
+
+    // 7. Member removed while startTurn fails -> suppressed
+    mode = "removed";
+    removeBeforeFail = async () => {
+      await host.removeMember({ roomId: room.roomId, memberId: b!.memberId });
+    };
+    await host.post({ roomId: room.roomId, content: `${mentionB} removed race` });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.filter((m) => m.senderType === "system"),
+    ).toHaveLength(2);
+  } finally {
+    host.close();
+  }
+});
+
+it("suppresses failure notices when a single member turn fails after turn/interrupt", async () => {
+  const { fixture, create, post, read, started, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+
+  const creating = create([
+    { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+    {
+      kind: "existing",
+      threadId: "official-interrupt-fail-thread",
+      handle: "codex1",
+      displayName: "Codex",
+    },
+  ]);
+  await nativeReply("thread/read", {
+    thread: { id: "official-interrupt-fail-thread", preview: "existing", cwd: "/synthetic" },
+  });
+  const room = await creating;
+  const [alpha, codex] = room.members;
+
+  // 1. External Harness member interrupted via turn/interrupt, then adapter emits status: "failed"
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} stop external`,
+  );
+  const alphaTurn = await started(alpha!.threadId);
+  writeRequest(fixture.desktopInput, {
+    id: 910,
+    method: "turn/interrupt",
+    params: { threadId: alpha!.threadId, turnId: alphaTurn },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 910));
+  fixture.adapter.sessions[0]!.failTurn({
+    code: "nativeFailure",
+    message: "Process terminated by SIGTERM",
+    retryable: false,
+  });
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", alphaTurn));
+
+  // 2. Official Codex member interrupted via turn/interrupt, then official runtime emits status: "failed"
+  await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Codex", codex!.memberId)} stop official`,
+  );
+  await nativeReply("thread/resume", {
+    thread: { id: codex!.threadId, status: { type: "idle" } },
+  });
+  await nativeReply("turn/start", {
+    turn: { id: "codex-interrupt-fail-1", status: "inProgress", items: [] },
+  });
+  writeRequest(fixture.desktopInput, {
+    id: 911,
+    method: "turn/interrupt",
+    params: { threadId: codex!.threadId, turnId: "codex-interrupt-fail-1" },
+  });
+  await nativeReply("turn/interrupt", {});
+  await fixture.collector.waitFor((message) => requestId(message, 911));
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: codex!.threadId,
+      turn: {
+        id: "codex-interrupt-fail-1",
+        status: "failed",
+        error: { message: "Turn aborted" },
+      },
+    },
+  });
+
+  // Flush room lock & verify no system failure notices were appended.
+  await new Promise((r) => setTimeout(r, 30));
+  const messages = await read(room.roomId);
+  expect(messages).toHaveLength(2);
+  expect(messages.filter((m) => m.senderType === "system")).toHaveLength(0);
 });

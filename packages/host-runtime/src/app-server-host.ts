@@ -94,7 +94,7 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
-import { GroupRoomHost } from "./group-room-host.js";
+import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
 import {
@@ -1722,12 +1722,16 @@ export class AppServerHost {
       ? () => undefined
       : owner.onTurnCompleted((id, turn) => {
           if (typeof turn.id === "string")
-            this.#groups.turnCompleted(id, turn.id, () =>
-              readOfficialGroupFinal(
-                (method, params) => this.#requestOfficial(method, params),
-                id,
-                turn,
-              ),
+            this.#groups.turnCompleted(
+              id,
+              turn.id,
+              () =>
+                readOfficialGroupFinal(
+                  (method, params) => this.#requestOfficial(method, params),
+                  id,
+                  turn,
+                ),
+              extractGroupTurnCompletion(turn),
             );
         });
     this.#delegationApi = sharedDelegationRegistration(
@@ -1884,12 +1888,16 @@ export class AppServerHost {
       },
       onTurnCompleted: (thread, turn) => {
         if (typeof turn.id === "string")
-          this.#groups.turnCompleted(thread.id, turn.id, () =>
-            turn.status === "completed" &&
-            !thread.steeredTurnIds.has(hostTurnIdSchema.parse(turn.id)) &&
-            Array.isArray(turn.items)
-              ? groupFinalText(turn.items)
-              : undefined,
+          this.#groups.turnCompleted(
+            thread.id,
+            turn.id,
+            () =>
+              turn.status === "completed" &&
+              !thread.steeredTurnIds.has(hostTurnIdSchema.parse(turn.id)) &&
+              Array.isArray(turn.items)
+                ? groupFinalText(turn.items)
+                : undefined,
+            extractGroupTurnCompletion(turn),
           );
       },
     });
@@ -3464,6 +3472,16 @@ export class AppServerHost {
         this.#options.productTelemetry?.recordHarness("codex");
       }
       if (
+        request.method === "turn/interrupt" &&
+        isRecord(request.params) &&
+        typeof request.params.threadId === "string"
+      ) {
+        this.#groups.markTurnInterrupted(
+          request.params.threadId,
+          typeof request.params.turnId === "string" ? request.params.turnId : undefined,
+        );
+      }
+      if (
         request.method === "thread/delete" &&
         isRecord(request.params) &&
         typeof request.params.threadId === "string"
@@ -3741,6 +3759,12 @@ export class AppServerHost {
 
   async #requestClientNative(method: string, params: JsonObject): Promise<ConsoleHostReply> {
     try {
+      if (method === "turn/interrupt" && typeof params.threadId === "string") {
+        this.#groups.markTurnInterrupted(
+          params.threadId,
+          typeof params.turnId === "string" ? params.turnId : undefined,
+        );
+      }
       const rewritten = await this.#rewriteOfficialDelegationParams(method, params);
       const response = await this.#requestOfficial(method, rewritten ?? params, false);
       if (isRecord(response.error)) {
@@ -4679,6 +4703,7 @@ export class AppServerHost {
         return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
       }
     }
+    this.#groups.markTurnInterrupted(input.threadId, turnId);
     const response = await this.#requestOfficial("turn/interrupt", {
       threadId: input.threadId,
       turnId,
@@ -9880,6 +9905,7 @@ export class AppServerHost {
       return;
     }
     const turnId = thread.activeTurnId;
+    this.#groups.markTurnInterrupted(thread.id, turnId);
     const cancellationGate = turnProjectionGate();
     const gate: TurnProjectionGate = {
       promise: Promise.all([

@@ -14,7 +14,7 @@ export const RESTART_CONTINUATION_PROMPT =
   "The Host restarted while your previous turn was still running. First check the current workspace and context state, avoid repeating completed side-effectful operations, and continue completing the previous task.";
 
 export const GROUP_RESTART_CONTINUATION_NOTE =
-  "The Host restarted while you were executing your previous turn. First check the current workspace and context state, avoid repeating completed side-effectful operations, continue completing your previous turn's task, and report the result.";
+  "The Host restarted while you were executing your previous turn. Continue only your own previous interrupted turn's task from your conversation history: first check the current workspace and context state, avoid repeating completed side-effectful operations, ignore unrelated tasks directed at other teammates, and report the result.";
 
 export interface StandaloneFlightRecord {
   id: string;

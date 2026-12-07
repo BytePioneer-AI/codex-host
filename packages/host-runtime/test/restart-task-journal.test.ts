@@ -810,6 +810,10 @@ describe("GroupRoomHost restart recovery", () => {
     await waitUntil(() => startedTurns.length === 1);
     await journal.flush();
     expect(startedTurns[0]!.context).toContain(GROUP_RESTART_CONTINUATION_NOTE);
+    // Resuming the interrupted flight must NOT sweep in the later queued follow-up message.
+    expect(startedTurns[0]!.context).not.toContain("queued follow-up");
+    const roomDuringResume = await store.getGroupRoom(roomId);
+    expect(roomDuringResume?.members[0]?.lastDeliveredSeq).toBe(1);
     // The new group-flight written by #drain must NOT be deleted by #recoverGroupFlight.
     const activeFlight = journalStore.records.get(gfId);
     expect(activeFlight).toMatchObject({
@@ -817,8 +821,474 @@ describe("GroupRoomHost restart recovery", () => {
       turnId: "turn-recovered-1",
     });
 
-    groupHost.turnCompleted(threadId, "turn-recovered-1", () => "done");
+    // Completing the resumed flight then drains the queued follow-up as a separate turn.
+    groupHost.turnCompleted(threadId, "turn-recovered-1", () => "first task done");
+    await waitUntil(() => startedTurns.length === 2);
+    expect(startedTurns[1]!.context).toContain("queued follow-up");
+    expect(startedTurns[1]!.context).not.toContain(GROUP_RESTART_CONTINUATION_NOTE);
+
+    groupHost.turnCompleted(threadId, "turn-recovered-2", () => "follow-up done");
     await waitUntil(() => journalStore.records.size === 0);
+  });
+
+  it("isolates parallel restarting members so later messages for another member are not sent to everyone", async () => {
+    const store = createInMemoryGroupStore();
+    const roomId = "room-isolation";
+    await store.saveGroupRoom({
+      roomId,
+      title: "Parallel Isolation Room",
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 3,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 3,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      members: [
+        {
+          memberId: "m-a",
+          handle: "alice",
+          displayName: "Alice",
+          harnessId: "pi",
+          threadId: "th-a",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 1,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m-b",
+          handle: "bob",
+          displayName: "Bob",
+          harnessId: "pi",
+          threadId: "th-b",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 2,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m-c",
+          handle: "carol",
+          displayName: "Carol",
+          harnessId: "pi",
+          threadId: "th-c",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 3,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+      ],
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 1,
+      messageId: "msg-1",
+      senderType: "user",
+      content: "@Alice build frontend login form",
+      mentionedMemberIds: ["m-a"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:00.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 2,
+      messageId: "msg-2",
+      senderType: "user",
+      content: "@Bob build backend billing API",
+      mentionedMemberIds: ["m-b"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:01.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 3,
+      messageId: "msg-3",
+      senderType: "user",
+      content: "@Carol write database migration script",
+      mentionedMemberIds: ["m-c"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:02.000Z",
+    });
+
+    const journalStore = memoryJournalStore();
+    const nowMs = Date.now();
+    await journalStore.save({
+      id: groupFlightRecordId(roomId, "m-a"),
+      kind: "group-flight",
+      roomId,
+      memberId: "m-a",
+      threadId: "th-a",
+      harnessId: "pi",
+      turnId: "turn-a",
+      previousDeliveredSeq: 0,
+      wake: { roomId, memberId: "m-a", epoch: 1, hop: 0, relayGeneration: 0, triggerSeq: 1 },
+      startedAtMs: nowMs - 3_000,
+      resumeAttemptCount: 0,
+    });
+    await journalStore.save({
+      id: groupFlightRecordId(roomId, "m-b"),
+      kind: "group-flight",
+      roomId,
+      memberId: "m-b",
+      threadId: "th-b",
+      harnessId: "pi",
+      turnId: "turn-b",
+      previousDeliveredSeq: 0,
+      wake: { roomId, memberId: "m-b", epoch: 2, hop: 0, relayGeneration: 0, triggerSeq: 2 },
+      startedAtMs: nowMs - 2_000,
+      resumeAttemptCount: 0,
+    });
+    await journalStore.save({
+      id: groupFlightRecordId(roomId, "m-c"),
+      kind: "group-flight",
+      roomId,
+      memberId: "m-c",
+      threadId: "th-c",
+      harnessId: "pi",
+      turnId: "turn-c",
+      previousDeliveredSeq: 0,
+      wake: { roomId, memberId: "m-c", epoch: 3, hop: 0, relayGeneration: 0, triggerSeq: 3 },
+      startedAtMs: nowMs - 1_000,
+      resumeAttemptCount: 0,
+    });
+
+    const journal = new RestartTaskJournal({ store: journalStore });
+    const startedByThread = new Map<string, string>();
+    const groupHost = new GroupRoomHost({
+      store,
+      getRole: async () => null,
+      getThread: async () => null,
+      createThread: async () => {
+        throw new Error("unused");
+      },
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        startedByThread.set(threadId, context);
+        return `resumed-${threadId}`;
+      },
+      activeTurn: () => null,
+      restartJournal: journal,
+      inspectTurnOutcome: async () => ({ status: "interrupted" }),
+      changed: () => undefined,
+      diagnose: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+    });
+    cleanups.push(() => groupHost.close());
+
+    const adopted = await journal.adopt();
+    await groupHost.recoverRestartedTasks(adopted);
+    await waitUntil(() => startedByThread.size === 3);
+
+    const aliceCtx = startedByThread.get("th-a")!;
+    const bobCtx = startedByThread.get("th-b")!;
+    const carolCtx = startedByThread.get("th-c")!;
+
+    for (const ctx of [aliceCtx, bobCtx, carolCtx]) {
+      expect(ctx).toContain(GROUP_RESTART_CONTINUATION_NOTE);
+      expect(ctx).toContain("<messages>\n</messages>");
+    }
+    expect(aliceCtx).not.toContain("backend billing API");
+    expect(aliceCtx).not.toContain("database migration script");
+    expect(bobCtx).not.toContain("database migration script");
+
+    // Verify lastDeliveredSeq was NOT fast-forwarded past each member's own delivered seq.
+    const savedRoom = await store.getGroupRoom(roomId);
+    expect(savedRoom?.members.find((m) => m.memberId === "m-a")?.lastDeliveredSeq).toBe(1);
+    expect(savedRoom?.members.find((m) => m.memberId === "m-b")?.lastDeliveredSeq).toBe(2);
+    expect(savedRoom?.members.find((m) => m.memberId === "m-c")?.lastDeliveredSeq).toBe(3);
+  });
+
+  it("caps restart delivery at triggerSeq when Host crashed before lastDeliveredSeq was saved", async () => {
+    const store = createInMemoryGroupStore();
+    const roomId = "room-pre-save-crash";
+    await store.saveGroupRoom({
+      roomId,
+      title: "Pre-Save Crash Room",
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 3,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 2,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      members: [
+        {
+          memberId: "m-a",
+          handle: "alice",
+          displayName: "Alice",
+          harnessId: "pi",
+          threadId: "th-a",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m-c",
+          handle: "carol",
+          displayName: "Carol",
+          harnessId: "pi",
+          threadId: "th-c",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 3,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+      ],
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 1,
+      messageId: "msg-1",
+      senderType: "user",
+      content: "shared kick-off context",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:00.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 2,
+      messageId: "msg-2",
+      senderType: "user",
+      content: "@Alice build frontend login form",
+      mentionedMemberIds: ["m-a"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:01.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 3,
+      messageId: "msg-3",
+      senderType: "user",
+      content: "@Carol write database migration script",
+      mentionedMemberIds: ["m-c"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:02.000Z",
+    });
+
+    const journalStore = memoryJournalStore();
+    await journalStore.save({
+      id: groupFlightRecordId(roomId, "m-a"),
+      kind: "group-flight",
+      roomId,
+      memberId: "m-a",
+      threadId: "th-a",
+      harnessId: "pi",
+      turnId: "turn-a",
+      previousDeliveredSeq: 0,
+      wake: { roomId, memberId: "m-a", epoch: 1, hop: 0, relayGeneration: 0, triggerSeq: 2 },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+    });
+
+    const journal = new RestartTaskJournal({ store: journalStore });
+    const startedContexts: string[] = [];
+    const groupHost = new GroupRoomHost({
+      store,
+      getRole: async () => null,
+      getThread: async () => null,
+      createThread: async () => {
+        throw new Error("unused");
+      },
+      startTurn: async (_threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        startedContexts.push(context);
+        return "resumed-a";
+      },
+      activeTurn: () => null,
+      restartJournal: journal,
+      inspectTurnOutcome: async () => ({ status: "interrupted" }),
+      changed: () => undefined,
+      diagnose: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+    });
+    cleanups.push(() => groupHost.close());
+
+    const adopted = await journal.adopt();
+    await groupHost.recoverRestartedTasks(adopted);
+    await waitUntil(() => startedContexts.length === 1);
+
+    expect(startedContexts[0]).toContain(GROUP_RESTART_CONTINUATION_NOTE);
+    expect(startedContexts[0]).toContain("build frontend login form");
+    expect(startedContexts[0]).not.toContain("database migration script");
+
+    const savedRoom = await store.getGroupRoom(roomId);
+    expect(savedRoom?.members.find((m) => m.memberId === "m-a")?.lastDeliveredSeq).toBe(2);
+  });
+
+  it("caps coalesced restart + pending wake at pending triggerSeq without leaking later messages", async () => {
+    const store = createInMemoryGroupStore();
+    const roomId = "room-coalesce-isolation";
+    await store.saveGroupRoom({
+      roomId,
+      title: "Coalesce Isolation Room",
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 4,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 3,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      members: [
+        {
+          memberId: "m-a",
+          handle: "alice",
+          displayName: "Alice",
+          harnessId: "pi",
+          threadId: "th-a",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 1,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m-c",
+          handle: "carol",
+          displayName: "Carol",
+          harnessId: "pi",
+          threadId: "th-c",
+          status: "active",
+          showInSidebar: true,
+          lastDeliveredSeq: 4,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+      ],
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 1,
+      messageId: "msg-1",
+      senderType: "user",
+      content: "@Alice original task",
+      mentionedMemberIds: ["m-a"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:00.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 2,
+      messageId: "msg-2",
+      senderType: "user",
+      content: "@Carol intermediate task",
+      mentionedMemberIds: ["m-c"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:01.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 3,
+      messageId: "msg-3",
+      senderType: "user",
+      content: "@Alice genuine pending follow-up",
+      mentionedMemberIds: ["m-a"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:02.000Z",
+    });
+    await store.appendGroupMessage({
+      roomId,
+      seq: 4,
+      messageId: "msg-4",
+      senderType: "user",
+      content: "@Carol latest unrelated task",
+      mentionedMemberIds: ["m-c"],
+      hopCount: 0,
+      createdAt: "2026-08-01T00:00:03.000Z",
+    });
+
+    const journalStore = memoryJournalStore();
+    await journalStore.save({
+      id: groupFlightRecordId(roomId, "m-a"),
+      kind: "group-flight",
+      roomId,
+      memberId: "m-a",
+      threadId: "th-a",
+      harnessId: "pi",
+      turnId: "turn-a",
+      previousDeliveredSeq: 0,
+      // Intentionally omit triggerSeq to also verify #keepWake preserves pending triggerSeq on merge.
+      wake: { roomId, memberId: "m-a", epoch: 1, hop: 0, relayGeneration: 0 },
+      startedAtMs: Date.now() - 2_000,
+      resumeAttemptCount: 0,
+    });
+    await journalStore.save({
+      id: groupPendingRecordId(roomId, "m-a"),
+      kind: "group-pending",
+      roomId,
+      memberId: "m-a",
+      wake: { roomId, memberId: "m-a", epoch: 1, hop: 1, relayGeneration: 0, triggerSeq: 3 },
+      enqueuedAtMs: Date.now() - 1_000,
+    });
+
+    const journal = new RestartTaskJournal({ store: journalStore });
+    const firstStartGate = Promise.withResolvers<void>();
+    let startCalls = 0;
+    const claimedContexts: string[] = [];
+    const groupHost = new GroupRoomHost({
+      store,
+      getRole: async () => null,
+      getThread: async () => null,
+      createThread: async () => {
+        throw new Error("unused");
+      },
+      startTurn: async (_threadId, context, claimWake) => {
+        startCalls += 1;
+        if (startCalls === 1) {
+          // Delay first claim so group-pending coalesces into the pending resumedWake.
+          await firstStartGate.promise;
+        }
+        if (!claimWake()) return null;
+        claimedContexts.push(context);
+        return `turn-${claimedContexts.length}`;
+      },
+      activeTurn: () => null,
+      restartJournal: journal,
+      inspectTurnOutcome: async () => ({ status: "interrupted" }),
+      changed: () => undefined,
+      diagnose: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+    });
+    cleanups.push(() => groupHost.close());
+
+    const adopted = await journal.adopt();
+    const recovery = groupHost.recoverRestartedTasks(adopted);
+    await waitUntil(() => startCalls === 1);
+    await recovery;
+    firstStartGate.resolve();
+
+    await waitUntil(() => claimedContexts.length === 1);
+    expect(claimedContexts[0]).toContain(GROUP_RESTART_CONTINUATION_NOTE);
+    expect(claimedContexts[0]).toContain("genuine pending follow-up");
+    expect(claimedContexts[0]).not.toContain("latest unrelated task");
+
+    const savedRoom = await store.getGroupRoom(roomId);
+    expect(savedRoom?.members.find((m) => m.memberId === "m-a")?.lastDeliveredSeq).toBe(3);
   });
 });
 

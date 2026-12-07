@@ -2377,8 +2377,10 @@ export class GroupRoomHost {
       storedWake = wake;
     } else {
       const winner = this.#preferWake(wake, old) ? wake : old;
+      const isRestartMerge =
+        old.restartResumeAttempt !== undefined || wake.restartResumeAttempt !== undefined;
       const mergedTriggerSeq =
-        winner.triggerSeq === undefined
+        !isRestartMerge && winner.triggerSeq === undefined
           ? undefined
           : old.triggerSeq === undefined
             ? wake.triggerSeq
@@ -2519,27 +2521,45 @@ export class GroupRoomHost {
         if (!this.#compactionIndexLoaded) {
           this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
         }
-        const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
-          fromSeq: member.lastDeliveredSeq + 1,
-        });
-        let latestSelfSeq = 0;
-        let latestUnreadOtherSeq = 0;
-        for (const msg of messages) {
-          if (msg.senderType === "system") continue;
-          if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
-            if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
-          } else if (msg.seq > latestUnreadOtherSeq) {
-            latestUnreadOtherSeq = msg.seq;
+        const isRestartResume = wake.restartResumeAttempt !== undefined;
+        let messages: GroupMessage[];
+        if (isRestartResume) {
+          if (wake.triggerSeq === undefined || member.lastDeliveredSeq >= wake.triggerSeq) {
+            messages = [];
+          } else {
+            const read = await this.options.store.readGroupMessages(wake.roomId, {
+              fromSeq: member.lastDeliveredSeq + 1,
+              toSeq: wake.triggerSeq,
+            });
+            messages = read.messages.filter((msg) => msg.seq <= wake.triggerSeq!);
           }
+        } else {
+          const read = await this.options.store.readGroupMessages(wake.roomId, {
+            fromSeq: member.lastDeliveredSeq + 1,
+          });
+          messages = read.messages;
         }
-        const supersededBySelfSeq =
-          wake.hop > 0 &&
-          wake.triggerSeq !== undefined &&
-          latestSelfSeq > 0 &&
-          latestUnreadOtherSeq > 0 &&
-          latestUnreadOtherSeq < latestSelfSeq
-            ? latestSelfSeq
-            : undefined;
+        let supersededBySelfSeq: number | undefined;
+        if (!isRestartResume) {
+          let latestSelfSeq = 0;
+          let latestUnreadOtherSeq = 0;
+          for (const msg of messages) {
+            if (msg.senderType === "system") continue;
+            if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
+              if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
+            } else if (msg.seq > latestUnreadOtherSeq) {
+              latestUnreadOtherSeq = msg.seq;
+            }
+          }
+          supersededBySelfSeq =
+            wake.hop > 0 &&
+            wake.triggerSeq !== undefined &&
+            latestSelfSeq > 0 &&
+            latestUnreadOtherSeq > 0 &&
+            latestUnreadOtherSeq < latestSelfSeq
+              ? latestSelfSeq
+              : undefined;
+        }
         let activeRoom = room;
         let activeMember = member;
         let memoryContent: string | undefined;
@@ -2593,6 +2613,11 @@ export class GroupRoomHost {
           return null;
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
+        const deliveredSeq = isRestartResume
+          ? wake.triggerSeq === undefined || activeMember.lastDeliveredSeq >= wake.triggerSeq
+            ? activeMember.lastDeliveredSeq
+            : Math.min(activeRoom.lastSeq, wake.triggerSeq)
+          : activeRoom.lastSeq;
         return {
           room: activeRoom,
           member: activeMember,
@@ -2601,6 +2626,7 @@ export class GroupRoomHost {
           bindingGeneration,
           compactedToken,
           memoryDelivered,
+          deliveredSeq,
         };
       });
       if (!prepared) {
@@ -2715,7 +2741,7 @@ export class GroupRoomHost {
               m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
-          member.lastDeliveredSeq = prepared.room.lastSeq;
+          member.lastDeliveredSeq = Math.max(member.lastDeliveredSeq, prepared.deliveredSeq);
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;

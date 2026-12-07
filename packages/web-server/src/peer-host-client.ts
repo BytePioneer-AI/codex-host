@@ -77,6 +77,26 @@ function isRawBodyInit(body: BodyInit | object): body is BodyInit {
   );
 }
 
+const GROUP_WAIT_TRANSPORT_GRACE_MS = 15_000;
+
+function groupWaitRpcTimeoutMs(method: string, params: unknown): number | undefined {
+  if (method !== c.GROUPS_WAIT_METHOD && method !== c.GROUPS_DISPATCH_METHOD) {
+    return undefined;
+  }
+  const obj =
+    params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+  if (method === c.GROUPS_DISPATCH_METHOD && obj?.wait !== true) {
+    return undefined;
+  }
+  const rawTimeout =
+    typeof obj?.timeoutMs === "number" && Number.isFinite(obj.timeoutMs)
+      ? obj.timeoutMs
+      : c.GROUP_WAIT_DEFAULT_TIMEOUT_MS;
+  return (
+    Math.min(c.GROUP_WAIT_MAX_TIMEOUT_MS, Math.max(1, rawTimeout)) + GROUP_WAIT_TRANSPORT_GRACE_MS
+  );
+}
+
 function peerChRpcTimeoutMs(
   path: PeerFetchPath | PeerRoleAvatarPath,
   body: BodyInit | object | undefined,
@@ -89,7 +109,9 @@ function peerChRpcTimeoutMs(
   if (method === c.GROUPS_LIST_METHOD) return REMOTE_GROUPS_LIST_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
-    c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)
+    groupWaitRpcTimeoutMs(method, params) ??
+    c.harnessInstallationRequestTimeoutMs(method, params) ??
+    c.hostExtensionRequestTimeoutMs(method)
   );
 }
 

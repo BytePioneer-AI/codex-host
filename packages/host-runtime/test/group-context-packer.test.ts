@@ -625,3 +625,75 @@ it("explains in context guidance when the current group leader is muted without 
     "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.</leader_mode>",
   );
 });
+
+it("isolates workbench context with Lead-Worker rules, zero-broadcast filtering, <current_task>, worktree branch, and single-dispatch onlySeq", () => {
+  const lead = groupMember("lead", {
+    displayName: "Codex Lead",
+    lastRosterVersion: 0,
+    worktree: { path: "/tmp/wt-lead", branch: "feat/lead" },
+  });
+  const alice = groupMember("alice", {
+    displayName: "Alice",
+    lastRosterVersion: 0,
+    currentTask: "Implement auth API",
+    worktree: { path: "/tmp/wt-alice", branch: "feat/auth" },
+  });
+  const bob = groupMember("bob", {
+    displayName: "Bob",
+    lastRosterVersion: 0,
+    worktree: { path: "/tmp/wt-bob", branch: "feat/ui" },
+  });
+  const room = groupRoom([lead, alice, bob], {
+    mode: "workbench",
+    leaderMemberId: lead.memberId,
+  });
+  const messages = [
+    groupMessage(room.roomId, 1, "Unrelated chatter for Bob", {
+      targetMemberIds: [bob.memberId],
+      mentionedMemberIds: [bob.memberId],
+    }),
+    groupMessage(room.roomId, 2, "Implement PKCE callback", {
+      channel: "internal",
+      kind: "dispatch",
+      dispatchId: "D-2",
+      targetMemberIds: [alice.memberId],
+      mentionedMemberIds: [alice.memberId],
+    }),
+    groupMessage(room.roomId, 3, "Queued next task for Alice", {
+      channel: "internal",
+      kind: "dispatch",
+      dispatchId: "D-3",
+      targetMemberIds: [alice.memberId],
+      mentionedMemberIds: [alice.memberId],
+    }),
+  ];
+
+  // Lead gets Lead-Worker delegation rules forbidding public @mentions.
+  const leadPacked = packGroupContextWithImages(room, lead, [
+    groupMessage(room.roomId, 1, "Ask Alice to implement auth", {
+      targetMemberIds: [lead.memberId],
+      mentionedMemberIds: [lead.memberId],
+    }),
+  ]);
+  expect(leadPacked.context).toContain('mode="workbench"');
+  expect(leadPacked.context).toContain("Lead-Worker mode");
+  expect(leadPacked.context).toContain("NEVER delegate tasks by writing @mentions");
+  expect(leadPacked.context).toContain("group wait");
+  expect(leadPacked.context).not.toContain("<goal");
+
+  // Worker with onlySeq receives strictly that single dispatch and never sees queued D-3 or Bob's task.
+  const workerPacked = packGroupContextWithImages(room, alice, messages, {
+    onlySeq: 2,
+    dispatchId: "D-2",
+  });
+  expect(workerPacked.unreadMessageCount).toBe(1);
+  expect(workerPacked.context).toContain("Worker mode");
+  expect(workerPacked.context).toContain(
+    '<current_task dispatch_id="D-2">Implement auth API</current_task>',
+  );
+  expect(workerPacked.context).toContain('kind="dispatch" dispatch_id="D-2"');
+  expect(workerPacked.context).toContain('branch="feat/auth"');
+  expect(workerPacked.context).toContain("Implement PKCE callback");
+  expect(workerPacked.context).not.toContain("Queued next task for Alice");
+  expect(workerPacked.context).not.toContain("Unrelated chatter for Bob");
+});

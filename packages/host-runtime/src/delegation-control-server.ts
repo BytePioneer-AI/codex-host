@@ -24,12 +24,17 @@ import { verifyDelegationBearerToken } from "./bearer-token.js";
 import type { HostInventory } from "./host-inventory.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import {
+  GROUP_CLI_DISPATCH,
+  GROUP_CLI_EXPLAIN,
   GROUP_CLI_LIST,
   GROUP_CLI_MEMBER_REBIND,
+  GROUP_CLI_MEMBER_RESET,
   GROUP_CLI_MEMORY_READ,
   GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
   GROUP_CLI_READ,
+  GROUP_CLI_STATUS,
+  GROUP_CLI_WAIT,
   routeGroupCliRequest,
 } from "./group-cli.js";
 import { readThreadResultFile } from "./thread-result-file.js";
@@ -269,7 +274,12 @@ export async function routeDelegationRequest(
     case GROUP_CLI_LIST:
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
+    case GROUP_CLI_DISPATCH:
+    case GROUP_CLI_STATUS:
+    case GROUP_CLI_WAIT:
+    case GROUP_CLI_EXPLAIN:
     case GROUP_CLI_MEMBER_REBIND:
+    case GROUP_CLI_MEMBER_RESET:
     case GROUP_CLI_MEMORY_READ:
     case GROUP_CLI_MEMORY_UPDATE:
       return routeGroupCliRequest(handlers.api.groups, route, body, callerAuth);

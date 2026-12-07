@@ -3,7 +3,7 @@
  * sessions with a compact header bar for one-click "Mark all read".
  */
 import clsx from "clsx";
-import type { ComponentProps } from "react";
+import { Fragment, type ComponentProps } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionOpenOptions, WorkspaceBrowserProps } from "../contract/slots.ts";
@@ -49,6 +49,7 @@ export interface ActivityViewListProps
     PropsRenderSlots<
       | "sidebar.workspaces.session.menu.item"
       | "sidebar.workspaces.session.row.action"
+      | "sidebar.workspaces.groups.row"
       | "sidebar.session.row.identity"
       | "sidebar.session.row.titlePrefix"
       | "sidebar.session.row.leading"
@@ -62,7 +63,7 @@ export interface ActivityViewListProps
   singleRemoteHostScoped?: boolean;
   onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
   onSessionRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
-  onMarkAllRead: (sessionIds: readonly SessionId[]) => void;
+  onMarkAllRead: (sessionIds: readonly SessionId[], groupRoomIds: readonly string[]) => void;
   onExit: () => void;
   t: WorkspaceBrowserProps["t"];
 }
@@ -83,10 +84,16 @@ export function ActivityViewList({
   t,
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
-  const { rows, unreadSessionIds, unreadCount } = projection;
+  const { items, unreadSessionIds, unreadGroupRoomIds, unreadCount } = projection;
   const now = useRelativeTimeNow();
   const rowKeys =
-    rows.length === 0 ? ["empty:activity"] : threadView.rowKeys(rows, (id) => `session:${id}`);
+    items.length === 0
+      ? ["empty:activity"]
+      : items.flatMap((entry) =>
+          entry.kind === "group"
+            ? [`activity-group:${entry.room.roomId}`]
+            : threadView.rowKeys([entry.node], (id) => `session:${id}`),
+        );
 
   return (
     <div className={clsx(browserCss.treeBody, browserCss.wide)}>
@@ -109,7 +116,7 @@ export function ActivityViewList({
           className={css.markAllReadButton}
           disabled={unreadCount === 0}
           onClick={() => {
-            onMarkAllRead(unreadSessionIds);
+            onMarkAllRead(unreadSessionIds, unreadGroupRoomIds);
           }}
         >
           {t("activityView.markAllRead")}
@@ -124,7 +131,7 @@ export function ActivityViewList({
         scrollRef={scrollRef}
         onScroll={onScroll}
       >
-        {rows.length === 0 ? (
+        {items.length === 0 ? (
           <div className={css.emptyState} data-row-key="empty:activity">
             <ActivityFilterIcon size={22} className={css.emptyIcon} />
             <div className={css.emptyTitle}>{t("activityView.empty")}</div>
@@ -133,21 +140,36 @@ export function ActivityViewList({
             </button>
           </div>
         ) : (
-          <ThreadTreeRows roots={rows}>
-            {(node) => (
-              <SessionNodeItem
-                key={node.id}
-                node={node}
-                showHost={!singleRemoteHostScoped}
-                currentId={currentId}
-                now={now}
-                onOpen={onOpen}
-                onRenameRequest={onSessionRenameRequest}
-                renderSlot={renderSlot}
-                t={t}
-              />
-            )}
-          </ThreadTreeRows>
+          items.map((entry) =>
+            entry.kind === "group" ? (
+              <Fragment key={`activity-group:${entry.room.roomId}`}>
+                <div>
+                  {renderSlot("sidebar.workspaces.groups.row", {
+                    roomId: entry.room.roomId,
+                    rowKey: `activity-group:${entry.room.roomId}`,
+                    placement: "recent",
+                    showHost: !singleRemoteHostScoped,
+                  })}
+                </div>
+              </Fragment>
+            ) : (
+              <ThreadTreeRows key={`activity-session:${entry.node.id}`} roots={[entry.node]}>
+                {(node) => (
+                  <SessionNodeItem
+                    key={node.id}
+                    node={node}
+                    showHost={!singleRemoteHostScoped}
+                    currentId={currentId}
+                    now={now}
+                    onOpen={onOpen}
+                    onRenameRequest={onSessionRenameRequest}
+                    renderSlot={renderSlot}
+                    t={t}
+                  />
+                )}
+              </ThreadTreeRows>
+            ),
+          )
         )}
       </AnimatedRows>
       <span className={browserCss.fade} />

@@ -22,6 +22,7 @@ import {
   PortalContainerProvider,
   SegmentedTabs,
   Switch,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { parseGroupMaxAgentHopsInput } from "./derive.ts";
@@ -447,7 +448,27 @@ export function GroupSettingsPopover({
 
                 {leaderModeSupported && members.length > 0 && (
                   <div className={css.field}>
-                    <span className={css.label}>{t("settings.leaderMode")}</span>
+                    <div className={css.labelInline}>
+                      <span className={css.label}>{t("settings.leaderMode")}</span>
+                      {effectiveLeaderMember?.status === "muted" && (
+                        <Tooltip
+                          label={t("settings.leaderMode.mutedCaution")}
+                          side="bottom"
+                          maxWidth={264}
+                          portal
+                          openOnClick
+                        >
+                          <button
+                            type="button"
+                            className={css.cautionTrigger}
+                            aria-label={t("settings.leaderMode.mutedCaution")}
+                            data-group-leader-muted-note=""
+                          >
+                            <IconWarningOutlineRegular size={12} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </div>
                     <SelectField<string>
                       size="sm"
                       portal
@@ -482,12 +503,6 @@ export function GroupSettingsPopover({
                           : "settings.leaderMode.offHint",
                       )}
                     </div>
-                    {effectiveLeaderMember?.status === "muted" && (
-                      <div className={css.cautionNote} role="note" data-group-leader-muted-note="">
-                        <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                        <span>{t("settings.leaderMode.mutedCaution")}</span>
-                      </div>
-                    )}
                     {leaderError !== null && (
                       <div className={css.errorText} role="alert" data-group-leader-error="">
                         {leaderError}
@@ -498,7 +513,27 @@ export function GroupSettingsPopover({
 
                 <div className={css.switchRow}>
                   <div className={css.switchCopy}>
-                    <span className={css.label}>{allowMentionsLabel}</span>
+                    <div className={css.labelInline}>
+                      <span className={css.label}>{allowMentionsLabel}</span>
+                      {leaderModeActive && !room.allowAgentMentions && (
+                        <Tooltip
+                          label={t("settings.allowAgentMentions.leaderOffCaution")}
+                          side="bottom"
+                          maxWidth={264}
+                          portal
+                          openOnClick
+                        >
+                          <button
+                            type="button"
+                            className={css.cautionTrigger}
+                            aria-label={t("settings.allowAgentMentions.leaderOffCaution")}
+                            data-group-leader-relay-off-note=""
+                          >
+                            <IconWarningOutlineRegular size={12} />
+                          </button>
+                        </Tooltip>
+                      )}
+                    </div>
                     <div className={css.hint}>{allowMentionsDesc}</div>
                   </div>
                   <Switch
@@ -511,13 +546,6 @@ export function GroupSettingsPopover({
                     }}
                   />
                 </div>
-
-                {leaderModeActive && !room.allowAgentMentions && (
-                  <div className={css.cautionNote} role="note" data-group-leader-relay-off-note="">
-                    <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                    <span>{t("settings.allowAgentMentions.leaderOffCaution")}</span>
-                  </div>
-                )}
 
                 <div className={css.disclosureBox}>
                   <button
@@ -600,9 +628,28 @@ export function GroupSettingsPopover({
                         <div className={css.field}>
                           <div className={css.numberRow}>
                             <div className={css.switchCopy}>
-                              <label className={css.label} htmlFor={hopsInputId}>
-                                {t("settings.maxAgentHops")}
-                              </label>
+                              <div className={css.labelInline}>
+                                <label className={css.label} htmlFor={hopsInputId}>
+                                  {t("settings.maxAgentHops")}
+                                </label>
+                                {effectiveMaxAgentHops === 0 && (
+                                  <Tooltip
+                                    label={t("settings.maxAgentHops.unlimitedCaution")}
+                                    side="bottom"
+                                    maxWidth={264}
+                                    portal
+                                    openOnClick
+                                  >
+                                    <button
+                                      type="button"
+                                      className={css.cautionTrigger}
+                                      aria-label={t("settings.maxAgentHops.unlimitedCaution")}
+                                    >
+                                      <IconWarningOutlineRegular size={12} />
+                                    </button>
+                                  </Tooltip>
+                                )}
+                              </div>
                               <div className={css.hint} id={hopsHintId}>
                                 {t("settings.maxAgentHops.hint")}
                               </div>
@@ -636,12 +683,6 @@ export function GroupSettingsPopover({
                           {hopsError !== null && (
                             <div className={css.errorText} role="alert">
                               {hopsError}
-                            </div>
-                          )}
-                          {effectiveMaxAgentHops === 0 && (
-                            <div className={css.cautionNote} role="note">
-                              <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                              <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
                             </div>
                           )}
                         </div>

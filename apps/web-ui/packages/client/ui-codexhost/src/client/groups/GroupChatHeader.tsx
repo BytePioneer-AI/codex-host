@@ -12,6 +12,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  resolveGroupRoomMode,
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
@@ -39,6 +40,7 @@ import {
   canAccessGroupSharedMemory,
   canConfigureGroupLeaderMode,
   canToggleMemberSidebarVisibility,
+  canUseGroupWorkbenchMode,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   visibleRoomMembers,
@@ -72,7 +74,36 @@ export interface GroupChatHeaderProps {
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly sharedMemoryActive?: boolean | undefined;
   readonly onOpenSharedMemory?: (() => void) | undefined;
+  readonly focusedMemberId?: string | null | undefined;
+  readonly onFocusMemberChange?: ((memberId: string | null) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function ResetContextIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M13 8a5 5 0 1 1-1.46-3.54M13 3.25v2.75h-2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function FilterEyeIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 3.75h11l-4.25 4.8v3.45l-2.5 1.25V8.55L2.5 3.75Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function HandoffSwapIcon(): ReactNode {
@@ -106,6 +137,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   onOpenWorkspaceFiles,
   sharedMemoryActive = false,
   onOpenSharedMemory,
+  focusedMemberId = null,
+  onFocusMemberChange,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -120,6 +153,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [resettingMember, setResettingMember] = useState<GroupMember | null>(null);
+  const [resettingBusy, setResettingBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
@@ -327,6 +363,49 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}
             </h1>
+            {resolveGroupRoomMode(room) === "workbench" && (
+              <span className={css.modeBadge} data-group-header-mode="workbench">
+                <svg width={11} height={11} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect
+                    x="2"
+                    y="2"
+                    width="5"
+                    height="5"
+                    rx="1.2"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                  />
+                  <rect
+                    x="9"
+                    y="2"
+                    width="5"
+                    height="5"
+                    rx="1.2"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                  />
+                  <rect
+                    x="2"
+                    y="9"
+                    width="5"
+                    height="5"
+                    rx="1.2"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                  />
+                  <rect
+                    x="9"
+                    y="9"
+                    width="5"
+                    height="5"
+                    rx="1.2"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                  />
+                </svg>
+                <span>{t("workbench.badge")}</span>
+              </span>
+            )}
             {room.remote !== undefined && (
               <span
                 className={css.remoteHostPill}
@@ -532,6 +611,21 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                       )
                 }`
               : "";
+          const isWorkbench = resolveGroupRoomMode(room) === "workbench";
+          const workbenchActionsSupported = canUseGroupWorkbenchMode(room);
+          const isFocused = focusedMemberId === member.memberId;
+          const tooltipParts = [
+            `${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+              name: member.displayName,
+            })} · ${statusLabel}${subsessionTooltipSuffix}`,
+            ...(member.currentTask ? [member.currentTask] : []),
+            ...(member.worktree?.branch
+              ? [t("workbench.seatWorktree", { branch: member.worktree.branch })]
+              : []),
+            ...(member.contextResetCount
+              ? [t("workbench.seatResetCount", { count: String(member.contextResetCount) })]
+              : []),
+          ];
 
           return (
             <div
@@ -542,15 +636,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 css.memberPill,
                 runtime.status === "muted" && css.memberPillMuted,
                 runtime.status === "needs-you" && css.memberPillNeedsYou,
+                isFocused && css.memberPillFocused,
               )}
               data-group-member-pill={member.memberId}
             >
-              <Tooltip
-                label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
-                  name: member.displayName,
-                })} · ${statusLabel}${subsessionTooltipSuffix}`}
-                side="bottom"
-              >
+              <Tooltip label={tooltipParts.join(" · ")} side="bottom">
                 <button
                   type="button"
                   className={css.memberPillJump}
@@ -619,6 +709,29 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 >
                   {t("member.openThread")}
                 </MenuItemButton>
+                {isWorkbench && onFocusMemberChange !== undefined && (
+                  <MenuItemButton
+                    icon={<FilterEyeIcon />}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      onFocusMemberChange(isFocused ? null : member.memberId);
+                    }}
+                  >
+                    {t(isFocused ? "workbench.filterSeatClear" : "workbench.filterSeat")}
+                  </MenuItemButton>
+                )}
+                {workbenchActionsSupported && (
+                  <MenuItemButton
+                    icon={<ResetContextIcon />}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      setResetError(null);
+                      setResettingMember(member);
+                    }}
+                  >
+                    {t("workbench.seatReset")}
+                  </MenuItemButton>
+                )}
                 {leaderModeSupported && (member.status === "active" || isLeader) && (
                   <MenuItemButton
                     onSelect={() => {
@@ -799,6 +912,74 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         )}
       </Modal>
 
+      <Modal
+        open={resettingMember !== null}
+        onClose={() => {
+          if (!resettingBusy) {
+            setResetError(null);
+            setResettingMember(null);
+          }
+        }}
+        title={t("workbench.seatReset")}
+        description={
+          resettingMember
+            ? t("workbench.seatResetConfirm", { name: resettingMember.displayName })
+            : undefined
+        }
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resettingBusy}
+              onClick={() => {
+                setResetError(null);
+                setResettingMember(null);
+              }}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="solid"
+              size="sm"
+              disabled={resettingBusy}
+              onClick={() => {
+                const target = resettingMember;
+                if (!target || resettingBusy) return;
+                setResettingBusy(true);
+                setResetError(null);
+                void groupStore
+                  .resetMember(room.roomId, target.memberId)
+                  .then(() => {
+                    setResettingMember(null);
+                    setJumpHint(
+                      translateRef.current("workbench.seatResetDone", { name: target.displayName }),
+                    );
+                  })
+                  .catch((err: unknown) => {
+                    const message = err instanceof Error ? err.message : String(err);
+                    setResetError(
+                      translateRef.current("workbench.seatResetFailed", {
+                        name: target.displayName,
+                        message,
+                      }),
+                    );
+                  })
+                  .finally(() => setResettingBusy(false));
+              }}
+            >
+              {resettingBusy ? t("workbench.seatResetting") : t("workbench.seatReset")}
+            </Button>
+          </>
+        }
+      >
+        {resetError !== null && (
+          <div className={css.modalError} role="alert">
+            {resetError}
+          </div>
+        )}
+      </Modal>
       {canHandoffMember && loadModelCatalog !== undefined && handoffMember !== null && (
         <GroupMemberHandoffModal
           key={`${room.roomId}:${handoffMember.memberId}`}

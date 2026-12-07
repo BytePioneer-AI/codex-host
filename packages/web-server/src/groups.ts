@@ -3,6 +3,8 @@ import {
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DISPATCH_METHOD,
+  GROUPS_EXPLAIN_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
@@ -12,17 +14,26 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_STATUS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_WAIT_METHOD,
+  GROUP_WAIT_DEFAULT_TIMEOUT_MS,
+  GROUP_WAIT_MAX_TIMEOUT_MS,
   groupsAddMemberParamsSchema,
   groupsAddMemberResultSchema,
   groupsCreateParamsSchema,
   groupsCreateResultSchema,
   groupsDeleteParamsSchema,
   groupsDeleteResultSchema,
+  groupsDispatchParamsSchema,
+  groupsDispatchResultSchema,
+  groupsExplainParamsSchema,
+  groupsExplainResultSchema,
   groupsGetParamsSchema,
   groupsGetResultSchema,
   groupsInspectCwdParamsSchema,
@@ -41,6 +52,10 @@ import {
   groupsRebindMemberResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
+  groupsResetMemberParamsSchema,
+  groupsResetMemberResultSchema,
+  groupsStatusParamsSchema,
+  groupsStatusResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
   groupsUpdateMemberConfigParamsSchema,
@@ -51,14 +66,18 @@ import {
   groupsUpdateMemoryResultSchema,
   groupsUpdateParamsSchema,
   groupsUpdateResultSchema,
+  groupsWaitParamsSchema,
+  groupsWaitResultSchema,
   harnessConfigurationStateSchema,
   harnessInspectionSchema,
   hostThreadIdSchema,
   threadInspectionSchema,
   type GroupMember,
   type GroupMemberConfigSnapshot,
+  type GroupMemberStatusSnapshot,
   type GroupMessage,
   type GroupRoom,
+  type GroupsWaitResult,
   type HarnessConfigurationState,
   type HarnessInspection,
 } from "@codexhost/shared-contracts";
@@ -71,6 +90,14 @@ import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 export { REMOTE_GROUPS_LIST_TIMEOUT_MS };
 
 const REMOTE_GROUP_PREFIX = "remote:";
+const GROUP_WAIT_TRANSPORT_GRACE_MS = 15_000;
+
+function groupWaitTransportTimeoutMs(timeoutMs?: number): number {
+  const effective = timeoutMs ?? GROUP_WAIT_DEFAULT_TIMEOUT_MS;
+  return (
+    Math.min(GROUP_WAIT_MAX_TIMEOUT_MS, Math.max(1, effective)) + GROUP_WAIT_TRANSPORT_GRACE_MS
+  );
+}
 
 export type GroupHostClient = Pick<ChHostClient, "request"> & {
   readonly realtime?: Pick<NonNullable<ChHostClient["realtime"]>, "subscribe"> | undefined;
@@ -88,6 +115,7 @@ export interface RemoteGroupPeer {
   readonly sharedMemory?: boolean | undefined;
   readonly leaderMode?: boolean | undefined;
   readonly sharedMemoryMaxBytes?: boolean | undefined;
+  readonly workbenchMode?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -148,7 +176,52 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
       ...(peer.leaderMode === true ? { leaderMode: true } : {}),
       ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
+      ...(peer.workbenchMode === true ? { workbenchMode: true } : {}),
     },
+  };
+}
+
+function projectRemoteMemberSnapshot(
+  hostId: string,
+  snapshot: GroupMemberStatusSnapshot,
+): GroupMemberStatusSnapshot {
+  return {
+    ...snapshot,
+    threadId: hostThreadIdSchema.parse(remoteSessionId(hostId, snapshot.threadId)),
+  };
+}
+
+function projectRemoteDispatchRecord(
+  hostId: string,
+  record: NonNullable<GroupsWaitResult["completedDispatches"]>[number],
+) {
+  return {
+    ...record,
+    ...(record.reply !== undefined ? { reply: projectRemoteMessage(hostId, record.reply) } : {}),
+  };
+}
+
+function projectRemoteWaitResult(
+  peer: RemoteGroupPeer,
+  roomId: string,
+  result: GroupsWaitResult,
+): GroupsWaitResult {
+  return {
+    ...result,
+    roomId,
+    ...(result.member !== undefined
+      ? { member: projectRemoteMemberSnapshot(peer.hostId, result.member) }
+      : {}),
+    ...(result.latestMessage !== undefined
+      ? { latestMessage: projectRemoteMessage(peer.hostId, result.latestMessage) }
+      : {}),
+    ...(result.completedDispatches !== undefined
+      ? {
+          completedDispatches: result.completedDispatches.map((rec) =>
+            projectRemoteDispatchRecord(peer.hostId, rec),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -449,7 +522,14 @@ export class WebGroups {
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       let result: z.infer<typeof groupsStopResultSchema>;
       try {
-        const raw = await targetHost.request(GROUPS_STOP_METHOD, { roomId: nativeRoomId });
+        const stopParams: Record<string, unknown> = {
+          roomId: nativeRoomId,
+          ...(parsed.cancelActiveTurns !== undefined &&
+          (peer === undefined || peer.workbenchMode === true)
+            ? { cancelActiveTurns: parsed.cancelActiveTurns }
+            : {}),
+        };
+        const raw = await targetHost.request(GROUPS_STOP_METHOD, stopParams);
         result = groupsStopResultSchema.parse(raw);
       } catch (error) {
         if (!isUnsupportedGroupMethodError(error)) throw error;
@@ -468,6 +548,12 @@ export class WebGroups {
           : {
               room: projectRemoteRoom(peer, result.room),
               clearedPendingMemberIds: result.clearedPendingMemberIds,
+              ...(result.cancelledMemberIds !== undefined
+                ? { cancelledMemberIds: result.cancelledMemberIds }
+                : {}),
+              ...(result.cancelFailedMemberIds !== undefined
+                ? { cancelFailedMemberIds: result.cancelFailedMemberIds }
+                : {}),
             };
       this.emitChangedAfterWrite(
         projected.room.roomId,
@@ -625,14 +711,181 @@ export class WebGroups {
       return projected;
     });
 
-    rpc.register(GROUPS_POST_MESSAGE_METHOD, async (args) => {
-      const parsed = parseOrThrow(groupsPostMessageParamsSchema, args);
+    rpc.register(GROUPS_RESET_MEMBER_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsResetMemberParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support member context reset; update the remote host.",
+        );
+      }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, {
+      const raw = await (peer?.host ?? this.host).request(GROUPS_RESET_MEMBER_METHOD, {
         ...parsed,
         roomId: nativeRoomId,
       });
+      const result = groupsResetMemberResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              room: projectRemoteRoom(peer, result.room),
+              member: projectRemoteMember(peer.hostId, result.member),
+              previousThreadId: hostThreadIdSchema.parse(
+                remoteSessionId(peer.hostId, result.previousThreadId),
+              ),
+            };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_DISPATCH_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsDispatchParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support workbench dispatch; update the remote host.",
+        );
+      }
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(
+        GROUPS_DISPATCH_METHOD,
+        {
+          ...parsed,
+          roomId: nativeRoomId,
+        },
+        parsed.wait === true ? groupWaitTransportTimeoutMs(parsed.timeoutMs) : undefined,
+      );
+      const result = groupsDispatchResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              message: projectRemoteMessage(peer.hostId, result.message),
+              member: projectRemoteMember(peer.hostId, result.member),
+              ...(result.previousThreadId !== undefined
+                ? {
+                    previousThreadId: hostThreadIdSchema.parse(
+                      remoteSessionId(peer.hostId, result.previousThreadId),
+                    ),
+                  }
+                : {}),
+              ...(result.reply !== undefined
+                ? { reply: projectRemoteMessage(peer.hostId, result.reply) }
+                : {}),
+              ...(result.waitResult !== undefined
+                ? { waitResult: projectRemoteWaitResult(peer, parsed.roomId, result.waitResult) }
+                : {}),
+            };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_STATUS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsStatusParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support workbench status; update the remote host.",
+        );
+      }
+      const raw = await (peer?.host ?? this.host).request(GROUPS_STATUS_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsStatusResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return {
+        ...result,
+        roomId: parsed.roomId,
+        members: result.members.map((member) => projectRemoteMemberSnapshot(peer.hostId, member)),
+        ...(result.activeDispatches !== undefined
+          ? {
+              activeDispatches: result.activeDispatches.map((rec) =>
+                projectRemoteDispatchRecord(peer.hostId, rec),
+              ),
+            }
+          : {}),
+      };
+    });
+
+    rpc.register(GROUPS_WAIT_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsWaitParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support group wait; update the remote host.",
+        );
+      }
+      const raw = await (peer?.host ?? this.host).request(
+        GROUPS_WAIT_METHOD,
+        {
+          ...parsed,
+          roomId: nativeRoomId,
+        },
+        groupWaitTransportTimeoutMs(parsed.timeoutMs),
+      );
+      const result = groupsWaitResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return projectRemoteWaitResult(peer, parsed.roomId, result);
+    });
+
+    rpc.register(GROUPS_EXPLAIN_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsExplainParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support routing diagnostics; update the remote host.",
+        );
+      }
+      const raw = await (peer?.host ?? this.host).request(GROUPS_EXPLAIN_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsExplainResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return {
+        ...result,
+        roomId: parsed.roomId,
+      };
+    });
+
+    rpc.register(GROUPS_POST_MESSAGE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsPostMessageParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      if (peer !== undefined && parsed.freshContext === true && peer.workbenchMode !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support fresh-context dispatch; update the remote host.",
+        );
+      }
+      const { freshContext, taskSummary, ...basePost } = parsed;
+      const forwardPost =
+        peer !== undefined && peer.workbenchMode !== true
+          ? { ...basePost, roomId: nativeRoomId }
+          : {
+              ...basePost,
+              ...(freshContext !== undefined ? { freshContext } : {}),
+              ...(taskSummary !== undefined ? { taskSummary } : {}),
+              roomId: nativeRoomId,
+            };
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, forwardPost);
       const result = groupsPostMessageResultSchema.parse(raw);
       const projected =
         peer === undefined

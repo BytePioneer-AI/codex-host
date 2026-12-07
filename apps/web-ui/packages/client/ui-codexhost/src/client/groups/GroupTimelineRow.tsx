@@ -157,13 +157,19 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   );
 
   if (msg.senderType === "system") {
+    const trimmedContent = msg.content.trim();
     const hopLimitMatch =
       /^Automatic relay reached the (\d+)-hop limit\. Waiting for human input\.$/u.exec(
-        msg.content.trim(),
+        trimmedContent,
       );
+    const contextResetMatch = /^(.+) context reset \(fresh session started\)\.$/u.exec(
+      trimmedContent,
+    );
     const systemText = hopLimitMatch
       ? t("timeline.hopLimitReached", { hops: hopLimitMatch[1] ?? "" })
-      : msg.content;
+      : contextResetMatch
+        ? t("workbench.systemContextReset", { name: contextResetMatch[1] ?? "" })
+        : msg.content;
     return (
       <div className={css.systemRow} data-group-msg-seq={msg.seq}>
         <span className={css.systemPill}>{systemText}</span>
@@ -329,7 +335,16 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             )}
           </div>
         )}
-        {clock && <div className={css.userMeta}>{clock}</div>}
+        {(clock || msg.freshContext === true) && (
+          <div className={css.userMeta}>
+            {msg.freshContext === true && (
+              <span className={css.freshContextTag} data-group-msg-fresh="">
+                {t("workbench.freshContextBadge")}
+              </span>
+            )}
+            {clock && <span>{clock}</span>}
+          </div>
+        )}
       </div>
     );
   }
@@ -354,6 +369,21 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <RoleHarnessIcon harnessId={harnessId} size={11} />
             <span>{harnessLabel}</span>
           </span>
+          {msg.channel === "internal" && (msg.kind === "dispatch" || msg.kind === "report") && (
+            <span className={css.internalKindBadge} data-group-msg-internal-kind={msg.kind}>
+              {msg.dispatchId ? `${msg.dispatchId} · ` : ""}
+              {t(
+                msg.kind === "dispatch"
+                  ? "workbench.internalDispatchBadge"
+                  : "workbench.internalReportBadge",
+              )}
+            </span>
+          )}
+          {msg.freshContext === true && (
+            <span className={css.freshContextTag} data-group-msg-fresh="">
+              {t("workbench.freshContextBadge")}
+            </span>
+          )}
           {clock && <span className={css.msgTime}>· {clock}</span>}
           {(msg.durationMs !== undefined || resolvedThreadId !== undefined) && (
             <span className={css.msgWorkMeta}>

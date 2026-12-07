@@ -1031,6 +1031,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
+            groupWorkbenchMode: true,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
             getShareOrigins: async () =>

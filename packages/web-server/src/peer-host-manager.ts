@@ -420,6 +420,7 @@ export class PeerHostManager {
       sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
       leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
       sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
+      workbenchMode: client.manifest?.capabilities?.groupWorkbenchMode === 1,
       host,
     };
   }

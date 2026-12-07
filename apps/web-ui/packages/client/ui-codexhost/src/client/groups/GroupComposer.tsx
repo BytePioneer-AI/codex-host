@@ -17,6 +17,7 @@ import {
 import clsx from "clsx";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
+  resolveGroupRoomMode,
   type GroupAttachment,
   type GroupMember,
   type GroupMessage,
@@ -39,6 +40,7 @@ import {
   isGroupAttachmentsEnabled,
   uploadGroupAttachment,
 } from "./api.ts";
+import { canUseGroupWorkbenchMode } from "./derive.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
@@ -87,11 +89,14 @@ export interface GroupComposerSendPayload {
   readonly content: string;
   readonly attachments?: readonly GroupAttachment[];
   readonly replyToSeq?: number;
+  readonly freshContext?: boolean;
+  readonly targetMemberIds?: readonly string[];
 }
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
   readonly leaderMemberId?: string | null | undefined;
+  readonly focusedMember?: GroupMember | undefined;
   readonly replyTarget: GroupMessage | null;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
@@ -296,6 +301,7 @@ function FileChipIcon({ size = 14 }: { readonly size?: number }): ReactNode {
 export const GroupComposer = memo(function GroupComposer({
   room,
   leaderMemberId,
+  focusedMember,
   replyTarget,
   runningCount = 0,
   stoppingAll = false,
@@ -314,6 +320,7 @@ export const GroupComposer = memo(function GroupComposer({
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [sending, setSending] = useState(false);
+  const [freshContext, setFreshContext] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
@@ -415,6 +422,7 @@ export const GroupComposer = memo(function GroupComposer({
     };
   }, [revokeAllPreviews]);
 
+  const isWorkbench = resolveGroupRoomMode(room) === "workbench";
   const activeMembers = useMemo<GroupMember[]>(
     () => room.members.filter((m) => m.status === "active"),
     [room.members],
@@ -431,11 +439,27 @@ export const GroupComposer = memo(function GroupComposer({
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const activeFocusedMember =
+    focusedMember !== undefined && focusedMember.status === "active" ? focusedMember : undefined;
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
-  const effectiveReply = useMemo(
+  const derivedReply = useMemo(
     () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
     [displayRoom, content],
   );
+  const effectiveReply = useMemo(() => {
+    if (
+      activeFocusedMember !== undefined &&
+      derivedReply.source !== "explicit" &&
+      derivedReply.kind !== "all"
+    ) {
+      return {
+        kind: "members" as const,
+        source: "default" as const,
+        members: [activeFocusedMember],
+      };
+    }
+    return derivedReply;
+  }, [activeFocusedMember, derivedReply]);
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
   const applyReplyMention = (name: string, targetId: string, baseText?: string): void => {
@@ -531,6 +555,7 @@ export const GroupComposer = memo(function GroupComposer({
         }
     > = [];
     if (
+      !isWorkbench &&
       activeMembers.length > 0 &&
       (q === "" ||
         "all".startsWith(q) ||
@@ -550,7 +575,7 @@ export const GroupComposer = memo(function GroupComposer({
       }
     }
     return items;
-  }, [activeMembers, mentionMatch, allLabel]);
+  }, [activeMembers, isWorkbench, mentionMatch, allLabel]);
 
   const activeMentionIndex =
     mentionCandidates.length === 0 ? 0 : Math.min(mentionIndex, mentionCandidates.length - 1);
@@ -775,6 +800,29 @@ export const GroupComposer = memo(function GroupComposer({
       : t("composer.send");
   const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
+  const workbenchFreshSupported = isWorkbench && canUseGroupWorkbenchMode(room);
+  const singleFreshTarget =
+    effectiveReply.kind === "members" && effectiveReply.members.length === 1
+      ? effectiveReply.members[0]!
+      : null;
+
+  useEffect(() => {
+    if (singleFreshTarget === null && freshContext) {
+      setFreshContext(false);
+    }
+  }, [singleFreshTarget, freshContext]);
+
+  const freshContextRef = useRef(freshContext);
+  freshContextRef.current = freshContext;
+  const singleFreshTargetRef = useRef(singleFreshTarget);
+  singleFreshTargetRef.current = singleFreshTarget;
+  const workbenchFreshSupportedRef = useRef(workbenchFreshSupported);
+  workbenchFreshSupportedRef.current = workbenchFreshSupported;
+  const activeFocusedMemberRef = useRef(activeFocusedMember);
+  activeFocusedMemberRef.current = activeFocusedMember;
+  const derivedReplyRef = useRef(derivedReply);
+  derivedReplyRef.current = derivedReply;
+
   const handleSend = useCallback(async (): Promise<void> => {
     if (sendingRef.current) return;
     const currentAttachments = attachmentsRef.current;
@@ -789,6 +837,18 @@ export const GroupComposer = memo(function GroupComposer({
     if (currentDraft.text.trim().length === 0 && currentReadyAttachments.length === 0) return;
     const currentContent = serializeMentionDraft(currentDraft, roomRef.current.members);
     const currentReplyTarget = replyTargetRef.current;
+    const currentFreshTarget = singleFreshTargetRef.current;
+    const useFresh =
+      workbenchFreshSupportedRef.current && freshContextRef.current && currentFreshTarget !== null;
+    const currentFocused = activeFocusedMemberRef.current;
+    const currentDerived = derivedReplyRef.current;
+    const focusedOverrideTargetIds =
+      currentFocused !== undefined &&
+      currentDerived.source !== "explicit" &&
+      currentDerived.kind !== "all"
+        ? [currentFocused.memberId]
+        : undefined;
+    const explicitTargetIds = useFresh ? [currentFreshTarget.memberId] : focusedOverrideTargetIds;
     sendingRef.current = true;
     setSending(true);
     setError(null);
@@ -797,8 +857,11 @@ export const GroupComposer = memo(function GroupComposer({
         content: currentContent,
         ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
         ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
+        ...(useFresh ? { freshContext: true } : {}),
+        ...(explicitTargetIds ? { targetMemberIds: explicitTargetIds } : {}),
       });
       updateDraft({ text: "", spans: [] });
+      setFreshContext(false);
       setAttachments([]);
       revokeAllPreviews();
       setMentionMatch(null);
@@ -1090,18 +1153,22 @@ export const GroupComposer = memo(function GroupComposer({
         {activeMembers.length > 0 && (
           <div className={css.quickBar}>
             <div className={css.quickChips}>
-              <button
-                type="button"
-                className={clsx(css.quickChip, css.quickChipAll)}
-                disabled={sending}
-                onClick={() => insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET)}
-              >
-                <span className={css.quickChipAllBadge} aria-hidden="true">
-                  <AtSignIcon size={10} />
-                </span>
-                <span>{allLabel}</span>
-              </button>
-              <span className={css.quickDivider} aria-hidden="true" />
+              {!isWorkbench && (
+                <>
+                  <button
+                    type="button"
+                    className={clsx(css.quickChip, css.quickChipAll)}
+                    disabled={sending}
+                    onClick={() => insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET)}
+                  >
+                    <span className={css.quickChipAllBadge} aria-hidden="true">
+                      <AtSignIcon size={10} />
+                    </span>
+                    <span>{allLabel}</span>
+                  </button>
+                  <span className={css.quickDivider} aria-hidden="true" />
+                </>
+              )}
               {activeMembers.map((member) => {
                 const isLeader = effectiveLeaderMemberId === member.memberId;
                 return (
@@ -1227,7 +1294,13 @@ export const GroupComposer = memo(function GroupComposer({
             ref={textareaRef}
             rows={1}
             className={css.textarea}
-            placeholder={t("composer.placeholder")}
+            placeholder={
+              activeFocusedMember !== undefined
+                ? t("workbench.composerFocusedPlaceholder", {
+                    name: activeFocusedMember.displayName,
+                  })
+                : t(isWorkbench ? "workbench.composerPlaceholder" : "composer.placeholder")
+            }
             value={text}
             disabled={sending}
             onPaste={handlePaste}
@@ -1376,6 +1449,46 @@ export const GroupComposer = memo(function GroupComposer({
                     </button>
                   }
                 />
+
+                {workbenchFreshSupported && (
+                  <Tooltip
+                    label={t(
+                      singleFreshTarget !== null
+                        ? "workbench.seatFreshContextTooltip"
+                        : "workbench.seatFreshContextNeedSingle",
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={clsx(
+                        css.freshContextBtn,
+                        freshContext && singleFreshTarget !== null && css.freshContextBtnActive,
+                      )}
+                      aria-pressed={freshContext && singleFreshTarget !== null}
+                      disabled={sending || singleFreshTarget === null}
+                      data-group-composer-fresh=""
+                      onClick={() => setFreshContext((prev) => !prev)}
+                    >
+                      <svg
+                        width={12}
+                        height={12}
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M13 8a5 5 0 1 1-1.46-3.54M13 3.25v2.75h-2.75"
+                          stroke="currentColor"
+                          strokeWidth="1.4"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>{t("workbench.seatFreshContext")}</span>
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             )}
 

@@ -136,12 +136,15 @@ export interface SessionRowScheduleOwnerProps {
   readonly sessionId: SessionId;
 }
 
-/** Lightweight group-chat metadata projected into Pinned and Recent sidebar sections. */
+/** Lightweight group-chat metadata projected into Pinned, Recent, and Activity sidebar sections. */
 export interface SidebarGroupRoomItem {
   readonly roomId: string;
   readonly title: string;
+  readonly mode?: "chat" | "workbench" | undefined;
   readonly pinned: boolean;
   readonly updatedAt: number;
+  readonly hasUnread?: boolean | undefined;
+  readonly relayPaused?: boolean | undefined;
   readonly memberThreadIds?: readonly SessionId[] | undefined;
   readonly hiddenMemberThreadIds?: readonly SessionId[] | undefined;
   readonly remote?:
@@ -384,6 +387,8 @@ export type WorkspaceBrowserInjected = {
   cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
+  /** Acknowledge unread messages for the given Group Rooms without opening them. */
+  markGroupRoomsRead?: ((roomIds: readonly string[]) => void) | undefined;
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.

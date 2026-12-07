@@ -2,6 +2,7 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  resolveGroupRoomMode,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -23,6 +24,8 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly onlySeq?: number | undefined;
+  readonly dispatchId?: string | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -104,6 +107,39 @@ function rulesBlock(
     lastRosterVersion?: number;
   },
 ): string {
+  if (resolveGroupRoomMode(room) === "workbench") {
+    const leader =
+      room.leaderMemberId !== undefined
+        ? room.members.find(
+            (member) => member.memberId === room.leaderMemberId && member.status !== "removed",
+          )
+        : undefined;
+    const isSelfLeader =
+      leader !== undefined && self.memberId !== undefined && self.memberId === leader.memberId;
+    if (isSelfLeader || leader === undefined) {
+      return (
+        `Isolated Workbench (Lead-Worker mode): you are the Lead coordinator. Your direct replies go straight to the user in the main conversation. ` +
+        `NEVER delegate tasks by writing @mentions in your direct reply or echoing internal dispatch instructions to the user. ` +
+        `To assign work to teammates in the background without flooding the main chat or polluting contexts, ALWAYS run the CLI: ` +
+        `for a single task, run "$CODEXHOST_CLI_PATH" group dispatch ${room.roomId} --to @<handle> --wait --message "<self-contained task>" ` +
+        `(defaults to a fresh isolated context for the teammate; add --keep-context only to continue their prior subtask); ` +
+        `for multiple parallel or sequential tasks, run multiple group dispatch calls without --wait (tasks to the same teammate queue automatically in FIFO order), ` +
+        `then run "$CODEXHOST_CLI_PATH" group wait ${room.roomId} --all to collect all completed teammate replies at once, ` +
+        `or run group status ${room.roomId} to inspect live states and queues. ` +
+        `After collecting teammate results (via dispatch --wait, wait --all, or background report messages), synthesize and report the final consolidated summary directly to the user. ` +
+        `If a teammate stops in a blocked state waiting for human approval or input, briefly inform the user which teammate needs attention. ` +
+        `Keep reports concise with outcomes and file paths; store durable decisions in workspace files or shared room memory (group memory read|update|add). ` +
+        `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent.\n`
+      );
+    }
+    return (
+      `Isolated Workbench (Worker mode): you operate in a dedicated, noise-free background context and only receive tasks directly assigned to you—never unrelated chat. ` +
+      `Focus strictly on your <current_task> and assigned message. ` +
+      `Your reply is delivered privately in the background back to the Lead (${escape(leader.displayName)}) for synthesis—do NOT @mention teammates or add conversational filler. ` +
+      `Keep your reply concise with clear findings, outcome, and changed file paths; put long artifacts in workspace files or shared room memory (group memory read|update|add). ` +
+      `If no new action or substantive output is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent.\n`
+    );
+  }
   const leaderRule = leaderRuleSentence(room, self);
   return (
     `Public group chat: reply directly to the group. Write @Name ONLY when you need that teammate to act next. ` +
@@ -116,6 +152,32 @@ function rulesBlock(
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
     `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
+}
+
+function currentTaskBlock(
+  member: Pick<GroupMember, "currentTask">,
+  maxBytes: number,
+  dispatchId?: string,
+): string {
+  const task = member.currentTask?.trim();
+  if (!task) return "";
+  const open = `<current_task${dispatchId ? attribute("dispatch_id", dispatchId) : ""}>`;
+  const close = "</current_task>\n";
+  const full = `${open}${escape(task)}${close}`;
+  if (bytes(full) <= maxBytes) return full;
+  const budget = maxBytes - bytes(open) - bytes(close) - bytes("…");
+  if (budget <= 0) return "";
+  return `${open}${truncateEscaped(task, budget)}…${close}`;
+}
+
+/** In workbench mode, a member only receives messages explicitly targeted to it (or broadcast via @all). */
+export function isWorkbenchMessageDirectedToMember(
+  msg: Pick<GroupMessage, "mentionAll" | "mentionedMemberIds" | "targetMemberIds">,
+  memberId: string,
+): boolean {
+  if (msg.mentionAll === true) return true;
+  if (msg.targetMemberIds?.includes(memberId)) return true;
+  return msg.mentionedMemberIds.includes(memberId);
 }
 
 function activityBlock(
@@ -178,7 +240,8 @@ function header(
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
 ): string {
-  let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
+  const roomMode = resolveGroupRoomMode(room);
+  let result = `<codexhost_group${roomMode === "workbench" ? ' mode="workbench"' : ""}${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
     result += rulesBlock(room, self);
   }
@@ -190,12 +253,14 @@ function header(
     const note = member.note?.trim();
     result +=
       `<member${attribute("name", member.displayName)}` +
+      `${roomMode === "workbench" ? attribute("handle", member.handle) : ""}` +
       `${note ? attribute("note", member.note!) : ""}` +
+      `${roomMode === "workbench" && member.worktree?.branch ? attribute("branch", member.worktree.branch) : ""}` +
       `${room.leaderMemberId === member.memberId ? ' leader="true"' : ""}` +
       `${member.status === "muted" ? ' muted="true"' : ""}/>\n`;
   }
   result += "</roster>\n";
-  if (!includeRules) {
+  if (!includeRules && roomMode !== "workbench") {
     const leaderRule = leaderRuleSentence(room, self);
     if (leaderRule) {
       result += `<leader_mode>${escape(leaderRule)}</leader_mode>\n`;
@@ -227,8 +292,11 @@ const MAX_TRUNCATED_FROM_BYTES = 128;
 
 function messageParts(message: GroupMessage, fromOverride?: string) {
   const from = fromOverride ?? (message.senderName || message.senderHandle || "user");
+  const kindAttr =
+    message.kind === "dispatch" || message.kind === "report" ? ` kind="${message.kind}"` : "";
+  const dispatchAttr = message.dispatchId ? attribute("dispatch_id", message.dispatchId) : "";
   return [
-    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}">`,
+    `<msg seq="${message.seq}"${attribute("from", from)} sender_type="${message.senderType}"${kindAttr}${dispatchAttr}>`,
     "</msg>\n",
   ] as const;
 }
@@ -381,6 +449,7 @@ export function packGroupContextWithImages(
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
+  const isWorkbench = resolveGroupRoomMode(room) === "workbench";
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
   const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
@@ -395,6 +464,17 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES
       ? basePrefixWithActivity
       : basePrefixWithoutActivity;
+  const taskBudget = Math.max(
+    0,
+    GROUP_CONTEXT_MAX_BYTES -
+      bytes(basePrefix) -
+      envelopeOverhead -
+      omissionOverhead -
+      MIN_MESSAGES_BUDGET_BYTES,
+  );
+  const currentTaskSection = isWorkbench
+    ? currentTaskBlock(member, taskBudget, options?.dispatchId)
+    : "";
   const rawSupersededNote =
     options?.supersededBySelfSeq !== undefined
       ? `<note>${escape(`These messages arrived before your latest reply (seq ${options.supersededBySelfSeq}). If your reply already covers them, output only ${GROUP_NO_REPLY_MARKER}.`)}</note>\n`
@@ -402,6 +482,7 @@ export function packGroupContextWithImages(
   const supersededNote =
     rawSupersededNote.length > 0 &&
     bytes(basePrefix) +
+      bytes(currentTaskSection) +
       bytes(rawSupersededNote) +
       envelopeOverhead +
       omissionOverhead +
@@ -417,6 +498,7 @@ export function packGroupContextWithImages(
     0,
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
+      bytes(currentTaskSection) -
       bytes(supersededNote) -
       envelopeOverhead -
       omissionOverhead -
@@ -428,15 +510,20 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
+  const prefix = `${basePrefix}${currentTaskSection}${memorySection}${supersededNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
-  const unread = messages.filter(
-    (msg) =>
-      msg.seq > member.lastDeliveredSeq &&
-      msg.senderThreadId !== member.threadId &&
-      msg.senderMemberId !== member.memberId &&
-      msg.senderType !== "system",
-  );
+  const unread =
+    options?.onlySeq !== undefined
+      ? messages.filter((msg) => msg.seq === options.onlySeq)
+      : messages.filter(
+          (msg) =>
+            msg.seq > member.lastDeliveredSeq &&
+            msg.senderThreadId !== member.threadId &&
+            msg.senderMemberId !== member.memberId &&
+            msg.senderType !== "system" &&
+            !(msg.channel === "internal" && msg.kind === "dispatch") &&
+            (!isWorkbench || isWorkbenchMessageDirectedToMember(msg, member.memberId)),
+        );
   const packed: string[] = [];
   const packedMessages: GroupMessage[] = [];
   let remaining = available;

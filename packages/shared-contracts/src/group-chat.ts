@@ -28,6 +28,10 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
+export const GROUP_TASK_SUMMARY_MAX_LENGTH = 400;
+export const GROUP_WAIT_DEFAULT_TIMEOUT_MS = 120_000;
+export const GROUP_WAIT_MAX_TIMEOUT_MS = 1_800_000;
+export const GROUP_WAIT_SLICE_MAX_MS = 25_000;
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
 export function groupUtf8ByteLength(text: string): number {
@@ -108,8 +112,31 @@ export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8
 export const groupRoomIdSchema = z.union([z.uuidv4(), remoteGroupRoomIdSchema]);
 export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
+export const groupRoomModeSchema = z.enum(["chat", "workbench"]);
+export const groupMessageChannelSchema = z.enum(["public", "internal"]);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
+export const groupMemberRuntimeStateSchema = z.enum(["idle", "working", "blocked", "queued"]);
+export const groupWaitUntilSchema = z.enum(["idle", "blocked", "message"]);
+export const groupDispatchStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "blocked",
+  "failed",
+  "stopped",
+  "removed",
+  "rebound",
+]);
+export const groupRoutingActionSchema = z.enum([
+  "awakened",
+  "queued",
+  "coalesced",
+  "suppressed",
+  "skipped",
+  "failed",
+  "reset",
+]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
@@ -123,6 +150,12 @@ const optionalMemberEdits = {
   note: z.string().optional(),
 };
 
+export const groupMemberWorktreeSchema = z.object({
+  path: nonblankString.max(4096),
+  branch: nonblankString.max(256),
+  base: nonblankString.max(256).optional(),
+});
+
 export const groupMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
@@ -135,6 +168,10 @@ export const groupMemberSchema = z.object({
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
+  worktree: groupMemberWorktreeSchema.optional(),
+  currentTask: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
+  currentTaskAt: timestamp.optional(),
+  contextResetCount: nonnegativeInteger.optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   lastRosterVersion: nonnegativeInteger,
@@ -158,12 +195,14 @@ export const groupRoomRemoteHostSchema = z.object({
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
+  workbenchMode: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
+    mode: groupRoomModeSchema.optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
@@ -240,6 +279,9 @@ export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
   messageId: nonblankString,
+  channel: groupMessageChannelSchema.optional(),
+  kind: z.enum(["message", "dispatch", "report", "system"]).optional(),
+  dispatchId: nonblankString.max(64).optional(),
   senderType: z.enum(["user", "agent", "system"]),
   senderMemberId: groupMemberIdSchema.optional(),
   senderHandle: groupMemberHandleSchema.optional(),
@@ -250,7 +292,10 @@ export const groupMessageSchema = z.object({
   content: z.string(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
+  targetMemberIds: z.array(groupMemberIdSchema).optional(),
   mentionAll: z.boolean().optional(),
+  freshContext: z.boolean().optional(),
+  taskSummary: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
@@ -285,6 +330,11 @@ export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
 export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
 export const GROUPS_REMOVE_MEMBER_METHOD = "codexhost/groups/member/remove";
 export const GROUPS_REBIND_MEMBER_METHOD = "codexhost/groups/member/rebind";
+export const GROUPS_RESET_MEMBER_METHOD = "codexhost/groups/member/reset";
+export const GROUPS_DISPATCH_METHOD = "codexhost/groups/dispatch";
+export const GROUPS_STATUS_METHOD = "codexhost/groups/status";
+export const GROUPS_WAIT_METHOD = "codexhost/groups/wait";
+export const GROUPS_EXPLAIN_METHOD = "codexhost/groups/explain";
 export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
 export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
 export const GROUPS_READ_MEMORY_METHOD = "codexhost/groups/memory/read";
@@ -322,6 +372,7 @@ export const groupsGetResultSchema = z.object({
 export const groupsCreateParamsSchema = z
   .strictObject({
     ...roomEdits,
+    mode: groupRoomModeSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
     members: z.array(groupCreateMemberInputSchema),
@@ -360,10 +411,15 @@ export const groupsUpdateParamsSchema = z
     }
   });
 export const groupsUpdateResultSchema = groupsCreateResultSchema;
-export const groupsStopParamsSchema = z.strictObject(roomIdentity);
+export const groupsStopParamsSchema = z.strictObject({
+  ...roomIdentity,
+  cancelActiveTurns: z.boolean().optional(),
+});
 export const groupsStopResultSchema = z.object({
   room: groupRoomSchema,
   clearedPendingMemberIds: z.array(groupMemberIdSchema),
+  cancelledMemberIds: z.array(groupMemberIdSchema).optional(),
+  cancelFailedMemberIds: z.array(groupMemberIdSchema).optional(),
 });
 export const groupsDeleteParamsSchema = z.strictObject(roomIdentity);
 export const groupsDeleteResultSchema = z.object({ deleted: z.boolean() });
@@ -409,6 +465,222 @@ export const groupsRebindMemberResultSchema = z.object({
   previousThreadId: hostThreadIdSchema,
   awakened: z.boolean(),
 });
+export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+export const groupCliResetMemberParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    memberId: groupMemberIdSchema.optional(),
+    memberHandle: groupMemberHandleSchema.optional(),
+  })
+  .refine(
+    (value) => (value.memberId !== undefined) !== (value.memberHandle !== undefined),
+    "Provide exactly one of memberId or memberHandle",
+  );
+export const groupsResetMemberResultSchema = z.object({
+  room: groupRoomSchema,
+  member: groupMemberSchema,
+  previousThreadId: hostThreadIdSchema,
+});
+export const groupsDispatchParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    memberId: groupMemberIdSchema.optional(),
+    memberHandle: groupMemberHandleSchema.optional(),
+    content: z.string().max(64_000),
+    attachments: z.array(groupAttachmentSchema).max(12).optional(),
+    replyToSeq: positiveInteger.optional(),
+    taskSummary: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
+    freshContext: z.boolean().optional(),
+    wait: z.boolean().optional(),
+    waitUntil: z.array(groupWaitUntilSchema).max(3).optional(),
+    timeoutMs: z.int().min(1).max(GROUP_WAIT_MAX_TIMEOUT_MS).optional(),
+  })
+  .superRefine((value, context) => {
+    if ((value.memberId !== undefined) === (value.memberHandle !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["memberId"],
+        message: "Provide exactly one of memberId or memberHandle",
+      });
+    }
+    if (value.content.trim().length === 0 && (value.attachments?.length ?? 0) === 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["content"],
+        message: "Dispatch content or at least one attachment is required",
+      });
+    }
+  });
+export const groupMemberStatusSnapshotSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  handle: groupMemberHandleSchema,
+  displayName: nonblankString,
+  harnessId: harnessIdSchema,
+  status: groupMemberStatusSchema,
+  runtimeState: groupMemberRuntimeStateSchema,
+  isLeader: z.boolean(),
+  activeTurnId: nonblankString.optional(),
+  activeDispatchId: nonblankString.max(64).optional(),
+  queuedDispatchCount: nonnegativeInteger.optional(),
+  startedAtMs: nonnegativeInteger.optional(),
+  currentTask: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
+  currentTaskAt: timestamp.optional(),
+  worktree: groupMemberWorktreeSchema.optional(),
+  lastDeliveredSeq: nonnegativeInteger,
+  contextResetCount: nonnegativeInteger,
+});
+export const groupDispatchRecordSchema = z.object({
+  dispatchId: nonblankString.max(64),
+  dispatchSeq: positiveInteger,
+  targetMemberId: groupMemberIdSchema,
+  targetHandle: groupMemberHandleSchema,
+  targetDisplayName: nonblankString,
+  requesterMemberId: groupMemberIdSchema.optional(),
+  status: groupDispatchStatusSchema,
+  freshContext: z.boolean().optional(),
+  taskSummary: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
+  createdAt: timestamp,
+  startedAt: timestamp.optional(),
+  completedAt: timestamp.optional(),
+  durationMs: nonnegativeInteger.optional(),
+  reply: groupMessageSchema.optional(),
+  error: z.string().optional(),
+});
+export const groupsStatusParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    memberId: groupMemberIdSchema.optional(),
+    memberHandle: groupMemberHandleSchema.optional(),
+  })
+  .refine(
+    (value) => !(value.memberId !== undefined && value.memberHandle !== undefined),
+    "Provide at most one of memberId or memberHandle",
+  );
+export const groupsStatusResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  title: nonblankString,
+  mode: groupRoomModeSchema,
+  relayPaused: z.boolean(),
+  lastSeq: nonnegativeInteger,
+  updatedAt: timestamp,
+  members: z.array(groupMemberStatusSnapshotSchema),
+  activeDispatches: z.array(groupDispatchRecordSchema).optional(),
+});
+export const groupsWaitParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    memberId: groupMemberIdSchema.optional(),
+    memberHandle: groupMemberHandleSchema.optional(),
+    dispatchId: nonblankString.max(64).optional(),
+    dispatchIds: z.array(nonblankString.max(64)).max(100).optional(),
+    all: z.boolean().optional(),
+    until: z.array(groupWaitUntilSchema).max(3).optional(),
+    afterSeq: nonnegativeInteger.optional(),
+    timeoutMs: z.int().min(1).max(GROUP_WAIT_MAX_TIMEOUT_MS).optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.memberId !== undefined && value.memberHandle !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["memberId"],
+        message: "Provide at most one of memberId or memberHandle",
+      });
+    }
+    if (
+      value.all === true &&
+      (value.memberId !== undefined ||
+        value.memberHandle !== undefined ||
+        value.dispatchId !== undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["all"],
+        message: "Cannot combine all with memberId, memberHandle, or dispatchId",
+      });
+    }
+    if (
+      (value.dispatchId !== undefined || value.dispatchIds !== undefined) &&
+      (value.memberId !== undefined || value.memberHandle !== undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: [value.dispatchId !== undefined ? "dispatchId" : "dispatchIds"],
+        message: "Cannot combine dispatchId(s) with memberId or memberHandle",
+      });
+    }
+    if (value.dispatchId !== undefined && value.dispatchIds !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["dispatchIds"],
+        message: "Cannot combine dispatchId and dispatchIds",
+      });
+    }
+  });
+export const groupsWaitResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  matched: z.boolean(),
+  timedOut: z.boolean(),
+  reason: z.enum([
+    "idle",
+    "blocked",
+    "message",
+    "completed",
+    "failed",
+    "timeout",
+    "member_removed",
+    "member_rebound",
+    "room_deleted",
+    "room_stopped",
+  ]),
+  lastSeq: nonnegativeInteger,
+  dispatchId: nonblankString.max(64).optional(),
+  member: groupMemberStatusSnapshotSchema.optional(),
+  latestMessage: groupMessageSchema.optional(),
+  completedDispatches: z.array(groupDispatchRecordSchema).optional(),
+});
+export const groupsDispatchResultSchema = z.object({
+  room: groupRoomSchema,
+  dispatchId: nonblankString.max(64),
+  queued: z.boolean(),
+  queuePosition: nonnegativeInteger.optional(),
+  message: groupMessageSchema,
+  member: groupMemberSchema,
+  resetApplied: z.boolean(),
+  previousThreadId: hostThreadIdSchema.optional(),
+  awakenedMemberIds: z.array(groupMemberIdSchema),
+  reply: groupMessageSchema.optional(),
+  waitResult: groupsWaitResultSchema.optional(),
+});
+export const groupRoutingDecisionSchema = z.object({
+  timestamp,
+  seq: nonnegativeInteger.optional(),
+  memberId: groupMemberIdSchema.optional(),
+  displayName: z.string().optional(),
+  action: groupRoutingActionSchema,
+  reasonCode: nonblankString,
+  detail: z.string().optional(),
+});
+export const groupsExplainParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    seq: positiveInteger.optional(),
+    memberId: groupMemberIdSchema.optional(),
+    memberHandle: groupMemberHandleSchema.optional(),
+    limit: positiveInteger.max(100).optional(),
+  })
+  .refine(
+    (value) => !(value.memberId !== undefined && value.memberHandle !== undefined),
+    "Provide at most one of memberId or memberHandle",
+  );
+export const groupsExplainResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  mode: groupRoomModeSchema,
+  relayPaused: z.boolean(),
+  allowAgentMentions: z.boolean(),
+  leaderMemberId: groupMemberIdSchema.optional(),
+  decisions: z.array(groupRoutingDecisionSchema),
+});
 export const groupCliListMemberSchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
@@ -422,6 +694,7 @@ export const groupCliListMemberSchema = z.object({
 export const groupCliListEntrySchema = z.object({
   roomId: groupRoomIdSchema,
   title: nonblankString,
+  mode: groupRoomModeSchema.optional(),
   memberCount: nonnegativeInteger,
   updatedAt: timestamp,
   member: groupCliListMemberSchema.optional(),
@@ -441,6 +714,8 @@ export const groupsPostMessageParamsSchema = z
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
     mentionAll: z.boolean().optional(),
     notice: z.boolean().optional(),
+    freshContext: z.boolean().optional(),
+    taskSummary: z.string().max(GROUP_TASK_SUMMARY_MAX_LENGTH).optional(),
   })
   .superRefine((value, context) => {
     if (value.notice === true) {
@@ -581,6 +856,15 @@ export const groupsUpdateMemberConfigResultSchema = z.object({
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
+export type GroupRoomMode = z.infer<typeof groupRoomModeSchema>;
+export type GroupMessageChannel = z.infer<typeof groupMessageChannelSchema>;
+export type GroupDispatchStatus = z.infer<typeof groupDispatchStatusSchema>;
+export type GroupDispatchRecord = z.infer<typeof groupDispatchRecordSchema>;
+export type GroupMemberWorktree = z.infer<typeof groupMemberWorktreeSchema>;
+export type GroupMemberRuntimeState = z.infer<typeof groupMemberRuntimeStateSchema>;
+export type GroupWaitUntil = z.infer<typeof groupWaitUntilSchema>;
+export type GroupRoutingAction = z.infer<typeof groupRoutingActionSchema>;
+export type GroupRoutingDecision = z.infer<typeof groupRoutingDecisionSchema>;
 export type GroupUnmentionedPolicy = z.infer<typeof groupUnmentionedPolicySchema>;
 export type GroupMemberStatus = z.infer<typeof groupMemberStatusSchema>;
 export type GroupMember = z.infer<typeof groupMemberSchema>;
@@ -588,6 +872,11 @@ export type GroupProjectlessWorkspace = z.infer<typeof groupProjectlessWorkspace
 export type GroupRoomRemoteHost = z.infer<typeof groupRoomRemoteHostSchema>;
 export type GroupRoom = z.infer<typeof groupRoomSchema>;
 export type GroupRoomSummary = z.infer<typeof groupRoomSummarySchema>;
+
+/** Resolve a room's effective collaboration mode (defaults to `"chat"` for legacy rooms). */
+export function resolveGroupRoomMode(room?: Pick<GroupRoom, "mode"> | null): GroupRoomMode {
+  return room?.mode ?? "chat";
+}
 
 /** Resolve a room's effective shared memory byte limit (defaults to `GROUP_MEMORY_MAX_BYTES`). */
 export function resolveGroupMemoryMaxBytes(
@@ -652,6 +941,18 @@ export type GroupsRemoveMemberResult = z.infer<typeof groupsRemoveMemberResultSc
 export type GroupsRebindMemberParams = z.infer<typeof groupsRebindMemberParamsSchema>;
 export type GroupCliRebindMemberParams = z.infer<typeof groupCliRebindMemberParamsSchema>;
 export type GroupsRebindMemberResult = z.infer<typeof groupsRebindMemberResultSchema>;
+export type GroupsResetMemberParams = z.infer<typeof groupsResetMemberParamsSchema>;
+export type GroupCliResetMemberParams = z.infer<typeof groupCliResetMemberParamsSchema>;
+export type GroupsResetMemberResult = z.infer<typeof groupsResetMemberResultSchema>;
+export type GroupsDispatchParams = z.infer<typeof groupsDispatchParamsSchema>;
+export type GroupsDispatchResult = z.infer<typeof groupsDispatchResultSchema>;
+export type GroupMemberStatusSnapshot = z.infer<typeof groupMemberStatusSnapshotSchema>;
+export type GroupsStatusParams = z.infer<typeof groupsStatusParamsSchema>;
+export type GroupsStatusResult = z.infer<typeof groupsStatusResultSchema>;
+export type GroupsWaitParams = z.infer<typeof groupsWaitParamsSchema>;
+export type GroupsWaitResult = z.infer<typeof groupsWaitResultSchema>;
+export type GroupsExplainParams = z.infer<typeof groupsExplainParamsSchema>;
+export type GroupsExplainResult = z.infer<typeof groupsExplainResultSchema>;
 export type GroupCliListMember = z.infer<typeof groupCliListMemberSchema>;
 export type GroupCliListEntry = z.infer<typeof groupCliListEntrySchema>;
 export type GroupCliListParams = z.infer<typeof groupCliListParamsSchema>;

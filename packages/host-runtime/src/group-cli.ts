@@ -2,12 +2,22 @@ import type { Readable } from "node:stream";
 import {
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
+  GROUP_TASK_SUMMARY_MAX_LENGTH,
+  GROUP_WAIT_DEFAULT_TIMEOUT_MS,
+  GROUP_WAIT_MAX_TIMEOUT_MS,
+  GROUP_WAIT_SLICE_MAX_MS,
   groupCliListParamsSchema,
   groupCliListResultSchema,
   groupCliRebindMemberParamsSchema,
+  groupCliResetMemberParamsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
+  groupWaitUntilSchema,
+  groupsDispatchParamsSchema,
+  groupsDispatchResultSchema,
+  groupsExplainParamsSchema,
+  groupsExplainResultSchema,
   groupsPostMessageParamsSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryParamsSchema,
@@ -15,15 +25,26 @@ import {
   groupsReadMessagesParamsSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsResetMemberResultSchema,
+  groupsStatusParamsSchema,
+  groupsStatusResultSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
+  groupsWaitParamsSchema,
+  groupsWaitResultSchema,
   groupUtf8ByteLength,
   hostThreadIdSchema,
   type GroupCliListEntry,
   type GroupMessage,
+  type GroupWaitUntil,
+  type GroupsDispatchResult,
+  type GroupsExplainResult,
   type GroupsReadMemoryResult,
   type GroupsRebindMemberResult,
+  type GroupsResetMemberResult,
+  type GroupsStatusResult,
   type GroupsUpdateMemoryResult,
+  type GroupsWaitResult,
   type HostThreadId,
 } from "@codexhost/shared-contracts";
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
@@ -35,8 +56,14 @@ export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
+export const GROUP_CLI_MEMBER_RESET = "/v1/group/member/reset";
+export const GROUP_CLI_DISPATCH = "/v1/group/dispatch";
+export const GROUP_CLI_STATUS = "/v1/group/status";
+export const GROUP_CLI_WAIT = "/v1/group/wait";
+export const GROUP_CLI_EXPLAIN = "/v1/group/explain";
 export const GROUP_CLI_MEMORY_READ = "/v1/group/memory/read";
 export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
+export const GROUP_CLI_READ_ROUTES = [GROUP_CLI_STATUS, GROUP_CLI_WAIT, GROUP_CLI_EXPLAIN] as const;
 export type GroupCliApi = Pick<
   GroupRoomHost,
   | "listForThread"
@@ -45,6 +72,11 @@ export type GroupCliApi = Pick<
   | "updateMemoryFromCli"
   | "postFromCli"
   | "rebindMemberFromCli"
+  | "resetMemberFromCli"
+  | "dispatchFromCli"
+  | "statusFromCli"
+  | "waitFromCli"
+  | "explainFromCli"
 > & {
   activeNativeThreadIds(): readonly string[];
 };
@@ -66,7 +98,16 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action: "list" | "post" | "memoryRead" | "memoryUpdate",
+  action:
+    | "list"
+    | "post"
+    | "memoryRead"
+    | "memoryUpdate"
+    | "reset"
+    | "dispatch"
+    | "status"
+    | "wait"
+    | "explain",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -78,7 +119,7 @@ function resolveAgentThreadId(
           ? "Multiple native Codex Threads are active; reply normally in your turn instead of calling group post"
           : action === "list"
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
-            : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+            : `Multiple native Codex Threads are active; group ${action} requires an unambiguous Thread identity`,
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -92,7 +133,7 @@ function resolveAgentThreadId(
         ? "Group posting from a managed session requires an active Thread identity"
         : action === "list"
           ? "Group listing from a managed session requires an active Thread identity"
-          : "Group memory access from a managed session requires an active Thread identity",
+          : `Group ${action} access from a managed session requires an active Thread identity`,
     );
   }
   return threadId;
@@ -128,6 +169,62 @@ export function routeGroupCliRequest(
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member rebind parameters");
     }
     return api.rebindMemberFromCli(parsed.data);
+  }
+  if (route === GROUP_CLI_MEMBER_RESET) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupCliResetMemberParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member reset parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "reset") : undefined;
+    return api.resetMemberFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_DISPATCH) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsDispatchParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group dispatch parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "dispatch")
+        : undefined;
+    return api.dispatchFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_STATUS) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsStatusParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group status parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "status")
+        : undefined;
+    return api.statusFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_WAIT) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsWaitParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group wait parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "wait") : undefined;
+    return api.waitFromCli(parsed.data, agentThreadId);
+  }
+  if (route === GROUP_CLI_EXPLAIN) {
+    const { callerThreadId, ...params } = body;
+    const parsed = groupsExplainParamsSchema.safeParse(params);
+    if (!parsed.success) {
+      throw invalid(parsed.error.issues[0]?.message ?? "Invalid group explain parameters");
+    }
+    const agentThreadId =
+      auth?.kind === "agent"
+        ? resolveAgentThreadId(api, auth, callerThreadId, "explain")
+        : undefined;
+    return api.explainFromCli(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_MEMORY_READ) {
     const { callerThreadId, ...params } = body;
@@ -186,7 +283,8 @@ function formatMessage(message: GroupMessage): string {
 }
 
 function formatRoomEntry(entry: GroupCliListEntry): string {
-  const base = `${entry.roomId} ${entry.title} (members=${entry.memberCount}, updatedAt=${entry.updatedAt})`;
+  const modeSuffix = entry.mode === "workbench" ? ", mode=workbench" : "";
+  const base = `${entry.roomId} ${entry.title} (members=${entry.memberCount}${modeSuffix}, updatedAt=${entry.updatedAt})`;
   if (!entry.member) return base;
   const role = entry.member.roleName ? `, role=${entry.member.roleName}` : "";
   return `${base} -> @${entry.member.handle} [${entry.member.memberId}] (${entry.member.displayName}, ${entry.member.status}, ${entry.member.harnessId}${role})`;
@@ -195,6 +293,161 @@ function formatRoomEntry(entry: GroupCliListEntry): string {
 function formatRebind(result: GroupsRebindMemberResult): string {
   const { member, previousThreadId, awakened, room } = result;
   return `Rebound @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq}, awakened=${awakened})`;
+}
+
+function formatReset(result: GroupsResetMemberResult): string {
+  const { member, previousThreadId, room } = result;
+  return `Reset @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (resetCount=${member.contextResetCount ?? 0})`;
+}
+
+function formatStatus(result: GroupsStatusResult): string {
+  const lines = [
+    `roomId: ${result.roomId}`,
+    `title: ${result.title}`,
+    `mode: ${result.mode}`,
+    `relayPaused: ${result.relayPaused}  lastSeq: ${result.lastSeq}`,
+    "---",
+  ];
+  for (const m of result.members) {
+    const branch = m.worktree?.branch ? ` branch=${m.worktree.branch}` : "";
+    const task = m.currentTask ? ` task="${m.currentTask}"` : "";
+    const resets = m.contextResetCount ? ` resets=${m.contextResetCount}` : "";
+    const activeDispatch = m.activeDispatchId ? ` dispatch=${m.activeDispatchId}` : "";
+    const queued = m.queuedDispatchCount ? ` queued=${m.queuedDispatchCount}` : "";
+    lines.push(
+      `@${m.handle} [${m.runtimeState}] (${m.displayName}, ${m.harnessId}, thread=${m.threadId}, delivered=${m.lastDeliveredSeq}${branch}${resets}${activeDispatch}${queued})${task}`,
+    );
+  }
+  if (result.activeDispatches && result.activeDispatches.length > 0) {
+    lines.push("--- dispatches ---");
+    for (const d of result.activeDispatches) {
+      const dur = d.durationMs !== undefined ? ` durationMs=${d.durationMs}` : "";
+      const summary = d.taskSummary ? ` "${d.taskSummary}"` : "";
+      lines.push(`${d.dispatchId} -> @${d.targetHandle} [${d.status}]${dur}${summary}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatWait(result: GroupsWaitResult): string {
+  const target = result.member ? ` @${result.member.handle} [${result.member.runtimeState}]` : "";
+  const dispatchPart = result.dispatchId ? ` dispatch=${result.dispatchId}` : "";
+  const head = `roomId=${result.roomId}${dispatchPart}${target} reason=${result.reason} matched=${result.matched} timedOut=${result.timedOut} lastSeq=${result.lastSeq}`;
+  if (result.completedDispatches && result.completedDispatches.length > 1) {
+    const sections = result.completedDispatches.map((rec) => {
+      const dur = rec.durationMs !== undefined ? ` (${rec.durationMs}ms)` : "";
+      const body = rec.reply
+        ? rec.reply.content
+        : rec.error
+          ? `[error] ${rec.error}`
+          : "(no reply)";
+      return `[${rec.dispatchId}] @${rec.targetHandle} (${rec.targetDisplayName}) [${rec.status}]${dur}:\n${body}`;
+    });
+    return `${head}\n---\n${sections.join("\n---\n")}`;
+  }
+  if (!result.latestMessage) return head;
+  return `${head}\n---\n${formatMessage(result.latestMessage)}`;
+}
+
+function formatDispatch(result: GroupsDispatchResult): string {
+  const reset = result.resetApplied ? " (fresh context)" : "";
+  const queued = result.queued ? ` (queued #${result.queuePosition ?? 1})` : "";
+  const head = `Dispatched ${result.dispatchId} [${result.message.seq}] to @${result.member.handle}${reset}${queued}: awakened=${result.awakenedMemberIds.includes(result.member.memberId)}`;
+  if (!result.waitResult) return head;
+  return `${head}\n${formatWait(result.waitResult)}`;
+}
+
+function formatExplain(result: GroupsExplainResult): string {
+  const lines = [
+    `roomId: ${result.roomId}  mode: ${result.mode}  relayPaused: ${result.relayPaused}  allowAgentMentions: ${result.allowAgentMentions}`,
+    "---",
+  ];
+  if (result.decisions.length === 0) {
+    lines.push("(no routing decisions recorded)");
+    return lines.join("\n");
+  }
+  for (const d of result.decisions) {
+    const seq = d.seq !== undefined ? `[#${d.seq}] ` : "";
+    const who = d.displayName ?? d.memberId ?? "room";
+    const detail = d.detail ? ` — ${d.detail}` : "";
+    lines.push(`${d.timestamp} ${seq}${who}: ${d.action} (${d.reasonCode})${detail}`);
+  }
+  return lines.join("\n");
+}
+
+function parseMemberSelector(
+  raw: string,
+  flagName: string,
+): { memberId: string } | { memberHandle: string } {
+  if (raw.startsWith("@")) {
+    const handle = groupMemberHandleSchema.safeParse(raw.slice(1).toLowerCase());
+    if (!handle.success) throw invalid(`${flagName} requires @handle or member UUID`);
+    return { memberHandle: handle.data };
+  }
+  const id = groupMemberIdSchema.safeParse(raw);
+  if (!id.success) throw invalid(`${flagName} requires @handle or member UUID`);
+  return { memberId: id.data };
+}
+
+function parseTimeoutMsOption(options: ReadonlyMap<string, string>): number | undefined {
+  const rawMs = options.get("--timeout-ms");
+  const rawAlias = options.get("--timeout");
+  if (rawMs !== undefined && rawAlias !== undefined) {
+    throw invalid("Specify only one of --timeout-ms or --timeout");
+  }
+  const raw = rawMs ?? rawAlias;
+  if (raw === undefined) return undefined;
+  const value = /^[0-9]+$/u.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(value) || value < 1 || value > GROUP_WAIT_MAX_TIMEOUT_MS) {
+    throw invalid(`--timeout-ms must be an integer between 1 and ${GROUP_WAIT_MAX_TIMEOUT_MS}`);
+  }
+  return value;
+}
+
+function parseUntilOptions(rawValues: readonly string[] | undefined): GroupWaitUntil[] | undefined {
+  if (!rawValues || rawValues.length === 0) return undefined;
+  const out: GroupWaitUntil[] = [];
+  for (const raw of rawValues) {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const parsed = groupWaitUntilSchema.safeParse(trimmed);
+      if (!parsed.success) {
+        throw invalid(`--until must be idle, blocked or message (got '${trimmed}')`);
+      }
+      if (!out.includes(parsed.data)) out.push(parsed.data);
+    }
+  }
+  if (out.length === 0) throw invalid("--until must specify idle, blocked or message");
+  return out;
+}
+
+async function waitGroupInSlices(
+  request: (route: string, body: Record<string, unknown>) => Promise<unknown>,
+  body: Record<string, unknown>,
+  totalTimeoutMs: number,
+): Promise<GroupsWaitResult> {
+  const deadline = Date.now() + totalTimeoutMs;
+  let nextBody = body;
+  while (true) {
+    const remaining = Math.max(1, deadline - Date.now());
+    const sliceTimeoutMs = Math.min(remaining, GROUP_WAIT_SLICE_MAX_MS);
+    const result = groupsWaitResultSchema.parse(
+      await request(GROUP_CLI_WAIT, { ...nextBody, timeoutMs: sliceTimeoutMs }),
+    );
+    if (!result.timedOut || Date.now() >= deadline) return result;
+    if (
+      nextBody.all === true &&
+      result.completedDispatches !== undefined &&
+      result.completedDispatches.length > 0
+    ) {
+      const { all: _ignored, ...rest } = nextBody;
+      nextBody = {
+        ...rest,
+        dispatchIds: result.completedDispatches.map((rec) => rec.dispatchId),
+      };
+    }
+  }
 }
 
 function formatMemoryRead(result: GroupsReadMemoryResult): string {
@@ -255,8 +508,26 @@ export async function runGroupCli(input: {
 
   if (input.command === "member") {
     const [subcommand, ...subArgs] = input.arguments;
+    if (subcommand === "reset") {
+      const { positionals, options } = parseDelegationArguments(subArgs);
+      const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+      if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+      const format = parseFormat(options);
+      assertAllowedOptions(options, new Set(["--member"]));
+      const rawMember = options.get("--member");
+      if (!rawMember) throw invalid("group member reset requires --member");
+      const memberTarget = parseMemberSelector(rawMember, "--member");
+      const result = groupsResetMemberResultSchema.parse(
+        await input.request(GROUP_CLI_MEMBER_RESET, {
+          roomId: roomId.data,
+          ...memberTarget,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      return renderOutput(format, result, formatReset(result));
+    }
     if (subcommand !== "rebind") {
-      throw invalid("Use group member rebind; see group member --help");
+      throw invalid("Use group member rebind or group member reset; see group member --help");
     }
     const { positionals, options } = parseDelegationArguments(subArgs);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
@@ -268,16 +539,7 @@ export async function runGroupCli(input: {
     if (!rawMember || !rawThread) {
       throw invalid("group member rebind requires --member and --thread");
     }
-    let memberTarget: { memberId: string } | { memberHandle: string };
-    if (rawMember.startsWith("@")) {
-      const handle = groupMemberHandleSchema.safeParse(rawMember.slice(1).toLowerCase());
-      if (!handle.success) throw invalid("--member requires @handle or member UUID");
-      memberTarget = { memberHandle: handle.data };
-    } else {
-      const id = groupMemberIdSchema.safeParse(rawMember);
-      if (!id.success) throw invalid("--member requires @handle or member UUID");
-      memberTarget = { memberId: id.data };
-    }
+    const memberTarget = parseMemberSelector(rawMember, "--member");
     const threadId = normalizeGroupThreadId(rawThread);
     const rawRedeliver = options.get("--redeliver-from");
     let redeliverFrom: number | undefined;
@@ -299,6 +561,208 @@ export async function runGroupCli(input: {
       }),
     );
     return renderOutput(format, result, formatRebind(result));
+  }
+
+  if (input.command === "dispatch") {
+    const { positionals, options, repeated } = parseDelegationArguments(input.arguments, [
+      "--until",
+    ]);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(
+      options,
+      new Set([
+        "--to",
+        "--message",
+        "--message-file",
+        "--task",
+        "--fresh",
+        "--keep-context",
+        "--wait",
+        "--until",
+        "--timeout-ms",
+        "--timeout",
+      ]),
+    );
+    const rawTo = options.get("--to");
+    if (!rawTo) throw invalid("group dispatch requires --to <@handle|memberId>");
+    const memberTarget = parseMemberSelector(rawTo, "--to");
+    const content = await resolveCliTextInput(options, "--message", input.stdin);
+    if (!content?.trim()) throw invalid("group dispatch requires --message or --message-file");
+    const taskSummary = options.get("--task")?.trim();
+    if (taskSummary !== undefined && taskSummary.length > GROUP_TASK_SUMMARY_MAX_LENGTH) {
+      throw invalid(`--task must be at most ${GROUP_TASK_SUMMARY_MAX_LENGTH} characters`);
+    }
+    const rawFresh = options.get("--fresh");
+    if (rawFresh !== undefined && rawFresh !== "true" && rawFresh !== "false") {
+      throw invalid("--fresh must be true or false");
+    }
+    const rawKeepContext = options.get("--keep-context");
+    if (rawKeepContext !== undefined && rawKeepContext !== "true" && rawKeepContext !== "false") {
+      throw invalid("--keep-context must be true or false");
+    }
+    if (rawFresh === "true" && rawKeepContext === "true") {
+      throw invalid("Cannot combine --fresh and --keep-context");
+    }
+    const freshContext =
+      rawKeepContext === "true" ? false : rawFresh !== undefined ? rawFresh === "true" : undefined;
+    const rawWait = options.get("--wait");
+    if (rawWait !== undefined && rawWait !== "true" && rawWait !== "false") {
+      throw invalid("--wait must be true or false");
+    }
+    const shouldWait = rawWait === "true";
+    const waitUntil = parseUntilOptions(repeated.get("--until"));
+    const timeoutMs = parseTimeoutMsOption(options);
+    if (!shouldWait && (waitUntil !== undefined || timeoutMs !== undefined)) {
+      throw invalid("--until and --timeout-ms require --wait");
+    }
+    const dispatched = groupsDispatchResultSchema.parse(
+      await input.request(GROUP_CLI_DISPATCH, {
+        roomId: roomId.data,
+        ...memberTarget,
+        content,
+        ...(taskSummary ? { taskSummary } : {}),
+        ...(freshContext !== undefined ? { freshContext } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    let finalResult: GroupsDispatchResult = dispatched;
+    if (shouldWait) {
+      const waitResult = await waitGroupInSlices(
+        input.request,
+        {
+          roomId: roomId.data,
+          dispatchId: dispatched.dispatchId,
+          until: waitUntil ?? ["idle", "blocked"],
+          afterSeq: dispatched.message.seq,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        },
+        timeoutMs ?? GROUP_WAIT_DEFAULT_TIMEOUT_MS,
+      );
+      finalResult = {
+        ...dispatched,
+        ...(waitResult.latestMessage ? { reply: waitResult.latestMessage } : {}),
+        waitResult,
+      };
+    }
+    return renderOutput(format, finalResult, formatDispatch(finalResult));
+  }
+
+  if (input.command === "status") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--member"]));
+    const rawMember = options.get("--member");
+    const memberTarget = rawMember ? parseMemberSelector(rawMember, "--member") : {};
+    const result = groupsStatusResultSchema.parse(
+      await input.request(GROUP_CLI_STATUS, {
+        roomId: roomId.data,
+        ...memberTarget,
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatStatus(result));
+  }
+
+  if (input.command === "wait") {
+    const { positionals, options, repeated } = parseDelegationArguments(input.arguments, [
+      "--until",
+    ]);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(
+      options,
+      new Set([
+        "--member",
+        "--dispatch",
+        "--all",
+        "--until",
+        "--after-seq",
+        "--timeout-ms",
+        "--timeout",
+      ]),
+    );
+    const rawMember = options.get("--member");
+    const memberTarget = rawMember ? parseMemberSelector(rawMember, "--member") : {};
+    const dispatchId = options.get("--dispatch")?.trim();
+    const rawAll = options.get("--all");
+    if (rawAll !== undefined && rawAll !== "true" && rawAll !== "false") {
+      throw invalid("--all must be true or false");
+    }
+    const waitAll = rawAll === "true";
+    if (waitAll && (rawMember !== undefined || dispatchId !== undefined)) {
+      throw invalid("Cannot combine --all with --member or --dispatch");
+    }
+    if (dispatchId !== undefined && rawMember !== undefined) {
+      throw invalid("Cannot combine --dispatch with --member");
+    }
+    const until = parseUntilOptions(repeated.get("--until"));
+    const rawAfterSeq = options.get("--after-seq");
+    let afterSeq: number | undefined;
+    if (rawAfterSeq !== undefined) {
+      const parsedSeq = /^[0-9]+$/u.test(rawAfterSeq) ? Number(rawAfterSeq) : Number.NaN;
+      if (!Number.isSafeInteger(parsedSeq) || parsedSeq < 0) {
+        throw invalid("--after-seq must be a non-negative integer");
+      }
+      afterSeq = parsedSeq;
+    }
+    const timeoutMs = parseTimeoutMsOption(options) ?? GROUP_WAIT_DEFAULT_TIMEOUT_MS;
+    const result = await waitGroupInSlices(
+      input.request,
+      {
+        roomId: roomId.data,
+        ...memberTarget,
+        ...(dispatchId ? { dispatchId } : {}),
+        ...(waitAll ? { all: true } : {}),
+        ...(until !== undefined ? { until } : {}),
+        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      },
+      timeoutMs,
+    );
+    return renderOutput(format, result, formatWait(result));
+  }
+
+  if (input.command === "explain") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--seq", "--member", "--limit"]));
+    const rawSeq = options.get("--seq");
+    let seq: number | undefined;
+    if (rawSeq !== undefined) {
+      const parsedSeq = /^[0-9]+$/u.test(rawSeq) ? Number(rawSeq) : Number.NaN;
+      if (!Number.isSafeInteger(parsedSeq) || parsedSeq < 1) {
+        throw invalid("--seq must be a positive integer");
+      }
+      seq = parsedSeq;
+    }
+    const rawMember = options.get("--member");
+    const memberTarget = rawMember ? parseMemberSelector(rawMember, "--member") : {};
+    const rawLimit = options.get("--limit");
+    let limit: number | undefined;
+    if (rawLimit !== undefined) {
+      const parsedLimit = /^[0-9]+$/u.test(rawLimit) ? Number(rawLimit) : Number.NaN;
+      if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+        throw invalid("--limit must be an integer between 1 and 100");
+      }
+      limit = parsedLimit;
+    }
+    const result = groupsExplainResultSchema.parse(
+      await input.request(GROUP_CLI_EXPLAIN, {
+        roomId: roomId.data,
+        ...(seq !== undefined ? { seq } : {}),
+        ...memberTarget,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+      }),
+    );
+    return renderOutput(format, result, formatExplain(result));
   }
 
   if (input.command === "memory") {
@@ -375,7 +839,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group member rebind or group memory; see group --help",
+      "Use group list, group read, group post, group dispatch, group status, group wait, group explain, group member rebind|reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

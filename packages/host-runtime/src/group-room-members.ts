@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   groupRoomSchema,
@@ -6,6 +7,7 @@ import {
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupMember,
+  type GroupMemberWorktree,
   type GroupProjectlessWorkspace,
   type GroupRoom,
   type HarnessPermissionModeId,
@@ -33,7 +35,11 @@ export interface GroupMemberThreads {
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
 }
 
-type MemberPlan = { member: GroupMember; start?: () => Promise<{ threadId: HostThreadId }> };
+export type StartedGroupMemberThread = {
+  threadId: HostThreadId;
+  worktree?: GroupMemberWorktree | undefined;
+};
+type MemberPlan = { member: GroupMember; start?: () => Promise<StartedGroupMemberThread> };
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 
 function uniqueDisplayName(base: string, taken: ReadonlySet<string>): string {
@@ -126,8 +132,8 @@ export async function planGroupMember(
     } else harnessId = input.harnessId;
     const title = input.displayName ?? role?.name ?? harnessId;
     thread = { threadId: hostThreadIdSchema.parse(memberId), harnessId };
-    start = () =>
-      startWithDelegationWorktree(
+    start = async () => {
+      const started = await startWithDelegationWorktree(
         {
           cwd: room.defaultCwd,
           environment: threads.environment,
@@ -155,6 +161,18 @@ export async function planGroupMember(
               : {}),
           }),
       );
+      if ("worktree" in started && started.worktree) {
+        return {
+          threadId: started.threadId,
+          worktree: {
+            path: started.worktree.path,
+            branch: started.worktree.branch,
+            ...(started.worktree.base ? { base: started.worktree.base } : {}),
+          },
+        };
+      }
+      return { threadId: started.threadId };
+    };
   }
   const snapshot = role ? roleSnapshot(role) : thread.roleSnapshot;
   const note = input.note ?? (role?.description.trim() ? role.description : undefined);
@@ -186,4 +204,39 @@ export async function planGroupMember(
     createdAt: new Date().toISOString(),
   };
   return { member, ...(start ? { start } : {}) };
+}
+
+/**
+ * Provision a fresh native Thread for an existing group member seat while preserving
+ * its Role instructions/model defaults and existing isolated worktree directory.
+ */
+export async function createResetGroupMemberThread(
+  room: GroupRoom,
+  member: GroupMember,
+  threads: GroupMemberThreads,
+): Promise<{ threadId: HostThreadId; roleSnapshot?: GroupMember["roleSnapshot"] }> {
+  const roleSlug = member.roleSlug ?? member.roleSnapshot?.slug;
+  const role = roleSlug ? ((await threads.getRole(roleSlug)) ?? undefined) : undefined;
+  const preferredCwd =
+    member.worktree?.path && existsSync(member.worktree.path)
+      ? member.worktree.path
+      : room.defaultCwd;
+  const inheritRoleDefaults = role && role.harnessId === member.harnessId;
+  const { threadId } = await threads.createThread({
+    harnessId: member.harnessId,
+    cwd: preferredCwd,
+    title: member.displayName,
+    role,
+    ...(inheritRoleDefaults && role.model ? { model: role.model } : {}),
+    ...(inheritRoleDefaults && role.thinkingOptionId
+      ? { thinkingOptionId: role.thinkingOptionId }
+      : {}),
+    ...(member.projectless && room.projectlessWorkspace
+      ? { projectlessWorkspace: room.projectlessWorkspace }
+      : {}),
+  });
+  return {
+    threadId,
+    ...(role ? { roleSnapshot: roleSnapshot(role) } : {}),
+  };
 }

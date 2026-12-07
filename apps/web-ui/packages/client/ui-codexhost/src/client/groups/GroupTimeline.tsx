@@ -38,6 +38,7 @@ import {
   GroupLinkMenu,
   type GroupPreviewImageState,
 } from "./GroupLinkMenu.tsx";
+import { buildWorkbenchTimelineItems, GroupDelegationGroup } from "./GroupDelegationGroup.tsx";
 import { GroupLiveStack } from "./GroupLiveStack.tsx";
 import {
   fileNameOfPath,
@@ -75,6 +76,8 @@ export {
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
+  readonly allMessages?: readonly GroupMessage[] | undefined;
+  readonly collapseInternalDelegations?: boolean | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -84,6 +87,7 @@ export interface GroupTimelineProps {
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly onLoadEarlier: () => void;
+  readonly onFocusMember?: ((memberId: string) => void) | undefined;
   readonly onJumpThread: (threadId: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
@@ -191,6 +195,8 @@ function sameRoleSnapshotVisual(
 export const GroupTimeline = memo(function GroupTimeline({
   room,
   messages,
+  allMessages,
+  collapseInternalDelegations = false,
   hasMore,
   loadingOlder,
   liveEntries,
@@ -200,6 +206,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   cwdOfThread,
   groupStore,
   onLoadEarlier,
+  onFocusMember,
   onJumpThread,
   onStopMember,
   stoppingMemberIds,
@@ -1468,6 +1475,11 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [captureHeadAnchor, flushTailHydrationForUpwardRead, onLoadEarlier]);
 
   const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
+  const timelineItems = useMemo(
+    () => buildWorkbenchTimelineItems(visibleMessages, collapseInternalDelegations),
+    [visibleMessages, collapseInternalDelegations],
+  );
+  const fullMessages = allMessages ?? messages;
 
   return (
     <>
@@ -1501,7 +1513,38 @@ export const GroupTimeline = memo(function GroupTimeline({
               </div>
             )}
 
-            {visibleMessages.map((msg) => {
+            {timelineItems.map((item, itemIdx) => {
+              if (item.type === "delegation") {
+                return (
+                  <GroupDelegationGroup
+                    key={item.key}
+                    room={room}
+                    anchorSeq={item.anchorSeq}
+                    isTrailing={itemIdx === timelineItems.length - 1}
+                    clusterMessages={item.messages}
+                    allMessages={fullMessages}
+                    liveObserver={liveObserver}
+                    liveEntries={liveEntries}
+                    cwdOfThread={cwdOfThread}
+                    isRemoteRoom={isRemoteRoom}
+                    remoteFilePreview={remoteFilePreview}
+                    remoteProxySessionId={remoteProxySessionId}
+                    canOpenFiles={canOpenFiles}
+                    effectiveHideLocalFileActions={effectiveHideLocalFileActions}
+                    mdLabels={mdLabels}
+                    imageLabels={imageLabels}
+                    expandCodeLabel={expandCodeLabel}
+                    collapseCodeLabel={collapseCodeLabel}
+                    onFocusMember={onFocusMember}
+                    onJumpThread={onJumpThread}
+                    onOpenExternalLink={openExternalLink}
+                    onOpenFileLink={invokeOpenFile}
+                    onOpenContextMenu={setLinkMenu}
+                    t={t}
+                  />
+                );
+              }
+              const msg = item.message;
               const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
               const memberVisual = msg.senderMemberId
                 ? memberVisualById.get(msg.senderMemberId)
@@ -1577,6 +1620,9 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             <GroupLiveStack
               roomId={room.roomId}
+              room={room}
+              messages={fullMessages}
+              collapseBackgroundWorkers={collapseInternalDelegations}
               liveObserver={liveObserver}
               liveEntries={liveEntries}
               defaultCwd={room.defaultCwd}

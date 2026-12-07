@@ -790,8 +790,24 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     read: vi.fn(),
     readMemoryFromCli: vi.fn(),
     updateMemoryFromCli: vi.fn(),
+    listMemoryItemsFromCli: vi.fn(),
+    getMemoryItemFromCli: vi.fn(),
+    addMemoryItemFromCli: vi.fn(),
+    reinforceMemoryItemFromCli: vi.fn(),
+    transitionMemoryItemFromCli: vi.fn(),
+    consolidateMemoryFromCli: vi.fn(),
+    readMemoryHistoryFromCli: vi.fn(),
+    rollbackMemoryFromCli: vi.fn(),
+    planMemoryPromotionFromCli: vi.fn(),
+    applyMemoryPromotionFromCli: vi.fn(),
+    reflectFromCli: vi.fn(),
     postFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
+    resetMemberFromCli: vi.fn(),
+    dispatchFromCli: vi.fn(),
+    statusFromCli: vi.fn(),
+    waitFromCli: vi.fn(),
+    explainFromCli: vi.fn(),
     activeNativeThreadIds: () => ["native-1", "native-2"],
   };
   expect(() =>
@@ -807,4 +823,152 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     ),
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
+});
+
+it("supports workbench CLI commands: dispatch (--fresh --wait), status, wait, explain, and member reset", async () => {
+  expect(await cli({}, ["group", "dispatch", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--fresh"),
+  });
+  expect(await cli({}, ["group", "status", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group status"),
+  });
+  expect(await cli({}, ["group", "wait", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--until"),
+  });
+  expect(await cli({}, ["group", "explain", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group explain"),
+  });
+  expect(await cli({}, ["group", "member", "reset", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("codexhost group member reset"),
+  });
+
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token-wb";
+  const localToken = `chc_${"b".repeat(43)}`;
+  const internal = await startDelegationControlServer({ api: registry, token });
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      title: "CLI Workbench",
+      mode: "workbench",
+      defaultCwd: fixture.mappingStoreDirectory,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "dev", displayName: "Dev" },
+        { kind: "harness", harnessId: "pi", handle: "qa", displayName: "QA" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { room } = groupsCreateResultSchema.parse(created.result);
+    const dev = room.members.find((m) => m.handle === "dev")!;
+
+    // Reset seat via CLI and verify new threadId & resetCount.
+    const resetOut = await cli(environment, [
+      "group",
+      "member",
+      "reset",
+      room.roomId,
+      "--member",
+      "@dev",
+      "--format",
+      "json",
+    ]);
+    expect(resetOut.code, resetOut.error).toBe(0);
+    const resetParsed = JSON.parse(resetOut.output);
+    expect(resetParsed.previousThreadId).toBe(dev.threadId);
+    expect(resetParsed.member.threadId).not.toBe(dev.threadId);
+    expect(resetParsed.member.contextResetCount).toBe(1);
+
+    // Dispatch with --fresh and --wait; complete the fake session turn concurrently.
+    const beforeSessionCount = fixture.adapter.sessions.length;
+    const dispatchPromise = cli(environment, [
+      "group",
+      "dispatch",
+      room.roomId,
+      "--to",
+      "@dev",
+      "--task",
+      "Write smoke test",
+      "--message",
+      "Please write smoke test",
+      "--fresh",
+      "--wait",
+      "--timeout-ms",
+      "5000",
+      "--format",
+      "json",
+    ]);
+    await vi.waitFor(async () => {
+      const current = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, {
+        roomId: room.roomId,
+      });
+      if ("error" in current) throw new Error(current.error.message);
+      const latestDev = groupsGetResultSchema
+        .parse(current.result)
+        .room?.members.find((m) => m.handle === "dev");
+      expect(latestDev?.lastDeliveredSeq).toBe(2);
+      expect(fixture.adapter.sessions.length).toBeGreaterThan(beforeSessionCount);
+    });
+    const activeSession = fixture.adapter.sessions.at(-1)!;
+    activeSession.appendText("Smoke test done");
+    activeSession.succeedTurn();
+
+    const dispatchOut = await dispatchPromise;
+    expect(dispatchOut.code, dispatchOut.error).toBe(0);
+    const dispatchParsed = JSON.parse(dispatchOut.output);
+    expect(dispatchParsed.resetApplied).toBe(true);
+    expect(dispatchParsed.queued).toBe(false);
+    expect(dispatchParsed.dispatchId).toMatch(/^D-\d+$/u);
+    expect(dispatchParsed.member.contextResetCount).toBe(2);
+    expect(dispatchParsed.reply).toMatchObject({ content: "Smoke test done" });
+    expect(dispatchParsed.waitResult).toMatchObject({
+      matched: true,
+      reason: "completed",
+      latestMessage: { content: "Smoke test done" },
+    });
+
+    // Status and explain both work cleanly in text and json formats.
+    const statusOut = await cli(environment, ["group", "status", room.roomId, "--format", "text"]);
+    expect(statusOut.code, statusOut.error).toBe(0);
+    expect(statusOut.output).toContain("mode: workbench");
+    expect(statusOut.output).toContain("@dev [idle]");
+
+    const explainOut = await cli(environment, [
+      "group",
+      "explain",
+      room.roomId,
+      "--format",
+      "json",
+    ]);
+    expect(explainOut.code, explainOut.error).toBe(0);
+    const explainParsed = JSON.parse(explainOut.output);
+    expect(explainParsed.mode).toBe("workbench");
+    expect(explainParsed.decisions.length).toBeGreaterThan(0);
+  } finally {
+    await local.close();
+    await internal.close();
+    await stopFixture(fixture);
+  }
 });

@@ -13,8 +13,18 @@ List Group Rooms without message bodies. With --thread, list only rooms where th
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
+  "group dispatch": `usage: codexhost group dispatch <roomId> --to <@handle|memberId> (--message <text> | --message-file <path|->) [--task <summary>] [--fresh | --keep-context] [--wait] [--until idle|blocked|message]... [--timeout-ms <n>] [--format text|json|compact]
+Dispatch a focused task directly to one active member seat. In workbench mode, dispatches from the Lead run in the private background channel (zero main-chat noise, zero peer broadcast) and default to a fresh isolated Thread context (pass --keep-context to continue the prior subtask). Multiple dispatches to a busy member queue automatically in FIFO order. Pass --wait to block until that dispatch completes or blocks and return the member's reply directly.`,
+  "group status": `usage: codexhost group status <roomId> [--member <@handle|memberId>] [--format text|json|compact]
+Read live runtime state (idle|queued|working|blocked), active/queued dispatches, active task summary, worktree provenance, and context reset count without fetching message bodies.`,
+  "group wait": `usage: codexhost group wait <roomId> [--member <@handle|memberId> | --dispatch <id> | --all] [--until idle|blocked|message]... [--after-seq <n>] [--timeout-ms <n>] [--format text|json|compact]
+Block until a targeted dispatch (--dispatch), all pending/active dispatches (--all), or a member seat completes/blocks, or until a new message arrives after --after-seq. Returns completed dispatch replies directly.`,
+  "group explain": `usage: codexhost group explain <roomId> [--seq <n>] [--member <@handle|memberId>] [--limit <n>] [--format text|json|compact]
+Inspect recent in-memory routing and wake decisions (awakened, coalesced, suppressed, skipped, failed, reset) for debugging why a member was or was not woken.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+  "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|memberId> [--format text|json|compact]
+Reset a member seat to a brand-new clean Thread while preserving its handle, displayName, Role, and existing worktree directory. Prevents context drift in long-running rooms and workbench sessions.`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
@@ -166,7 +176,12 @@ export const DELEGATION_HELP = `usage:
   codexhost group list [--thread <threadId>]
   codexhost group read <roomId>
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
+  codexhost group dispatch <roomId> --to <@handle|memberId> (--message <text> | --message-file <path|->) [--task <summary>] [--fresh | --keep-context] [--wait]
+  codexhost group status <roomId> [--member <@handle|memberId>]
+  codexhost group wait <roomId> [--member <@handle|memberId> | --dispatch <id> | --all] [--until idle|blocked|message]... [--timeout-ms <n>]
+  codexhost group explain <roomId> [--seq <n>] [--member <@handle|memberId>] [--limit <n>]
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
+  codexhost group member reset <roomId> --member <@handle|memberId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost role list [--format text|json|compact]

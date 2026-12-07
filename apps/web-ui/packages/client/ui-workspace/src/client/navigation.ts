@@ -204,7 +204,10 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    actions?: { readonly markRoomsRead?: (roomIds: readonly string[]) => void },
   ): () => void;
+  /** Acknowledge unread messages for the given Group Rooms (forwarded to the registered source). */
+  markGroupRoomsRead(roomIds: readonly string[]): void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -256,6 +259,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  private markGroupRoomsReadHandler: ((roomIds: readonly string[]) => void) | undefined;
 
   /**
    * @param ctx - Client root Context.
@@ -310,8 +314,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    actions?: { readonly markRoomsRead?: (roomIds: readonly string[]) => void },
   ): () => void {
     this.disposeGroupRoomsSource?.();
+    this.markGroupRoomsReadHandler = actions?.markRoomsRead;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -332,12 +338,17 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
+        this.markGroupRoomsReadHandler = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
     return dispose;
+  }
+
+  markGroupRoomsRead(roomIds: readonly string[]): void {
+    this.markGroupRoomsReadHandler?.(roomIds);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {

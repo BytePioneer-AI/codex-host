@@ -270,6 +270,18 @@
   margin-inline-start: -4px;
 }
 
+.workbenchIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.row.selected .workbenchIcon {
+  color: var(--dsw-alias-state-business-primary);
+}
+
 .title {
   flex: 1 1 auto;
   min-width: 0;

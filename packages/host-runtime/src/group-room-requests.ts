@@ -3,6 +3,8 @@ import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DISPATCH_METHOD,
+  GROUPS_EXPLAIN_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
@@ -12,14 +14,19 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_STATUS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_WAIT_METHOD,
   groupsAddMemberParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
+  groupsDispatchParamsSchema,
+  groupsExplainParamsSchema,
   groupsGetParamsSchema,
   groupsInspectCwdParamsSchema,
   groupsInspectMemberConfigParamsSchema,
@@ -29,11 +36,14 @@ import {
   groupsReadMessagesParamsSchema,
   groupsRebindMemberParamsSchema,
   groupsRemoveMemberParamsSchema,
+  groupsResetMemberParamsSchema,
+  groupsStatusParamsSchema,
   groupsStopParamsSchema,
   groupsUpdateMemberConfigParamsSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
+  groupsWaitParamsSchema,
   jsonValueSchema,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
@@ -52,6 +62,11 @@ export type GroupRoomRpc = Pick<
   | "removeMember"
   | "updateMember"
   | "rebindMember"
+  | "resetMember"
+  | "dispatch"
+  | "status"
+  | "wait"
+  | "explain"
   | "post"
   | "read"
   | "readMemory"
@@ -97,6 +112,19 @@ const handlers = {
   ),
   [GROUPS_REBIND_MEMBER_METHOD]: endpoint(groupsRebindMemberParamsSchema, (groups, params) =>
     groups.rebindMember(params),
+  ),
+  [GROUPS_RESET_MEMBER_METHOD]: endpoint(groupsResetMemberParamsSchema, (groups, params) =>
+    groups.resetMember(params),
+  ),
+  [GROUPS_DISPATCH_METHOD]: endpoint(groupsDispatchParamsSchema, (groups, params) =>
+    groups.dispatch(params),
+  ),
+  [GROUPS_STATUS_METHOD]: endpoint(groupsStatusParamsSchema, (groups, params) =>
+    groups.status(params),
+  ),
+  [GROUPS_WAIT_METHOD]: endpoint(groupsWaitParamsSchema, (groups, params) => groups.wait(params)),
+  [GROUPS_EXPLAIN_METHOD]: endpoint(groupsExplainParamsSchema, (groups, params) =>
+    groups.explain(params),
   ),
   [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
     groups.post(params),

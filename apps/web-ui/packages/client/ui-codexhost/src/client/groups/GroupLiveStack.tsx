@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -13,13 +14,16 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconWarningOutlineRegular,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
+import { computeWorkbenchLiveProjection } from "./delegation-state.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import { RotatingPhrase } from "./GroupDelegationGroup.tsx";
 import { AgentMessageMarkdown, type GroupLinkMenuState } from "./GroupMessageMarkdown.tsx";
 import { formatLiveActivityPhrase, formatWorkDuration } from "./live-activity.ts";
 import type {
@@ -33,6 +37,24 @@ const EMPTY_LIVE_SNAPSHOT: GroupLiveSnapshot = { roomId: null, entries: [] };
 const noopSubscribe = (): (() => void) => () => {};
 const getEmptyLiveSnapshot = (): GroupLiveSnapshot => EMPTY_LIVE_SNAPSHOT;
 
+export const LiveElapsed = memo(function LiveElapsed({
+  startedAtMs,
+  className,
+}: {
+  readonly startedAtMs: number;
+  readonly className?: string | undefined;
+}): ReactNode {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [startedAtMs]);
+  return <span className={className}>{formatWorkDuration(Math.max(0, nowMs - startedAtMs))}</span>;
+});
+
 function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
   return (
     <svg width={size} height={size} viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -43,6 +65,9 @@ function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
 
 export interface GroupLiveStackProps {
   readonly roomId: string;
+  readonly room?: GroupRoom | undefined;
+  readonly messages?: readonly GroupMessage[] | undefined;
+  readonly collapseBackgroundWorkers?: boolean | undefined;
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
   readonly defaultCwd: string;
@@ -86,6 +111,9 @@ export interface GroupLiveStackProps {
 
 export const GroupLiveStack = memo(function GroupLiveStack({
   roomId,
+  room,
+  messages,
+  collapseBackgroundWorkers = false,
   liveObserver,
   liveEntries: fallbackEntries,
   defaultCwd,
@@ -128,18 +156,85 @@ export const GroupLiveStack = memo(function GroupLiveStack({
         : []
       : (fallbackEntries ?? []);
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const liveStackRef = useRef<HTMLDivElement>(null);
-  const hasLiveEntries = liveEntries.length > 0;
+  const [tickerExpanded, setTickerExpanded] = useState(false);
 
-  useEffect(() => {
-    if (!hasLiveEntries) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1_000);
-    return () => window.clearInterval(timer);
-  }, [hasLiveEntries]);
+  const leaderMemberId = room?.leaderMemberId;
+  const leaderMember = leaderMemberId
+    ? room?.members.find((m) => m.memberId === leaderMemberId)
+    : undefined;
+  const leadName = leaderMember?.displayName ?? t("workbench.delegationReportFallbackLead");
+
+  const {
+    backgroundWorkerEntries,
+    foregroundEntries,
+    hiddenLeadWaitingEntry,
+    queuedTasks,
+    recentlyReportedNames,
+    showWorkbenchTicker,
+  } = useMemo(
+    () => computeWorkbenchLiveProjection(room, messages, liveEntries, collapseBackgroundWorkers),
+    [collapseBackgroundWorkers, liveEntries, messages, room],
+  );
+
+  const tickerPhrases = useMemo<readonly string[]>(() => {
+    if (!showWorkbenchTicker) return [];
+    const phrases: string[] = [];
+    if (backgroundWorkerEntries.length === 1) {
+      const worker = backgroundWorkerEntries[0]!;
+      const name = worker.member.displayName;
+      phrases.push(t("workbench.liveAssignedWorking", { name }));
+      const rawPhrase = formatLiveActivityPhrase(worker.activity, t);
+      if (rawPhrase) {
+        phrases.push(t("workbench.liveMemberActivity", { name, phrase: rawPhrase }));
+      }
+      phrases.push(t("workbench.liveWaitingReport", { name, lead: leadName }));
+    } else if (backgroundWorkerEntries.length > 1) {
+      const names = backgroundWorkerEntries.map((e) => e.member.displayName).join("、");
+      phrases.push(t("workbench.liveParallelWorking", { names }));
+      phrases.push(t("workbench.liveWillReportToLead", { lead: leadName }));
+    } else if (hiddenLeadWaitingEntry !== undefined && recentlyReportedNames.length > 0) {
+      phrases.push(
+        t("workbench.liveLeadSynthesizing", {
+          names: recentlyReportedNames.join("、"),
+          lead: leadName,
+        }),
+      );
+      const leadPhrase = formatLiveActivityPhrase(hiddenLeadWaitingEntry.activity, t);
+      if (leadPhrase) {
+        phrases.push(t("workbench.liveMemberActivity", { name: leadName, phrase: leadPhrase }));
+      }
+    }
+    if (queuedTasks.length > 0) {
+      phrases.push(
+        t("workbench.liveQueueActive", {
+          count: String(queuedTasks.length),
+        }),
+      );
+    }
+    return phrases;
+  }, [
+    backgroundWorkerEntries,
+    hiddenLeadWaitingEntry,
+    leadName,
+    queuedTasks.length,
+    recentlyReportedNames,
+    showWorkbenchTicker,
+    t,
+  ]);
+
+  const tickerStartedAtMs = useMemo(() => {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const entry of backgroundWorkerEntries) {
+      if (entry.activity.startedAtMs < earliest) earliest = entry.activity.startedAtMs;
+    }
+    if (hiddenLeadWaitingEntry && hiddenLeadWaitingEntry.activity.startedAtMs < earliest) {
+      earliest = hiddenLeadWaitingEntry.activity.startedAtMs;
+    }
+    return Number.isFinite(earliest) ? earliest : Date.now();
+  }, [backgroundWorkerEntries, hiddenLeadWaitingEntry]);
+
+  const hasLiveEntries = liveEntries.length > 0 || showWorkbenchTicker;
 
   const liveTailSignature = liveEntries
     .map(
@@ -195,13 +290,122 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     return () => observer.disconnect();
   }, [hasLiveEntries, onScrollToTail, scrollRef, stickToBottomRef]);
 
-  if (liveEntries.length === 0) return null;
+  if (!hasLiveEntries) return null;
 
   return (
     <div ref={liveStackRef} className={css.liveStack} data-group-live-stack="">
-      {liveEntries.map(({ member, activity, inGracePeriod }) => {
+      {showWorkbenchTicker && (
+        <div className={css.workbenchLiveTicker} role="status" data-workbench-live-ticker="">
+          <div className={css.workbenchLiveTickerHead}>
+            <button
+              type="button"
+              className={css.workbenchLiveTickerBtn}
+              aria-expanded={tickerExpanded}
+              onClick={() => setTickerExpanded((prev) => !prev)}
+            >
+              <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
+              <RotatingPhrase phrases={tickerPhrases} className={css.workbenchLiveTickerPhrase} />
+              <span className={css.liveSep} aria-hidden="true">
+                ·
+              </span>
+              <LiveElapsed startedAtMs={tickerStartedAtMs} className={css.liveElapsed} />
+              {queuedTasks.length > 0 && (
+                <span className={clsx(css.delegationMetaPill, css.delegationMetaQueued)}>
+                  {t("workbench.delegationStatusQueued")} {queuedTasks.length}
+                </span>
+              )}
+              <span className={css.workbenchLiveTickerToggle}>
+                {t("workbench.liveDetailsToggle")}
+              </span>
+            </button>
+          </div>
+          {tickerExpanded && (
+            <div className={css.workbenchLiveTickerBody}>
+              {backgroundWorkerEntries.map(({ member, activity, inGracePeriod }) => {
+                const phrase = formatLiveActivityPhrase(activity, t);
+                const isStopping = stoppingMemberIds?.has(member.memberId) === true;
+                return (
+                  <div key={member.memberId} className={css.workbenchLiveWorkerRow}>
+                    <div className={css.workbenchLiveWorkerInfo}>
+                      <MemberAvatar member={member} size={18} />
+                      <span className={css.workbenchLiveWorkerName}>{member.displayName}</span>
+                      <span className={clsx(css.delegationStatusPill, css.delegationStatusRunning)}>
+                        {t("workbench.delegationStatusRunning")}
+                      </span>
+                      <span className={css.workbenchLiveWorkerPhrase} title={phrase}>
+                        {phrase}
+                      </span>
+                    </div>
+                    <div className={css.liveActions}>
+                      {!inGracePeriod && onStopMember !== undefined && (
+                        <button
+                          type="button"
+                          className={css.liveStopBtn}
+                          disabled={isStopping}
+                          onClick={() => onStopMember(member.memberId, member.threadId)}
+                        >
+                          <StopSquareIcon size={9} />
+                          <span>{isStopping ? t("live.stopping") : t("live.stop")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={css.liveJumpBtn}
+                        onClick={() => onJumpThread(member.threadId)}
+                      >
+                        {t("live.view")}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              {queuedTasks.map((queued) => (
+                <div key={queued.dispatchId} className={css.workbenchLiveWorkerRow}>
+                  <div className={css.workbenchLiveWorkerInfo}>
+                    {queued.member && <MemberAvatar member={queued.member} size={18} />}
+                    <span className={css.workbenchLiveWorkerName}>{queued.name}</span>
+                    <span className={css.delegationIdBadge}>{queued.dispatchId}</span>
+                    <span className={clsx(css.delegationStatusPill, css.delegationStatusQueued)}>
+                      {t("workbench.delegationStatusQueued")}
+                    </span>
+                    {queued.taskSummary && (
+                      <span className={css.workbenchLiveWorkerPhrase} title={queued.taskSummary}>
+                        {queued.taskSummary}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {hiddenLeadWaitingEntry !== undefined && (
+                <div className={css.workbenchLiveWorkerRow}>
+                  <div className={css.workbenchLiveWorkerInfo}>
+                    <MemberAvatar member={hiddenLeadWaitingEntry.member} size={18} />
+                    <span className={css.workbenchLiveWorkerName}>
+                      {hiddenLeadWaitingEntry.member.displayName}
+                    </span>
+                    <span className={css.leaderBadge}>{t("member.leaderBadge")}</span>
+                    <span className={css.workbenchLiveWorkerPhrase}>
+                      {formatLiveActivityPhrase(hiddenLeadWaitingEntry.activity, t)}
+                    </span>
+                  </div>
+                  <div className={css.liveActions}>
+                    <button
+                      type="button"
+                      className={css.liveJumpBtn}
+                      onClick={() => onJumpThread(hiddenLeadWaitingEntry.member.threadId)}
+                    >
+                      {t("live.view")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {foregroundEntries.map(({ member, activity, inGracePeriod }) => {
         const accent = resolveMemberAccent(member);
-        const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));
         const canStop = !inGracePeriod && onStopMember !== undefined;
         const isStopping = stoppingMemberIds?.has(member.memberId) === true;
         const renderStopButton = (): ReactNode =>
@@ -243,7 +447,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                       <span className={clsx(css.statusDot, css.statusRunning)} aria-hidden="true" />
                       <span>{t("live.replying")}</span>
                       <span aria-hidden="true">·</span>
-                      <span className={css.liveElapsed}>{elapsed}</span>
+                      <LiveElapsed startedAtMs={activity.startedAtMs} className={css.liveElapsed} />
                     </span>
                   </div>
                   <div className={css.liveActions}>
@@ -341,7 +545,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
               <span className={css.liveSep} aria-hidden="true">
                 ·
               </span>
-              <span className={css.liveElapsed}>{elapsed}</span>
+              <LiveElapsed startedAtMs={activity.startedAtMs} className={css.liveElapsed} />
             </div>
             <div className={css.liveActions}>
               {renderStopButton()}

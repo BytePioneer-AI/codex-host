@@ -7,6 +7,8 @@ import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
+  GROUPS_DISPATCH_METHOD,
+  GROUPS_EXPLAIN_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
@@ -16,11 +18,14 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_STATUS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_WAIT_METHOD,
   harnessInspectionSchema,
   type HarnessPermissionMode,
   type GroupAttachment,
@@ -30,6 +35,10 @@ import {
   type GroupsCreateResult,
   type GroupsDeleteParams,
   type GroupsDeleteResult,
+  type GroupsDispatchParams,
+  type GroupsDispatchResult,
+  type GroupsExplainParams,
+  type GroupsExplainResult,
   type GroupsGetParams,
   type GroupsGetResult,
   type GroupsInspectCwdParams,
@@ -48,6 +57,10 @@ import {
   type GroupsRebindMemberResult,
   type GroupsRemoveMemberParams,
   type GroupsRemoveMemberResult,
+  type GroupsResetMemberParams,
+  type GroupsResetMemberResult,
+  type GroupsStatusParams,
+  type GroupsStatusResult,
   type GroupsStopParams,
   type GroupsStopResult,
   type GroupsUpdateMemberConfigParams,
@@ -58,6 +71,8 @@ import {
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
   type GroupsUpdateResult,
+  type GroupsWaitParams,
+  type GroupsWaitResult,
 } from "@codexhost/shared-contracts";
 
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
@@ -322,6 +337,21 @@ export const groupsApi = {
   },
   rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     return groupCall<GroupsRebindMemberResult>(GROUPS_REBIND_MEMBER_METHOD, params);
+  },
+  resetMember(params: GroupsResetMemberParams): Promise<GroupsResetMemberResult> {
+    return groupCall<GroupsResetMemberResult>(GROUPS_RESET_MEMBER_METHOD, params);
+  },
+  dispatch(params: GroupsDispatchParams): Promise<GroupsDispatchResult> {
+    return groupCall<GroupsDispatchResult>(GROUPS_DISPATCH_METHOD, params);
+  },
+  status(params: GroupsStatusParams): Promise<GroupsStatusResult> {
+    return groupCall<GroupsStatusResult>(GROUPS_STATUS_METHOD, params, READ_CALL_OPTIONS);
+  },
+  wait(params: GroupsWaitParams): Promise<GroupsWaitResult> {
+    return groupCall<GroupsWaitResult>(GROUPS_WAIT_METHOD, params);
+  },
+  explain(params: GroupsExplainParams): Promise<GroupsExplainResult> {
+    return groupCall<GroupsExplainResult>(GROUPS_EXPLAIN_METHOD, params, READ_CALL_OPTIONS);
   },
   postMessage(params: GroupsPostMessageParams): Promise<GroupsPostMessageResult> {
     return groupCall<GroupsPostMessageResult>(GROUPS_POST_MESSAGE_METHOD, params);

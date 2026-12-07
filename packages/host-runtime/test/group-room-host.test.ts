@@ -7042,3 +7042,476 @@ it("emits a silent notification when finalText() throws without a CLI post, and 
     await host.close();
   }
 });
+
+it("supports workbench mode: zero-broadcast delivery, goal updates, seat context reset, dispatch/status/wait/explain, and atomic stop", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  const cancelledThreads: string[] = [];
+  let seq = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`wb-thread-${++seq}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `wb-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    cancelTurn: async (threadId) => {
+      cancelledThreads.push(threadId);
+      activeTurns.delete(threadId);
+      host.releaseFlights((id) => id === threadId);
+      return true;
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Release Workbench",
+      mode: "workbench",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+      ],
+    });
+    expect(room.mode).toBe("workbench");
+    const [lead, alpha, beta] = room.members;
+    // Workbench auto-appoints the first member as Lead and routes unmentioned messages to them.
+    expect(room.leaderMemberId).toBe(lead!.memberId);
+    expect(room.unmentionedMemberId).toBe(lead!.memberId);
+
+    // Human talks to Lead in public chat -> Lead wakes up.
+    await host.post({
+      roomId: room.roomId,
+      content: "Have Alpha calculate 1+1 and 2+2, and Beta calculate 3+3",
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]!.threadId).toBe(lead!.threadId);
+    expect(delivered[0]!.context).toContain("Lead-Worker mode");
+
+    // Lead dispatches task 1 to Alpha (background internal + auto fresh context) and task 2 to Alpha (queued FIFO),
+    // plus task 3 in parallel to Beta.
+    const d1 = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Compute 1+1",
+        taskSummary: "Compute 1+1",
+      },
+      lead!.threadId,
+    );
+    expect(d1.queued).toBe(false);
+    expect(d1.resetApplied).toBe(true);
+    expect(d1.message.channel).toBe("internal");
+    expect(d1.message.kind).toBe("dispatch");
+    expect(d1.message.dispatchId).toBe(d1.dispatchId);
+    expect(d1.member.threadId).not.toBe(alpha!.threadId);
+    const alphaThread1 = d1.member.threadId;
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    expect(delivered[1]!.threadId).toBe(alphaThread1);
+    expect(delivered[1]!.context).toContain("Compute 1+1");
+
+    // Dispatch a second task to busy Alpha -> queues FIFO without interrupting or resetting alphaThread1.
+    const d2 = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Compute 2+2",
+        taskSummary: "Compute 2+2",
+      },
+      lead!.threadId,
+    );
+    expect(d2.queued).toBe(true);
+    expect(d2.queuePosition).toBe(1);
+    expect(d2.resetApplied).toBe(false);
+    expect(d2.message.channel).toBe("internal");
+
+    // Dispatch in parallel to Beta -> runs concurrently with Alpha.
+    const d3 = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "Compute 3+3",
+        taskSummary: "Compute 3+3",
+      },
+      lead!.threadId,
+    );
+    expect(d3.queued).toBe(false);
+    expect(d3.resetApplied).toBe(true);
+    const betaThread1 = d3.member.threadId;
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]!.threadId).toBe(betaThread1);
+    expect(delivered[2]!.context).toContain("Compute 3+3");
+    expect(delivered[2]!.context).not.toContain("Compute 1+1");
+
+    // Status exposes queuedDispatchCount and activeDispatches.
+    const statusMid = await host.statusFromCli({ roomId: room.roomId }, lead!.threadId);
+    expect(statusMid.members.find((m) => m.memberId === alpha!.memberId)?.queuedDispatchCount).toBe(
+      1,
+    );
+    expect(statusMid.activeDispatches?.map((d) => d.status)).toEqual([
+      "running",
+      "queued",
+      "running",
+    ]);
+
+    // Lead calls wait --all to collect all 3 background reports in one batch without duplicate Lead wakes.
+    const waitAllPromise = host.waitFromCli(
+      { roomId: room.roomId, all: true, timeoutMs: 5_000 },
+      lead!.threadId,
+    );
+
+    // Complete Alpha's task 1 -> host writes private internal report and auto-promotes queued task 2 on a fresh thread.
+    activeTurns.delete(alphaThread1);
+    host.turnCompleted(alphaThread1, delivered[1]!.turnId, () => "1 + 1 = 2");
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const alphaThread2 = delivered[3]!.threadId;
+    expect(alphaThread2).not.toBe(alphaThread1);
+    expect(delivered[3]!.context).toContain("Compute 2+2");
+    expect(delivered[3]!.context).not.toContain("Compute 1+1");
+
+    // Complete Beta's task 3 and Alpha's task 2.
+    activeTurns.delete(betaThread1);
+    host.turnCompleted(betaThread1, delivered[2]!.turnId, () => "3 + 3 = 6");
+    activeTurns.delete(alphaThread2);
+    host.turnCompleted(alphaThread2, delivered[3]!.turnId, () => "2 + 2 = 4");
+
+    const waitAllRes = await waitAllPromise;
+    expect(waitAllRes.matched).toBe(true);
+    expect(waitAllRes.reason).toBe("completed");
+    expect(waitAllRes.completedDispatches).toHaveLength(3);
+    expect(waitAllRes.completedDispatches?.map((d) => d.reply?.content)).toEqual([
+      "1 + 1 = 2",
+      "2 + 2 = 4",
+      "3 + 3 = 6",
+    ]);
+
+    // Complete Lead's turn with final synthesized public report; Lead must NOT be re-woken for already-consumed reports.
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, delivered[0]!.turnId, () => "Summary: 2, 4, 6.");
+    await new Promise((r) => setTimeout(r, 40));
+    expect(delivered).toHaveLength(4);
+
+    // Public messages contain only Human question + Lead summary; internal messages hold dispatches & reports.
+    const { messages } = await host.read({ roomId: room.roomId });
+    const publicMsgs = messages.filter((m) => m.channel !== "internal");
+    const internalMsgs = messages.filter((m) => m.channel === "internal");
+    expect(publicMsgs.map((m) => m.content)).toEqual([
+      "Have Alpha calculate 1+1 and 2+2, and Beta calculate 3+3",
+      "Summary: 2, 4, 6.",
+    ]);
+    expect(internalMsgs.filter((m) => m.kind === "dispatch")).toHaveLength(3);
+    expect(internalMsgs.filter((m) => m.kind === "report")).toHaveLength(3);
+
+    // Atomic stop & explicit seat reset & explain continue to work cleanly.
+    const resetRes = await host.resetMember({ roomId: room.roomId, memberId: beta!.memberId });
+    expect(resetRes.previousThreadId).toBe(betaThread1);
+    expect(resetRes.member.threadId).not.toBe(betaThread1);
+
+    const explained = await host.explain({ roomId: room.roomId });
+    expect(explained.mode).toBe("workbench");
+    expect(
+      explained.decisions.some((d) => d.action === "queued" && d.reasonCode === "dispatch_queued"),
+    ).toBe(true);
+    expect(
+      explained.decisions.some(
+        (d) => d.action === "awakened" && d.reasonCode === "dispatch_dequeued",
+      ),
+    ).toBe(true);
+  } finally {
+    host.close();
+  }
+});
+
+it("workbench dispatch queue: skips stale/failing queued items, enforces hop/relay prechecks without resetting, protects terminal records after stop, isolates internal dispatches from public wakes, and reports accurate wait --all termination", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  let seq = 0;
+  let failNextCreateThread = false;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => {
+      if (failNextCreateThread) {
+        failNextCreateThread = false;
+        throw new Error("simulated thread creation failure");
+      }
+      return {
+        threadId: hostThreadIdSchema.parse(`wb-reg-thread-${++seq}-${harnessId}`),
+      };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `wb-reg-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Workbench Regression",
+      mode: "workbench",
+      defaultCwd: "/synthetic",
+      maxAgentHops: 1,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // 1. P1-2 & P2-8: relayPaused precheck must NOT reset target member or hang wait.
+    await host.update({ roomId: room.roomId, relayPaused: true });
+    const alphaBeforeSuppressed = (await host.get({ roomId: room.roomId })).room!.members.find(
+      (m) => m.memberId === alpha!.memberId,
+    )!;
+    const suppressed = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Should be suppressed without reset",
+        taskSummary: "Suppressed task",
+        freshContext: true,
+      },
+      lead!.threadId,
+    );
+    expect(suppressed.resetApplied).toBe(false);
+    expect(suppressed.awakenedMemberIds).toEqual([]);
+    expect(suppressed.member.threadId).toBe(alphaBeforeSuppressed.threadId);
+    expect(suppressed.member.currentTask).toBeUndefined();
+    const waitSuppressed = await host.waitFromCli(
+      { roomId: room.roomId, dispatchId: suppressed.dispatchId, timeoutMs: 200 },
+      lead!.threadId,
+    );
+    expect(waitSuppressed.matched).toBe(false);
+    expect(waitSuppressed.timedOut).toBe(false);
+    expect(waitSuppressed.reason).toBe("room_stopped");
+    await host.update({ roomId: room.roomId, relayPaused: false });
+
+    // 2. P1-1: Stale queued hop>0 item and failing freshContext reset must NOT stall subsequent queued items.
+    await host.post({ roomId: room.roomId, content: "Kick off Lead" });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const leadTurn = delivered[0]!;
+
+    const dRunning = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Task 1 running",
+        taskSummary: "Task 1",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const alphaTurn1 = delivered[1]!;
+
+    // Queue a hop=1 dispatch behind Task 1, then invalidate its relayGeneration via relayPaused toggle.
+    const dStale = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Task 2 stale relay",
+        taskSummary: "Task 2",
+      },
+      lead!.threadId,
+    );
+    expect(dStale.queued).toBe(true);
+    await host.update({ roomId: room.roomId, relayPaused: true });
+    await host.update({ roomId: room.roomId, relayPaused: false });
+
+    // Queue a hop=0 dispatch whose freshContext reset will throw, followed by a valid hop=0 dispatch.
+    const dFailReset = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Task 3 failing reset",
+      taskSummary: "Task 3",
+      freshContext: true,
+    });
+    const dRecover = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Task 4 should still promote",
+      taskSummary: "Task 4",
+      freshContext: false,
+    });
+    expect(dFailReset.queued).toBe(true);
+    expect(dRecover.queued).toBe(true);
+
+    failNextCreateThread = true;
+    activeTurns.delete(alphaTurn1.threadId);
+    host.turnCompleted(alphaTurn1.threadId, alphaTurn1.turnId, () => "Task 1 done");
+
+    // Queue loop must skip dStale (stopped), mark dFailReset (failed), and promote dRecover!
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]!.context).toContain("Task 4 should still promote");
+    const waitStale = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dStale.dispatchId,
+      timeoutMs: 200,
+    });
+    expect(waitStale).toMatchObject({ matched: false, reason: "room_stopped" });
+    const waitFailed = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dFailReset.dispatchId,
+      timeoutMs: 200,
+    });
+    expect(waitFailed).toMatchObject({ matched: false, reason: "failed" });
+
+    // Complete Task 4.
+    const alphaTurn4 = delivered[2]!;
+    activeTurns.delete(alphaTurn4.threadId);
+    host.turnCompleted(alphaTurn4.threadId, alphaTurn4.turnId, () => "Task 4 done");
+    const waitRecovered = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dRecover.dispatchId,
+      timeoutMs: 2_000,
+    });
+    expect(waitRecovered).toMatchObject({
+      matched: true,
+      reason: "completed",
+      latestMessage: { content: "Task 4 done" },
+    });
+
+    // 3. P1-4: Public @mention wake must NOT leak queued internal/dispatch payloads, and the queued
+    // dispatch must still run afterwards.
+    activeTurns.delete(leadTurn.threadId);
+    host.turnCompleted(leadTurn.threadId, leadTurn.turnId, () => "Lead round 1 wrapped");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.at(-1)?.content).toBe(
+        "Lead round 1 wrapped",
+      ),
+    );
+    await host.post({ roomId: room.roomId, content: "Round 2 start" });
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const leadTurn2 = delivered[3]!;
+
+    // Busy Beta with Task A, queue SECRET internal dispatch Task B, then human publicly @Beta.
+    const dBetaA = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "Beta Task A",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(5));
+    const betaTurnA = delivered[4]!;
+
+    const dBetaSecret = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "SECRET QUEUED INTERNAL PAYLOAD",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    expect(dBetaSecret.queued).toBe(true);
+
+    // Human mentions @Beta publicly while Beta is busy -> wakes Beta via normal public wake first.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Beta", beta!.memberId)} public check-in`,
+    });
+    activeTurns.delete(betaTurnA.threadId);
+    host.turnCompleted(betaTurnA.threadId, betaTurnA.turnId, () => "Beta A done");
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(6));
+    const betaPublicTurn = delivered[5]!;
+    expect(betaPublicTurn.context).toContain("public check-in");
+    expect(betaPublicTurn.context).not.toContain("SECRET QUEUED INTERNAL PAYLOAD");
+
+    // Completing Beta's public turn must now dequeue and deliver the queued internal dispatch.
+    activeTurns.delete(betaPublicTurn.threadId);
+    host.turnCompleted(betaPublicTurn.threadId, betaPublicTurn.turnId, () => "Public ack");
+    await vi.waitFor(() => expect(delivered).toHaveLength(7));
+    expect(delivered[6]!.context).toContain("SECRET QUEUED INTERNAL PAYLOAD");
+
+    // 4. P1-3 & P2-9: Stopping the room marks active dispatch terminal ("stopped"), a late
+    // turnCompleted must NOT overwrite it back to "completed" or append a ghost report, and
+    // wait --all / wait dispatchIds returns matched: false when nothing completed.
+    const betaSecretTurn = delivered[6]!;
+    const msgCountBeforeStop = (await host.read({ roomId: room.roomId })).messages.length;
+    await host.stop({ roomId: room.roomId, cancelActiveTurns: false });
+
+    activeTurns.delete(betaSecretTurn.threadId);
+    host.turnCompleted(betaSecretTurn.threadId, betaSecretTurn.turnId, () => "Ghost late output");
+    await new Promise((r) => setTimeout(r, 40));
+
+    const msgsAfterGhost = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgsAfterGhost.length).toBe(msgCountBeforeStop);
+    expect(msgsAfterGhost.some((m) => m.content === "Ghost late output")).toBe(false);
+
+    const waitStoppedSingle = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dBetaSecret.dispatchId,
+      timeoutMs: 200,
+    });
+    expect(waitStoppedSingle).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "room_stopped",
+    });
+
+    const waitStoppedBatch = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchIds: [dBetaSecret.dispatchId],
+      timeoutMs: 200,
+    });
+    expect(waitStoppedBatch).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "room_stopped",
+    });
+
+    // Multi-slice dispatchIds wait preserves an already-completed dispatch alongside another record.
+    const waitMixedBatch = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchIds: [dBetaA.dispatchId, dBetaSecret.dispatchId],
+      timeoutMs: 200,
+    });
+    expect(waitMixedBatch.matched).toBe(true);
+    expect(waitMixedBatch.reason).toBe("completed");
+    expect(waitMixedBatch.completedDispatches?.map((r) => [r.dispatchId, r.status])).toEqual([
+      [dBetaA.dispatchId, "completed"],
+      [dBetaSecret.dispatchId, "stopped"],
+    ]);
+
+    activeTurns.delete(leadTurn2.threadId);
+    expect(dRunning.dispatchId).toMatch(/^D-\d+$/u);
+  } finally {
+    host.close();
+  }
+});

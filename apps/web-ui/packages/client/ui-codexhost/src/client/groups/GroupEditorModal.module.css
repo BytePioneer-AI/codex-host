@@ -5,7 +5,7 @@
   display: flex;
   flex-direction: column;
   width: min(828px, calc(100vw - 32px));
-  height: min(628px, calc(100dvh - 48px));
+  height: min(710px, calc(100dvh - 48px));
   max-height: 100%;
   padding: 0;
   border-radius: 20px;
@@ -114,8 +114,93 @@
   flex: none;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 14px;
-  padding: 2px 22px 14px;
+  gap: 10px 14px;
+  padding: 2px 22px 12px;
+}
+
+.modeField {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.modeOptions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.modeCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--ge-hairline);
+  background: var(--ge-surface-soft);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.modeCard:hover:not(:disabled) {
+  background: var(--ge-surface-soft-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.modeCard:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.modeCardActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, var(--ge-hairline));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 8%,
+    var(--ge-surface-soft)
+  );
+  color: var(--dsw-alias-label-primary);
+}
+
+.modeCardHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modeCardIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.modeCardActive .modeCardIcon {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.modeCardTitle {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.modeCardDesc {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.fullSpanField {
+  grid-column: 1 / -1;
 }
 
 .leaderModeBar {
@@ -1231,6 +1316,15 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     padding: 2px 18px 14px;
+  }
+
+  .modeOptions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .textInput {
+    font-size: 16px;
   }
 
   .splitBody {

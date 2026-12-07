@@ -2427,6 +2427,7 @@ function WorkspaceBrowserContent({
   copyWorkingDirectory,
   open,
   markCompletionsRead,
+  markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace,
@@ -3160,16 +3161,20 @@ function WorkspaceBrowserContent({
   };
   const scrollBinding = { scrollRef, onScroll };
   const activityProjection = useMemo(
-    () => deriveActivityView(scopedList, rowState, statuses),
-    [scopedList, rowState, statuses],
+    () => deriveActivityView(scopedList, rowState, statuses, scopedGroupRooms),
+    [scopedList, rowState, statuses, scopedGroupRooms],
   );
   const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
-    (sessionIds: readonly SessionId[]): void => {
-      if (sessionIds.length === 0) return;
-      (markCompletionsRead ?? threadView.markCompletionsRead)(sessionIds);
+    (sessionIds: readonly SessionId[], groupRoomIds: readonly string[]): void => {
+      if (sessionIds.length > 0) {
+        (markCompletionsRead ?? threadView.markCompletionsRead)(sessionIds);
+      }
+      if (groupRoomIds.length > 0) {
+        markGroupRoomsRead?.(groupRoomIds);
+      }
     },
-    [markCompletionsRead, threadView.markCompletionsRead],
+    [markCompletionsRead, markGroupRoomsRead, threadView.markCompletionsRead],
   );
   const openAddRemoteWorkspace = (): void => {
     const selectedRemoteHostId =

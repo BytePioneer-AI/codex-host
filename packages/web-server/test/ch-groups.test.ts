@@ -22,6 +22,11 @@ import {
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_DISPATCH_METHOD,
+  GROUPS_EXPLAIN_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_STATUS_METHOD,
+  GROUPS_WAIT_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
@@ -1571,4 +1576,213 @@ it("forwards member config inspect & update to remote peers with projected threa
   assert.ok(legacyCalls.includes("codexhost/harness/inspect"));
   assert.ok(legacyCalls.includes("codexhost/thread/permission-mode/select"));
   legacyGroups.close();
+});
+
+it("gates workbench RPCs and atomic stop flags on remote peer workbenchMode capability", async () => {
+  const LEGACY_HOST = "peer-no-wb";
+  const MODERN_HOST = "peer-with-wb";
+  const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888888";
+  const LEGACY_PROJECTED = remoteGroupRoomId(LEGACY_HOST, REMOTE_ROOM_ID);
+  const MODERN_PROJECTED = remoteGroupRoomId(MODERN_HOST, REMOTE_ROOM_ID);
+  const legacyCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernCalls: Array<{
+    method: string;
+    params: Record<string, unknown>;
+    timeoutMs: number | undefined;
+  }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyCalls.push({ method, params });
+        if (method === GROUPS_STOP_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID, relayPaused: true },
+            clearedPendingMemberIds: [],
+          } as T;
+        }
+        throw new Error(`unexpected legacy call ${method}`);
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST,
+    displayName: "modern",
+    state: "connected",
+    online: true,
+    workbenchMode: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => {
+        modernCalls.push({ method, params, timeoutMs });
+        if (method === GROUPS_STOP_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID, relayPaused: true },
+            clearedPendingMemberIds: [],
+            cancelledMemberIds: [MEMBER_ID],
+          } as T;
+        }
+        if (method === GROUPS_RESET_MEMBER_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID, mode: "workbench" },
+            member: { ...MEMBER, threadId: "thread-fresh", contextResetCount: 1 },
+            previousThreadId: MEMBER.threadId,
+          } as T;
+        }
+        if (method === GROUPS_DISPATCH_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID, mode: "workbench" },
+            dispatchId: "D-2",
+            queued: false,
+            message: { ...MESSAGE, roomId: REMOTE_ROOM_ID, kind: "dispatch", dispatchId: "D-2" },
+            member: { ...MEMBER, currentTask: "Audit" },
+            resetApplied: false,
+            awakenedMemberIds: [MEMBER_ID],
+          } as T;
+        }
+        if (method === GROUPS_STATUS_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            title: ROOM.title,
+            mode: "workbench",
+            relayPaused: false,
+            lastSeq: 1,
+            updatedAt: TIMESTAMP,
+            members: [
+              {
+                memberId: MEMBER_ID,
+                handle: MEMBER.handle,
+                displayName: MEMBER.displayName,
+                harnessId: MEMBER.harnessId,
+                threadId: MEMBER.threadId,
+                status: "active",
+                isLeader: false,
+                runtimeState: "idle",
+                lastDeliveredSeq: 0,
+                contextResetCount: 0,
+              },
+            ],
+          } as T;
+        }
+        if (method === GROUPS_EXPLAIN_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            mode: "workbench",
+            relayPaused: false,
+            allowAgentMentions: true,
+            decisions: [],
+          } as T;
+        }
+        if (method === GROUPS_WAIT_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            matched: true,
+            timedOut: false,
+            reason: "idle",
+            lastSeq: 1,
+          } as T;
+        }
+        throw new Error(`unexpected modern call ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (id) => (id === LEGACY_HOST ? legacyPeer : id === MODERN_HOST ? modernPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  // Legacy peer strips cancelActiveTurns from stop and blocks workbench RPCs.
+  const legacyStop = await rpc.dispatch(GROUPS_STOP_METHOD, {
+    args: { roomId: LEGACY_PROJECTED, cancelActiveTurns: true },
+  });
+  assert.equal(legacyStop.ok, true);
+  assert.deepEqual(legacyCalls, [
+    { method: GROUPS_STOP_METHOD, params: { roomId: REMOTE_ROOM_ID } },
+  ]);
+
+  const legacyReset = await rpc.dispatch(GROUPS_RESET_MEMBER_METHOD, {
+    args: { roomId: LEGACY_PROJECTED, memberId: MEMBER_ID },
+  });
+  assert.equal(legacyReset.ok, false);
+  if (!legacyReset.ok) assert.equal(legacyReset.error.code, "groups/unsupported");
+
+  // Modern peer forwards cancelActiveTurns and projects remote IDs across workbench RPCs.
+  const modernStop = await rpc.dispatch(GROUPS_STOP_METHOD, {
+    args: { roomId: MODERN_PROJECTED, cancelActiveTurns: true },
+  });
+  assert.equal(modernStop.ok, true);
+  if (modernStop.ok) {
+    assert.deepEqual((modernStop.value as { cancelledMemberIds?: string[] }).cancelledMemberIds, [
+      MEMBER_ID,
+    ]);
+  }
+  assert.deepEqual(modernCalls[0], {
+    method: GROUPS_STOP_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, cancelActiveTurns: true },
+    timeoutMs: undefined,
+  });
+
+  const modernReset = await rpc.dispatch(GROUPS_RESET_MEMBER_METHOD, {
+    args: { roomId: MODERN_PROJECTED, memberId: MEMBER_ID },
+  });
+  assert.equal(modernReset.ok, true);
+  if (modernReset.ok) {
+    const val = modernReset.value as { member: GroupMember; previousThreadId: string };
+    assert.equal(val.member.threadId, remoteSessionId(MODERN_HOST, "thread-fresh"));
+    assert.equal(val.previousThreadId, remoteSessionId(MODERN_HOST, MEMBER.threadId));
+  }
+
+  const modernDispatch = await rpc.dispatch(GROUPS_DISPATCH_METHOD, {
+    args: { roomId: MODERN_PROJECTED, memberId: MEMBER_ID, content: "Audit PR" },
+  });
+  assert.equal(modernDispatch.ok, true);
+  assert.equal(modernCalls.at(-1)?.timeoutMs, undefined);
+
+  const modernDispatchWait = await rpc.dispatch(GROUPS_DISPATCH_METHOD, {
+    args: {
+      roomId: MODERN_PROJECTED,
+      memberId: MEMBER_ID,
+      content: "Audit PR with wait",
+      wait: true,
+      timeoutMs: 180_000,
+    },
+  });
+  assert.equal(modernDispatchWait.ok, true);
+  assert.equal(modernCalls.at(-1)?.timeoutMs, 195_000);
+
+  const modernStatus = await rpc.dispatch(GROUPS_STATUS_METHOD, {
+    args: { roomId: MODERN_PROJECTED },
+  });
+  assert.equal(modernStatus.ok, true);
+  if (modernStatus.ok) {
+    const val = modernStatus.value as { roomId: string; members: Array<{ threadId: string }> };
+    assert.equal(val.roomId, MODERN_PROJECTED);
+    assert.equal(val.members[0]?.threadId, remoteSessionId(MODERN_HOST, MEMBER.threadId));
+  }
+
+  const modernWait = await rpc.dispatch(GROUPS_WAIT_METHOD, {
+    args: { roomId: MODERN_PROJECTED, timeoutMs: 240_000 },
+  });
+  assert.equal(modernWait.ok, true);
+  assert.equal(modernCalls.at(-1)?.timeoutMs, 255_000);
+  const modernExplain = await rpc.dispatch(GROUPS_EXPLAIN_METHOD, {
+    args: { roomId: MODERN_PROJECTED },
+  });
+  assert.equal(modernExplain.ok, true);
+
+  groups.close();
 });

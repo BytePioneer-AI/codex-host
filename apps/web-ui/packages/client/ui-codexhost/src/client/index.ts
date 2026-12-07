@@ -779,13 +779,22 @@ export function apply(ctx: ClientContext): void {
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
           void groupStore.refreshRooms().catch(() => undefined);
+          const activeRoomId = groupStore.store.getSnapshot().activeRoomId;
+          if (
+            activeRoomId !== null &&
+            scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID
+          ) {
+            void groupStore.loadRoom(activeRoomId).catch(() => undefined);
+          }
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
     groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
-        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
+        scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus, {
+          markRoomsRead: (roomIds) => groupStore.markRoomsRead(roomIds),
+        }),
       "ui-codexhost: bind group sidebar source",
     );
     scope.effect(

@@ -329,4 +329,78 @@ describe("deriveActivityView", () => {
     expect(projection.rows.map((row) => row.id)).toEqual([SessionId("remote-unread")]);
     expect(projection.unreadSessionIds).toEqual([SessionId("remote-unread")]);
   });
+
+  it("includes active, paused, needs-you, and unread Group Rooms alongside sessions in priority order", () => {
+    const list = makeList([
+      makeSession("standalone-running", { running: true, updatedAt: 400 }),
+      makeSession("standalone-unread", { updatedAt: 250 }),
+    ]);
+    const statuses = makeStatuses({
+      "standalone-running": { running: true },
+      "standalone-unread": { completionUnread: true },
+      "member-blocked": { pendingKind: "approval" },
+      "member-working": { running: true },
+    });
+    const groupRooms = [
+      {
+        roomId: "room-idle",
+        title: "Idle Room",
+        pinned: false,
+        updatedAt: 900,
+        memberThreadIds: [SessionId("member-idle")],
+      },
+      {
+        roomId: "room-unread",
+        title: "Unread Workbench",
+        mode: "workbench" as const,
+        pinned: false,
+        updatedAt: 350,
+        hasUnread: true,
+        memberThreadIds: [SessionId("member-idle-2")],
+      },
+      {
+        roomId: "room-running",
+        title: "Working Workbench",
+        mode: "workbench" as const,
+        pinned: false,
+        updatedAt: 500,
+        memberThreadIds: [SessionId("member-working")],
+      },
+      {
+        roomId: "room-paused",
+        title: "Paused Group",
+        pinned: false,
+        updatedAt: 200,
+        relayPaused: true,
+        memberThreadIds: [SessionId("member-idle-3")],
+      },
+      {
+        roomId: "room-needs-you",
+        title: "Blocked Group",
+        pinned: false,
+        updatedAt: 600,
+        memberThreadIds: [SessionId("member-blocked")],
+      },
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, groupRooms);
+    expect(
+      projection.items.map((item) =>
+        item.kind === "group" ? `group:${item.room.roomId}` : `session:${item.node.id}`,
+      ),
+    ).toEqual([
+      "group:room-needs-you",
+      "group:room-paused",
+      "group:room-running",
+      "session:standalone-running",
+      "group:room-unread",
+      "session:standalone-unread",
+    ]);
+    expect(projection.unreadGroupRoomIds).toEqual(["room-unread"]);
+    expect(projection.unreadSessionIds).toEqual([SessionId("standalone-unread")]);
+    expect(projection.unreadCount).toBe(2);
+    expect(projection.pendingCount).toBe(2);
+    expect(projection.runningCount).toBe(2);
+    expect(projection.hasAttention).toBe(true);
+  });
 });

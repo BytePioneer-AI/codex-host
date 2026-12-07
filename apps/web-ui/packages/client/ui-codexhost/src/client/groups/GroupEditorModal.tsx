@@ -19,6 +19,7 @@ import {
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupRoom,
+  type GroupRoomMode,
   type GroupUnmentionedPolicy,
   type HarnessPermissionModeId,
   type RoleAccentColor,
@@ -91,6 +92,7 @@ export interface GroupEditorModalProps {
   readonly onCreateRoom?:
     | ((input: {
         title?: string;
+        mode?: GroupRoomMode;
         defaultCwd?: string;
         unmentionedPolicy: GroupUnmentionedPolicy;
         allowAgentMentions: boolean;
@@ -234,6 +236,7 @@ function GroupEditorModalContent({
   const isRemoteRoom = mode === "add-member" && existingRoom?.remote !== undefined;
 
   const [title, setTitle] = useState("");
+  const [roomMode, setRoomMode] = useState<GroupRoomMode>("chat");
   const [defaultCwd, setDefaultCwd] = useState("");
   const [cwdInspection, setCwdInspection] = useState<GroupEditorCwdInspection>({
     status: "idle",
@@ -284,6 +287,7 @@ function GroupEditorModalContent({
     if (!open) return;
     void loadRoles().catch(() => undefined);
     setTitle("");
+    setRoomMode("chat");
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
@@ -811,9 +815,12 @@ function GroupEditorModalContent({
         const leaderIndex =
           effectiveLeaderKey !== null
             ? selected.findIndex((item) => item.key === effectiveLeaderKey)
-            : -1;
+            : roomMode === "workbench" && selected.length > 0
+              ? 0
+              : -1;
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+          ...(roomMode === "workbench" ? { mode: "workbench" } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
           unmentionedPolicy: "none",
           allowAgentMentions: true,
@@ -912,6 +919,109 @@ function GroupEditorModalContent({
       {/* Flat Top Metadata Strip (Create mode only) */}
       {mode === "create" && (
         <div className={css.topStrip}>
+          <div className={css.modeField}>
+            <span className={css.fieldLabel}>{t("editor.modeLabel")}</span>
+            <div
+              className={css.modeOptions}
+              role="radiogroup"
+              aria-label={t("editor.modeLabel")}
+              data-group-mode-picker=""
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={roomMode === "chat"}
+                data-group-mode-option="chat"
+                disabled={submitting}
+                className={clsx(css.modeCard, roomMode === "chat" && css.modeCardActive)}
+                onClick={() => setRoomMode("chat")}
+              >
+                <span className={css.modeCardHead}>
+                  <svg
+                    width={14}
+                    height={14}
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                    className={css.modeCardIcon}
+                  >
+                    <path
+                      d="M3 4.25A1.75 1.75 0 0 1 4.75 2.5h6.5A1.75 1.75 0 0 1 13 4.25v4.5a1.75 1.75 0 0 1-1.75 1.75H7.2l-2.7 2.25V10.5h-.75A1.75 1.75 0 0 1 2 8.75v-4.5c0-.97.78-1.75 1-1.75Z"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span className={css.modeCardTitle}>{t("editor.modeChatTitle")}</span>
+                </span>
+                <span className={css.modeCardDesc}>{t("editor.modeChatDesc")}</span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={roomMode === "workbench"}
+                data-group-mode-option="workbench"
+                disabled={submitting}
+                className={clsx(css.modeCard, roomMode === "workbench" && css.modeCardActive)}
+                onClick={() => {
+                  setRoomMode("workbench");
+                  setLeaderModeEnabled(true);
+                }}
+              >
+                <span className={css.modeCardHead}>
+                  <svg
+                    width={14}
+                    height={14}
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                    className={css.modeCardIcon}
+                  >
+                    <rect
+                      x="2"
+                      y="2"
+                      width="5"
+                      height="5"
+                      rx="1.2"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                    />
+                    <rect
+                      x="9"
+                      y="2"
+                      width="5"
+                      height="5"
+                      rx="1.2"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                    />
+                    <rect
+                      x="2"
+                      y="9"
+                      width="5"
+                      height="5"
+                      rx="1.2"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                    />
+                    <rect
+                      x="9"
+                      y="9"
+                      width="5"
+                      height="5"
+                      rx="1.2"
+                      stroke="currentColor"
+                      strokeWidth="1.35"
+                    />
+                  </svg>
+                  <span className={css.modeCardTitle}>{t("editor.modeWorkbenchTitle")}</span>
+                </span>
+                <span className={css.modeCardDesc}>{t("editor.modeWorkbenchDesc")}</span>
+              </button>
+            </div>
+          </div>
+
           <label className={css.field}>
             <span className={css.fieldLabel}>
               {t("editor.name")}
@@ -973,7 +1083,13 @@ function GroupEditorModalContent({
                 <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
                 <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
               </div>
-              <span className={css.leaderModeDesc}>{t("editor.leaderModeDesc")}</span>
+              <span className={css.leaderModeDesc}>
+                {t(
+                  roomMode === "workbench"
+                    ? "editor.leaderModeWorkbenchDesc"
+                    : "editor.leaderModeDesc",
+                )}
+              </span>
             </div>
             <div className={css.leaderModeControls}>
               {leaderModeEnabled && (

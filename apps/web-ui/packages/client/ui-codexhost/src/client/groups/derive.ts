@@ -11,6 +11,7 @@ import {
   GROUP_MEMORY_MAX_KB,
   GROUP_MEMORY_MIN_KB,
   MAX_GROUP_AGENT_HOPS,
+  resolveGroupRoomMode,
   type GroupMember,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -201,10 +202,17 @@ export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "rem
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
 }
 
-/** Project GroupRoom list into lightweight sidebar ordering metadata. */
+/** Whether workbench-mode capabilities (background dispatch, wait, status, resetMember) are supported for this room. */
+export function canUseGroupWorkbenchMode(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.workbenchMode === true;
+}
+
+/** Project GroupRoom list into lightweight sidebar ordering and Activity View metadata. */
 export function deriveSidebarGroupRooms(
   rooms: readonly GroupRoom[],
   sessionList?: SessionListState,
+  lastReadSeqByRoom?: Readonly<Record<string, number>>,
+  viewingRoomId?: string | null,
 ): SidebarGroupRoomItem[] {
   const hiddenByRoom =
     sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
@@ -215,11 +223,18 @@ export function deriveSidebarGroupRooms(
       .map((member) => member.threadId as SessionId);
     const hiddenMemberThreadIds =
       hiddenByRoom !== undefined ? (hiddenByRoom.get(room.roomId) ?? directHidden) : directHidden;
+    const lastReadSeq = lastReadSeqByRoom?.[room.roomId];
+    const hasUnread =
+      viewingRoomId !== room.roomId && lastReadSeq !== undefined && room.lastSeq > lastReadSeq;
+    const mode = resolveGroupRoomMode(room);
     return {
       roomId: room.roomId,
       title: room.title,
+      ...(mode === "workbench" ? { mode } : {}),
       pinned: room.pinned,
       updatedAt: roomTimestampMs(room.updatedAt),
+      ...(hasUnread ? { hasUnread: true } : {}),
+      ...(room.relayPaused ? { relayPaused: true } : {}),
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
       ...(room.remote !== undefined ? { remote: room.remote } : {}),

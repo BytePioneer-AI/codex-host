@@ -1,9 +1,11 @@
 /**
  * Pure filtering, prioritization, and unread-ID collection for the sidebar Activity View.
- * Reuses the sidebar display-tree derivation so child-thread activity rolls up consistently.
+ * Reuses the sidebar display-tree derivation so child-thread activity rolls up consistently,
+ * and incorporates active, blocked, paused, or unread Group Chat rooms.
  */
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { SidebarGroupRoomItem } from "./contract/slots.ts";
 import {
   deriveThreadForest,
   type SessionNode,
@@ -14,19 +16,35 @@ import {
 /** Activity priority bucket: lower number renders higher in the Activity View. */
 export type ActivityPriority = 0 | 1 | 2;
 
+export type ActivityViewItem =
+  | {
+      readonly kind: "session";
+      readonly node: SessionNode;
+      readonly priority: ActivityPriority;
+    }
+  | {
+      readonly kind: "group";
+      readonly room: SidebarGroupRoomItem;
+      readonly priority: ActivityPriority;
+    };
+
 /** Derived Activity View projection and attention counts within the active scope. */
 export interface ActivityViewProjection {
   /** Active root sessions ordered by priority (pending > running > unread) and recency. */
   readonly rows: readonly SessionNode[];
+  /** Unified activity items (sessions + Group Rooms) ordered by priority and recency. */
+  readonly items: readonly ActivityViewItem[];
   /** All unread completed session IDs in scope, including visible thread-tree descendants. */
   readonly unreadSessionIds: readonly SessionId[];
-  /** Total sessions (including descendants) with a pending user interaction. */
+  /** Unread Group Room IDs in scope. */
+  readonly unreadGroupRoomIds: readonly string[];
+  /** Total sessions / groups with a pending user interaction or paused relay. */
   readonly pendingCount: number;
-  /** Total sessions (including descendants) running or hosting running subagents. */
+  /** Total sessions / groups running or hosting running subagents. */
   readonly runningCount: number;
-  /** Total sessions (including descendants) with an unread completion reminder. */
+  /** Total unread completions (sessions + groups). */
   readonly unreadCount: number;
-  /** True when at least one session in scope needs interaction or has an unread completion. */
+  /** True when at least one session or group in scope needs interaction or has unread activity. */
   readonly hasAttention: boolean;
 }
 
@@ -57,6 +75,41 @@ export function activityPriorityOf(node: SessionNode): ActivityPriority | null {
   return null;
 }
 
+function groupRoomActivityState(
+  room: SidebarGroupRoomItem,
+  list: SessionListState,
+  statuses: SessionStatuses,
+): {
+  readonly priority: ActivityPriority | null;
+  readonly needsAttention: boolean;
+  readonly running: boolean;
+  readonly unread: boolean;
+} {
+  let memberPending = false;
+  let memberRunning = false;
+  for (const threadId of room.memberThreadIds ?? []) {
+    const status = statuses.get(threadId);
+    const summary = list.byId[threadId];
+    if (status?.pendingInteraction !== undefined) {
+      memberPending = true;
+    } else if (status?.running ?? summary?.running ?? false) {
+      memberRunning = true;
+    }
+  }
+  const needsAttention = memberPending || room.relayPaused === true;
+  const unread = room.hasUnread === true;
+  if (needsAttention) {
+    return { priority: 0, needsAttention: true, running: memberRunning, unread };
+  }
+  if (memberRunning) {
+    return { priority: 1, needsAttention: false, running: true, unread };
+  }
+  if (unread) {
+    return { priority: 2, needsAttention: false, running: false, unread: true };
+  }
+  return { priority: null, needsAttention: false, running: false, unread: false };
+}
+
 /**
  * Collect all unread completed session IDs from a set of display-tree roots and their descendants.
  * Excludes archived sessions and deduplicates IDs while preserving traversal order.
@@ -80,13 +133,14 @@ export function collectUnreadSessionIds(roots: readonly SessionNode[]): SessionI
 }
 
 /**
- * Derive the sorted Activity View rows and attention counters for the current session scope.
+ * Derive the sorted Activity View rows and attention counters for the current session and group scope.
  * Archived sessions and blank drafts are always excluded, regardless of the main list's archive filter.
  */
 export function deriveActivityView(
   list: SessionListState,
   rowState: SessionRowState,
   statuses: SessionStatuses,
+  groupRooms: readonly SidebarGroupRoomItem[] = [],
 ): ActivityViewProjection {
   const activeRowState: SessionRowState = {
     pinnedSessionIds: rowState.pinnedSessionIds,
@@ -98,10 +152,18 @@ export function deriveActivityView(
   };
   const forest = deriveThreadForest(list, activeRowState, statuses);
 
-  const candidates: {
+  const sessionCandidates: {
     readonly node: SessionNode;
     readonly priority: ActivityPriority;
     readonly updatedAt: number;
+    readonly index: number;
+  }[] = [];
+
+  const unifiedCandidates: {
+    readonly item: ActivityViewItem;
+    readonly priority: ActivityPriority;
+    readonly updatedAt: number;
+    readonly kindOrder: number;
     readonly index: number;
   }[] = [];
 
@@ -114,28 +176,58 @@ export function deriveActivityView(
     if (priority === null) continue;
     pendingCount += Number(hasOwnPending(node)) + (node.tree?.activity.pendingInteraction ?? 0);
     runningCount += Number(hasOwnRunning(node)) + (node.tree?.activity.running ?? 0);
-    candidates.push({
-      node,
+    const updatedAt = node.tree?.updatedAt ?? node.updatedAt;
+    sessionCandidates.push({ node, priority, updatedAt, index });
+    unifiedCandidates.push({
+      item: { kind: "session", node, priority },
       priority,
-      updatedAt: node.tree?.updatedAt ?? node.updatedAt,
+      updatedAt,
+      kindOrder: 1,
       index,
     });
   }
 
-  candidates.sort(
+  const unreadGroupRoomIds: string[] = [];
+  for (let index = 0; index < groupRooms.length; index++) {
+    const room = groupRooms[index]!;
+    const activity = groupRoomActivityState(room, list, statuses);
+    if (activity.priority === null) continue;
+    if (activity.needsAttention) pendingCount += 1;
+    if (activity.running) runningCount += 1;
+    if (activity.unread) unreadGroupRoomIds.push(room.roomId);
+    unifiedCandidates.push({
+      item: { kind: "group", room, priority: activity.priority },
+      priority: activity.priority,
+      updatedAt: room.updatedAt,
+      kindOrder: 0,
+      index,
+    });
+  }
+
+  sessionCandidates.sort(
     (left, right) =>
       left.priority - right.priority ||
       right.updatedAt - left.updatedAt ||
       left.index - right.index,
   );
+  unifiedCandidates.sort(
+    (left, right) =>
+      left.priority - right.priority ||
+      right.updatedAt - left.updatedAt ||
+      left.kindOrder - right.kindOrder ||
+      left.index - right.index,
+  );
 
-  const rows = candidates.map((entry) => entry.node);
+  const rows = sessionCandidates.map((entry) => entry.node);
+  const items = unifiedCandidates.map((entry) => entry.item);
   const unreadSessionIds = collectUnreadSessionIds(rows);
-  const unreadCount = unreadSessionIds.length;
+  const unreadCount = unreadSessionIds.length + unreadGroupRoomIds.length;
 
   return {
     rows,
+    items,
     unreadSessionIds,
+    unreadGroupRoomIds,
     pendingCount,
     runningCount,
     unreadCount,

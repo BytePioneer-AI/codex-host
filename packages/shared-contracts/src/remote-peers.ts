@@ -397,6 +397,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupLeaderMode: z.literal(1).optional(),
   /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
+  /** Peer supports workbench mode (`mode: "workbench"`, member reset, dispatch/status/wait/explain, atomic stop). */
+  groupWorkbenchMode: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 

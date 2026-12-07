@@ -16,7 +16,11 @@ import {
   type StateDotState,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { resolveRemotePeerColor, type GroupRoom } from "@codexhost/shared-contracts";
+import {
+  resolveGroupRoomMode,
+  resolveRemotePeerColor,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
 import { deriveRoomActivity, formatGroupRelativeTime } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
@@ -132,6 +136,53 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       <span className={css.avatarSlot}>
         <GroupAvatarStack members={room.members} size="xs" />
       </span>
+      {resolveGroupRoomMode(room) === "workbench" && (
+        <span
+          className={css.workbenchIcon}
+          data-group-workbench-badge=""
+          title={t("row.workbenchBadge")}
+          aria-label={t("row.workbenchBadge")}
+        >
+          <svg width={12} height={12} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect
+              x="2"
+              y="2"
+              width="5"
+              height="5"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <rect
+              x="9"
+              y="2"
+              width="5"
+              height="5"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <rect
+              x="2"
+              y="9"
+              width="5"
+              height="5"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <rect
+              x="9"
+              y="9"
+              width="5"
+              height="5"
+              rx="1.2"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+          </svg>
+        </span>
+      )}
       <span
         className={css.title}
         title={room.remote ? `${room.title} · ${room.remote.displayName}` : room.title}

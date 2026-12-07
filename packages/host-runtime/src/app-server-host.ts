@@ -1766,6 +1766,11 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
+      cancelTurn: async (id) => {
+        await this.#waitForPlugins();
+        const result = await this.#delegationCoordinator.cancel({ threadId: id });
+        return result.cancelled;
+      },
       isBlocked: (id) =>
         [...this.#pendingDesktopApprovals.values()].some(({ thread }) => thread.id === id) ||
         [...this.#pendingDesktopQuestions.values()].some(({ thread }) => thread.id === id) ||
@@ -1868,6 +1873,16 @@ export class AppServerHost {
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
+                resetMemberFromCli: (input, callerThreadId) =>
+                  this.#groups.resetMemberFromCli(input, callerThreadId),
+                dispatchFromCli: (input, callerThreadId) =>
+                  this.#groups.dispatchFromCli(input, callerThreadId),
+                statusFromCli: (input, callerThreadId) =>
+                  this.#groups.statusFromCli(input, callerThreadId),
+                waitFromCli: (input, callerThreadId) =>
+                  this.#groups.waitFromCli(input, callerThreadId),
+                explainFromCli: (input, callerThreadId) =>
+                  this.#groups.explainFromCli(input, callerThreadId),
                 activeNativeThreadIds: () =>
                   [...this.#activeOfficialTurns.keys()].filter((id) =>
                     this.#hasLiveActiveOfficialTurn(id),

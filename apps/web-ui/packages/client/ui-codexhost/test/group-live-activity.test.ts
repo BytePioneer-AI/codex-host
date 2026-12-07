@@ -19,6 +19,10 @@ import type {
 import { SessionId, type SessionEvent, type SessionSeq } from "@deepseek-ai/dsh-session/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  computeWorkbenchLiveProjection,
+  deriveLiveDelegationAssignments,
+} from "../src/client/groups/delegation-state.ts";
+import {
   deriveLiveActivityFromEvents,
   formatLiveActivityPhrase,
   formatWorkDuration,
@@ -1546,5 +1550,185 @@ describe("GroupLiveObserver", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("workbench live delegation projection", () => {
+  function makeDispatchMessage(input: {
+    seq: number;
+    dispatchId: string;
+    targetMemberId: string;
+    taskSummary?: string;
+    createdAt: string;
+  }): GroupMessage {
+    return {
+      roomId: "room-wb",
+      seq: input.seq,
+      messageId: `msg-${input.seq}`,
+      senderType: "agent",
+      senderMemberId: "m-lead",
+      senderHandle: "lead",
+      senderName: "Lead",
+      channel: "internal",
+      kind: "dispatch",
+      dispatchId: input.dispatchId,
+      content: input.taskSummary ?? `Task ${input.dispatchId}`,
+      ...(input.taskSummary ? { taskSummary: input.taskSummary } : {}),
+      mentionedMemberIds: [input.targetMemberId],
+      targetMemberIds: [input.targetMemberId],
+      hopCount: 1,
+      createdAt: input.createdAt,
+    };
+  }
+
+  it("never pins WorkbenchLiveTicker when the room is idle despite historical unreported dispatches", () => {
+    const lead = makeMember("m-lead", "t-lead", "Lead");
+    const worker = makeMember("m-worker", "t-worker", "Codex 2");
+    const room = {
+      members: [lead, worker],
+      leaderMemberId: lead.memberId,
+      relayPaused: true,
+    };
+    const messages: GroupMessage[] = [
+      makeDispatchMessage({
+        seq: 2,
+        dispatchId: "D-2",
+        targetMemberId: worker.memberId,
+        taskSummary: "Aborted task 1",
+        createdAt: "2026-12-07T00:00:02.000Z",
+      }),
+      makeDispatchMessage({
+        seq: 3,
+        dispatchId: "D-3",
+        targetMemberId: worker.memberId,
+        taskSummary: "Aborted task 2",
+        createdAt: "2026-12-07T00:00:03.000Z",
+      }),
+    ];
+
+    const projection = computeWorkbenchLiveProjection(room, messages, [], true);
+    expect(projection.showWorkbenchTicker).toBe(false);
+    expect(projection.queuedTasks).toEqual([]);
+    expect(projection.backgroundWorkerEntries).toEqual([]);
+
+    const assignments = deriveLiveDelegationAssignments(room, messages, new Set());
+    expect(assignments.runningDispatchIdByMember.size).toBe(0);
+    expect(assignments.queuedTasks).toEqual([]);
+  });
+
+  it("maps only the active round's running and queued dispatches and keeps older unreported dispatches archived", () => {
+    const lead = makeMember("m-lead", "t-lead", "Lead");
+    const worker: GroupMember = {
+      ...makeMember("m-worker", "t-worker", "Codex 2"),
+      currentTask: "Compute 2+2",
+      currentTaskAt: "2026-12-07T00:05:00.000Z",
+    };
+    const room = {
+      members: [lead, worker],
+      leaderMemberId: lead.memberId,
+      relayPaused: false,
+    };
+    const messages: GroupMessage[] = [
+      makeDispatchMessage({
+        seq: 2,
+        dispatchId: "D-2",
+        targetMemberId: worker.memberId,
+        taskSummary: "Old stopped task",
+        createdAt: "2026-12-07T00:01:00.000Z",
+      }),
+      {
+        roomId: "room-wb",
+        seq: 3,
+        messageId: "msg-3",
+        senderType: "user",
+        content: "Start new round",
+        mentionedMemberIds: [],
+        hopCount: 0,
+        createdAt: "2026-12-07T00:04:55.000Z",
+      },
+      makeDispatchMessage({
+        seq: 4,
+        dispatchId: "D-4",
+        targetMemberId: worker.memberId,
+        taskSummary: "Compute 2+2",
+        createdAt: "2026-12-07T00:05:00.000Z",
+      }),
+      makeDispatchMessage({
+        seq: 5,
+        dispatchId: "D-5",
+        targetMemberId: worker.memberId,
+        taskSummary: "Compute 3+3",
+        createdAt: "2026-12-07T00:05:01.000Z",
+      }),
+    ];
+
+    const liveEntries = [
+      {
+        member: worker,
+        activity: { phase: "thinking" as const, startedAtMs: Date.now() },
+        inGracePeriod: false,
+      },
+    ];
+    const assignments = deriveLiveDelegationAssignments(room, messages, new Set([worker.memberId]));
+    expect(assignments.runningDispatchIdByMember.get(worker.memberId)).toBe("D-4");
+    expect([...(assignments.queuedDispatchIdsByMember.get(worker.memberId) ?? [])]).toEqual([
+      "D-5",
+    ]);
+    expect(assignments.queuedTasks.map((t) => t.dispatchId)).toEqual(["D-5"]);
+
+    const projection = computeWorkbenchLiveProjection(room, messages, liveEntries, true);
+    expect(projection.showWorkbenchTicker).toBe(true);
+    expect(projection.backgroundWorkerEntries).toHaveLength(1);
+    expect(projection.queuedTasks.map((t) => t.dispatchId)).toEqual(["D-5"]);
+  });
+
+  it("keeps a direct public @mention turn in the foreground instead of folding it into an earlier aborted dispatch", () => {
+    const lead = makeMember("m-lead", "t-lead", "Lead");
+    const worker: GroupMember = {
+      ...makeMember("m-worker", "t-worker", "Codex 2"),
+      currentTask: "Direct public question",
+      currentTaskAt: "2026-12-07T00:06:00.000Z",
+    };
+    const room = {
+      members: [lead, worker],
+      leaderMemberId: lead.memberId,
+      relayPaused: false,
+    };
+    const messages: GroupMessage[] = [
+      makeDispatchMessage({
+        seq: 2,
+        dispatchId: "D-2",
+        targetMemberId: worker.memberId,
+        taskSummary: "Old stopped background task",
+        createdAt: "2026-12-07T00:01:00.000Z",
+      }),
+      {
+        roomId: "room-wb",
+        seq: 3,
+        messageId: "msg-3",
+        senderType: "user",
+        content: "@Codex 2 Direct public question",
+        mentionedMemberIds: [worker.memberId],
+        targetMemberIds: [worker.memberId],
+        hopCount: 0,
+        createdAt: "2026-12-07T00:06:00.000Z",
+      },
+    ];
+    const liveEntries = [
+      {
+        member: worker,
+        activity: {
+          phase: "streaming" as const,
+          startedAtMs: Date.now(),
+          streamingText: "Public reply",
+        },
+        inGracePeriod: false,
+      },
+    ];
+
+    const projection = computeWorkbenchLiveProjection(room, messages, liveEntries, true);
+    expect(projection.showWorkbenchTicker).toBe(false);
+    expect(projection.backgroundWorkerEntries).toEqual([]);
+    expect(projection.foregroundEntries).toHaveLength(1);
   });
 });

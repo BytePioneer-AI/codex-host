@@ -14,16 +14,17 @@
   <a href="docs/project/README.ko.md">한국어</a>
 </p>
 
-<h2>Orchestrate every coding agent, right inside Codex.</h2>
+<h2>Codex-grade interface. Multi-agent collaboration that just works.</h2>
 
 <p>
-  Unify <b>Codex</b>, <b>Claude Code</b>, <b>Antigravity</b>, <b>Pi</b>, <b>Grok</b>, and 19+ coding agents in one workbench —<br />
-  ships with a standalone desktop app (no official Codex Desktop required), optionally enhances the official client, and syncs live across Web, Mobile, and remote machines.
+  Bring <b>Codex</b>, <b>Claude Code</b>, <b>Antigravity</b>, <b>Grok</b>, <b>Pi</b>, and 20+ coding agents into one clean interface —<br />
+  parallel cross-agent delegation, multi-agent group chats, and cross-machine task dispatch; ships with a standalone desktop app, optionally enhances official Codex Desktop, and syncs live across desktop, web, and mobile.
 </p>
 
 <p>
   <b><a href="#download--install">Download CodexHost</a></b> &nbsp;·&nbsp;
-  <b><a href="https://chost.dev/en">Website →</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev/en">Website →</a> &nbsp;·&nbsp;
+  <a href="#faq">FAQ</a> &nbsp;·&nbsp;
   <a href="#微信交流群">微信交流群</a>
 </p>
 
@@ -61,53 +62,139 @@
 
 ---
 
-## Key Capabilities
+## Core Strengths
 
 <table>
 <tr>
 
 <td width="25%" valign="top">
 
-### Lightweight & Synced
+### Codex-Grade Interface
 
-Ships with a lightweight standalone app and also enhances official Codex Desktop.
+Clutter-free, ready out of the box, with the same crisp desktop feel as official Codex.
 
-Standalone, official Desktop, Web, and mobile stay live-synced in real time.
-
-</td>
-
-<td width="25%" valign="top">
-
-### Real Agent Teamwork
-
-Team up in **multi-agent Group Chats** with custom roles, or type `#` to dispatch parallel native child sessions that report back automatically.
-
-Hand off full context across agents mid-task.
+Ships as a lightweight standalone app, enhances official Desktop, and syncs live to Web and mobile.
 
 </td>
 
 <td width="25%" valign="top">
 
-### Multi-Machine Delegation
+### Cross-Agent Delegation &amp; Auto Report-Back
 
-One-click two-way mesh across Mac, Linux, and Windows — agents on different machines delegate tasks directly to each other.
+Type `#` to dispatch parallel subtasks to different agents (each in its own native session) and receive summaries automatically.
+
+Hand off full conversation context to another agent mid-task without losing momentum.
+
+</td>
+
+<td width="25%" valign="top">
+
+### Multi-Agent Group Chats
+
+Pull Codex, Claude Code, Antigravity, Grok, and custom role personas into one room.
+
+Share memory across agents, define clear ownership, and relay work with `@mention`.
+
+</td>
+
+<td width="25%" valign="top">
+
+### Multi-Machine Mesh &amp; Cross-Node Delegation
+
+Link Mac, Linux, and Windows machines in one click so different agents on different machines delegate directly to each other and stream results back.
 
 Approve and steer from your phone anywhere.
 
 </td>
 
-<td width="25%" valign="top">
-
-### Native First-Class
-
-Built on each agent's native **SDK / RPC**; even over **ACP**, native APIs and CLIs fill in full capabilities.
-
-Reuses your local logins—no extra account or third-party proxy.
-
-</td>
-
 </tr>
 </table>
+
+---
+
+<a id="multi-agent-teamwork"></a>
+
+## Multi-Agent Collaboration: Group Chats, Parallel Delegation & Handoff
+
+Assign each task to the agent that does it best—pull multiple agents and custom roles into one **Group Chat** with shared memory and `@mention` relays, type `#` in any composer to spin up parallel native child sessions that report back automatically, or use **[Cross-Harness Handoff](docs/architecture/cross-harness-handoff.md)** to transfer full conversation context cleanly mid-thread.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-groupchat-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-groupchat-en-light.png" />
+    <img src="docs/imgs/readme-feat-groupchat-en-light.png" alt="Multi-Agent Group Chat room combining Antigravity, Claude Code, Codex, Frontend Designer role, and Grok with shared memory and @mention relay" width="100%" />
+  </picture>
+  <sub><b>Multi-Agent Group Chats &amp; Custom Roles</b> — bring different agents and custom role personas into one room with shared memory, clear ownership splits, and direct <code>@mention</code> handoffs.</sub>
+</p>
+
+> *"Have `#claude-code` write the login logic, `#antigravity` design the UI & dark mode, `#grok` check the latest OAuth security docs, and `#codex` review the diff and run unit tests."*
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-hash-menu-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-hash-menu-en-light.png" />
+    <img src="docs/imgs/readme-feat-hash-menu-en-light.png" alt="Type # in the composer to summon all locally detected coding agents for parallel delegation" width="100%" />
+  </picture>
+  <sub><b><code>#</code> Parallel Cross-Agent Delegation</b> — type <code>#</code> to summon any locally available agent and dispatch parallel native child sessions right from the composer, with automatic report-back.</sub>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-handoff-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-handoff-en-light.png" />
+    <img src="docs/imgs/readme-feat-handoff-en-light.png" alt="One-click Cross-Agent Context Handoff modal transferring full conversation context to another agent" width="100%" />
+  </picture>
+  <sub><b>Lossless Cross-Agent Handoff</b> — package conversation context on any turn and switch cleanly to another agent and model.</sub>
+</p>
+
+<details>
+<summary><b>How It Works: Parallel Delegation &amp; Handoff Flow Diagram</b></summary>
+
+<br />
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-diagram-teamwork-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-diagram-teamwork-en-light.svg" />
+    <img src="docs/imgs/readme-diagram-teamwork-en-light.svg" alt="Multi-Agent Parallel Delegation and Lossless Cross-Agent Handoff" width="100%" />
+  </picture>
+</p>
+
+</details>
+
+---
+
+<a id="multi-machine-mesh"></a>
+
+## Multi-Machine Mesh & Cross-Node Delegation
+
+More than viewing another computer remotely — with **one-click bidirectional peering**, your Mac, Linux servers, and Windows rigs form a private collaboration mesh where **different agents on different machines delegate tasks directly to each other** and stream results back automatically.
+
+> *"Coordinate from my Mac, have Claude Code on my Linux server build and run tests, have Grok on my Windows rig verify Windows compatibility, and bring both reports back together."*
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-mesh-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-mesh-en-light.png" />
+    <img src="docs/imgs/readme-feat-mesh-en-light.png" alt="CodexHost Remote Hosts and 4-node bidirectional mesh topology linking Local, Linux GPU Server, Windows Test Rig, and Mac Studio for cross-machine agent delegation" width="100%" />
+  </picture>
+  <sub><b>Live Multi-Machine Connection Topology</b> — link Local, Linux GPU Server, Windows Test Rig, and Mac Studio in one click so agents delegate seamlessly across machines.</sub>
+</p>
+
+- **[Multi-Machine Mesh & Cross-Node Delegation](docs/product/multi-remote-peers.md)**: Bring Macs, Linux servers, and Windows workstations into one unified sidebar over LAN, Tailscale, or encrypted Relay with bidirectional peering.
+- **[Scan-to-Connect Mobile Access](docs/product/web-remote-access.md)**: Connect with zero port forwarding and keep approving or steering from your phone; deploy a **[Self-Hosted Relay](docs/product/self-hosted-relay.md)** whenever compliance requires it.
+- **Local-First Privacy**: Your code, threads, and local CLI credentials stay on your own machines and connect directly to official providers—never proxied through third-party servers.
+
+<details>
+<summary><b>Advanced: SSH Remote &amp; Windows Remote Control</b></summary>
+
+<br />
+
+In addition to one-click peering, you can also reuse official Codex Desktop remote channels to control agents on another machine (both sides must run the same CodexHost version):
+- **macOS / Linux (SSH Remote)**: run `codexhost remote install && codexhost remote start` on the remote host — see [SSH Remote Guide →](docs/platforms/remote/remote-ssh-host.md)
+- **Windows (Remote Control · Experimental)**: reuses official Remote Control pairing without opening public ports — see [Remote Control Guide →](docs/platforms/remote/remote-control-host.md)
+
+</details>
 
 ---
 
@@ -176,9 +263,9 @@ codexhost stop     # Stop background services (run before npm reinstall)
 
 ---
 
-## One Host, Three Ways to Work
+## One Local Service, Synced Across Every Screen
 
-A single local Host keeps sessions, approvals, queues, and extensions as one source of truth across every client:
+Start a task on desktop and pick up the exact same conversation on the standalone app, Web, or your phone—all sessions, delegation trees, and approvals stay synced in real time:
 
 <table>
 <tr>
@@ -189,7 +276,7 @@ A single local Host keeps sessions, approvals, queues, and extensions as one sou
 
 **Ready out of the box, lighter footprint.**
 
-Native Tauri desktop client that works on macOS, Windows, and Linux without requiring official Codex Desktop.
+Native Tauri desktop client for macOS, Windows, and Linux—no official Codex Desktop required.
 
 </td>
 
@@ -205,11 +292,11 @@ Enhances official Codex Desktop non-invasively without modifying its installer�
 
 <td width="33%" valign="top">
 
-### Web & Mobile
+### Web &amp; Mobile
 
 **Stay in reach away from your desk.**
 
-Full responsive Web UI paired with the native Android APK and iOS PWA to inspect progress, approve commands, and reply anywhere.
+Responsive Web UI paired with the native Android APK and iOS PWA to inspect progress, approve commands, and reply anywhere.
 
 </td>
 
@@ -220,9 +307,9 @@ Full responsive Web UI paired with the native Android APK and iOS PWA to inspect
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-ch-desktop-en-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-ch-desktop-en-light.png" />
-    <img src="docs/imgs/readme-ch-desktop-en-light.png" alt="Lightweight CodexHost standalone desktop app sharing the same local Host with official Codex Desktop, syncing the exact same sessions, delegation trees, and inline # agent chips" width="100%" />
+    <img src="docs/imgs/readme-ch-desktop-en-light.png" alt="Lightweight CodexHost standalone desktop app syncing the exact same sessions, delegation trees, and inline # agent chips" width="100%" />
   </picture>
-  <sub>Lightweight CodexHost standalone desktop app — shares one local Host with the Codex Desktop view above, syncing the exact same sessions, delegation trees, and live status in real time.</sub>
+  <sub><b>Lightweight Standalone App</b> — syncs the exact same live sessions, delegation trees, and status as official Codex Desktop.</sub>
 </p>
 
 <p align="center">
@@ -234,6 +321,11 @@ Full responsive Web UI paired with the native Android APK and iOS PWA to inspect
   <sub><b>Mobile Companion (Android APK / iOS PWA)</b> — browse workspaces &amp; delegation trees, review multi-agent updates, and trigger cross-agent handoffs right from your phone.</sub>
 </p>
 
+<details>
+<summary><b>Architecture Overview (How Clients Share One Local Host)</b></summary>
+
+<br />
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-diagram-arch-en-dark.svg" />
@@ -242,50 +334,7 @@ Full responsive Web UI paired with the native Android APK and iOS PWA to inspect
   </picture>
 </p>
 
----
-
-## Multi-Agent Teamwork: Group Chats, Delegate & Hand Off
-
-Bring multiple agents and custom roles into one **Group Chat** with shared memory and `@mention` handoffs, type `#` in any composer to spin up isolated native child sessions in parallel, or use **[Cross-Harness Handoff](docs/architecture/cross-harness-handoff.md)** to transfer full conversation context cleanly to another agent mid-thread.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-diagram-teamwork-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-diagram-teamwork-en-light.svg" />
-    <img src="docs/imgs/readme-diagram-teamwork-en-light.svg" alt="Multi-Agent Parallel Delegation and Lossless Cross-Agent Handoff" width="100%" />
-  </picture>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-groupchat-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-groupchat-en-light.png" />
-    <img src="docs/imgs/readme-feat-groupchat-en-light.png" alt="Multi-Agent Group Chat room combining Antigravity, Claude Code, Codex, Frontend Designer role, and Grok with shared memory and @mention relay" width="100%" />
-  </picture>
-  <sub><b>Multi-Agent Group Chats &amp; Custom Roles</b> — combine native Harnesses and custom role personas in one room with shared memory, clear ownership splits, and direct <code>@mention</code> handoffs.</sub>
-</p>
-
-> Ask `#claude-code` to review this diff independently and call out compatibility risks.  
-> Ask `#grok` to audit concurrency and edge-case risks in this module.  
-> Ask `#antigravity` to build the frontend view and update the docs.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-hash-menu-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-hash-menu-en-light.png" />
-    <img src="docs/imgs/readme-feat-hash-menu-en-light.png" alt="Type # in the composer to summon all locally detected coding agents (Codex, Antigravity CLI, Claude Code, DeepSeek Harness, Grok, OpenCode, Pi) for parallel delegation" width="100%" />
-  </picture>
-  <sub>Type <code>#</code> to summon every locally available agent (Codex, Antigravity CLI, Claude Code, DeepSeek Harness, Grok, OpenCode, Pi, and more) and delegate parallel child sessions right from the composer.</sub>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-handoff-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-handoff-en-light.png" />
-    <img src="docs/imgs/readme-feat-handoff-en-light.png" alt="One-click Cross-Agent Context Handoff modal transferring full conversation context from Codex to Grok 4.6" width="100%" />
-  </picture>
-  <sub><b>Cross-Agent Context Handoff</b> — pick a target agent and model on any turn to continue with full conversation context intact.</sub>
-</p>
+</details>
 
 ---
 
@@ -311,7 +360,7 @@ Bring multiple agents and custom roles into one **Group Chat** with shared memor
       </picture>
     </td>
     <td width="50%" valign="top">
-      <p><strong>Unified Multi-Agent Usage & Cost</strong><br /><sub>Track spend, tokens, cache hit rate, and trends across Codex, Grok, Claude Code, and OpenCode — exportable to CSV</sub></p>
+      <p><strong>Unified Multi-Agent Usage &amp; Cost</strong><br /><sub>Track spend, tokens, cache hit rate, and daily trends across your harnesses — exportable to CSV</sub></p>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-usage-en-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-usage-en-light.png" />
@@ -323,41 +372,11 @@ Bring multiple agents and custom roles into one **Group Chat** with shared memor
 
 ---
 
-## Multi-Machine Mesh & Cross-Node Delegation
-
-More than viewing another computer remotely — with **one-click bidirectional mesh**, your Mac, Linux servers, and Windows rigs form a live peer network where **agents on different machines delegate work directly to each other**. For example, Codex on your laptop can dispatch builds to Claude Code on a Linux GPU box and compatibility checks to Grok on a Windows test rig, streaming results back automatically.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/imgs/readme-feat-mesh-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/imgs/readme-feat-mesh-en-light.png" />
-    <img src="docs/imgs/readme-feat-mesh-en-light.png" alt="CodexHost Remote Hosts and 4-node bidirectional mesh topology linking Local, Linux GPU Server, Windows Test Rig, and Mac Studio for cross-machine agent delegation" width="100%" />
-  </picture>
-  <sub><b>Live Multi-Machine Connection Topology</b> — link Local, Linux GPU Server, Windows Test Rig, and Mac Studio with one-click bidirectional peering so agents delegate seamlessly across machines.</sub>
-</p>
-
-- **[Multi-Machine Interconnection & Cross-Node Delegation](docs/product/multi-remote-peers.md)**: Bring Macs, Linux servers, and Windows workstations into one unified sidebar over LAN, Tailscale, or encrypted Relay with bidirectional peering.
-- **[Scan-to-Connect Mobile Access](docs/product/web-remote-access.md)**: Connect with zero port forwarding and keep approving or steering from your phone; deploy a **[Self-Hosted Relay](docs/product/self-hosted-relay.md)** whenever compliance requires it.
-- **Local-First Privacy**: Your code, threads, and agent credentials stay on your own machines and connect directly to official providers—never proxied through third-party servers.
-
-<details>
-<summary><b>Advanced: SSH Remote & Windows Remote Control</b></summary>
-
-<br />
-
-You can also reuse official Codex Desktop remote channels to control agents on another machine (both sides must run the same CodexHost version):
-- **macOS / Linux (SSH Remote)**: run `codexhost remote install && codexhost remote start` on the remote host — see [SSH Remote Guide →](docs/platforms/remote/remote-ssh-host.md)
-- **Windows (Remote Control · Experimental)**: reuses official Remote Control pairing without opening public ports — see [Remote Control Guide →](docs/platforms/remote/remote-control-host.md)
-
-</details>
-
----
-
 <a id="supported-agents"></a>
 
 ## Supported Agents
 
-Native **Codex** plus **19+ preinstalled coding agents** connected through official SDKs, RPC, and [ACP](https://agentclientprotocol.com/)—reusing the CLIs and credentials already logged in on your machine:
+Directly reuses the official CLIs and subscriptions already logged in on your machine, keeping full native capabilities—native **Codex** plus **20+ preinstalled coding agents** connected through official SDKs, RPC, or [ACP](https://agentclientprotocol.com/):
 
 <p align="center">
   <a href="https://openai.com/codex/"><img alt="Codex" src="docs/imgs/badge-codex.svg" /></a>
@@ -389,6 +408,54 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 
 ---
 
+<a id="faq"></a>
+
+## FAQ
+
+<details>
+<summary><b>Do I need official Codex Desktop installed to use CodexHost?</b></summary>
+
+No. CodexHost ships with its own lightweight standalone desktop app (macOS, Windows, Linux) plus Web and mobile clients. If you already use official Codex Desktop, CodexHost can also enhance it non-invasively while keeping everything synced in real time.
+
+</details>
+
+<details>
+<summary><b>Is CodexHost free and open source? Does it include model credits?</b></summary>
+
+Yes, CodexHost is free and open source under LGPL-3.0. It does not bundle accounts or resell credits—it runs the official CLIs and subscriptions you already have logged in on your own machines.
+
+</details>
+
+<details>
+<summary><b>Can I use Claude Code, Codex, Antigravity, Grok, and others together?</b></summary>
+
+Yes. Run them side-by-side in one project tree, delegate parallel subtasks across agents with `#` (with automatic report-back), pull multiple agents and custom roles into one Group Chat with `@mention`, or hand off full context mid-conversation.
+
+</details>
+
+<details>
+<summary><b>Can agents on different machines really delegate tasks to each other?</b></summary>
+
+Yes. Once you pair your Mac, Linux servers, and Windows PCs with one-click bidirectional peering, an agent on one machine can delegate tasks directly to any available agent on another machine and receive its report automatically.
+
+</details>
+
+<details>
+<summary><b>Where do my code, sessions, and credentials go?</b></summary>
+
+Everything stays on your own machines. Each agent connects directly to its official provider using your local login—never through a third-party model proxy. Remote access supports LAN, Tailscale, and a self-hosted encrypted Relay.
+
+</details>
+
+<details>
+<summary><b>Which platforms are supported?</b></summary>
+
+Desktop apps for macOS, Windows, and Linux; responsive Web UI; plus native Android APK and iOS PWA to check progress, approve commands, and reply away from your desk.
+
+</details>
+
+---
+
 <a id="微信交流群"></a>
 
 ## 微信交流群
@@ -401,7 +468,7 @@ Native **Codex** plus **19+ preinstalled coding agents** connected through offic
 </p>
 
 <details>
-<summary><b>Build from Source & Development</b></summary>
+<summary><b>Build from Source &amp; Development</b></summary>
 
 <br />
 

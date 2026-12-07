@@ -333,6 +333,7 @@ export class DesktopThreadRouting {
       if (typeof threadId === "string") {
         const location = await this.#host.locateExternalThread(threadId);
         if (await this.#host.writeResolutionError(request, location)) return true;
+        if (location.kind === "official") return false;
         if (
           location.kind === "external" &&
           !location.thread &&

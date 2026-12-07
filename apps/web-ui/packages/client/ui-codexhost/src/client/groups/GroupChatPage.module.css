@@ -1814,6 +1814,32 @@
   min-width: 0;
 }
 
+.composerToolbarLeft[hidden] {
+  display: none;
+}
+
+.composerToolbarRight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.voiceStripWrap {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.voiceNoticeWrap {
+  padding: 8px 10px 0;
+}
+
+.voiceNoticeWrap:empty {
+  display: none;
+}
+
 .attachBtn {
   display: grid;
   place-items: center;

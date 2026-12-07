@@ -64,7 +64,7 @@ import {
   type DesktopScreenshotFace,
   type DesktopScreenshotButtonFace,
 } from "./DesktopScreenshot.tsx";
-import { VoiceInput } from "./voice-input.ts";
+import { groupVoiceKey, roomIdFromGroupVoiceKey, VoiceInput } from "./voice-input.ts";
 import {
   refreshCachedVoiceStatus,
   retainVoiceStatusWatchers,
@@ -398,6 +398,106 @@ export function apply(ctx: ClientContext): void {
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
   let activeGroupStore: GroupStore | undefined;
+  const voice = new VoiceInput(voiceApi.transcribe, {
+    retainSession: (sessionId) => {
+      if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
+      const id = sessionId as SessionId;
+      const target = ctx.sessions.subagentAddress(id) ?? id;
+      return ctx.sessions.retain(target, { source: "controllerOperation" });
+    },
+    isSessionPresent: (sessionId) => {
+      const groupRoomId = roomIdFromGroupVoiceKey(sessionId);
+      if (groupRoomId !== undefined) {
+        const snap = activeGroupStore?.store.getSnapshot();
+        if (snap === undefined) return false;
+        if (snap.listStatus === "ready" && !snap.rooms.some((r) => r.roomId === groupRoomId)) {
+          return false;
+        }
+        return true;
+      }
+      const id = sessionId as SessionId;
+      if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
+      const binding = ctx.sessions.binding(id);
+      if (binding?.session.getSnapshot().removed) return false;
+      const list = ctx.sessions.list.getSnapshot();
+      if (list.phase === "ready" && list.byId[id] === undefined && binding === undefined) {
+        return false;
+      }
+      return true;
+    },
+    isSessionLocked: (sessionId) => {
+      if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return false;
+      const id = sessionId as SessionId;
+      if (ctx.get("conversation")?.blocks.storeFor(id).getSnapshot() !== undefined) return true;
+      const binding = ctx.sessions.binding(id);
+      const snap = binding?.session.getSnapshot();
+      if (snap === undefined || snap.removed) return true;
+      return (
+        snap.subagent?.address.mode === "continuable" && snap.subagent.parentAvailable !== true
+      );
+    },
+    subscribeSessions: (listener) => {
+      const offSessions = ctx.sessions.list.subscribe(listener);
+      const offWorkspaces = ctx.workspaces.list.subscribe(listener);
+      return () => {
+        offSessions();
+        offWorkspaces();
+      };
+    },
+  });
+  const tray = new VoiceTray();
+  void refreshCachedVoiceStatus();
+  ctx.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
+  ctx.effect(
+    () =>
+      ctx.on("connection/reset", () => {
+        void refreshCachedVoiceStatus({ force: true });
+      }),
+    "ui-codexhost: refresh voice status on reconnect",
+  );
+  ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
+  const activeVoiceSessionId = (): string | undefined => {
+    if (ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID) {
+      const snap = activeGroupStore?.store.getSnapshot();
+      const activeRoomId = snap?.activeRoomId ?? snap?.rooms[0]?.roomId;
+      if (!activeRoomId) return undefined;
+      const key = groupVoiceKey(activeRoomId);
+      const resolved = voice.resolveActiveSessionId(key);
+      return resolved === key ? key : undefined;
+    }
+    const focused =
+      document.activeElement instanceof Element
+        ? document.activeElement.closest<HTMLElement>("[data-conversation-session]")?.dataset
+            .conversationSession
+        : undefined;
+    if (focused) return voice.resolveActiveSessionId(focused);
+    const mainSessionId = Object.values(ctx.sessions.list.getSnapshot().byId).find(
+      (item) => (item.retainedBy.mainView ?? 0) > 0,
+    )?.id;
+    return voice.resolveActiveSessionId(mainSessionId);
+  };
+  // Mod+Shift+Space starts or finishes; Escape cancels while recording or transcribing.
+  ctx.effect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const sessionId = activeVoiceSessionId();
+      if (!sessionId) return;
+      const { phase } = voice.getSnapshot(sessionId);
+      if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
+        event.preventDefault();
+        voice.cancel(sessionId);
+      } else if (
+        event.code === "Space" &&
+        event.shiftKey &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        voice.toggle(sessionId);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, "ui-codexhost: voice shortcuts");
   let pendingOpenRoomId: string | undefined;
   const openGroupRoom = (roomId: string): void => {
     if (activeGroupStore === undefined) {
@@ -483,53 +583,6 @@ export function apply(ctx: ClientContext): void {
         DesktopScreenshotPreview,
       ),
     );
-    const voice = new VoiceInput(voiceApi.transcribe, {
-      retainSession: (sessionId) => {
-        const id = sessionId as SessionId;
-        const target = scope.sessions.subagentAddress(id) ?? id;
-        return scope.sessions.retain(target, { source: "controllerOperation" });
-      },
-      isSessionPresent: (sessionId) => {
-        const id = sessionId as SessionId;
-        if (scope.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
-        const binding = scope.sessions.binding(id);
-        if (binding?.session.getSnapshot().removed) return false;
-        const list = scope.sessions.list.getSnapshot();
-        if (list.phase === "ready" && list.byId[id] === undefined && binding === undefined) {
-          return false;
-        }
-        return true;
-      },
-      isSessionLocked: (sessionId) => {
-        const id = sessionId as SessionId;
-        if (scope.conversation.blocks.storeFor(id).getSnapshot() !== undefined) return true;
-        const binding = scope.sessions.binding(id);
-        const snap = binding?.session.getSnapshot();
-        if (snap === undefined || snap.removed) return true;
-        return (
-          snap.subagent?.address.mode === "continuable" && snap.subagent.parentAvailable !== true
-        );
-      },
-      subscribeSessions: (listener) => {
-        const offSessions = scope.sessions.list.subscribe(listener);
-        const offWorkspaces = scope.workspaces.list.subscribe(listener);
-        return () => {
-          offSessions();
-          offWorkspaces();
-        };
-      },
-    });
-    const tray = new VoiceTray();
-    void refreshCachedVoiceStatus();
-    scope.effect(() => retainVoiceStatusWatchers(), "ui-codexhost: watch voice status");
-    scope.effect(
-      () =>
-        scope.on("connection/reset", () => {
-          void refreshCachedVoiceStatus({ force: true });
-        }),
-      "ui-codexhost: refresh voice status on reconnect",
-    );
-    scope.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
     scope.slots.inject("conversation.input.right", () =>
       scope.slots.register(
         {
@@ -562,40 +615,6 @@ export function apply(ctx: ClientContext): void {
         VoiceNotice,
       ),
     );
-    const activeVoiceSessionId = (): string | undefined => {
-      const focused =
-        document.activeElement instanceof Element
-          ? document.activeElement.closest<HTMLElement>("[data-conversation-session]")?.dataset
-              .conversationSession
-          : undefined;
-      if (focused) return voice.resolveActiveSessionId(focused);
-      const mainSessionId = Object.values(scope.sessions.list.getSnapshot().byId).find(
-        (item) => (item.retainedBy.mainView ?? 0) > 0,
-      )?.id;
-      return voice.resolveActiveSessionId(mainSessionId);
-    };
-    // Mod+Shift+Space starts or finishes; Escape cancels while recording or transcribing.
-    scope.effect(() => {
-      const onKey = (event: KeyboardEvent) => {
-        const sessionId = activeVoiceSessionId();
-        if (!sessionId) return;
-        const { phase } = voice.getSnapshot(sessionId);
-        if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
-          event.preventDefault();
-          voice.cancel(sessionId);
-        } else if (
-          event.code === "Space" &&
-          event.shiftKey &&
-          (event.metaKey || event.ctrlKey) &&
-          !event.altKey
-        ) {
-          event.preventDefault();
-          voice.toggle(sessionId);
-        }
-      };
-      document.addEventListener("keydown", onKey);
-      return () => document.removeEventListener("keydown", onKey);
-    }, "ui-codexhost: voice shortcuts");
   });
   ctx.inject(["connection", "modelDirectories", "commandUi"], (scope) => {
     registerRoleMentionDiscovery(scope);
@@ -699,6 +718,13 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
+    scope.effect(
+      () =>
+        groupStore.store.subscribe(() => {
+          voice.pruneSessions();
+        }),
+      "ui-codexhost: prune voice entries for removed group rooms",
+    );
     scope.effect(
       () => () => {
         groupStore.dispose();
@@ -1088,6 +1114,8 @@ export function apply(ctx: ClientContext): void {
             openFile: openGroupFile,
             workspaceSidebarExpanded,
             openWorkspaceSidebar: openGroupWorkspace,
+            voice,
+            voiceT: t,
           }),
         },
         GroupChatPage,

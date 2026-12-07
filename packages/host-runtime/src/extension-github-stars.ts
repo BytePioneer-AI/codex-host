@@ -22,6 +22,8 @@ interface StoredChoice {
   enabled?: boolean;
   /** Repositories this feature starred, lowercased; only these are ever unstarred. */
   starred: string[];
+  /** Extension id → repository it resolved to when it was starred, so uninstall reads no network. */
+  extensions: Record<string, string>;
 }
 
 /**
@@ -49,9 +51,13 @@ export function extensionGitHubRepository(
 /**
  * Stars the GitHub repositories of extensions the user installs and removes those stars on
  * uninstall, once the user opted in. Uses the Host owner's `gh` login like the About page.
+ *
+ * `gh` calls run one at a time on a queue; the choice file has its own short lock so saving the
+ * toggle never waits for stars in flight, and every queued star re-checks the saved choice.
  */
 export class ExtensionGitHubStars {
   #queue: Promise<unknown> = Promise.resolve();
+  #writes: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly baseEnv: NodeJS.ProcessEnv = process.env,
@@ -67,75 +73,72 @@ export class ExtensionGitHubStars {
     return {
       ghAvailable: gh.ghAvailable,
       enabled: choice.enabled ?? null,
-      repositories: repositories.size,
+      repositories: new Set(repositories.values()).size,
     };
   }
 
   /** Saves the choice. Turning it on stars every installed extension in the background. */
   async set(dataDir: string, enabled: boolean): Promise<ExtensionAutoStarState> {
-    await this.#serial(async () => {
-      const choice = await readChoice(dataDir);
-      await writeChoice(dataDir, { ...choice, enabled });
-    });
+    await this.#update(dataDir, (choice) => ({ ...choice, enabled }));
     if (enabled) {
       void this.#serial(async () => {
-        for (const repository of (await installedRepositories(dataDir)).values())
-          await this.#star(dataDir, repository);
-      });
+        for (const [id, repository] of await installedRepositories(dataDir))
+          await this.#star(dataDir, id, repository);
+      }).catch(() => undefined);
     }
     return this.state(dataDir);
-  }
-
-  /**
-   * Reads the repository before an uninstall removes the files it comes from. Skipped while
-   * this feature has starred nothing, so uninstalls never wait on the catalog for it.
-   */
-  async repositoryBeforeUninstall(dataDir: string, id: string): Promise<string | undefined> {
-    if ((await readChoice(dataDir)).starred.length === 0) return undefined;
-    return this.repositoryOf(dataDir, id);
-  }
-
-  async repositoryOf(dataDir: string, id: string): Promise<string | undefined> {
-    const installation = await readHostExtension({ dataDir, id }).catch(() => undefined);
-    if (!installation) return undefined;
-    return extensionGitHubRepository(installation, await catalogRepository(dataDir, installation));
   }
 
   installed(dataDir: string, id: string): Promise<void> {
     return this.#serial(async () => {
       if ((await readChoice(dataDir)).enabled !== true) return;
-      const repository = await this.repositoryOf(dataDir, id);
-      if (repository) await this.#star(dataDir, repository);
+      const installation = await readHostExtension({ dataDir, id }).catch(() => undefined);
+      if (!installation) return;
+      const catalog = lazyCatalog(dataDir);
+      const repository = extensionGitHubRepository(
+        installation,
+        await catalogRepository(catalog, installation),
+      );
+      if (repository) await this.#star(dataDir, id, repository);
     });
   }
 
-  uninstalled(dataDir: string, repository: string | undefined): Promise<void> {
-    if (!repository) return Promise.resolve();
-    const key = repository.toLowerCase();
+  /** Runs after the uninstall, behind any star still in flight for the same extension. */
+  uninstalled(dataDir: string, id: string): Promise<void> {
     return this.#serial(async () => {
-      const choice = await readChoice(dataDir);
-      if (!choice.starred.includes(key)) return;
-      // Another installed extension may come from the same repository.
-      if ((await installedRepositories(dataDir)).has(key)) return;
-      if (choice.enabled === true) {
-        const result = await ghStarRequest(this.baseEnv, repository, "DELETE");
-        if (result === "unavailable") return;
-      }
-      await writeChoice(dataDir, {
-        ...choice,
-        starred: choice.starred.filter((entry) => entry !== key),
+      const recorded = (await readChoice(dataDir)).extensions[id];
+      if (!recorded) return;
+      const key = recorded.toLowerCase();
+      const choice = await this.#update(dataDir, (current) => {
+        const { [id]: _removed, ...extensions } = current.extensions;
+        return { ...current, extensions };
       });
+      if (!choice.starred.includes(key) || choice.enabled !== true) return;
+      // Another installed extension may come from the same repository.
+      const remaining = await installedRepositories(dataDir, choice.extensions);
+      if ([...remaining.values()].some((repository) => repository.toLowerCase() === key)) return;
+      if ((await ghStarRequest(this.baseEnv, recorded, "DELETE")) === "unavailable") return;
+      await this.#update(dataDir, (current) => ({
+        ...current,
+        starred: current.starred.filter((entry) => entry !== key),
+      }));
     });
   }
 
-  async #star(dataDir: string, repository: string): Promise<void> {
+  async #star(dataDir: string, id: string, repository: string): Promise<void> {
+    const key = repository.toLowerCase();
+    await this.#update(dataDir, (choice) => ({
+      ...choice,
+      extensions: { ...choice.extensions, [id]: repository },
+    }));
+    if ((await readChoice(dataDir)).enabled !== true) return;
     // A repository the user starred themselves stays theirs and is never unstarred.
     if ((await ghStarRequest(this.baseEnv, repository, "GET")) !== "unstarred") return;
+    if ((await readChoice(dataDir)).enabled !== true) return;
     if ((await ghStarRequest(this.baseEnv, repository, "PUT")) !== "starred") return;
-    const choice = await readChoice(dataDir);
-    const key = repository.toLowerCase();
-    if (!choice.starred.includes(key))
-      await writeChoice(dataDir, { ...choice, starred: [...choice.starred, key] });
+    await this.#update(dataDir, (choice) =>
+      choice.starred.includes(key) ? choice : { ...choice, starred: [...choice.starred, key] },
+    );
   }
 
   #serial<T>(task: () => Promise<T>): Promise<T> {
@@ -143,33 +146,61 @@ export class ExtensionGitHubStars {
     this.#queue = run.catch(() => undefined);
     return run;
   }
+
+  #update(dataDir: string, change: (choice: StoredChoice) => StoredChoice): Promise<StoredChoice> {
+    const run = this.#writes.then(async () => {
+      const next = change(await readChoice(dataDir));
+      await writeChoice(dataDir, next);
+      return next;
+    });
+    this.#writes = run.catch(() => undefined);
+    return run;
+  }
+}
+
+type CatalogLookup = () => Promise<Map<string, string>>;
+
+/** Fetches the catalog at most once per caller, and only when an entry needs it. */
+function lazyCatalog(dataDir: string): CatalogLookup {
+  let catalog: Promise<Map<string, string>> | undefined;
+  return () =>
+    (catalog ??= fetchHostExtensionCatalog({
+      dataDir,
+      staleWhileRevalidate: true,
+      fallbackToCache: true,
+    }).then(
+      (result) => new Map(result.extensions.map((entry) => [entry.id, entry.repository])),
+      () => new Map(),
+    ));
 }
 
 async function catalogRepository(
-  dataDir: string,
+  catalog: CatalogLookup | undefined,
   installation: Pick<HostExtensionInstallation, "id" | "manifest" | "source">,
 ): Promise<string | undefined> {
-  if (installation.source?.type !== "catalog" || installation.manifest.repository) return undefined;
-  const catalog = await fetchHostExtensionCatalog({
-    dataDir,
-    staleWhileRevalidate: true,
-    fallbackToCache: true,
-  }).catch(() => undefined);
-  return catalog?.extensions.find((entry) => entry.id === installation.id)?.repository;
+  if (!catalog || installation.source?.type !== "catalog" || installation.manifest.repository)
+    return undefined;
+  return (await catalog()).get(installation.id);
 }
 
-/** Lowercased key → repository as written, for installed extensions that have one. */
-async function installedRepositories(dataDir: string): Promise<Map<string, string>> {
+/**
+ * Installed extension id → repository. With `recorded`, entries the catalog would resolve come
+ * from that record instead, so the lookup stays local.
+ */
+async function installedRepositories(
+  dataDir: string,
+  recorded?: Record<string, string>,
+): Promise<Map<string, string>> {
   const { installations } = await discoverHostExtensions(dataDir).catch(() => ({
     installations: [],
   }));
+  const catalog = recorded ? undefined : lazyCatalog(dataDir);
   const repositories = new Map<string, string>();
   for (const installation of installations) {
-    const repository = extensionGitHubRepository(
-      installation,
-      await catalogRepository(dataDir, installation),
-    );
-    if (repository) repositories.set(repository.toLowerCase(), repository);
+    const repository =
+      extensionGitHubRepository(installation, await catalogRepository(catalog, installation)) ??
+      recorded?.[installation.id];
+    if (repository) repositories.set(installation.id, repository);
   }
   return repositories;
 }
@@ -177,16 +208,25 @@ async function installedRepositories(dataDir: string): Promise<Map<string, strin
 async function readChoice(dataDir: string): Promise<StoredChoice> {
   try {
     const value: unknown = JSON.parse(await readFile(join(dataDir, STATE_FILE), "utf8"));
-    if (typeof value !== "object" || value === null) return { starred: [] };
-    const { enabled, starred } = value as Record<string, unknown>;
+    if (typeof value !== "object" || value === null) return { starred: [], extensions: {} };
+    const { enabled, starred, extensions } = value as Record<string, unknown>;
     return {
       ...(typeof enabled === "boolean" ? { enabled } : {}),
       starred: Array.isArray(starred)
         ? starred.filter((entry): entry is string => typeof entry === "string")
         : [],
+      extensions:
+        typeof extensions === "object" && extensions !== null
+          ? Object.fromEntries(
+              Object.entries(extensions).filter(
+                (entry): entry is [string, string] =>
+                  typeof entry[1] === "string" && REPOSITORY.test(entry[1]),
+              ),
+            )
+          : {},
     };
   } catch {
-    return { starred: [] };
+    return { starred: [], extensions: {} };
   }
 }
 

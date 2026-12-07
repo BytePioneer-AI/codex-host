@@ -54,6 +54,10 @@ export function watchReleaseAnnouncement({
           : (pages.promptExtensionAutoStar?.({
               locale: locale.get(),
               colorScheme: colorScheme.get(),
+              onClose() {
+                activeDialog = null;
+                stopThemeSync();
+              },
             }) ?? null),
       )
       .then((dialog) => {

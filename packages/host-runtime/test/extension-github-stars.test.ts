@@ -70,11 +70,13 @@ async function install(id: string, source: HostExtensionProvenance, repository?:
   expect((await readHostExtension({ dataDir, id }))?.source).toEqual(source);
 }
 
-const gh = (method: string) =>
-  vi
-    .mocked(execFile)
-    .mock.calls.filter(([, args]) => (args?.[1] === "--method" ? args[2] : "GET") === method)
-    .map(([, args]) => args?.at(-1));
+async function uninstall(service: ExtensionGitHubStars, id: string) {
+  await rm(path.join(dataDir, "host-extensions", id), { recursive: true, force: true });
+  await service.uninstalled(dataDir, id);
+}
+
+const saved = async () =>
+  JSON.parse(await readFile(path.join(dataDir, "extension-github-stars-v1.json"), "utf8"));
 
 it.each([
   [{ type: "github", repository: "Owner/Repo" }, undefined, "Owner/Repo"],
@@ -102,8 +104,8 @@ it("does nothing until the user turns it on", async () => {
     repositories: 1,
   });
   await service.installed(dataDir, "one");
-  await service.uninstalled(dataDir, "owner/one");
-  expect(execFile).not.toHaveBeenCalled();
+  await uninstall(service, "one");
+  expect(starred).toEqual(new Set());
 });
 
 it("stars installed plugins on opt-in and only unstars the stars it added", async () => {
@@ -114,26 +116,21 @@ it("stars installed plugins on opt-in and only unstars the stars it added", asyn
   await install("local", { type: "localDir" }, "https://github.com/owner/local");
 
   expect((await service.set(dataDir, true)).enabled).toBe(true);
-  await vi.waitFor(() => expect(starred.has("owner/one")).toBe(true));
-  expect(gh("PUT")).toEqual(["user/starred/owner/one"]);
+  await vi.waitFor(() => expect(starred).toEqual(new Set(["owner/mine", "owner/one"])));
 
   // A new install while enabled stars too; a second plugin from the same repository shares it.
   await install("two", { type: "github", repository: "owner/two" });
   await install("two-b", { type: "github", repository: "owner/two" });
   await service.installed(dataDir, "two");
-  expect(starred.has("owner/two")).toBe(true);
+  await service.installed(dataDir, "two-b");
+  expect((await saved()).starred).toEqual(["owner/one", "owner/two"]);
 
-  for (const id of ["one", "mine", "two"]) {
-    const repository = await service.repositoryOf(dataDir, id);
-    await rm(path.join(dataDir, "host-extensions", id), { recursive: true, force: true });
-    await service.uninstalled(dataDir, repository);
-  }
-  expect(gh("DELETE")).toEqual(["user/starred/owner/one"]);
-  expect([...starred].sort()).toEqual(["owner/mine", "owner/two"]);
+  for (const id of ["one", "mine", "two"]) await uninstall(service, id);
+  expect(starred).toEqual(new Set(["owner/mine", "owner/two"]));
 
-  await rm(path.join(dataDir, "host-extensions", "two-b"), { recursive: true, force: true });
-  await service.uninstalled(dataDir, "owner/two");
-  expect(starred.has("owner/two")).toBe(false);
+  await uninstall(service, "two-b");
+  expect(starred).toEqual(new Set(["owner/mine"]));
+  expect(await saved()).toEqual({ enabled: true, starred: [], extensions: {} });
 });
 
 it("keeps stars when the user turned it off before uninstalling", async () => {
@@ -142,8 +139,16 @@ it("keeps stars when the user turned it off before uninstalling", async () => {
   await service.set(dataDir, true);
   await vi.waitFor(() => expect(starred.has("owner/one")).toBe(true));
   await service.set(dataDir, false);
-  await rm(path.join(dataDir, "host-extensions", "one"), { recursive: true, force: true });
-  await service.uninstalled(dataDir, "owner/one");
-  expect(gh("DELETE")).toEqual([]);
+  await uninstall(service, "one");
   expect(starred.has("owner/one")).toBe(true);
+});
+
+it("stars nothing when the user turns it off again right away", async () => {
+  const service = stars();
+  await install("one", { type: "github", repository: "owner/one" });
+  await Promise.all([service.set(dataDir, true), service.set(dataDir, false)]);
+  // Queued behind the opt-in loop, so the loop has finished once this resolves.
+  await service.installed(dataDir, "one");
+  expect(starred).toEqual(new Set());
+  expect((await saved()).enabled).toBe(false);
 });

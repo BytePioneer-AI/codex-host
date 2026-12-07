@@ -123,14 +123,9 @@ async function dispatch(
     case RPC.recover:
       return manager.select({ ...params(method, input), action: "disableAll" });
     case RPC.uninstall: {
-      const request = params(method, input);
-      const repository = await extensionGitHubStars.repositoryBeforeUninstall(
-        manager.dataDir,
-        request.id,
-      );
-      const result = await manager.uninstall(request);
+      const result = await manager.uninstall(params(method, input));
       if (result.removed)
-        void extensionGitHubStars.uninstalled(manager.dataDir, repository).catch(() => undefined);
+        void extensionGitHubStars.uninstalled(manager.dataDir, result.id).catch(() => undefined);
       return result;
     }
     case RPC.asset:

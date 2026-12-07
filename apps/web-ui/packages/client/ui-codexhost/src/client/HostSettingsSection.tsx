@@ -35,6 +35,7 @@ export interface WebSettingsPages {
   promptExtensionAutoStar?(options: {
     locale: string;
     colorScheme: "light" | "dark";
+    onClose?: () => void;
   }): Promise<WebReleaseAnnouncementControl | null>;
 }
 

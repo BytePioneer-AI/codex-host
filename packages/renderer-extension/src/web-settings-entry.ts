@@ -257,7 +257,7 @@ function openReleaseAnnouncement(
  * the local `gh` login can star. Resolves to the open prompt, or null when nothing is asked.
  */
 async function promptExtensionAutoStar(
-  options: Omit<WebReleaseAnnouncementOptions, "onClose">,
+  options: WebReleaseAnnouncementOptions,
 ): Promise<WebReleaseAnnouncementControl | null> {
   const modelClient = createRendererModelClient([webRequestManager()]);
   const save = modelClient?.setExtensionAutoStar;
@@ -270,6 +270,7 @@ async function promptExtensionAutoStar(
     colorScheme: options.colorScheme,
     onAnswer(enabled) {
       void save(enabled).catch(() => undefined);
+      options.onClose?.();
     },
   });
   return handle;

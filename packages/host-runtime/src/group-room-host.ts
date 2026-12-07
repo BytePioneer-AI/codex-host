@@ -25,6 +25,8 @@ import {
   type GroupsGetParams,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
+  type GroupsInspectMemberConfigParams,
+  type GroupsInspectMemberConfigResult,
   type GroupsPostMessageParams,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
@@ -34,6 +36,8 @@ import {
   type GroupsRemoveMemberParams,
   type GroupsStopParams,
   type GroupsStopResult,
+  type GroupsUpdateMemberConfigParams,
+  type GroupsUpdateMemberConfigResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
@@ -48,6 +52,11 @@ import { DelegationControlError } from "./delegation-types.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import {
+  inspectGroupMembersConfig,
+  updateGroupMemberConfig,
+  type GroupMemberConfigAccess,
+} from "./group-member-config.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
 import {
@@ -83,6 +92,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   ): Promise<string | null>;
   activeTurn(threadId: string): string | null | undefined;
   isBlocked?: (threadId: string) => boolean;
+  memberConfig?: GroupMemberConfigAccess | undefined;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -798,6 +808,35 @@ export class GroupRoomHost {
       hasHeadCommit: inspection.hasHeadCommit,
       autoInitGitSupported,
     };
+  }
+
+  async inspectMemberConfig({
+    roomId,
+    memberId,
+  }: GroupsInspectMemberConfigParams): Promise<GroupsInspectMemberConfigResult> {
+    if (!this.options.memberConfig) {
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        "Member configuration inspection is unavailable on this Host",
+      );
+    }
+    const room = await this.options.store.getGroupRoom(roomId);
+    if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
+    return inspectGroupMembersConfig(room, this.options.memberConfig, memberId);
+  }
+
+  async updateMemberConfig(
+    params: GroupsUpdateMemberConfigParams,
+  ): Promise<GroupsUpdateMemberConfigResult> {
+    if (!this.options.memberConfig) {
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        "Member configuration update is unavailable on this Host",
+      );
+    }
+    const room = await this.options.store.getGroupRoom(params.roomId);
+    if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
+    return updateGroupMemberConfig(room, params, this.options.memberConfig);
   }
 
   async create(input: GroupsCreateParams) {

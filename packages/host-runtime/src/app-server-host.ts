@@ -101,6 +101,7 @@ import { isRoleMethod } from "./roles-host.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
+import type { GroupMemberConfigAccess, InspectedGroupMemberThread } from "./group-member-config.js";
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
@@ -173,7 +174,10 @@ import {
   harnessCommandCatalogSchema,
   type HarnessCommandCatalog,
   type HarnessCommandDescriptor,
+  type HarnessConfigurationState,
   type HarnessId,
+  type HarnessInspection,
+  type GroupMember,
   harnessIdSchema,
   threadCommandExecuteParamsSchema,
   threadCommandExecuteResultSchema,
@@ -1749,6 +1753,7 @@ export class AppServerHost {
         [...this.#officialBlockingRequests.values()].includes(id) ||
         this.#client.hasNativeInteractions(id) ||
         this.#pendingDelegationQuestions(id).length > 0,
+      memberConfig: this.#groupMemberConfigAccess(),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -4129,6 +4134,180 @@ export class AppServerHost {
       threadId,
       harnessId: harnessIdSchema.parse("codex"),
       roleSnapshot: (await this.#repository.getOfficialRoleSnapshot(threadId)) ?? undefined,
+    };
+  }
+
+  #groupMemberConfigAccess(): GroupMemberConfigAccess {
+    const unwrapReply = <T>(
+      reply: ConsoleHostReply,
+      parse: (value: unknown) => T,
+      fallbackMessage: string,
+    ): T => {
+      if ("error" in reply) {
+        throw new DelegationControlError(
+          "DELEGATION_FAILED",
+          reply.error.message || fallbackMessage,
+        );
+      }
+      return parse(reply.result);
+    };
+    return {
+      inspectThread: async (member: GroupMember): Promise<InspectedGroupMemberThread> => {
+        const live = this.#externalRuntime.get(member.threadId);
+        if (live) {
+          const saved = decodeExternalTransportSelection(live.harnessId, live.transportModelId);
+          const effectiveModel =
+            live.stateObserver.state.effectiveModel ?? live.requestedModel ?? saved?.model;
+          const effectiveThinkingOptionId =
+            live.stateObserver.state.effectiveThinkingOptionId ??
+            (sameHarnessModelRef(effectiveModel, saved?.model)
+              ? saved?.thinkingOptionId
+              : undefined);
+          const effectivePermissionModeId =
+            live.stateObserver.state.effectivePermissionModeId ?? saved?.permissionModeId;
+          const sessionCatalog = live.session.modelCatalog?.();
+          return {
+            cwd: live.record.cwd,
+            ...(effectiveModel ? { effectiveModel } : {}),
+            ...(live.stateObserver.state.resolvedModelLabel
+              ? { resolvedModelLabel: live.stateObserver.state.resolvedModelLabel }
+              : {}),
+            ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+            ...(live.stateObserver.state.availableThinkingOptions
+              ? { availableThinkingOptions: live.stateObserver.state.availableThinkingOptions }
+              : {}),
+            ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
+            ...(sessionCatalog ? { catalog: sessionCatalog } : {}),
+            capabilities: live.session.capabilities.configuration,
+            running: this.#externalThreadBusy(live),
+          };
+        }
+        const record = await this.#repository.find(member.threadId);
+        if (record) {
+          const saved = decodeExternalTransportSelection(
+            record.harnessId as ExternalHarnessId,
+            record.transportModelId,
+          );
+          return {
+            cwd: record.cwd,
+            ...(saved?.model ? { effectiveModel: saved.model } : {}),
+            ...(saved?.thinkingOptionId
+              ? { effectiveThinkingOptionId: saved.thinkingOptionId }
+              : {}),
+            ...(saved?.permissionModeId
+              ? { effectivePermissionModeId: saved.permissionModeId }
+              : {}),
+            running: false,
+          };
+        }
+        const resumed = await this.#requestOfficial("thread/resume", {
+          threadId: member.threadId,
+          excludeTurns: true,
+        });
+        const running = this.#liveActiveOfficialTurnId(member.threadId) !== undefined;
+        if (isRecord(resumed.result)) {
+          const config = nativeThreadConfiguration(resumed.result);
+          const thread = isRecord(resumed.result.thread) ? resumed.result.thread : undefined;
+          const cwd = typeof thread?.cwd === "string" && thread.cwd.trim() ? thread.cwd : undefined;
+          return {
+            ...(cwd ? { cwd } : {}),
+            ...config,
+            running,
+          };
+        }
+        const nativeThread = await this.#readLocalNativeThread(member.threadId);
+        const cwd =
+          nativeThread && typeof nativeThread.cwd === "string" && nativeThread.cwd.trim()
+            ? nativeThread.cwd
+            : undefined;
+        const message =
+          isRecord(resumed.error) && typeof resumed.error.message === "string"
+            ? resumed.error.message
+            : "Unable to read native Codex Thread settings";
+        return {
+          ...(cwd ? { cwd } : {}),
+          running,
+          error: message,
+        };
+      },
+      inspectHarness: async (harnessId: HarnessId, cwd?: string): Promise<HarnessInspection> => {
+        const reply = await this.#handleControlRequest(
+          "codexhost/harness/inspect",
+          {
+            harnessId,
+            ...(cwd ? { cwd } : {}),
+          },
+          undefined,
+          "client",
+        );
+        return unwrapReply(
+          reply,
+          (value) => harnessInspectionSchema.parse(value),
+          `Harness '${harnessId}' is unavailable`,
+        );
+      },
+      isBusy: (threadId: HostThreadId): boolean => {
+        const live = this.#externalRuntime.get(threadId);
+        if (live) return this.#externalThreadBusy(live);
+        return this.#liveActiveOfficialTurnId(threadId) !== undefined;
+      },
+      selectModel: async (
+        threadId: HostThreadId,
+        model: HarnessModelRef,
+      ): Promise<HarnessConfigurationState> => {
+        const reply = await this.#handleControlRequest(
+          "codexhost/thread/model/select",
+          {
+            threadId,
+            model,
+          },
+          undefined,
+          "client",
+        );
+        return unwrapReply(
+          reply,
+          (value) => harnessConfigurationStateSchema.parse(value),
+          "Unable to update member Model",
+        );
+      },
+      selectThinking: async (
+        threadId: HostThreadId,
+        thinkingOptionId: string,
+      ): Promise<HarnessConfigurationState> => {
+        const reply = await this.#handleControlRequest(
+          "codexhost/thread/thinking/select",
+          {
+            threadId,
+            thinkingOptionId,
+          },
+          undefined,
+          "client",
+        );
+        return unwrapReply(
+          reply,
+          (value) => harnessConfigurationStateSchema.parse(value),
+          "Unable to update member reasoning effort",
+        );
+      },
+      selectPermissionMode: async (
+        threadId: HostThreadId,
+        permissionModeId: string,
+      ): Promise<HarnessConfigurationState> => {
+        const reply = await this.#handleControlRequest(
+          "codexhost/thread/permission-mode/select",
+          {
+            threadId,
+            permissionModeId,
+          },
+          undefined,
+          "client",
+        );
+        return unwrapReply(
+          reply,
+          (value) => harnessConfigurationStateSchema.parse(value),
+          "Unable to update member permission mode",
+        );
+      },
     };
   }
 
@@ -7437,6 +7616,7 @@ export class AppServerHost {
           running: thread.running,
         });
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+        this.clientEvents.changed(thread.id, "thread/settings/updated");
       } catch (error) {
         await this.#writer.json(
           rpcError(request, -32078, `Model state was not confirmed: ${errorMessage(error)}`),
@@ -7579,6 +7759,7 @@ export class AppServerHost {
           }
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+        this.clientEvents.changed(thread.id, "thread/settings/updated");
       } catch (error) {
         await this.#writer.json(
           rpcError(request, -32078, `Thinking state was not confirmed: ${errorMessage(error)}`),
@@ -7732,6 +7913,7 @@ export class AppServerHost {
           }
         }
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(projected) }));
+        this.clientEvents.changed(thread.id, "thread/settings/updated");
       } catch (error) {
         await this.#writer.json(
           rpcError(

@@ -55,8 +55,17 @@ export class WebHarnessPreferences {
       await this.host.request(HARNESS_PREFERENCES_GET_METHOD, { scope: "external" }),
     );
   }
-  private async patch(operations: HarnessPreferenceOperation[], initializeOnly = false) {
-    const input = { scope: "external", operations, initializeOnly };
+  private async patch(
+    operations: HarnessPreferenceOperation[],
+    initializeOnly = false,
+    expectedRevision?: number,
+  ) {
+    const input = {
+      scope: "external",
+      operations,
+      initializeOnly,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    };
     const result = harnessPreferenceSnapshotSchema.parse(
       await this.host.request(HARNESS_PREFERENCES_PATCH_METHOD, input),
     );
@@ -66,6 +75,15 @@ export class WebHarnessPreferences {
   async configuration(harnessId: string) {
     return (await this.get()).values.newThread?.byHarness[harnessId];
   }
+  /** One Harness default together with the revision it was read at, so a later write can
+   * reject a concurrent edit instead of replacing the entry with stale fields. */
+  async readForWrite(harnessId: string) {
+    const snapshot = await this.get();
+    return {
+      revision: snapshot.revision,
+      configuration: snapshot.values.newThread?.byHarness[harnessId],
+    };
+  }
   async remember(
     harnessId: string,
     configuration: {
@@ -73,6 +91,7 @@ export class WebHarnessPreferences {
       thinkingOptionId?: string | undefined;
       permissionModeId?: string | undefined;
     },
+    expectedRevision?: number,
   ) {
     const id = harnessIdSchema.parse(harnessId);
     const operation = harnessPreferenceOperationSchema.parse({
@@ -80,7 +99,7 @@ export class WebHarnessPreferences {
       harnessId: id,
       configuration,
     });
-    await this.patch([operation]);
+    await this.patch([operation], false, expectedRevision);
     await this.patch([{ kind: "newThread", lastHarness: id }]);
   }
   async decorate<

@@ -104,6 +104,10 @@ import {
 
 const PREFIX = "web-remote:";
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
+/** The Host reports an `expectedRevision` mismatch for Harness preferences with this JSON-RPC code. */
+const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
+/** A Peer preference write is retried once past the edit that invalidated the read revision. */
+const PEER_PREFERENCE_WRITE_ATTEMPTS = 2;
 const hostsSchema = z.array(
   z.object({
     hostId: z.string().min(1),
@@ -177,6 +181,14 @@ function hasNonTextContentPart(content: unknown): boolean {
       (part) =>
         typeof part !== "object" || part === null || (part as { type?: unknown }).type !== "text",
     )
+  );
+}
+
+/** A Peer rejected the write because another edit advanced the revision read for it. */
+function isPreferenceRevisionConflict(error: unknown): boolean {
+  return (
+    error instanceof RpcError &&
+    (error.details as { hostCode?: unknown }).hostCode === PREFERENCE_REVISION_CONFLICT_CODE
   );
 }
 
@@ -756,21 +768,34 @@ export class RemoteSessions {
   }
   /** Persist a Peer draft's Harness/Model as that Peer's new-thread default; the saved choice
    * replaces the whole per-Harness entry, so an existing permission mode is carried over. A failed
-   * read aborts the write instead of replacing that entry without its permission mode. */
+   * read aborts the write instead of replacing that entry without its permission mode, and a write
+   * rejected by a concurrent edit retries from the newer revision instead of overwriting it. */
   private async rememberPeerSelection(
     peerSource: PeerThreadSource,
     selection: ModelSelection,
   ): Promise<void> {
     const { provider, model, reasoningEffort } = selection;
     const preferences = peerSource.preferences;
-    const configuration = await preferences.configuration(provider);
-    await preferences.remember(provider, {
-      model: harnessModelRefFromKey(model),
-      thinkingOptionId: reasoningEffort,
-      ...(configuration?.permissionModeId
-        ? { permissionModeId: configuration.permissionModeId }
-        : {}),
-    });
+    for (let attempt = 0; ; attempt++) {
+      const { revision, configuration } = await preferences.readForWrite(provider);
+      try {
+        await preferences.remember(
+          provider,
+          {
+            model: harnessModelRefFromKey(model),
+            thinkingOptionId: reasoningEffort,
+            ...(configuration?.permissionModeId
+              ? { permissionModeId: configuration.permissionModeId }
+              : {}),
+          },
+          revision,
+        );
+        return;
+      } catch (error) {
+        if (attempt >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
+          throw error;
+      }
+    }
   }
   private async invoke(
     operation: RemoteSessionOperation,
@@ -3448,13 +3473,21 @@ export class RemoteSessions {
             // Saved on the Peer itself so each remote Host keeps its own last Harness and Model.
             const selection = draft.selection;
             const peerSource = selection && this.peers?.source(draft.target.hostId);
-            if (peerSource && selection)
-              await this.rememberPeerSelection(peerSource, selection).catch(() =>
+            if (peerSource && selection) {
+              try {
+                await this.rememberPeerSelection(peerSource, selection);
+                // The draft caches the catalog it first read; without this, switching Harness away
+                // and back inside one draft restores the default remembered before this write. The
+                // Peer's own preference events stay on its isolated hub, so refresh browsers here.
+                draft.invalidateCatalog();
+                this.events.emit("codexhost/preferences-changed");
+              } catch {
                 this.events.emit(
                   "codexhost/preferences-error",
                   "New session defaults could not be saved.",
-                ),
-              );
+                );
+              }
+            }
             return {};
           }
           case "workspace/deleteSession":

@@ -30,6 +30,7 @@ import {
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
   Menu,
+  type MenuEntry,
   MenuItemButton,
   Modal,
   Toast,
@@ -46,6 +47,7 @@ import {
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
+import { FilterFunnelIcon } from "./GroupFilterBanner.tsx";
 import {
   GroupMemberHandoffModal,
   type GroupMemberHandoffSubmitInput,
@@ -54,6 +56,7 @@ import {
 import { GroupMemoryIcon } from "./GroupSharedMemoryView.tsx";
 import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import type { GroupSenderFilterOption } from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -74,7 +77,41 @@ export interface GroupChatHeaderProps {
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly sharedMemoryActive?: boolean | undefined;
   readonly onOpenSharedMemory?: (() => void) | undefined;
+  readonly senderFilterOptions: readonly GroupSenderFilterOption[];
+  readonly selectedSenderIds: ReadonlySet<string>;
+  readonly selectedSenderSummary: string;
+  readonly onToggleSenderFilter: (senderId: string) => void;
+  readonly onClearSenderFilter: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+const ALL_MESSAGES_MENU_ID = "__all_messages__";
+
+function AllMessagesIcon(): ReactNode {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 4.25h11M2.5 8h11M2.5 11.75h7.5"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function UserSenderIcon(): ReactNode {
+  return (
+    <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="5.25" r="2.5" stroke="currentColor" strokeWidth="1.3" />
+      <path
+        d="M3.25 13.25c.6-2.3 2.4-3.5 4.75-3.5s4.15 1.2 4.75 3.5"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
 function HandoffSwapIcon(): ReactNode {
@@ -109,9 +146,15 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   onOpenWorkspaceFiles,
   sharedMemoryActive = false,
   onOpenSharedMemory,
+  senderFilterOptions,
+  selectedSenderIds,
+  selectedSenderSummary,
+  onToggleSenderFilter,
+  onClearSenderFilter,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
@@ -163,6 +206,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     prevRoomIdRef.current = room.roomId;
     if (!roomChanged) return;
     setJumpHint(null);
+    setFilterMenuOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
   }, [room.roomId]);
@@ -209,6 +253,72 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     supportsMemberSidebarVisibility,
   );
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
+  const filterMenuItems = useMemo<readonly MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [
+      {
+        id: ALL_MESSAGES_MENU_ID,
+        label: t("filter.allMessages"),
+        icon: <AllMessagesIcon />,
+      },
+      { type: "separator", id: "filter-sep-all" },
+    ];
+    for (const option of senderFilterOptions) {
+      const badgeText = option.removed
+        ? t("filter.removedBadge")
+        : option.muted
+          ? t("member.status.muted")
+          : null;
+      entries.push({
+        id: option.id,
+        icon:
+          option.kind === "user" ? (
+            <UserSenderIcon />
+          ) : (
+            <MemberAvatar
+              member={
+                option.member ?? {
+                  displayName: option.label,
+                  harnessId: "codex",
+                }
+              }
+              size={14}
+            />
+          ),
+        label:
+          badgeText !== null ? (
+            <span className={css.filterMenuLabel}>
+              <span className={css.filterMenuName}>{option.label}</span>
+              <span className={css.filterMenuBadge}>{badgeText}</span>
+            </span>
+          ) : (
+            option.label
+          ),
+      });
+    }
+    return entries;
+  }, [senderFilterOptions, t]);
+  const filterMenuSelectedIds = useMemo(
+    () => (selectedSenderIds.size === 0 ? [ALL_MESSAGES_MENU_ID] : Array.from(selectedSenderIds)),
+    [selectedSenderIds],
+  );
+  const handleSelectFilterMenuItem = useCallback(
+    (id: string) => {
+      if (id === ALL_MESSAGES_MENU_ID) {
+        onClearSenderFilter();
+        setFilterMenuOpen(false);
+        return;
+      }
+      onToggleSenderFilter(id);
+    },
+    [onClearSenderFilter, onToggleSenderFilter],
+  );
+  const filterTooltipLabel =
+    selectedSenderIds.size > 0
+      ? t("filter.tooltipActive", {
+          names: selectedSenderSummary,
+          count: String(selectedSenderIds.size),
+        })
+      : t("filter.tooltip");
 
   const isUnindexedRemoteThread = (member: GroupMember): boolean => {
     if (room.remote === undefined || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
@@ -428,6 +538,43 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </span>
           </Tooltip>
 
+          <Menu
+            open={filterMenuOpen}
+            onClose={() => setFilterMenuOpen(false)}
+            align="end"
+            portal
+            listClassName={css.filterMenu}
+            items={filterMenuItems}
+            selectedIds={filterMenuSelectedIds}
+            onSelect={handleSelectFilterMenuItem}
+            anchor={
+              <Tooltip label={filterTooltipLabel} side="bottom">
+                <button
+                  type="button"
+                  className={clsx(
+                    css.headerActionBtn,
+                    css.filterTriggerBtn,
+                    selectedSenderIds.size > 0 && css.headerMemoryOpenBtn,
+                  )}
+                  aria-label={filterTooltipLabel}
+                  aria-haspopup="menu"
+                  aria-expanded={filterMenuOpen}
+                  data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
+                  data-group-filter-btn=""
+                  onClick={() => setFilterMenuOpen((prev) => !prev)}
+                >
+                  <FilterFunnelIcon size={13} />
+                  <span className={css.actionBtnLabel}>{t("filter.button")}</span>
+                  {selectedSenderIds.size > 0 && (
+                    <span className={css.filterCountBadge} data-group-filter-count="">
+                      {selectedSenderIds.size}
+                    </span>
+                  )}
+                </button>
+              </Tooltip>
+            }
+          />
+
           <GroupSettingsPopover
             open={settingsOpen}
             room={room}
@@ -544,6 +691,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                       )
                 }`
               : "";
+          const isFiltered = selectedSenderIds.has(member.memberId);
 
           return (
             <div
@@ -554,8 +702,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 css.memberPill,
                 runtime.status === "muted" && css.memberPillMuted,
                 runtime.status === "needs-you" && css.memberPillNeedsYou,
+                isFiltered && css.memberPillFiltered,
               )}
               data-group-member-pill={member.memberId}
+              data-group-member-filtered={isFiltered ? "true" : undefined}
             >
               <Tooltip
                 label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {

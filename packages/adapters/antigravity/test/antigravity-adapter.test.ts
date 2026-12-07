@@ -1769,6 +1769,327 @@ describe("Antigravity ACP Session", () => {
       }),
     ]);
   });
+  it.each([
+    {
+      label: "omitted model configOption",
+      kind: "create" as const,
+      configOptions: [] as AntigravityAcpConfigOption[],
+      availableModels: [] as AntigravityAcpAvailableModel[],
+    },
+    {
+      label: "empty model options and availableModels",
+      kind: "create" as const,
+      configOptions: [
+        { id: "model", category: "model", name: "Model", currentValue: "", options: [] },
+      ] satisfies AntigravityAcpConfigOption[],
+      availableModels: [] as AntigravityAcpAvailableModel[],
+    },
+    {
+      label: "empty model options with non-empty availableModels",
+      kind: "create" as const,
+      configOptions: [
+        { id: "model", category: "model", name: "Model", currentValue: "", options: [] },
+      ] satisfies AntigravityAcpConfigOption[],
+      availableModels: [
+        { modelId: "claude", name: "Claude" },
+      ] satisfies AntigravityAcpAvailableModel[],
+    },
+    {
+      label: "resume (session/load) with omitted model configOption",
+      kind: "resume" as const,
+      configOptions: [] as AntigravityAcpConfigOption[],
+      availableModels: [] as AntigravityAcpAvailableModel[],
+    },
+  ])(
+    "retries cold open once when the first attempt has $label, then selects the target Model",
+    async ({ kind, configOptions, availableModels }) => {
+      const { adapter, transports } = fixture(
+        { emptyModelCatalogRetryDelayMs: 0 },
+        (transport, index) => {
+          if (index === 0) {
+            transport.config = configOptions;
+            transport.availableModels = availableModels;
+          }
+        },
+      );
+      const nativeRef = kind === "resume" ? ref() : undefined;
+      const { session, outputs } = await sessionOf(
+        await adapter.open(
+          nativeRef
+            ? {
+                kind: "resume",
+                cwd: process.cwd(),
+                nativeRef,
+                model: model("claude"),
+              }
+            : {
+                kind: "create",
+                cwd: process.cwd(),
+                model: model("claude"),
+              },
+        ),
+      );
+      const transport = await start(session, transports);
+      expect(transports).toHaveLength(2);
+      expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+      expect(transports[0]?.setConfigOption).not.toHaveBeenCalled();
+      if (nativeRef) {
+        expect(transports[0]?.openSession).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "resume", sessionId: nativeRef.nativeSessionId }),
+        );
+        expect(transports[1]?.openSession).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "resume", sessionId: nativeRef.nativeSessionId }),
+        );
+      }
+      expect(transport).toBe(transports[1]);
+      expect(transport.setConfigOption).toHaveBeenCalledWith("model", "claude");
+      expect(session.initialState.effectiveModel).toEqual(model("claude"));
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+    },
+  );
+  it.each([
+    {
+      label: "omitted model configOptions",
+      configOptions: [] as AntigravityAcpConfigOption[],
+      availableModels: [] as AntigravityAcpAvailableModel[],
+    },
+    {
+      label: "empty model options with non-empty availableModels",
+      configOptions: [
+        { id: "model", category: "model", name: "Model", currentValue: "", options: [] },
+      ] satisfies AntigravityAcpConfigOption[],
+      availableModels: [
+        { modelId: "claude", name: "Claude" },
+      ] satisfies AntigravityAcpAvailableModel[],
+    },
+  ])(
+    "reports retryable unavailable without corrupting session state when two cold starts return $label",
+    async ({ configOptions, availableModels }) => {
+      const { adapter, transports } = fixture(
+        { emptyModelCatalogRetryDelayMs: 0 },
+        (transport, index) => {
+          if (index < 2) {
+            transport.config = configOptions;
+            transport.availableModels = availableModels;
+          }
+        },
+      );
+      const { session, outputs } = await sessionOf(
+        await adapter.open({
+          kind: "create",
+          cwd: process.cwd(),
+          model: model("claude"),
+        }),
+      );
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t1"),
+          input: [{ type: "text", text: "hello" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t1" } });
+      await completed(outputs, "t1");
+      expect(transports).toHaveLength(2);
+      expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+      expect(transports[1]?.close).toHaveBeenCalledTimes(1);
+      const completedEvent = events(outputs).find(
+        (event) => event.type === "turn.completed" && event.turnId === "t1",
+      );
+      expect(completedEvent).toMatchObject({
+        type: "turn.completed",
+        turnId: "t1",
+        outcome: {
+          status: "failed",
+          error: {
+            code: "unavailable",
+            retryable: true,
+          },
+        },
+      });
+      if (completedEvent?.type === "turn.completed" && completedEvent.outcome.status === "failed") {
+        expect(completedEvent.outcome.error.message).not.toContain("does not offer model=");
+      }
+      expect(session.initialState.nativeRef).toBeUndefined();
+      expect(session.initialState.effectiveModel).toBeUndefined();
+      expect((session as AntigravitySession).failedStartupReleased).toBe(true);
+
+      // Subsequent send cold-starts cleanly without leaking the broken attempts.
+      const recovered = await start(session, transports, "t2");
+      expect(transports).toHaveLength(3);
+      expect(recovered.setConfigOption).toHaveBeenCalledWith("model", "claude");
+      recovered.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t2");
+    },
+  );
+  it("retries and reports unavailable for default sessions without a requested Model when model configOption has empty options", async () => {
+    const emptyModelOption: AntigravityAcpConfigOption[] = [
+      { id: "model", category: "model", name: "Model", currentValue: "", options: [] },
+    ];
+    const { adapter: recoverAdapter, transports: recoverTransports } = fixture(
+      { emptyModelCatalogRetryDelayMs: 0 },
+      (transport, index) => {
+        if (index === 0) {
+          transport.config = emptyModelOption;
+          transport.availableModels = [];
+        }
+      },
+    );
+    const { session: recoveredSession, outputs: recoveredOutputs } = await sessionOf(
+      await recoverAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    const recoveredTransport = await start(recoveredSession, recoverTransports);
+    expect(recoverTransports).toHaveLength(2);
+    expect(recoverTransports[0]?.close).toHaveBeenCalledTimes(1);
+    expect(recoveredSession.initialState.effectiveModel).toEqual(model("gemini"));
+    recoveredTransport.result.resolve({ stopReason: "end_turn" });
+    await completed(recoveredOutputs);
+
+    const { adapter: failAdapter, transports: failTransports } = fixture(
+      { emptyModelCatalogRetryDelayMs: 0 },
+      (transport, index) => {
+        if (index < 2) {
+          transport.config = emptyModelOption;
+          transport.availableModels = [];
+        }
+      },
+    );
+    const { session: failedSession, outputs: failedOutputs } = await sessionOf(
+      await failAdapter.open({ kind: "create", cwd: process.cwd() }),
+    );
+    await failedSession.execute({
+      type: "turn.start",
+      turnId: turnId("t1"),
+      input: [{ type: "text", text: "hello" }],
+    });
+    await completed(failedOutputs, "t1");
+    expect(failTransports).toHaveLength(2);
+    expect(failTransports[0]?.close).toHaveBeenCalledTimes(1);
+    expect(failTransports[1]?.close).toHaveBeenCalledTimes(1);
+    expect(
+      events(failedOutputs).find(
+        (event) => event.type === "turn.completed" && event.turnId === "t1",
+      ),
+    ).toMatchObject({
+      type: "turn.completed",
+      turnId: "t1",
+      outcome: {
+        status: "failed",
+        error: { code: "unavailable", retryable: true },
+      },
+    });
+    expect(failedSession.initialState.nativeRef).toBeUndefined();
+  });
+  it("keeps throwing unsupported without retrying when a non-empty model catalog excludes the target Model", async () => {
+    const { adapter, transports } = fixture({ emptyModelCatalogRetryDelayMs: 0 });
+    const { session } = await sessionOf(
+      await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("unknown-model"),
+      }),
+    );
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("unknown-model"),
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unsupported",
+        retryable: false,
+        message: "Antigravity does not offer model=unknown-model",
+      },
+    });
+    expect(transports).toHaveLength(1);
+    expect(transports[0]?.close).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    {
+      label: "omitted model configOption",
+      initialAvailableModels: [] as AntigravityAcpAvailableModel[],
+      runtimeConfig: [] as AntigravityAcpConfigOption[],
+    },
+    {
+      label: "empty model options with non-empty availableModels",
+      initialAvailableModels: [
+        { modelId: "claude", name: "Claude" },
+      ] satisfies AntigravityAcpAvailableModel[],
+      runtimeConfig: [
+        { id: "model", category: "model", name: "Model", currentValue: "gemini", options: [] },
+      ] satisfies AntigravityAcpConfigOption[],
+    },
+  ])(
+    "reports retryable unavailable instead of unsupported when runtime model.select sees $label",
+    async ({ initialAvailableModels, runtimeConfig }) => {
+      const { adapter, transports } = fixture({}, (transport) => {
+        transport.availableModels = initialAvailableModels;
+        if (runtimeConfig.length === 0) {
+          transport.config = [];
+        }
+      });
+      const { session } = await sessionOf(
+        await adapter.open({
+          kind: "create",
+          cwd: process.cwd(),
+        }),
+      );
+      const live = await start(session, transports);
+      if (runtimeConfig.length > 0) {
+        live.eventHandler?.({ type: "config.update", configOptions: runtimeConfig });
+      }
+      const result = await session.execute({
+        type: "model.select",
+        model: model("claude"),
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "unavailable",
+          retryable: true,
+        },
+      });
+      if (!result.ok) {
+        expect(result.error.message).not.toContain("does not offer model=");
+      }
+      live.result.resolve({ stopReason: "end_turn" });
+      await session.close();
+    },
+  );
+  it("aborts cold-start retry backoff immediately on session.close() via turn.start without spawning a second transport or emitting failure", async () => {
+    const { adapter, transports } = fixture(
+      { emptyModelCatalogRetryDelayMs: 5_000 },
+      (transport) => {
+        transport.config = [];
+        transport.availableModels = [];
+      },
+    );
+    const { session, outputs } = await sessionOf(
+      await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        model: model("claude"),
+      }),
+    );
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "hello" }],
+      }),
+    ).toEqual({ ok: true, value: { turnId: "t1" } });
+    await vi.waitFor(() => expect(transports[0]?.close).toHaveBeenCalledTimes(1));
+    await session.close();
+    expect(transports).toHaveLength(1);
+    const completedEvents = events(outputs).filter((event) => event.type === "turn.completed");
+    expect(completedEvents).toHaveLength(1);
+    expect(completedEvents[0]).toMatchObject({
+      type: "turn.completed",
+      turnId: "t1",
+      outcome: { status: "cancelled" },
+    });
+  });
   it("does not publish or submit a prompt on the old Model when selection overlaps a successful cold open", async () => {
     const opening = deferred<undefined>();
     const confirmed = deferred<AntigravityAcpConfigOption[]>();

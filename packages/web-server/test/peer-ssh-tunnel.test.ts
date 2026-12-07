@@ -549,27 +549,37 @@ it("reuses the interactively confirmed password across addSsh handshake and tunn
   const rpc = new RpcRegistry();
 
   const prompts: c.RemotePeerSshAuthPrompt[] = [];
-  const originalEmitLocal = events.emitLocal.bind(events);
-  events.emitLocal = ((method: string, payload?: unknown) => {
-    if (method === c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT) {
-      const prompt = c.remotePeerSshAuthPromptSchema.parse(payload);
-      prompts.push(prompt);
-      queueMicrotask(() => {
-        void rpc.dispatch(
-          c.REMOTE_PEERS_METHODS.respondSshAuth,
-          {
-            args: {
-              promptId: prompt.promptId,
-              sessionId: prompt.sessionId,
-              response: "correct-secret-pw",
-            },
-          },
-          localAuth,
-        );
-      });
-    }
-    return originalEmitLocal(method, payload);
-  }) as EventHub["emitLocal"];
+  events.handler(
+    {},
+    {
+      id: "remote-ui-pw-reuse",
+      local: false,
+      closed: false,
+      push(value) {
+        const frame = value as { type?: string; event?: string; args?: unknown[] };
+        if (frame.type === "emit" && frame.event === c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT) {
+          const prompt = c.remotePeerSshAuthPromptSchema.parse(frame.args?.[0]);
+          prompts.push(prompt);
+          queueMicrotask(() => {
+            void rpc.dispatch(
+              c.REMOTE_PEERS_METHODS.respondSshAuth,
+              {
+                args: {
+                  promptId: prompt.promptId,
+                  sessionId: prompt.sessionId,
+                  response: "correct-secret-pw",
+                },
+              },
+              localAuth,
+            );
+          });
+        }
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+    },
+  );
 
   const askpassPost = async (env: NodeJS.ProcessEnv | undefined, promptText: string) => {
     const res = await fetch(env!.CODEXHOST_SSH_ASKPASS_URL!, {

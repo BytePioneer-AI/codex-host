@@ -1875,7 +1875,16 @@ export class AntigravitySession implements HarnessSession {
     while (turn.nativeReplyCursor < messages.length) {
       const native = messages[turn.nativeReplyCursor];
       const live = turn.replyItems[turn.replyCursor];
-      if (!native || !live || !native.text.trim()) return;
+      if (!native || !live) return;
+      if (!native.text.trim()) {
+        // A whitespace-only planner response still pairs with its live Item. Once a tool boundary
+        // completed that Item it can never match text, so stepping past it keeps later replies
+        // from merging into one Item. An Item still streaming waits for its own text.
+        if (live.text.trim() || turn.openReplies.has(live)) return;
+        turn.replyCursor++;
+        turn.nativeReplyCursor++;
+        continue;
+      }
       if (live.text !== native.text && live.text.trim() !== native.text.trim()) {
         // Already appended text cannot be shortened by item.completed. Preserve it until
         // the native boundary matches; late-commit correction needs an explicit protocol operation.

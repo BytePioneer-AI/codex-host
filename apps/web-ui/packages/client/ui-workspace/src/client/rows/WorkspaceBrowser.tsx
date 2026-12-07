@@ -79,6 +79,8 @@ import type {
 } from "../contract/slots.ts";
 import {
   ThreadSectionActions,
+  ThreadSectionNewMenu,
+  type SectionNewActions,
   type ThreadSectionManageRequest,
 } from "../session-actions/ManageThreadSection.tsx";
 import type {
@@ -441,6 +443,8 @@ type SessionTreeProps = Pick<
     moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
     finePointer: boolean;
     manageThreadSection?: (request: ThreadSectionManageRequest) => void;
+    /** Section heading New button: a conversation or project started straight into the section. */
+    sectionNew?: SectionNewActions;
     /** Switch the archived filter back to the default hide-archived view. */
     onLeaveArchivedOnly: () => void;
     /** Open the browser-owned rename dialog for a real Workspace group. */
@@ -522,6 +526,7 @@ function SessionTree({
   moveSessionToProject,
   finePointer,
   manageThreadSection,
+  sectionNew,
   onLeaveArchivedOnly,
   workspaceReady,
   canStartProjectless,
@@ -1638,6 +1643,7 @@ function SessionTree({
           groupRows={sectionGroupRows}
           projectSectionDrop={projectSectionDrop}
           manageThreadSection={manageThreadSection}
+          sectionNew={sectionNew}
           sectionDrag={sectionRowDrag}
           currentId={current}
           now={now}
@@ -1777,6 +1783,7 @@ function NativeSections({
   groupRows,
   projectSectionDrop,
   manageThreadSection,
+  sectionNew,
   setSectionExpanded,
   ...rowProps
 }: Omit<
@@ -1785,6 +1792,7 @@ function NativeSections({
 > & {
   sections: ReturnType<typeof nativeSectionLayout>;
   manageThreadSection?: SessionTreeProps["manageThreadSection"];
+  sectionNew?: SessionTreeProps["sectionNew"];
   /** Rendered Workspace groups of each expanded section, keyed by section layout key. */
   groupRows?: ReadonlyMap<string, ReactNode[]>;
   projectSectionDrop?: (sectionId: string) => SectionHeadingProps["projectDrop"];
@@ -1797,9 +1805,20 @@ function NativeSections({
       rows={rows}
       customSection={{ key, section, projectDrop: projectSectionDrop?.(section.id) }}
       headingActions={
-        manageThreadSection &&
+        (manageThreadSection || sectionNew) &&
         isManageableCustomSection(section) && (
-          <ThreadSectionActions section={section} request={manageThreadSection} t={rowProps.t} />
+          <>
+            {manageThreadSection && (
+              <ThreadSectionActions
+                section={section}
+                request={manageThreadSection}
+                t={rowProps.t}
+              />
+            )}
+            {sectionNew && (
+              <ThreadSectionNewMenu section={section} actions={sectionNew} t={rowProps.t} />
+            )}
+          </>
         )
       }
       expanded={expanded}
@@ -1823,6 +1842,7 @@ function FlatList({
   moveSessionToSection,
   finePointer,
   manageThreadSection,
+  sectionNew,
   onLeaveArchivedOnly,
   useSessionStatus,
   open,
@@ -1867,6 +1887,7 @@ function FlatList({
   | "moveSessionToSection"
   | "finePointer"
   | "manageThreadSection"
+  | "sectionNew"
   | "onLeaveArchivedOnly"
   | "loadMoreSessions"
   | "pendingSelectedId"
@@ -2090,6 +2111,7 @@ function FlatList({
         <NativeSections
           sections={nativeLayout}
           manageThreadSection={manageThreadSection}
+          sectionNew={sectionNew}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
           now={now}
@@ -2574,11 +2596,11 @@ function WorkspaceBrowserContent({
     };
   }, [cancelPendingOpen, pendingSelected]);
   const guardedStartSession = useCallback(
-    (workspaceId?: WorkspaceId): void => {
+    (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }): void => {
       cancelPendingOpen();
       lastDispatchedOpenIdRef.current = undefined;
       setPendingSelected(undefined);
-      startSession(workspaceId);
+      startSession(workspaceId, options);
     },
     [cancelPendingOpen, startSession],
   );
@@ -2823,6 +2845,44 @@ function WorkspaceBrowserContent({
   // states; the menu anchors on this button).
   const wsPickerOpen = shortcutState.addRequested;
   const wsPlusRef = useRef<HTMLButtonElement>(null);
+  // Section heading New → New project: the add flow's picked project joins this section.
+  // The request is latched when the flow opens, so any other add entry starts unsectioned.
+  const addWorkspaceSection = useRef<string | null>(null);
+  const addFlowSection = useRef<string | null>(null);
+  useEffect(() => {
+    if (!wsPickerOpen) return;
+    addFlowSection.current = addWorkspaceSection.current;
+    addWorkspaceSection.current = null;
+  }, [wsPickerOpen]);
+  const [sectionProjectError, setSectionProjectError] = useState(false);
+  const phoneSidebar = usePhoneSidebar();
+  const sectionNew = useMemo<SectionNewActions | undefined>(
+    () =>
+      canManageThreadSections
+        ? {
+            canAddProject: directoryFlowAvailable && moveWorkspaceToSection !== undefined,
+            start: (sectionId, kind) => {
+              actions.setSectionExpanded(`native-section:${sectionId}`, true);
+              if (kind === "project") {
+                addWorkspaceSection.current = sectionId;
+                requestAddWorkspace();
+                return;
+              }
+              phoneSidebar?.close();
+              guardedStartSession(undefined, { sectionId });
+            },
+          }
+        : undefined,
+    [
+      canManageThreadSections,
+      directoryFlowAvailable,
+      guardedStartSession,
+      moveWorkspaceToSection,
+      phoneSidebar,
+      requestAddWorkspace,
+      actions,
+    ],
+  );
   const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
   const [hostScopeFilter, setHostScopeFilter] = useState<HostScopeFilterState>(() =>
     loadHostScopeFilter(),
@@ -3718,7 +3778,16 @@ function WorkspaceBrowserContent({
           onBusyChange={setDirectoryBusy}
           side="right"
           onPick={(workspaceId) => {
+            const sectionId = addFlowSection.current;
+            addFlowSection.current = null;
             closeAddWorkspace();
+            // `create` answers after the Host lists the project, so it can move at once.
+            if (sectionId !== null && moveWorkspaceToSection) {
+              setSectionProjectError(false);
+              moveWorkspaceToSection(workspaceId, sectionId).catch(() =>
+                setSectionProjectError(true),
+              );
+            }
             guardedStartSession(workspaceId);
           }}
           onClose={() => {
@@ -3817,6 +3886,7 @@ function WorkspaceBrowserContent({
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
+              sectionNew={sectionNew}
               onLeaveArchivedOnly={leaveArchivedOnly}
               workspaceReady={workspaceReady}
               animationResetKey={animationResetKey}
@@ -3874,6 +3944,7 @@ function WorkspaceBrowserContent({
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
+              sectionNew={sectionNew}
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
@@ -4027,6 +4098,9 @@ function WorkspaceBrowserContent({
           </div>
         )}
       </Modal>
+      {sectionProjectError && (
+        <Toast text={t("section.projectMoveFailed")} onDone={() => setSectionProjectError(false)} />
+      )}
       {shortcutState.forkError !== null && (
         <Toast
           key={shortcutState.forkError.seq}

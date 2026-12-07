@@ -654,8 +654,8 @@ export function apply(ctx: Context): void {
   const browserInjected = (): WorkspaceBrowserInjected => ({
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
-    startSession: (workspaceId) => {
-      uiWorkspace.startSession(workspaceId);
+    startSession: (workspaceId, options) => {
+      uiWorkspace.startSession(workspaceId, options);
     },
     open: openSession,
     prewarmSession: (sessionId) => {

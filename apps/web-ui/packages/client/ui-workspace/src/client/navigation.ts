@@ -63,8 +63,12 @@ function readDraftModelSelection(value: unknown): ModelSelection | undefined {
   };
 }
 
-/** Optional content preparation for the resolved target Session. */
-export type StartSessionOptions = DraftInitializationOptions;
+/**
+ * Optional content preparation for the resolved target Session. `sectionId`
+ * starts the conversation from a custom Thread section: the blank remembers it
+ * and the Host appends the Thread to that section once the first prompt starts it.
+ */
+export type StartSessionOptions = DraftInitializationOptions & { readonly sectionId?: string };
 
 /** Local target resolution; it is independent of sidebar and configuration loading. */
 export type SessionOpeningState =
@@ -256,6 +260,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
+  private readonly sectionTargetedDrafts = new Set<SessionId>();
 
   /**
    * @param ctx - Client root Context.
@@ -728,7 +734,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {
-    const draftOptions = options === undefined ? undefined : { ...options };
+    const { sectionId, ...contentOptions } = options ?? {};
+    const draftOptions = options === undefined ? undefined : contentOptions;
     const initializeDraft =
       draftOptions !== undefined &&
       (draftOptions.prompt !== undefined || draftOptions.clearPreviousDraft === true);
@@ -768,6 +775,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       token,
       ...(draftOptions?.prompt === undefined ? {} : { initialPrompt: draftOptions.prompt }),
       ...(initializeDraft ? { draftOptions } : {}),
+      ...(sectionId === undefined ? {} : { sectionId }),
     }).catch((reason: unknown) => {
       console.warn("new session failed:", reason);
     });
@@ -778,6 +786,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     readonly token: number;
     readonly initialPrompt?: string;
     readonly draftOptions?: DraftInitializationOptions;
+    readonly sectionId?: string;
     readonly beforeOpen?: (sessionId: SessionId) => void;
   }): Promise<void> {
     // Disarm any prior creation abort listener before beginNavigation so a retry
@@ -818,6 +827,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           ? await this.reuseOrCreateProjectlessBlank()
           : await this.connectWorkspace(request.workspaceId);
       if (navigation.aborted || this.creatingLoad !== load) return;
+      await this.targetDraftSection(sessionId, request.sectionId);
+      if (navigation.aborted || this.creatingLoad !== load) return;
       const beforeOpen = (id: SessionId): void => {
         request.beforeOpen?.(id);
         this.handoffPendingDraft(id, request.draftOptions);
@@ -844,6 +855,30 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         ...(request.initialPrompt === undefined ? {} : { initialPrompt: request.initialPrompt }),
       });
       throw error;
+    }
+  }
+
+  /**
+   * Point a resolved blank at the section it was started from, or clear a target
+   * an earlier section start left on a reused blank. Only blanks this client
+   * targeted are cleared, so ordinary New Session costs no extra request. A
+   * refused target still opens the blank, unsectioned, with a notice.
+   */
+  private async targetDraftSection(sessionId: SessionId, sectionId?: string): Promise<void> {
+    if (sectionId === undefined && !this.sectionTargetedDrafts.has(sessionId)) return;
+    const setDraftSection = this.workspaces.setDraftSection?.bind(this.workspaces);
+    if (setDraftSection === undefined) return;
+    try {
+      await setDraftSection(sessionId, sectionId ?? null);
+      if (sectionId === undefined) this.sectionTargetedDrafts.delete(sessionId);
+      else this.sectionTargetedDrafts.add(sessionId);
+    } catch (error: unknown) {
+      if (sectionId !== undefined)
+        this.notify({
+          kind: "sectionMoveFailed",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      else console.warn("clearing a draft section failed:", error);
     }
   }
 

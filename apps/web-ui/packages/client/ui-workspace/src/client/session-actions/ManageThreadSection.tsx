@@ -3,8 +3,11 @@ import { useRef, useState } from "react";
 import {
   Button,
   IconEllipsisOutlineRegular,
+  IconNewChatOutlineRegular,
+  IconProjectAddOutlineRegular,
   Menu,
   Modal,
+  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { HostObservable, InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -69,6 +72,76 @@ export function ThreadSectionActions({
         >
           <IconEllipsisOutlineRegular size={16} />
         </button>
+      }
+    />
+  );
+}
+
+/** What the section heading's New button starts inside its section. */
+export type SectionStartKind = "session" | "project";
+
+/** A section heading's New button: start a conversation or add a project straight into it. */
+export interface SectionNewActions {
+  start: (sectionId: string, kind: SectionStartKind) => void;
+  /** Adding a project needs a directory-picking occupant and section moves for projects. */
+  canAddProject: boolean;
+}
+
+/**
+ * The New button beside a section's "..." menu, mirroring a project's New
+ * session button: one button whose menu offers a new conversation or a new
+ * project, both placed in this section.
+ */
+export function ThreadSectionNewMenu({
+  section,
+  actions,
+  t,
+}: Pick<ManageProps, "t"> & {
+  section: WorkspaceThreadSection;
+  actions: SectionNewActions;
+}) {
+  const [open, setOpen] = useState(false);
+  const label = t("section.new.aria", { name: section.name });
+  return (
+    <Menu
+      open={open}
+      onClose={() => setOpen(false)}
+      items={[
+        {
+          id: "session",
+          label: t("section.new.session"),
+          icon: <IconNewChatOutlineRegular />,
+        },
+        ...(actions.canAddProject
+          ? [
+              {
+                id: "project",
+                label: t("section.new.project"),
+                icon: <IconProjectAddOutlineRegular />,
+              },
+            ]
+          : []),
+      ]}
+      onSelect={(id) => {
+        setOpen(false);
+        if (id === "session" || id === "project") actions.start(section.id, id);
+      }}
+      align="end"
+      dense
+      portal
+      anchor={
+        <Tooltip label={label} portal delayMs={500} disabled={open}>
+          <button
+            type="button"
+            className={css.iconButton}
+            aria-label={label}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          >
+            <IconNewChatOutlineRegular size={16} />
+          </button>
+        </Tooltip>
       }
     />
   );

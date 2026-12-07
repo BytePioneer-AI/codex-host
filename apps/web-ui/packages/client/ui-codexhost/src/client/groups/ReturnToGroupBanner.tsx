@@ -3,7 +3,7 @@ import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
-import { findRoomForThreadOrDescendant } from "./derive.ts";
+import { resolveThreadGroupOrigin } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import type { GroupStore } from "./store.ts";
 import css from "./ReturnToGroupBanner.module.css";
@@ -48,22 +48,40 @@ export function ReturnToGroupBanner({
 
   if (sessionId === undefined) return null;
 
-  const explicitRoom =
+  const preferredRoomId =
     state.returnToGroupRoomId !== null &&
     (state.returnToGroupThreadId === null || state.returnToGroupThreadId === sessionId)
-      ? state.rooms.find((item) => item.roomId === state.returnToGroupRoomId)
-      : undefined;
+      ? state.returnToGroupRoomId
+      : null;
 
-  const room = explicitRoom ?? findRoomForThreadOrDescendant(state.rooms, sessionId, sessionList);
+  const origin = resolveThreadGroupOrigin(state.rooms, sessionId, sessionList, preferredRoomId);
 
-  if (room === undefined) return null;
+  if (origin === undefined) return null;
+  const { room, delegatedByMember } = origin;
   if (state.dismissedReturnKeys.includes(`${room.roomId}:${sessionId}`)) return null;
 
+  const backLabel =
+    delegatedByMember !== undefined
+      ? t("returnBanner.backDelegated", {
+          title: room.title,
+          member: delegatedByMember.displayName,
+        })
+      : t("returnBanner.back", { title: room.title });
+
   return (
-    <div className={css.banner} role="navigation" data-return-to-group={room.roomId}>
+    <div
+      className={css.banner}
+      role="navigation"
+      data-return-to-group={room.roomId}
+      {...(delegatedByMember !== undefined
+        ? { "data-return-delegated-by": delegatedByMember.memberId }
+        : {})}
+    >
       <button type="button" className={css.pill} onClick={() => groupStore.openRoom(room.roomId)}>
         <GroupAvatarStack members={room.members} size="xs" />
-        <span className={css.label}>{t("returnBanner.back", { title: room.title })}</span>
+        <span className={css.label} title={backLabel}>
+          {backLabel}
+        </span>
       </button>
       <button
         type="button"

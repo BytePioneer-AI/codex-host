@@ -20,11 +20,13 @@ import {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
   type GroupMemberSubsessionActivity,
   type GroupRoomDelegatedThreadsSummary,
   type GroupSubsessionPendingKind,
+  type GroupThreadOrigin,
 } from "./subsessions.ts";
 
 export {
@@ -32,11 +34,13 @@ export {
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
   findRoomForThreadOrDescendant,
+  resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
   type GroupDelegatedThreadStatus,
   type GroupMemberSubsessionActivity,
   type GroupRoomDelegatedThreadsSummary,
   type GroupSubsessionPendingKind,
+  type GroupThreadOrigin,
 };
 
 export type GroupMemberRuntimeStatus = "running" | "idle" | "needs-you" | "muted";

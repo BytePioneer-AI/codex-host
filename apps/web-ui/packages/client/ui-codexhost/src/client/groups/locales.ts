@@ -69,6 +69,7 @@ export const en = {
   "subsessions.status.failed": "Failed",
   "subsessions.memberRunningTooltip": "{count} subsession running",
   "subsessions.memberNeedsYouTooltip": "{count} subsession needs input",
+  "subsessions.delegatedBy": "Delegated by {name}",
   "memory.title": "Shared Room Memory",
   "memory.description":
     "Durable decisions, goals, and handoff notes shared across harnesses — re-injected automatically after updates or compaction.",
@@ -350,6 +351,7 @@ export const en = {
   "editor.membersRequired": "Select at least one member.",
   "editor.submitFailed": "Action failed. {message}",
   "returnBanner.back": "← Back to Group “{title}”",
+  "returnBanner.backDelegated": "← Back to {title} · Delegated by {member}",
   "returnBanner.dismiss": "Dismiss return banner",
   "time.now": "now",
   "time.m": "{n}m",
@@ -463,6 +465,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "subsessions.status.failed": "失败",
   "subsessions.memberRunningTooltip": "{count} 个子会话运行中",
   "subsessions.memberNeedsYouTooltip": "{count} 个子会话待输入",
+  "subsessions.delegatedBy": "由 {name} 委派",
   "memory.title": "群聊共享记忆",
   "memory.description": "跨 Harness 共享的决策、目标与交接状态，更新或上下文压缩后自动回注。",
   "memory.placeholder":
@@ -735,6 +738,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.membersRequired": "请至少选择一位成员。",
   "editor.submitFailed": "操作失败。{message}",
   "returnBanner.back": "← 返回群聊「{title}」",
+  "returnBanner.backDelegated": "← 返回群聊「{title}」· 由 {member} 委派",
   "returnBanner.dismiss": "关闭返回条",
   "time.now": "刚刚",
   "time.m": "{n} 分钟前",

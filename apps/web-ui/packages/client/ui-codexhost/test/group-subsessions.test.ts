@@ -20,6 +20,7 @@ import {
   deriveRoomDelegatedThreads,
   deriveSidebarGroupRooms,
   findRoomForThreadOrDescendant,
+  resolveThreadGroupOrigin,
 } from "../src/client/groups/derive.ts";
 import { GroupSubsessionsMenu } from "../src/client/groups/GroupSubsessionsMenu.tsx";
 import {
@@ -417,9 +418,9 @@ describe("group delegated subsession derivation", () => {
     groupStore.dispose();
   });
 
-  it("renders ReturnToGroupBanner for delegated grandchild threads and respects dismissal", () => {
+  it("renders ReturnToGroupBanner with delegating member for descendants and plain label for direct members", () => {
     const room = makeRoom("room-banner", "Alpha Squad", [
-      { memberId: "m-1", threadId: "t-1", showInSidebar: false },
+      { memberId: "m-1", threadId: "t-1", displayName: "Alice", showInSidebar: false },
     ]);
     const groupStore = new GroupStore({
       selectGroupPanel: () => {},
@@ -439,24 +440,63 @@ describe("group delegated subsession derivation", () => {
         makeSummary("grand-1", { parent: "child-1" }),
       ]),
     );
-    const t = ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
-      let text = groupsZh[key];
-      if (params) {
-        for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
-      }
-      return text;
-    }) as TranslateNS<"codexhostGroups">;
+    const makeT = (dict: Record<GroupsLocaleKey, string>) =>
+      ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
+        let text = dict[key];
+        if (params) {
+          for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
+        }
+        return text;
+      }) as TranslateNS<"codexhostGroups">;
+    const tZh = makeT(groupsZh);
+    const tEn = makeT(groupsEn);
 
-    const html = renderToStaticMarkup(
+    // Origin resolution distinguishes direct member vs delegated grandchild.
+    expect(resolveThreadGroupOrigin([room], SessionId("t-1"), sessionsList.getSnapshot())).toEqual({
+      room,
+    });
+    expect(
+      resolveThreadGroupOrigin([room], SessionId("grand-1"), sessionsList.getSnapshot())
+        ?.delegatedByMember?.displayName,
+    ).toBe("Alice");
+
+    // 1. Direct member thread keeps plain back label without delegator suffix.
+    const directHtml = renderToStaticMarkup(
+      createElement(ReturnToGroupBanner, {
+        sessionId: SessionId("t-1"),
+        groupStore,
+        sessionsList,
+        t: tZh,
+      }),
+    );
+    expect(directHtml).toContain('data-return-to-group="room-banner"');
+    expect(directHtml).toContain("← 返回群聊「Alpha Squad」");
+    expect(directHtml).not.toContain("委派");
+    expect(directHtml).not.toContain("data-return-delegated-by");
+
+    // 2. Delegated grandchild shows delegating member in ZH & EN (including after jumpToMemberThread).
+    groupStore.jumpToMemberThread("room-banner", "grand-1");
+    const grandZhHtml = renderToStaticMarkup(
       createElement(ReturnToGroupBanner, {
         sessionId: SessionId("grand-1"),
         groupStore,
         sessionsList,
-        t,
+        t: tZh,
       }),
     );
-    expect(html).toContain('data-return-to-group="room-banner"');
-    expect(html).toContain("Alpha Squad");
+    expect(grandZhHtml).toContain('data-return-to-group="room-banner"');
+    expect(grandZhHtml).toContain('data-return-delegated-by="m-1"');
+    expect(grandZhHtml).toContain("← 返回群聊「Alpha Squad」· 由 Alice 委派");
+
+    const grandEnHtml = renderToStaticMarkup(
+      createElement(ReturnToGroupBanner, {
+        sessionId: SessionId("grand-1"),
+        groupStore,
+        sessionsList,
+        t: tEn,
+      }),
+    );
+    expect(grandEnHtml).toContain("← Back to Alpha Squad · Delegated by Alice");
 
     groupStore.dismissReturnBanner("room-banner", "grand-1");
     const dismissedHtml = renderToStaticMarkup(
@@ -464,7 +504,7 @@ describe("group delegated subsession derivation", () => {
         sessionId: SessionId("grand-1"),
         groupStore,
         sessionsList,
-        t,
+        t: tZh,
       }),
     );
     expect(dismissedHtml).toBe("");
@@ -532,7 +572,13 @@ describe("group delegated subsession derivation", () => {
     expect(idleHtml).toContain('data-group-subsessions-trigger="idle"');
     expect(idleHtml).not.toContain("running");
 
-    // Locale key parity check for new subsessions copy.
+    // Locale key parity & delegation copy check for both locales.
+    expect(groupsZh["subsessions.delegatedBy"]).toBe("由 {name} 委派");
+    expect(groupsEn["subsessions.delegatedBy"]).toBe("Delegated by {name}");
+    expect(groupsZh["returnBanner.backDelegated"]).toBe("← 返回群聊「{title}」· 由 {member} 委派");
+    expect(groupsEn["returnBanner.backDelegated"]).toBe(
+      "← Back to {title} · Delegated by {member}",
+    );
     for (const key of Object.keys(groupsEn) as GroupsLocaleKey[]) {
       expect(typeof groupsZh[key]).toBe("string");
       expect(groupsZh[key].length).toBeGreaterThan(0);

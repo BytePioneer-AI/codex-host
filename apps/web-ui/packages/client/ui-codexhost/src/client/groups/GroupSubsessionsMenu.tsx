@@ -160,6 +160,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
         <div className={css.list} role="list" data-group-subsessions-list="">
           {summary.items.map((item) => {
             const statusText = t(`subsessions.status.${item.status}`);
+            const delegatedByLabel = t("subsessions.delegatedBy", { name: item.displayName });
             return (
               <button
                 key={item.threadId}
@@ -179,7 +180,9 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
                     {item.title}
                   </span>
                   <span className={css.itemMeta}>
-                    <span className={css.memberName}>{item.displayName}</span>
+                    <span className={css.memberName} title={delegatedByLabel}>
+                      {delegatedByLabel}
+                    </span>
                     <span className={css.metaSep} aria-hidden="true">
                       ·
                     </span>

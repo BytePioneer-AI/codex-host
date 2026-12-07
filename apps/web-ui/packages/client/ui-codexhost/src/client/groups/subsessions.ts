@@ -345,6 +345,82 @@ export function collectHiddenGroupThreadIds(
   return hidden;
 }
 
+export interface GroupThreadOrigin {
+  readonly room: GroupRoom;
+  /** Present only when `threadId` is a delegated descendant rather than a direct member Thread. */
+  readonly delegatedByMember?: GroupMember | undefined;
+}
+
+function findDelegatedOriginInRooms(
+  rooms: readonly GroupRoom[],
+  threadId: SessionId,
+  sessionList: SessionListState | undefined,
+): GroupThreadOrigin | undefined {
+  if (sessionList === undefined) return undefined;
+  const summary = sessionList.byId[threadId];
+  if (summary === undefined || summary.origin === "subagent") return undefined;
+
+  const hostId = sessionHostId(summary);
+  const ownerByMemberThread = new Map<
+    string,
+    { readonly room: GroupRoom; readonly member: GroupMember }
+  >();
+  for (const room of rooms) {
+    if (roomHostId(room) !== hostId) continue;
+    for (const member of room.members) {
+      if (member.status === "removed") continue;
+      if (!ownerByMemberThread.has(member.threadId)) {
+        ownerByMemberThread.set(member.threadId, { room, member });
+      }
+    }
+  }
+  if (ownerByMemberThread.size === 0) return undefined;
+
+  const visited = new Set<string>([threadId]);
+  let cursor: SessionSummary | undefined = summary;
+  while (cursor !== undefined) {
+    const parentId = delegatedParentIdOf(cursor, sessionList);
+    if (parentId === null || visited.has(parentId)) break;
+    visited.add(parentId);
+    const matched = ownerByMemberThread.get(parentId);
+    if (matched !== undefined) {
+      return { room: matched.room, delegatedByMember: matched.member };
+    }
+    cursor = sessionList.byId[parentId as SessionId];
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the owning Group Chat and optional delegating member for `threadId`.
+ * Direct member Threads omit `delegatedByMember`; recursive delegated descendants include it.
+ * When `preferredRoomId` is supplied (e.g. after jumping from a group UI), resolution prefers that room.
+ */
+export function resolveThreadGroupOrigin(
+  rooms: readonly GroupRoom[],
+  threadId: SessionId,
+  sessionList?: SessionListState,
+  preferredRoomId?: string | null,
+): GroupThreadOrigin | undefined {
+  if (preferredRoomId) {
+    const preferred = rooms.find((room) => room.roomId === preferredRoomId);
+    if (preferred !== undefined) {
+      const isDirect = preferred.members.some(
+        (member) => member.status !== "removed" && member.threadId === threadId,
+      );
+      if (isDirect) return { room: preferred };
+      return findDelegatedOriginInRooms([preferred], threadId, sessionList) ?? { room: preferred };
+    }
+  }
+
+  const directRoom = rooms.find((room) =>
+    room.members.some((member) => member.status !== "removed" && member.threadId === threadId),
+  );
+  if (directRoom !== undefined) return { room: directRoom };
+
+  return findDelegatedOriginInRooms(rooms, threadId, sessionList);
+}
+
 /**
  * Find the Group Chat owning `threadId` either directly (as a non-removed member thread)
  * or recursively as a delegated descendant of a non-removed member thread.
@@ -354,36 +430,5 @@ export function findRoomForThreadOrDescendant(
   threadId: SessionId,
   sessionList?: SessionListState,
 ): GroupRoom | undefined {
-  const direct = rooms.find((room) =>
-    room.members.some((member) => member.status !== "removed" && member.threadId === threadId),
-  );
-  if (direct !== undefined || sessionList === undefined) return direct;
-
-  const summary = sessionList.byId[threadId];
-  if (summary === undefined || summary.origin === "subagent") return undefined;
-
-  const hostId = sessionHostId(summary);
-  const roomByMemberThread = new Map<string, GroupRoom>();
-  for (const room of rooms) {
-    if (roomHostId(room) !== hostId) continue;
-    for (const member of room.members) {
-      if (member.status === "removed") continue;
-      if (!roomByMemberThread.has(member.threadId)) {
-        roomByMemberThread.set(member.threadId, room);
-      }
-    }
-  }
-  if (roomByMemberThread.size === 0) return undefined;
-
-  const visited = new Set<string>([threadId]);
-  let cursor: SessionSummary | undefined = summary;
-  while (cursor !== undefined) {
-    const parentId = delegatedParentIdOf(cursor, sessionList);
-    if (parentId === null || visited.has(parentId)) break;
-    visited.add(parentId);
-    const matchedRoom = roomByMemberThread.get(parentId);
-    if (matchedRoom !== undefined) return matchedRoom;
-    cursor = sessionList.byId[parentId as SessionId];
-  }
-  return undefined;
+  return resolveThreadGroupOrigin(rooms, threadId, sessionList)?.room;
 }

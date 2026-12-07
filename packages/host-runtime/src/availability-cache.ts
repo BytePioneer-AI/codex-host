@@ -113,8 +113,11 @@ export class HarnessAvailabilityCache {
     const { harnessId, cwd } = request;
     const key = `${harnessId}\u0000${cwd ?? ""}`;
     const force = request.refresh === true || request.credentialAccess !== undefined;
+    let refresh = request.refresh === true;
     if (cwd === undefined && !force) {
       const cached = await this.get(harnessId);
+      // An expired answer means the Adapter's own cache may be just as stale.
+      refresh = this.#entries.has(harnessId);
       if (cached) {
         if (!cached.fresh && !this.#probes.has(key))
           this.#startProbe(key, request, () => probe(true));
@@ -123,7 +126,7 @@ export class HarnessAvailabilityCache {
     }
     const run =
       (force ? undefined : this.#probes.get(key)) ??
-      this.#startProbe(key, request, () => probe(request.refresh === true));
+      this.#startProbe(key, request, () => probe(refresh));
     const outcome = await Promise.race([run.result, run.overdue.then(() => OVERDUE)]);
     if (outcome !== OVERDUE) return outcome;
     return {
@@ -153,19 +156,23 @@ export class HarnessAvailabilityCache {
     const { harnessId } = request;
     const cacheable = request.cwd === undefined;
     const overdue = Promise.withResolvers<void>();
+    let overdueReported = false;
     const isCurrent = () => this.#probes.get(key) === run;
     const result = (async () => {
       const release = await this.#acquireSlot();
       // An overdue probe returns its slot so it cannot hold back other Harnesses.
       const timer = setTimeout(() => {
+        overdueReported = true;
         release();
         overdue.resolve();
       }, this.#timeoutMs);
       timer.unref?.();
       try {
         const value = await call();
-        if (cacheable && isCurrent() && (await this.set(harnessId, value, isCurrent))) {
-          this.#notify(harnessId);
+        if (cacheable && isCurrent()) {
+          const changed = await this.set(harnessId, value, isCurrent);
+          // Callers that already received a timeout learn about the late answer.
+          if ((changed || overdueReported) && isCurrent()) this.#notify(harnessId);
         }
         return value;
       } catch (error) {

@@ -194,6 +194,29 @@ describe("HarnessAvailabilityCache", () => {
     }
   });
 
+  it("asks the Adapter to refresh when the cached answer has expired", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-avail-cache-"));
+    try {
+      let now = 0;
+      const cache = new HarnessAvailabilityCache(path.join(dir, "cache.json"), {
+        ttlMs: 1_000,
+        now: () => now,
+      });
+      const probe = vi.fn(async () => readyInspection());
+      await expect(cache.inspect({ harnessId: "pi" }, probe)).resolves.toMatchObject({
+        status: "ready",
+      });
+      now += 1_001;
+      await expect(cache.inspect({ harnessId: "pi" }, probe)).resolves.toMatchObject({
+        status: "ready",
+      });
+      expect(probe.mock.calls).toEqual([[false], [true]]);
+      await cache.flush();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("filters out retryable unavailable entries pre-seeded on disk", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "codexhost-avail-cache-"));
     try {
@@ -307,7 +330,10 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
     }
   });
 
-  it("publishes the answer of an overdue refresh once the Harness responds", async () => {
+  it.each([
+    ["a changed", notInstalledInspection()],
+    ["an unchanged", readyInspection()],
+  ])("publishes %s answer of an overdue refresh once the Harness responds", async (_, late) => {
     const dir = await mkdtemp(path.join(tmpdir(), "codexhost-availability-overdue-"));
     const gate = Promise.withResolvers<HarnessInspection>();
     const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -327,13 +353,14 @@ describe("AppServerHost availability SWR & cold history capabilities", () => {
       });
       expect(desktopInspectionChanges(setup.desktopMessages.messages)).toEqual([]);
 
-      gate.resolve(notInstalledInspection());
+      gate.resolve(late);
+      // The caller already saw a timeout, so even an unchanged answer must be announced.
       await vi.waitFor(() =>
         expect(desktopInspectionChanges(setup.desktopMessages.messages)).toEqual([
           { harnessId: "pi" },
         ]),
       );
-      await expect(check(false)).resolves.toMatchObject({ result: notInstalledInspection() });
+      await expect(check(false)).resolves.toMatchObject({ result: late });
       expect(inspect).toHaveBeenCalledOnce();
     } finally {
       gate.resolve(readyInspection());

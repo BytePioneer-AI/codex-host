@@ -11,15 +11,30 @@ export function forkUnavailable(sessionId: string, message: string): never {
   throw new RpcError("session/fork-unavailable", message, { sessionId });
 }
 
+/** History actions wait for the Harness's capabilities instead of the passive display budget. */
+export async function inspectThreadHistory(host: ChHostClient, threadId: string) {
+  const inspect = (params: Record<string, unknown>) =>
+    host.request("codexhost/thread/inspect", params).then((r) => threadInspectionSchema.parse(r));
+  try {
+    return await inspect({ threadId, awaitHistoryCapabilities: true });
+  } catch (error) {
+    // Hosts that predate the flag reject it and always await the capabilities.
+    const hostCode =
+      error instanceof RpcError
+        ? (error.details as { hostCode?: unknown } | undefined)?.hostCode
+        : undefined;
+    if (hostCode !== -32602) throw error;
+    return inspect({ threadId });
+  }
+}
+
 export async function forkChThread(
   host: ChHostClient,
   view: ChThreadView,
   atSeq?: number,
 ): Promise<{ sessionId: string }> {
   const threadId = view.thread.id;
-  const owner = threadInspectionSchema.parse(
-    await host.request("codexhost/thread/inspect", { threadId }),
-  );
+  const owner = await inspectThreadHistory(host, threadId);
   if (owner.history?.fork === false)
     return forkUnavailable(threadId, "This Thread does not support native forking.");
   // Resolve after inspection so a retired view cannot authorize a stale boundary.

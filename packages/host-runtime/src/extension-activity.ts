@@ -418,7 +418,11 @@ export class ExtensionActivity {
         .finally(() => {
           this.#inFlight.delete(id);
           this.#reading--;
-          if (request.version.subscriptionGeneration === this.#subscriptionGeneration)
+          const superseded = this.#versions.get(id) !== request.version && this.#pending.has(id);
+          if (
+            request.version.subscriptionGeneration === this.#subscriptionGeneration &&
+            !superseded
+          )
             this.#finishSeed(id);
           this.#drain();
           this.#drainMetadata();

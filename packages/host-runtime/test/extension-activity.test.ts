@@ -112,14 +112,13 @@ it("bounds seeds to the activity capacity without evicting running or waiting se
 });
 
 it.each(["completed", "failed"])(
-  "preserves a real %s notification arriving during a seed read",
+  "waits for the replacement snapshot and preserves a real %s notification arriving during a seed read",
   async (status) => {
     vi.useFakeTimers();
     const events = new ClientChannelEvents();
     const initial = Promise.withResolvers<ClientThreadSnapshot>();
-    const readSnapshot = vi
-      .fn(async () => snapshot(false, status))
-      .mockReturnValueOnce(initial.promise);
+    const replacement = Promise.withResolvers<ClientThreadSnapshot>();
+    const readSnapshot = vi.fn(() => replacement.promise).mockReturnValueOnce(initial.promise);
     const activity = new ExtensionActivity({
       events,
       snapshot: readSnapshot,
@@ -127,15 +126,54 @@ it.each(["completed", "failed"])(
     });
     cleanup.push(() => activity.close());
     activity.start();
-    const seeded = activity.whenSeeded();
+    let settled = false;
+    const seeded = activity.whenSeeded().then(() => {
+      settled = true;
+    });
     events.changed("thread", "turn/completed");
     initial.resolve(snapshot(true));
+    await vi.waitFor(() => expect(readSnapshot).toHaveBeenCalledTimes(2));
+    expect(settled).toBe(false);
+    expect(activity.read().sessions).toEqual([]);
+    replacement.resolve(snapshot(false, status));
     await seeded;
-    await vi.waitFor(() => expect(activity.read().notifications).toMatchObject([{ kind: status }]));
-    expect(activity.read().running).toBe(0);
+    expect(activity.read()).toMatchObject({
+      running: 0,
+      waiting: 0,
+      sessions: [{ threadId: "thread", state: status }],
+      notifications: [{ threadId: "thread", kind: status }],
+    });
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("waits for a replacement snapshot when a superseded seed read fails, and still settles if the replacement fails", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const initial = Promise.withResolvers<ClientThreadSnapshot>();
+  const replacement = Promise.withResolvers<ClientThreadSnapshot>();
+  const readSnapshot = vi.fn(() => replacement.promise).mockReturnValueOnce(initial.promise);
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: readSnapshot,
+    seedActiveThreadIds: () => ["thread"],
+    retryDelaysMs: [50],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  let settled = false;
+  const seeded = activity.whenSeeded().then(() => {
+    settled = true;
+  });
+  events.changed("thread", "item/commandExecution/requestApproval");
+  initial.reject(new Error("stale failure"));
+  await vi.waitFor(() => expect(readSnapshot).toHaveBeenCalledTimes(2));
+  expect(settled).toBe(false);
+  replacement.reject(new Error("replacement failure"));
+  await seeded;
+  expect(activity.read().sessions).toEqual([]);
+  expect(vi.getTimerCount()).toBe(1);
+});
 
 it.each(["thread/deleted", "stop", "close"])(
   "settles seeding on %s and discards late snapshots",

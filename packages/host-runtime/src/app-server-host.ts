@@ -2571,6 +2571,7 @@ export class AppServerHost {
   #activeExtensionActivityThreadIds(): string[] {
     const ids = new Set<string>();
     if (this.#options.externalOnly) {
+      for (const id of this.#activeOfficialThreadIds()) ids.add(id);
       for (const id of this.#activeOfficialTurns.keys()) ids.add(id);
       for (const { threadId } of this.#pendingOfficialTurnStarts.values()) ids.add(threadId);
       for (const id of this.#client.pendingNativeInteractionThreadIds()) ids.add(id);

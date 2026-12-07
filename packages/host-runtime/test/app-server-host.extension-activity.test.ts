@@ -1,6 +1,14 @@
+import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
 import { makeZip } from "../../../tests/fixtures/desktop-extension-zip.js";
+import type { JsonObject } from "@codexhost/protocol-core";
 import type { ExtensionActivitySnapshot } from "@codexhost/shared-contracts";
+import { OfficialRuntimeScope } from "../src/codex-runtime/official-runtime-scope.js";
+import type { OwnedOfficialBackend } from "../src/codex-runtime/official-runtime-owner.js";
+import type {
+  OfficialAppServerConnection,
+  OfficialAppServerExit,
+} from "../src/official-app-server-connection.js";
 import {
   createFixture,
   JsonLineCollector,
@@ -268,5 +276,107 @@ it("skips unreadable native seeds when the native client channel is disabled", a
     );
   } finally {
     await stopFixture(fixture);
+  }
+});
+
+it("seeds official Codex turns started on another client sharing OfficialRuntimeScope", async () => {
+  const connections: Array<{
+    stdin: PassThrough;
+    stdout: PassThrough;
+    close(): void;
+  }> = [];
+  const closed = Promise.withResolvers<OfficialAppServerExit>();
+  const backend: OwnedOfficialBackend = {
+    closed: closed.promise,
+    start: async () => undefined,
+    connect: async (): Promise<OfficialAppServerConnection> => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const connClosed = Promise.withResolvers<OfficialAppServerExit>();
+      const close = () => {
+        stdin.end();
+        stdout.end();
+        stderr.end();
+        connClosed.resolve({ code: 0, signal: null });
+      };
+      let buffer = "";
+      stdin.setEncoding("utf8");
+      stdin.on("data", (chunk: string) => {
+        buffer += chunk;
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const req = JSON.parse(buffer.slice(0, newline)) as JsonObject;
+          buffer = buffer.slice(newline + 1);
+          if (req.method === "initialize") {
+            stdout.write(`${JSON.stringify({ id: req.id, result: {} })}\n`);
+          } else if (req.method === "thread/turns/list" || req.method === "thread/queue/list") {
+            stdout.write(
+              `${JSON.stringify({ id: req.id, result: { data: [], nextCursor: null } })}\n`,
+            );
+          } else if (req.method === "thread/read" || req.method === "thread/resume") {
+            const threadId = String((req.params as JsonObject | undefined)?.threadId ?? "");
+            stdout.write(
+              `${JSON.stringify({
+                id: req.id,
+                result: {
+                  thread: {
+                    id: threadId,
+                    cwd: "/synthetic",
+                    modelProvider: "openai",
+                    name: threadId,
+                    createdAt: 1,
+                    updatedAt: 2,
+                    status: { type: "active", activeFlags: [] },
+                    turns: [],
+                  },
+                },
+              })}\n`,
+            );
+          }
+          newline = buffer.indexOf("\n");
+        }
+      });
+      connections.push({ stdin, stdout, close });
+      return { stdin, stdout, stderr, closed: connClosed.promise, close };
+    },
+    stop: async () => {
+      for (const conn of connections) conn.close();
+      closed.resolve({ code: 0, signal: null });
+    },
+  };
+  const scope = new OfficialRuntimeScope({
+    diagnosticOutput: new PassThrough(),
+    permanentHome: "/synthetic/.codex",
+    createBackend: () => backend,
+  });
+  const peer = scope.owner.attach(async () => undefined);
+  await scope.start();
+  const fixture = createFixture({ externalOnly: true, officialRuntimeScope: scope });
+  try {
+    await vi.waitFor(() => fixture.mappingStore.listThreads());
+    const peerConn = connections[0];
+    if (!peerConn) throw new Error("Expected peer official connection");
+    // Deliver turn/started only to the Desktop peer connection so the shared Host's
+    // local #activeOfficialTurns never observes it directly.
+    writeRequest(peerConn.stdout, {
+      method: "turn/started",
+      params: {
+        threadId: "desktop-native-running",
+        turn: { id: "desktop-turn", status: "inProgress", items: [] },
+      },
+    });
+    await vi.waitFor(() => expect(scope.owner.activeThreadIds).toContain("desktop-native-running"));
+    const read = await installActivityReader(fixture);
+    expect(await read(), fixture.diagnosticOutput.read()?.toString()).toMatchObject({
+      running: 1,
+      waiting: 0,
+      sessions: [expect.objectContaining({ threadId: "desktop-native-running", state: "running" })],
+      notifications: [],
+    });
+  } finally {
+    peer.close();
+    await stopFixture(fixture);
+    await scope.owner.stop();
   }
 });

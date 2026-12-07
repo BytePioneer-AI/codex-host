@@ -21,6 +21,8 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  harnessInspectionSchema,
+  type HarnessPermissionMode,
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
@@ -58,7 +60,6 @@ import {
   type GroupsUpdateResult,
 } from "@codexhost/shared-contracts";
 
-const METHOD_PREFIX = "codexhost/groups/";
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export type GroupRpcTransport = <TResult>(
@@ -108,7 +109,7 @@ async function groupCall<TResult>(
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
-  const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
+  const subpath = method.replace(/^codexhost\//u, "");
   const timeoutMs = options?.timeoutMs;
   const controller =
     timeoutMs !== undefined && typeof AbortController === "function"
@@ -123,7 +124,7 @@ async function groupCall<TResult>(
           controller.abort();
         }, timeoutMs);
   try {
-    const response = await fetch(`api/codexhost/groups/${subpath}`, {
+    const response = await fetch(`api/codexhost/${subpath}`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
@@ -314,6 +315,20 @@ export const groupsApi = {
   },
   updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
     return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
+  },
+  async inspectPermissions(
+    harnessId: string,
+    cwd: string,
+    refresh: boolean,
+  ): Promise<readonly HarnessPermissionMode[] | undefined> {
+    const inspection = harnessInspectionSchema.parse(
+      await groupCall(
+        "codexhost/harness/inspect",
+        { harnessId, ...(cwd ? { cwd } : {}), ...(refresh ? { refresh: true } : {}) },
+        READ_CALL_OPTIONS,
+      ),
+    );
+    return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);

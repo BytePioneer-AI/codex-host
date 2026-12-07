@@ -14,6 +14,7 @@ import {
   IconWarningTriangleOutlineRegular,
   Modal,
   Switch,
+  usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   compareExtensionVersions,
@@ -21,7 +22,15 @@ import {
   type HostExtensionCatalogEntry,
   type HostExtensionChangelogEntry,
   type HostExtensionListItem,
+  type JsonObject,
 } from "@codexhost/shared-contracts";
+import {
+  webExtensionsMediaResolver,
+  webExtensionsTransport,
+  type ExtensionsHostKind,
+  type ExtensionsMediaResolver,
+  type ExtensionsTransport,
+} from "./extensions-host-adapter.ts";
 import {
   backendStateLabel,
   catalogCapabilities,
@@ -36,9 +45,7 @@ import {
   itemCapabilities,
   itemTargets,
   parseSafeHttpUrl,
-  resolveHostIconUrl,
   resolveOptionalLocalizedText,
-  resolveScreenshotSources,
   type ExtensionLocale,
   type HostExtensionValidItem,
   type Translate,
@@ -65,13 +72,23 @@ export interface WebExtensionDetailModalProps {
     readonly text: string;
   } | null;
   readonly locale: ExtensionLocale;
+  readonly host?: ExtensionsHostKind | undefined;
+  readonly transport?:
+    Pick<ExtensionsTransport, "settingsGet" | "settingsSet" | "classifyError"> | undefined;
+  readonly media?: ExtensionsMediaResolver | undefined;
+  readonly canInstall?: boolean | undefined;
+  readonly canUninstall?: boolean | undefined;
+  readonly hasCustomSettingsPage?: ((extensionId: string) => boolean) | undefined;
+  readonly onOpenCustomSettingsPage?: ((extensionId: string) => void) | undefined;
+  readonly onSettingsSaved?:
+    ((extensionId: string, values: JsonObject, revision: number) => void) | undefined;
   readonly t: Translate;
   readonly onClose: () => void;
   readonly onToggle: (item: HostExtensionListItem, enabled: boolean) => void;
   readonly onInstallMarket: (entry: HostExtensionCatalogEntry) => void;
   readonly onUpdate: (item: HostExtensionValidItem, entry: HostExtensionCatalogEntry) => void;
   readonly onUninstall: (item: HostExtensionListItem) => void;
-  readonly onOpenPage: (item: HostExtensionValidItem) => void;
+  readonly onOpenPage?: ((item: HostExtensionValidItem) => void) | undefined;
 }
 
 const MARKDOWN_CLASSES = {
@@ -87,6 +104,14 @@ const MARKDOWN_CLASSES = {
   quote: css.mdQuote,
   link: css.mdLink,
 } as const;
+
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
 
 function ScreenshotLightbox({
   screenshots,
@@ -105,13 +130,15 @@ function ScreenshotLightbox({
   readonly onImageError?: ((index: number) => void) | undefined;
   readonly onClose: () => void;
 }): ReactNode {
+  const portalContainer = usePortalContainer();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const total = screenshots.length;
   const src = screenshots[activeIndex];
   const multi = total > 1;
 
   useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = deepActiveElement(document);
+    const previous = active instanceof HTMLElement ? active : null;
     rootRef.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.key === "Escape") {
@@ -190,7 +217,7 @@ function ScreenshotLightbox({
         </>
       )}
     </div>,
-    document.body,
+    portalContainer,
   );
 }
 
@@ -222,6 +249,14 @@ export function WebExtensionDetailModal({
   globalBusy,
   feedback,
   locale,
+  host = "web",
+  transport = webExtensionsTransport,
+  media = webExtensionsMediaResolver,
+  canInstall = true,
+  canUninstall = true,
+  hasCustomSettingsPage,
+  onOpenCustomSettingsPage,
+  onSettingsSaved,
   t,
   onClose,
   onToggle,
@@ -231,31 +266,62 @@ export function WebExtensionDetailModal({
   onOpenPage,
 }: WebExtensionDetailModalProps): ReactNode {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
-  const [activeScreenshot, setActiveScreenshot] = useState<number | null>(null);
-  const [fallbackScreenshots, setFallbackScreenshots] = useState<ReadonlySet<number>>(
+  const [activeScreenshotKey, setActiveScreenshotKey] = useState<string | null>(null);
+  const [fallbackScreenshots, setFallbackScreenshots] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [asyncScreenshots, setAsyncScreenshots] = useState<Readonly<Record<string, string>>>({});
   const [activeTab, setActiveTab] = useState<DetailViewTab>("overview");
 
   const targetSignature =
     target === null ? "" : `host:${target.item?.id ?? target.catalog?.id ?? ""}`;
   const isInstalledTarget = target?.item !== undefined;
-  const screenshotSources =
-    open && target !== null ? resolveScreenshotSources(target.item, target.catalog) : [];
-  const screenshotSourcesSignature = screenshotSources.map((source) => source.src).join("\0");
+  const screenshotItems =
+    open && target !== null ? media.resolveScreenshots(target.item, target.catalog) : [];
+  const screenshotItemsRef = useRef(screenshotItems);
+  screenshotItemsRef.current = screenshotItems;
+  const screenshotSourcesSignature = screenshotItems
+    .map((source) => `${source.key}:${source.src ?? ""}`)
+    .join("\0");
 
   useEffect(() => {
     setConfirmingUninstall(false);
   }, [targetSignature, open, isInstalledTarget]);
 
   useEffect(() => {
-    setActiveScreenshot(null);
+    setActiveScreenshotKey(null);
     setActiveTab("overview");
   }, [targetSignature, open]);
 
   useEffect(() => {
     setFallbackScreenshots(new Set());
+    setAsyncScreenshots({});
   }, [screenshotSourcesSignature, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const pending = screenshotItemsRef.current.filter(
+      (item) => item.src === undefined && typeof item.load === "function",
+    );
+    if (pending.length === 0) return;
+    let cancelled = false;
+    for (const entry of pending) {
+      void entry.load?.().then(
+        (resolved) => {
+          if (cancelled || !resolved) return;
+          setAsyncScreenshots((prev) =>
+            prev[entry.key] === resolved ? prev : { ...prev, [entry.key]: resolved },
+          );
+        },
+        () => {
+          // Ignore individual screenshot load failures.
+        },
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, screenshotSourcesSignature]);
 
   if (!open || target === null) return null;
 
@@ -269,7 +335,13 @@ export function WebExtensionDetailModal({
       ? resolveLocalizedExtensionText(catalogEntry.name, locale)
       : "";
 
-  const iconUrl = resolveHostIconUrl(item, catalogEntry);
+  const iconUrl = media.resolveIconSync(item, catalogEntry);
+  const loadCatalogIcon =
+    !iconUrl && catalogEntry && media.loadCatalogIcon
+      ? () => media.loadCatalogIcon!(catalogEntry)
+      : undefined;
+  const loadCatalogIconKey =
+    loadCatalogIcon && catalogEntry ? `${catalogEntry.id}@${catalogEntry.version}` : undefined;
   const categories = validItem?.manifest.categories ?? catalogEntry?.categories;
   const author = validItem?.manifest.author ?? catalogEntry?.author;
 
@@ -286,21 +358,39 @@ export function WebExtensionDetailModal({
   const formattedStars = formatPositiveExtensionCount(catalogEntry?.stars);
   const formattedDownloads = formatPositiveExtensionCount(catalogEntry?.downloads);
 
-  const screenshots = screenshotSources.map((source, idx) =>
-    fallbackScreenshots.has(idx) && source.fallbackSrc ? source.fallbackSrc : source.src,
-  );
+  const resolvedScreenshotEntries: {
+    readonly key: string;
+    readonly src: string;
+    readonly fallbackSrc?: string | undefined;
+  }[] = [];
+  for (const source of screenshotItems) {
+    const primary = source.src ?? asyncScreenshots[source.key];
+    const effective =
+      fallbackScreenshots.has(source.key) && source.fallbackSrc ? source.fallbackSrc : primary;
+    if (effective) {
+      resolvedScreenshotEntries.push({
+        key: source.key,
+        src: effective,
+        fallbackSrc: source.fallbackSrc,
+      });
+    }
+  }
+  const screenshots = resolvedScreenshotEntries.map((entry) => entry.src);
   const handleScreenshotError = (idx: number): void => {
-    const source = screenshotSources[idx];
-    if (!source?.fallbackSrc || fallbackScreenshots.has(idx)) return;
+    const source = resolvedScreenshotEntries[idx];
+    if (!source?.fallbackSrc || fallbackScreenshots.has(source.key)) return;
     setFallbackScreenshots((prev) => {
-      if (prev.has(idx)) return prev;
+      if (prev.has(source.key)) return prev;
       const next = new Set(prev);
-      next.add(idx);
+      next.add(source.key);
       return next;
     });
   };
-  const clampedScreenshotIndex =
-    activeScreenshot !== null && activeScreenshot < screenshots.length ? activeScreenshot : null;
+  const activeScreenshotIndex =
+    activeScreenshotKey !== null
+      ? resolvedScreenshotEntries.findIndex((entry) => entry.key === activeScreenshotKey)
+      : -1;
+  const clampedScreenshotIndex = activeScreenshotIndex >= 0 ? activeScreenshotIndex : null;
 
   const rawDetails =
     resolveOptionalLocalizedText(validItem?.manifest.details, locale) ??
@@ -315,6 +405,8 @@ export function WebExtensionDetailModal({
       : null;
   const targets = validItem ? itemTargets(validItem) : (catalogEntry?.targets ?? []);
   const platformBadge = derivePlatformBadge(targets, t);
+  const platformIncompatible =
+    platformBadge !== null && platformBadge.kind !== "both" && platformBadge.kind !== host;
   const capabilityBadges = deriveHostCapabilityBadges(capabilities, t);
 
   const statusBadge = (() => {
@@ -359,7 +451,16 @@ export function WebExtensionDetailModal({
   const settingsSchema = validItem?.manifest.settingsSchema;
   const isInstalled = item !== undefined;
   const toggleBlocked = item ? isHostToggleBlocked(item) : false;
-  const canOpenPage = Boolean(validItem && validItem.enabled && validItem.manifest.page);
+  const canOpenPage = Boolean(
+    onOpenPage && validItem && validItem.enabled && validItem.manifest.page,
+  );
+  const canOpenCustomSettings = Boolean(
+    onOpenCustomSettingsPage &&
+    validItem &&
+    validItem.enabled &&
+    !validItem.manifest.page &&
+    hasCustomSettingsPage?.(validItem.id),
+  );
   const targetBusy = pendingAction !== null;
   const controlsDisabled = targetBusy || globalBusy;
 
@@ -373,7 +474,13 @@ export function WebExtensionDetailModal({
         <header className={css.header}>
           <div className={css.headerTop}>
             <div className={css.hero}>
-              <ExtensionIcon src={iconUrl} categories={categories} size="detail" />
+              <ExtensionIcon
+                src={iconUrl}
+                loadSrc={loadCatalogIcon}
+                loadSrcKey={loadCatalogIconKey}
+                categories={categories}
+                size="detail"
+              />
               <div className={css.identity}>
                 <div className={css.titleRow}>
                   <h2 className={css.title}>{displayName}</h2>
@@ -415,12 +522,18 @@ export function WebExtensionDetailModal({
                   <div>
                     <div className={css.platformRow}>
                       <span>{t("extensions.platform.label")}</span>
-                      <WebExtensionPlatformBadge badge={platformBadge} />
+                      <WebExtensionPlatformBadge
+                        badge={platformBadge}
+                        incompatible={platformIncompatible}
+                      />
                     </div>
-                    {platformBadge.kind === "desktop" && (
+                    {host === "web" && platformBadge.kind === "desktop" && (
                       <p className={css.platformNotice}>
                         {t("extensions.platform.desktopOnlyNotice")}
                       </p>
+                    )}
+                    {host === "desktop" && platformBadge.kind === "web" && (
+                      <p className={css.platformNotice}>{t("extensions.platform.webOnlyNotice")}</p>
                     )}
                   </div>
                 )}
@@ -509,7 +622,7 @@ export function WebExtensionDetailModal({
                   <Button
                     variant="primary"
                     size="sm"
-                    disabled={controlsDisabled}
+                    disabled={controlsDisabled || !canInstall}
                     aria-busy={pendingAction === "install"}
                     onClick={() => onInstallMarket(catalogEntry)}
                   >
@@ -529,7 +642,7 @@ export function WebExtensionDetailModal({
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={controlsDisabled}
+                      disabled={controlsDisabled || !canInstall}
                       aria-busy={pendingAction === "update"}
                       onClick={() => onUpdate(validItem, catalogEntry)}
                     >
@@ -541,7 +654,7 @@ export function WebExtensionDetailModal({
                     </Button>
                   )}
 
-                  {canOpenPage && validItem && (
+                  {canOpenPage && validItem && onOpenPage && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -552,6 +665,20 @@ export function WebExtensionDetailModal({
                       }}
                     >
                       {t("extensions.page.open")}
+                    </Button>
+                  )}
+
+                  {canOpenCustomSettings && validItem && onOpenCustomSettingsPage && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={controlsDisabled}
+                      onClick={() => {
+                        onClose();
+                        onOpenCustomSettingsPage(validItem.id);
+                      }}
+                    >
+                      {t("extensions.openExtensionSettings")}
                     </Button>
                   )}
 
@@ -566,6 +693,7 @@ export function WebExtensionDetailModal({
               )}
 
               {isInstalled &&
+                canUninstall &&
                 item &&
                 (confirmingUninstall ? (
                   <div className={css.confirmBox}>
@@ -719,6 +847,8 @@ export function WebExtensionDetailModal({
                   enabled={validItem.enabled}
                   schema={settingsSchema}
                   locale={locale}
+                  transport={transport}
+                  onSettingsSaved={onSettingsSaved}
                   t={t}
                 />
               )}
@@ -735,20 +865,20 @@ export function WebExtensionDetailModal({
                 <section className={css.screenshotsSection}>
                   <h3 className={css.sectionTitle}>{t("extensions.screenshotsTitle")}</h3>
                   <div className={css.galleryGrid}>
-                    {screenshotSources.map((source, idx) => (
+                    {resolvedScreenshotEntries.map((source, idx) => (
                       <button
-                        key={source.src}
+                        key={source.key}
                         type="button"
                         className={css.thumb}
-                        aria-pressed={clampedScreenshotIndex === idx}
+                        aria-pressed={activeScreenshotKey === source.key}
                         aria-label={t("extensions.screenshotPreviewLabel", {
                           index: String(idx + 1),
                           total: String(screenshots.length),
                         })}
-                        onClick={() => setActiveScreenshot(idx)}
+                        onClick={() => setActiveScreenshotKey(source.key)}
                       >
                         <img
-                          src={screenshots[idx]}
+                          src={source.src}
                           alt={t("extensions.screenshotAlt", {
                             name: displayName,
                             index: String(idx + 1),
@@ -812,9 +942,9 @@ export function WebExtensionDetailModal({
           activeIndex={clampedScreenshotIndex}
           displayName={displayName}
           t={t}
-          onSelect={setActiveScreenshot}
+          onSelect={(idx) => setActiveScreenshotKey(resolvedScreenshotEntries[idx]?.key ?? null)}
           onImageError={handleScreenshotError}
-          onClose={() => setActiveScreenshot(null)}
+          onClose={() => setActiveScreenshotKey(null)}
         />
       )}
     </Modal>

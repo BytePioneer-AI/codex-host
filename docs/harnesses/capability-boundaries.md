@@ -34,6 +34,12 @@ Kimi 通过 ACP `configOptions` 提供当前会话、当前 Model 的 Thinking �
 
 显式选择或持久化恢复的 Thinking 值不在当前原生列表中时返回错误，不将 `medium` 映射为 `on`，也不静默替换用户选择。应重新选择原生支持的值或清除旧选择。`off/on` 是部分 Model 的原生取值，不是所有 Kimi Model 的固定能力。
 
+## Kimi 后台通知回复
+
+Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`，将有原生终止证据的通知回复通过公共 `turn.autonomous.completed` 事件提交给 Host，沿用历史中的回合身份、内容与结果。旧通知回复只通过历史恢复，不在打开会话时重复推送；普通用户回合仍由前台 ACP 路径负责。
+
+通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联。该路径只推送已提交的完整回复，不提供后台逐字流或运行状态，也不代表已接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
+
 ## Cursor 剩余边界
 
 Cursor 当前 ACP 没有 Usage、Fork、回滚或上下文压缩出口。macOS/Linux 的 Fork 通过隔离的 CLI 会话副本执行原生 `/fork`，历史位置再用 `/rewind` 的“仅恢复对话”选项回退，最后由 ACP 恢复；修订上一条复用这条路径，包括单轮回退为空会话。会话内容不做格式转换，目标边界必须有原生回退点。Windows Fork/修订和跨工作区 Fork 仍不支持。插件不重写原生消息来合成回滚，也不把普通 `/compact` Prompt 计为压缩。

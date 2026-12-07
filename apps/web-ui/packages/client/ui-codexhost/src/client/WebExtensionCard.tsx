@@ -102,19 +102,49 @@ function CategoryGlyph({
 
 export function ExtensionIcon({
   src,
+  loadSrc,
+  loadSrcKey,
   categories,
   size,
 }: {
   src?: string | undefined;
+  loadSrc?: (() => Promise<string | null>) | undefined;
+  loadSrcKey?: string | undefined;
   categories?: readonly DesktopExtensionCategory[] | undefined;
   size: "card" | "detail" | "sidebar";
 }): ReactNode {
+  const [asyncUrl, setAsyncUrl] = useState<{ readonly key: string; readonly url: string } | null>(
+    null,
+  );
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const safeUrl = parseSafeIconUrl(src);
+  const loadSrcRef = useRef(loadSrc);
+  loadSrcRef.current = loadSrc;
+  const safeSyncUrl = parseSafeIconUrl(src);
+  const resolvedAsyncUrl =
+    !safeSyncUrl && loadSrcKey && asyncUrl?.key === loadSrcKey ? asyncUrl.url : null;
+  const safeUrl = safeSyncUrl ?? resolvedAsyncUrl;
   const category = categories?.[0] ?? "tools";
   const glyphSize = size === "detail" ? 26 : size === "sidebar" ? 13 : 22;
+
+  useEffect(() => {
+    if (safeSyncUrl || !loadSrcKey || !loadSrcRef.current) return;
+    let cancelled = false;
+    void loadSrcRef.current().then(
+      (result) => {
+        if (cancelled) return;
+        const safe = parseSafeIconUrl(result);
+        if (safe) setAsyncUrl({ key: loadSrcKey, url: safe });
+      },
+      () => {
+        // Keep category glyph fallback when icon loading fails.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [safeSyncUrl, loadSrcKey]);
 
   useEffect(() => {
     if (!safeUrl || safeUrl === failedSrc || safeUrl === loadedSrc) return;
@@ -159,9 +189,19 @@ export function ExtensionIcon({
   );
 }
 
-export function WebExtensionPlatformBadge({ badge }: { badge: ExtensionPlatformBadge }) {
+export function WebExtensionPlatformBadge({
+  badge,
+  incompatible = false,
+}: {
+  badge: ExtensionPlatformBadge;
+  incompatible?: boolean | undefined;
+}) {
   return (
-    <span className={css.capBadge} data-platform={badge.kind}>
+    <span
+      className={css.capBadge}
+      data-platform={badge.kind}
+      data-incompatible={incompatible ? "true" : undefined}
+    >
       {badge.label}
     </span>
   );
@@ -175,6 +215,8 @@ export interface WebExtensionCardProps {
   readonly displayName: string;
   readonly description?: string | null | undefined;
   readonly iconUrl?: string | undefined;
+  readonly loadIcon?: (() => Promise<string | null>) | undefined;
+  readonly loadIconKey?: string | undefined;
   readonly author?: string | undefined;
   readonly version?: string | undefined;
   readonly downloads?: number | undefined;
@@ -182,6 +224,7 @@ export interface WebExtensionCardProps {
   readonly categories?: readonly DesktopExtensionCategory[] | undefined;
   /** Only shown when the extension is incompatible with the current host (e.g. Desktop-only in Web). */
   readonly incompatiblePlatformLabel?: string | undefined;
+  readonly incompatiblePlatformTarget?: "desktop" | "web" | undefined;
   readonly installState?: "available" | "installed" | "installed-disabled" | "update" | undefined;
   readonly statusDot?:
     | { readonly tone: "info" | "warning" | "danger" | "neutral"; readonly label: string }
@@ -206,12 +249,15 @@ export function WebExtensionCard({
   displayName,
   description,
   iconUrl,
+  loadIcon,
+  loadIconKey,
   author,
   version,
   downloads,
   trustTier,
   categories,
   incompatiblePlatformLabel,
+  incompatiblePlatformTarget = "desktop",
   installState,
   statusDot,
   stateBadge,
@@ -293,7 +339,11 @@ export function WebExtensionCard({
         </span>
       )}
       {incompatiblePlatformLabel && (
-        <span className={css.compatHint} data-platform="desktop">
+        <span
+          className={css.compatHint}
+          data-platform={incompatiblePlatformTarget}
+          data-incompatible="true"
+        >
           {incompatiblePlatformLabel}
         </span>
       )}
@@ -401,7 +451,13 @@ export function WebExtensionCard({
       {layout === "featured" ? (
         <>
           <div className={css.featuredTop}>
-            <ExtensionIcon src={iconUrl} categories={categories} size="card" />
+            <ExtensionIcon
+              src={iconUrl}
+              loadSrc={loadIcon}
+              loadSrcKey={loadIconKey}
+              categories={categories}
+              size="card"
+            />
             {actionNode}
           </div>
           <div className={css.featuredBody}>
@@ -417,7 +473,13 @@ export function WebExtensionCard({
       ) : (
         <>
           <div className={css.rowIconWrap}>
-            <ExtensionIcon src={iconUrl} categories={categories} size="card" />
+            <ExtensionIcon
+              src={iconUrl}
+              loadSrc={loadIcon}
+              loadSrcKey={loadIconKey}
+              categories={categories}
+              size="card"
+            />
           </div>
           <div className={css.rowMain}>
             <div className={css.rowTop}>

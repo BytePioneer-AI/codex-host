@@ -492,12 +492,22 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     let emit1: ((event: { roomId?: string }) => void) | undefined;
     const unsub2 = vi.fn();
     let emit2: ((event: { roomId?: string }) => void) | undefined;
-    const send2 = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+    const send2 = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "codexhost/thread/tree/read") {
+        return { parents: { "t-2": "t-1" } };
+      }
       if (params?.cursor === "cursor-2") {
         return {
           data: [
             { id: "t-2", name: "Duplicate", cwd: "/repo/a", updatedAt: 2 },
-            { id: "t-3", name: "Third", cwd: "/repo/b", updatedAt: 3 },
+            {
+              id: "t-3",
+              name: "Third",
+              cwd: "/repo/b",
+              updatedAt: 3,
+              parentThreadId: "t-1",
+              status: { type: "active", activeFlags: ["waitingOnApproval"] },
+            },
           ],
           nextCursor: null,
         };
@@ -562,9 +572,13 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(concurrentThreads).toEqual(threads);
     expect(threads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
     expect(threads.map((t) => t.cwd)).toEqual(["/repo/a", "/repo/a", "/repo/b"]);
-    expect(send2).toHaveBeenCalledTimes(2);
-    expect(send2).toHaveBeenNthCalledWith(1, "thread/list", { limit: 100 });
-    expect(send2).toHaveBeenNthCalledWith(2, "thread/list", { limit: 100, cursor: "cursor-2" });
+    expect(threads[1]?.parentThreadId).toBe("t-1");
+    expect(threads[2]?.parentThreadId).toBeUndefined();
+    expect(threads[2]?.pendingInteractionKind).toBe("approval");
+    expect(send2).toHaveBeenCalledTimes(3);
+    expect(send2).toHaveBeenCalledWith("codexhost/thread/tree/read", {});
+    expect(send2).toHaveBeenCalledWith("thread/list", { limit: 100 });
+    expect(send2).toHaveBeenCalledWith("thread/list", { limit: 100, cursor: "cursor-2" });
 
     stop();
     expect(unsub2).toHaveBeenCalledTimes(1);

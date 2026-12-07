@@ -50,6 +50,7 @@ import {
   groupsUpdateResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessPermissionModeCatalogSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -96,8 +97,8 @@ afterEach(async () => {
   for (const fixture of fixtures.splice(0)) await stopFixture(fixture);
 });
 
-async function setup() {
-  const fixture = createFixture();
+async function setup(options?: Parameters<typeof createFixture>[0]) {
+  const fixture = createFixture(options);
   fixtures.push(fixture);
   await fixture.ready;
   const call = async (method: string, params: JsonObject = {}) => {
@@ -162,8 +163,23 @@ async function setup() {
 }
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
+  const adapter = new FakeHarnessAdapter(
+    harnessIdSchema.parse("pi"),
+    undefined,
+    true,
+    true,
+    null,
+    harnessPermissionModeCatalogSchema.parse({
+      modes: [
+        { id: "ask", label: "Ask" },
+        { id: "review", label: "Review" },
+        { id: "edit", label: "Edit" },
+      ],
+      defaultModeId: "ask",
+    }),
+  );
   const { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize } =
-    await setup();
+    await setup({ externalAdapters: new Map([["pi", adapter]]) });
   await nativeInitialize();
   const role = rolesSaveResultSchema.parse(
     await call(ROLES_SAVE_METHOD, {
@@ -182,8 +198,8 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   fixture.host.clientEvents.subscribe((event) => events.push(event));
   const creating = create(
     [
-      { kind: "role", roleSlug: role.slug },
-      { kind: "harness", harnessId: "pi" },
+      { kind: "role", roleSlug: role.slug, permissionModeId: "review" },
+      { kind: "harness", harnessId: "pi", permissionModeId: "edit" },
       { kind: "existing", threadId: "existing-codex-thread" },
     ],
     { title: "Mixed" },
@@ -212,7 +228,9 @@ it("serves mixed member CRUD over the client channel and preserves underlying Th
   expect(fixture.adapter.sessions[0]?.initialState).toMatchObject({
     effectiveModel: { id: role.model },
     effectiveThinkingOptionId: "high",
+    effectivePermissionModeId: "review",
   });
+  expect(fixture.adapter.sessions[1]?.initialState.effectivePermissionModeId).toBe("edit");
   expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [{ roomId }] });
   expect(
     await call(GROUPS_UPDATE_METHOD, { roomId, title: "Renamed", pinned: true }),
@@ -468,13 +486,25 @@ it("starts official Codex Turns natively and reads only the matching completed T
   const { fixture, create, post, read, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();
   const creating = create([
-    { kind: "harness", harnessId: "codex", model: "codex-test", thinkingOptionId: "high" },
+    {
+      kind: "harness",
+      harnessId: "codex",
+      model: "codex-test",
+      thinkingOptionId: "high",
+      permissionModeId: ":read-only",
+    },
   ]);
-  expect(await nativeReply("thread/start", { thread: { id: "native-member" } })).toMatchObject({
+  expect(
+    await nativeReply("thread/start", {
+      thread: { id: "native-member" },
+      activePermissionProfile: { id: ":read-only" },
+    }),
+  ).toMatchObject({
     cwd: "/synthetic",
     model: "codex-test",
     config: { model_reasoning_effort: "high" },
     ephemeral: false,
+    permissions: ":read-only",
   });
   await nativeReply("thread/name/set", {});
   const { roomId } = await creating;
@@ -527,6 +557,42 @@ it("starts official Codex Turns natively and reads only the matching completed T
       { senderType: "agent", sourceTurnId: "group-turn", content: "native public answer" },
     ]),
   );
+});
+
+it("reports a retained Codex Thread when permission confirmation and cleanup fail", async () => {
+  const { fixture, call, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  writeRequest(fixture.desktopInput, {
+    id: 301,
+    method: GROUPS_CREATE_METHOD,
+    params: {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "codex", permissionModeId: ":read-only" }],
+    },
+  });
+  await nativeReply("thread/start", {
+    thread: { id: "native-retained" },
+    activePermissionProfile: { id: ":workspace" },
+  });
+
+  const deletion = await readJsonLine(fixture.official.stdin);
+  expect(deletion).toMatchObject({
+    method: "thread/delete",
+    params: { threadId: "native-retained" },
+  });
+  writeRequest(fixture.official.stdout, {
+    id: requiredMessageId(deletion),
+    error: { code: -32000, message: "Native deletion failed" },
+  });
+
+  const reply = await fixture.collector.waitFor((message) => requestId(message, 301));
+  expect(reply).toMatchObject({
+    error: {
+      message: expect.stringContaining("native-retained: Native deletion failed"),
+      data: { retainedThreadId: "native-retained", cleanupError: "Native deletion failed" },
+    },
+  });
+  expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [] });
 });
 
 it("stops after ten agent hops by default and clears the breaker on the next human post", async () => {

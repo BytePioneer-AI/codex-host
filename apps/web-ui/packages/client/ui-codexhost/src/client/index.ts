@@ -751,6 +751,7 @@ export function apply(ctx: ClientContext): void {
         }),
       "ui-codexhost: refresh groups on reconnect",
     );
+    groupStore.reconcileSessionList(scope.sessions.list.getSnapshot());
     scope.effect(
       () =>
         scope.uiWorkspace.setGroupSidebarSource(groupStore.sidebarRooms, groupStore.sidebarStatus),
@@ -759,12 +760,14 @@ export function apply(ctx: ClientContext): void {
     scope.effect(
       () =>
         scope.sessions.list.subscribe(() => {
-          const activeSessionId = Object.values(scope.sessions.list.getSnapshot().byId).find(
+          const list = scope.sessions.list.getSnapshot();
+          groupStore.reconcileSessionList(list);
+          const activeSessionId = Object.values(list.byId).find(
             (item) => (item.retainedBy.mainView ?? 0) > 0,
           )?.id;
           groupStore.reconcileActiveSession(activeSessionId);
         }),
-      "ui-codexhost: reconcile group return banner",
+      "ui-codexhost: reconcile group return banner and hidden subsessions",
     );
     const sidebarFace: GroupSidebarRowFace = {
       groupStore,
@@ -1096,7 +1099,10 @@ export function apply(ctx: ClientContext): void {
           name: "conversation.header.notice",
           id: "codexhost.group-return",
           locale: GROUPS_NS,
-          inject: (): ReturnToGroupBannerFace => ({ groupStore }),
+          inject: (): ReturnToGroupBannerFace => ({
+            groupStore,
+            sessionsList: scope.sessions.list,
+          }),
         },
         ReturnToGroupBanner,
       ),

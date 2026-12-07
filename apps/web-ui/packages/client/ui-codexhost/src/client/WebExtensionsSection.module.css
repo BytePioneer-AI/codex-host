@@ -458,6 +458,24 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.menuItemCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menuItemSub {
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .menuDivider {
   height: 1px;
   margin: 4px 6px;
@@ -1192,7 +1210,7 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
 }
 
-.capBadge[data-platform="desktop"] {
+.capBadge[data-incompatible="true"] {
   color: var(--dsw-alias-state-warn-label);
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);

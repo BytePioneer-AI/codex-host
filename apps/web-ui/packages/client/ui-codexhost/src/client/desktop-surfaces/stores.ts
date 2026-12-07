@@ -72,7 +72,17 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
   const byId: Record<string, SessionSummary> = {};
   const statusMap = new Map<
     SessionId,
-    { running: boolean; completed: boolean; pendingInteraction?: undefined }
+    {
+      running: boolean;
+      completed: boolean;
+      pendingInteraction?:
+        | {
+            readonly key: string;
+            readonly kind: "approval" | "plan-review" | "question";
+            readonly sessionId: SessionId;
+          }
+        | undefined;
+    }
   >();
   for (const thread of threads) {
     const id = thread.id as SessionId;
@@ -85,10 +95,25 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
       running: thread.running,
       blank: false,
       retainedBy: {},
-      projectionValues: {},
+      projectionValues: {
+        threadTreeParent: thread.parentThreadId ?? null,
+        ...(thread.failed ? { threadFailed: true } : {}),
+      },
     } as unknown as SessionSummary;
-    if (thread.running) {
-      statusMap.set(id, { running: true, completed: false });
+    if (thread.running || thread.pendingInteractionKind !== undefined) {
+      statusMap.set(id, {
+        running: thread.running,
+        completed: false,
+        ...(thread.pendingInteractionKind !== undefined
+          ? {
+              pendingInteraction: {
+                key: `desktop:${id}:${thread.pendingInteractionKind}`,
+                kind: thread.pendingInteractionKind,
+                sessionId: id,
+              },
+            }
+          : {}),
+      });
     }
   }
   const list = {
@@ -334,6 +359,7 @@ export function createDesktopStores(
         const { list, status } = buildSessionSnapshots(threads);
         sessionsList.set(list);
         sessionStatus.set(status);
+        groupStore.reconcileSessionList(list);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
       } catch {
         // Keep prior snapshot when thread/list is momentarily busy.

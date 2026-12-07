@@ -38,7 +38,7 @@
 | B9 | 审批 | 原生有则必做 | P0 | 支持 | src/kimi-session.ts、src/plan-approval.ts | test/kimi-session.test.ts、test/plan-approval.test.ts | |
 | B10 | 提问 | 原生有则必做 | P0 | 支持 | src/kimi-session.ts | test/kimi-session.test.ts | |
 | B11 | 原生 Subagent | 原生有则必做 | P2 | 待验证 | src/kimi-session.ts | capabilities.subagents=false | 未接入观测与转写 |
-| B12 | 自主 Turn | 原生有则必做 | P1 | 待验证 | src/kimi-session.ts | capabilities.autonomousTurns.observe=false | 未接入后台自主输出 |
+| B12 | 自主 Turn | 原生有则必做 | P1 | 受限 | src/autonomous-turns.ts、src/history.ts、src/kimi-session.ts | test/autonomous-turns.test.ts、test/history-and-diff.test.ts；本机原生 wire.jsonl 的 trigger=notify 与 turn.ended | 观察已提交的后台通知回复；不提供后台逐字流或运行状态 |
 | B13 | 会话用量 | 原生有则必做 | P1 | 支持 | src/history.ts、src/kimi-session.ts | test/history-and-diff.test.ts | |
 | B14 | 请求级计量 | 原生有则必做 | P2 | 待验证 | src/kimi-session.ts | 未提供 usage.request / usage.history | |
 | B15 | 接收委派 | 必做（验证项） | P1 | 受限 | src/kimi-adapter.ts | test/kimi-adapter.test.ts、test/review-regressions.test.ts | 原生 yolo 确认有测试；未做真实模型委派验收 |
@@ -61,13 +61,14 @@
 
 - 草稿只使用模型明确声明的能力，不推断自定义模型后端支持的档位；会话打开和切换后的 ACP 响应优先于草稿目录。
 - Fork 仅支持原生 head checkpoint，不支持跨目录 Fork。
-- 原生 Subagent、自主 Turn、请求级计量、向下委派与全局用量统计尚无完整接入验证。
+- 后台通知自主 Turn 按已提交历史推送完整回复；原生 Subagent、请求级计量、向下委派与全局用量统计尚无完整接入验证。
 - 接收委派的 yolo 确认有聚焦测试，真实模型端到端验收未执行。
 - 自定义启动路径依赖环境覆盖；账号检查可返回额度，未提供会话额度刷新接口。
 
 ## 插件外改动
 
 - `docs/harnesses/capability-boundaries.md`：说明草稿目录使用配置中的 Thinking 能力声明。
+- `docs/harnesses/capability-boundaries.md`、`docs/architecture/turn-activity-folding.md`：说明后台通知回合的已提交回复与终态边界。
 - 无 Host、Web、Renderer 或公共契约改动。
 
 ## 验证记录
@@ -80,3 +81,5 @@
 | Host 集成 | Web 新建页选项、会话内切换、刷新恢复 | Off / Low / Medium / High 可见；刷新保留 High 和三轮回复 |
 | 真实原生验收 | Kimi 2.5.3、macOS、custom Provider、gpt-6-luna；三轮 Web 请求 | low / medium / high 均完成并返回预期标记；原生 wire.jsonl 的 llm.request 分别记录对应 thinkingEffort；未调用工具。不以请求成功证明后端内部推理量差异 |
 | Desktop / 委派 | 未启动界面或真实委派 | 未执行 |
+| 后台通知回归 | history-and-diff、autonomous-turns、kimi-session、kimi-adapter、rollback 聚焦测试 | 修复前复现空白 unknown 回合及后台回复未推送；修复后用例通过，覆盖历史一致、去重、普通回合隔离、关闭清理，以及分叉/修订拒绝未结束通知（含取消请求） |
+| 后台通知打包链路 | 仅构建 Kimi 插件，经真实 Loader 加载；本机 Kimi 2.9.0 创建隔离会话后重放原生通知片段 | 未结束通知不进入历史；无需重读历史即收到一次 180 字回复；快照与历史一致。未发起模型请求或真实后台任务，未重启用户 Host |

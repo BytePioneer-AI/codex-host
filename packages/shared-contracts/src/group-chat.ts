@@ -259,6 +259,7 @@ const newThreadOptions = {
   ...optionalMemberEdits,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   worktree: z.boolean().optional(),
 };
 

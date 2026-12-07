@@ -180,6 +180,15 @@ pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>>
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            #[cfg(target_os = "macos")]
+            if let StartedShell::LaunchServices {
+                started_after_micros,
+            } = started
+            {
+                // A shell that holds the single-instance lock but never became ready
+                // would absorb every later launch; stop the one this launch started.
+                let _ = stop_launched_instance(data, shell, started_after_micros);
+            }
             return Err("Desktop shell did not publish its ready record".into());
         }
         thread::sleep(Duration::from_millis(100));
@@ -204,6 +213,47 @@ fn is_started_shell(
             started_after_micros,
         } => owner.started_at_micros >= *started_after_micros && same_file(executable, shell),
     }
+}
+
+/// The shell writes this record when it takes the single-instance lock, before
+/// it is ready.
+#[cfg(target_os = "macos")]
+const INSTANCE: &str = "desktop-shell-instance.json";
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+struct InstanceOwner {
+    pid: u32,
+    started_at_micros: u64,
+}
+
+/// Stops the lock-holding shell only when it is the one this launch started:
+/// live, started after the launch request, and running this shell executable.
+#[cfg(target_os = "macos")]
+fn stop_launched_instance(
+    data: &Path,
+    shell: &Path,
+    started_after_micros: u64,
+) -> Result<(), Box<dyn Error>> {
+    let Some(bytes) = read_record(&data.join(INSTANCE))? else {
+        return Ok(());
+    };
+    let record: InstanceOwner = serde_json::from_slice(&bytes)?;
+    if record.started_at_micros < started_after_micros {
+        return Ok(());
+    }
+    let Ok(process) = codexhost_platform::process_snapshot(record.pid) else {
+        return Ok(());
+    };
+    if process.started_at_micros != record.started_at_micros
+        || !same_file(&process.executable, shell)
+    {
+        return Ok(());
+    }
+    let Some(owner) = process_instance(record.pid, record.started_at_micros) else {
+        return Ok(());
+    };
+    stop_instance(owner)
 }
 
 #[cfg(target_os = "macos")]
@@ -399,6 +449,38 @@ mod tests {
             pair[0] == "--env" && pair[1].starts_with("CODEXHOST_LAUNCHER_EXECUTABLE=/")
         }));
         assert_eq!(&args[args.len() - 2..], ["--args", "--onboarding"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launch_timeout_stops_only_the_instance_this_launch_started() {
+        let data =
+            std::env::temp_dir().join(format!("codexhost-shell-launched-{}", std::process::id()));
+        fs::create_dir_all(&data).unwrap();
+        let shell = Path::new("/bin/sleep");
+        let mut process = Command::new(shell).arg("30").spawn().unwrap();
+        let identity = codexhost_platform::process_identity(process.id()).unwrap();
+        fs::write(
+            data.join(INSTANCE),
+            json!({
+                "pid": identity.id,
+                "started_at_micros": identity.started_at_micros,
+                "port": 1,
+                "nonce": "0".repeat(64),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reaper = thread::spawn(move || process.wait().unwrap());
+
+        // Started before this launch, or a different executable: left alone.
+        stop_launched_instance(&data, shell, identity.started_at_micros + 1).unwrap();
+        stop_launched_instance(&data, Path::new("/bin/cat"), 0).unwrap();
+        assert!(process_instance(identity.id, identity.started_at_micros).is_some());
+
+        stop_launched_instance(&data, shell, identity.started_at_micros).unwrap();
+        assert!(!reaper.join().unwrap().success());
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[cfg(target_os = "macos")]

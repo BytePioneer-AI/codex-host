@@ -318,6 +318,7 @@ export const groupsGetResultSchema = z.object({
   room: groupRoomSchema.nullable(),
   messages: z.array(groupMessageSchema),
   hasMore: z.boolean(),
+  memberContextPercents: z.record(groupMemberIdSchema, z.number().min(0).max(100)).optional(),
 });
 export const groupsCreateParamsSchema = z
   .strictObject({

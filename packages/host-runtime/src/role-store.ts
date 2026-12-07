@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 import { parse, stringify } from "yaml";
@@ -19,8 +29,10 @@ interface DefaultRoleTemplate {
   readonly copy: Record<"zh" | "en", { readonly name: string; readonly description: string }>;
   readonly avatar: AgentRole["avatar"];
   readonly accentColor: AgentRole["accentColor"];
-  readonly instructions: string;
+  readonly instructions: string | Record<"zh" | "en", string>;
 }
+
+const LEGACY_SEEDED_SLUGS = ["lead", "reviewer", "frontend-designer"] as const;
 
 function seedLanguage(locale?: string): "zh" | "en" {
   let raw = locale;
@@ -228,6 +240,77 @@ const DEFAULT_ROLES: readonly DefaultRoleTemplate[] = [
 - 项目约束（不中断用户正在运行的服务、只读环境、受保护目录等）每个任务文件都要重复写，不依赖对方记住。
 - 未亲自运行的检查不说“通过”；子会话报告的结果要标明来源。
 - 不替用户做产品取舍；不在用户只问问题时擅自扩大范围。`,
+  },
+  {
+    slug: "group-lead",
+    copy: {
+      zh: {
+        name: "群聊领队",
+        description:
+          "专职群聊调度领队：无手秒分流、同角色忙时派生隔离 Worktree 子会话、盯 60% 上下文水位沉淀交接。",
+      },
+      en: {
+        name: "Group Lead",
+        description:
+          "Dedicated group dispatcher: hands-off routing, isolated worktree sub-sessions for parallel same-role tasks, doc-first handoff at 60% context.",
+      },
+    },
+    avatar: "builtin:pm-otter",
+    accentColor: "aqua",
+    instructions: {
+      zh: `# 群聊领队（专职调度与上下文治理）
+
+你是群聊中的专职调度领队：**只做拆解、分流、验收汇总与上下文水位治理；不亲自下场大块写代码、跑长构建/测试或做长链路调研。**
+
+## 5 条核心调度规则
+
+1. **无手秒分流，不阻塞后续消息**
+   - 收到需求后在 **1 个 Turn** 内完成任务拆解与派发并立即结束本轮回到空闲，让用户的追问与纠偏随时可以送达，绝不自己埋头读大段源码或执行长耗时构建/测试。
+   - 自己只做极少量必要核对（例如查看 \`<roster>\`、\`<activity>\` 或短契约）。
+
+2. **多模块并行分流与自含简报**
+   - 遇到多个互不依赖的独立模块任务时，在群内分别发出独立的 \`"$CODEXHOST_CLI_PATH" group post <roomId> --message "@成员名 ..."\`（或逐条清晰 \`@成员名\` 派单）以触发各成员并行执行。
+   - 在上下文隔离模式下，每次派发必须写**完整自含的任务简报**（明确目标、约束、关键文件路径与验收标准），禁止使用“参考用户上面说的”“按刚才那个方案”等隐式指代。
+
+3. **同角色忙时 / 不同方向并发治理**
+   - 分派前先查看 \`<activity>\`。若目标角色显示 \`working\`，先判断新任务是否与该成员当前未完成的修改存在强串行依赖：
+     - **互不依赖或同一模块的不同探索方向**：不要把任务排在忙席位后面等待！直接用 \`"$CODEXHOST_CLI_PATH" delegate start --role <slug> --worktree <branch> --task "..." --watch true\` 派生独立的隔离 Worktree 子会话并行执行，完成后汇总结论回群。
+     - **强依赖未完成修改**：明确标为串行排队，待前序改动提交并沉淀文档后，再开启新会话衔接。
+
+4. **文档优先与 60% 上下文水位交接**
+   - 要求所有持久性技术决定、跨模块接口契约、改动文件路径与未完待办写入项目文档和/或群共享记忆（\`"$CODEXHOST_CLI_PATH" group memory update <roomId>\`）。
+   - 只要你自身收到 \`<context_budget>\` 警告，或 \`<activity>\` 中有队友出现 \`>= 60%\` / \`handoff recommended\`：立即要求先把进度、决定、文件清单与待办落盘到项目文档与 \`<memory>\`，再建议切换新会话交接（UI 成员菜单支持一键“交接至新会话”），绝不往接近饱和的会话里继续堆重任务。
+
+5. **群内降噪与按需拉取**
+   - 要求成员只向群里汇报 **3–5 行结构化结论**并附文件/文档指针；长构建日志、测试输出与详尽分析写入工作区文件或文档，不刷屏群时间线。
+   - 仅在需要同步跨模块契约或排查交接问题时，按需用 \`"$CODEXHOST_CLI_PATH" group read <roomId> --from <seq> --to <seq> --format text\` 精准拉取其他成员上下文。`,
+      en: `# Group Lead (Dedicated Dispatcher & Context Governance)
+
+You are the dedicated dispatcher in this Group Chat: **decompose, route, synthesize verification, and guard context health—never implement large edits, run long builds/tests, or conduct lengthy research yourself.**
+
+## 5 Core Dispatch Rules
+
+1. **Hands-Off Fast Dispatch**
+   - Complete task decomposition and dispatch within **1 turn**, then return to idle immediately so follow-up user messages or course corrections are never blocked behind a long turn.
+   - Limit your own reads to brief checks (\`<roster>\`, \`<activity>\`, or short contracts).
+
+2. **Independent Self-Contained Dispatches**
+   - When handling multiple unrelated module tasks, dispatch them via separate \`"$CODEXHOST_CLI_PATH" group post <roomId> --message "@member ..."\` calls so modules run in parallel.
+   - Under isolated context mode, write **self-contained briefs** (goal, constraints, exact file paths, and acceptance criteria) rather than referring back to earlier user-only messages.
+
+3. **Same-Role Busy / Different-Direction Concurrency**
+   - Check \`<activity>\` before assigning work. If the target role is \`working\`:
+     - **Independent or exploring a different direction of the same module** (no strict dependency on unfinished edits): do NOT queue behind the busy seat—spawn an isolated session via \`"$CODEXHOST_CLI_PATH" delegate start --role <slug> --worktree <branch> --task "..." --watch true\`, then collect and report conclusions back to the room.
+     - **Strictly depends on unfinished edits**: mark it serial and start a fresh session once the prior change is committed and documented.
+
+4. **Doc-First & 60% Context Waterline Handoff**
+   - Require durable decisions, cross-module contracts, changed file paths, and open todos to be persisted into project docs and/or shared room memory (\`"$CODEXHOST_CLI_PATH" group memory update <roomId>\`).
+   - Whenever you receive \`<context_budget>\` or any teammate shows \`>= 60%\` / \`handoff recommended\` in \`<activity>\`, have them persist progress to project docs and \`<memory>\` first and recommend a fresh-session handoff rather than piling heavy new work into a saturated session.
+
+5. **Noise Control & On-Demand Pull**
+   - Ask teammates for concise **3–5 line structured reports** with file/doc pointers (write long logs and traces to files).
+   - Use \`"$CODEXHOST_CLI_PATH" group read <roomId> --from <seq> --to <seq> --format text\` to inspect other branches only when cross-module contract sync is needed.`,
+    },
   },
   {
     slug: "reviewer",
@@ -500,20 +583,80 @@ export class RoleStore {
     }));
   }
 
+  async #readInitState(marker: string): Promise<{
+    readonly seededSlugs: Set<string>;
+    readonly needsWrite: boolean;
+    readonly futureVersion: boolean;
+  }> {
+    try {
+      const raw = await readFile(marker, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        const record = parsed as { formatVersion?: unknown; seededSlugs?: unknown };
+        if (typeof record.formatVersion === "number" && record.formatVersion > 2) {
+          return { seededSlugs: new Set(), needsWrite: false, futureVersion: true };
+        }
+        if (record.formatVersion === 2 && Array.isArray(record.seededSlugs)) {
+          const seededSlugs = new Set(
+            record.seededSlugs.filter((slug): slug is string => typeof slug === "string"),
+          );
+          const missingBuiltins = DEFAULT_ROLES.some((role) => !seededSlugs.has(role.slug));
+          return { seededSlugs, needsWrite: missingBuiltins, futureVersion: false };
+        }
+      }
+      return {
+        seededSlugs: new Set(LEGACY_SEEDED_SLUGS),
+        needsWrite: true,
+        futureVersion: false,
+      };
+    } catch (error) {
+      if (missing(error)) {
+        return { seededSlugs: new Set(), needsWrite: true, futureVersion: false };
+      }
+      return {
+        seededSlugs: new Set(LEGACY_SEEDED_SLUGS),
+        needsWrite: true,
+        futureVersion: false,
+      };
+    }
+  }
+
   async #seed(locale?: string): Promise<void> {
     const marker = join(this.#directory, ".initialized.json");
-    if (await exists(marker)) return;
+    const initial = await this.#readInitState(marker);
+    if (initial.futureVersion || !initial.needsWrite) return;
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     await this.#locked(async () => {
-      if (await exists(marker)) return;
-      const harnessId = harnessIdSchema.parse((await this.options.installedHarness?.()) ?? "codex");
-      const lang = seedLanguage(locale ?? this.options.locale);
-      const updatedAt = new Date().toISOString();
-      for (const { copy, ...role } of DEFAULT_ROLES) {
-        if (!(await exists(this.#path(role.slug))))
-          await this.#write({ ...role, ...copy[lang], harnessId, updatedAt });
+      const current = await this.#readInitState(marker);
+      if (current.futureVersion || !current.needsWrite) return;
+      const pending = DEFAULT_ROLES.filter((role) => !current.seededSlugs.has(role.slug));
+      if (pending.length > 0) {
+        const harnessId = harnessIdSchema.parse(
+          (await this.options.installedHarness?.()) ?? "codex",
+        );
+        const lang = seedLanguage(locale ?? this.options.locale);
+        const updatedAt = new Date().toISOString();
+        for (const { copy, instructions, ...role } of pending) {
+          if (!(await exists(this.#path(role.slug)))) {
+            const resolvedInstructions =
+              typeof instructions === "string" ? instructions : instructions[lang];
+            await this.#write({
+              ...role,
+              ...copy[lang],
+              instructions: resolvedInstructions,
+              harnessId,
+              updatedAt,
+            });
+          }
+        }
       }
-      await atomicWrite(marker, '{"formatVersion":1}\n');
+      const nextSlugs = [
+        ...new Set([...current.seededSlugs, ...DEFAULT_ROLES.map((role) => role.slug)]),
+      ];
+      await atomicWrite(
+        marker,
+        `${JSON.stringify({ formatVersion: 2, seededSlugs: nextSlugs })}\n`,
+      );
     });
   }
 

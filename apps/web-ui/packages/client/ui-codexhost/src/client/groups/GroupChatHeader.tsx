@@ -61,6 +61,7 @@ export interface GroupChatHeaderProps {
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
+  readonly memberContextPercents?: Readonly<Record<string, number>> | undefined;
   readonly harnessLabelOf?: ((harnessId: string) => string) | undefined;
   readonly onOpenAddMember: () => void;
   readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
@@ -73,6 +74,20 @@ export interface GroupChatHeaderProps {
   readonly sharedMemoryActive?: boolean | undefined;
   readonly onOpenSharedMemory?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
+}
+
+function FreshSessionIcon(): ReactNode {
+  return (
+    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M13 8A5 5 0 1 1 11.5 4.4M13 2.5v2.75h-2.75"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 function HandoffSwapIcon(): ReactNode {
@@ -96,6 +111,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   sessionList,
   sessionStatuses,
   groupStore,
+  memberContextPercents,
   harnessLabelOf = defaultHarnessLabelOf,
   onOpenAddMember,
   loadModelCatalog,
@@ -121,6 +137,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
+  const memberHandoffBusyRef = useRef<Set<string>>(new Set());
+  const [memberHandoffBusyKeys, setMemberHandoffBusyKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
     readonly id: number;
@@ -318,6 +338,45 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     return result;
   };
 
+  const handleFreshSessionHandoff = async (member: GroupMember): Promise<void> => {
+    const targetRoomId = room.roomId;
+    const busyKey = `${targetRoomId}:${member.memberId}`;
+    if (memberHandoffBusyRef.current.has(busyKey)) return;
+    setOpenMemberMenuId(null);
+    memberHandoffBusyRef.current.add(busyKey);
+    setMemberHandoffBusyKeys(new Set(memberHandoffBusyRef.current));
+    const harnessDisplayLabel = harnessLabelOf(member.harnessId);
+    try {
+      const result = await handleSubmitMemberHandoff({
+        roomId: targetRoomId,
+        member,
+        targetHarnessId: member.harnessId,
+        targetHarnessLabel: harnessDisplayLabel,
+      });
+      if (!result.rebound) {
+        const message = translateRef.current("member.handoffRebindPartialNotice", {
+          message: result.rebindError ?? "",
+        });
+        if (activeRoomIdRef.current === targetRoomId) {
+          setJumpHint(message);
+        } else {
+          groupStore.showNotice(message);
+        }
+      }
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      const message = translateRef.current("member.handoffFailed", { message: detail });
+      if (activeRoomIdRef.current === targetRoomId) {
+        setJumpHint(message);
+      } else {
+        groupStore.showNotice(message);
+      }
+    } finally {
+      memberHandoffBusyRef.current.delete(busyKey);
+      setMemberHandoffBusyKeys(new Set(memberHandoffBusyRef.current));
+    }
+  };
+
   return (
     <header className={css.header} data-window-drag>
       <div className={css.headerRow1}>
@@ -505,6 +564,18 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           const statusLabel = t(`member.status.${runtime.status}`);
           const pendingRemote = isUnindexedRemoteThread(member);
           const isLeader = effectiveLeaderMemberId === member.memberId;
+          const rawContextPercent = memberContextPercents?.[member.memberId];
+          const highContextPercent =
+            rawContextPercent !== undefined && rawContextPercent >= 60
+              ? Math.min(100, Math.round(rawContextPercent))
+              : undefined;
+          const isMemberHandoffBusy = memberHandoffBusyKeys.has(
+            `${room.roomId}:${member.memberId}`,
+          );
+          const contextTooltipSuffix =
+            highContextPercent !== undefined
+              ? ` · ${t("member.contextWaterlineTooltip", { percent: String(highContextPercent) })}`
+              : "";
           const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
           const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
           const subsessionRunningCount = memberSubActivity?.runningCount ?? 0;
@@ -548,7 +619,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               <Tooltip
                 label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
                   name: member.displayName,
-                })} · ${statusLabel}${subsessionTooltipSuffix}`}
+                })} · ${statusLabel}${subsessionTooltipSuffix}${contextTooltipSuffix}`}
                 side="bottom"
               >
                 <button
@@ -583,6 +654,17 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   {isLeader && (
                     <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
                       {t("member.leaderBadge")}
+                    </span>
+                  )}
+                  {highContextPercent !== undefined && (
+                    <span
+                      className={css.contextWaterlineBadge}
+                      title={t("member.contextWaterlineTooltip", {
+                        percent: String(highContextPercent),
+                      })}
+                      data-member-context-waterline={String(highContextPercent)}
+                    >
+                      {highContextPercent}%
                     </span>
                   )}
                   <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
@@ -631,7 +713,23 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 )}
                 {canHandoffMember && (
                   <MenuItemButton
+                    icon={<FreshSessionIcon />}
+                    disabled={isMemberHandoffBusy}
+                    onSelect={() => {
+                      void handleFreshSessionHandoff(member);
+                    }}
+                  >
+                    {isMemberHandoffBusy
+                      ? t("member.handoffSubmitting")
+                      : `${t("member.handoffFresh")}${
+                          highContextPercent !== undefined ? ` (${highContextPercent}%)` : ""
+                        }`}
+                  </MenuItemButton>
+                )}
+                {canHandoffMember && (
+                  <MenuItemButton
                     icon={<HandoffSwapIcon />}
+                    disabled={isMemberHandoffBusy}
                     onSelect={() => {
                       setOpenMemberMenuId(null);
                       activeHandoffOpRef.current = null;

@@ -21,7 +21,7 @@ afterEach(async () => {
   );
 });
 
-it("seeds three editable defaults once, bound to an installed Harness", async () => {
+it("seeds four editable defaults once, bound to an installed Harness", async () => {
   const codexhostHome = await home();
   const store = new RoleStore({
     codexhostHome,
@@ -31,27 +31,75 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   const roles = await store.list();
   expect(roles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "前端设计师", "pi"],
+    ["group-lead", "群聊领队", "pi"],
     ["lead", "总控工程师", "pi"],
     ["reviewer", "代码审查员", "pi"],
   ]);
   const lead = roles.find(({ slug }) => slug === "lead")!;
   expect(lead.instructions).toContain("codexhost delegate");
+  const groupLead = roles.find(({ slug }) => slug === "group-lead")!;
+  expect(groupLead.instructions).toContain("60%");
+  expect(groupLead.instructions).toContain("delegate start --role");
   await store.save({ ...lead, name: "Coordinator" });
   expect(await store.delete("reviewer")).toBe(true);
   expect(await store.delete("reviewer")).toBe(false);
+  expect(await store.delete("group-lead")).toBe(true);
   const reopened = new RoleStore({ codexhostHome, locale: "en-US" });
   expect((await reopened.list()).map(({ name }) => name)).toEqual(["前端设计师", "Coordinator"]);
   expect(await reopened.get("reviewer")).toBeNull();
+  expect(await reopened.get("group-lead")).toBeNull();
 
   const enHome = await home();
   const enStore = new RoleStore({ codexhostHome: enHome, installedHarness: async () => "codex" });
   const enRoles = await enStore.list("en-US");
   expect(enRoles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "Frontend Designer", "codex"],
+    ["group-lead", "Group Lead", "codex"],
     ["lead", "Lead Engineer", "codex"],
     ["reviewer", "Code Reviewer", "codex"],
   ]);
   expect(enRoles.find(({ slug }) => slug === "lead")?.instructions).toBe(lead.instructions);
+  expect(enRoles.find(({ slug }) => slug === "group-lead")?.instructions).toContain(
+    "Hands-Off Fast Dispatch",
+  );
+});
+
+it("incrementally seeds group-lead when upgrading a v1 marker without resurrecting deleted legacy roles", async () => {
+  const codexhostHome = await home();
+  const rolesDir = join(codexhostHome, "roles");
+  const v1Store = new RoleStore({
+    codexhostHome,
+    installedHarness: async () => "pi",
+    locale: "zh-CN",
+  });
+  await v1Store.list();
+  // Simulate a v1 install where the user had deleted reviewer and group-lead did not exist yet.
+  await rm(join(rolesDir, "reviewer.md"));
+  await rm(join(rolesDir, "group-lead.md"));
+  await writeFile(join(rolesDir, ".initialized.json"), '{"formatVersion":1}\n');
+
+  const upgraded = new RoleStore({
+    codexhostHome,
+    installedHarness: async () => "pi",
+    locale: "zh-CN",
+  });
+  const roles = await upgraded.list();
+  expect(roles.map(({ slug }) => slug)).toEqual(["frontend-designer", "group-lead", "lead"]);
+  expect(await upgraded.get("reviewer")).toBeNull();
+
+  const marker = JSON.parse(await readFile(join(rolesDir, ".initialized.json"), "utf8")) as {
+    formatVersion: number;
+    seededSlugs: string[];
+  };
+  expect(marker.formatVersion).toBe(2);
+  expect(marker.seededSlugs).toEqual(
+    expect.arrayContaining(["lead", "group-lead", "reviewer", "frontend-designer"]),
+  );
+
+  // Deleting group-lead after v2 upgrade must not resurrect it on restart.
+  expect(await upgraded.delete("group-lead")).toBe(true);
+  const restarted = new RoleStore({ codexhostHome, locale: "zh-CN" });
+  expect((await restarted.list()).map(({ slug }) => slug)).toEqual(["frontend-designer", "lead"]);
 });
 
 it("atomically replaces YAML and preserves the full Markdown body and Unicode metadata", async () => {

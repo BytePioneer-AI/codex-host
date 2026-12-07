@@ -7754,3 +7754,79 @@ it("tracks transient retry budgets per wake when two rooms share the same member
     host.close();
   }
 });
+
+it("forwards memberContextPercent into drain context and groups/get without persisting contextPercent", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const delivered: Array<{ threadId: string; context: string }> = [];
+  const contextPercentByThread = new Map<string, number>();
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-ctx-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      delivered.push({ threadId, context });
+      return `turn-${++seqTurn}`;
+    },
+    activeTurn: () => undefined,
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+        { kind: "harness", harnessId: "claude-code", handle: "beta", displayName: "Beta" },
+      ],
+    });
+    const alpha = room.members[0]!;
+    const beta = room.members[1]!;
+
+    contextPercentByThread.set(alpha.threadId, 68);
+    contextPercentByThread.set(beta.threadId, 45);
+
+    const getResult = groupsGetResultSchema.parse(await host.get({ roomId: room.roomId }));
+    expect(getResult.memberContextPercents).toEqual({
+      [alpha.memberId]: 68,
+      [beta.memberId]: 45,
+    });
+
+    // Persisted room metadata on disk must never store volatile contextPercent.
+    const persisted = await fixture.mappingStore.getGroupRoom(room.roomId);
+    expect(persisted?.members.every((m) => !("contextPercent" in m))).toBe(true);
+
+    // Waking Beta surfaces Alpha's high-context status under <activity> without Beta's <context_budget>.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Beta", beta.memberId)} check Alpha`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]!.context).toContain(
+      "<activity>high_context (&gt;=60%): Alpha (68% ctx, handoff recommended)</activity>",
+    );
+    expect(delivered[0]!.context).not.toContain("<context_budget");
+
+    // Waking Alpha injects Alpha's own <context_budget percent="68" threshold="60"> without exposing Beta's <60% usage.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} wrap up`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    expect(delivered[1]!.context).toContain('<context_budget percent="68" threshold="60">');
+    expect(delivered[1]!.context).toContain("<activity>busy: Beta (working)</activity>");
+    expect(delivered[1]!.context).not.toContain("45%");
+    expect(delivered[1]!.context).not.toContain("high_context");
+  } finally {
+    await host.close();
+  }
+});

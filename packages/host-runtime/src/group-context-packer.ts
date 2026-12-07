@@ -8,9 +8,12 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 
+export const DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT = 60;
+
 export interface GroupMemberActivity {
   readonly memberId: string;
-  readonly state: "working" | "blocked" | "queued";
+  readonly state: "working" | "blocked" | "queued" | "idle";
+  readonly contextPercent?: number | undefined;
 }
 
 export interface GroupContextMemory {
@@ -24,6 +27,8 @@ export interface PackGroupContextOptions {
   readonly forceRules?: boolean | undefined;
   readonly activities?: readonly GroupMemberActivity[] | undefined;
   readonly supersededBySelfSeq?: number | undefined;
+  readonly selfContextPercent?: number | undefined;
+  readonly contextWaterlinePercent?: number | undefined;
 }
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -109,20 +114,42 @@ function activityBlock(
   room: GroupRoom,
   selfMemberId: string | undefined,
   activities: readonly GroupMemberActivity[] | undefined,
+  waterlinePercent = DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
 ): string {
   if (!activities?.length) return "";
   const byId = new Map(
     room.members.filter((m) => m.status !== "removed").map((m) => [m.memberId, m.displayName]),
   );
-  const items: string[] = [];
+  const busyItems: string[] = [];
+  const highContextIdleItems: string[] = [];
   for (const entry of activities) {
     if (entry.memberId === selfMemberId) continue;
     const name = byId.get(entry.memberId);
     if (!name) continue;
-    items.push(`${name} (${entry.state})`);
+    const hasHighContext =
+      entry.contextPercent !== undefined && entry.contextPercent >= waterlinePercent;
+    const pct = hasHighContext
+      ? Math.max(0, Math.min(100, Math.round(entry.contextPercent!)))
+      : undefined;
+    if (entry.state === "idle") {
+      if (pct !== undefined) {
+        highContextIdleItems.push(`${name} (${pct}% ctx, handoff recommended)`);
+      }
+      continue;
+    }
+    busyItems.push(
+      pct !== undefined
+        ? `${name} (${entry.state}) (${pct}% ctx, handoff recommended)`
+        : `${name} (${entry.state})`,
+    );
   }
-  if (!items.length) return "";
-  return `<activity>${escape(`busy: ${items.join(", ")}`)}</activity>\n`;
+  const segments: string[] = [];
+  if (busyItems.length > 0) segments.push(`busy: ${busyItems.join(", ")}`);
+  if (highContextIdleItems.length > 0) {
+    segments.push(`high_context (>=${waterlinePercent}%): ${highContextIdleItems.join(", ")}`);
+  }
+  if (segments.length === 0) return "";
+  return `<activity>${escape(segments.join("; "))}</activity>\n`;
 }
 
 function memoryBlock(
@@ -164,12 +191,13 @@ function header(
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
+  waterlinePercent = DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
     result += rulesBlock(room, self);
   }
-  result += activityBlock(room, self.memberId, activities);
+  result += activityBlock(room, self.memberId, activities, waterlinePercent);
   if (!includeRoster) return result;
   result += "<roster>\n";
   for (const member of room.members) {
@@ -602,11 +630,13 @@ export function packGroupContextWithImages(
   const isFirstWake = member.lastRosterVersion === 0;
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
+  const waterlinePercent =
+    options?.contextWaterlinePercent ?? DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT;
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
   const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
   const basePrefixWithActivity = options?.activities?.length
-    ? header(room, member, includeRules, rosterChanged, options.activities)
+    ? header(room, member, includeRules, rosterChanged, options.activities, waterlinePercent)
     : basePrefixWithoutActivity;
   const basePrefix =
     bytes(basePrefixWithActivity) +
@@ -630,6 +660,24 @@ export function packGroupContextWithImages(
       GROUP_CONTEXT_MAX_BYTES
       ? rawSupersededNote
       : "";
+  const rawContextBudgetNote =
+    options?.selfContextPercent !== undefined && options.selfContextPercent >= waterlinePercent
+      ? (() => {
+          const pct = Math.max(0, Math.min(100, Math.round(options.selfContextPercent)));
+          return `<context_budget percent="${pct}" threshold="${waterlinePercent}">Your session context is at ${pct}% (waterline: ${waterlinePercent}%). Before ending this turn, persist durable decisions, progress, changed file paths, and open todos into project docs and/or shared room memory, then wrap up cleanly and recommend a fresh-session handoff.</context_budget>\n`;
+        })()
+      : "";
+  const contextBudgetNote =
+    rawContextBudgetNote.length > 0 &&
+    bytes(basePrefix) +
+      bytes(supersededNote) +
+      bytes(rawContextBudgetNote) +
+      envelopeOverhead +
+      omissionOverhead +
+      MIN_MESSAGES_BUDGET_BYTES <=
+      GROUP_CONTEXT_MAX_BYTES
+      ? rawContextBudgetNote
+      : "";
   const includeMemory =
     options?.includeMemory ??
     (options?.memory !== undefined &&
@@ -639,6 +687,7 @@ export function packGroupContextWithImages(
     GROUP_CONTEXT_MAX_BYTES -
       bytes(basePrefix) -
       bytes(supersededNote) -
+      bytes(contextBudgetNote) -
       envelopeOverhead -
       omissionOverhead -
       MIN_MESSAGES_BUDGET_BYTES,
@@ -649,7 +698,7 @@ export function packGroupContextWithImages(
     options?.memory !== undefined &&
     (options.memory.content.trim().length > 0 || options.memory.version > 0);
   const memoryDelivered = !memoryExpected || memorySection.length > 0;
-  const prefix = `${basePrefix}${memorySection}${supersededNote}`;
+  const prefix = `${basePrefix}${memorySection}${supersededNote}${contextBudgetNote}`;
   const available = GROUP_CONTEXT_MAX_BYTES - bytes(prefix) - envelopeOverhead;
   const unread = messages.filter(
     (msg) =>

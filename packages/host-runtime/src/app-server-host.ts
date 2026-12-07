@@ -1188,6 +1188,30 @@ function isArchivedOfficialThread(thread: Record<string, unknown>): boolean {
   );
 }
 
+export function resolveContextUsagePercent(
+  usage: HostUsage | null | undefined,
+): number | undefined {
+  if (
+    typeof usage?.contextUsagePercent === "number" &&
+    Number.isFinite(usage.contextUsagePercent)
+  ) {
+    return Math.max(0, Math.min(100, Math.round(usage.contextUsagePercent)));
+  }
+  if (
+    typeof usage?.contextUsedTokens === "number" &&
+    Number.isFinite(usage.contextUsedTokens) &&
+    typeof usage?.contextWindowTokens === "number" &&
+    Number.isFinite(usage.contextWindowTokens) &&
+    usage.contextWindowTokens > 0
+  ) {
+    return Math.max(
+      0,
+      Math.min(100, Math.round((usage.contextUsedTokens / usage.contextWindowTokens) * 100)),
+    );
+  }
+  return undefined;
+}
+
 export class AppServerHost {
   #extensionActivity: ExtensionActivity | undefined;
   readonly #options: Required<
@@ -1789,6 +1813,7 @@ export class AppServerHost {
         this.#client.hasNativeInteractions(id) ||
         this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
+      memberContextPercent: (threadId) => this.#memberContextPercent(threadId),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -11521,6 +11546,14 @@ export class AppServerHost {
       this.#diagnose(error);
       return thread.latestUsage;
     }
+  }
+
+  #memberContextPercent(threadId: string): number | undefined {
+    const externalPercent = resolveContextUsagePercent(
+      this.#externalRuntime.get(threadId)?.latestUsage,
+    );
+    if (externalPercent !== undefined) return externalPercent;
+    return resolveContextUsagePercent(this.#observedSessionUsage.peek(threadId));
   }
 
   async #notifyThreadUsage(thread: ExternalThread): Promise<void> {

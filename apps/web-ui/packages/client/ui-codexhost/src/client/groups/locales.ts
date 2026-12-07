@@ -202,6 +202,9 @@ export const en = {
   "member.leaderBadge": "Lead",
   "member.setLeader": "Set as leader",
   "member.clearLeader": "Remove leader role",
+  "member.contextWaterlineTooltip":
+    "Context at {percent}% (≥ 60%) — handoff to a fresh session recommended",
+  "member.handoffFresh": "Handoff to fresh session",
   "member.handoff": "Hand off to another Agent",
   "member.handoffTitle": "Hand off {name}",
   "member.handoffDesc":
@@ -651,6 +654,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "member.leaderBadge": "领队",
   "member.setLeader": "设为领队",
   "member.clearLeader": "取消领队",
+  "member.contextWaterlineTooltip": "上下文已用 {percent}%（≥ 60%），建议交接至新会话",
+  "member.handoffFresh": "交接至新会话",
   "member.handoff": "交接至其他 Agent",
   "member.handoffTitle": "交接成员「{name}」",
   "member.handoffDesc":

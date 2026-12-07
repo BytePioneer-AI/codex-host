@@ -192,7 +192,7 @@ describe("Group Chat contracts", () => {
       contracts.groupsGetParamsSchema,
       { roomId, limit: 20, beforeSeq: 2 },
       contracts.groupsGetResultSchema,
-      { room: null, messages: [], hasMore: false },
+      { room: null, messages: [], hasMore: false, memberContextPercents: { [memberId]: 64 } },
     ],
     [
       "create",

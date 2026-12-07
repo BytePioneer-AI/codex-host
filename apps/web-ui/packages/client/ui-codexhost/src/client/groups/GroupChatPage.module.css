@@ -551,6 +551,22 @@
   flex: none;
 }
 
+.contextWaterlineBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
 .statusDot {
   width: 6px;
   height: 6px;

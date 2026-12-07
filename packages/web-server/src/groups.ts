@@ -394,6 +394,9 @@ export class WebGroups {
         room: result.room === null ? null : projectRemoteRoom(peer, result.room),
         messages: result.messages.map((message) => projectRemoteMessage(peer.hostId, message)),
         hasMore: result.hasMore,
+        ...(result.memberContextPercents !== undefined
+          ? { memberContextPercents: result.memberContextPercents }
+          : {}),
       };
     });
 

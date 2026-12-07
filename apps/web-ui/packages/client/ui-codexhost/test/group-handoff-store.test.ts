@@ -313,4 +313,85 @@ describe("GroupStore handoff state protection", () => {
     // room-b became the displayed first room, so its unread is cleared; room-a moved to second and stays unread.
     expect(snap.lastReadSeqByRoom).toEqual({ "room-a": 1, "room-b": 3 });
   });
+
+  it("tracks memberContextPercentsByRoom from groups/get, clears rebound members on handoff, and cleans up on delete", async () => {
+    const room = makeRoom();
+    let resolveStaleGet!: (value: {
+      room: GroupRoom | null;
+      messages: [];
+      hasMore: false;
+      memberContextPercents?: Record<string, number>;
+    }) => void;
+    let getCount = 0;
+    vi.spyOn(groupsApi, "get").mockImplementation(() => {
+      getCount += 1;
+      if (getCount === 1) {
+        return Promise.resolve({
+          room,
+          messages: [],
+          hasMore: false,
+          memberContextPercents: { "member-1": 68 },
+        });
+      }
+      if (getCount === 2) {
+        return new Promise((resolve) => {
+          resolveStaleGet = resolve;
+        });
+      }
+      return Promise.resolve({
+        room: makeRoom({
+          rosterVersion: 3,
+          members: [{ ...room.members[0]!, threadId: "thread-new" }],
+        }),
+        messages: [],
+        hasMore: false,
+      });
+    });
+    vi.spyOn(groupsApi, "list").mockResolvedValue({ rooms: [room] });
+    vi.spyOn(groupsApi, "delete").mockResolvedValue({ deleted: true });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.listStatus = "ready";
+      draft.activeRoomId = room.roomId;
+    });
+
+    await store.loadRoom(room.roomId);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toEqual({
+      "member-1": 68,
+    });
+
+    // In-flight loadRoom started before handoff must not restore the stale 68% after handoff.
+    const inFlightBeforeHandoff = store.loadRoom(room.roomId);
+    store.handleThreadHandoff("thread-old", "thread-new", [
+      {
+        roomId: room.roomId,
+        roomTitle: room.title,
+        memberId: "member-1",
+        displayName: "Worker",
+      },
+    ]);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+
+    resolveStaleGet({
+      room,
+      messages: [],
+      hasMore: false,
+      memberContextPercents: { "member-1": 68 },
+    });
+    await inFlightBeforeHandoff;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+
+    // Deleting the room cleans up any stored context percentages too.
+    store.store.update((draft) => {
+      draft.memberContextPercentsByRoom = {
+        ...draft.memberContextPercentsByRoom,
+        [room.roomId]: { "member-1": 74 },
+      };
+    });
+    await store.deleteRoom(room.roomId);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+  });
 });

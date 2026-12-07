@@ -444,3 +444,26 @@ it("publishes native measurements in memory but writes only when the Turn ends",
     await bridge.close();
   }
 });
+
+it("peek() returns in-memory live or history usage synchronously with zero I/O and null when unseen", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    expect(bridge.peek("unseen")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+
+    read.mockResolvedValueOnce({
+      usage: { contextUsagePercent: 48 },
+      requests: [],
+      complete: true,
+    });
+    await bridge.read("s1");
+    expect(bridge.peek("s1")).toEqual({ contextUsagePercent: 48 });
+
+    observe({ sessionId: "s1", usage: { contextUsagePercent: 63 } }, 1000);
+    expect(bridge.peek("s1")).toEqual({ contextUsagePercent: 63 });
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    await bridge.close();
+    expect(bridge.peek("s1")).toBeNull();
+  }
+});

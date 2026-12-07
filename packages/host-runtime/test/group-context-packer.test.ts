@@ -7,6 +7,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
+  DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
   groupRosterFits,
   packGroupContext,
   packGroupContextWithImages,
@@ -825,4 +826,96 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   expect(Buffer.byteLength(tightBody, "utf8")).toBeGreaterThanOrEqual(505);
   expect(Buffer.byteLength(tightBody, "utf8")).toBeLessThan(517);
   expect(tightPacked.context).toContain(`\n…\n${escapedHeavyLink}`);
+});
+
+it("injects <context_budget> and high-context <activity> only at or above the 60% waterline", () => {
+  const self = groupMember("lead", { displayName: "Lead", lastRosterVersion: 1 });
+  const busyHigh = groupMember("eng", { displayName: "Engineer" });
+  const busyLow = groupMember("qa", { displayName: "QA" });
+  const idleHigh = groupMember("rev", { displayName: "Reviewer" });
+  const idleLow = groupMember("docs", { displayName: "Docs" });
+  const room = groupRoom([self, busyHigh, busyLow, idleHigh, idleLow]);
+  const messages = [groupMessage(room.roomId, 1, "status check")];
+
+  const belowWaterline = packGroupContextWithImages(room, self, messages, {
+    selfContextPercent: 59,
+    activities: [
+      { memberId: self.memberId, state: "working", contextPercent: 85 },
+      { memberId: busyLow.memberId, state: "working", contextPercent: 59 },
+      { memberId: idleLow.memberId, state: "idle", contextPercent: 59 },
+    ],
+  });
+  expect(belowWaterline.context).not.toContain("<context_budget");
+  expect(belowWaterline.context).toContain("<activity>busy: QA (working)</activity>");
+  expect(belowWaterline.context).not.toContain("handoff recommended");
+  expect(belowWaterline.context).not.toContain("Docs");
+  expect(belowWaterline.context).not.toContain("Lead (working)");
+  expect(belowWaterline.context).not.toContain("85%");
+
+  const atOrAboveWaterline = packGroupContextWithImages(room, self, messages, {
+    selfContextPercent: 64,
+    activities: [
+      { memberId: busyHigh.memberId, state: "working", contextPercent: 65 },
+      { memberId: busyLow.memberId, state: "queued", contextPercent: 42 },
+      { memberId: idleHigh.memberId, state: "idle", contextPercent: 72 },
+      { memberId: idleLow.memberId, state: "idle", contextPercent: 50 },
+    ],
+  });
+  expect(DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT).toBe(60);
+  expect(atOrAboveWaterline.context).toContain(
+    '<context_budget percent="64" threshold="60">Your session context is at 64% (waterline: 60%). Before ending this turn, persist durable decisions, progress, changed file paths, and open todos into project docs and/or shared room memory, then wrap up cleanly and recommend a fresh-session handoff.</context_budget>',
+  );
+  expect(atOrAboveWaterline.context).toContain(
+    "<activity>busy: Engineer (working) (65% ctx, handoff recommended), QA (queued); high_context (&gt;=60%): Reviewer (72% ctx, handoff recommended)</activity>",
+  );
+  expect(atOrAboveWaterline.context).not.toContain("42%");
+  expect(atOrAboveWaterline.context).not.toContain("Docs");
+  expect(parseGroupContextMessage(atOrAboveWaterline.context)?.messages).toEqual([
+    { seq: 1, from: "user", senderType: "user", content: "status check" },
+  ]);
+});
+
+it("drops <context_budget> gracefully when a near-full roster hits GROUP_CONTEXT_MAX_BYTES", () => {
+  const self = groupMember("self", { displayName: "Self", lastRosterVersion: 0 });
+  const others = Array.from({ length: 18 }, (_, i) =>
+    groupMember(`member-${i}`, {
+      displayName: `LongTeammate-${i}`,
+      note: "x".repeat(750),
+    }),
+  );
+  const members = [self, ...others];
+  let room = groupRoom(members);
+  while (!groupRosterFits(room) && members.length > 2) {
+    members.pop();
+    room = groupRoom(members);
+  }
+  const last = members.at(-1)!;
+  let noteLen = last.note?.length ?? 0;
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 64) }]),
+    )
+  ) {
+    noteLen += 64;
+  }
+  while (
+    groupRosterFits(
+      groupRoom([...members.slice(0, -1), { ...last, note: "x".repeat(noteLen + 1) }]),
+    )
+  ) {
+    noteLen += 1;
+  }
+  members[members.length - 1] = { ...last, note: "x".repeat(noteLen) };
+  room = groupRoom(members);
+  expect(groupRosterFits(room)).toBe(true);
+
+  const packed = packGroupContextWithImages(
+    room,
+    self,
+    [groupMessage(room.roomId, 1, "tight envelope")],
+    { selfContextPercent: 80 },
+  );
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(packed.context).not.toContain("<context_budget");
+  expect(packed.context).toContain("tight envelope");
 });

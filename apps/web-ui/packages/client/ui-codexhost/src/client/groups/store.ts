@@ -111,6 +111,7 @@ export interface GroupStoreState {
   readonly loadingOlderRoomId: string | null;
   readonly roomError: string | null;
   readonly stopErrorByRoom: Readonly<Record<string, string>>;
+  readonly memberContextPercentsByRoom: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** Optimistic per-room leader choice while a save is in-flight or queued (`null` = off). */
   readonly pendingLeaderByRoom: Readonly<Record<string, string | null>>;
   /** Latest settled leader-save error per room, retained until a new selection or retry clears it. */
@@ -261,6 +262,57 @@ export function mergeRoomSnapshot(existing: GroupRoom | undefined, incoming: Gro
   return sameJsonValue(existing, resolved) ? existing : resolved;
 }
 
+function applyRoomContextPercents(
+  draft: GroupStoreState,
+  roomId: string,
+  memberContextPercents: Readonly<Record<string, number>> | undefined,
+): void {
+  const prev = draft.memberContextPercentsByRoom[roomId];
+  const normalized =
+    memberContextPercents !== undefined && Object.keys(memberContextPercents).length > 0
+      ? memberContextPercents
+      : undefined;
+  if (normalized === undefined) {
+    if (prev !== undefined) {
+      const { [roomId]: _removed, ...rest } = draft.memberContextPercentsByRoom;
+      draft.memberContextPercentsByRoom = rest;
+    }
+    return;
+  }
+  if (!sameJsonValue(prev, normalized)) {
+    draft.memberContextPercentsByRoom = {
+      ...draft.memberContextPercentsByRoom,
+      [roomId]: normalized,
+    };
+  }
+}
+
+function clearMemberContextPercent(
+  draft: GroupStoreState,
+  roomId: string,
+  memberIds: ReadonlySet<string>,
+): void {
+  const existing = draft.memberContextPercentsByRoom[roomId];
+  if (existing === undefined || memberIds.size === 0) return;
+  let nextRoomPercents: Record<string, number> | null = null;
+  for (const memberId of memberIds) {
+    if (Object.hasOwn(existing, memberId)) {
+      nextRoomPercents ??= { ...existing };
+      delete nextRoomPercents[memberId];
+    }
+  }
+  if (nextRoomPercents === null) return;
+  if (Object.keys(nextRoomPercents).length === 0) {
+    const { [roomId]: _removed, ...rest } = draft.memberContextPercentsByRoom;
+    draft.memberContextPercentsByRoom = rest;
+  } else {
+    draft.memberContextPercentsByRoom = {
+      ...draft.memberContextPercentsByRoom,
+      [roomId]: nextRoomPercents,
+    };
+  }
+}
+
 export interface GroupScrollState {
   readonly scrollTop: number;
   readonly followingTail: boolean;
@@ -291,6 +343,7 @@ export class GroupStore {
     loadingOlderRoomId: null,
     roomError: null,
     stopErrorByRoom: {},
+    memberContextPercentsByRoom: {},
     pendingLeaderByRoom: {},
     leaderErrorByRoom: {},
     returnToGroupRoomId: null,
@@ -558,8 +611,9 @@ export class GroupStore {
     });
     const op = groupsApi
       .get({ roomId, limit: MESSAGE_PAGE_LIMIT })
-      .then(({ room, messages, hasMore }) => {
-        if ((this.roomEpoch.get(roomId) ?? 0) !== reqRoomEpoch) {
+      .then(({ room, messages, hasMore, memberContextPercents }) => {
+        const epochMatches = (this.roomEpoch.get(roomId) ?? 0) === reqRoomEpoch;
+        if (!epochMatches) {
           this.roomStale.add(roomId);
         }
         if (room !== null) this.upsertRoom(room);
@@ -567,6 +621,9 @@ export class GroupStore {
         this.touchMessageRoom(roomId);
         const allowTailTrim = this.canTrimRoomTail(roomId);
         this.store.update((draft) => {
+          if (epochMatches) {
+            applyRoomContextPercents(draft, roomId, memberContextPercents);
+          }
           const prev = draft.messagesByRoom[roomId];
           const prevHasMore = draft.hasMoreByRoom[roomId];
           const prevFirstSeq = prev !== undefined && prev.length > 0 ? prev[0]!.seq : undefined;
@@ -654,7 +711,7 @@ export class GroupStore {
       draft.loadingOlderRoomId = roomId;
     });
     try {
-      const { room, messages, hasMore } = await groupsApi.get({
+      const { room, messages, hasMore, memberContextPercents } = await groupsApi.get({
         roomId,
         limit: MESSAGE_PAGE_LIMIT,
         beforeSeq: earliestSeq,
@@ -663,6 +720,9 @@ export class GroupStore {
       if (room !== null) this.upsertRoom(room);
       this.touchMessageRoom(roomId);
       this.store.update((draft) => {
+        if (memberContextPercents !== undefined) {
+          applyRoomContextPercents(draft, roomId, memberContextPercents);
+        }
         draft.messagesByRoom = {
           ...draft.messagesByRoom,
           [roomId]: mergeMessages(draft.messagesByRoom[roomId], messages),
@@ -871,6 +931,9 @@ export class GroupStore {
   async rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     const result = await groupsApi.rebindMember(params);
     this.upsertRoom(result.room);
+    this.store.update((draft) => {
+      clearMemberContextPercent(draft, params.roomId, new Set([params.memberId]));
+    });
     return result;
   }
 
@@ -948,6 +1011,20 @@ export class GroupStore {
         reboundRoomIds.has(draft.returnToGroupRoomId)
       ) {
         draft.returnToGroupThreadId = targetThreadId;
+      }
+      for (const roomId of reboundRoomIds) {
+        const reboundIds = new Set<string>(
+          reboundGroups.filter((entry) => entry.roomId === roomId).map((entry) => entry.memberId),
+        );
+        const existingRoom = draft.rooms.find((room) => room.roomId === roomId);
+        if (existingRoom !== undefined) {
+          for (const member of existingRoom.members) {
+            if (member.status !== "removed" && member.threadId === sourceThreadId) {
+              reboundIds.add(member.memberId);
+            }
+          }
+        }
+        clearMemberContextPercent(draft, roomId, reboundIds);
       }
       draft.rooms = draft.rooms.map((room) => {
         if (!reboundRoomIds.has(room.roomId)) return room;
@@ -1572,9 +1649,11 @@ export class GroupStore {
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;
       const { [roomId]: _removedMore, ...restMore } = draft.hasMoreByRoom;
       const { [roomId]: _removedStopError, ...restStopError } = draft.stopErrorByRoom;
+      const { [roomId]: _removedPercents, ...restPercents } = draft.memberContextPercentsByRoom;
       draft.messagesByRoom = restMsgs;
       draft.hasMoreByRoom = restMore;
       draft.stopErrorByRoom = restStopError;
+      draft.memberContextPercentsByRoom = restPercents;
     });
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);

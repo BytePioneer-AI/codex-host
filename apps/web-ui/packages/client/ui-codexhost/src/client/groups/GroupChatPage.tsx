@@ -884,6 +884,7 @@ export function GroupChatPage({
             sessionList={sessionList}
             sessionStatuses={sessionStatuses}
             groupStore={groupStore}
+            memberContextPercents={state.memberContextPercentsByRoom[room.roomId]}
             harnessLabelOf={harnessLabelOf}
             onOpenAddMember={handleOpenAddMember}
             loadModelCatalog={loadModelCatalog}

@@ -51,7 +51,11 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
-import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import {
+  DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+  packGroupContextWithImages,
+  type GroupMemberActivity,
+} from "./group-context-packer.js";
 import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
@@ -96,6 +100,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
+  memberContextPercent?: (threadId: string) => number | undefined;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -798,12 +803,23 @@ export class GroupRoomHost {
     return this.#lock(roomId, async () => {
       const room = await this.options.store.getGroupRoom(roomId);
       if (!room) return { room: null, messages: [], hasMore: false };
+      const memberContextPercents: Record<string, number> = {};
+      if (this.options.memberContextPercent) {
+        for (const member of room.members) {
+          if (member.status === "removed") continue;
+          const pct = this.options.memberContextPercent(member.threadId);
+          if (typeof pct === "number" && Number.isFinite(pct)) {
+            memberContextPercents[member.memberId] = Math.max(0, Math.min(100, Math.round(pct)));
+          }
+        }
+      }
       return {
         room,
         ...(await this.options.store.readGroupMessages(roomId, {
           ...(beforeSeq === undefined ? {} : { beforeSeq }),
           limit,
         })),
+        ...(Object.keys(memberContextPercents).length > 0 ? { memberContextPercents } : {}),
       };
     });
   }
@@ -2060,16 +2076,41 @@ export class GroupRoomHost {
     const activities: GroupMemberActivity[] = [];
     for (const member of room.members) {
       if (member.status === "removed") continue;
+      const contextPercent = this.options.memberContextPercent?.(member.threadId);
       if (this.options.isBlocked?.(member.threadId)) {
-        activities.push({ memberId: member.memberId, state: "blocked" });
+        activities.push({
+          memberId: member.memberId,
+          state: "blocked",
+          ...(contextPercent !== undefined ? { contextPercent } : {}),
+        });
         continue;
       }
       if (this.#flights.has(member.threadId) || this.options.activeTurn(member.threadId)) {
-        activities.push({ memberId: member.memberId, state: "working" });
+        activities.push({
+          memberId: member.memberId,
+          state: "working",
+          ...(contextPercent !== undefined ? { contextPercent } : {}),
+        });
         continue;
       }
       if (this.#pending.get(member.threadId)?.has(roomMemberKey(room.roomId, member.memberId))) {
-        activities.push({ memberId: member.memberId, state: "queued" });
+        activities.push({
+          memberId: member.memberId,
+          state: "queued",
+          ...(contextPercent !== undefined ? { contextPercent } : {}),
+        });
+        continue;
+      }
+      if (
+        member.status === "active" &&
+        contextPercent !== undefined &&
+        contextPercent >= DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT
+      ) {
+        activities.push({
+          memberId: member.memberId,
+          state: "idle",
+          contextPercent,
+        });
       }
     }
     return activities;
@@ -2316,6 +2357,7 @@ export class GroupRoomHost {
           (compacted ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
+        const selfContextPercent = this.options.memberContextPercent?.(threadId);
         const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
           ...(memoryContent !== undefined
             ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
@@ -2323,6 +2365,7 @@ export class GroupRoomHost {
           includeMemory,
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
+          ...(selfContextPercent !== undefined ? { selfContextPercent } : {}),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;

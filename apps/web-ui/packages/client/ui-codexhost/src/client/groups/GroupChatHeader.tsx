@@ -1257,23 +1257,31 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           const pendingRemote = isUnindexedRemoteThread(member);
           const isLeader = effectiveLeaderMemberId === member.memberId;
           const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
+          const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
+          const subsessionRunningCount = memberSubActivity?.runningCount ?? 0;
           const subsessionActiveCount = memberSubActivity?.activeCount ?? 0;
-          const subsessionTone =
-            (memberSubActivity?.needsYouCount ?? 0) > 0 ? "warning" : "running";
+          const subsessionTone = subsessionNeedsYouCount > 0 ? "warning" : "running";
           const subsessionTooltipSuffix =
             subsessionActiveCount > 0
-              ? ` · ${t(
-                  subsessionTone === "warning"
-                    ? "subsessions.memberNeedsYouTooltip"
-                    : "subsessions.memberRunningTooltip",
-                  {
-                    count: String(
-                      subsessionTone === "warning"
-                        ? memberSubActivity!.needsYouCount
-                        : subsessionActiveCount,
-                    ),
-                  },
-                )}`
+              ? ` · ${
+                  subsessionNeedsYouCount > 0 && subsessionRunningCount > 0
+                    ? t("subsessions.memberMixedTooltip", {
+                        needsYou: String(subsessionNeedsYouCount),
+                        running: String(subsessionRunningCount),
+                      })
+                    : t(
+                        subsessionNeedsYouCount > 0
+                          ? "subsessions.memberNeedsYouTooltip"
+                          : "subsessions.memberRunningTooltip",
+                        {
+                          count: String(
+                            subsessionNeedsYouCount > 0
+                              ? subsessionNeedsYouCount
+                              : subsessionRunningCount,
+                          ),
+                        },
+                      )
+                }`
               : "";
 
           return (

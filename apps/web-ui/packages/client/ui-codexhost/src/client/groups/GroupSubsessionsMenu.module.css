@@ -339,9 +339,15 @@
     min-height: 44px;
   }
 
+  .activePill {
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .idleBtn {
-    min-width: 34px;
-    min-height: 34px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

@@ -26,17 +26,26 @@ export function selectVisibleSubsessions(
   showAll: boolean,
 ): readonly GroupDelegatedThreadItem[] {
   if (showAll) return items;
-  const visible: GroupDelegatedThreadItem[] = [];
-  let historyShown = 0;
-  for (const item of items) {
-    if (item.status === "needsYou" || item.status === "running") {
-      visible.push(item);
-    } else if (historyShown < DEFAULT_HISTORY_SUBSESSIONS_LIMIT) {
-      visible.push(item);
-      historyShown += 1;
+  const inactiveIndices: number[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    if (item.status !== "needsYou" && item.status !== "running") {
+      inactiveIndices.push(index);
     }
   }
-  return visible;
+  if (inactiveIndices.length <= DEFAULT_HISTORY_SUBSESSIONS_LIMIT) {
+    return items;
+  }
+  inactiveIndices.sort((left, right) => {
+    const updatedDiff = items[right]!.updatedAt - items[left]!.updatedAt;
+    if (updatedDiff !== 0) return updatedDiff;
+    return left - right;
+  });
+  const keptInactive = new Set(inactiveIndices.slice(0, DEFAULT_HISTORY_SUBSESSIONS_LIMIT));
+  return items.filter(
+    (item, index) =>
+      item.status === "needsYou" || item.status === "running" || keptInactive.has(index),
+  );
 }
 
 export interface GroupSubsessionsMenuProps {
@@ -197,7 +206,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
           <span className={css.popoverTitle}>{t("subsessions.title")}</span>
           <span className={css.popoverMeta}>{summary.totalCount}</span>
         </div>
-        <div className={css.list} role="list" data-group-subsessions-list="">
+        <div className={css.list} role="presentation" data-group-subsessions-list="">
           {visibleItems.map((item) => {
             const statusText = t(`subsessions.status.${item.status}`);
             const delegatedByLabel = t("subsessions.delegatedBy", { name: item.displayName });
@@ -205,7 +214,7 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
               <button
                 key={item.threadId}
                 type="button"
-                role="listitem"
+                role="menuitem"
                 className={css.item}
                 data-group-subsession-item={item.threadId}
                 data-subsession-status={item.status}
@@ -242,9 +251,10 @@ export const GroupSubsessionsMenu = memo(function GroupSubsessionsMenu({
             );
           })}
           {hasHiddenHistory && (
-            <div className={css.showAllWrap}>
+            <div className={css.showAllWrap} role="presentation">
               <button
                 type="button"
+                role="menuitem"
                 className={css.showAllBtn}
                 data-group-subsessions-show-all=""
                 onClick={() => setShowAll(true)}

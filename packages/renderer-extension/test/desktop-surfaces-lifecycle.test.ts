@@ -505,6 +505,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
               name: "Third",
               cwd: "/repo/b",
               updatedAt: 3,
+              parentThreadId: "t-1",
               status: { type: "active", activeFlags: ["waitingOnApproval"] },
             },
           ],
@@ -572,6 +573,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(threads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
     expect(threads.map((t) => t.cwd)).toEqual(["/repo/a", "/repo/a", "/repo/b"]);
     expect(threads[1]?.parentThreadId).toBe("t-1");
+    expect(threads[2]?.parentThreadId).toBeUndefined();
     expect(threads[2]?.pendingInteractionKind).toBe("approval");
     expect(send2).toHaveBeenCalledTimes(3);
     expect(send2).toHaveBeenCalledWith("codexhost/thread/tree/read", {});

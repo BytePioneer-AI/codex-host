@@ -416,7 +416,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
-  /** Send a strictly allowlisted Group Chat, Role, thread/list, or model/list JSON-RPC request. */
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, or model/list JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -1246,6 +1246,7 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  "codexhost/thread/tree/read",
   "thread/list",
   "model/list",
 ]);

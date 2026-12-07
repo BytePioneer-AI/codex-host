@@ -622,15 +622,10 @@ export function installDesktopSurfacesLifecycle(
               ? ("question" as const)
               : undefined;
           const failed = status?.type === "systemError";
-          const parentFromTree =
+          const parentThreadId =
             Object.hasOwn(treeParents, id) && typeof treeParents[id] === "string" && treeParents[id]
               ? treeParents[id]
               : undefined;
-          const parentFromRow =
-            typeof row.parentThreadId === "string" && row.parentThreadId.length > 0
-              ? row.parentThreadId
-              : undefined;
-          const parentThreadId = parentFromTree ?? parentFromRow;
           result.push({
             id,
             title,

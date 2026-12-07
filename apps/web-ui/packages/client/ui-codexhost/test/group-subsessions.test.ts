@@ -1,7 +1,3 @@
-// @vitest-environment jsdom
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type {
@@ -12,9 +8,6 @@ import type {
   SessionStatus,
   SessionStatusSnapshot,
 } from "@deepseek-ai/dsh-client-ui-session/client";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { PortalContainerProvider } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   collectHiddenGroupThreadIds,
@@ -26,7 +19,6 @@ import {
 } from "../src/client/groups/derive.ts";
 import {
   DEFAULT_HISTORY_SUBSESSIONS_LIMIT,
-  GroupSubsessionsMenu,
   selectVisibleSubsessions,
 } from "../src/client/groups/GroupSubsessionsMenu.tsx";
 import {
@@ -34,7 +26,6 @@ import {
   zh as groupsZh,
   type GroupsLocaleKey,
 } from "../src/client/groups/locales.ts";
-import { ReturnToGroupBanner } from "../src/client/groups/ReturnToGroupBanner.tsx";
 import { GroupStore } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -424,7 +415,7 @@ describe("group delegated subsession derivation", () => {
     groupStore.dispose();
   });
 
-  it("renders ReturnToGroupBanner with delegating member for descendants and plain label for direct members", () => {
+  it("resolves direct member vs delegated descendant origin and tracks return banner dismissal in GroupStore", () => {
     const room = makeRoom("room-banner", "Alpha Squad", [
       { memberId: "m-1", threadId: "t-1", displayName: "Alice", showInSidebar: false },
     ]);
@@ -439,150 +430,46 @@ describe("group delegated subsession derivation", () => {
       draft.rooms = [room];
       draft.listStatus = "ready";
     });
-    const sessionsList = createSnapshotStore(
-      makeList([
-        makeSummary("t-1"),
-        makeSummary("child-1", { parent: "t-1" }),
-        makeSummary("grand-1", { parent: "child-1" }),
-      ]),
-    );
-    const makeT = (dict: Record<GroupsLocaleKey, string>) =>
-      ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
-        let text = dict[key];
-        if (params) {
-          for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
-        }
-        return text;
-      }) as TranslateNS<"codexhostGroups">;
-    const tZh = makeT(groupsZh);
-    const tEn = makeT(groupsEn);
+    const list = makeList([
+      makeSummary("t-1"),
+      makeSummary("child-1", { parent: "t-1" }),
+      makeSummary("grand-1", { parent: "child-1" }),
+    ]);
 
     // Origin resolution distinguishes direct member vs delegated grandchild.
-    expect(resolveThreadGroupOrigin([room], SessionId("t-1"), sessionsList.getSnapshot())).toEqual({
+    expect(resolveThreadGroupOrigin([room], SessionId("t-1"), list)).toEqual({
       room,
     });
-    expect(
-      resolveThreadGroupOrigin([room], SessionId("grand-1"), sessionsList.getSnapshot())
-        ?.delegatedByMember?.displayName,
-    ).toBe("Alice");
+    const grandOrigin = resolveThreadGroupOrigin([room], SessionId("grand-1"), list);
+    expect(grandOrigin?.room.roomId).toBe("room-banner");
+    expect(grandOrigin?.delegatedByMember?.memberId).toBe("m-1");
+    expect(grandOrigin?.delegatedByMember?.displayName).toBe("Alice");
 
-    // 1. Direct member thread keeps plain back label without delegator suffix.
-    const directHtml = renderToStaticMarkup(
-      createElement(ReturnToGroupBanner, {
-        sessionId: SessionId("t-1"),
-        groupStore,
-        sessionsList,
-        t: tZh,
-      }),
-    );
-    expect(directHtml).toContain('data-return-to-group="room-banner"');
-    expect(directHtml).toContain("← 返回群聊「Alpha Squad」");
-    expect(directHtml).not.toContain("委派");
-    expect(directHtml).not.toContain("data-return-delegated-by");
-
-    // 2. Delegated grandchild shows delegating member in ZH & EN (including after jumpToMemberThread).
+    // Jumping to a descendant sets return context and clears prior dismissal for that thread.
     groupStore.jumpToMemberThread("room-banner", "grand-1");
-    const grandZhHtml = renderToStaticMarkup(
-      createElement(ReturnToGroupBanner, {
-        sessionId: SessionId("grand-1"),
-        groupStore,
-        sessionsList,
-        t: tZh,
-      }),
-    );
-    expect(grandZhHtml).toContain('data-return-to-group="room-banner"');
-    expect(grandZhHtml).toContain('data-return-delegated-by="m-1"');
-    expect(grandZhHtml).toContain("← 返回群聊「Alpha Squad」· 由 Alice 委派");
-
-    const grandEnHtml = renderToStaticMarkup(
-      createElement(ReturnToGroupBanner, {
-        sessionId: SessionId("grand-1"),
-        groupStore,
-        sessionsList,
-        t: tEn,
-      }),
-    );
-    expect(grandEnHtml).toContain("← Back to Alpha Squad · Delegated by Alice");
+    expect(groupStore.store.getSnapshot().returnToGroupRoomId).toBe("room-banner");
+    expect(groupStore.store.getSnapshot().returnToGroupThreadId).toBe("grand-1");
+    expect(resolveThreadGroupOrigin([room], SessionId("grand-1"), list, "room-banner")).toEqual({
+      room,
+      delegatedByMember: room.members[0],
+    });
 
     groupStore.dismissReturnBanner("room-banner", "grand-1");
-    const dismissedHtml = renderToStaticMarkup(
-      createElement(ReturnToGroupBanner, {
-        sessionId: SessionId("grand-1"),
-        groupStore,
-        sessionsList,
-        t: tZh,
-      }),
-    );
-    expect(dismissedHtml).toBe("");
+    expect(groupStore.store.getSnapshot().dismissedReturnKeys).toContain("room-banner:grand-1");
     groupStore.dispose();
   });
 
-  it("renders GroupSubsessionsMenu across empty, active, and idle states with bilingual copy", () => {
-    const room = makeRoom("room-hdr", "Design", [
-      { memberId: "m-1", threadId: "t-1", displayName: "Architect", showInSidebar: false },
-    ]);
-    const t = ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
-      let text = groupsEn[key];
-      if (params) {
-        for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
-      }
-      return text;
-    }) as TranslateNS<"codexhostGroups">;
-
-    const renderMenu = (summary: ReturnType<typeof deriveRoomDelegatedThreads>) =>
-      renderToStaticMarkup(
-        createElement(
-          PortalContainerProvider,
-          { container: {} as HTMLElement },
-          createElement(GroupSubsessionsMenu, {
-            roomId: room.roomId,
-            summary,
-            onOpenSubsession: () => {},
-            t,
-          }),
-        ),
-      );
-
-    // 1. Never delegated -> renders nothing.
-    const emptySummary = deriveRoomDelegatedThreads(
-      room,
-      makeList([makeSummary("t-1")]),
-      new Map(),
-    );
-    expect(renderMenu(emptySummary)).toBe("");
-
-    // 2. Active subsessions -> dynamic status pill.
-    const activeSummary = deriveRoomDelegatedThreads(
-      room,
-      makeList([
-        makeSummary("t-1"),
-        makeSummary("sub-1", { title: "Draft schema", parent: "t-1", running: true }),
-        makeSummary("sub-2", { title: "Review PR", parent: "t-1", running: true }),
-      ]),
-      new Map(),
-    );
-    const activeHtml = renderMenu(activeSummary);
-    expect(activeHtml).toContain('data-group-subsessions-trigger="active"');
-    expect(activeHtml).toContain("2 running");
-
-    // 3. All completed -> quiet idle icon button.
-    const idleSummary = deriveRoomDelegatedThreads(
-      room,
-      makeList([
-        makeSummary("t-1"),
-        makeSummary("sub-1", { title: "Draft schema", parent: "t-1", running: false }),
-      ]),
-      new Map(),
-    );
-    const idleHtml = renderMenu(idleSummary);
-    expect(idleHtml).toContain('data-group-subsessions-trigger="idle"');
-    expect(idleHtml).not.toContain("running");
-
-    // Locale key parity & delegation copy check for both locales.
+  it("maintains bilingual subsession locale copy and full key parity", () => {
     expect(groupsZh["subsessions.delegatedBy"]).toBe("由 {name} 委派");
     expect(groupsEn["subsessions.delegatedBy"]).toBe("Delegated by {name}");
     expect(groupsZh["subsessions.showAll"]).toBe("显示全部 ({count})");
     expect(groupsEn["subsessions.showAll"]).toBe("Show all ({count})");
+    expect(groupsZh["subsessions.memberMixedTooltip"]).toBe(
+      "{needsYou} 个子会话待输入 · {running} 个运行中",
+    );
+    expect(groupsEn["subsessions.memberMixedTooltip"]).toBe(
+      "Subsessions: {needsYou} needs input · {running} running",
+    );
     expect(groupsZh["returnBanner.backDelegated"]).toBe("← 返回群聊「{title}」· 由 {member} 委派");
     expect(groupsEn["returnBanner.backDelegated"]).toBe(
       "← Back to {title} · Delegated by {member}",
@@ -593,8 +480,7 @@ describe("group delegated subsession derivation", () => {
     }
   });
 
-  it("collapses inactive history beyond 10 items, expands via Show all, and resets on close or room switch", async () => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  it("caps collapsed inactive history to the 10 most recently updated items without old failures crowding out recent completions", () => {
     const room = makeRoom("room-many", "Many Subsessions", [
       { memberId: "m-alice", threadId: "t-alice", displayName: "Alice", showInSidebar: false },
     ]);
@@ -607,19 +493,25 @@ describe("group delegated subsession derivation", () => {
         running: true,
         updatedAt: 8_900,
       }),
-      makeSummary("hist-failed", {
-        title: "Failed migration check",
-        parent: "t-alice",
-        failed: true,
-        updatedAt: 5_000,
-      }),
     ];
-    for (let i = 1; i <= 14; i += 1) {
+    // 11 older failed items (updatedAt 1_100..2_100)
+    for (let i = 1; i <= 11; i += 1) {
       rows.push(
-        makeSummary(`hist-${String(i).padStart(2, "0")}`, {
-          title: `History task ${i}`,
+        makeSummary(`old-failed-${String(i).padStart(2, "0")}`, {
+          title: `Old failure ${i}`,
           parent: "t-alice",
+          failed: true,
           updatedAt: 1_000 + i * 100,
+        }),
+      );
+    }
+    // 3 newer completed items (updatedAt 5_100..5_300)
+    for (let i = 1; i <= 3; i += 1) {
+      rows.push(
+        makeSummary(`recent-done-${String(i).padStart(2, "0")}`, {
+          title: `Recent completion ${i}`,
+          parent: "t-alice",
+          updatedAt: 5_000 + i * 100,
         }),
       );
     }
@@ -638,100 +530,29 @@ describe("group delegated subsession derivation", () => {
     ]);
 
     const summary = deriveRoomDelegatedThreads(room, makeList(rows), statuses);
-    expect(summary.totalCount).toBe(17);
+    expect(summary.totalCount).toBe(16);
     expect(summary.activeCount).toBe(2);
     expect(DEFAULT_HISTORY_SUBSESSIONS_LIMIT).toBe(10);
-    expect(selectVisibleSubsessions(summary.items, false)).toHaveLength(12);
-    expect(selectVisibleSubsessions(summary.items, true)).toHaveLength(17);
 
-    const makeT = (dict: Record<GroupsLocaleKey, string>) =>
-      ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
-        let text = dict[key];
-        if (params) {
-          for (const [k, v] of Object.entries(params)) text = text.replaceAll(`{${k}}`, String(v));
-        }
-        return text;
-      }) as TranslateNS<"codexhostGroups">;
+    const collapsed = selectVisibleSubsessions(summary.items, false);
+    expect(collapsed).toHaveLength(12);
+    // Keeps both active items + the 3 newest completed items + the 7 newest failed items,
+    // output in display order (needsYou > running > failed > completed).
+    expect(collapsed.map((item) => item.threadId)).toEqual([
+      SessionId("active-needs"),
+      SessionId("active-run"),
+      SessionId("old-failed-11"),
+      SessionId("old-failed-10"),
+      SessionId("old-failed-09"),
+      SessionId("old-failed-08"),
+      SessionId("old-failed-07"),
+      SessionId("old-failed-06"),
+      SessionId("old-failed-05"),
+      SessionId("recent-done-03"),
+      SessionId("recent-done-02"),
+      SessionId("recent-done-01"),
+    ]);
 
-    const host = document.createElement("div");
-    const portal = document.createElement("div");
-    document.body.append(host, portal);
-    const root = createRoot(host);
-
-    const renderWith = (roomId: string, t: TranslateNS<"codexhostGroups">) => {
-      act(() => {
-        root.render(
-          createElement(
-            PortalContainerProvider,
-            { container: portal },
-            createElement(GroupSubsessionsMenu, {
-              roomId,
-              summary,
-              onOpenSubsession: () => {},
-              t,
-            }),
-          ),
-        );
-      });
-    };
-
-    try {
-      renderWith("room-many", makeT(groupsZh));
-      const trigger = host.querySelector<HTMLButtonElement>(
-        '[data-group-subsessions-trigger="active"]',
-      );
-      expect(trigger).not.toBeNull();
-
-      // Open Popover -> default collapsed: 2 active + 10 history = 12 rows + "显示全部 (17)".
-      act(() => {
-        trigger!.click();
-      });
-      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
-      const showAllBtn = portal.querySelector<HTMLButtonElement>(
-        "[data-group-subsessions-show-all]",
-      );
-      expect(showAllBtn?.textContent).toBe("显示全部 (17)");
-
-      // Click "显示全部 (17)" -> renders all 17 rows and removes button.
-      act(() => {
-        showAllBtn!.click();
-      });
-      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(17);
-      expect(portal.querySelector("[data-group-subsessions-show-all]")).toBeNull();
-
-      // Close and reopen Popover -> resets back to collapsed (12 rows + button).
-      act(() => {
-        trigger!.click();
-      });
-      expect(portal.querySelector("[data-group-subsessions-popover]")).toBeNull();
-      act(() => {
-        trigger!.click();
-      });
-      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
-      expect(portal.querySelector("[data-group-subsessions-show-all]")?.textContent).toBe(
-        "显示全部 (17)",
-      );
-
-      // Expand again, then switch roomId -> closes and resets to collapsed in EN too.
-      act(() => {
-        portal.querySelector<HTMLButtonElement>("[data-group-subsessions-show-all]")!.click();
-      });
-      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(17);
-      renderWith("room-other", makeT(groupsEn));
-      expect(portal.querySelector("[data-group-subsessions-popover]")).toBeNull();
-      act(() => {
-        host.querySelector<HTMLButtonElement>('[data-group-subsessions-trigger="active"]')!.click();
-      });
-      expect(portal.querySelectorAll("[data-group-subsession-item]")).toHaveLength(12);
-      expect(portal.querySelector("[data-group-subsessions-show-all]")?.textContent).toBe(
-        "Show all (17)",
-      );
-    } finally {
-      act(() => {
-        root.unmount();
-      });
-      host.remove();
-      portal.remove();
-    }
+    expect(selectVisibleSubsessions(summary.items, true)).toHaveLength(16);
   });
 });

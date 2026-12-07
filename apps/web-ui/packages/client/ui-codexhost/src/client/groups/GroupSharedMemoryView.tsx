@@ -12,6 +12,8 @@ import clsx from "clsx";
 import {
   GROUP_MEMORY_BYTES_PER_KB,
   GROUP_MEMORY_MAX_BYTES,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_KB,
   groupUtf8ByteLength,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -33,6 +35,12 @@ import {
   type MarkdownLinkResolver,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { copyText } from "../api.ts";
+import {
+  getRoomMemoryMaxBytesCoordinator,
+  groupMemoryMaxBytesToKb,
+  parseGroupMemoryMaxKbInput,
+  type MemoryMaxBytesQueueObserver,
+} from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { groupMarkdownLabels } from "./locales.ts";
 import type { GroupStore } from "./store.ts";
@@ -169,6 +177,7 @@ export interface GroupSharedMemoryViewProps {
   readonly roomId: string;
   readonly roomMemoryVersion: number;
   readonly roomMemoryMaxBytes?: number | undefined;
+  readonly canConfigureMaxBytes?: boolean | undefined;
   readonly groupStore: GroupStore;
   readonly onNotify: (message: string) => void;
   readonly onJumpThread?: ((threadId: string) => void) | undefined;
@@ -185,6 +194,7 @@ export function GroupSharedMemoryView({
   roomId,
   roomMemoryVersion,
   roomMemoryMaxBytes = GROUP_MEMORY_MAX_BYTES,
+  canConfigureMaxBytes = false,
   groupStore,
   onNotify,
   onJumpThread,
@@ -206,6 +216,23 @@ export function GroupSharedMemoryView({
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [justSynced, setJustSynced] = useState(false);
 
+  const memoryCoordinator = getRoomMemoryMaxBytesCoordinator(groupStore);
+  const effectiveRoomMaxKb = groupMemoryMaxBytesToKb(roomMemoryMaxBytes);
+  const [pendingMemoryMaxBytes, setPendingMemoryMaxBytes] = useState<number | null>(() =>
+    memoryCoordinator.getPendingBytes(roomId),
+  );
+  const [editingLimit, setEditingLimit] = useState(false);
+  const [limitKbDraft, setLimitKbDraft] = useState(() =>
+    String(
+      groupMemoryMaxBytesToKb(memoryCoordinator.getPendingBytes(roomId) ?? roomMemoryMaxBytes),
+    ),
+  );
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const limitDirtyRef = useRef(false);
+  const effectiveRoomMaxKbRef = useRef(effectiveRoomMaxKb);
+  effectiveRoomMaxKbRef.current = effectiveRoomMaxKb;
+  const limitInputRef = useRef<HTMLInputElement>(null);
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestSeqRef = useRef(0);
   const syncPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -215,7 +242,88 @@ export function GroupSharedMemoryView({
   openRef.current = open;
   const translateRef = useRef(t);
   translateRef.current = t;
-  const ime = useImeGuard(`${roomId}:${String(open)}`);
+  const ime = useImeGuard(`${roomId}:${String(open)}:${String(editingLimit)}`);
+
+  useEffect(() => {
+    const observer: MemoryMaxBytesQueueObserver = {
+      onPendingChange: (nextBytes) => setPendingMemoryMaxBytes(nextBytes),
+      onRollback: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        limitDirtyRef.current = false;
+        setLimitKbDraft(String(effectiveRoomMaxKbRef.current));
+        setLimitError(msg);
+        if (!openRef.current) {
+          groupStore.showNotice(msg);
+        }
+      },
+    };
+    const activePending = memoryCoordinator.attach(roomId, observer);
+    setPendingMemoryMaxBytes(activePending);
+    limitDirtyRef.current = false;
+    setEditingLimit(false);
+    setLimitKbDraft(
+      String(
+        activePending !== null
+          ? groupMemoryMaxBytesToKb(activePending)
+          : effectiveRoomMaxKbRef.current,
+      ),
+    );
+    setLimitError(null);
+    return () => {
+      memoryCoordinator.detach(roomId, observer);
+    };
+  }, [groupStore, memoryCoordinator, roomId]);
+
+  useEffect(() => {
+    if (memoryCoordinator.getPendingBytes(roomId) !== null || limitDirtyRef.current) {
+      return;
+    }
+    setLimitKbDraft(String(effectiveRoomMaxKb));
+  }, [memoryCoordinator, roomId, roomMemoryMaxBytes, effectiveRoomMaxKb, pendingMemoryMaxBytes]);
+
+  const commitMemoryMaxKb = (explicit = false): void => {
+    if (!canConfigureMaxBytes) return;
+    const wasDirty = limitDirtyRef.current;
+    if (!wasDirty && !explicit) return;
+    const parsedKb = parseGroupMemoryMaxKbInput(limitKbDraft);
+    limitDirtyRef.current = false;
+    if (parsedKb === null) {
+      const fallbackBytes = memoryCoordinator.reassociatePending(roomId) ?? roomMemoryMaxBytes;
+      setLimitKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
+      setLimitError(null);
+      return;
+    }
+    setLimitKbDraft(String(parsedKb));
+    setLimitError(null);
+    const nextBytes = parsedKb * GROUP_MEMORY_BYTES_PER_KB;
+    const targetRoomId = roomId;
+    memoryCoordinator.submit(
+      targetRoomId,
+      nextBytes,
+      roomMemoryMaxBytes,
+      async (bytes) => {
+        await groupStore.updateRoom({ roomId: targetRoomId, memoryMaxBytes: bytes });
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        groupStore.showNotice(msg);
+      },
+    );
+  };
+
+  const startEditLimit = (): void => {
+    if (!canConfigureMaxBytes) return;
+    const currentBytes = pendingMemoryMaxBytes ?? roomMemoryMaxBytes;
+    setLimitKbDraft(String(groupMemoryMaxBytesToKb(currentBytes)));
+    setLimitError(null);
+    setEditingLimit(true);
+    requestAnimationFrame(() => {
+      limitInputRef.current?.focus();
+      limitInputRef.current?.select();
+    });
+  };
+
+  const effectiveMaxBytes = pendingMemoryMaxBytes ?? roomMemoryMaxBytes;
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
   const isMac = useMemo(() => isMacLikePlatform(), []);
@@ -326,7 +434,7 @@ export function GroupSharedMemoryView({
       options?: { readonly returnToPreview?: boolean },
     ): Promise<void> => {
       if (saving || loading) return;
-      if (groupUtf8ByteLength(nextContent) > roomMemoryMaxBytes) return;
+      if (groupUtf8ByteLength(nextContent) > effectiveMaxBytes) return;
       const targetRoomId = roomId;
       const reqId = ++requestSeqRef.current;
       setSaving(true);
@@ -363,7 +471,7 @@ export function GroupSharedMemoryView({
         }
       }
     },
-    [saving, loading, roomMemoryMaxBytes, roomId, groupStore, version, isCurrentRequest, onNotify],
+    [saving, loading, effectiveMaxBytes, roomId, groupStore, version, isCurrentRequest, onNotify],
   );
 
   const switchToEditAndFocus = useCallback((): void => {
@@ -423,16 +531,16 @@ export function GroupSharedMemoryView({
   }, [groupStore, onJumpThread, roomId]);
 
   const memoryBytes = groupUtf8ByteLength(draft);
-  const memoryRatio = roomMemoryMaxBytes > 0 ? memoryBytes / roomMemoryMaxBytes : 0;
-  const memoryOverLimit = memoryBytes > roomMemoryMaxBytes;
+  const memoryRatio = effectiveMaxBytes > 0 ? memoryBytes / effectiveMaxBytes : 0;
+  const memoryOverLimit = memoryBytes > effectiveMaxBytes;
   const memoryNearLimit = !memoryOverLimit && memoryRatio >= NEAR_LIMIT_RATIO;
   const memoryOutOfDate =
     open && !loading && roomMemoryVersion > version && (mode === "edit" || memoryDirty);
   const canSave = !loading && !saving && !memoryOverLimit && memoryDirty;
   const canClear = !loading && !saving && (savedContent.length > 0 || draft.length > 0);
   const capacityPercent = Math.min(100, Math.max(0, memoryRatio * 100));
-  const formattedLimit = formatMemoryLimit(roomMemoryMaxBytes);
-  const formattedUsed = formatMemoryUsage(memoryBytes, roomMemoryMaxBytes);
+  const formattedLimit = formatMemoryLimit(effectiveMaxBytes);
+  const formattedUsed = formatMemoryUsage(memoryBytes, effectiveMaxBytes);
   const showFooter = mode === "edit" || memoryDirty;
   const isWide = wide || surface === "modal";
 
@@ -481,19 +589,104 @@ export function GroupSharedMemoryView({
           >
             {t("memory.version", { version: String(version) })}
           </span>
-          <span
-            className={clsx(
-              css.bytesStat,
-              memoryNearLimit && css.bytesStatNearLimit,
-              memoryOverLimit && css.bytesStatOver,
-            )}
-            title={`${memoryBytes} / ${roomMemoryMaxBytes} B`}
-          >
-            {t("memory.bytes", {
-              used: formattedUsed,
-              max: formattedLimit,
-            })}
-          </span>
+          {canConfigureMaxBytes ? (
+            <div className={css.limitControl} title={`${memoryBytes} / ${effectiveMaxBytes} B`}>
+              <span
+                className={clsx(
+                  css.bytesStat,
+                  memoryNearLimit && css.bytesStatNearLimit,
+                  memoryOverLimit && css.bytesStatOver,
+                )}
+              >
+                {formattedUsed} /
+              </span>
+              {editingLimit ? (
+                <span className={css.limitEditor}>
+                  <input
+                    ref={limitInputRef}
+                    type="number"
+                    min={GROUP_MEMORY_MIN_KB}
+                    max={GROUP_MEMORY_MAX_KB}
+                    step={1}
+                    aria-label={t("memory.limitAria")}
+                    data-group-memory-limit-input=""
+                    className={css.limitInput}
+                    value={limitKbDraft}
+                    onChange={(e) => {
+                      limitDirtyRef.current = true;
+                      memoryCoordinator.markEdited(roomId);
+                      setLimitKbDraft(e.target.value);
+                      setLimitError(null);
+                    }}
+                    onCompositionStart={ime.onCompositionStart}
+                    onCompositionEnd={ime.onCompositionEnd}
+                    onBlur={() => {
+                      ime.onBlur();
+                      commitMemoryMaxKb(false);
+                      setEditingLimit(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !ime.isComposing(e)) {
+                        e.preventDefault();
+                        commitMemoryMaxKb(true);
+                        setEditingLimit(false);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        limitDirtyRef.current = false;
+                        const fallbackBytes =
+                          memoryCoordinator.reassociatePending(roomId) ?? roomMemoryMaxBytes;
+                        setLimitKbDraft(String(groupMemoryMaxBytesToKb(fallbackBytes)));
+                        setLimitError(null);
+                        setEditingLimit(false);
+                      }
+                    }}
+                  />
+                  <span className={css.limitUnit}>{t("memory.limitUnit")}</span>
+                </span>
+              ) : (
+                <Tooltip
+                  label={t("memory.editLimit", {
+                    min: String(GROUP_MEMORY_MIN_KB),
+                    max: String(GROUP_MEMORY_MAX_KB),
+                  })}
+                  side="bottom"
+                >
+                  <button
+                    type="button"
+                    className={clsx(
+                      css.limitTrigger,
+                      memoryNearLimit && css.bytesStatNearLimit,
+                      memoryOverLimit && css.bytesStatOver,
+                    )}
+                    aria-label={t("memory.editLimit", {
+                      min: String(GROUP_MEMORY_MIN_KB),
+                      max: String(GROUP_MEMORY_MAX_KB),
+                    })}
+                    data-group-memory-limit-btn=""
+                    onClick={startEditLimit}
+                  >
+                    <span>{formattedLimit}</span>
+                    <IconEditOutlineRegular size={11} className={css.limitEditIcon} />
+                  </button>
+                </Tooltip>
+              )}
+            </div>
+          ) : (
+            <span
+              className={clsx(
+                css.bytesStat,
+                memoryNearLimit && css.bytesStatNearLimit,
+                memoryOverLimit && css.bytesStatOver,
+              )}
+              title={`${memoryBytes} / ${effectiveMaxBytes} B`}
+            >
+              {t("memory.bytes", {
+                used: formattedUsed,
+                max: formattedLimit,
+              })}
+            </span>
+          )}
           {memoryDirty && (
             <span className={css.dirtyIndicator}>
               <span className={css.dirtyDot} aria-hidden="true" />
@@ -614,7 +807,11 @@ export function GroupSharedMemoryView({
         />
       </div>
 
-      {(memoryOutOfDate || confirmingClear || memoryOverLimit || error !== null) && (
+      {(memoryOutOfDate ||
+        confirmingClear ||
+        memoryOverLimit ||
+        limitError !== null ||
+        error !== null) && (
         <div className={css.banners}>
           {memoryOutOfDate && (
             <div className={css.outOfDateBanner} role="status" data-group-memory-out-of-date="">
@@ -662,6 +859,13 @@ export function GroupSharedMemoryView({
             <div className={css.alertBanner} role="alert">
               <IconWarningOutlineRegular size={14} className={css.alertIcon} />
               <span>{t("memory.overLimit", { max: formattedLimit })}</span>
+            </div>
+          )}
+
+          {limitError !== null && (
+            <div className={css.alertBanner} role="alert">
+              <IconWarningOutlineRegular size={14} className={css.alertIcon} />
+              <span>{limitError}</span>
             </div>
           )}
 

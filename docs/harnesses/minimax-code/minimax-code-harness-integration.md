@@ -26,6 +26,8 @@ Composer 的目录来自 MiniMax Code 为当前原生 Session 发送的 ACP `ava
 
 Model、Thinking 和权限模式来自原生广告与设置回执。权限模式仅作用于当前子进程。连接页与 Session 均使用原生 ACP 广告的选项。插件兼容旧版 `m:…` 和 `0.8.3+` 的 `<providerId>/<modelId>[#<variant>]`，Model ID 可含斜线。插件核对选项附带的 `_meta["minimax-code/model"]`。切到强制思考 Model 时使用其单项，切到同时广告 `#none-thinking` 和 `#thinking` 的 Model 时先选空变体；已选中的 Model 保留当前变体。原生拒绝空变体并返回 `Invalid model reasoning` 时，插件仅在有唯一的已广告非空变体时尝试该变体。
 
+Codexhost 发起委派时使用 `unattended-full-access`。插件在新建 Session 后强制选择 `bypassPermissions` 并核对原生 `configOptions` 回执与 `effectivePermissionModeId`：调用方显式指定其他模式时返回 `invalidRequest`，原生未广告或未确认全放行时返回 `unsupported`。MiniMax Code `0.7.1` 的实机 ACP 验证中，新会话默认即为 `bypassPermissions`，全放行下执行 shell 命令不产生审批请求。
+
 从 `0.7.8` 起，普通 Prompt 中形如 `Model replacement: requested …, served by ….` 的无 ID 文本会作为实时提示显示。提示不参与 journal 身份关联，其他普通无 ID 文本仍会触发协议错误。
 
 插件支持文本与思考、ACP 工具输出、命令结果、ACP diff 和标准 `session/request_permission`。隔离实机验证了原生 `ask` 规则触发的 shell 审批及 Allow once 响应。快照从 journal 读取原生 shell 的输出和退出码，并保留有可验证统一 diff 的原生 `edit` patch。其他实时 ACP diff 不一定有对应的历史 patch。
@@ -44,4 +46,4 @@ Model、Thinking 和权限模式来自原生广告与设置回执。权限模式
 
 从委派卡片打开子会话可只读查看其 `messages.jsonl` 中的用户与助手文本、推理、工具调用及结果和上下文压缩标记。插件使用父 Session 记录的规范数据根（包括会话级覆盖），核对工作目录和直属关系。SQLite 主库与子会话查询使用同一规则：没有 WAL（预写日志）等附属文件时才用不可变只读模式；存在附属文件时用普通只读模式读取尚未合并到主文件的记录。若活动数据库中还查不到子会话目录，仅在当前 ACP Session 已验证直属关联并报告创建时间时，才按该时间核实目录和 manifest。原生通知触发合并后的 transcript 刷新，不轮询存储。此入口不会启动子会话或写入原生存储，不支持发送消息、恢复或停止子会话。
 
-当前未提供无人值守执行、Fork、回滚、会话导入或自主 Turn。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。
+当前未提供 Fork、回滚、会话导入或自主 Turn。MiniMax Code `0.7.1` 的 ACP Fork 只能复制当前 Session，并校验工作目录，接口没有指定历史 Turn 的检查点。接收委派所需的普通 Prompt、审批和提问回落已经验证，多成员端到端委派尚未验证。

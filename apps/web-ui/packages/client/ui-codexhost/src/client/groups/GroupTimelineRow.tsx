@@ -19,7 +19,9 @@ import { Tooltip, type MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primiti
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import {
   formatAttachmentBytes,
+  groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
+  isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
@@ -82,6 +84,7 @@ export interface GroupTimelineRowProps {
   readonly replyToExcerpt: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
+  readonly remoteAttachments?: boolean | undefined;
   readonly remoteFilePreview: boolean;
   readonly remoteProxySessionId: string | undefined;
   readonly canOpenFiles: boolean;
@@ -121,6 +124,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   replyToExcerpt,
   defaultCwd,
   isRemoteRoom,
+  remoteAttachments = false,
   remoteFilePreview,
   remoteProxySessionId,
   canOpenFiles,
@@ -188,57 +192,92 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       (item): item is GroupAttachment => item.kind === "file",
     );
     const hasText = msg.content.trim().length > 0;
+    const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
+      isGroupAttachmentsEnabled() &&
+      isDirectGroupAttachmentId(item.attachmentId) &&
+      (!isRemoteRoom || remoteAttachments)
+        ? groupAttachmentDownloadUrl(item.attachmentId, {
+            ...(isRemoteRoom ? { roomId: msg.roomId } : {}),
+            name: item.name,
+          })
+        : undefined;
+    const renderAttachmentCard = (item: GroupAttachment): ReactNode => {
+      const cardContent = (
+        <>
+          <span className={css.msgFileIcon}>
+            <TimelineFileIcon />
+          </span>
+          <span className={css.msgFileMeta}>
+            <span className={css.msgFileName}>{item.name}</span>
+            <span className={css.msgFileSize}>{formatAttachmentBytes(item.bytes)}</span>
+          </span>
+        </>
+      );
+      const canOpenAttachment =
+        canOpenFiles &&
+        isSafeGroupFilePath(item.path) &&
+        (!isRemoteRoom || remoteProxySessionId !== undefined);
+      const downloadUrl = attachmentDownloadUrl(item);
+      if (canOpenAttachment) {
+        return (
+          <button
+            key={item.attachmentId}
+            type="button"
+            className={clsx(css.msgFileCard, css.msgFileCardBtn)}
+            title={item.path}
+            onClick={(event) =>
+              onOpenFileLink(item.path, {
+                external: !effectiveHideLocalFileActions && (event.ctrlKey || event.metaKey),
+                cwd: defaultCwd,
+              })
+            }
+            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+          >
+            {cardContent}
+          </button>
+        );
+      }
+      if (downloadUrl !== undefined) {
+        return (
+          <a
+            key={item.attachmentId}
+            href={downloadUrl}
+            download={item.name}
+            rel="noopener"
+            className={clsx(css.msgFileCard, css.msgFileCardBtn)}
+            title={item.path}
+            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+          >
+            {cardContent}
+          </a>
+        );
+      }
+      return (
+        <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
+          {cardContent}
+        </div>
+      );
+    };
     return (
       <div className={css.userRow} data-group-msg-seq={msg.seq}>
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>
             {imageAttachments.map((item) => {
               const url = isRemoteRoom
-                ? remoteFilePreview &&
-                  remoteProxySessionId !== undefined &&
-                  typeof document !== "undefined"
-                  ? remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, item.path)
-                  : undefined
+                ? remoteAttachments &&
+                  isGroupAttachmentsEnabled() &&
+                  item.attachmentId.startsWith("web-image:")
+                  ? groupAttachmentImageUrl(item.attachmentId, msg.roomId)
+                  : remoteFilePreview &&
+                      remoteProxySessionId !== undefined &&
+                      typeof document !== "undefined"
+                    ? remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, item.path)
+                    : undefined
                 : isGroupAttachmentsEnabled()
                   ? groupAttachmentImageUrl(item.attachmentId)
                   : undefined;
               if (url === undefined) {
-                const cardContent = (
-                  <>
-                    <span className={css.msgFileIcon}>
-                      <TimelineFileIcon />
-                    </span>
-                    <span className={css.msgFileMeta}>
-                      <span className={css.msgFileName}>{item.name}</span>
-                      <span className={css.msgFileSize}>{formatAttachmentBytes(item.bytes)}</span>
-                    </span>
-                  </>
-                );
-                if (isRemoteRoom || !isSafeGroupFilePath(item.path)) {
-                  return (
-                    <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
-                      {cardContent}
-                    </div>
-                  );
-                }
-                return (
-                  <button
-                    key={item.attachmentId}
-                    type="button"
-                    className={clsx(css.msgFileCard, css.msgFileCardBtn)}
-                    title={item.path}
-                    onClick={(event) =>
-                      onOpenFileLink(item.path, {
-                        external:
-                          !effectiveHideLocalFileActions && (event.ctrlKey || event.metaKey),
-                        cwd: defaultCwd,
-                      })
-                    }
-                    onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-                  >
-                    {cardContent}
-                  </button>
-                );
+                return renderAttachmentCard(item);
               }
               return (
                 <button
@@ -247,6 +286,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                   className={css.msgImageBtn}
                   title={item.name}
                   onClick={() => onPreviewImage({ url, name: item.name })}
+                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
                 >
                   <img
                     src={url}
@@ -261,46 +301,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           </div>
         )}
         {fileAttachments.length > 0 && (
-          <div className={css.msgFileList}>
-            {fileAttachments.map((item) => {
-              const cardContent = (
-                <>
-                  <span className={css.msgFileIcon}>
-                    <TimelineFileIcon />
-                  </span>
-                  <span className={css.msgFileMeta}>
-                    <span className={css.msgFileName}>{item.name}</span>
-                    <span className={css.msgFileSize}>{formatAttachmentBytes(item.bytes)}</span>
-                  </span>
-                </>
-              );
-              // Remote attachment cards stay read-only to match single-thread sent-file-open policy.
-              if (isRemoteRoom || !isSafeGroupFilePath(item.path)) {
-                return (
-                  <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
-                    {cardContent}
-                  </div>
-                );
-              }
-              return (
-                <button
-                  key={item.attachmentId}
-                  type="button"
-                  className={clsx(css.msgFileCard, css.msgFileCardBtn)}
-                  title={item.path}
-                  onClick={(event) =>
-                    onOpenFileLink(item.path, {
-                      external: !effectiveHideLocalFileActions && (event.ctrlKey || event.metaKey),
-                      cwd: defaultCwd,
-                    })
-                  }
-                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
-                >
-                  {cardContent}
-                </button>
-              );
-            })}
-          </div>
+          <div className={css.msgFileList}>{fileAttachments.map(renderAttachmentCard)}</div>
         )}
         {(hasText || msg.replyToSeq !== undefined) && (
           <div className={css.userBubble}>

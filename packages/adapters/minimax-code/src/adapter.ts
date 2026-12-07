@@ -20,6 +20,7 @@ import { capabilities, Configuration } from "./configuration.js";
 import { readHistory, validateSessionRef } from "./history.js";
 import { cliVersion, dataRoot, resolveMiniMaxCode } from "./installation.js";
 import {
+  BYPASS_PERMISSIONS,
   failure,
   HARNESS_ID,
   isSessionId,
@@ -211,8 +212,16 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
           "MiniMax Code does not support this Session operation",
         );
       }
-      if (input.kind === "create" && input.executionPolicy === "unattended-full-access") {
-        throw new MiniMaxError("unsupported", "MiniMax Code does not support unattended execution");
+      if (
+        input.kind === "create" &&
+        input.executionPolicy === "unattended-full-access" &&
+        input.permissionModeId &&
+        input.permissionModeId !== BYPASS_PERMISSIONS
+      ) {
+        throw new MiniMaxError(
+          "invalidRequest",
+          "unattended-full-access requires MiniMax Code's bypassPermissions mode",
+        );
       }
       const env = { ...this.environment, ...input.environment };
       const cwd = workspace(input.cwd);

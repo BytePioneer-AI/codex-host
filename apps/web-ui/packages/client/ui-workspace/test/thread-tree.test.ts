@@ -6,7 +6,15 @@ import type {
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import { buildThreadTree, visibleThreadRows } from "../src/client/thread-tree.ts";
+import {
+  buildThreadTree,
+  THREAD_CHILDREN_INITIAL_LIMIT,
+  THREAD_CHILDREN_PAGE_SIZE,
+  threadChildrenOverflowKey,
+  threadChildrenWindow,
+  visibleThreadRowKeys,
+  visibleThreadRows,
+} from "../src/client/thread-tree.ts";
 import {
   deriveFlat,
   deriveGroups,
@@ -904,5 +912,173 @@ it("promotes pinned descendants of hidden unpinned group members into pinned row
   assert.deepEqual(
     wsGroup.sessions.map((node) => node.id),
     ["other"],
+  );
+});
+
+it("windows expanded child sessions to the first five while keeping active and selected subtrees visible", () => {
+  const children = Array.from({ length: 30 }, (_, index) => ({
+    id: `c-${index}`,
+    parent: "root",
+    updatedAt: 1000 - index,
+    running: index === 12,
+    pendingInteraction: index === 18 ? "approval" : undefined,
+    completed: false,
+  }));
+  const roots = buildThreadTree(
+    [{ id: "root", parent: null, updatedAt: 100, running: false, completed: false }, ...children],
+    (entry) => entry.parent,
+  );
+  const root = roots[0];
+  assert.ok(root);
+
+  const initial = threadChildrenWindow(root.tree.children, THREAD_CHILDREN_INITIAL_LIMIT, {
+    currentId: "c-25",
+  });
+  assert.deepEqual(
+    initial.rows.map((node) => node.id),
+    ["c-0", "c-1", "c-2", "c-3", "c-4", "c-12", "c-18", "c-25"],
+  );
+  assert.equal(initial.hiddenCount, 22);
+
+  // Selecting an already-visible child does not expand or duplicate the initial window.
+  const selectedInWindow = threadChildrenWindow(root.tree.children, THREAD_CHILDREN_INITIAL_LIMIT, {
+    currentId: "c-2",
+    revealId: "c-2",
+  });
+  assert.deepEqual(
+    selectedInWindow.rows.map((node) => node.id),
+    ["c-0", "c-1", "c-2", "c-3", "c-4", "c-12", "c-18"],
+  );
+  assert.equal(selectedInWindow.hiddenCount, 23);
+
+  // Expanding by one page reveals 20 more ordinary siblings while keeping order intact:
+  // 25 ordinary rows (now including c-25) plus the 2 always-visible active rows = 27.
+  const nextPage = threadChildrenWindow(
+    root.tree.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE,
+    { currentId: "c-25" },
+  );
+  assert.equal(nextPage.rows.length, 27);
+  assert.equal(nextPage.hiddenCount, 3);
+
+  const allShown = threadChildrenWindow(
+    root.tree.children,
+    THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE * 2,
+    { currentId: "c-25" },
+  );
+  assert.equal(allShown.rows.length, 30);
+  assert.equal(allShown.hiddenCount, 0);
+});
+
+it("applies per-parent child windows across nested subtrees and emits matching keyboard/overflow row keys", () => {
+  const source = [
+    { id: "root", parent: null, updatedAt: 1000, running: false, completed: false },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      id: `child-${i}`,
+      parent: "root",
+      updatedAt: 900 - i * 10,
+      running: false,
+      completed: false,
+    })),
+    // Grandchildren under child-6 (outside root's default first 5 children).
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `grand-${i}`,
+      parent: "child-6",
+      updatedAt: 800 - i * 10,
+      running: i === 6,
+      completed: false,
+    })),
+    // Grandchildren under child-7 (also outside first 5), containing the selected target.
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `target-grand-${i}`,
+      parent: "child-7",
+      updatedAt: 700 - i * 10,
+      running: false,
+      completed: false,
+    })),
+  ];
+  const roots = buildThreadTree(source, (entry) => entry.parent);
+  const expansion = { root: true, "child-6": true, "child-7": true };
+  const options = {
+    defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
+    currentId: "target-grand-6",
+  };
+
+  // Both child-6 (running descendant) and child-7 (selected descendant) are kept visible under root.
+  const rows = visibleThreadRows(roots, expansion, options);
+  assert.deepEqual(
+    rows.map((node) => node.id),
+    [
+      "root",
+      "child-0",
+      "child-1",
+      "child-2",
+      "child-3",
+      "child-4",
+      "child-6",
+      "grand-0",
+      "grand-1",
+      "grand-2",
+      "grand-3",
+      "grand-4",
+      "grand-6",
+      "child-7",
+      "target-grand-0",
+      "target-grand-1",
+      "target-grand-2",
+      "target-grand-3",
+      "target-grand-4",
+      "target-grand-6",
+    ],
+  );
+
+  // Row keys include inline overflow controls in exact preorder and preserve tree key prefixes.
+  assert.deepEqual(
+    visibleThreadRowKeys(roots, expansion, (sessionId) => `recent:${sessionId}`, options),
+    [
+      "recent:root",
+      "recent:child-0",
+      "recent:child-1",
+      "recent:child-2",
+      "recent:child-3",
+      "recent:child-4",
+      "recent:child-6",
+      "recent:grand-0",
+      "recent:grand-1",
+      "recent:grand-2",
+      "recent:grand-3",
+      "recent:grand-4",
+      "recent:grand-6",
+      "recent:overflow-children:child-6",
+      "recent:child-7",
+      "recent:target-grand-0",
+      "recent:target-grand-1",
+      "recent:target-grand-2",
+      "recent:target-grand-3",
+      "recent:target-grand-4",
+      "recent:target-grand-6",
+      "recent:overflow-children:child-7",
+      "recent:overflow-children:root",
+    ],
+  );
+
+  // Raising root's child limit reveals child-5 and removes root's overflow key without changing nested limits.
+  const expandedRootKeys = visibleThreadRowKeys(
+    roots,
+    expansion,
+    (sessionId) => `linked:ws-1:${sessionId}`,
+    {
+      ...options,
+      childLimits: { root: THREAD_CHILDREN_INITIAL_LIMIT + THREAD_CHILDREN_PAGE_SIZE },
+    },
+  );
+  assert.ok(expandedRootKeys.includes("linked:ws-1:child-5"));
+  assert.ok(!expandedRootKeys.includes("linked:ws-1:overflow-children:root"));
+  assert.ok(expandedRootKeys.includes("linked:ws-1:overflow-children:child-6"));
+  assert.equal(threadChildrenOverflowKey("p1", "session:p1"), "session:overflow-children:p1");
+  assert.equal(threadChildrenOverflowKey("p1", "recent:p1"), "recent:overflow-children:p1");
+  assert.equal(
+    threadChildrenOverflowKey("p1", "linked:ws-1:p1"),
+    "linked:ws-1:overflow-children:p1",
   );
 });

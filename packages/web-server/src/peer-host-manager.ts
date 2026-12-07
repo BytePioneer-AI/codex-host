@@ -414,6 +414,7 @@ export class PeerHostManager {
       state: client.state,
       ...(client.record.color !== undefined ? { color: client.record.color } : {}),
       online: client.state === "connected" && client.isStreamOnline,
+      attachments: client.manifest?.capabilities?.groupAttachments === 1,
       filePreview: client.manifest?.capabilities?.attachments === 1,
       memberSidebarVisibility: client.manifest?.capabilities?.groupMemberSidebarVisibility === 1,
       sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,

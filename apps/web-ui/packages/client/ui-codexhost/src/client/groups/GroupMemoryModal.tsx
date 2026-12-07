@@ -40,6 +40,7 @@ export interface GroupMemoryModalProps {
   readonly roomId: string;
   readonly roomMemoryVersion: number;
   readonly roomMemoryMaxBytes?: number | undefined;
+  readonly canConfigureMaxBytes?: boolean | undefined;
   readonly groupStore: GroupStore;
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
@@ -57,6 +58,7 @@ function GroupMemoryFallbackSurface({
   roomId,
   roomMemoryVersion,
   roomMemoryMaxBytes = GROUP_MEMORY_MAX_BYTES,
+  canConfigureMaxBytes = false,
   groupStore,
   onClose,
   onNotify,
@@ -104,6 +106,7 @@ function GroupMemoryFallbackSurface({
       roomId={roomId}
       roomMemoryVersion={roomMemoryVersion}
       roomMemoryMaxBytes={roomMemoryMaxBytes}
+      canConfigureMaxBytes={canConfigureMaxBytes}
       groupStore={groupStore}
       onNotify={onNotify}
       onJumpThread={onJumpThread}

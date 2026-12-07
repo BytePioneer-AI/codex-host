@@ -500,17 +500,22 @@ export function ChatView({
   const firstSeq = firstKey === undefined ? null : (nodeStore.get(firstKey)?.anchorSeq ?? null);
   const lastKey = order.at(-1) ?? null;
   const lastIsUser = lastKey !== null && nodeStore.get(lastKey)?.kind === "user";
+  const latestTranscriptSubmission = visibleSubmissions.findLast(
+    (submission) => submission.placement === "transcript",
+  );
+  const latestLocalSteering = visibleSubmissions.findLast(
+    (submission) => submission.placement === "steering",
+  );
   const latestSteering = pendingInputs.findLast((item) => "source" in item);
   const steeringId =
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
-      : (latestSteering?.id ?? null);
+      : (latestSteering?.id ?? latestLocalSteering?.requestId ?? null);
   const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
   const hydrationPriorityRef = useRef<"end" | "all" | null>(null);
   const handleBeforeTailPrepend = useCallback(() => {
     beforeTailPrependRef.current?.();
   }, []);
-  const releaseTailBound = visibleSubmissions.length > 0 || steeringId !== null;
   const { visibleEntries, tailStartIndex, tailEndIndex, tailHydrating, flushTailHydration } =
     useTailFirstHydration({
       sessionId,
@@ -520,9 +525,6 @@ export function ChatView({
       viewRequest,
       onBeforePrepend: handleBeforeTailPrepend,
       hydrationPriorityRef,
-      releaseTailBound,
-      lastKey,
-      lastIsUser,
     });
   const scroll = useChatScroll({
     displayReady: openState === "open" || order.length > 0,
@@ -546,7 +548,7 @@ export function ChatView({
     loadThrough,
     lastIsUser,
     steeringId,
-    submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
+    submissionId: latestTranscriptSubmission?.requestId ?? null,
     loadedTurns: turnNavigationItems,
   });
   const annotationToReveal = useInput((state) =>

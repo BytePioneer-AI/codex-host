@@ -31,6 +31,7 @@ import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-cl
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import {
   canAccessGroupSharedMemory,
+  canConfigureGroupSharedMemoryMaxBytes,
   deriveMemberRuntimeStatus,
   deriveRoomNeedsYou,
   visibleRoomMembers,
@@ -989,6 +990,7 @@ export function GroupChatPage({
             roomId={room.roomId}
             roomMemoryVersion={room.memoryVersion}
             roomMemoryMaxBytes={effectiveMemoryMaxBytes}
+            canConfigureMaxBytes={canConfigureGroupSharedMemoryMaxBytes(room)}
             groupStore={groupStore}
             onClose={handleCloseFallbackMemory}
             onNotify={handleMemoryNotify}

@@ -31,7 +31,12 @@ import {
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatAttachmentBytes, isGroupAttachmentsEnabled, uploadGroupAttachment } from "./api.ts";
+import {
+  canUploadGroupAttachments,
+  formatAttachmentBytes,
+  isGroupAttachmentsEnabled,
+  uploadGroupAttachment,
+} from "./api.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import {
@@ -274,6 +279,11 @@ export const GroupComposer = memo(function GroupComposer({
   activeRoomRef.current = room.roomId;
   const prevRoomIdRef = useRef(room.roomId);
   const textareaHeightDirtyRef = useRef(false);
+  const pendingReplyPrependRef = useRef<{
+    readonly name: string;
+    readonly targetId: string;
+  } | null>(null);
+  const pendingReplyFocusRef = useRef(false);
   const translateRef = useRef(t);
   translateRef.current = t;
   const policyQueueRef = useRef<LatestPolicyQueue | null>(null);
@@ -293,6 +303,8 @@ export const GroupComposer = memo(function GroupComposer({
   useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
     prevRoomIdRef.current = room.roomId;
+    pendingReplyPrependRef.current = null;
+    pendingReplyFocusRef.current = false;
     setDraft({ text: "", spans: [] });
     setAttachments([]);
     revokeAllPreviews();
@@ -319,6 +331,8 @@ export const GroupComposer = memo(function GroupComposer({
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
+  const memberByIdRef = useRef(memberById);
+  memberByIdRef.current = memberById;
   const displayRoom = useMemo(
     () => applyPendingReplyPolicy(room, pendingPolicy),
     [room, pendingPolicy],
@@ -332,44 +346,85 @@ export const GroupComposer = memo(function GroupComposer({
   );
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
-  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
-  useEffect(() => {
-    if (!replyTarget) return;
-    const targetMember =
-      replyTarget.senderMemberId !== undefined
-        ? memberById.get(replyTarget.senderMemberId)
-        : undefined;
-    const name = targetMember?.displayName ?? replyTarget.senderName;
-    const targetId = targetMember?.memberId ?? replyTarget.senderMemberId;
-    if (name && targetId) {
-      setDraft((prev) => {
-        if (prev.spans.some((span) => span.target === targetId)) return prev;
-        return insertMentionInDraft(prev, 0, 0, name, targetId, false).draft;
-      });
-    }
+  const applyReplyMention = (name: string, targetId: string, baseText?: string): void => {
+    setDraft((prev) => {
+      const synced =
+        baseText !== undefined && baseText !== prev.text
+          ? { text: baseText, spans: reconcileMentionSpans(prev.text, baseText, prev.spans) }
+          : prev;
+      if (synced.spans.some((span) => span.target === targetId)) return synced;
+      return insertMentionInDraft(synced, 0, 0, name, targetId, false).draft;
+    });
+  };
+
+  const scheduleReplyFocus = (): void => {
     requestAnimationFrame(() => {
       const el = textareaRef.current;
-      if (el) {
+      if (el && !imeGuard.isActiveComposition()) {
         el.focus();
         el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [replyTarget, memberById]);
+  };
 
-  // Auto-resize textarea height cleanly without forcing layout on an empty mount.
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    if (text === "" && !textareaHeightDirtyRef.current) return;
-    if (text === "") {
+  const syncTextareaHeight = (
+    el: HTMLTextAreaElement,
+    currentText: string,
+    allowShrink: boolean,
+  ): void => {
+    if (currentText === "" && !textareaHeightDirtyRef.current) return;
+    if (currentText === "") {
       textareaHeightDirtyRef.current = false;
       el.style.height = "";
       return;
     }
     textareaHeightDirtyRef.current = true;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
-  }, [text]);
+    if (allowShrink) {
+      el.style.height = "auto";
+      el.style.height = `${Math.min(168, Math.max(36, el.scrollHeight))}px`;
+      return;
+    }
+    const nextHeight = Math.min(168, Math.max(36, el.scrollHeight));
+    if (nextHeight > el.clientHeight) {
+      el.style.height = `${nextHeight}px`;
+    }
+  };
+
+  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
+  // Reads memberById via ref so background room.members refreshes never re-trigger focus/selection
+  // jumps, and defers controlled value mutations until compositionend if IME composition is active.
+  useEffect(() => {
+    if (!replyTarget) {
+      pendingReplyPrependRef.current = null;
+      pendingReplyFocusRef.current = false;
+      return;
+    }
+    const targetMember =
+      replyTarget.senderMemberId !== undefined
+        ? memberByIdRef.current.get(replyTarget.senderMemberId)
+        : undefined;
+    const name = targetMember?.displayName ?? replyTarget.senderName;
+    const targetId = targetMember?.memberId ?? replyTarget.senderMemberId;
+    if (imeGuard.isActiveComposition()) {
+      pendingReplyPrependRef.current = name && targetId ? { name, targetId } : null;
+      pendingReplyFocusRef.current = true;
+      return;
+    }
+    pendingReplyPrependRef.current = null;
+    pendingReplyFocusRef.current = false;
+    if (name && targetId) {
+      applyReplyMention(name, targetId);
+    }
+    scheduleReplyFocus();
+  }, [replyTarget, imeGuard]);
+
+  // Auto-resize textarea height cleanly without forcing layout on an empty mount or collapsing
+  // `height: auto` mid-composition.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    syncTextareaHeight(el, text, !imeGuard.isActiveComposition());
+  }, [text, imeGuard]);
 
   const mentionCandidates = useMemo(() => {
     if (!mentionMatch) return [];
@@ -470,10 +525,16 @@ export const GroupComposer = memo(function GroupComposer({
     });
   };
 
-  const attachmentsSupported = room.remote === undefined && isGroupAttachmentsEnabled();
+  const attachmentsSupported = canUploadGroupAttachments(room);
 
   const enqueueFiles = (fileList: readonly File[]): void => {
-    if (!attachmentsSupported || fileList.length === 0 || sending) return;
+    if (fileList.length === 0 || sending) return;
+    if (!attachmentsSupported) {
+      if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
+        setError(t("composer.remoteAttachmentsUnsupported"));
+      }
+      return;
+    }
     setError(null);
     const roomId = room.roomId;
     const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
@@ -575,7 +636,7 @@ export const GroupComposer = memo(function GroupComposer({
   const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
-    if (!dragging) setDragging(true);
+    if (attachmentsSupported && !dragging) setDragging(true);
   };
 
   const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
@@ -1021,9 +1082,15 @@ export const GroupComposer = memo(function GroupComposer({
               const nextSpans = reconcileMentionSpans(draft.text, nextVal, draft.spans);
               setDraft({ text: nextVal, spans: nextSpans });
               setError(null);
-              setMentionMatch(
-                detectActiveMention(nextVal, e.target.selectionStart ?? nextVal.length, nextSpans),
-              );
+              if (!imeGuard.isActiveComposition()) {
+                setMentionMatch(
+                  detectActiveMention(
+                    nextVal,
+                    e.target.selectionStart ?? nextVal.length,
+                    nextSpans,
+                  ),
+                );
+              }
             }}
             onClick={(e) => {
               const target = e.currentTarget;
@@ -1036,8 +1103,44 @@ export const GroupComposer = memo(function GroupComposer({
               );
             }}
             onCompositionStart={imeGuard.onCompositionStart}
-            onCompositionEnd={imeGuard.onCompositionEnd}
-            onBlur={imeGuard.onBlur}
+            onCompositionEnd={(e) => {
+              imeGuard.onCompositionEnd();
+              const target = e.currentTarget;
+              const committedVal = target.value;
+              const pendingReply = pendingReplyPrependRef.current;
+              const shouldFocusReply = pendingReplyFocusRef.current;
+              pendingReplyPrependRef.current = null;
+              pendingReplyFocusRef.current = false;
+              if (pendingReply !== null) {
+                applyReplyMention(pendingReply.name, pendingReply.targetId, committedVal);
+                setMentionMatch(null);
+              } else {
+                const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
+                if (committedVal !== draft.text) {
+                  setDraft({ text: committedVal, spans: nextSpans });
+                }
+                setMentionMatch(
+                  detectActiveMention(
+                    committedVal,
+                    target.selectionStart ?? committedVal.length,
+                    nextSpans,
+                  ),
+                );
+              }
+              syncTextareaHeight(target, committedVal, true);
+              if (shouldFocusReply) {
+                scheduleReplyFocus();
+              }
+            }}
+            onBlur={() => {
+              imeGuard.onBlur();
+              const pendingReply = pendingReplyPrependRef.current;
+              pendingReplyPrependRef.current = null;
+              pendingReplyFocusRef.current = false;
+              if (pendingReply !== null) {
+                applyReplyMention(pendingReply.name, pendingReply.targetId);
+              }
+            }}
             onKeyDown={handleKeyDown}
           />
 

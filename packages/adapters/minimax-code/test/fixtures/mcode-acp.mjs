@@ -70,6 +70,7 @@ const configOptions = () => [
     options: [
       { value: "default", name: "Ask" },
       { value: "auto", name: "Auto" },
+      ...(existsSync("no-bypass") ? [] : [{ value: "bypassPermissions", name: "Full access" }]),
     ],
   },
 ];

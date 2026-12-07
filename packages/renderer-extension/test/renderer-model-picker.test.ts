@@ -572,6 +572,53 @@ describe("Renderer Model selection rejection notice", () => {
     ).toBe(8);
   });
 
+  it.each(["ready", "loading", "loading-without-catalog"] as const)(
+    "updates menu titles without rebuilding options when switching language during %s",
+    (state) => {
+      const view: RendererModelControlView = {
+        status: "ready",
+        catalog: catalog(["off", "high"]),
+        selected: model,
+      };
+      const control = mountRendererModelPicker("locale-sync", vi.fn(), vi.fn());
+      control.menu.removeAttribute("popover");
+      let open = false;
+      const matches = control.menu.matches.bind(control.menu);
+      control.menu.matches = ((selector: string) =>
+        selector === ":popover-open" ? open : matches(selector)) as typeof control.menu.matches;
+      control.menu.hidePopover = () => {
+        open = false;
+      };
+      try {
+        renderRendererModelPicker(control, view, true, "pi", "zh-CN");
+        open = true;
+        const heading = control.menu.firstElementChild;
+        const thinkingButton = control.thinkingOptions.get("high")?.button;
+        const modelRow = control.options.get(model.id)?.row;
+        expect(heading?.textContent).toBe("思考强度");
+        expect(thinkingButton).toBeDefined();
+        expect(modelRow).toBeDefined();
+        thinkingButton?.focus();
+        expect(document.activeElement).toBe(thinkingButton);
+
+        const next: RendererModelControlView =
+          state === "loading-without-catalog" ? { status: "loading" } : { ...view, status: state };
+        renderRendererModelPicker(control, next, true, "pi", "en");
+
+        expect(control.modelHeading.textContent).toBe("Model");
+        expect(control.menu.firstElementChild?.textContent).toBe("Thinking");
+        expect(control.menu.firstElementChild).toBe(heading);
+        expect(control.thinkingOptions.get("high")?.button).toBe(thinkingButton);
+        expect(control.options.get(model.id)?.row).toBe(modelRow);
+        if (state === "ready") {
+          expect(document.activeElement).toBe(thinkingButton);
+        }
+      } finally {
+        control.dispose();
+      }
+    },
+  );
+
   it("reuses model row DOM across selection changes and transient same-harness loading", () => {
     const secondModel = harnessModelRefSchema.parse({ id: "pi-model-v2.synthetic" });
     const base = catalog(["high"]);

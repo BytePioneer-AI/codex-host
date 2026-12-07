@@ -10,6 +10,7 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts";
+import { canConfigureGroupSharedMemoryMaxBytes } from "./derive.ts";
 import { GroupMemoryIcon, GroupSharedMemoryView } from "./GroupSharedMemoryView.tsx";
 import type { GroupStore } from "./store.ts";
 
@@ -95,6 +96,7 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
       roomId={room.roomId}
       roomMemoryVersion={room.memoryVersion}
       roomMemoryMaxBytes={room.memoryMaxBytes ?? GROUP_MEMORY_MAX_BYTES}
+      canConfigureMaxBytes={canConfigureGroupSharedMemoryMaxBytes(room)}
       groupStore={groupStore}
       onNotify={handleNotify}
       onJumpThread={handleJumpThread}

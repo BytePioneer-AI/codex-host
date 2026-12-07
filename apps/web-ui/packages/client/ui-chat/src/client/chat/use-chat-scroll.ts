@@ -22,6 +22,36 @@ import {
 } from "./use-chat-reading.ts";
 import { useChatViewport } from "./use-chat-viewport.ts";
 
+/** Maximum pre-submit distance from the floor that still triggers auto-follow on active idle send. */
+export const OWN_INPUT_FOLLOW_THRESHOLD_PX = 300;
+
+interface ScrollBaselineMetrics {
+  readonly top: number;
+  readonly floor: number;
+  readonly height: number;
+}
+
+/**
+ * Resolve pre-submit distance from the floor using the last settled layout baseline
+ * so a newly mounted tall user bubble cannot inflate the measured distance.
+ */
+export function computePreSubmitDistanceFromBottom(
+  baseline: ScrollBaselineMetrics | null,
+  current: ScrollBaselineMetrics | null,
+): number | null {
+  if (current === null) {
+    return baseline === null ? null : Math.max(0, baseline.floor - baseline.top);
+  }
+  if (baseline === null) {
+    return Math.max(0, current.floor - current.top);
+  }
+  const clampedByFloorShrink = current.floor < baseline.top && current.top <= current.floor + 0.5;
+  if (clampedByFloorShrink) {
+    return Math.max(0, baseline.floor - baseline.top);
+  }
+  return Math.max(0, baseline.floor - current.top);
+}
+
 /** Committed content and Session operations used to reconcile scroll ownership. */
 export interface ChatScrollInput extends ChatNavigationInput {
   readonly chatScroll: ChatViewSlotProps["chatScroll"];
@@ -96,6 +126,17 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     tailHydrating,
   );
   const tailPrependPreservingRef = useRef(false);
+  const baselineMetricsRef = useRef<ScrollBaselineMetrics | null>(null);
+  const suppressedSubmissionIdRef = useRef<string | null>(null);
+  const recordBaseline = useCallback(
+    (metrics?: ScrollBaselineMetrics | null): void => {
+      const next = metrics !== undefined ? metrics : (viewport.readScroll()?.metrics ?? null);
+      if (next !== null && next.height > 0) {
+        baselineMetricsRef.current = next;
+      }
+    },
+    [viewport],
+  );
   const navigationInput = useMemo(
     () => ({
       historyReady,
@@ -122,14 +163,26 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   const processContent = useCallback(() => {
     const current = content.current.input;
     const previous = content.current.applied;
-    const ownInput =
-      (current.lastIsUser && current.lastKey !== previous?.lastKey) ||
-      (current.steeringId !== null &&
-        current.steeringId !== previous?.steeringId &&
-        current.steeringId !== previous?.submissionId) ||
-      (current.submissionId !== null &&
-        current.submissionId !== previous?.submissionId &&
-        current.submissionId !== previous?.steeringId);
+    const newSubmission =
+      current.submissionId !== null &&
+      current.submissionId !== previous?.submissionId &&
+      current.submissionId !== previous?.steeringId;
+    const activeIdleSubmission =
+      newSubmission &&
+      !current.running &&
+      current.submissionId !== suppressedSubmissionIdRef.current;
+    const currentMetrics = viewport.readScroll()?.metrics ?? null;
+    const preSubmitDistance = activeIdleSubmission
+      ? computePreSubmitDistanceFromBottom(baselineMetricsRef.current, currentMetrics)
+      : null;
+    const shouldFollowOwnInput =
+      activeIdleSubmission &&
+      current.tailEndIndex === null &&
+      ((reading.followingTail && !reading.pending) ||
+        (preSubmitDistance !== null && preSubmitDistance <= OWN_INPUT_FOLLOW_THRESHOLD_PX));
+    if (activeIdleSubmission && !shouldFollowOwnInput) {
+      suppressedSubmissionIdRef.current = current.submissionId;
+    }
     const historyPrepended =
       previous !== null &&
       current.firstSeq !== null &&
@@ -153,19 +206,24 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
         current.hydrationPriorityRef.current = reading.pendingRestoreMode;
       }
     };
-    if (reading.pending && !ownInput && !historyPrepended && !tailBatchPrepended) return;
+    if (reading.pending && !shouldFollowOwnInput && !historyPrepended && !tailBatchPrepended) {
+      if (!activeIdleSubmission) recordBaseline(currentMetrics);
+      return;
+    }
     content.current.applied = current;
     if (current.displayReady && !content.current.opened) {
       content.current.opened = true;
       navigation.reset();
       reading.restore();
       syncHydrationPriority();
+      recordBaseline();
       return;
     }
-    if (ownInput) {
+    if (shouldFollowOwnInput) {
       navigation.cancel();
       reading.followTail();
       syncHydrationPriority();
+      recordBaseline();
       return;
     }
     if (
@@ -179,11 +237,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       reading.restore();
       syncHydrationPriority();
       navigation.reconcile();
+      recordBaseline();
       return;
     }
     if (tailBatchPrepended && reading.followingTail && !viewport.preserving) {
       reading.followTail();
       syncHydrationPriority();
+      recordBaseline();
       return;
     }
     if (navigation.contentCommitted(historyPrepended || tailBatchPrepended)) {
@@ -192,6 +252,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
         viewport.stopPreserving();
       }
       navigation.reconcile();
+      recordBaseline();
       return;
     }
     if (tailBatchPrepended && tailPrependPreservingRef.current && !current.loadingOlder) {
@@ -200,6 +261,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     }
     if (tailBatchAppended && !historyPrepended && !tailBatchPrepended) {
       navigation.reconcile();
+      recordBaseline();
       return;
     }
     const tipChanged =
@@ -216,7 +278,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       navigation.cancel();
       reading.followTail();
     } else navigation.reconcile();
-  }, [reading, navigation, viewport]);
+    recordBaseline();
+  }, [reading, navigation, viewport, recordBaseline]);
 
   useLayoutEffect(() => {
     if (beforeTailPrependRef === undefined) return;
@@ -275,6 +338,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     };
     const disconnectViewport = viewport.connect({
       scroll: (scroll) => {
+        recordBaseline(scroll.metrics);
         reading.onScroll(scroll);
         if (content.current.input.hydrationPriorityRef !== undefined) {
           content.current.input.hydrationPriorityRef.current = reading.pendingRestoreMode;
@@ -317,6 +381,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       scrollEnd: () => {
         reading.onScrollEnd();
         navigation.readerSettled();
+        recordBaseline();
       },
       interact: () => {
         navigation.cancel();
@@ -324,6 +389,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       resize: () => {
         if (!navigation.contentCommitted()) reading.onResize();
         navigation.reconcile();
+        recordBaseline();
       },
     });
     const disconnectReading = reading.connect((sample) => {
@@ -338,10 +404,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       }
       disconnectViewport();
       disconnectReading();
+      baselineMetricsRef.current = null;
+      suppressedSubmissionIdRef.current = null;
       content.current.opened = false;
       content.current.applied = null;
     };
-  }, [viewport, reading, navigation, processContent]);
+  }, [viewport, reading, navigation, processContent, recordBaseline]);
 
   useLayoutEffect(() => {
     const previous = content.current.input;
@@ -403,8 +471,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
         content.current.input.onFlushTailHydration?.();
       }
       navigation.navigateToTurn(item);
+      recordBaseline();
     },
-    [navigation],
+    [navigation, recordBaseline],
   );
 
   const returnToBottom = useCallback(() => {
@@ -413,7 +482,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     }
     navigation.cancel();
     reading.followTail();
-  }, [navigation, reading]);
+    recordBaseline();
+  }, [navigation, reading, recordBaseline]);
   const loadEarlier = useCallback(() => {
     if (content.current.input.tailHydrating === true) {
       const startedPreserving = !viewport.preserving;
@@ -443,9 +513,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       if (landing === null) return false;
       reading.acceptNavigation(landing);
       if (content.current.input.loadingOlder) viewport.beginPreserving(landing.position);
+      recordBaseline(landing.metrics);
       return true;
     },
-    [navigation, reading, viewport],
+    [navigation, reading, viewport, recordBaseline],
   );
 
   return {

@@ -21,9 +21,11 @@ describe("createImeGuard", () => {
     const plainEnter = { nativeEvent: { isComposing: false, keyCode: 13 } };
 
     guard.onCompositionStart();
+    expect(guard.isActiveComposition()).toBe(true);
     expect(guard.isComposing(plainEnter)).toBe(true);
 
     guard.onCompositionEnd();
+    expect(guard.isActiveComposition()).toBe(false);
     now = 1_000 + DEFAULT_POST_COMPOSITION_WINDOW_MS - 1;
     expect(guard.isComposing(plainEnter)).toBe(true);
 
@@ -37,7 +39,9 @@ describe("createImeGuard", () => {
     const plainEnter = { nativeEvent: { isComposing: false, keyCode: 13 } };
 
     guard.onCompositionStart();
+    expect(guard.isActiveComposition()).toBe(true);
     guard.onBlur();
+    expect(guard.isActiveComposition()).toBe(false);
     expect(guard.isComposing(plainEnter)).toBe(false);
 
     guard.onCompositionStart();

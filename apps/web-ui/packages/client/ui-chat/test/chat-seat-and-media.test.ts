@@ -1235,18 +1235,14 @@ describe("chat seat empty observer and lazy image reads", () => {
 
       // History prepend while a bounded mid-history window is open shifts [start, end) by the prepend delta
       // so the saved reading anchor stays mounted, hydrationPriorityRef controls "end" vs "all" priority,
-      // and a directly appended durable user node releases the lower bound without local submissions.
+      // and appending a new user node does not unconditionally release the lower bound.
       const hydrationPriorityRef: { current: "end" | "all" | null } = { current: "end" };
       const DynamicWindowProbe = ({
         sid,
         currentEntries,
-        lastKey = "n-119",
-        lastIsUser = false,
       }: {
         readonly sid: string;
         readonly currentEntries: readonly RenderEntry[];
-        readonly lastKey?: string | null;
-        readonly lastIsUser?: boolean;
       }) => {
         const res = useTailFirstHydration({
           sessionId: sid,
@@ -1258,8 +1254,6 @@ describe("chat seat empty observer and lazy image reads", () => {
           },
           viewRequest: null,
           hydrationPriorityRef,
-          lastKey,
-          lastIsUser,
         });
         return createElement("div", {
           "data-dyn-probe": "",
@@ -1320,8 +1314,8 @@ describe("chat seat empty observer and lazy image reads", () => {
         String(70 - TAIL_HYDRATION_ANCHOR_BEFORE - TAIL_HYDRATION_BATCH_SIZE),
       );
 
-      // Direct append of a durable user node (e.g. submitted from another client) immediately
-      // releases the bounded tail on render without needing visibleSubmissions or steeringId.
+      // Direct append of a durable user node keeps the lower tail bound intact instead of
+      // synchronously mounting the rest of the transcript while the reader is in mid-history.
       const withDirectUser: RenderEntry[] = [
         ...prependedEntries,
         { kind: "node" as const, key: "u-remote" as NodeKey },
@@ -1331,12 +1325,12 @@ describe("chat seat empty observer and lazy image reads", () => {
           createElement(DynamicWindowProbe, {
             sid: "mid-prepend",
             currentEntries: withDirectUser,
-            lastKey: "u-remote",
-            lastIsUser: true,
           }),
         );
       });
-      expect(dynEl.getAttribute("data-end")).toBe("null");
+      expect(dynEl.getAttribute("data-end")).toBe(
+        String(70 + TAIL_HYDRATION_ANCHOR_AFTER + TAIL_HYDRATION_BATCH_SIZE),
+      );
 
       // Requesting "all" priority releases the full window in one rAF for hidden-anchor fallback.
       rafQueue.length = 0;

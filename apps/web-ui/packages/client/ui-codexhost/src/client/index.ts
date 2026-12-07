@@ -32,10 +32,15 @@ import { GroupStore } from "./groups/store.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import {
+  openGroupMemorySidebar,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
   resolveGroupWorkspaceSessionId,
 } from "./groups/open-file.ts";
+import {
+  GROUP_MEMORY_TAB_KIND,
+  registerGroupMemorySidebar,
+} from "./groups/register-group-memory-sidebar.tsx";
 import { GroupSidebarSection } from "./groups/GroupSidebarSection.tsx";
 import { GroupSidebarRowSlot, type GroupSidebarRowFace } from "./groups/GroupSidebarRow.tsx";
 import {
@@ -859,6 +864,7 @@ export function apply(ctx: ClientContext): void {
     const failedAutoSummaryLoads = new Set<SessionId>();
     const groupSidebarSession = createSnapshotStore<SessionId | undefined>(undefined);
     const workspaceSidebarExpanded = createSnapshotStore<boolean>(false);
+    const sharedMemorySidebarActive = createSnapshotStore<boolean>(false);
     const getActiveGroupRoom = () => {
       const snap = groupStore.store.getSnapshot();
       const activeId = snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
@@ -940,7 +946,8 @@ export function apply(ctx: ClientContext): void {
       () => scope.layout.registerPanelRightbarDefault(GROUP_CHAT_PANEL_ID, "min"),
       "ui-codexhost: default group right sidebar to minimum width",
     );
-    scope.inject(["sidebarRight"], (rightScope) => {
+    scope.inject(["sidebarRight", "sidebarRightTabs"], (rightScope) => {
+      registerGroupMemorySidebar(rightScope, groupStore, GROUPS_NS);
       rightScope.effect(
         () =>
           rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
@@ -948,20 +955,29 @@ export function apply(ctx: ClientContext): void {
       );
       rightScope.effect(() => {
         const syncExpanded = (): void => {
-          const next =
-            scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID &&
-            rightScope.sidebarRight.expanded.getSnapshot();
+          const isGroupPanel =
+            scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID;
+          const expanded = rightScope.sidebarRight.expanded.getSnapshot();
+          const next = isGroupPanel && expanded;
           if (workspaceSidebarExpanded.getSnapshot() !== next) {
             workspaceSidebarExpanded.set(next);
           }
+          const nextMemoryActive =
+            next && rightScope.sidebarRight.activeTab.getSnapshot()?.kind === GROUP_MEMORY_TAB_KIND;
+          if (sharedMemorySidebarActive.getSnapshot() !== nextMemoryActive) {
+            sharedMemorySidebarActive.set(nextMemoryActive);
+          }
         };
         const unsubExpanded = rightScope.sidebarRight.expanded.subscribe(syncExpanded);
+        const unsubActiveTab = rightScope.sidebarRight.activeTab.subscribe(syncExpanded);
         const unsubPanel = scope.layout.panelInfo.subscribe(syncExpanded);
         syncExpanded();
         return () => {
           unsubExpanded();
+          unsubActiveTab();
           unsubPanel();
           workspaceSidebarExpanded.set(false);
+          sharedMemorySidebarActive.set(false);
         };
       }, "ui-codexhost: mirror group right sidebar expansion");
     });
@@ -1018,6 +1034,20 @@ export function apply(ctx: ClientContext): void {
           subscribeNavigation: subscribeGroupNavigation,
         },
         mode,
+      );
+    const openGroupSharedMemory: NonNullable<GroupChatPageFace["openSharedMemory"]> = (roomId) =>
+      openGroupMemorySidebar(
+        {
+          getActiveRoom: getActiveGroupRoom,
+          getSessionCwd,
+          ensureSessionSummary,
+          selectGroupSidebarSession,
+          getCurrentSidebarSessionId: (id) => sidebarSessionByRoom.get(id),
+          getSidebarRight: () => scope.get("sidebarRight"),
+          isNavigationCancelled: isGroupSidebarCancelled,
+          subscribeNavigation: subscribeGroupNavigation,
+        },
+        roomId,
       );
 
     const loadGroupModelCatalog = async () => {
@@ -1114,6 +1144,8 @@ export function apply(ctx: ClientContext): void {
             openFile: openGroupFile,
             workspaceSidebarExpanded,
             openWorkspaceSidebar: openGroupWorkspace,
+            sharedMemoryActive: sharedMemorySidebarActive,
+            openSharedMemory: openGroupSharedMemory,
             voice,
             voiceT: t,
           }),

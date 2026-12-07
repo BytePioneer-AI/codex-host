@@ -9,7 +9,7 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager};
 
-use crate::tray::{quit, update};
+use crate::tray::quit;
 use crate::{MAIN, set_visible};
 
 /// Run JavaScript in the live main window. A no-op when the window is still on
@@ -162,7 +162,17 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
         "settings" => menu_command(app, "settings.open"),
         "new-chat" => menu_command(app, "session.new"),
         "open-folder" => menu_command(app, "workspace.add"),
-        "close-window" => set_visible(app, false),
+        "close-window" => {
+            if let Some(window) = app
+                .webview_windows()
+                .into_values()
+                .find(|window| window.is_focused().unwrap_or(false))
+            {
+                let _ = window.close();
+            } else {
+                set_visible(app, false);
+            }
+        }
         "zoom-in" => eval_main(app, "window.__codexhostZoom?.step(1)"),
         "zoom-out" => eval_main(app, "window.__codexhostZoom?.step(-1)"),
         "zoom-reset" => eval_main(app, "window.__codexhostZoom?.setPercent(100)"),
@@ -171,7 +181,6 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
                 let _ = window.reload();
             }
         }
-        "update" => update(app),
         "quit" => quit(app),
         _ => (),
     });

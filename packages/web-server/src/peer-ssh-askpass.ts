@@ -453,7 +453,7 @@ export class SshAskpassBroker {
           prompt: prompt.slice(0, 1000) || "SSH authentication prompt",
           echo: classified.echo,
         };
-        this.events.emitLocal(c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT, eventPayload);
+        this.events.emit(c.REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT, eventPayload);
       },
     );
 

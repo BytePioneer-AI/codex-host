@@ -325,6 +325,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readHostExtensionCatalogScreenshot?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.catalogScreenshot>>;
+  likeHostExtension?(
+    input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like> | string,
+  ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.like>>;
   installHostExtension?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
@@ -928,6 +931,15 @@ export function createRendererModelClient(
           HOST_EXTENSIONS_RPC.catalogScreenshot,
           schema.params.parse(input),
         ),
+      );
+    },
+    async likeHostExtension(
+      input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like> | string,
+    ) {
+      const schema = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.like];
+      const params = typeof input === "string" ? { id: input } : input;
+      return schema.result.parse(
+        await manager.sendRequest(HOST_EXTENSIONS_RPC.like, schema.params.parse(params)),
       );
     },
     async installHostExtension(input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) {

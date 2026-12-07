@@ -28,7 +28,7 @@
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 隔离的 Anthropic 格式 `magpie` Provider 通过真实 Loader 枚举 `custom_provider:magpie/auto~MiniMax-M4`，原生确认从 `custom_provider:magpie/auto~MiniMax-M3.1-Flash` 切换到该 Model | 连接页和 Session 都使用 ACP 广告。兼容旧版 `m:…` 和 `0.8.3+` 的 `provider/model[#variant]`（含嵌套 Model ID）。强制思考 Model 使用原生单项，可切换 Model 优先空变体，原生拒绝时尝试唯一的已广告非空变体。隔离 ACP 检查中，M4 和 M3.1-Flash 拒绝空变体并确认 Thinking，M3 确认两种变体。`magpie` 验证未发起 Prompt，未验证认证网关推理 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 Loader 启动官方 CLI 后，隔离 `magpie` Provider 的 Model 广告 `low` 和 `high`。插件发出切换请求并收到 `high` 生效回执 | 仅在原生广告该选项时启用 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 `default`→`auto`→`default` 往返及原生确认 | 当前 ACP 子进程作用域 |
-| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 不支持 | `src/adapter.ts` | | 不发布无人值守策略 |
+| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 支持 | `src/adapter.ts`、`src/session.ts` | `test/adapter.test.ts` 覆盖全放行创建、显式非全放行模式拒绝、原生未广告时拒绝；Windows `0.7.1` 真实 ACP 探针验证全放行下 shell 执行无审批 | `unattended-full-access` 在新建 Session 后强制选择并核对原生 `bypassPermissions`，确认不了才拒绝 |
 | B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/adapter.ts` | `0.7.1` 的 `session/fork` 校验当前 Session 的工作目录，并复制当前 Session | 原生请求和实现都不接受历史检查点，无法按指定 Turn 分叉 |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 不适用 | | | |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 不支持 | | | |

@@ -437,6 +437,7 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
+                        true,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock

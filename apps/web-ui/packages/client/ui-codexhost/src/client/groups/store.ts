@@ -524,9 +524,9 @@ export class GroupStore {
   /** Sync read cursor and trim tail cache when switching into or out of the Group Chat panel. */
   handleGroupPanelActive(active: boolean): void {
     const state = this.store.getSnapshot();
-    if (state.activeRoomId === null) return;
+    const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
+    if (activeRoomId === null) return;
     if (!active) {
-      const activeRoomId = state.activeRoomId;
       const existing = state.messagesByRoom[activeRoomId];
       if (
         existing !== undefined &&
@@ -539,17 +539,12 @@ export class GroupStore {
       }
       return;
     }
-    const room = state.rooms.find((item) => item.roomId === state.activeRoomId);
+    const room = state.rooms.find((item) => item.roomId === activeRoomId);
     if (room !== undefined) {
       this.markRoomRead(room.roomId, room.lastSeq);
-      const cached = state.messagesByRoom[room.roomId];
-      const cachedLastSeq =
-        cached !== undefined && cached.length > 0 ? cached[cached.length - 1]!.seq : 0;
-      if (cached === undefined || cachedLastSeq < room.lastSeq) {
-        void this.loadRoom(room.roomId, { reuseInflight: true, freshWithinMs: 1_500 }).catch(
-          () => undefined,
-        );
-      }
+      void this.loadRoom(room.roomId, { reuseInflight: true, freshWithinMs: 1_500 }).catch(
+        () => undefined,
+      );
     }
   }
 
@@ -707,6 +702,7 @@ export class GroupStore {
       return;
     }
     const windowGen = this.messageWindowGen.get(roomId) ?? 0;
+    const reqRoomEpoch = this.roomEpoch.get(roomId) ?? 0;
     this.store.update((draft) => {
       draft.loadingOlderRoomId = roomId;
     });
@@ -717,10 +713,11 @@ export class GroupStore {
         beforeSeq: earliestSeq,
       });
       if ((this.messageWindowGen.get(roomId) ?? 0) !== windowGen) return;
+      const epochMatches = (this.roomEpoch.get(roomId) ?? 0) === reqRoomEpoch;
       if (room !== null) this.upsertRoom(room);
       this.touchMessageRoom(roomId);
       this.store.update((draft) => {
-        if (memberContextPercents !== undefined) {
+        if (epochMatches && memberContextPercents !== undefined) {
           applyRoomContextPercents(draft, roomId, memberContextPercents);
         }
         draft.messagesByRoom = {
@@ -930,6 +927,7 @@ export class GroupStore {
 
   async rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     const result = await groupsApi.rebindMember(params);
+    this.roomEpoch.set(params.roomId, (this.roomEpoch.get(params.roomId) ?? 0) + 1);
     this.upsertRoom(result.room);
     this.store.update((draft) => {
       clearMemberContextPercent(draft, params.roomId, new Set([params.memberId]));
@@ -1456,7 +1454,8 @@ export class GroupStore {
       this.pendingChangedAll = false;
       this.pendingChangedRoomIds.clear();
       void this.refreshRooms().catch(() => undefined);
-      const activeRoomId = this.store.getSnapshot().activeRoomId;
+      const state = this.store.getSnapshot();
+      const activeRoomId = state.activeRoomId ?? state.rooms[0]?.roomId ?? null;
       if (
         activeRoomId !== null &&
         this.callbacks.isGroupPanelActive() &&

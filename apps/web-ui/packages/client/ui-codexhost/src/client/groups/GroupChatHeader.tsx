@@ -125,7 +125,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const activeRoomIdRef = useRef(room.roomId);
+  const mountedRef = useRef(true);
+  const activeRoomIdRef = useRef<string | null>(room.roomId);
   activeRoomIdRef.current = room.roomId;
   const [openMemberMenuId, setOpenMemberMenuId] = useState<string | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMember | null>(null);
@@ -174,6 +175,14 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     getRoomLeaderError,
   );
   const editMemberIme = useImeGuard(editingMember?.memberId ?? null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeRoomIdRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const roomChanged = prevRoomIdRef.current !== room.roomId;
@@ -326,7 +335,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     };
     const result = await onHandoffMember(input);
     const isStillCurrent =
-      activeRoomIdRef.current === input.roomId && activeHandoffOpRef.current?.id === opId;
+      mountedRef.current &&
+      activeRoomIdRef.current === input.roomId &&
+      activeHandoffOpRef.current?.id === opId;
     if (result.rebound && isStillCurrent) {
       setJumpHint(
         translateRef.current("member.handoffSucceeded", {
@@ -338,7 +349,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     return result;
   };
 
-  const handleFreshSessionHandoff = async (member: GroupMember): Promise<void> => {
+  const handleFreshMemberHandoff = async (member: GroupMember): Promise<void> => {
     const targetRoomId = room.roomId;
     const busyKey = `${targetRoomId}:${member.memberId}`;
     if (memberHandoffBusyRef.current.has(busyKey)) return;
@@ -357,7 +368,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         const message = translateRef.current("member.handoffRebindPartialNotice", {
           message: result.rebindError ?? "",
         });
-        if (activeRoomIdRef.current === targetRoomId) {
+        if (mountedRef.current && activeRoomIdRef.current === targetRoomId) {
           setJumpHint(message);
         } else {
           groupStore.showNotice(message);
@@ -366,14 +377,16 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     } catch (err: unknown) {
       const detail = err instanceof Error ? err.message : String(err);
       const message = translateRef.current("member.handoffFailed", { message: detail });
-      if (activeRoomIdRef.current === targetRoomId) {
+      if (mountedRef.current && activeRoomIdRef.current === targetRoomId) {
         setJumpHint(message);
       } else {
         groupStore.showNotice(message);
       }
     } finally {
       memberHandoffBusyRef.current.delete(busyKey);
-      setMemberHandoffBusyKeys(new Set(memberHandoffBusyRef.current));
+      if (mountedRef.current) {
+        setMemberHandoffBusyKeys(new Set(memberHandoffBusyRef.current));
+      }
     }
   };
 
@@ -716,7 +729,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     icon={<FreshSessionIcon />}
                     disabled={isMemberHandoffBusy}
                     onSelect={() => {
-                      void handleFreshSessionHandoff(member);
+                      void handleFreshMemberHandoff(member);
                     }}
                   >
                     {isMemberHandoffBusy

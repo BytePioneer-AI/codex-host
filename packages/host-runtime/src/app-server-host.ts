@@ -3801,6 +3801,7 @@ export class AppServerHost {
     void (this.#usagePluginsReady ?? Promise.resolve())
       .then(async () => {
         for (const threadId of this.#observedSessionUsage.observe(value, observedAtMs)) {
+          this.#groups.memberUsageChanged(threadId);
           if (this.#options.externalOnly)
             this.clientEvents.changed(threadId, THREAD_USAGE_UPDATED_METHOD);
           else
@@ -10717,6 +10718,7 @@ export class AppServerHost {
     if (event.type === "session.usage.changed") {
       if (this.#externalRuntime.get(thread.id) !== thread) return;
       thread.latestUsage = event.usage;
+      this.#groups.memberUsageChanged(thread.id);
       if (event.usage === null) {
         thread.usageTurnId = null;
         await this.#writer.json({

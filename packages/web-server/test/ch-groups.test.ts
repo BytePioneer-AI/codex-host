@@ -1572,3 +1572,99 @@ it("forwards member config inspect & update to remote peers with projected threa
   assert.ok(legacyCalls.includes("codexhost/thread/permission-mode/select"));
   legacyGroups.close();
 });
+
+it("forwards memberContextPercents for local and remote groups/get when present and omits when absent", async () => {
+  const rpc = new RpcRegistry();
+  const remoteHostId = "peer-ctx-host";
+  const remoteRoomId = "55555555-5555-4555-8555-555555555555";
+  const projectedRoomId = remoteGroupRoomId(remoteHostId, remoteRoomId);
+  let remotePercents: Record<string, number> | undefined = { [MEMBER_ID]: 67 };
+  let localPercents: Record<string, number> | undefined = { [MEMBER_ID]: 72 };
+  const remotePeer = {
+    hostId: remoteHostId,
+    displayName: "home",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_GET_METHOD) {
+          return {
+            room: { ...ROOM, roomId: remoteRoomId },
+            messages: [],
+            hasMore: false,
+            ...(remotePercents !== undefined ? { memberContextPercents: remotePercents } : {}),
+          } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_GET_METHOD) {
+          return {
+            room: ROOM,
+            messages: [MESSAGE],
+            hasMore: false,
+            ...(localPercents !== undefined ? { memberContextPercents: localPercents } : {}),
+          } as T;
+        }
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => undefined },
+    {
+      peers: () => [remotePeer],
+      peer: (hostId) => (hostId === remoteHostId ? remotePeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const localWith = await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } });
+  assert.equal(localWith.ok, true);
+  if (localWith.ok) {
+    assert.deepEqual(
+      (localWith.value as { memberContextPercents?: Record<string, number> }).memberContextPercents,
+      { [MEMBER_ID]: 72 },
+    );
+  }
+
+  localPercents = undefined;
+  const localWithout = await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } });
+  assert.equal(localWithout.ok, true);
+  if (localWithout.ok) {
+    assert.equal(
+      (localWithout.value as { memberContextPercents?: Record<string, number> })
+        .memberContextPercents,
+      undefined,
+    );
+  }
+
+  const remoteWith = await rpc.dispatch(GROUPS_GET_METHOD, {
+    args: { roomId: projectedRoomId },
+  });
+  assert.equal(remoteWith.ok, true);
+  if (remoteWith.ok) {
+    assert.deepEqual(
+      (remoteWith.value as { memberContextPercents?: Record<string, number> })
+        .memberContextPercents,
+      { [MEMBER_ID]: 67 },
+    );
+  }
+
+  remotePercents = undefined;
+  const remoteWithout = await rpc.dispatch(GROUPS_GET_METHOD, {
+    args: { roomId: projectedRoomId },
+  });
+  assert.equal(remoteWithout.ok, true);
+  if (remoteWithout.ok) {
+    assert.equal(
+      (remoteWithout.value as { memberContextPercents?: Record<string, number> })
+        .memberContextPercents,
+      undefined,
+    );
+  }
+
+  groups.close();
+});

@@ -7830,3 +7830,75 @@ it("forwards memberContextPercent into drain context and groups/get without pers
     await host.close();
   }
 });
+
+it("memberUsageChanged emits changed() only on >=60% crossings/changes, drops back below 60%, and runs on [[NO_REPLY]] settlement and compaction", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const contextPercentByThread = new Map<string, number>();
+  const changedRooms: string[] = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-usage-evt-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (_threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      return `turn-usage-evt-${++seqTurn}`;
+    },
+    activeTurn: () => undefined,
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    changed: (roomId) => changedRooms.push(roomId),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    changedRooms.length = 0;
+
+    // Below 60%: zero changed() spam even across multiple usage updates.
+    contextPercentByThread.set(alpha.threadId, 35);
+    host.memberUsageChanged(alpha.threadId);
+    contextPercentByThread.set(alpha.threadId, 59);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([]);
+
+    // Crossing >= 60% emits once; duplicate same percent is deduplicated.
+    contextPercentByThread.set(alpha.threadId, 64);
+    host.memberUsageChanged(alpha.threadId);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([room.roomId]);
+
+    // Increasing percent at >= 60% emits again.
+    contextPercentByThread.set(alpha.threadId, 72);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([room.roomId, room.roomId]);
+
+    // Dropping back below 60% (e.g. via compaction) emits once, then deduplicates below 60%.
+    contextPercentByThread.set(alpha.threadId, 28);
+    host.threadCompacted(alpha.threadId);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([room.roomId, room.roomId, room.roomId]);
+
+    // [[NO_REPLY]] turn settlement also invokes memberUsageChanged when usage crossed >= 60%.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} silent turn`,
+    });
+    await vi.waitFor(() => expect(seqTurn).toBe(2));
+    changedRooms.length = 0;
+    contextPercentByThread.set(alpha.threadId, 66);
+    host.turnCompleted(alpha.threadId, "turn-usage-evt-2", () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() => expect(changedRooms).toEqual([room.roomId]));
+  } finally {
+    await host.close();
+  }
+});

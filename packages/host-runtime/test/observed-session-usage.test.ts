@@ -10,6 +10,7 @@ import type {
 import { ModelPriceCatalog } from "../src/model-prices.js";
 import { UsageMeasurementsStore } from "../src/usage-measurements-store.js";
 import { ObservedSessionUsage } from "../src/observed-session-usage.js";
+import { resolveContextUsagePercent } from "../src/app-server-host.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -466,4 +467,37 @@ it("peek() returns in-memory live or history usage synchronously with zero I/O a
     await bridge.close();
     expect(bridge.peek("s1")).toBeNull();
   }
+});
+
+it("resolveContextUsagePercent handles direct percentages, token-ratio fallbacks, clamping, and invalid inputs", () => {
+  expect(resolveContextUsagePercent(null)).toBeUndefined();
+  expect(resolveContextUsagePercent(undefined)).toBeUndefined();
+  expect(resolveContextUsagePercent({})).toBeUndefined();
+  expect(resolveContextUsagePercent({ contextUsagePercent: 0 })).toBe(0);
+  expect(resolveContextUsagePercent({ contextUsagePercent: 63.6 })).toBe(64);
+  expect(resolveContextUsagePercent({ contextUsagePercent: -12 })).toBe(0);
+  expect(resolveContextUsagePercent({ contextUsagePercent: 142 })).toBe(100);
+  expect(resolveContextUsagePercent({ contextUsagePercent: Number.NaN })).toBeUndefined();
+  expect(
+    resolveContextUsagePercent({ contextUsagePercent: Number.POSITIVE_INFINITY }),
+  ).toBeUndefined();
+  expect(
+    resolveContextUsagePercent({
+      contextUsagePercent: Number.NaN,
+      contextUsedTokens: 60_000,
+      contextWindowTokens: 100_000,
+    }),
+  ).toBe(60);
+  expect(
+    resolveContextUsagePercent({ contextUsedTokens: 150_000, contextWindowTokens: 100_000 }),
+  ).toBe(100);
+  expect(resolveContextUsagePercent({ contextUsedTokens: -5, contextWindowTokens: 100_000 })).toBe(
+    0,
+  );
+  expect(
+    resolveContextUsagePercent({ contextUsedTokens: 10_000, contextWindowTokens: 0 }),
+  ).toBeUndefined();
+  expect(
+    resolveContextUsagePercent({ contextUsedTokens: 10_000, contextWindowTokens: -10 }),
+  ).toBeUndefined();
 });

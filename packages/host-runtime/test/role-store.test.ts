@@ -102,6 +102,57 @@ it("incrementally seeds group-lead when upgrading a v1 marker without resurrecti
   expect((await restarted.list()).map(({ slug }) => slug)).toEqual(["frontend-designer", "lead"]);
 });
 
+it("recovers from corrupted .initialized.json without resurrecting deleted legacy roles and preserves existing group-lead.md on v1->v2 upgrade", async () => {
+  const codexhostHome = await home();
+  const rolesDir = join(codexhostHome, "roles");
+  const initialStore = new RoleStore({
+    codexhostHome,
+    installedHarness: async () => "pi",
+    locale: "zh-CN",
+  });
+  await initialStore.list();
+
+  // Delete reviewer and group-lead, and corrupt .initialized.json.
+  await rm(join(rolesDir, "reviewer.md"));
+  await rm(join(rolesDir, "group-lead.md"));
+  await writeFile(join(rolesDir, ".initialized.json"), "{not-valid-json");
+
+  const recovered = new RoleStore({
+    codexhostHome,
+    installedHarness: async () => "pi",
+    locale: "zh-CN",
+  });
+  const recoveredRoles = await recovered.list();
+  expect(recoveredRoles.map(({ slug }) => slug)).toEqual([
+    "frontend-designer",
+    "group-lead",
+    "lead",
+  ]);
+  expect(await recovered.get("reviewer")).toBeNull();
+
+  // Existing user-customized group-lead.md is preserved untouched during a v1 -> v2 upgrade.
+  const customHome = await home();
+  const customDir = join(customHome, "roles");
+  const customStore = new RoleStore({ codexhostHome: customHome, locale: "en-US" });
+  await customStore.list();
+  const customized = await customStore.save({
+    slug: "group-lead",
+    name: "Custom Squad Lead",
+    description: "Custom description",
+    harnessId: harnessIdSchema.parse("codex"),
+    avatar: "builtin:pm-otter",
+    accentColor: "amber",
+    instructions: "# Custom instructions\nKeep intact.",
+  });
+  await writeFile(join(customDir, ".initialized.json"), '{"formatVersion":1}\n');
+
+  const upgradedCustom = new RoleStore({ codexhostHome: customHome, locale: "zh-CN" });
+  await upgradedCustom.list();
+  const preserved = await upgradedCustom.get("group-lead");
+  expect(preserved?.name).toBe(customized.name);
+  expect(preserved?.instructions).toBe("# Custom instructions\nKeep intact.");
+});
+
 it("atomically replaces YAML and preserves the full Markdown body and Unicode metadata", async () => {
   const codexhostHome = await home();
   const store = new RoleStore({ codexhostHome });

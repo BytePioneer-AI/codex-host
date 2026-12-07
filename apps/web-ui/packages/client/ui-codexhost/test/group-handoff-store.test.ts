@@ -394,4 +394,133 @@ describe("GroupStore handoff state protection", () => {
     await store.deleteRoom(room.roomId);
     expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
   });
+
+  it("guards loadOlderMessages and rebindMember against stale memberContextPercents races and refreshes on panel return or fallback active room", async () => {
+    const room = makeRoom({ lastSeq: 20 });
+    const msg20 = {
+      roomId: room.roomId,
+      seq: 20,
+      messageId: "m-20",
+      senderType: "user" as const,
+      content: "latest",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:05:00.000Z",
+    };
+    const msg10 = { ...msg20, seq: 10, messageId: "m-10", content: "older" };
+
+    let resolveOlderGet!: (value: {
+      room: GroupRoom | null;
+      messages: [typeof msg10];
+      hasMore: false;
+      memberContextPercents?: Record<string, number>;
+    }) => void;
+    let resolveInFlightRoomGet!: (value: {
+      room: GroupRoom | null;
+      messages: [typeof msg20];
+      hasMore: true;
+      memberContextPercents?: Record<string, number>;
+    }) => void;
+    let getMode: "older" | "inFlight" | "fresh" = "older";
+    let getCalls = 0;
+
+    vi.spyOn(groupsApi, "get").mockImplementation(() => {
+      getCalls += 1;
+      if (getMode === "older") {
+        return new Promise((resolve) => {
+          resolveOlderGet = resolve;
+        });
+      }
+      if (getMode === "inFlight") {
+        return new Promise((resolve) => {
+          resolveInFlightRoomGet = resolve;
+        });
+      }
+      return Promise.resolve({
+        room,
+        messages: [msg20],
+        hasMore: false,
+        memberContextPercents: { "member-1": 65 },
+      });
+    });
+    vi.spyOn(groupsApi, "list").mockResolvedValue({ rooms: [room] });
+    vi.spyOn(groupsApi, "rebindMember").mockResolvedValue({
+      room: makeRoom({
+        rosterVersion: 3,
+        lastSeq: 20,
+        members: [{ ...room.members[0]!, threadId: "thread-rebound" }],
+      }),
+      member: { ...room.members[0]!, threadId: "thread-rebound" },
+      previousThreadId: "thread-old",
+      awakened: false,
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.listStatus = "ready";
+      draft.activeRoomId = null; // Fallback active room is rooms[0]
+      draft.messagesByRoom = { [room.roomId]: [msg20] };
+      draft.hasMoreByRoom = { [room.roomId]: true };
+      draft.memberContextPercentsByRoom = { [room.roomId]: { "member-1": 71 } };
+    });
+
+    // 1. loadOlderMessages started before rebindMember must not re-apply stale 71% after rebind.
+    const olderPromise = store.loadOlderMessages(room.roomId);
+    await store.rebindMember({
+      roomId: room.roomId,
+      memberId: "member-1",
+      threadId: "thread-rebound",
+    });
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+
+    resolveOlderGet({
+      room,
+      messages: [msg10],
+      hasMore: false,
+      memberContextPercents: { "member-1": 71 },
+    });
+    await olderPromise;
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+
+    // 2. rebindMember bumps roomEpoch so an in-flight loadRoom started before rebind cannot overwrite cleared percents.
+    getMode = "inFlight";
+    const inFlightBeforeRebind = store.loadRoom(room.roomId);
+    await store.rebindMember({
+      roomId: room.roomId,
+      memberId: "member-1",
+      threadId: "thread-rebound-2",
+    });
+    getMode = "fresh";
+    resolveInFlightRoomGet({
+      room,
+      messages: [msg20],
+      hasMore: true,
+      memberContextPercents: { "member-1": 82 },
+    });
+    await inFlightBeforeRebind;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The follow-up stale reload runs with getMode="fresh", updating to 65% (never the stale 82%).
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toEqual({
+      "member-1": 65,
+    });
+
+    // 3. handleGroupsChanged and handleGroupPanelActive(true) refresh fallback rooms[0] even when activeRoomId === null and cachedLastSeq >= room.lastSeq.
+    vi.useFakeTimers();
+    try {
+      const callsBeforeChanged = getCalls;
+      store.handleGroupsChanged(room.roomId);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(getCalls).toBe(callsBeforeChanged + 1);
+
+      const callsBeforeReturn = getCalls;
+      await vi.advanceTimersByTimeAsync(2_000);
+      store.handleGroupPanelActive(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCalls).toBe(callsBeforeReturn + 1);
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
+    }
+  });
 });

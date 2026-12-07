@@ -339,6 +339,7 @@ export class GroupRoomHost {
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
+  readonly #lastNotifiedHighContextPercent = new Map<string, number>();
   readonly #settledTurnNotifications = new Map<
     string,
     { readonly roomId: string; readonly silent: boolean }
@@ -378,6 +379,7 @@ export class GroupRoomHost {
     this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
     this.#memberRoomsByThread.clear();
+    this.#lastNotifiedHighContextPercent.clear();
     this.#settledTurnNotifications.clear();
     this.#compactionIndexLoaded = false;
     this.#compactionIndexPromise = null;
@@ -624,18 +626,41 @@ export class GroupRoomHost {
     }
   }
 
+  memberUsageChanged(threadId: string): void {
+    if (this.#closed) return;
+    const rooms = this.#memberRoomsByThread.get(threadId);
+    if (!rooms || rooms.size === 0) {
+      this.#lastNotifiedHighContextPercent.delete(threadId);
+      return;
+    }
+    const pct = this.options.memberContextPercent?.(threadId);
+    const waterlineValue =
+      pct !== undefined && pct >= DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT ? pct : undefined;
+    if (this.#lastNotifiedHighContextPercent.get(threadId) === waterlineValue) return;
+    if (waterlineValue === undefined) {
+      this.#lastNotifiedHighContextPercent.delete(threadId);
+    } else {
+      this.#lastNotifiedHighContextPercent.set(threadId, waterlineValue);
+    }
+    for (const roomId of rooms) {
+      this.options.changed(roomId);
+    }
+  }
+
   threadCompacted(threadId: string): void {
     if (this.#closed) return;
     const knownRooms = this.#memberRoomsByThread.get(threadId);
     if (this.#compactionIndexLoaded) {
       if (!knownRooms || knownRooms.size === 0) return;
       this.#markCompactedForRooms(threadId, knownRooms);
+      this.memberUsageChanged(threadId);
       return;
     }
     const marked = new Set<string>();
     if (knownRooms && knownRooms.size > 0) {
       for (const roomId of knownRooms) marked.add(roomId);
       this.#markCompactedForRooms(threadId, marked);
+      this.memberUsageChanged(threadId);
     }
     const existing = this.#unresolvedCompactions.get(threadId);
     if (existing) {
@@ -646,7 +671,9 @@ export class GroupRoomHost {
     } else {
       this.#unresolvedCompactions.set(threadId, marked);
     }
-    const sync = this.#ensureCompactionIndex();
+    const sync = this.#ensureCompactionIndex().then(() => {
+      this.memberUsageChanged(threadId);
+    });
     this.#pendingCompactionSync = this.#pendingCompactionSync.then(() => sync);
   }
 
@@ -803,6 +830,7 @@ export class GroupRoomHost {
     return this.#lock(roomId, async () => {
       const room = await this.options.store.getGroupRoom(roomId);
       if (!room) return { room: null, messages: [], hasMore: false };
+      this.#syncRoomMembershipIndex(room);
       const memberContextPercents: Record<string, number> = {};
       if (this.options.memberContextPercent) {
         for (const member of room.members) {
@@ -2743,6 +2771,7 @@ export class GroupRoomHost {
       .finally(() => {
         this.#flights.delete(threadId);
         this.threadIdle(threadId);
+        this.memberUsageChanged(threadId);
       });
   }
 
@@ -2861,6 +2890,7 @@ export class GroupRoomHost {
       .finally(() => {
         this.#activeStickyTurns.delete(dedupeKey);
         this.threadIdle(threadId);
+        this.memberUsageChanged(threadId);
       });
     return true;
   }

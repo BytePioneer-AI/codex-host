@@ -81,7 +81,11 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
-import { GROUPS_CHANGED_EVENT, HARNESS_DISPLAY_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import {
+  GROUPS_CHANGED_EVENT,
+  HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+} from "@codexhost/shared-contracts";
 import {
   attachDelegationSkillInput,
   extractThreadReferencesFromInput,
@@ -394,6 +398,7 @@ import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
+import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
 import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
@@ -576,6 +581,8 @@ export interface AppServerHostOptions {
   modelPrices?: ModelPriceCatalog;
   /** Machine-wide usage statistics; one per runtime, read from the loaded Harness plugins. */
   usageStatistics?: UsageStatistics;
+  /** Persistent SWR cache for `purpose: "availability"` Harness inspections. */
+  availabilityCache?: HarnessAvailabilityCache;
 }
 
 interface TurnProjectionGate {
@@ -1092,6 +1099,8 @@ class OrderedWriter {
   }
 }
 
+const COLD_HISTORY_LOOKUP_TIMEOUT_MS = 400;
+
 const COLD_HISTORY_CAPABILITIES = {
   fork: false,
   forkAcrossCwd: false,
@@ -1183,6 +1192,7 @@ export class AppServerHost {
   readonly #preferences: HarnessPreferencesStore;
   #appliedPreferenceRevision = -1;
   readonly #accountInspections = new HarnessAccountInspectionCache();
+  #unsubscribeAvailability: (() => void) | undefined;
   readonly #coldHistoryLookups = new Map<
     ExternalHarnessId,
     Promise<HarnessSessionCapabilities["history"] | undefined>
@@ -2198,6 +2208,8 @@ export class AppServerHost {
   }
 
   async #closeAdapters(): Promise<void> {
+    this.#unsubscribeAvailability?.();
+    this.#unsubscribeAvailability = undefined;
     this.#displaySettings.close();
     await this.#preferences.close();
     await this.#observedSessionUsage.close();
@@ -2224,6 +2236,14 @@ export class AppServerHost {
   async run(): Promise<number> {
     this.#skills?.start();
     try {
+      // The cache may be shared by several connections; each forwards changes to its clients.
+      this.#unsubscribeAvailability = this.#options.availabilityCache?.subscribe((harnessId) => {
+        this.clientEvents.harnessInspectionChanged(harnessId);
+        // Desktop treats notInstalled and ready as settled and does not poll them.
+        void this.#writer
+          .json({ method: HARNESS_INSPECTION_CHANGED_METHOD, params: { harnessId } })
+          .catch((error) => this.#diagnose(error));
+      });
       await this.#repository.initialize();
       await this.#displaySettings
         .subscribe(() => {
@@ -6406,25 +6426,31 @@ export class AppServerHost {
       }
       return;
     }
-    await this.#waitForPlugins();
-    const registered = [...this.#externalAdapters].find(
-      ([harnessId]) => harnessId === params.data.harnessId,
-    );
-    const adapter = registered?.[1];
-    if (!adapter) {
-      await this.#writer.json(
-        rpcError(request, -32077, `Harness '${params.data.harnessId}' is unavailable`),
-      );
-      return;
-    }
+    const inspectInput = {
+      ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
+      ...(params.data.refresh !== undefined ? { refresh: params.data.refresh } : {}),
+      ...(params.data.purpose ? { purpose: params.data.purpose } : {}),
+      ...(params.data.credentialAccess ? { credentialAccess: params.data.credentialAccess } : {}),
+    };
     let inspection: unknown;
     try {
-      inspection = await adapter.inspect({
-        ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
-        ...(params.data.refresh !== undefined ? { refresh: params.data.refresh } : {}),
-        ...(params.data.purpose ? { purpose: params.data.purpose } : {}),
-        ...(params.data.credentialAccess ? { credentialAccess: params.data.credentialAccess } : {}),
-      });
+      await this.#waitForPlugins();
+      const adapter = [...this.#externalAdapters].find(
+        ([harnessId]) => harnessId === params.data.harnessId,
+      )?.[1];
+      if (!adapter) {
+        await this.#writer.json(
+          rpcError(request, -32077, `Harness '${params.data.harnessId}' is unavailable`),
+        );
+        return;
+      }
+      const availabilityCache = this.#options.availabilityCache;
+      inspection =
+        params.data.purpose === "availability" && availabilityCache
+          ? await availabilityCache.inspect(params.data, (refresh) =>
+              adapter.inspect(refresh ? { ...inspectInput, refresh } : inspectInput),
+            )
+          : await adapter.inspect(inspectInput);
     } catch (error) {
       await this.#writer.json(
         rpcError(request, -32077, `Harness inspection failed: ${errorMessage(error)}`),
@@ -6442,7 +6468,7 @@ export class AppServerHost {
     }
     if (validated.data.status === "ready" && params.data.purpose !== "availability") {
       this.#externalRuntime.noteHistoryCapabilities(
-        adapter.harnessId as ExternalHarnessId,
+        params.data.harnessId as ExternalHarnessId,
         validated.data.capabilities.history,
       );
     }
@@ -6594,7 +6620,11 @@ export class AppServerHost {
     const threadUsage = this.#persistedThreadUsage(location.record);
     const history = location.record.subagent
       ? COLD_HISTORY_CAPABILITIES
-      : await this.#resolveColdHistoryCapabilities(harnessId, location.record.cwd);
+      : await this.#resolveColdHistoryCapabilities(
+          harnessId,
+          location.record.cwd,
+          params.data.awaitHistoryCapabilities === true,
+        );
     const inspection = threadInspectionSchema.parse({
       owner: "external",
       harnessId: location.record.harnessId,
@@ -6611,28 +6641,31 @@ export class AppServerHost {
     await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(inspection) }));
   }
 
+  /** Passive display gets conservative capabilities after a short budget; `wait` does not. */
   async #resolveColdHistoryCapabilities(
     harnessId: ExternalHarnessId,
     cwd: string,
+    wait: boolean,
   ): Promise<HarnessSessionCapabilities["history"]> {
     const cached = this.#externalRuntime.knownHistoryCapabilities(harnessId);
     if (cached) return cached;
-    await this.#waitForPlugins();
-    const afterPlugins = this.#externalRuntime.knownHistoryCapabilities(harnessId);
-    if (afterPlugins) return afterPlugins;
-    const adapter = this.#externalAdapters.get(harnessId);
-    if (!adapter) return COLD_HISTORY_CAPABILITIES;
     let pending = this.#coldHistoryLookups.get(harnessId);
     if (!pending) {
       pending = Promise.resolve()
-        .then(() => adapter.inspect(cwd ? { cwd } : {}))
-        .then((inspection) => {
+        .then(async () => {
+          await this.#waitForPlugins();
+          const known = this.#externalRuntime.knownHistoryCapabilities(harnessId);
+          if (known) return known;
+          const adapter = this.#externalAdapters.get(harnessId);
+          if (!adapter) return undefined;
+          const inspection = await adapter.inspect(cwd ? { cwd } : {});
           const validated = harnessInspectionSchema.safeParse(inspection);
           if (!validated.success || validated.data.status !== "ready") return undefined;
           this.#externalRuntime.noteHistoryCapabilities(
             harnessId,
             validated.data.capabilities.history,
           );
+          this.clientEvents.harnessInspectionChanged(harnessId);
           return validated.data.capabilities.history;
         })
         .catch(() => undefined)
@@ -6643,7 +6676,20 @@ export class AppServerHost {
         });
       this.#coldHistoryLookups.set(harnessId, pending);
     }
-    return (await pending) ?? COLD_HISTORY_CAPABILITIES;
+    if (wait) return (await pending) ?? COLD_HISTORY_CAPABILITIES;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const capabilities = await Promise.race([
+        pending,
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), COLD_HISTORY_LOOKUP_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      return capabilities ?? COLD_HISTORY_CAPABILITIES;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   async #inspectThreadUsage(request: JsonRpcRequest): Promise<void> {

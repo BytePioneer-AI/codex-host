@@ -638,6 +638,7 @@ describe("Renderer fixed Model request client", () => {
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
       "subscribeHarnessDisplaySettings",
+      "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
       "subscribeSkillsChanged",

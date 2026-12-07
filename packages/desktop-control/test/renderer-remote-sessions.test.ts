@@ -193,12 +193,14 @@ describe("Desktop remote session boundary", () => {
       displayName: "mac",
       online: false,
       state: "disconnected",
+      autoConnect: true,
     });
     expect(hosts).toContainEqual({
       hostId: "remote-ssh-discovered:disabled",
       displayName: "disabled",
       online: false,
       state: "disconnected",
+      autoConnect: false,
     });
   });
   it("isolates identical native thread and approval IDs by host and preserves observers", async () => {

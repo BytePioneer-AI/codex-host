@@ -283,8 +283,11 @@ export function installRendererForkControl(options: {
     const key = `${target.threadId}\u0000${target.turnId}`;
     if (pending.has(key)) return true;
     pending.add(key);
+    // The decision must not use the short cold-display budget. A Host that predates the
+    // parameter rejects it and always answers with authoritative capabilities.
     void client
-      .inspectThread({ threadId: target.threadId })
+      .inspectThread({ threadId: target.threadId, awaitHistoryCapabilities: true })
+      .catch(() => client.inspectThread({ threadId: target.threadId }))
       .then(async (inspection) => {
         if (disposed) return;
         // Project Threads must retain Desktop's native destination/worktree flow.

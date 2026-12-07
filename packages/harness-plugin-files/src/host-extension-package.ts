@@ -106,8 +106,12 @@ export async function readLocalHostPackage(root: string, { owned = false } = {})
   return files;
 }
 
-export async function readHostPackageIndex(directory: string, digest: string): Promise<Index> {
-  const bytes = await readHostFile(directory, PACKAGE_INDEX, MAX_INDEX_BYTES);
+export async function readHostPackageIndex(
+  directory: string,
+  digest: string,
+  read = readHostFile,
+): Promise<Index> {
+  const bytes = await read(directory, PACKAGE_INDEX, MAX_INDEX_BYTES);
   if (sha256(bytes) !== digest) throw new Error("Extension package index digest mismatch");
   const entries: unknown = JSON.parse(utf8.decode(bytes));
   if (!Array.isArray(entries) || entries.length > MAX_ENTRIES)
@@ -123,11 +127,11 @@ export async function readHostPackageIndex(directory: string, digest: string): P
   }
   return index;
 }
-export function indexedRead(directory: string, index: Index) {
+export function indexedRead(directory: string, index: Index, read = readHostFile) {
   return async (resource: string, limit: number) => {
     const hash = index.get(resource);
     if (!hash) throw new Error(`File is missing from the package index: ${resource}`);
-    const bytes = await readHostFile(directory, resource, limit);
+    const bytes = await read(directory, resource, limit);
     if (sha256(bytes) !== hash) throw new Error(`Extension file digest mismatch: ${resource}`);
     return bytes;
   };

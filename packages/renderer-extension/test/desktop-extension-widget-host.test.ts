@@ -50,6 +50,7 @@ it("mounts a widget from the local snapshot, delivers settings and UI context in
   const original = widget("timer");
   let entries = [original];
   let settings = { settingsRevision: 0, values: { minutes: 25 } };
+  let pendingSettingsRead: Promise<typeof settings> | undefined;
   let locale = "en";
   const changes: string[] = [];
   const apis: HostExtensionPageApi[] = [];
@@ -82,7 +83,7 @@ it("mounts a widget from the local snapshot, delivers settings and UI context in
             });
             return { mimeType: "text/css", base64: btoa(css), digest: entries[0]?.digest };
           case rpc.settingsGet:
-            return settings;
+            return pendingSettingsRead ?? settings;
           case rpc.settingsSet:
             expect(params).toMatchObject({
               id: "timer",
@@ -132,28 +133,41 @@ it("mounts a widget from the local snapshot, delivers settings and UI context in
     expect(changes).toEqual(["minutes:15"]);
     // External writes and generation changes are picked up only by visible polling.
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    settings = { settingsRevision: 2, values: { minutes: 5 } };
+    settings = { settingsRevision: 2, values: { minutes: 10 } };
     entries = [{ ...original, settingsRevision: 2 }];
     await vi.advanceTimersByTimeAsync(5_000);
     expect(changes).toEqual(["minutes:15"]);
     vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const firstRead = Promise.withResolvers<typeof settings>();
+    const firstSettings = settings;
+    pendingSettingsRead = firstRead.promise;
     document.dispatchEvent(new Event("visibilitychange"));
     await flush();
+    settings = { settingsRevision: 3, values: { minutes: 5 } };
+    entries = [{ ...original, settingsRevision: 3 }];
+    await vi.advanceTimersByTimeAsync(5_000);
+    pendingSettingsRead = undefined;
+    firstRead.resolve(firstSettings);
+    await flush();
+    expect(changes).toEqual(["minutes:15", "minutes:10", "minutes:5"]);
+
     locale = "zh-CN";
     host.syncLocale();
     document.documentElement.setAttribute("data-theme", "light");
     await flush();
-    expect(changes).toEqual(["minutes:15", "minutes:5", "zh-CN", "light"]);
+    expect(changes).toEqual(["minutes:15", "minutes:10", "minutes:5", "zh-CN", "light"]);
     expect(container("timer")).toBe(el);
     expect(el?.lang).toBe("zh-CN");
     expect(el?.style.colorScheme).toBe("light");
 
-    const updated = { ...original, settingsRevision: 2, digest: "b".repeat(64) };
+    const updated = { ...original, settingsRevision: 3, digest: "b".repeat(64) };
     await runtime.reconcile([], [moduleEntry("widget", updated, create)]);
     expect(api.signal.aborted).toBe(true);
     expect(container("timer")).toBeNull();
     entries = [updated];
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(container("timer")).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(container("timer")).not.toBe(el);
     expect(container("timer")?.shadowRoot?.textContent).toContain("Timer capsule");
@@ -231,6 +245,127 @@ it("isolates failed widgets and aborts an unfinished mount when the extension is
     resolve(disposer);
     await flush();
     expect(disposer).toHaveBeenCalledOnce();
+  } finally {
+    host.dispose();
+  }
+});
+
+it("polls every 5s with a local listener and skips unchanged widget reconciles", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  let entry = widget("timer");
+  let revision = 1;
+  let settings = { settingsRevision: 0, values: { minutes: 25 } };
+  let changeListener: (() => void) | undefined;
+  const unsubscribe = vi.fn(() => {
+    changeListener = undefined;
+  });
+  const snapshotHostExtensions = vi.fn(async () => ({ revision, extensions: [entry] }));
+  const getHostExtensionSettings = vi.fn(async () => settings);
+  const client = {
+    snapshotHostExtensions,
+    subscribeHostExtensionsChanged: vi.fn((listener: () => void) => {
+      changeListener = listener;
+      return unsubscribe;
+    }),
+    readHostExtensionAsset: vi.fn(async () => ({
+      mimeType: "text/css",
+      base64: btoa(css),
+      digest: entry.digest,
+    })),
+    getHostExtensionSettings,
+    setHostExtensionSettings: vi.fn(async () => settings),
+    invokeHostExtensionBackend: vi.fn(async () => ({ result: null })),
+  };
+
+  const runtime = installDesktopExtensionHost(window);
+  const host = createDesktopExtensionWidgetHost({
+    document,
+    getClient: () => client,
+    getLocale: () => "en",
+  });
+  try {
+    await flush();
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(1);
+
+    // Module arrives after initial snapshot with unchanged revision: modules.subscribe still mounts it.
+    await runtime.reconcile(
+      [],
+      [
+        moduleEntry("widget", entry, async () => ({
+          namespace: {
+            mount(root: HTMLElement) {
+              root.textContent = "Timer capsule";
+              return () => {};
+            },
+          },
+        })),
+      ],
+    );
+    await flush();
+    expect(container("timer")?.shadowRoot?.textContent).toContain("Timer capsule");
+    const mountedEl = container("timer");
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(0);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(2);
+    expect(container("timer")).toBe(mountedEl);
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(0);
+
+    // A local change refreshes immediately, then polling retries stale and failed settings reads.
+    revision = 2;
+    settings = { settingsRevision: 1, values: { minutes: 10 } };
+    entry = { ...entry, settingsRevision: 1 };
+    getHostExtensionSettings
+      .mockResolvedValueOnce({ settingsRevision: 0, values: { minutes: 25 } })
+      .mockRejectedValueOnce(new Error("Transient settings error"));
+    changeListener?.();
+    await flush();
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(3);
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getHostExtensionSettings).toHaveBeenCalledTimes(3);
+  } finally {
+    host.dispose();
+  }
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+it("keeps 5s polling when subscribeHostExtensionsChanged is unavailable", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const entry = widget("timer");
+  const snapshotHostExtensions = vi.fn(async () => ({ revision: 1, extensions: [entry] }));
+  const client = {
+    snapshotHostExtensions,
+    readHostExtensionAsset: vi.fn(async () => ({
+      mimeType: "text/css",
+      base64: btoa(css),
+      digest: entry.digest,
+    })),
+    getHostExtensionSettings: vi.fn(async () => ({ settingsRevision: 0, values: {} })),
+    setHostExtensionSettings: vi.fn(async () => ({ settingsRevision: 0, values: {} })),
+    invokeHostExtensionBackend: vi.fn(async () => ({ result: null })),
+  };
+  const host = createDesktopExtensionWidgetHost({
+    document,
+    getClient: () => client,
+    getLocale: () => "en",
+  });
+  try {
+    await flush();
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(snapshotHostExtensions).toHaveBeenCalledTimes(3);
   } finally {
     host.dispose();
   }

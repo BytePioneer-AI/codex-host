@@ -55,6 +55,8 @@ import {
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
   HARNESS_DISPLAY_CHANGED_METHOD,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   HARNESS_DISPLAY_CAPABILITIES_METHOD,
   harnessDisplayCapabilitiesSchema,
   HARNESS_DISPLAY_SET_METHOD,
@@ -306,6 +308,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
+  /** Background availability revalidation changed this Harness's cached inspection. */
+  subscribeHarnessInspectionChanged?(listener: (harnessId: string) => void): () => void;
   getHarnessDisplaySettings?(): Promise<HarnessDisplaySettings>;
   setHarnessDisplaySettings?(input: HarnessDisplaySet): Promise<HarnessDisplaySettings>;
   getHarnessLaunchSettings?(input: HarnessLaunchSettingsGet): Promise<HarnessLaunchSettings>;
@@ -707,6 +711,18 @@ export function createRendererModelClient(
         notificationTarget(source)?.addNotificationCallback?.(
           HARNESS_DISPLAY_CHANGED_METHOD,
           listener,
+        ) ?? (() => {})
+      );
+    },
+    subscribeHarnessInspectionChanged(listener: (harnessId: string) => void) {
+      return (
+        notificationTarget(source)?.addNotificationCallback?.(
+          HARNESS_INSPECTION_CHANGED_METHOD,
+          (value) => {
+            if (!isRecord(value) || value.method !== HARNESS_INSPECTION_CHANGED_METHOD) return;
+            const parsed = harnessInspectionChangedParamsSchema.safeParse(value.params);
+            if (parsed.success) listener(parsed.data.harnessId);
+          },
         ) ?? (() => {})
       );
     },

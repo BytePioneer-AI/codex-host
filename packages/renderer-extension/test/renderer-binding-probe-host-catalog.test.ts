@@ -2586,6 +2586,153 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     expect(reload).toMatchObject({ harnessId: "claude-code", refresh: true });
   });
 
+  const notInstalledInspection = {
+    status: "notInstalled",
+    error: { code: "notInstalled", message: "CLI not found", retryable: false },
+  } as const;
+
+  /** A probe on one local Host whose Model client reports background availability changes. */
+  async function installChangeNotifyingProbe(
+    inspect: (request: { refresh?: boolean }) => Promise<unknown>,
+  ) {
+    installFakeBrowser();
+    let notifyChanged: ((harnessId: string) => void) | undefined;
+    const client = {
+      listHarnessPlugins,
+      inspectHarness: vi.fn(inspect),
+      subscribeHarnessInspectionChanged: (listener: (harnessId: string) => void) => {
+        notifyChanged = listener;
+        return () => {
+          notifyChanged = undefined;
+        };
+      },
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "claude-code"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      { currentHostId: () => "local", clientForHost: () => client } as never,
+    );
+    const diagnostics = testState.getConnectionDiagnostics?.();
+    assert(diagnostics);
+    return {
+      client,
+      diagnostics,
+      availability: () =>
+        diagnostics.snapshot().hosts[0]?.agents.find(({ plugin }) => plugin?.id === "claude-code")
+          ?.availability,
+      notifyChanged: () => notifyChanged?.("claude-code"),
+    };
+  }
+
+  it("rereads a settled Harness when the Host reports a background availability change", async () => {
+    let installed = false;
+    const { client, availability, notifyChanged } = await installChangeNotifyingProbe(async () =>
+      installed ? emptyInspection() : notInstalledInspection,
+    );
+    await vi.waitFor(() => expect(availability()).toBe("notInstalled"));
+    const settledCalls = client.inspectHarness.mock.calls.length;
+
+    installed = true;
+    notifyChanged();
+    await vi.waitFor(() => expect(availability()).toBe("ready"));
+    expect(client.inspectHarness.mock.calls.slice(settledCalls)).toEqual([
+      [{ harnessId: "claude-code", refresh: false, purpose: "availability" }, expect.anything()],
+    ]);
+  });
+
+  it("rereads a change reported during an explicit refresh only after the refresh publishes", async () => {
+    let cached: unknown = notInstalledInspection;
+    const adapterProbe = Promise.withResolvers<void>();
+    const { client, diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+      async ({ refresh }) => {
+        if (!refresh) return cached;
+        await adapterProbe.promise;
+        cached = emptyInspection();
+        return cached;
+      },
+    );
+    await vi.waitFor(() => expect(availability()).toBe("notInstalled"));
+    const refreshed = diagnostics.refresh("local");
+    await vi.waitFor(() =>
+      expect(client.inspectHarness).toHaveBeenCalledWith(
+        expect.objectContaining({ refresh: true }),
+        expect.anything(),
+      ),
+    );
+
+    // The notification predates the probe, so the cache still holds the old answer.
+    notifyChanged();
+    adapterProbe.resolve();
+    await refreshed;
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(client.inspectHarness.mock.calls.at(-1)?.[0]).toMatchObject({ refresh: false });
+    });
+  });
+
+  it("does not let an earlier cached reread replace a newer explicit refresh", async () => {
+    let installed = true;
+    let heldRead: PromiseWithResolvers<void> | undefined;
+    const { client, diagnostics, availability, notifyChanged } = await installChangeNotifyingProbe(
+      async ({ refresh }) => {
+        const hold = refresh ? undefined : heldRead;
+        if (hold) {
+          heldRead = undefined;
+          await hold.promise;
+          return emptyInspection();
+        }
+        return installed ? emptyInspection() : notInstalledInspection;
+      },
+    );
+    await vi.waitFor(() => expect(availability()).toBe("ready"));
+    const staleRead = Promise.withResolvers<void>();
+    heldRead = staleRead;
+    const callsBefore = client.inspectHarness.mock.calls.length;
+    notifyChanged();
+    await vi.waitFor(() =>
+      expect(client.inspectHarness.mock.calls.length).toBeGreaterThan(callsBefore),
+    );
+
+    installed = false;
+    await diagnostics.refresh("local");
+    expect(availability()).toBe("notInstalled");
+    staleRead.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(availability()).toBe("notInstalled");
+  });
+
+  it("retries a cached reread that failed transiently", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let failNextRead = false;
+      const { client, availability, notifyChanged } = await installChangeNotifyingProbe(
+        async ({ refresh }) => {
+          if (refresh || !failNextRead) return emptyInspection();
+          failNextRead = false;
+          return {
+            status: "error",
+            error: { code: "unavailable", message: "Host busy", retryable: true },
+          } as const;
+        },
+      );
+      await vi.waitFor(() => expect(availability()).toBe("ready"));
+
+      failNextRead = true;
+      notifyChanged();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(availability()).toBe("ready");
+      expect(client.inspectHarness.mock.calls.at(-1)?.[0]).toMatchObject({ refresh: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not let an in-flight Host check absorb a failed first catalog's retry", async () => {
     installFakeBrowser();
     testState.modelTarget = ["default"];

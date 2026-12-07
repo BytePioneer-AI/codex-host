@@ -6858,10 +6858,11 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   };
 
   // Baseline default: Codex is listed first, so a Peer without saved defaults starts at Codex.
+  // Favorites stay disabled: the Web UI would patch them on the local Host, not the Peer.
   const first = await createDraft();
   assert.deepEqual(await catalogOf(first), {
     selection: { provider: "codex", model: "group/pool" },
-    preferencesAvailable: true,
+    preferencesAvailable: false,
   });
 
   // Choosing another Harness in the draft writes it back to the Peer (not the local Host):
@@ -6889,7 +6890,7 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
       model: "hose/terra",
       reasoningEffort: "high",
     },
-    preferencesAvailable: true,
+    preferencesAvailable: false,
   });
 
   // Switching back to Codex moves lastHarness while the other Harness's Model stays remembered.

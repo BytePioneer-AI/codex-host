@@ -745,18 +745,25 @@ export class RemoteSessions {
   }
   private draftCatalogLoader(draft: RemoteProjectDraft): () => Promise<RemoteDraftCatalog> {
     const peerSource = this.peers?.source(draft.target.hostId);
-    if (peerSource) return () => peerSource.catalog.models();
+    // The Web UI patches favorites on the local Host, so a Peer draft must not offer them;
+    // the Peer's saved defaults still apply.
+    if (peerSource)
+      return async () => ({
+        ...(await peerSource.catalog.models()),
+        preferencesAvailable: false,
+      });
     return () => loadCatalog(draft.target, (op) => this.invoke(op));
   }
   /** Persist a Peer draft's Harness/Model as that Peer's new-thread default; the saved choice
-   * replaces the whole per-Harness entry, so an existing permission mode is carried over. */
+   * replaces the whole per-Harness entry, so an existing permission mode is carried over. A failed
+   * read aborts the write instead of replacing that entry without its permission mode. */
   private async rememberPeerSelection(
     peerSource: PeerThreadSource,
     selection: ModelSelection,
   ): Promise<void> {
     const { provider, model, reasoningEffort } = selection;
     const preferences = peerSource.preferences;
-    const configuration = await preferences.configuration(provider).catch(() => undefined);
+    const configuration = await preferences.configuration(provider);
     await preferences.remember(provider, {
       model: harnessModelRefFromKey(model),
       thinkingOptionId: reasoningEffort,

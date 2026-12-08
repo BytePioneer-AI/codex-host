@@ -28,23 +28,10 @@ const MAX_CACHED_PROXY_AGENTS = 16;
 const CONNECT_SIGNAL = Symbol("peerConnectSignal");
 const CONNECT_TIMEOUT = Symbol("peerConnectTimeoutMs");
 
-// Happy Eyeballs (`autoSelectFamily`) is disabled on peer connections: the direct path pins DNS
-// via `createPinnedLookup`, which already selects a verified address deterministically. With
-// `autoSelectFamily` left on, a pinned lookup returns every address (`all: true`), Node tries them
-// all, and when the network drops (EHOSTUNREACH/ENETUNREACH) the resulting AggregateError is
-// emitted on the TLSSocket before the request's error listener is attached, crashing the process.
-const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {}, autoSelectFamily: false });
-const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {}, autoSelectFamily: false });
-const directNoKeepAliveHttpAgent = new HttpAgent({
-  keepAlive: false,
-  proxyEnv: {},
-  autoSelectFamily: false,
-});
-const directNoKeepAliveHttpsAgent = new HttpsAgent({
-  keepAlive: false,
-  proxyEnv: {},
-  autoSelectFamily: false,
-});
+const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {} });
+const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {} });
+const directNoKeepAliveHttpAgent = new HttpAgent({ keepAlive: false, proxyEnv: {} });
+const directNoKeepAliveHttpsAgent = new HttpsAgent({ keepAlive: false, proxyEnv: {} });
 const proxyHttpsAgents = new Map<string, ProxyHttpsAgent>();
 
 type ProxyConnectOptions = HttpsRequestOptions & {
@@ -330,14 +317,21 @@ export function resolvePeerProxyUrl(
   return parseConfiguredProxyUrl(rawProxy);
 }
 
-/** Build a Node `lookup` function pinned to previously resolved IP addresses. */
+/**
+ * Build a Node `lookup` function pinned to previously resolved IP addresses.
+ * The callback is deferred like real `dns.lookup`: a synchronous callback lets a synchronous connect
+ * failure (EHOSTUNREACH/ENETUNREACH) emit `'error'` on the socket before the request attaches its
+ * listener, which crashes the process.
+ */
 export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): LookupFunction {
   return (_hostname, lookupOptions, callback) => {
     const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
     if (opts.all) {
-      callback(
-        null,
-        addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+      setImmediate(() =>
+        callback(
+          null,
+          addresses.map((entry) => ({ address: entry.address, family: entry.family })),
+        ),
       );
       return;
     }
@@ -347,16 +341,18 @@ export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): L
         ? addresses.find((entry) => entry.family === family)
         : addresses[0];
     if (!match) {
-      callback(
-        Object.assign(new Error("No verified address matches requested IP family"), {
-          code: "ENOTFOUND",
-        }),
-        "",
-        4,
+      setImmediate(() =>
+        callback(
+          Object.assign(new Error("No verified address matches requested IP family"), {
+            code: "ENOTFOUND",
+          }),
+          "",
+          4,
+        ),
       );
       return;
     }
-    callback(null, match.address, match.family);
+    setImmediate(() => callback(null, match.address, match.family));
   };
 }
 

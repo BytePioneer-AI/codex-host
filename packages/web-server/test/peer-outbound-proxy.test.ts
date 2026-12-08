@@ -445,27 +445,13 @@ it("rejects out-of-range upstream HTTP status codes cleanly without uncaughtExce
   assert.deepEqual(uncaught, []);
 });
 
-it("surfaces DNS-pinned peer connection failures as a plain error, not a Happy Eyeballs AggregateError", async (t) => {
+it("rejects instead of crashing when every verified peer address fails to connect synchronously", async (t) => {
   withProxyEnvironment(t, {});
 
-  // Reserve a port and close it so every loopback address fails to connect.
-  const portServer = createNetServer();
-  portServer.listen(0, "127.0.0.1");
-  await once(portServer, "listening");
-  const closedPort = (portServer.address() as { port: number }).port;
-  portServer.close();
-  await once(portServer, "close");
-
-  // A hostname resolving to both loopback families. With Node's Happy Eyeballs (autoSelectFamily)
-  // enabled, the pinned lookup returns every address and Node races both families; when the network
-  // drops, the resulting AggregateError is emitted on the TLSSocket before an error listener is
-  // attached, crashing the process. The peer path must pin to a single verified address so a
-  // failure is a normal rejected request.
   const dnsLookup = async () => [
-    { address: "::1", family: 6 as const },
-    { address: "127.0.0.1", family: 4 as const },
+    { address: "ff02::1", family: 6 as const },
+    { address: "224.0.0.1", family: 4 as const },
   ];
-
   const uncaught: unknown[] = [];
   const onUncaught = (err: unknown) => {
     uncaught.push(err);
@@ -475,13 +461,51 @@ it("surfaces DNS-pinned peer connection failures as a plain error, not a Happy E
 
   await assert.rejects(
     () =>
-      peerOutboundFetch(`https://peer.relay.test:${closedPort}/api/peer/v1/manifest`, {
+      peerOutboundFetch("https://peer.relay.test:443/api/peer/v1/manifest", {
         dnsLookup,
-        allowLoopback: true,
         signal: AbortSignal.timeout(2_000),
       }),
-    (err: unknown) => err instanceof Error && !(err instanceof AggregateError),
+    (err: unknown) =>
+      err instanceof Error &&
+      !(err instanceof TypeError) &&
+      "code" in err &&
+      typeof err.code === "string",
   );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(uncaught, []);
+});
+
+it("falls back to the next verified address when the first one refuses the connection", async (t) => {
+  withProxyEnvironment(t, {});
+
+  const peerServer = createHttpsServer(credentials, (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true }));
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  t.after(() => {
+    peerServer.closeAllConnections();
+    peerServer.close();
+  });
+  const port = (peerServer.address() as { port: number }).port;
+  const dnsLookup = async () => [
+    { address: "::1", family: 6 as const },
+    { address: "127.0.0.1", family: 4 as const },
+  ];
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => {
+    uncaught.push(err);
+  };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => process.off("uncaughtException", onUncaught));
+
+  const response = await peerOutboundFetch(`https://peer.relay.test:${port}/api/peer/v1/manifest`, {
+    dnsLookup,
+    allowLoopback: true,
+    signal: AbortSignal.timeout(5_000),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
   assert.deepEqual(uncaught, []);
 });
 

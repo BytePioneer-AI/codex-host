@@ -11,13 +11,10 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GitSessionState } from "../git/git-store.ts";
 
-/** Minimum main-column width (px) required before rendering the floating island (hides on phone/narrow layouts). */
-export const SUMMARY_ISLAND_MIN_WIDTH = 760;
-
 /** Full desktop width (px) of the floating island when right gutter has room. */
 export const SUMMARY_ISLAND_MAX_WIDTH = 292;
 
-/** Fallback floating-popover width (px) when desktop width is sufficient but the right gutter is tight. */
+/** Fallback floating-popover width (px) when the right gutter is tight or viewport is narrow. */
 export const SUMMARY_ISLAND_OVERLAY_WIDTH = 268;
 
 /** Minimum right-gutter width (px) required to fit the island strictly inside the gutter without overlapping messages. */
@@ -35,17 +32,14 @@ export interface SummaryIslandLayout {
 
 /**
  * Compute floating-island geometry from the main column width and centered chat column width.
- * - Below `760px` (phone/narrow column): hidden automatically.
- * - When right gutter fits (`>= 188px`): sized inside the gutter with zero message overlap.
- * - On desktop/laptop widths (`>= 760px`) with a tighter gutter (e.g. widened chat column):
- *   renders as a crisp `268px` top-right floating card (matching Codex Desktop's popover fallback)
- *   so both the island and its header toggle remain accessible.
+ * Available at any viewport width: sizes cleanly inside wide right gutters, and falls back to
+ * a clamped top-right floating card when the gutter is tight or the window is narrow.
  */
 export function computeSummaryIslandLayout(
   hostWidth: number,
   chatContentWidth?: number | undefined,
 ): SummaryIslandLayout {
-  if (!Number.isFinite(hostWidth) || hostWidth < SUMMARY_ISLAND_MIN_WIDTH) {
+  if (!Number.isFinite(hostWidth) || hostWidth <= 0) {
     return { visible: false, width: 0, right: 14, compact: false };
   }
   const effectiveChatWidth =
@@ -54,11 +48,14 @@ export function computeSummaryIslandLayout(
       : Math.min(920, Math.max(680, hostWidth * 0.64));
   const rightGutter = (hostWidth - effectiveChatWidth) / 2;
   if (rightGutter < SUMMARY_ISLAND_MIN_GUTTER) {
+    const right = hostWidth < 480 ? 10 : 14;
+    const maxFitting = Math.max(180, Math.floor(hostWidth - right * 2));
+    const width = Math.min(SUMMARY_ISLAND_OVERLAY_WIDTH, maxFitting);
     return {
       visible: true,
-      width: Math.min(SUMMARY_ISLAND_OVERLAY_WIDTH, Math.max(220, Math.floor(hostWidth * 0.32))),
-      right: 14,
-      compact: false,
+      width,
+      right,
+      compact: width < SUMMARY_ISLAND_COMPACT_THRESHOLD,
     };
   }
   const right = rightGutter >= SUMMARY_ISLAND_MAX_WIDTH + 24 ? 14 : 8;

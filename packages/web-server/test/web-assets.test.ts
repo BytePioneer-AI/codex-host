@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { WebAssets, type WebAssetOptions } from "../src/web-assets.ts";
 import { CLIENT_RUNTIME_VERSIONS_FILE } from "../src/client-runtime-versions.ts";
@@ -530,4 +531,309 @@ it("validates ranges with DSH prerelease and workspace rules and respects option
     manifest.peerDependenciesMeta = { react: { optional: true } };
   });
   assert.throws(() => new WebAssets(selected), /Host provides 18\.3\.1/u);
+});
+
+it("injects an inline boot recovery watchdog that reloads once, prevents loops, and cleans up after mount", async (t) => {
+  const { options } = fixture(t);
+  const html = new WebAssets(options).index().body.toString("utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const recoveryScript = scripts.find((scriptText) =>
+    scriptText.includes("codexhost.boot.recovery.v1"),
+  );
+  assert.ok(recoveryScript, "rendered index.html must include the inline boot recovery script");
+  assert.ok(
+    html.indexOf("codexhost.boot.recovery.v1") < html.indexOf("window.__ModuleLoader__"),
+    "boot recovery listener must register before boot scripts execute",
+  );
+
+  interface FakeEl {
+    tagName: string;
+    id: string;
+    textContent: string;
+    disabled?: boolean;
+    type?: string;
+    style: { cssText: string };
+    attrs: Map<string, string>;
+    children: FakeEl[];
+    parent: FakeEl | null;
+    listeners: Map<string, Array<(...args: unknown[]) => void>>;
+    readonly childElementCount: number;
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    hasAttribute(name: string): boolean;
+    append(...nodes: FakeEl[]): void;
+    remove(): void;
+    addEventListener(type: string, fn: (...args: unknown[]) => void): void;
+  }
+
+  function makeEl(tag: string, id = ""): FakeEl {
+    const el: FakeEl = {
+      tagName: tag.toUpperCase(),
+      id,
+      textContent: "",
+      style: { cssText: "" },
+      attrs: new Map(),
+      children: [],
+      parent: null,
+      listeners: new Map(),
+      get childElementCount() {
+        return el.children.length;
+      },
+      setAttribute(name, value) {
+        el.attrs.set(name, value);
+      },
+      getAttribute(name) {
+        return el.attrs.get(name) ?? null;
+      },
+      hasAttribute(name) {
+        return el.attrs.has(name);
+      },
+      append(...nodes) {
+        for (const node of nodes) {
+          node.parent = el;
+          el.children.push(node);
+        }
+      },
+      remove() {
+        if (!el.parent) return;
+        el.parent.children = el.parent.children.filter((child) => child !== el);
+        el.parent = null;
+      },
+      addEventListener(type, fn) {
+        const list = el.listeners.get(type) ?? [];
+        list.push(fn);
+        el.listeners.set(type, list);
+      },
+    };
+    return el;
+  }
+
+  function findById(rootNode: FakeEl, id: string): FakeEl | null {
+    if (rootNode.id === id) return rootNode;
+    for (const child of rootNode.children) {
+      const hit = findById(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function runHarness(opts: {
+    sessionData?: Map<string, string>;
+    desktopGlobals?: Record<string, unknown>;
+    rootMounted?: boolean;
+    visibilityState?: "visible" | "hidden";
+    fastTimeoutMs?: number;
+  }) {
+    const sessionData = opts.sessionData ?? new Map<string, string>();
+    const documentElement = makeEl("html");
+    const body = makeEl("body");
+    const root = makeEl("div", "root");
+    if (opts.rootMounted) root.append(makeEl("div"));
+    body.append(root);
+    documentElement.append(body);
+
+    const winListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const deletedCaches: string[] = [];
+    const swMessages: unknown[] = [];
+    let reloadCount = 0;
+    let observerCallback: (() => void) | undefined;
+    let observerDisconnected = false;
+    let visibilityState: "visible" | "hidden" = opts.visibilityState ?? "visible";
+
+    const addListener = (
+      map: Map<string, Set<(...args: unknown[]) => void>>,
+      type: string,
+      fn: (...args: unknown[]) => void,
+    ) => {
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(fn);
+    };
+    const removeListener = (
+      map: Map<string, Set<(...args: unknown[]) => void>>,
+      type: string,
+      fn: (...args: unknown[]) => void,
+    ) => {
+      map.get(type)?.delete(fn);
+    };
+
+    const windowStub: Record<string, unknown> = {
+      addEventListener: (type: string, fn: (...args: unknown[]) => void) =>
+        addListener(winListeners, type, fn),
+      removeEventListener: (type: string, fn: (...args: unknown[]) => void) =>
+        removeListener(winListeners, type, fn),
+    };
+    const documentStub = {
+      readyState: "interactive",
+      get visibilityState() {
+        return visibilityState;
+      },
+      baseURI: "https://host.example/",
+      documentElement,
+      body,
+      getElementById: (id: string) => findById(documentElement, id),
+      createElement: (tag: string) => makeEl(tag),
+      addEventListener: (type: string, fn: (...args: unknown[]) => void) =>
+        addListener(docListeners, type, fn),
+      removeEventListener: (type: string, fn: (...args: unknown[]) => void) =>
+        removeListener(docListeners, type, fn),
+    };
+    const scaledSetTimeout =
+      opts.fastTimeoutMs === undefined
+        ? setTimeout
+        : (((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+            setTimeout(
+              fn,
+              ms !== undefined && ms >= 5000 ? opts.fastTimeoutMs : ms,
+              ...args,
+            )) as typeof setTimeout);
+    const context: Record<string, unknown> = {
+      URL,
+      Promise,
+      setTimeout: scaledSetTimeout,
+      clearTimeout,
+      window: windowStub,
+      document: documentStub,
+      location: {
+        href: "https://host.example/",
+        origin: "https://host.example",
+        reload: () => {
+          reloadCount += 1;
+        },
+      },
+      navigator: {
+        language: "zh-CN",
+        serviceWorker: {
+          controller: {
+            postMessage: (msg: unknown) => swMessages.push(msg),
+          },
+        },
+      },
+      caches: {
+        delete: async (name: string) => {
+          deletedCaches.push(name);
+          return true;
+        },
+      },
+      sessionStorage: {
+        getItem: (key: string) => sessionData.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          sessionData.set(key, value);
+        },
+        removeItem: (key: string) => {
+          sessionData.delete(key);
+        },
+      },
+      matchMedia: () => ({ matches: true }),
+      MutationObserver: class {
+        constructor(cb: () => void) {
+          observerCallback = cb;
+        }
+        observe() {}
+        disconnect() {
+          observerDisconnected = true;
+        }
+      },
+      ...opts.desktopGlobals,
+    };
+    context.globalThis = context;
+
+    runInNewContext(recoveryScript, context);
+    return {
+      sessionData,
+      root,
+      documentElement,
+      deletedCaches,
+      swMessages,
+      get reloadCount() {
+        return reloadCount;
+      },
+      get observerDisconnected() {
+        return observerDisconnected;
+      },
+      get winListenerCount() {
+        return [...winListeners.values()].reduce((sum, set) => sum + set.size, 0);
+      },
+      emitScriptError(src: string) {
+        const target = makeEl("script");
+        target.setAttribute("src", src);
+        for (const fn of [...(winListeners.get("error") ?? [])]) {
+          fn({ target });
+        }
+      },
+      setVisibility(next: "visible" | "hidden") {
+        visibilityState = next;
+        for (const fn of [...(docListeners.get("visibilitychange") ?? [])]) {
+          fn();
+        }
+      },
+      mountRootChild() {
+        root.append(makeEl("div"));
+        observerCallback?.();
+      },
+    };
+  }
+
+  // 1. First failed boot script clears shell cache and reloads once automatically.
+  const sharedSession = new Map<string, string>();
+  const first = runHarness({ sessionData: sharedSession });
+  first.emitScriptError("./assets/index-stale.js");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(first.swMessages)), [
+    { type: "codexhost/clear-shell-cache" },
+  ]);
+  assert.deepEqual(first.deletedCaches, ["codexhost-shell-v1"]);
+  assert.equal(first.reloadCount, 1);
+  assert.equal(sharedSession.get("codexhost.boot.recovery.v1"), "1");
+
+  // 2. Repeated failure stays non-looping (no time-window expiry) and renders a working Reload overlay.
+  const second = runHarness({ sessionData: sharedSession });
+  second.emitScriptError("./assets/index-stale.js");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(second.reloadCount, 0);
+  const overlay = findById(second.documentElement, "codexhost-boot-recovery");
+  assert.ok(overlay, "fallback recovery overlay must render when auto-reload already fired");
+  const button = overlay.children[0]?.children.find((child) => child.tagName === "BUTTON");
+  assert.ok(button);
+  for (const click of button.listeners.get("click") ?? []) click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(second.reloadCount, 1);
+
+  // 3. Mounting #root disconnects the watchdog, removes any overlay, and clears the recovery flag.
+  second.mountRootChild();
+  assert.equal(second.observerDisconnected, true);
+  assert.equal(findById(second.documentElement, "codexhost-boot-recovery"), null);
+  assert.equal(sharedSession.has("codexhost.boot.recovery.v1"), false);
+  assert.equal(second.winListenerCount, 0);
+
+  // 4. Slow startup timeout shows a non-destructive Reload overlay without auto-reloading, and
+  //    defers while the tab is hidden until foregrounded.
+  const slowHidden = runHarness({ visibilityState: "hidden", fastTimeoutMs: 25 });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(slowHidden.reloadCount, 0);
+  assert.equal(findById(slowHidden.documentElement, "codexhost-boot-recovery"), null);
+  slowHidden.setVisibility("visible");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(slowHidden.reloadCount, 0);
+  const slowOverlay = findById(slowHidden.documentElement, "codexhost-boot-recovery");
+  assert.ok(slowOverlay, "timeout overlay must render once visible grace window expires");
+  assert.match(slowOverlay.children[0]?.children[0]?.textContent ?? "", /耗时较长/u);
+  slowHidden.mountRootChild();
+  assert.equal(findById(slowHidden.documentElement, "codexhost-boot-recovery"), null);
+
+  // 5. Shipped native/desktop shells skip the web watchdog completely.
+  for (const desktopGlobals of [
+    { dshDesktopBoot: {} },
+    { __CODEXHOST_DESKTOP_SHELL__: true },
+    { __CODEXHOST_NATIVE_SHELL__: true },
+  ]) {
+    const desktop = runHarness({ desktopGlobals });
+    assert.equal(desktop.winListenerCount, 0);
+  }
 });

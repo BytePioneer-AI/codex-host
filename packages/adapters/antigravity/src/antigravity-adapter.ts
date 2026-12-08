@@ -357,7 +357,6 @@ interface ActiveTurn {
   readonly openReplies: Set<HostAgentMessageItem>;
   replyCursor: number;
   nativeReplyCursor: number;
-  latestReply?: HostAgentMessageItem | undefined;
   textItem?:
     | HostAgentMessageItem
     | {
@@ -1387,8 +1386,7 @@ export class AntigravitySession implements HarnessSession {
       void steered.catch(() => undefined);
       this.#closeInteractions("cancelled", turn);
       this.#syncReplyBoundaries(turn);
-      if (turn.latestReply) this.#promoteReply(turn, turn.latestReply);
-      this.#completeText(turn, { status: "succeeded" });
+      this.#completeText(turn, { status: "succeeded" }, true);
       turn.steered = true;
       turn.lastSubmittedAtMs = steerSubmittedAtMs;
       turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
@@ -1586,7 +1584,7 @@ export class AntigravitySession implements HarnessSession {
           if (this.#isCurrent(turn) || turn.detachedToolCallIds.size > 0) {
             if (event.type === "item.started" && this.#isCurrent(turn)) {
               this.#syncReplyBoundaries(turn);
-              this.#completeText(turn, { status: "succeeded" });
+              this.#completeText(turn, { status: "succeeded" }, true);
             }
             this.#emit(event);
           }
@@ -1824,7 +1822,6 @@ export class AntigravitySession implements HarnessSession {
       if (item.type === "agentMessage") {
         turn.replyItems.push(item);
         turn.openReplies.add(item);
-        turn.latestReply = item;
       }
       this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...item } });
     }
@@ -1837,17 +1834,11 @@ export class AntigravitySession implements HarnessSession {
     });
   }
   #completeText(turn: ActiveTurn, outcome: HostItemOutcome, deferReplies = false): void {
-    // Reasoning may start before native evidence confirms the preceding reply's phase.
-    // Keep that reply open rather than sending a second terminal event later.
-    if (!deferReplies) {
-      for (const item of turn.openReplies) {
-        this.#emit({
-          type: "item.completed",
-          turnId: turn.turnId,
-          snapshot: { item: { ...item }, outcome },
-        });
-      }
-      turn.openReplies.clear();
+    // Intermediate boundaries can precede native confirmation. Defer nonempty replies;
+    // empty placeholders can settle now so they do not block later boundary matching.
+    for (const item of turn.openReplies) {
+      if (deferReplies && item.text.trim()) continue;
+      this.#completeReply(turn, item, outcome);
     }
     if (turn.textItem?.type === "reasoning") {
       this.#emit({
@@ -1858,16 +1849,19 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.textItem = undefined;
   }
-  #promoteReply(turn: ActiveTurn, item: HostAgentMessageItem): void {
-    if (!turn.openReplies.has(item) || item.phase !== undefined || !item.text.trim()) return;
-    item.phase = "final_answer";
-    turn.openReplies.delete(item);
+  #completeReply(turn: ActiveTurn, item: HostAgentMessageItem, outcome: HostItemOutcome): void {
+    if (!turn.openReplies.delete(item)) return;
     this.#emit({
       type: "item.completed",
       turnId: turn.turnId,
-      snapshot: { item: { ...item }, outcome: { status: "succeeded" } },
+      snapshot: { item: { ...item }, outcome },
     });
     if (turn.textItem === item) turn.textItem = undefined;
+  }
+  #promoteReply(turn: ActiveTurn, item: HostAgentMessageItem): void {
+    if (!turn.openReplies.has(item) || item.phase !== undefined || !item.text.trim()) return;
+    item.phase = "final_answer";
+    this.#completeReply(turn, item, { status: "succeeded" });
   }
   #syncReplyBoundaries(turn: ActiveTurn): void {
     if (turn.cancelled || !turn.replyBoundaries) return;
@@ -1891,6 +1885,8 @@ export class AntigravitySession implements HarnessSession {
         return;
       } else if (native.final) {
         this.#promoteReply(turn, live);
+      } else {
+        this.#completeReply(turn, live, { status: "succeeded" });
       }
       turn.replyCursor++;
       turn.nativeReplyCursor++;
@@ -1967,7 +1963,7 @@ export class AntigravitySession implements HarnessSession {
     for (const compaction of compactions) {
       if (turn.emittedCompactions.has(compaction.stepIndex)) continue;
       turn.emittedCompactions.add(compaction.stepIndex);
-      this.#completeText(turn, { status: "succeeded" });
+      this.#completeText(turn, { status: "succeeded" }, true);
       const item = {
         type: "contextCompaction" as const,
         itemId: compactionItemId(compaction.stepIndex),

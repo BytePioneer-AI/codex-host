@@ -191,8 +191,22 @@ function isSynchronousToolItem(item: ChItem): boolean {
   return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
 }
 
+function isReasoningTranscriptTwin(
+  item: ChItem,
+  reasoningPreviewIds: ReadonlySet<string>,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    item.command === REASONING_TRANSCRIPT_COMMAND &&
+    reasoningPreviewIds.has(`${item.id}-summary`)
+  );
+}
+
 /** Include every explicit final and the last unmarked reply before each later user steer. */
-function finalAssistantItemIds(items: readonly ChItem[]): string[] {
+function finalAssistantItemIds(
+  items: readonly ChItem[],
+  reasoningPreviewIds: ReadonlySet<string>,
+): string[] {
   const selected = new Set<number>();
   let candidate: number | null = null;
   let blocked = false;
@@ -204,6 +218,7 @@ function finalAssistantItemIds(items: readonly ChItem[]): string[] {
     segmentHasFinal = false;
   };
   for (const [index, item] of items.entries()) {
+    if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) continue;
     if (item.type === "userMessage") {
       flush();
       continue;
@@ -273,11 +288,7 @@ function itemOf(
       // command can make a late arrival absorb the final answer into a tool Step.
       // Require the exact preview pair so a Harness command literally named
       // `thinking` remains a genuine command.
-      if (
-        item.command === REASONING_TRANSCRIPT_COMMAND &&
-        reasoningPreviewIds.has(`${itemId}-summary`)
-      )
-        return undefined;
+      if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) return undefined;
       return {
         type: "commandExecution",
         itemId,
@@ -1198,7 +1209,7 @@ export class ChThreadView {
         const answer = items.findLast(
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
-        const finalItemIds = finalAssistantItemIds(items);
+        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds);
         if (finalItemIds.length > 0)
           projector.finish(outcome(turn), finalItemIds.at(-1)!, finalItemIds);
         else projector.finish(outcome(turn), answer?.id ?? null);

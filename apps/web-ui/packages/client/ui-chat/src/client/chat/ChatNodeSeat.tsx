@@ -330,7 +330,8 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     !isIndependentProcessToolNode(routedNode) &&
     routedNode.anchorSeq >= processSpec.processStartSeq;
   const ownsDisclosure = routedNode?.kind === "turn-process" || lastAnswerResponse;
-  const foldable = processWindowReady && (liveProcess || processMember || ownsDisclosure);
+  const foldable =
+    processWindowReady && (liveProcess || processMember || answerResponse || ownsDisclosure);
   const turnProcess = useMemo(
     () =>
       processSpec === undefined

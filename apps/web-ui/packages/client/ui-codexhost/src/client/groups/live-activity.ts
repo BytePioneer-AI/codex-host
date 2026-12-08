@@ -271,7 +271,7 @@ export function extractReasoningHeadline(reasoningText: string): string | undefi
   return undefined;
 }
 
-const NO_REPLY_FENCE_OPEN_PATTERN = /^(`{3,}|~{3,})([A-Za-z0-9_+-]*)$/u;
+const NO_REPLY_FENCE_OPEN_PATTERN = /^(`{3,}|~{3,})([^\n]*)$/u;
 const NO_REPLY_LEADING_WRAPPERS_PATTERN = /^[`*_"'\s]+/u;
 const NO_REPLY_TRAILING_PUNCT_AND_WRAPPERS_PATTERN = /^[.。!！`*_"'\s]*$/u;
 const NO_REPLY_TRAILING_PUNCT_ONLY_PATTERN = /^[.。!！\s]*$/u;
@@ -369,8 +369,11 @@ export function isHiddenNoReplyPreview(text: string): boolean {
     }
 
     const fenceMatch = NO_REPLY_FENCE_OPEN_PATTERN.exec(line);
-    if (fenceMatch) {
-      const fenceRun = fenceMatch[1]!;
+    const fenceRun = fenceMatch?.[1];
+    const fenceRest = fenceMatch?.[2] ?? "";
+    const isFenceOpener =
+      fenceRun !== undefined && (fenceRun[0] === "~" || !fenceRest.includes("`"));
+    if (isFenceOpener) {
       openFence = { char: fenceRun[0]!, length: fenceRun.length, hasContent: false };
       if (isLastNonBlank) return true;
       continue;

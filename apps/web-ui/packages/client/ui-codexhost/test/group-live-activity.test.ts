@@ -335,6 +335,7 @@ describe("deriveLiveActivityFromEvents", () => {
       "**[[NO_REPLY]]*",
       "```\n",
       "```text\n  [[NO",
+      "```text extra\n[[NO",
       "  [[NO_REPLY]]\n",
       "[[NO_REPLY]]\n\n",
       "[[NO_REPLY]]\n\n[",
@@ -385,6 +386,7 @@ describe("deriveLiveActivityFromEvents", () => {
       "[[NO_REPLY]]\n\n好的",
       "收到",
       "```\n```",
+      "```text extra\nHello",
     ]) {
       const visible = deriveLiveActivityFromEvents(
         [

@@ -17,9 +17,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     ASSOC_FILTER_NONE, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE,
-    AssocQueryStringW, BHID_DataObject, IAssocHandler, IShellItem, SHAssocEnumHandlers,
-    SHCreateItemFromParsingName, SHCreateThreadRef, SHDefExtractIconW, SHLoadIndirectString,
-    SHSetInstanceExplorer, SHSetThreadRef,
+    ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW, BHID_DataObject, IAssocHandler, IShellItem,
+    SHAssocEnumHandlers, SHCreateItemFromParsingName, SHCreateThreadRef, SHDefExtractIconW,
+    SHLoadIndirectString, SHSetInstanceExplorer, SHSetThreadRef,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DispatchMessageW, GetIconInfo, GetMessageW, HICON, ICONINFO, KillTimer, MSG,
@@ -136,6 +136,7 @@ pub(crate) fn list(path: &Path) -> Result<Vec<FileApplication>, PlatformError> {
     let _apartment = Apartment::enter()?;
     let executable = associated(&extension, ASSOCSTR_EXECUTABLE);
     let app_id = associated(&extension, ASSOCSTR_APPID);
+    let friendly_name = associated(&extension, ASSOCSTR_FRIENDLYAPPNAME);
     let is_default = |id: &str| {
         [&executable, &app_id]
             .into_iter()
@@ -158,7 +159,27 @@ pub(crate) fn list(path: &Path) -> Result<Vec<FileApplication>, PlatformError> {
         });
         Ok(true)
     })?;
+    mark_packaged_default(&mut applications, friendly_name.as_deref());
     Ok(applications)
+}
+
+/// A packaged (MSIX/AppX) handler names itself by its localized display name, which matches
+/// neither the default's executable (empty for packaged apps) nor its AUMID. When no handler
+/// matched by identity, the one handler whose display name equals the default's friendly name
+/// is the default; several equal names stay unmarked rather than guessing.
+fn mark_packaged_default(applications: &mut [FileApplication], friendly_name: Option<&str>) {
+    let Some(friendly_name) = friendly_name.filter(|name| !name.is_empty()) else {
+        return;
+    };
+    if applications.iter().any(|app| app.default) {
+        return;
+    }
+    let mut matches = applications
+        .iter_mut()
+        .filter(|app| app.name.eq_ignore_ascii_case(friendly_name));
+    if let (Some(app), None) = (matches.next(), matches.next()) {
+        app.default = true;
+    }
 }
 
 pub(crate) fn open(path: &Path, application: &str) -> Result<(), PlatformError> {
@@ -418,4 +439,36 @@ fn read_bits(
     };
     unsafe { ReleaseDC(None, screen) };
     (lines == height as i32).then_some(bits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileApplication, mark_packaged_default};
+
+    fn app(id: &str, name: &str, default: bool) -> FileApplication {
+        FileApplication {
+            id: id.into(),
+            name: name.into(),
+            default,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn packaged_default_matches_by_friendly_name_only_when_unambiguous() {
+        let mut listed = vec![app("Claude", "Claude", false), app("照片", "照片", false)];
+        mark_packaged_default(&mut listed, Some("照片"));
+        assert_eq!(
+            listed.iter().map(|app| app.default).collect::<Vec<_>>(),
+            [false, true]
+        );
+
+        let mut identity = vec![app(r"C:\a.exe", "照片", false), app(r"C:\b.exe", "B", true)];
+        mark_packaged_default(&mut identity, Some("照片"));
+        assert!(!identity[0].default);
+
+        let mut twins = vec![app("a", "Viewer", false), app("b", "Viewer", false)];
+        mark_packaged_default(&mut twins, Some("Viewer"));
+        assert!(twins.iter().all(|app| !app.default));
+    }
 }

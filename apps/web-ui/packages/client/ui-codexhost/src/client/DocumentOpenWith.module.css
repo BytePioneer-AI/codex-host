@@ -93,3 +93,22 @@
   background: var(--dsw-alias-bg-skeleton);
   border-radius: 4px;
 }
+
+/* Touch: each half and the folder button get a full 44px target. */
+@media (pointer: coarse) {
+  .split {
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .primary,
+  .chevron,
+  .tool {
+    width: 44px;
+  }
+
+  .tool {
+    height: 44px;
+    padding: 14px;
+  }
+}

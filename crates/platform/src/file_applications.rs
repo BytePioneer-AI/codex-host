@@ -55,8 +55,10 @@ fn require_regular_file(path: &Path) -> Result<(), PlatformError> {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::io::Read;
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     use serde::Deserialize;
 
@@ -113,20 +115,45 @@ function run(argv) {
         version: Option<String>,
     }
 
+    /// Bounded below the Web server's launcher timeout, so a stuck AppKit query is killed and
+    /// reaped here instead of outliving the launcher that waits for it.
+    const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+
     fn query(path: &Path, icons: bool) -> Result<Vec<Registered>, PlatformError> {
-        let output = Command::new("/usr/bin/osascript")
+        let mut child = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", APPLICATIONS_SCRIPT])
             .arg(path)
             .arg(if icons { "icons" } else { "handlers" })
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()?;
-        if !output.status.success() {
+            .spawn()?;
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let reader = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let deadline = Instant::now() + QUERY_TIMEOUT;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let bytes = reader
+            .join()
+            .map_err(|_| PlatformError::Invalid("AppKit query reader panicked".into()))??;
+        if !status.is_some_and(|status| status.success()) {
             return Err(PlatformError::Invalid(
                 "LaunchServices could not list applications for this file".into(),
             ));
         }
-        serde_json::from_slice(&output.stdout).map_err(|error| {
+        serde_json::from_slice(&bytes).map_err(|error| {
             PlatformError::Invalid(format!("invalid application list from AppKit: {error}"))
         })
     }

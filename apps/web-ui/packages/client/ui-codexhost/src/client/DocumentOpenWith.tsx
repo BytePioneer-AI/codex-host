@@ -7,6 +7,7 @@ import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots
 import {
   IconChevronDownOutlineRegular,
   IconFolderOpenOutlineRegular,
+  IconShareOutlineRegular,
   Menu,
   Toast,
   Tooltip,
@@ -107,11 +108,13 @@ export function DocumentOpenWith({
   );
 
   if (absolutePath === undefined || isRemoteSession) return null;
-  const preferred = applications?.[0];
+  // Only a handler the Host marks as default stands for the primary action; the primary
+  // action itself always asks the system opener, so an unmarked default still opens.
+  const preferred = applications?.find((app) => app.default);
   const reveal = () => run({ action: "reveal" }, t("file.openFolder.failed"));
 
   // No registered application (or no query support): keep the single folder button.
-  if (applications !== undefined && preferred === undefined) {
+  if (applications !== undefined && applications.length === 0) {
     return (
       <>
         <Tooltip label={t("file.openWith.reveal")} side="bottom" delayMs={500}>
@@ -131,9 +134,11 @@ export function DocumentOpenWith({
   }
 
   const primaryLabel =
-    preferred === undefined
+    applications === undefined
       ? t("file.openWith.loading")
-      : t("file.openWith.open", { app: preferred.name });
+      : preferred === undefined
+        ? t("file.openWith.systemDefault")
+        : t("file.openWith.open", { app: preferred.name });
   const items: MenuEntry[] = [
     ...(applications ?? []).map((app) => ({
       id: app.id,
@@ -152,17 +157,15 @@ export function DocumentOpenWith({
             type="button"
             className={css.primary}
             aria-label={primaryLabel}
-            disabled={busy || preferred === undefined}
+            disabled={busy || applications === undefined}
             data-document-open-default
-            onClick={() => {
-              // The default handler opens through the system opener; others by identifier.
-              run(
-                preferred?.default ? {} : { application: preferred?.id ?? "" },
-                t("file.openWith.failed"),
-              );
-            }}
+            onClick={() => run({}, t("file.openWith.failed"))}
           >
-            <AppIcon app={preferred} />
+            {applications !== undefined && preferred === undefined ? (
+              <IconShareOutlineRegular />
+            ) : (
+              <AppIcon app={preferred} />
+            )}
           </button>
         </Tooltip>
         <Menu
@@ -188,10 +191,9 @@ export function DocumentOpenWith({
           onSelect={(id) => {
             setMenuOpen(false);
             if (id === REVEAL_ID) reveal();
-            else {
-              const app = applications?.find((entry) => entry.id === id);
-              run(app?.default ? {} : { application: id }, t("file.openWith.failed"));
-            }
+            // A picked row names its application, even the default: the system default
+            // may have changed since the list was read.
+            else run({ application: id }, t("file.openWith.failed"));
           }}
           onClose={() => setMenuOpen(false)}
           align="end"

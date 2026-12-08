@@ -206,23 +206,36 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     if (registrations.every((registration) => this.#pendingAdoption.has(registration))) {
       return true;
     }
-    const pending = [...this.#pendingAdoption];
-    const settled = registrations.filter(
-      (registration) => !this.#pendingAdoption.has(registration),
-    );
     return (async () => {
-      const pendingOwns = await Promise.all(
-        pending.map((registration) =>
-          Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
-        ),
-      );
-      if (pendingOwns.some(Boolean)) return true;
-      const settledOwns = await Promise.all(
-        settled.map((registration) =>
-          Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
-        ),
-      );
-      return !settledOwns.some(Boolean);
+      while (!this.#closed) {
+        if (this.#pendingAdoption.size === 0) return false;
+        const generation = this.#registrationGeneration;
+        const currentRegistrations = [...this.#registrations];
+        if (currentRegistrations.every((registration) => this.#pendingAdoption.has(registration))) {
+          return true;
+        }
+        const pending = currentRegistrations.filter((registration) =>
+          this.#pendingAdoption.has(registration),
+        );
+        const settled = currentRegistrations.filter(
+          (registration) => !this.#pendingAdoption.has(registration),
+        );
+        const pendingOwns = await Promise.all(
+          pending.map((registration) =>
+            Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
+          ),
+        );
+        if (this.#registrationGeneration !== generation) continue;
+        if (pendingOwns.some(Boolean)) return true;
+        const settledOwns = await Promise.all(
+          settled.map((registration) =>
+            Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
+          ),
+        );
+        if (this.#registrationGeneration !== generation) continue;
+        return !settledOwns.some(Boolean);
+      }
+      return false;
     })();
   }
 
@@ -610,6 +623,7 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     const adoptionSettled = registration.whenRestartAdoptionSettled?.();
     if (adoptionSettled) {
       this.#pendingAdoption.add(registration);
+      this.#watchService.nudgeRestartAdoption();
       void adoptionSettled
         .catch(() => undefined)
         .finally(() => {

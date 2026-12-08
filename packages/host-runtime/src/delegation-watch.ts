@@ -275,7 +275,10 @@ export class DelegationWatchService {
   readonly #resumedAfterRestart = new Set<string>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightRemoteTargets = new Map<string, Promise<void>>();
+  readonly #inFlightAdoptionChecks = new Map<string, { epoch: number; promise: Promise<void> }>();
+  readonly #adoptionCheckReady = new Set<string>();
   readonly #closeAbort = new AbortController();
+  #adoptionCheckEpoch = 0;
   #writes: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerFireAt: number | undefined;
@@ -686,6 +689,8 @@ export class DelegationWatchService {
   /** Triggers an immediate check for local watches once a Host registration settles restart adoption. */
   nudgeRestartAdoption(): void {
     if (this.#closed) return;
+    this.#adoptionCheckEpoch += 1;
+    this.#adoptionCheckReady.clear();
     if (this.#watches.some((watch) => watch.state === "watching" && !watch.hostId)) {
       this.#requestImmediateTick();
     }
@@ -695,6 +700,9 @@ export class DelegationWatchService {
   close(): void {
     this.#closed = true;
     this.#nudgePending = false;
+    this.#adoptionCheckEpoch += 1;
+    this.#adoptionCheckReady.clear();
+    this.#inFlightAdoptionChecks.clear();
     this.#closeAbort.abort(new Error("Host Runtime is closing"));
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
@@ -764,8 +772,10 @@ export class DelegationWatchService {
     for (const watch of this.#watches) {
       if (watch.state === "undeliverable") continue;
       let candidate: number;
-      if (watch.state === "pendingDelivery" || !watch.hostId) {
+      if (watch.state === "pendingDelivery") {
         candidate = this.#pollIntervalMs;
+      } else if (!watch.hostId) {
+        candidate = Math.min(this.#pollIntervalMs, Math.max(0, watch.deadline - now));
       } else {
         const key = targetKey(watch.hostId, watch.threadId);
         if (this.#cancelling.has(key)) {
@@ -818,6 +828,9 @@ export class DelegationWatchService {
 
   async #tick(): Promise<void> {
     const now = Date.now();
+    const tickAdoptionEpoch = this.#adoptionCheckEpoch;
+    const adoptionReadyIds = new Set(this.#adoptionCheckReady);
+    this.#adoptionCheckReady.clear();
     const dueRemoteTargets = new Map<string, { hostId: string; threadId: string }>();
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
@@ -833,7 +846,10 @@ export class DelegationWatchService {
         continue;
       }
       const generation = watch.observationGeneration;
-      const observed = await this.#observeLocal(watch);
+      const observed = await this.#observeLocal(
+        watch,
+        adoptionReadyIds.has(watch.threadId) && tickAdoptionEpoch === this.#adoptionCheckEpoch,
+      );
       if (
         !observed ||
         !this.#watches.includes(watch) ||
@@ -983,22 +999,54 @@ export class DelegationWatchService {
     }
   }
 
+  #launchAdoptionCheck(threadId: string, check: Promise<boolean>): void {
+    const epoch = this.#adoptionCheckEpoch;
+    const existing = this.#inFlightAdoptionChecks.get(threadId);
+    if (existing && existing.epoch === epoch) return;
+    const task = check
+      .then(
+        (pending) => {
+          if (this.#closed || epoch !== this.#adoptionCheckEpoch) return;
+          if (!pending) {
+            this.#adoptionCheckReady.add(threadId);
+            this.#requestImmediateTick();
+          }
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        const current = this.#inFlightAdoptionChecks.get(threadId);
+        if (current?.promise === task) {
+          this.#inFlightAdoptionChecks.delete(threadId);
+        }
+      });
+    this.#inFlightAdoptionChecks.set(threadId, { epoch, promise: task });
+  }
+
   async #observeLocal(
     watch: Watch,
+    adoptionReady = false,
   ): Promise<
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined
   > {
-    if (this.#isRestartAdoptionPending) {
+    if (this.#isRestartAdoptionPending && !adoptionReady) {
+      let pending: boolean | Promise<boolean>;
       try {
-        if (await this.#isRestartAdoptionPending(watch.threadId)) return undefined;
+        pending = this.#isRestartAdoptionPending(watch.threadId);
       } catch {
+        return undefined;
+      }
+      if (typeof pending === "boolean") {
+        if (pending) return undefined;
+      } else {
+        this.#launchAdoptionCheck(watch.threadId, pending);
         return undefined;
       }
       if (this.#closed) return undefined;
     }
     if (this.#isAutoResuming?.(watch.threadId)) {
-      return undefined;
+      return Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
     }
     try {
       const snapshot = await this.#api.read({ threadId: watch.threadId, view: "result" });

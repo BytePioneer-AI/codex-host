@@ -1,7 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
-import { link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -63,6 +73,7 @@ export interface PersistedGroupWake {
   triggerSeq?: number | undefined;
   restartResumeAttempt?: number | undefined;
   restartPreviousDeliveredSeq?: number | undefined;
+  resumedFromWakeId?: string | undefined;
 }
 
 export interface GroupFlightRecord {
@@ -263,7 +274,8 @@ function isValidWake(value: unknown): value is PersistedGroupWake {
     Number.isSafeInteger(value.relayGeneration) &&
     optionalNonNegativeInt(value.triggerSeq) &&
     optionalNonNegativeInt(value.restartResumeAttempt) &&
-    optionalNonNegativeInt(value.restartPreviousDeliveredSeq)
+    optionalNonNegativeInt(value.restartPreviousDeliveredSeq) &&
+    optionalString(value.resumedFromWakeId)
   );
 }
 
@@ -357,6 +369,12 @@ function parseJournalFile(text: string): JournalFile {
   return value as JournalFile;
 }
 
+const IN_PROCESS_ADOPT_LOCKS = new Map<string, Promise<void>>();
+const ADOPT_LOCK_SUFFIX = ".adopt-lock";
+const ADOPT_LOCK_MAX_WAIT_ATTEMPTS = 50;
+const ADOPT_LOCK_RETRY_MS = 20;
+const ADOPT_LOCK_PARTIAL_STALE_MS = 5_000;
+
 /**
  * Atomic single-file persistence for inflight and queued tasks across Host restarts.
  * Each record carries its owning process identity so a newly started Host adopts only
@@ -385,79 +403,184 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
-    const groups = new Map<string, { formal?: string; claims: string[] }>();
-    const ensureGroup = (id: string) => {
-      let group = groups.get(id);
-      if (!group) {
-        group = { claims: [] };
-        groups.set(id, group);
-      }
-      return group;
-    };
+    const candidateIds = new Set<string>();
     for (const name of names) {
       const claimAt = name.indexOf(CLAIM_MARKER);
       if (claimAt < 0) {
         if (!name.endsWith(RECORD_SUFFIX)) continue;
         const id = name.slice(0, -RECORD_SUFFIX.length);
-        if (RECORD_ID.test(id)) ensureGroup(id).formal = name;
+        if (RECORD_ID.test(id)) candidateIds.add(id);
         continue;
       }
       if (name.endsWith(".invalid")) continue;
       const prefix = name.slice(0, claimAt);
       if (!prefix.endsWith(RECORD_SUFFIX)) continue;
       const id = prefix.slice(0, -RECORD_SUFFIX.length);
-      if (RECORD_ID.test(id)) ensureGroup(id).claims.push(name);
+      if (RECORD_ID.test(id)) candidateIds.add(id);
     }
 
     const adopted: RestartTaskRecord[] = [];
-    for (const [id, group] of groups) {
-      const deadClaims = group.claims.filter((claimName) => this.#isClaimerDead(claimName));
-      if (group.formal !== undefined) {
-        const result = await this.#adoptFile(group.formal, true, filter).catch((error: unknown) => {
-          this.#diagnose(error);
-          return { outcome: "errored" as const };
-        });
-        if (result.outcome === "adopted") {
-          adopted.push(result.record);
-        }
-        // Only remove leftover dead claims when the formal file was confirmed valid
-        // (live, filtered, or newly adopted), never if the formal file was corrupt.
-        if (result.outcome !== "errored") {
-          await Promise.all(
-            deadClaims.map((claimName) =>
-              rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined),
-            ),
-          );
-        }
-        continue;
-      }
-
-      if (deadClaims.length === 0) continue;
-      let adoptedId = false;
-      for (const claimName of deadClaims) {
-        if (adoptedId) {
-          await rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined);
-          continue;
-        }
-        const formalExists = await stat(this.#recordPath(id))
-          .then(() => true)
-          .catch(() => false);
-        if (formalExists) {
-          // A formal record appeared concurrently; treat this dead claim as a post-save leftover.
-          await rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined);
-          continue;
-        }
-        const result = await this.#adoptFile(claimName, false, filter).catch((error: unknown) => {
-          this.#diagnose(error);
-          return { outcome: "errored" as const };
-        });
-        if (result.outcome === "adopted") {
-          adopted.push(result.record);
-          adoptedId = true;
-        }
-      }
+    for (const id of candidateIds) {
+      await this.#withAdoptLock(id, async () => {
+        const record = await this.#adoptTaskById(id, filter);
+        if (record) adopted.push(record);
+      });
     }
     return adopted;
+  }
+
+  async #withAdoptLock(id: string, operation: () => Promise<void>): Promise<void> {
+    const lockPath = path.resolve(`${this.#recordPath(id)}${ADOPT_LOCK_SUFFIX}`);
+    const previous = IN_PROCESS_ADOPT_LOCKS.get(lockPath) ?? Promise.resolve();
+    let releaseInProcess!: () => void;
+    const current = new Promise<void>((resolve) => {
+      releaseInProcess = resolve;
+    });
+    IN_PROCESS_ADOPT_LOCKS.set(lockPath, current);
+    await previous.catch(() => undefined);
+    try {
+      const acquired = await this.#acquireDiskAdoptLock(lockPath);
+      if (!acquired) return;
+      try {
+        await operation();
+      } finally {
+        await rm(lockPath, { force: true }).catch(() => undefined);
+      }
+    } finally {
+      if (IN_PROCESS_ADOPT_LOCKS.get(lockPath) === current) {
+        IN_PROCESS_ADOPT_LOCKS.delete(lockPath);
+      }
+      releaseInProcess();
+    }
+  }
+
+  async #acquireDiskAdoptLock(lockPath: string): Promise<boolean> {
+    for (let attempt = 0; attempt < ADOPT_LOCK_MAX_WAIT_ATTEMPTS; attempt += 1) {
+      try {
+        const handle = await open(lockPath, "wx", 0o600);
+        try {
+          await handle.writeFile(`${JSON.stringify({ owner: this.#owner })}\n`, "utf8");
+        } finally {
+          await handle.close();
+        }
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        let text: string;
+        try {
+          text = await readFile(lockPath, "utf8");
+        } catch (readError) {
+          if ((readError as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw readError;
+        }
+        let lockOwner: Owner | undefined;
+        try {
+          const parsed = JSON.parse(text) as { owner?: Owner } | null;
+          const candidate = parsed?.owner;
+          if (
+            candidate &&
+            Number.isSafeInteger(candidate.pid) &&
+            candidate.pid > 0 &&
+            Number.isFinite(candidate.boot) &&
+            optionalString(candidate.host) &&
+            optionalString(candidate.bootId) &&
+            optionalString(candidate.pidNs)
+          ) {
+            lockOwner = candidate;
+          }
+        } catch {
+          lockOwner = undefined;
+        }
+        if (lockOwner) {
+          if (!ownerAlive(lockOwner, this.#owner)) {
+            await this.#clearStaleAdoptLock(lockPath);
+            continue;
+          }
+          await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
+          continue;
+        }
+        const info = await stat(lockPath).catch(() => null);
+        if (!info) continue;
+        if (Date.now() - info.mtimeMs > ADOPT_LOCK_PARTIAL_STALE_MS) {
+          await this.#clearStaleAdoptLock(lockPath);
+          continue;
+        }
+        await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
+      }
+    }
+    return false;
+  }
+
+  async #clearStaleAdoptLock(lockPath: string): Promise<void> {
+    const stale = `${lockPath}.stale.${randomBytes(4).toString("hex")}`;
+    try {
+      await rename(lockPath, stale);
+      await rm(stale, { force: true }).catch(() => undefined);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        await rm(lockPath, { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  async #adoptTaskById(
+    id: string,
+    filter?: (record: RestartTaskRecord) => boolean,
+  ): Promise<RestartTaskRecord | undefined> {
+    let names: string[];
+    try {
+      names = await readdir(this.#directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const formalName = `${id}${RECORD_SUFFIX}`;
+    const claimPrefix = `${formalName}${CLAIM_MARKER}`;
+    let hasFormal = false;
+    const claims: string[] = [];
+    for (const name of names) {
+      if (name === formalName) {
+        hasFormal = true;
+      } else if (name.startsWith(claimPrefix) && !name.endsWith(".invalid")) {
+        claims.push(name);
+      }
+    }
+    const deadClaims = claims.filter((claimName) => this.#isClaimerDead(claimName));
+    if (hasFormal) {
+      const result = await this.#adoptFile(formalName, true, filter).catch((error: unknown) => {
+        this.#diagnose(error);
+        return { outcome: "errored" as const };
+      });
+      // Only remove leftover dead claims when the formal file was confirmed valid
+      // (live, filtered, or newly adopted), never if the formal file was corrupt.
+      if (result.outcome !== "errored") {
+        await Promise.all(
+          deadClaims.map((claimName) =>
+            rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined),
+          ),
+        );
+      }
+      return result.outcome === "adopted" ? result.record : undefined;
+    }
+
+    if (claims.some((claimName) => !this.#isClaimerDead(claimName))) {
+      return undefined;
+    }
+    let adoptedRecord: RestartTaskRecord | undefined;
+    for (const claimName of deadClaims) {
+      if (adoptedRecord) {
+        await rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined);
+        continue;
+      }
+      const result = await this.#adoptFile(claimName, false, filter).catch((error: unknown) => {
+        this.#diagnose(error);
+        return { outcome: "errored" as const };
+      });
+      if (result.outcome === "adopted") {
+        adoptedRecord = result.record;
+      }
+    }
+    return adoptedRecord;
   }
 
   async save(record: RestartTaskRecord): Promise<void> {
@@ -605,12 +728,34 @@ export function isSameGroupWakeClaim(
   if (flight.wake.wakeId !== undefined && pending.wake.wakeId !== undefined) {
     return flight.wake.wakeId === pending.wake.wakeId;
   }
+  if (isGroupFlightSupersededByResumedPending(flight, pending)) return false;
   return (
     pending.enqueuedAtMs <= flight.startedAtMs &&
     flight.wake.epoch === pending.wake.epoch &&
     flight.wake.hop === pending.wake.hop &&
     flight.wake.senderMemberId === pending.wake.senderMemberId &&
     (pending.wake.triggerSeq === undefined || pending.wake.triggerSeq === flight.wake.triggerSeq)
+  );
+}
+
+export function isGroupFlightSupersededByResumedPending(
+  flight: GroupFlightRecord,
+  pending: GroupPendingRecord,
+): boolean {
+  if (flight.roomId !== pending.roomId || flight.memberId !== pending.memberId) return false;
+  if (
+    pending.wake.restartResumeAttempt === undefined ||
+    pending.wake.restartResumeAttempt <= flight.resumeAttemptCount
+  ) {
+    return false;
+  }
+  if (flight.wake.wakeId !== undefined && pending.wake.resumedFromWakeId !== undefined) {
+    return pending.wake.resumedFromWakeId === flight.wake.wakeId;
+  }
+  return (
+    flight.wake.epoch === pending.wake.epoch &&
+    flight.wake.hop === pending.wake.hop &&
+    flight.wake.senderMemberId === pending.wake.senderMemberId
   );
 }
 
@@ -627,6 +772,7 @@ export class RestartTaskJournal {
   readonly #groupPendingSeq = new Map<string, number>();
   readonly #queuedIdsByThread = new Map<string, Set<string>>();
   readonly #queuedRecordsById = new Map<string, StandaloneQueuedRecord>();
+  readonly #confirmedSubmittedTurnIds = new Map<string, string>();
   readonly #queuedTimestamps = new Map<string, number>();
   readonly #pendingResumes = new Map<string, number>();
   #closed = false;
@@ -666,17 +812,34 @@ export class RestartTaskJournal {
     const records = await this.#store.adopt(filter);
     if (this.#closed) return empty;
     const groupFlightsByKey = new Map<string, GroupFlightRecord>();
+    const groupPendingByKey = new Map<string, GroupPendingRecord>();
     for (const raw of records) {
       if (raw.kind === "group-flight") {
         groupFlightsByKey.set(`${raw.roomId}:${raw.memberId}`, raw);
+      } else if (raw.kind === "group-pending") {
+        groupPendingByKey.set(`${raw.roomId}:${raw.memberId}`, raw);
       }
     }
     const now = this.#now();
     for (const raw of records) {
       const record = structuredClone(raw);
+      if (record.kind === "group-flight") {
+        const pending = groupPendingByKey.get(`${record.roomId}:${record.memberId}`);
+        if (pending && isGroupFlightSupersededByResumedPending(record, pending)) {
+          if (now - recordTimestampMs(pending) <= this.#maxAgeMs) {
+            this.#markResuming(record.threadId);
+          }
+          this.#removeFromStore(record.id);
+          continue;
+        }
+      }
       if (record.kind === "group-pending") {
         const flight = groupFlightsByKey.get(`${record.roomId}:${record.memberId}`);
-        if (flight && isSameGroupWakeClaim(flight, record)) {
+        if (
+          flight &&
+          !isGroupFlightSupersededByResumedPending(flight, record) &&
+          isSameGroupWakeClaim(flight, record)
+        ) {
           this.#removeFromStore(record.id);
           continue;
         }
@@ -703,12 +866,17 @@ export class RestartTaskJournal {
         }
         ids.add(record.id);
         this.#queuedRecordsById.set(record.id, structuredClone(record));
+        if (record.submittedTurnId !== undefined) {
+          this.#confirmedSubmittedTurnIds.set(record.id, record.submittedTurnId);
+        }
         this.#queuedTimestamps.set(record.id, record.enqueuedAtMs);
       } else if (record.kind === "group-flight") {
         empty.groupFlights.push(record);
+        this.#groupFlights.set(`${record.roomId}:${record.memberId}`, structuredClone(record));
         this.#markResuming(record.threadId);
       } else {
         empty.groupPending.push(record);
+        this.#groupPending.set(`${record.roomId}:${record.memberId}`, structuredClone(record));
       }
     }
     return empty;
@@ -801,6 +969,7 @@ export class RestartTaskJournal {
       for (const id of previousIds) {
         this.#queuedTimestamps.delete(id);
         this.#queuedRecordsById.delete(id);
+        this.#confirmedSubmittedTurnIds.delete(id);
         this.#removeFromStore(id);
       }
       this.#queuedIdsByThread.delete(input.threadId);
@@ -819,7 +988,7 @@ export class RestartTaskJournal {
       nextIds.add(id);
       const enqueuedAtMs = this.#queuedTimestamps.get(id) ?? now;
       this.#queuedTimestamps.set(id, enqueuedAtMs);
-      const previous = this.#queuedRecordsById.get(id);
+      const confirmedSubmittedTurnId = this.#confirmedSubmittedTurnIds.get(id);
       const automaticStartBlocked = input.automaticStartBlockedIds?.has(item.id) === true;
       const record: StandaloneQueuedRecord = {
         id,
@@ -835,8 +1004,8 @@ export class RestartTaskJournal {
           ? { presentationInput: structuredClone(item.presentationInput) }
           : {}),
         ...(item.sourceHostId !== null ? { sourceHostId: item.sourceHostId } : {}),
-        ...(previous?.submittedTurnId !== undefined
-          ? { submittedTurnId: previous.submittedTurnId }
+        ...(confirmedSubmittedTurnId !== undefined
+          ? { submittedTurnId: confirmedSubmittedTurnId }
           : {}),
         ...(pausedReason !== null ? { pausedReason } : {}),
         ...(automaticStartBlocked ? { automaticStartBlocked: true } : {}),
@@ -844,12 +1013,13 @@ export class RestartTaskJournal {
         enqueuedAtMs,
       };
       this.#queuedRecordsById.set(id, record);
-      this.#saveToStore(record);
+      this.#saveStandaloneQueuedFromState(id);
     });
     for (const oldId of previousIds) {
       if (!nextIds.has(oldId)) {
         this.#queuedTimestamps.delete(oldId);
         this.#queuedRecordsById.delete(oldId);
+        this.#confirmedSubmittedTurnIds.delete(oldId);
         this.#removeFromStore(oldId);
       }
     }
@@ -863,31 +1033,44 @@ export class RestartTaskJournal {
   ): Promise<void> {
     if (this.#closed) return;
     const id = standaloneQueuedRecordId(threadId, itemId);
-    const existing = this.#queuedRecordsById.get(id);
-    if (!existing) return;
-    const updated: StandaloneQueuedRecord = { ...existing, submittedTurnId: turnId };
-    this.#queuedRecordsById.set(id, updated);
-    const write = this.#saveToStore(updated, true);
-    if (!write) return;
-    try {
-      await write;
-    } catch (error) {
-      if (this.#queuedRecordsById.get(id) === updated) {
-        this.#queuedRecordsById.set(id, existing);
-      }
-      throw error;
+    if (!this.#queuedRecordsById.has(id)) return;
+    const store = this.#store;
+    if (!store) {
+      this.#confirmedSubmittedTurnIds.set(id, turnId);
+      const current = this.#queuedRecordsById.get(id);
+      if (current) this.#queuedRecordsById.set(id, { ...current, submittedTurnId: turnId });
+      return;
     }
+    await this.#enqueueWrite(
+      id,
+      async () => {
+        if (this.#closed) return;
+        const current = this.#queuedRecordsById.get(id);
+        if (!current) return;
+        const toSave: StandaloneQueuedRecord = { ...current, submittedTurnId: turnId };
+        await store.save(structuredClone(toSave));
+        if (this.#closed) return;
+        this.#confirmedSubmittedTurnIds.set(id, turnId);
+        const latest = this.#queuedRecordsById.get(id);
+        if (latest) {
+          this.#queuedRecordsById.set(id, { ...latest, submittedTurnId: turnId });
+        }
+      },
+      true,
+    );
   }
 
   clearStandaloneQueuedSubmitted(threadId: string, itemId: string, turnId: string): void {
     if (this.#closed) return;
     const id = standaloneQueuedRecordId(threadId, itemId);
     const existing = this.#queuedRecordsById.get(id);
-    if (!existing || existing.submittedTurnId !== turnId) return;
+    const confirmed = this.#confirmedSubmittedTurnIds.get(id);
+    if (!existing || (confirmed !== turnId && existing.submittedTurnId !== turnId)) return;
+    if (confirmed === turnId) this.#confirmedSubmittedTurnIds.delete(id);
     const updated: StandaloneQueuedRecord = { ...existing };
     delete updated.submittedTurnId;
     this.#queuedRecordsById.set(id, updated);
-    this.#saveToStore(updated);
+    this.#saveStandaloneQueuedFromState(id);
   }
 
   removeStandaloneQueued(threadId: string): void {
@@ -897,18 +1080,22 @@ export class RestartTaskJournal {
     for (const id of previousIds) {
       this.#queuedTimestamps.delete(id);
       this.#queuedRecordsById.delete(id);
+      this.#confirmedSubmittedTurnIds.delete(id);
       this.#removeFromStore(id);
     }
     this.#queuedIdsByThread.delete(threadId);
   }
 
-  recordGroupPending(input: {
-    roomId: string;
-    memberId: string;
-    wake: PersistedGroupWake;
-    enqueuedAtMs?: number | undefined;
-  }): void {
-    if (this.#closed) return;
+  recordGroupPending(
+    input: {
+      roomId: string;
+      memberId: string;
+      wake: PersistedGroupWake;
+      enqueuedAtMs?: number | undefined;
+    },
+    required = false,
+  ): Promise<void> | undefined {
+    if (this.#closed) return undefined;
     const key = `${input.roomId}:${input.memberId}`;
     this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
     const existing = this.#groupPending.get(key);
@@ -921,7 +1108,15 @@ export class RestartTaskJournal {
       enqueuedAtMs: input.enqueuedAtMs ?? existing?.enqueuedAtMs ?? this.#now(),
     };
     this.#groupPending.set(key, record);
-    this.#saveToStore(record);
+    const write = this.#saveToStore(record, required);
+    if (!required || !write) return write;
+    return write.catch((error: unknown) => {
+      if (!this.#closed && this.#groupPending.get(key) === record) {
+        if (existing) this.#groupPending.set(key, existing);
+        else this.#groupPending.delete(key);
+      }
+      throw error;
+    });
   }
 
   removeGroupPending(roomId: string, memberId: string): void {
@@ -1115,12 +1310,28 @@ export class RestartTaskJournal {
     this.#groupPendingSeq.clear();
     this.#queuedIdsByThread.clear();
     this.#queuedRecordsById.clear();
+    this.#confirmedSubmittedTurnIds.clear();
     this.#queuedTimestamps.clear();
     this.#pendingResumes.clear();
   }
 
   async flush(): Promise<void> {
     await Promise.allSettled([...this.#writesById.values()]);
+  }
+
+  #saveStandaloneQueuedFromState(id: string): void {
+    const store = this.#store;
+    if (!store) return;
+    void this.#enqueueWrite(id, async () => {
+      if (this.#closed) return;
+      const current = this.#queuedRecordsById.get(id);
+      if (!current) return;
+      const confirmedTurnId = this.#confirmedSubmittedTurnIds.get(id);
+      const toSave: StandaloneQueuedRecord = { ...current };
+      if (confirmedTurnId !== undefined) toSave.submittedTurnId = confirmedTurnId;
+      else delete toSave.submittedTurnId;
+      await store.save(structuredClone(toSave));
+    });
   }
 
   #saveToStore(record: RestartTaskRecord, required = false): Promise<void> | undefined {

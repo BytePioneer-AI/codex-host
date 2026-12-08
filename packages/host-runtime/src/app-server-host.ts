@@ -2676,9 +2676,16 @@ export class AppServerHost {
         this.#restartJournal.updateStandaloneFlightTurnId(pending.threadId, turn.id);
       }
     } else if (
-      "error" in value &&
+      ("error" in value ||
+        (turn &&
+          typeof turn.id === "string" &&
+          (pending.completedTurnIds.has(turn.id) ||
+            this.#officialRuntimeScope.owner.isTurnCompleted(pending.threadId, turn.id)))) &&
       !this.#activeOfficialTurns.has(pending.threadId) &&
-      !this.#groups.hasFlight(pending.threadId)
+      !this.#groups.hasFlight(pending.threadId) &&
+      ![...this.#pendingOfficialTurnStarts.values()].some(
+        (other) => other.threadId === pending.threadId,
+      )
     ) {
       this.#restartJournal.removeStandaloneFlight(pending.threadId);
     }
@@ -4496,9 +4503,10 @@ export class AppServerHost {
       if (
         !this.#closeRequested &&
         !this.#desktopInputEnded &&
-        !this.#groups.hasFlight(params.threadId)
+        !this.#groups.hasFlight(params.threadId) &&
+        typeof turn?.id === "string"
       ) {
-        this.#restartJournal.removeStandaloneFlight(params.threadId);
+        this.#restartJournal.removeStandaloneFlight(params.threadId, turn.id);
       }
       this.#syncThreadInteractionState(params.threadId);
       const delegation = await this.#repository.getDelegationByChild(
@@ -12461,6 +12469,19 @@ export class AppServerHost {
     const resolved = await this.#resolveExternalThread(threadId);
     if (this.#closeRequested || this.#desktopInputEnded) return;
     if (resolved.kind !== "external") {
+      if (resolved.kind === "error") {
+        const latestStored = await this.#repository.find(threadId);
+        if (latestStored && !latestStored.archived && !latestStored.subagent) {
+          if (submittedItems && submittedItems.size > 0) {
+            for (const itemId of submittedItems.keys()) {
+              this.#externalQueue.preventAutomaticStart(threadId, itemId);
+            }
+            this.#externalQueue.pause(threadId, "outcome-unknown");
+          }
+          await this.#publishExternalQueue(threadId).catch(() => undefined);
+          return;
+        }
+      }
       this.#externalQueue.clear(threadId);
       this.#restartJournal.removeStandaloneQueued(threadId);
       return;
@@ -12675,14 +12696,16 @@ export class AppServerHost {
   ): Promise<GroupTurnOutcomeInspection | null> {
     if (harnessId === "codex") {
       if (!this.#options.externalOnly && !(await this.#whenOfficialReady())) {
-        return { status: "unknown" };
+        return { status: "unknown", inspectionFailed: true };
       }
       if (this.#closeRequested || this.#desktopInputEnded) return null;
       const readReply = await this.#requestOfficialWithInitRetry("thread/read", {
         threadId,
         includeTurns: true,
       });
-      if (isRecord(readReply.error) || !isRecord(readReply.result)) return { status: "unknown" };
+      if (isRecord(readReply.error) || !isRecord(readReply.result)) {
+        return { status: "unknown", inspectionFailed: true };
+      }
       const thread = isRecord(readReply.result.thread) ? readReply.result.thread : null;
       const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
       const matched =
@@ -12727,9 +12750,11 @@ export class AppServerHost {
     const cold = await this.#externalRuntime.readCold(threadId, { allowEphemeralRestore });
     if (cold.kind === "cold") turns = cold.turns;
     else if (cold.kind === "loaded") turns = cold.thread.turns;
+    else if (cold.kind === "error") return { status: "unknown", inspectionFailed: true };
     else if (cold.kind === "unsupported" && allowEphemeralRestore) {
       const resolved = await this.#resolveExternalThread(threadId);
       if (resolved.kind === "external") turns = resolved.thread.turns;
+      else if (resolved.kind === "error") return { status: "unknown", inspectionFailed: true };
     }
     if (!turns || turnId === undefined) return { status: "unknown" };
     const matched = turns.find((candidate) => candidate.id === turnId);

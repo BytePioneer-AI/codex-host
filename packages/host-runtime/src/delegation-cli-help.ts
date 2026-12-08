@@ -15,6 +15,10 @@ Read public messages in ascending sequence order. Ranges are inclusive. With no 
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member rebind": `usage: codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId> [--redeliver-from <seq>] [--note <text>] [--format text|json|compact]
 Bind an existing non-removed member seat to another native Thread while preserving memberId, handle, displayName, Role, and joinedAtSeq. Requires dispatch scope (forbidden for managed member sessions). With --redeliver-from <seq>, replay public messages from <seq> and enqueue one wake for the new Thread; the previous Thread is not deleted or archived.`,
+  "group member reset": `usage: codexhost group member reset <roomId> --member <@handle|memberId> [--format text|json|compact]
+Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, cwd, Model, reasoning effort and Permission Mode of the previous session, the unread cursor and the shared room memory. No handoff summary is written; group rules and shared memory are injected again on the next wake. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope (forbidden for managed member sessions). The previous Thread is not deleted or archived.`,
+  "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
+Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope (forbidden for managed member sessions).`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
@@ -36,7 +40,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, reset, member rebind, member reset and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -167,6 +171,8 @@ export const DELEGATION_HELP = `usage:
   codexhost group read <roomId>
   codexhost group post <roomId> [--notice] (--message <text> | --message-file <path|->)
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
+  codexhost group member reset <roomId> --member <@handle|memberId>
+  codexhost group reset <roomId>
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost role list [--format text|json|compact]

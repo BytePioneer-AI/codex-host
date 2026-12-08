@@ -12,6 +12,8 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -41,6 +43,10 @@ import {
   groupsRebindMemberResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
+  groupsResetMemberParamsSchema,
+  groupsResetMemberResultSchema,
+  groupsResetMembersParamsSchema,
+  groupsResetMembersResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
   groupsUpdateMemberConfigParamsSchema,
@@ -692,6 +698,52 @@ export class WebGroups {
                 remoteSessionId(peer.hostId, result.previousThreadId),
               ),
             };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_RESET_MEMBER_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsResetMemberParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_RESET_MEMBER_METHOD, {
+        ...parsed,
+        roomId: nativeRoomId,
+      });
+      const result = groupsResetMemberResultSchema.parse(raw);
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              member: projectRemoteMember(peer.hostId, result.member),
+              previousThreadId: hostThreadIdSchema.parse(
+                remoteSessionId(peer.hostId, result.previousThreadId),
+              ),
+            };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_RESET_MEMBERS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsResetMembersParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      const raw = await (peer?.host ?? this.host).request(GROUPS_RESET_MEMBERS_METHOD, {
+        roomId: nativeRoomId,
+      });
+      const result = groupsResetMembersResultSchema.parse(raw);
+      const projected =
+        peer === undefined ? result : { ...result, room: projectRemoteRoom(peer, result.room) };
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,

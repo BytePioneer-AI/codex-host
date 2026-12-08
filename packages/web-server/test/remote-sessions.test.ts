@@ -6991,6 +6991,11 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   let peerNewThread: { lastHarness?: string; byHarness: Record<string, unknown> } = {
     byHarness: {},
   };
+  // Same as the Host store: every write advances the revision, and a write whose
+  // expectedRevision was read before another edit is rejected with -32091.
+  let peerRevision = 1;
+  let concurrentEdit:
+    ((newThread: { lastHarness?: string; byHarness: Record<string, unknown> }) => void) | undefined;
   const inspections: Record<string, unknown> = {
     codex: {
       status: "ready",
@@ -7052,13 +7057,25 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
           throw new RpcError("host/method-unavailable", "Method not found");
         return {
           scope: "external",
-          revision: 1,
+          revision: peerRevision,
           values: { favorites: {}, newThread: peerNewThread },
         } as T;
       }
       if (method === "codexhost/harness/preferences/patch") {
         if (!peerPreferenceSupported)
           throw new RpcError("host/method-unavailable", "Method not found");
+        // One-shot: an edit made by another client between the read and this write.
+        const edit = concurrentEdit;
+        concurrentEdit = undefined;
+        if (edit !== undefined) {
+          edit(peerNewThread);
+          peerRevision += 1;
+        }
+        if (args.expectedRevision !== undefined && args.expectedRevision !== peerRevision) {
+          throw new RpcError("host/rejected", "Preferences changed elsewhere", {
+            hostCode: -32091,
+          });
+        }
         const operations = (args.operations ?? []) as Array<Record<string, unknown>>;
         patches.push(...operations);
         // Same semantics as the Host store: lastHarness is set, a Harness's entry is replaced whole.
@@ -7072,9 +7089,10 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
                 : peerNewThread.byHarness,
           };
         }
+        peerRevision += 1;
         return {
           scope: "external",
-          revision: 2,
+          revision: peerRevision,
           values: { favorites: {}, newThread: peerNewThread },
         } as T;
       }
@@ -7205,6 +7223,27 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   const third = await createDraft();
   assert.deepEqual((await catalogOf(third)).selection, { provider: "codex", model: "gpt-x" });
 
+  // Another client saves a permission mode between the read and the write. The stale write is
+  // rejected, retried from the newer revision, and keeps that permission mode instead of
+  // replacing the Harness entry without it.
+  concurrentEdit = (editing) => {
+    editing.byHarness["deepseek-harness"] = {
+      model: { id: "hose/sol" },
+      thinkingOptionId: "high",
+      permissionModeId: "plan",
+    };
+  };
+  await select(second, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.deepEqual(peerNewThread.byHarness["deepseek-harness"], {
+    model: { id: "hose/terra" },
+    thinkingOptionId: "high",
+    permissionModeId: "plan",
+  });
+
   // An older Peer without preference RPCs still gets a plain catalog and still accepts the choice.
   peerPreferenceSupported = false;
   const fourth = await createDraft();
@@ -7212,5 +7251,5 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   assert.equal(legacy.preferencesAvailable, false);
   assert.deepEqual(legacy.selection, { provider: "codex", model: "group/pool" });
   await select(fourth, { provider: "deepseek-harness", model: "hose/sol" });
-  assert.equal(patches.length, 4, "write-back was attempted against the older Peer");
+  assert.equal(patches.length, 6, "write-back was attempted against the older Peer");
 });

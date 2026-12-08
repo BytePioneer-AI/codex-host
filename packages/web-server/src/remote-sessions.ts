@@ -3524,10 +3524,13 @@ export class RemoteSessions {
             if (peerSource && selection) {
               try {
                 await this.rememberPeerSelection(peerSource, selection);
-                // The draft caches the catalog it first read; without this, switching Harness away
-                // and back inside one draft restores the default remembered before this write. The
-                // Peer's own preference events stay on its isolated hub, so refresh browsers here.
-                draft.invalidateCatalog();
+                // Drafts cache the catalog they first read. Invalidate every draft for this Peer
+                // after saving, then refresh browsers because the Peer's preference events stay
+                // on its isolated hub.
+                for (const peerDraft of this.drafts.values()) {
+                  if (peerDraft.target.hostId === draft.target.hostId)
+                    peerDraft.invalidateCatalog();
+                }
                 this.events.emit("codexhost/preferences-changed");
               } catch {
                 this.events.emit(

@@ -60,6 +60,25 @@
   align-items: center;
   gap: 6px;
 }
+.desktopPeersHint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3.5%, var(--dsw-alias-bg-layer-2));
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.desktopPeersHintIcon {
+  flex: none;
+  margin-top: 2.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
 .pageTitle {
   margin: 0;
   color: var(--dsw-alias-label-primary);

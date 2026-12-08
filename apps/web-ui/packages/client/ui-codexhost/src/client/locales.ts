@@ -313,6 +313,8 @@ export const en = {
   "connectDevices.openInBrowser": "Open in browser",
   "connectDevices.openingInBrowser": "Opening in browser…",
   "connectDevices.openInBrowserFailed": "Could not open in browser: {message}",
+  "connectDevices.desktopPeersScopeHint":
+    'Remote hosts and SSH configured here are for CH Web, CH Desktop, and mobile access. To use remote computers directly inside Codex Desktop, open "Other computers (SSH)" in the left sidebar.',
   "connectDevices.connectVia": "Connect through",
   "connectDevices.viewQr": "Click to view QR code",
   "connectDevices.hideQr": "Hide QR code",
@@ -1582,6 +1584,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.openInBrowser": "在浏览器中打开",
   "connectDevices.openingInBrowser": "正在打开浏览器…",
   "connectDevices.openInBrowserFailed": "无法在浏览器中打开：{message}",
+  "connectDevices.desktopPeersScopeHint":
+    "此处配置的远程主机与 SSH 仅用于 CH Web、CH Desktop 与手机端跨设备访问；若要在 Codex Desktop 中直接使用远程电脑，请前往左侧「其他电脑 (SSH)」。",
   "connectDevices.connectVia": "连接方式",
   "connectDevices.viewQr": "点击查看二维码",
   "connectDevices.hideQr": "隐藏二维码",

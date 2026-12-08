@@ -11,6 +11,7 @@ import {
   Button,
   IconChevronRightOutlineRegular,
   IconGlobeOutlineRegular,
+  IconInfoOutlineRegular,
   IconRightUpOutlineRegular,
   Modal,
   relativeTime,
@@ -671,6 +672,16 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               aria-labelledby={peersTabId}
               className={css.tabPanel}
             >
+              {adapter.host === "desktop" && (
+                <p className={css.desktopPeersHint} role="note" data-desktop-peers-scope-hint="">
+                  <IconInfoOutlineRegular
+                    size={14}
+                    className={css.desktopPeersHintIcon}
+                    aria-hidden="true"
+                  />
+                  <span>{t("connectDevices.desktopPeersScopeHint")}</span>
+                </p>
+              )}
               <RemotePeersPanel
                 key={reloadKey}
                 t={t}

@@ -1,0 +1,131 @@
+/* Font-family row: title + description on the left, text input + clear button
+ * on the right, matching FontSizeRow's cell rhythm and mobile wrap parity. */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 16px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.rowText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 16px;
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.desc {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+  width: 220px;
+  max-width: 100%;
+}
+
+.inputRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.inputWrap {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  background: var(--dsw-alias-bg-module-platform);
+  border-color: var(--dsw-alias-border-l2);
+}
+
+.inputWrapInvalid {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.clearButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.clearButton:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+
+.clearButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.error {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .clearButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+@media (max-width: 640px), (hover: none), (pointer: coarse) {
+  .row {
+    flex-wrap: wrap;
+    min-height: 44px;
+    padding: 12px 0;
+    gap: 10px 12px;
+  }
+
+  .rowText {
+    flex-basis: 100%;
+    padding-right: 0;
+  }
+
+  .control {
+    width: 100%;
+    align-items: stretch;
+  }
+
+  .inputWrap {
+    min-height: 44px;
+  }
+
+  .clearButton {
+    width: 44px;
+    height: 44px;
+  }
+}

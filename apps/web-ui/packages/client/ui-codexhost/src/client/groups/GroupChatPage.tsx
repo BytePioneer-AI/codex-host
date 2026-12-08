@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
@@ -765,6 +766,23 @@ export function GroupChatPage({
     [t],
   );
 
+  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
+  const summaryIslandState = resolveSummaryIslandState(
+    islandLayout,
+    summaryIslandOpen,
+    summaryIslandOverlayOpen,
+    !showSummaryIslandToggle,
+  );
+  const pageBodyStyle = useMemo<CSSProperties | undefined>(
+    () =>
+      summaryIslandState.activeShiftReserve > 0
+        ? ({
+            "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
+          } as CSSProperties)
+        : undefined,
+    [summaryIslandState.activeShiftReserve],
+  );
+
   const handleLoadEarlier = useCallback(() => {
     const currentRoomId = roomRef.current?.roomId;
     if (currentRoomId !== undefined) {
@@ -1144,22 +1162,6 @@ export function GroupChatPage({
   const remotePeerOffline = isRemoteGroupPeerOffline(room, workspacesSnapshot);
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
-  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
-  const summaryIslandState = resolveSummaryIslandState(
-    islandLayout,
-    summaryIslandOpen,
-    summaryIslandOverlayOpen,
-    !showSummaryIslandToggle,
-  );
-  const pageBodyStyle = useMemo<CSSProperties | undefined>(
-    () =>
-      summaryIslandState.activeShiftReserve > 0
-        ? ({
-            "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
-          } as CSSProperties)
-        : undefined,
-    [summaryIslandState.activeShiftReserve],
-  );
 
   return (
     <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>

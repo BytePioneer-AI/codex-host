@@ -775,7 +775,10 @@ export class DelegationWatchService {
       if (watch.state === "pendingDelivery") {
         candidate = this.#pollIntervalMs;
       } else if (!watch.hostId) {
-        candidate = Math.min(this.#pollIntervalMs, Math.max(0, watch.deadline - now));
+        candidate =
+          watch.deadline > now
+            ? Math.min(this.#pollIntervalMs, watch.deadline - now)
+            : this.#pollIntervalMs;
       } else {
         const key = targetKey(watch.hostId, watch.threadId);
         if (this.#cancelling.has(key)) {
@@ -1031,6 +1034,8 @@ export class DelegationWatchService {
     | undefined
   > {
     if (this.#isRestartAdoptionPending && !adoptionReady) {
+      const existing = this.#inFlightAdoptionChecks.get(watch.threadId);
+      if (existing && existing.epoch === this.#adoptionCheckEpoch) return undefined;
       let pending: boolean | Promise<boolean>;
       try {
         pending = this.#isRestartAdoptionPending(watch.threadId);

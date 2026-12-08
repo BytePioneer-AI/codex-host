@@ -108,6 +108,7 @@ export interface AdoptedRestartTasks {
   standaloneQueued: StandaloneQueuedRecord[];
   groupFlights: GroupFlightRecord[];
   groupPending: GroupPendingRecord[];
+  supersededGroupThreadIds?: ReadonlyMap<string, string>;
 }
 
 export interface RestartTaskJournalStore {
@@ -196,6 +197,10 @@ export function groupFlightRecordId(roomId: string, memberId: string): string {
 
 export function groupPendingRecordId(roomId: string, memberId: string): string {
   return `gp-${sha256Prefix(`${roomId}\0${memberId}`)}`;
+}
+
+export function groupResumePendingRecordId(roomId: string, memberId: string): string {
+  return `gpr-${sha256Prefix(`${roomId}\0${memberId}`)}`;
 }
 
 export function defaultRestartTaskJournalDirectory(environment: NodeJS.ProcessEnv): string {
@@ -369,6 +374,35 @@ function parseJournalFile(text: string): JournalFile {
   return value as JournalFile;
 }
 
+interface DiskAdoptLockMetadata {
+  owner?: Owner;
+  token?: string;
+}
+
+function parseDiskAdoptLock(text: string): { owner?: Owner; token?: string } {
+  try {
+    const parsed = JSON.parse(text) as DiskAdoptLockMetadata | null;
+    const candidate = parsed?.owner;
+    const owner =
+      candidate &&
+      Number.isSafeInteger(candidate.pid) &&
+      candidate.pid > 0 &&
+      Number.isFinite(candidate.boot) &&
+      optionalString(candidate.host) &&
+      optionalString(candidate.bootId) &&
+      optionalString(candidate.pidNs)
+        ? candidate
+        : undefined;
+    const token =
+      typeof parsed?.token === "string" && /^[0-9a-f]{16,64}$/u.test(parsed.token)
+        ? parsed.token
+        : undefined;
+    return { ...(owner ? { owner } : {}), ...(token ? { token } : {}) };
+  } catch {
+    return {};
+  }
+}
+
 const IN_PROCESS_ADOPT_LOCKS = new Map<string, Promise<void>>();
 const ADOPT_LOCK_SUFFIX = ".adopt-lock";
 const ADOPT_LOCK_MAX_WAIT_ATTEMPTS = 50;
@@ -421,10 +455,14 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
 
     const adopted: RestartTaskRecord[] = [];
     for (const id of candidateIds) {
-      await this.#withAdoptLock(id, async () => {
-        const record = await this.#adoptTaskById(id, filter);
-        if (record) adopted.push(record);
-      });
+      try {
+        await this.#withAdoptLock(id, async () => {
+          const record = await this.#adoptTaskById(id, filter);
+          if (record) adopted.push(record);
+        });
+      } catch (error) {
+        this.#diagnose(error);
+      }
     }
     return adopted;
   }
@@ -439,12 +477,12 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
     IN_PROCESS_ADOPT_LOCKS.set(lockPath, current);
     await previous.catch(() => undefined);
     try {
-      const acquired = await this.#acquireDiskAdoptLock(lockPath);
-      if (!acquired) return;
+      const token = await this.#acquireDiskAdoptLock(lockPath);
+      if (!token) return;
       try {
         await operation();
       } finally {
-        await rm(lockPath, { force: true }).catch(() => undefined);
+        await this.#releaseDiskAdoptLock(lockPath, token);
       }
     } finally {
       if (IN_PROCESS_ADOPT_LOCKS.get(lockPath) === current) {
@@ -454,72 +492,172 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
     }
   }
 
-  async #acquireDiskAdoptLock(lockPath: string): Promise<boolean> {
-    for (let attempt = 0; attempt < ADOPT_LOCK_MAX_WAIT_ATTEMPTS; attempt += 1) {
+  async #createExclusiveLockFile(
+    lockPath: string,
+    payload: string,
+    token: string,
+  ): Promise<boolean> {
+    const tmpPath = `${lockPath}.tmp.${token}`;
+    try {
+      const handle = await open(tmpPath, "wx", 0o600);
       try {
-        const handle = await open(lockPath, "wx", 0o600);
-        try {
-          await handle.writeFile(`${JSON.stringify({ owner: this.#owner })}\n`, "utf8");
-        } finally {
-          await handle.close();
-        }
+        await handle.writeFile(payload, "utf8");
+      } finally {
+        await handle.close();
+      }
+      try {
+        await link(tmpPath, lockPath);
         return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        let text: string;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") return false;
+        if (code !== "EPERM" && code !== "EXDEV" && code !== "ENOTSUP") throw error;
         try {
-          text = await readFile(lockPath, "utf8");
-        } catch (readError) {
-          if ((readError as NodeJS.ErrnoException).code === "ENOENT") continue;
-          throw readError;
-        }
-        let lockOwner: Owner | undefined;
-        try {
-          const parsed = JSON.parse(text) as { owner?: Owner } | null;
-          const candidate = parsed?.owner;
-          if (
-            candidate &&
-            Number.isSafeInteger(candidate.pid) &&
-            candidate.pid > 0 &&
-            Number.isFinite(candidate.boot) &&
-            optionalString(candidate.host) &&
-            optionalString(candidate.bootId) &&
-            optionalString(candidate.pidNs)
-          ) {
-            lockOwner = candidate;
+          const fallback = await open(lockPath, "wx", 0o600);
+          try {
+            await fallback.writeFile(payload, "utf8");
+          } finally {
+            await fallback.close();
           }
-        } catch {
-          lockOwner = undefined;
+          return true;
+        } catch (fallbackError) {
+          if ((fallbackError as NodeJS.ErrnoException).code === "EEXIST") return false;
+          throw fallbackError;
         }
-        if (lockOwner) {
-          if (!ownerAlive(lockOwner, this.#owner)) {
-            await this.#clearStaleAdoptLock(lockPath);
-            continue;
-          }
-          await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
-          continue;
-        }
-        const info = await stat(lockPath).catch(() => null);
-        if (!info) continue;
-        if (Date.now() - info.mtimeMs > ADOPT_LOCK_PARTIAL_STALE_MS) {
-          await this.#clearStaleAdoptLock(lockPath);
+      }
+    } finally {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+    }
+  }
+
+  async #acquireDiskAdoptLock(lockPath: string): Promise<string | undefined> {
+    for (let attempt = 0; attempt < ADOPT_LOCK_MAX_WAIT_ATTEMPTS; attempt += 1) {
+      const token = randomBytes(16).toString("hex");
+      const payload = `${JSON.stringify({ owner: this.#owner, token })}\n`;
+      if (await this.#createExclusiveLockFile(lockPath, payload, token)) {
+        return token;
+      }
+      const info = await stat(lockPath).catch((statError) => {
+        if ((statError as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw statError;
+      });
+      if (!info) continue;
+      let text: string;
+      try {
+        text = await readFile(lockPath, "utf8");
+      } catch (readError) {
+        if ((readError as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw readError;
+      }
+      const { owner: lockOwner, token: lockToken } = parseDiskAdoptLock(text);
+      if (lockOwner) {
+        if (!ownerAlive(lockOwner, this.#owner)) {
+          await this.#clearStaleAdoptLock(lockPath, {
+            dev: info.dev,
+            ino: info.ino,
+            mtimeMs: info.mtimeMs,
+            ...(lockToken !== undefined ? { token: lockToken } : {}),
+            hasOwner: true,
+          });
           continue;
         }
         await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
+        continue;
       }
+      if (Date.now() - info.mtimeMs > ADOPT_LOCK_PARTIAL_STALE_MS) {
+        await this.#clearStaleAdoptLock(lockPath, {
+          dev: info.dev,
+          ino: info.ino,
+          mtimeMs: info.mtimeMs,
+          ...(lockToken !== undefined ? { token: lockToken } : {}),
+          hasOwner: false,
+        });
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
     }
-    return false;
+    return undefined;
   }
 
-  async #clearStaleAdoptLock(lockPath: string): Promise<void> {
-    const stale = `${lockPath}.stale.${randomBytes(4).toString("hex")}`;
+  async #releaseDiskAdoptLock(lockPath: string, token: string): Promise<void> {
     try {
-      await rename(lockPath, stale);
-      await rm(stale, { force: true }).catch(() => undefined);
+      const text = await readFile(lockPath, "utf8");
+      const { token: currentToken } = parseDiskAdoptLock(text);
+      if (currentToken !== token) return;
+      await rm(lockPath, { force: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        await rm(lockPath, { force: true }).catch(() => undefined);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      this.#diagnose(error);
+    }
+  }
+
+  async #clearStaleAdoptLock(
+    lockPath: string,
+    expected: {
+      dev: number;
+      ino: number;
+      mtimeMs: number;
+      token?: string;
+      hasOwner: boolean;
+    },
+  ): Promise<void> {
+    const reclaimKey =
+      expected.token ?? `ino-${expected.dev}-${expected.ino}-${Math.trunc(expected.mtimeMs)}`;
+    const reclaimPath = `${lockPath}.reclaim.${reclaimKey}`;
+    const reclaimToken = randomBytes(8).toString("hex");
+    const acquiredReclaim = await this.#createExclusiveLockFile(
+      reclaimPath,
+      `${JSON.stringify({ owner: this.#owner, token: reclaimToken })}\n`,
+      reclaimToken,
+    );
+    if (!acquiredReclaim) {
+      const reclaimText = await readFile(reclaimPath, "utf8").catch(() => null);
+      const reclaimInfo = await stat(reclaimPath).catch(() => null);
+      if (reclaimText !== null) {
+        const { owner: reclaimOwner } = parseDiskAdoptLock(reclaimText);
+        const deadOwner = reclaimOwner ? !ownerAlive(reclaimOwner, this.#owner) : false;
+        const stalePartial =
+          !reclaimOwner &&
+          reclaimInfo !== null &&
+          Date.now() - reclaimInfo.mtimeMs > ADOPT_LOCK_PARTIAL_STALE_MS;
+        if (deadOwner || stalePartial) {
+          await rm(reclaimPath, { force: true }).catch(() => undefined);
+          return;
+        }
       }
+      await new Promise((resolve) => setTimeout(resolve, ADOPT_LOCK_RETRY_MS));
+      return;
+    }
+    try {
+      const currentInfo = await stat(lockPath).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      if (!currentInfo) return;
+      const currentText = await readFile(lockPath, "utf8").catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      if (currentText === null) return;
+      const currentParsed = parseDiskAdoptLock(currentText);
+      const matches =
+        expected.token !== undefined
+          ? currentParsed.token === expected.token &&
+            currentInfo.dev === expected.dev &&
+            currentInfo.ino === expected.ino
+          : currentParsed.token === undefined &&
+            (currentParsed.owner !== undefined) === expected.hasOwner &&
+            currentInfo.dev === expected.dev &&
+            currentInfo.ino === expected.ino &&
+            currentInfo.mtimeMs === expected.mtimeMs;
+      if (!matches) return;
+      const stale = `${lockPath}.stale.${randomBytes(4).toString("hex")}`;
+      await rename(lockPath, stale).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      });
+      await rm(stale, { force: true }).catch(() => undefined);
+    } finally {
+      await rm(reclaimPath, { force: true }).catch(() => undefined);
     }
   }
 
@@ -770,6 +908,8 @@ export class RestartTaskJournal {
   readonly #groupFlights = new Map<string, GroupFlightRecord>();
   readonly #groupPending = new Map<string, GroupPendingRecord>();
   readonly #groupPendingSeq = new Map<string, number>();
+  readonly #groupResumePending = new Map<string, GroupPendingRecord>();
+  readonly #groupResumePendingSeq = new Map<string, number>();
   readonly #queuedIdsByThread = new Map<string, Set<string>>();
   readonly #queuedRecordsById = new Map<string, StandaloneQueuedRecord>();
   readonly #confirmedSubmittedTurnIds = new Map<string, string>();
@@ -812,22 +952,31 @@ export class RestartTaskJournal {
     const records = await this.#store.adopt(filter);
     if (this.#closed) return empty;
     const groupFlightsByKey = new Map<string, GroupFlightRecord>();
-    const groupPendingByKey = new Map<string, GroupPendingRecord>();
+    const groupResumePendingByKey = new Map<string, GroupPendingRecord>();
+    const groupFollowUpPendingByKey = new Map<string, GroupPendingRecord>();
     for (const raw of records) {
       if (raw.kind === "group-flight") {
         groupFlightsByKey.set(`${raw.roomId}:${raw.memberId}`, raw);
       } else if (raw.kind === "group-pending") {
-        groupPendingByKey.set(`${raw.roomId}:${raw.memberId}`, raw);
+        const key = `${raw.roomId}:${raw.memberId}`;
+        if (raw.wake.restartResumeAttempt !== undefined) {
+          groupResumePendingByKey.set(key, raw);
+        } else {
+          groupFollowUpPendingByKey.set(key, raw);
+        }
       }
     }
+    const supersededGroupThreadIds = new Map<string, string>();
     const now = this.#now();
     for (const raw of records) {
       const record = structuredClone(raw);
       if (record.kind === "group-flight") {
-        const pending = groupPendingByKey.get(`${record.roomId}:${record.memberId}`);
+        const key = `${record.roomId}:${record.memberId}`;
+        const pending = groupResumePendingByKey.get(key) ?? groupFollowUpPendingByKey.get(key);
         if (pending && isGroupFlightSupersededByResumedPending(record, pending)) {
           if (now - recordTimestampMs(pending) <= this.#maxAgeMs) {
             this.#markResuming(record.threadId);
+            supersededGroupThreadIds.set(key, record.threadId);
           }
           this.#removeFromStore(record.id);
           continue;
@@ -876,8 +1025,22 @@ export class RestartTaskJournal {
         this.#markResuming(record.threadId);
       } else {
         empty.groupPending.push(record);
-        this.#groupPending.set(`${record.roomId}:${record.memberId}`, structuredClone(record));
+        const key = `${record.roomId}:${record.memberId}`;
+        if (record.wake.restartResumeAttempt !== undefined) {
+          this.#groupResumePending.set(key, structuredClone(record));
+        } else {
+          this.#groupPending.set(key, structuredClone(record));
+        }
       }
+    }
+    empty.groupPending.sort(
+      (left, right) =>
+        Number(right.wake.restartResumeAttempt !== undefined) -
+          Number(left.wake.restartResumeAttempt !== undefined) ||
+        left.enqueuedAtMs - right.enqueuedAtMs,
+    );
+    if (supersededGroupThreadIds.size > 0) {
+      empty.supersededGroupThreadIds = supersededGroupThreadIds;
     }
     return empty;
   }
@@ -1097,34 +1260,48 @@ export class RestartTaskJournal {
   ): Promise<void> | undefined {
     if (this.#closed) return undefined;
     const key = `${input.roomId}:${input.memberId}`;
-    this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
-    const existing = this.#groupPending.get(key);
+    const isResume = input.wake.restartResumeAttempt !== undefined;
+    const map = isResume ? this.#groupResumePending : this.#groupPending;
+    const seqMap = isResume ? this.#groupResumePendingSeq : this.#groupPendingSeq;
+    seqMap.set(key, (seqMap.get(key) ?? 0) + 1);
+    const existing = map.get(key);
     const record: GroupPendingRecord = {
-      id: groupPendingRecordId(input.roomId, input.memberId),
+      id: isResume
+        ? (existing?.id ?? groupResumePendingRecordId(input.roomId, input.memberId))
+        : (existing?.id ?? groupPendingRecordId(input.roomId, input.memberId)),
       kind: "group-pending",
       roomId: input.roomId,
       memberId: input.memberId,
       wake: structuredClone(input.wake),
       enqueuedAtMs: input.enqueuedAtMs ?? existing?.enqueuedAtMs ?? this.#now(),
     };
-    this.#groupPending.set(key, record);
+    map.set(key, record);
     const write = this.#saveToStore(record, required);
     if (!required || !write) return write;
     return write.catch((error: unknown) => {
-      if (!this.#closed && this.#groupPending.get(key) === record) {
-        if (existing) this.#groupPending.set(key, existing);
-        else this.#groupPending.delete(key);
+      if (!this.#closed && map.get(key) === record) {
+        if (existing) map.set(key, existing);
+        else map.delete(key);
       }
       throw error;
     });
   }
 
-  removeGroupPending(roomId: string, memberId: string): void {
+  removeGroupPending(roomId: string, memberId: string, isResume?: boolean): void {
     if (this.#closed) return;
     const key = `${roomId}:${memberId}`;
-    this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
-    this.#groupPending.delete(key);
-    this.#removeFromStore(groupPendingRecordId(roomId, memberId));
+    if (isResume !== true) {
+      const existing = this.#groupPending.get(key);
+      this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
+      this.#groupPending.delete(key);
+      this.#removeFromStore(existing?.id ?? groupPendingRecordId(roomId, memberId));
+    }
+    if (isResume !== false) {
+      const existingResume = this.#groupResumePending.get(key);
+      this.#groupResumePendingSeq.set(key, (this.#groupResumePendingSeq.get(key) ?? 0) + 1);
+      this.#groupResumePending.delete(key);
+      this.#removeFromStore(existingResume?.id ?? groupResumePendingRecordId(roomId, memberId));
+    }
   }
 
   removeGroupPendingByRoom(roomId: string): void {
@@ -1134,6 +1311,13 @@ export class RestartTaskJournal {
       if (key.startsWith(prefix)) {
         this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
         this.#groupPending.delete(key);
+        this.#removeFromStore(record.id);
+      }
+    }
+    for (const [key, record] of this.#groupResumePending) {
+      if (key.startsWith(prefix)) {
+        this.#groupResumePendingSeq.set(key, (this.#groupResumePendingSeq.get(key) ?? 0) + 1);
+        this.#groupResumePending.delete(key);
         this.#removeFromStore(record.id);
       }
     }
@@ -1153,17 +1337,43 @@ export class RestartTaskJournal {
   }): void {
     if (this.#closed) return;
     const key = `${input.roomId}:${input.memberId}`;
-    const seq = (this.#groupPendingSeq.get(key) ?? 0) + 1;
-    this.#groupPendingSeq.set(key, seq);
-    this.#groupPending.delete(key);
+    const isResume = input.wake.restartResumeAttempt !== undefined;
+    const existingResume = this.#groupResumePending.get(key);
+    const existingFollowUp = this.#groupPending.get(key);
+    const removeResume =
+      isResume ||
+      (existingResume !== undefined && existingResume.wake.wakeId === input.wake.wakeId);
+    const removeFollowUp =
+      !isResume ||
+      (existingFollowUp !== undefined && existingFollowUp.wake.wakeId === input.wake.wakeId);
+    let resumeSeq: number | undefined;
+    if (removeResume) {
+      resumeSeq = (this.#groupResumePendingSeq.get(key) ?? 0) + 1;
+      this.#groupResumePendingSeq.set(key, resumeSeq);
+      this.#groupResumePending.delete(key);
+    }
+    let followUpSeq: number | undefined;
+    if (removeFollowUp) {
+      followUpSeq = (this.#groupPendingSeq.get(key) ?? 0) + 1;
+      this.#groupPendingSeq.set(key, followUpSeq);
+      this.#groupPending.delete(key);
+    }
     const record = this.#buildGroupFlightRecord(input);
     this.#groupFlights.set(key, record);
     const write = this.#saveToStore(record, true);
     if (!write) return;
     void write.then(
       () => {
-        if (!this.#closed && this.#groupPendingSeq.get(key) === seq) {
-          this.#removeFromStore(groupPendingRecordId(input.roomId, input.memberId));
+        if (this.#closed) return;
+        if (removeResume && this.#groupResumePendingSeq.get(key) === resumeSeq) {
+          this.#removeFromStore(
+            existingResume?.id ?? groupResumePendingRecordId(input.roomId, input.memberId),
+          );
+        }
+        if (removeFollowUp && this.#groupPendingSeq.get(key) === followUpSeq) {
+          this.#removeFromStore(
+            existingFollowUp?.id ?? groupPendingRecordId(input.roomId, input.memberId),
+          );
         }
       },
       (error: unknown) => this.#diagnose(error),
@@ -1308,6 +1518,8 @@ export class RestartTaskJournal {
     this.#groupFlights.clear();
     this.#groupPending.clear();
     this.#groupPendingSeq.clear();
+    this.#groupResumePending.clear();
+    this.#groupResumePendingSeq.clear();
     this.#queuedIdsByThread.clear();
     this.#queuedRecordsById.clear();
     this.#confirmedSubmittedTurnIds.clear();

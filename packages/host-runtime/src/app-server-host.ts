@@ -2053,14 +2053,14 @@ export class AppServerHost {
         }
       },
       onTurnCompleted: (thread, turn) => {
+        if (typeof turn.id !== "string" || turn.id.length === 0) return;
         if (
           !this.#closeRequested &&
           !this.#desktopInputEnded &&
           !this.#groups.hasFlight(thread.id)
         ) {
-          this.#restartJournal.removeStandaloneFlight(thread.id);
+          this.#restartJournal.removeStandaloneFlight(thread.id, turn.id);
         }
-        if (typeof turn.id !== "string" || turn.id.length === 0) return;
         const turnId = hostTurnIdSchema.parse(turn.id);
         const steered = thread.steeredTurnIds.has(turnId);
         const nativeTurnRef = thread.record.turnMappings.find(
@@ -10438,6 +10438,8 @@ export class AppServerHost {
                 item.clientUserMessageId,
                 true,
                 item.sourceHostId ?? this.#executionHosts.get(thread),
+                false,
+                item.id,
               ),
             (input) => this.#insertExternalInput(thread, input),
           )
@@ -10873,7 +10875,9 @@ export class AppServerHost {
       if (!preserveGroupSticky) {
         this.#groups.clearStickyReply(thread.id);
       }
-      if (!this.#groups.hasFlight(thread.id)) {
+      if (queueItemId !== undefined) {
+        await this.#restartJournal.markStandaloneQueuedSubmitted(thread.id, queueItemId, turnId);
+      } else if (!this.#groups.hasFlight(thread.id)) {
         recordedFlight = true;
         this.#restartJournal.recordStandaloneFlight({
           threadId: thread.id,
@@ -10884,9 +10888,6 @@ export class AppServerHost {
           startedAtMs,
           resumeAttemptCount,
         });
-      }
-      if (queueItemId !== undefined) {
-        await this.#restartJournal.markStandaloneQueuedSubmitted(thread.id, queueItemId, turnId);
       }
       const result = await thread.session.execute({
         type: "turn.start",
@@ -10905,6 +10906,22 @@ export class AppServerHost {
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
+      if (
+        queueItemId !== undefined &&
+        !this.#groups.hasFlight(thread.id) &&
+        thread.projectedTerminalTurnId !== turnId
+      ) {
+        recordedFlight = true;
+        this.#restartJournal.recordStandaloneFlight({
+          threadId: thread.id,
+          harnessId: thread.harnessId,
+          isOfficial: false,
+          cwd: thread.cwd,
+          turnId,
+          startedAtMs,
+          resumeAttemptCount,
+        });
+      }
       await this.#releaseInjectedText(thread, turnId, injected);
       return { turnId, turn: projection.projector.pendingTurn(), gate };
     } catch (error) {
@@ -12344,6 +12361,9 @@ export class AppServerHost {
           this.#groups.recoverRestartedTasks({
             groupFlights: adopted.groupFlights,
             groupPending: adopted.groupPending,
+            ...(adopted.supersededGroupThreadIds
+              ? { supersededGroupThreadIds: adopted.supersededGroupThreadIds }
+              : {}),
           }),
         );
       }

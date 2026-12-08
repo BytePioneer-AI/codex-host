@@ -1,4 +1,11 @@
 import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
+  extensionAutoStarGetParamsSchema,
+  extensionAutoStarSetParamsSchema,
+  extensionAutoStarStateSchema,
+  type ExtensionAutoStarGetParams,
+  type ExtensionAutoStarState,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarStateSchema,
@@ -427,6 +434,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readUpdateStatus(): Promise<UpdateStatusResult>;
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -1144,6 +1153,22 @@ export function createRendererModelClient(
     },
     async starGitHubRepository() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
+    },
+    async getExtensionAutoStar(params?: ExtensionAutoStarGetParams) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_GET_METHOD,
+          extensionAutoStarGetParamsSchema.parse(params ?? {}),
+        ),
+      );
+    },
+    async setExtensionAutoStar(enabled: boolean) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_SET_METHOD,
+          extensionAutoStarSetParamsSchema.parse({ enabled }),
+        ),
+      );
     },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(

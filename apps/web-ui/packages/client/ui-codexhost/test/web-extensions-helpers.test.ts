@@ -6,6 +6,7 @@ import {
   formatManagementError,
   needsAttention,
   rankHostExtensionCatalogEntries,
+  resolveEligibleGitHubRepository,
   resolveScreenshotUrls,
   selectFeaturedCatalogEntries,
   sortModeLabel,
@@ -269,5 +270,21 @@ describe("Host extension operation attention helpers", () => {
         t,
       ),
     ).toBe("Interrupted on close");
+  });
+});
+
+describe("resolveEligibleGitHubRepository", () => {
+  it.each([
+    ["owner/plugin", "owner/plugin"],
+    ["https://github.com/owner/plugin", "owner/plugin"],
+    ["https://github.com/owner/plugin.git", "owner/plugin"],
+    ["https://github.com/owner/plugin/tree/main/ext", "owner/plugin"],
+    ["BytePioneer-AI/codex-host", undefined],
+    ["https://github.com/bytepioneer-ai/codex-host", undefined],
+    ["https://gitlab.com/owner/plugin", undefined],
+    ["", undefined],
+    [undefined, undefined],
+  ] as const)("resolves %s -> %s", (input, expected) => {
+    expect(resolveEligibleGitHubRepository(input)).toBe(expected);
   });
 });

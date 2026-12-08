@@ -6,6 +6,9 @@
  * separated while sharing a single React implementation.
  */
 import type {
+  ExtensionAutoStarGetParams,
+  ExtensionAutoStarSetParams,
+  ExtensionAutoStarState,
   HOST_EXTENSIONS_RPC,
   HostExtensionCatalogEntry,
   HostExtensionListItem,
@@ -98,6 +101,11 @@ export interface ExtensionsTransport {
     file: File,
     options?: ExtensionsUploadZipOptions,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
+  getAutoStar?(
+    params?: ExtensionAutoStarGetParams,
+    signal?: AbortSignal,
+  ): Promise<ExtensionAutoStarState>;
+  setAutoStar?(params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState>;
   classifyError(error: unknown): ExtensionsErrorKind;
   getCapabilities?(): ExtensionsTransportCapabilities;
 }
@@ -226,6 +234,8 @@ export const webExtensionsTransport: ExtensionsTransport = {
   settingsSet: (params) => hostExtensionsApi.settingsSet(params),
   backendInvoke: (params, signal) => hostExtensionsApi.backendInvoke(params, signal),
   uploadZip: (file, options) => hostExtensionsApi.uploadZip(file, options),
+  getAutoStar: (params, signal) => hostExtensionsApi.getAutoStar(params, signal),
+  setAutoStar: (params) => hostExtensionsApi.setAutoStar(params),
   classifyError: classifyDefaultExtensionError,
 };
 

@@ -5,9 +5,17 @@
  * ZIP installs/updates stream binary ZIP payloads to `POST api/extensions/upload`.
  */
 import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_UPLOAD_PATH,
+  extensionAutoStarGetParamsSchema,
+  extensionAutoStarSetParamsSchema,
+  extensionAutoStarStateSchema,
   hostExtensionsRpcSchemas,
+  type ExtensionAutoStarGetParams,
+  type ExtensionAutoStarSetParams,
+  type ExtensionAutoStarState,
   type HostExtensionManagementMethod,
   type HostExtensionsRpcParams,
   type HostExtensionsRpcResult,
@@ -25,19 +33,13 @@ export class HostExtensionRpcError extends Error {
   }
 }
 
-async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
-  method: M,
-  params: HostExtensionsRpcParams<M>,
-  signal?: AbortSignal,
-): Promise<HostExtensionsRpcResult<M>> {
-  const schema = hostExtensionsRpcSchemas[method];
-  const validatedParams = schema.params.parse(params);
+async function callChRpc(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch("api/ch/v1/rpc", {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ method, params: validatedParams }),
+    body: JSON.stringify({ method, params }),
     ...(signal === undefined ? {} : { signal }),
   });
 
@@ -58,7 +60,18 @@ async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
       response.status,
     );
   }
-  return schema.result.parse(payload?.result) as HostExtensionsRpcResult<M>;
+  return payload?.result;
+}
+
+async function callHostExtensionsRpc<M extends HostExtensionManagementMethod>(
+  method: M,
+  params: HostExtensionsRpcParams<M>,
+  signal?: AbortSignal,
+): Promise<HostExtensionsRpcResult<M>> {
+  const schema = hostExtensionsRpcSchemas[method];
+  const validatedParams = schema.params.parse(params);
+  const result = await callChRpc(method, validatedParams, signal);
+  return schema.result.parse(result) as HostExtensionsRpcResult<M>;
 }
 
 const UPLOAD_BASE_URL = HOST_EXTENSION_UPLOAD_PATH.replace(/^\/+/u, "");
@@ -164,8 +177,21 @@ export const hostExtensionsApi = {
   like: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like>) =>
     callHostExtensionsRpc(HOST_EXTENSIONS_RPC.like, params),
 
-  install: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) =>
-    callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params),
+  install: async (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) => {
+    try {
+      return await callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params);
+    } catch (error) {
+      if (
+        params.starRepository !== undefined &&
+        error instanceof HostExtensionRpcError &&
+        error.code === -32602
+      ) {
+        const { starRepository: _omitted, ...legacyParams } = params;
+        return callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, legacyParams);
+      }
+      throw error;
+    }
+  },
 
   update: async (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.update>) => {
     try {
@@ -209,4 +235,21 @@ export const hostExtensionsApi = {
   ) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.backendInvoke, params, signal),
 
   uploadZip: (file: Blob, options?: UploadZipOptions) => uploadHostExtensionZip(file, options),
+
+  getAutoStar: async (
+    params: ExtensionAutoStarGetParams = {},
+    signal?: AbortSignal,
+  ): Promise<ExtensionAutoStarState> => {
+    const validated = extensionAutoStarGetParamsSchema.parse(params);
+    return extensionAutoStarStateSchema.parse(
+      await callChRpc(EXTENSION_AUTO_STAR_GET_METHOD, validated, signal),
+    );
+  },
+
+  setAutoStar: async (params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState> => {
+    const validated = extensionAutoStarSetParamsSchema.parse(params);
+    return extensionAutoStarStateSchema.parse(
+      await callChRpc(EXTENSION_AUTO_STAR_SET_METHOD, validated),
+    );
+  },
 };

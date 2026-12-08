@@ -11,7 +11,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState, WebNetworkAccessUrl } from "@codexhost/shared-contracts";
-import { copyText } from "./api.ts";
+import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { QrCode } from "./QrCode.tsx";
 import { RelayControl } from "./RelayControl.tsx";
 import { SelfHostedRelayHelp } from "./SelfHostedRelayHelp.tsx";
@@ -71,6 +71,7 @@ export function ConnectionCard({
   onRefresh: () => void;
   t: Translate;
 }): ReactNode {
+  const adapter = useConnectDevicesAdapter();
   const { networkUrls, tailscale, background, secret, relay } = data;
   const relayMethod = relay?.kind === "self-hosted" ? "self-hosted-relay" : "relay";
   const addresses = [
@@ -441,7 +442,7 @@ export function ConnectionCard({
                     variant="primary"
                     disabled={busy}
                     onClick={() => {
-                      void copyText(link).then(
+                      void adapter.copyText(link).then(
                         () => setCopied("copied"),
                         () => setCopied("failed"),
                       );

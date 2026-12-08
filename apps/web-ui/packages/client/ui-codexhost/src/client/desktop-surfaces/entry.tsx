@@ -22,6 +22,8 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "../groups/
 import { RolesPage } from "../roles/RolesPage.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../roles/locales.ts";
 import { en as importEn, zh as importZh, type ImportLocaleKey } from "../locales.ts";
+import { ConnectDevicesSection } from "../ConnectDevicesSection.tsx";
+import { createDesktopConnectDevicesHostAdapter } from "../connect-devices-host-adapter.ts";
 import { WebExtensionsSection, type ContentLocalePreference } from "../WebExtensionsSection.tsx";
 import {
   DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
@@ -33,6 +35,8 @@ import { toExtensionLocale } from "../web-extensions-helpers.ts";
 import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } from "./stores.ts";
 import type {
   DesktopExtensionsSurfaceAdapter,
+  DesktopMobileWebSurfaceAdapter,
+  DesktopSettingsSurfaceAdapterMap,
   DesktopSettingsSurfaceHandle,
   DesktopSettingsSurfaceKind,
   DesktopSurfaceHandle,
@@ -420,6 +424,33 @@ function DesktopExtensionsSettingsApp({
   );
 }
 
+function DesktopMobileWebSettingsApp({
+  adapter,
+}: {
+  readonly adapter: DesktopMobileWebSurfaceAdapter;
+}): ReactNode {
+  const locale = useAdapterLocale(adapter);
+  const t = useMemo(
+    () =>
+      createTranslator<ImportLocaleKey>(
+        importEn,
+        importZh,
+        locale,
+      ) as TranslateNS<"codexhostImport">,
+    [locale],
+  );
+  const connectDevicesAdapter = useMemo(
+    () => createDesktopConnectDevicesHostAdapter(adapter.connectDevices),
+    [adapter.connectDevices],
+  );
+
+  return (
+    <div className={css.settingsSurface} data-desktop-settings-surface="mobile-web">
+      <ConnectDevicesSection t={t} adapter={connectDevicesAdapter} />
+    </div>
+  );
+}
+
 let cachedSheet: CSSStyleSheet | undefined;
 function installShadowStyles(shadowRoot: ShadowRoot, transparentHost = false): void {
   const cssText = typeof __DESKTOP_SURFACES_CSS__ === "string" ? __DESKTOP_SURFACES_CSS__ : "";
@@ -617,12 +648,12 @@ const runtime: DesktopSurfacesRuntime = {
     };
   },
 
-  mountSettingsSurface(
-    kind: DesktopSettingsSurfaceKind,
+  mountSettingsSurface<K extends DesktopSettingsSurfaceKind>(
+    kind: K,
     shadowRoot: ShadowRoot,
-    adapter: DesktopExtensionsSurfaceAdapter,
+    adapter: DesktopSettingsSurfaceAdapterMap[K],
   ): DesktopSettingsSurfaceHandle {
-    if (kind !== "extensions") {
+    if (kind !== "extensions" && kind !== "mobile-web") {
       throw new Error(`Unsupported desktop settings surface: ${String(kind)}`);
     }
     const doc = shadowRoot.ownerDocument;
@@ -640,7 +671,11 @@ const runtime: DesktopSurfacesRuntime = {
     const root = createRoot(mountNode);
     root.render(
       <PortalContainerProvider container={portalNode}>
-        <DesktopExtensionsSettingsApp adapter={adapter} />
+        {kind === "extensions" ? (
+          <DesktopExtensionsSettingsApp adapter={adapter as DesktopExtensionsSurfaceAdapter} />
+        ) : (
+          <DesktopMobileWebSettingsApp adapter={adapter as DesktopMobileWebSurfaceAdapter} />
+        )}
       </PortalContainerProvider>,
     );
 

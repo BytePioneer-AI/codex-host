@@ -82,6 +82,14 @@ import {
 } from "./live-observer.ts";
 import { applyInitialGroupPageWidths, GroupWidthControls } from "./GroupWidthControls.tsx";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
+import {
+  buildGroupSenderFilterOptions,
+  clearSenderFilter,
+  EMPTY_SENDER_FILTER,
+  formatSelectedSenderLabels,
+  toggleSenderFilter,
+  type GroupSenderFilterOption,
+} from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -304,6 +312,10 @@ export function GroupChatPage({
     useState<GroupRevealAnnotationRequest | null>(null);
   const revealAnnotationSeqRef = useRef(0);
   const [followingTail, setFollowingTail] = useState(true);
+  const [senderFilter, setSenderFilter] = useState<{
+    readonly roomId: string | null;
+    readonly ids: ReadonlySet<string>;
+  }>(() => ({ roomId: null, ids: EMPTY_SENDER_FILTER }));
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const [stoppingRoomId, setStoppingRoomId] = useState<string | null>(null);
   const stopRoomAttemptSeqRef = useRef(0);
@@ -349,6 +361,34 @@ export function GroupChatPage({
   translateRef.current = t;
   const messages =
     room === undefined ? EMPTY_MESSAGES : (state.messagesByRoom[room.roomId] ?? EMPTY_MESSAGES);
+  const selectedSenderIds =
+    senderFilter.roomId === activeRoomId ? senderFilter.ids : EMPTY_SENDER_FILTER;
+  const youLabel = t("timeline.you");
+  const nameSeparator = t("timeline.nameSeparator");
+  const senderFilterOptions = useMemo<readonly GroupSenderFilterOption[]>(
+    () =>
+      room === undefined
+        ? []
+        : buildGroupSenderFilterOptions({
+            room,
+            messages,
+            youLabel,
+            selectedIds: selectedSenderIds,
+          }),
+    [room, messages, youLabel, selectedSenderIds],
+  );
+  const selectedSenderSummary = useMemo(
+    () =>
+      room === undefined || selectedSenderIds.size === 0
+        ? ""
+        : formatSelectedSenderLabels(
+            senderFilterOptions,
+            selectedSenderIds,
+            nameSeparator,
+            room.members,
+          ),
+    [room, senderFilterOptions, selectedSenderIds, nameSeparator],
+  );
 
   const prevLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>([]);
   const liveTargets = useMemo<readonly GroupLiveObserverTarget[]>(() => {
@@ -460,6 +500,11 @@ export function GroupChatPage({
       setRevealAnnotationRequest(null);
       setAddMemberOpen(false);
       setFollowingTail(true);
+      setSenderFilter((prev) =>
+        prev.roomId === activeRoomId && prev.ids.size === 0
+          ? prev
+          : { roomId: activeRoomId, ids: EMPTY_SENDER_FILTER },
+      );
       clearAllStoppingTimers();
       setStoppingMemberIds((prev) => (prev.size === 0 ? prev : new Set()));
     }
@@ -526,6 +571,17 @@ export function GroupChatPage({
       annotation,
       seq: revealAnnotationSeqRef.current,
     });
+  }, []);
+  const handleToggleSenderFilter = useCallback((senderId: string) => {
+    const targetRoomId = mountedRoomIdRef.current;
+    setSenderFilter((prev) => {
+      const base = prev.roomId === targetRoomId ? prev.ids : EMPTY_SENDER_FILTER;
+      return { roomId: targetRoomId, ids: toggleSenderFilter(base, senderId) };
+    });
+  }, []);
+  const handleClearSenderFilter = useCallback(() => {
+    const targetRoomId = mountedRoomIdRef.current;
+    setSenderFilter({ roomId: targetRoomId, ids: clearSenderFilter() });
   }, []);
 
   const handleToggleWorkspaceSidebar = useMemo(
@@ -1152,10 +1208,18 @@ export function GroupChatPage({
   const loadingRoom = state.loadingRoomId === room.roomId && messages.length === 0;
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
   const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
-  const hasLiveEntries = liveMeta.roomId === room.roomId && liveMeta.hasEntries;
+  const hasLiveEntries =
+    liveMeta.roomId === room.roomId &&
+    (selectedSenderIds.size === 0
+      ? liveMeta.hasEntries
+      : liveMeta.entryMemberIds.some((id) => selectedSenderIds.has(id)));
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
   const liveNeedsYouMemberIds = new Set(
-    liveMeta.roomId === room.roomId ? liveMeta.needsYouMemberIds : [],
+    liveMeta.roomId === room.roomId
+      ? selectedSenderIds.size === 0
+        ? liveMeta.needsYouMemberIds
+        : liveMeta.needsYouMemberIds.filter((id) => selectedSenderIds.has(id))
+      : [],
   );
   const topNeedsYouItems =
     timelineVisible && followingTail
@@ -1196,6 +1260,11 @@ export function GroupChatPage({
             showSummaryIslandToggle={showSummaryIslandToggle}
             summaryIslandOpen={summaryIslandState.open}
             onToggleSummaryIsland={handleToggleSummaryIsland}
+            senderFilterOptions={senderFilterOptions}
+            selectedSenderIds={selectedSenderIds}
+            selectedSenderSummary={selectedSenderSummary}
+            onToggleSenderFilter={handleToggleSenderFilter}
+            onClearSenderFilter={handleClearSenderFilter}
             t={t}
           />
 
@@ -1296,6 +1365,9 @@ export function GroupChatPage({
                 onFollowingTailChange={setFollowingTail}
                 onOpenFile={openFile}
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
+                selectedSenderIds={selectedSenderIds}
+                selectedSenderSummary={selectedSenderSummary}
+                onClearSenderFilter={handleClearSenderFilter}
                 t={t}
               />
             )}

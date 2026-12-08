@@ -124,10 +124,16 @@ function runLauncher(
   });
   const chunks: Buffer[] = [];
   let size = 0;
+  let overflow = false;
   child.stdout?.on("data", (chunk: Buffer) => {
+    if (overflow) return;
     size += chunk.length;
-    if (size > MAX_APPLICATION_LIST_BYTES) child.kill("SIGKILL");
-    else chunks.push(chunk);
+    if (size > MAX_APPLICATION_LIST_BYTES) {
+      overflow = true;
+      child.kill("SIGKILL");
+    } else {
+      chunks.push(chunk);
+    }
   });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   return new Promise<string | undefined>((resolve) => {
@@ -211,7 +217,14 @@ export async function listWorkspaceFileApplications(
       "session/open-failed",
       "The system could not list applications for this file.",
     );
-  return parseFileApplications(JSON.parse(stdout));
+  try {
+    return parseFileApplications(JSON.parse(stdout));
+  } catch {
+    throw new RpcError(
+      "session/open-failed",
+      "The system returned an invalid application list for this file.",
+    );
+  }
 }
 
 /** Validate the launcher's application list; malformed entries reject the whole answer. */

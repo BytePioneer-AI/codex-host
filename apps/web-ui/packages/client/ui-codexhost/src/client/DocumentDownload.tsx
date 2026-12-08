@@ -27,7 +27,7 @@ export interface DocumentDownloadActionFace {
   readonly downloads: WorkspaceDownloadManager;
 }
 
-function useFileDownloadState(
+export function useFileDownloadState(
   downloads: WorkspaceDownloadManager,
   sessionId: string,
   filePath: string,

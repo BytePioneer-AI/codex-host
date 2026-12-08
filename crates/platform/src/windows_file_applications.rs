@@ -5,8 +5,11 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
@@ -31,8 +34,13 @@ use crate::PlatformError;
 use crate::file_applications::FileApplication;
 
 const ICON_SIZE: u32 = 32;
+/// Reject malformed or oversized bitmaps before allocating RGBA buffers.
+const MAX_ICON_DIMENSION: u32 = 1024;
 /// Packaged applications draw from PNG files; larger files are not sent as icons.
 const MAX_PNG_ICON_BYTES: u64 = 256 * 1024;
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+/// Bounded below the Web server's launcher timeout so a leaking Shell handler cannot stall exit.
+const SHELL_LIFETIME_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
@@ -146,11 +154,16 @@ pub(crate) fn list(path: &Path) -> Result<Vec<FileApplication>, PlatformError> {
     let mut seen = HashSet::new();
     let mut applications = Vec::new();
     visit(&extension, |handler| {
-        let id = unsafe { owned(handler.GetName().map_err(platform_error)?) };
+        let Ok(raw_id) = (unsafe { handler.GetName() }) else {
+            return Ok(true);
+        };
+        let id = unsafe { owned(raw_id) };
         if id.is_empty() || !seen.insert(id.to_lowercase()) {
             return Ok(true);
         }
-        let name = unsafe { owned(handler.GetUIName().map_err(platform_error)?) };
+        let name = unsafe { handler.GetUIName() }
+            .map(|raw| unsafe { owned(raw) })
+            .unwrap_or_default();
         applications.push(FileApplication {
             default: is_default(&id),
             icon: handler_icon(handler, &id),
@@ -187,11 +200,16 @@ pub(crate) fn open(path: &Path, application: &str) -> Result<(), PlatformError> 
         return Err(not_registered());
     };
     let _apartment = Apartment::enter()?;
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SHCreateItemFromParsingName rejects verbatim `\\?\` paths produced by canonicalize().
+    let shell_path = crate::node_entrypoint_path(path);
+    let path: Vec<u16> = shell_path.as_os_str().encode_wide().chain([0]).collect();
     let mut opened = false;
     with_shell_lifetime(|| {
         visit(&extension, |handler| {
-            let id = unsafe { owned(handler.GetName().map_err(platform_error)?) };
+            let Ok(raw_id) = (unsafe { handler.GetName() }) else {
+                return Ok(true);
+            };
+            let id = unsafe { owned(raw_id) };
             if !id.eq_ignore_ascii_case(application) {
                 return Ok(true);
             }
@@ -217,37 +235,45 @@ fn not_registered() -> PlatformError {
 }
 
 /// Shell handlers may return before their asynchronous launch releases this process. The
-/// shared Shell thread reference, not a fixed delay, decides when the process may exit.
+/// shared Shell thread reference, bounded by a timeout, lets COM work drain cleanly.
 fn with_shell_lifetime(
     action: impl FnOnce() -> Result<(), PlatformError>,
 ) -> Result<(), PlatformError> {
-    // Boxed so the counter keeps its address for the Shell for the whole call.
-    let mut count = Box::new(0i32);
+    // Raw AtomicI32 allocation avoids aliasing UB while Shell threads use Interlocked* ops.
+    let count_ptr = Box::into_raw(Box::new(AtomicI32::new(0)));
     let mut reference: Option<IUnknown> = None;
-    unsafe { SHCreateThreadRef(&mut *count, &mut reference) }.map_err(platform_error)?;
+    let created = unsafe { SHCreateThreadRef(count_ptr.cast::<i32>(), &mut reference) };
+    if let Err(error) = created {
+        // SHCreateThreadRef failed so no COM object retains count_ptr.
+        unsafe { drop(Box::from_raw(count_ptr)) };
+        return Err(platform_error(error));
+    }
     let Some(reference) = reference else {
+        unsafe { drop(Box::from_raw(count_ptr)) };
         return action();
     };
     unsafe {
         let _ = SHSetThreadRef(&reference);
         SHSetInstanceExplorer(&reference);
     }
-    let owned_count = unsafe { std::ptr::read_volatile(&*count) };
+    let load_count = || unsafe { (*count_ptr).load(Ordering::Acquire) };
+    let owned_count = load_count();
     let result = action();
-    if result.is_ok() && unsafe { std::ptr::read_volatile(&*count) } > owned_count {
+    if result.is_ok() && load_count() > owned_count {
         // USER_TIMER_MINIMUM wakes the apartment to re-check the count while COM work drains.
         let timer = unsafe { SetTimer(None, 0, 10, None) };
-        let mut message = MSG::default();
-        while unsafe { std::ptr::read_volatile(&*count) } > owned_count {
-            if unsafe { GetMessageW(&mut message, None, 0, 0) }.0 <= 0 {
-                break;
-            }
-            unsafe {
-                let _ = TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
         if timer != 0 {
+            let deadline = Instant::now() + SHELL_LIFETIME_TIMEOUT;
+            let mut message = MSG::default();
+            while load_count() > owned_count && Instant::now() < deadline {
+                if unsafe { GetMessageW(&mut message, None, 0, 0) }.0 <= 0 {
+                    break;
+                }
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
             let _ = unsafe { KillTimer(None, timer) };
         }
     }
@@ -256,8 +282,10 @@ fn with_shell_lifetime(
         let _ = SHSetThreadRef(None::<&IUnknown>);
     }
     drop(reference);
-    // A handler still holding the reference keeps the counter alive with the process.
-    std::mem::forget(count);
+    // Reclaim the counter once no COM reference remains; otherwise keep it alive with the process.
+    if load_count() == 0 {
+        unsafe { drop(Box::from_raw(count_ptr)) };
+    }
     result
 }
 
@@ -318,17 +346,36 @@ fn indirect_string(source: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
+struct IconGuard(HICON);
+
+impl Drop for IconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { DestroyIcon(self.0) };
+        }
+    }
+}
+
 fn icon_from_source(source: &str, index: i32) -> Option<String> {
+    let source = source.trim().trim_matches('"');
     let path = Path::new(source);
     if path
         .extension()
         .is_some_and(|value| value.eq_ignore_ascii_case("png"))
     {
-        let metadata = path.metadata().ok()?;
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
         if !metadata.is_file() || metadata.len() > MAX_PNG_ICON_BYTES {
             return None;
         }
-        return Some(png_data_url(&std::fs::read(path).ok()?));
+        let mut bytes = Vec::new();
+        file.take(MAX_PNG_ICON_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_PNG_ICON_BYTES || !bytes.starts_with(PNG_SIGNATURE) {
+            return None;
+        }
+        return Some(png_data_url(&bytes));
     }
     let source = wide(source);
     let mut large = HICON::default();
@@ -342,12 +389,11 @@ fn icon_from_source(source: &str, index: i32) -> Option<String> {
             ICON_SIZE,
         )
     };
-    if result.is_err() || large.is_invalid() {
+    let large = IconGuard(large);
+    if result.is_err() || large.0.is_invalid() {
         return None;
     }
-    let pixels = icon_pixels(large);
-    let _ = unsafe { DestroyIcon(large) };
-    let (width, height, rgba) = pixels?;
+    let (width, height, rgba) = icon_pixels(large.0)?;
     Some(png_data_url(&crate::png::encode_rgba(width, height, &rgba)))
 }
 
@@ -378,6 +424,9 @@ fn icon_pixels(icon: HICON) -> Option<(u32, u32, Vec<u8>)> {
         }
         let width = u32::try_from(bitmap.bmWidth).ok()?;
         let height = u32::try_from(bitmap.bmHeight).ok()?;
+        if width == 0 || height == 0 || width > MAX_ICON_DIMENSION || height > MAX_ICON_DIMENSION {
+            return None;
+        }
         let mut bgra = read_bits(color, width, height)?;
         let has_alpha = bgra.chunks_exact(4).any(|pixel| pixel[3] != 0);
         if !has_alpha {
@@ -408,9 +457,17 @@ fn read_bits(
     width: u32,
     height: u32,
 ) -> Option<Vec<u8>> {
-    if bitmap.is_invalid() {
+    if bitmap.is_invalid()
+        || width == 0
+        || height == 0
+        || width > MAX_ICON_DIMENSION
+        || height > MAX_ICON_DIMENSION
+    {
         return None;
     }
+    let byte_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -424,8 +481,11 @@ fn read_bits(
         },
         ..Default::default()
     };
-    let mut bits = vec![0u8; width as usize * height as usize * 4];
+    let mut bits = vec![0u8; byte_len];
     let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return None;
+    }
     let lines = unsafe {
         GetDIBits(
             screen,

@@ -1,8 +1,8 @@
 /**
  * Document-preview header split button: open the previewed file in its default Host
- * application, or pick another registered application or the file's folder from the menu.
+ * application, or pick another registered application, open its folder, or save a copy.
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
@@ -13,6 +13,8 @@ import {
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { DocumentDownload, useFileDownloadState } from "./DocumentDownload.tsx";
+import { isActiveDownloadPhase, type WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import css from "./DocumentOpenWith.module.css";
 
 /** One registered Host application, as `session.workspacePathApplications` reports it. */
@@ -28,6 +30,7 @@ type RemoteOutcome<T> =
   | { readonly ok: false; readonly error: { readonly message: string } };
 
 export interface DocumentOpenWithFace {
+  readonly downloads: WorkspaceDownloadManager;
   readonly listApplications: (
     path: string,
     signal: AbortSignal,
@@ -41,6 +44,7 @@ export interface DocumentOpenWithFace {
 }
 
 const REVEAL_ID = "\u0000reveal";
+const SAVE_AS_ID = "\u0000save-as";
 
 /** Default first, then the remaining handlers in system order. */
 function ordered(applications: readonly DocumentOpenApplication[]): DocumentOpenApplication[] {
@@ -48,43 +52,77 @@ function ordered(applications: readonly DocumentOpenApplication[]): DocumentOpen
   return [...preferred, ...applications.filter((app) => !app.default)];
 }
 
-function AppIcon({ app }: { readonly app: DocumentOpenApplication | undefined }): ReactNode {
-  if (app?.icon) return <img className={css.appIcon} src={app.icon} alt="" draggable={false} />;
-  return <span className={css.appIconPlaceholder} aria-hidden="true" />;
+function AppIcon({
+  app,
+  size = "button",
+}: {
+  readonly app: DocumentOpenApplication | undefined;
+  readonly size?: "button" | "menu";
+}): ReactNode {
+  const iconClass = size === "menu" ? css.menuAppIcon : css.appIcon;
+  const placeholderClass = size === "menu" ? css.menuAppIconPlaceholder : css.appIconPlaceholder;
+  if (app?.icon) return <img className={iconClass} src={app.icon} alt="" draggable={false} />;
+  return <span className={placeholderClass} aria-hidden="true" />;
 }
 
 export function DocumentOpenWith({
+  filePath,
   sessionId,
   absolutePath,
+  sizeBytes,
+  downloads,
   listApplications,
   openPath,
   t,
 }: PropsRuntime<"sidebar.right.tab.document.actions"> &
   PropsLocale<"codexhostImport"> &
   DocumentOpenWithFace): ReactNode {
-  // undefined while the first query runs; an empty list after a failed or empty query.
-  const [applications, setApplications] = useState<readonly DocumentOpenApplication[]>();
+  // undefined while the first query runs for the current path; an empty list after a failed or empty query.
+  const [applicationsState, setApplicationsState] = useState<{
+    readonly path: string | undefined;
+    readonly list: readonly DocumentOpenApplication[] | undefined;
+  }>({ path: absolutePath, list: undefined });
   const [refresh, setRefresh] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
+  const splitRef = useRef<HTMLSpanElement | null>(null);
   const isRemoteSession =
     sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:");
+  const { item: downloadItem, recentlyDone } = useFileDownloadState(downloads, sessionId, filePath);
+  const downloadActive = downloadItem !== undefined && isActiveDownloadPhase(downloadItem.phase);
+
+  const applications = applicationsState.path === absolutePath ? applicationsState.list : undefined;
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [absolutePath]);
 
   useEffect(() => {
     if (absolutePath === undefined || isRemoteSession) return;
     const controller = new AbortController();
     void listApplications(absolutePath, controller.signal).then(
       (result) => {
-        if (!controller.signal.aborted) setApplications(result.ok ? ordered(result.value) : []);
+        if (controller.signal.aborted) return;
+        setApplicationsState((prev) => {
+          if (result.ok) return { path: absolutePath, list: ordered(result.value) };
+          // Keep the previously loaded list if an on-open refresh fails transiently.
+          if (prev.path === absolutePath && prev.list !== undefined) return prev;
+          return { path: absolutePath, list: [] };
+        });
       },
       () => {
-        if (!controller.signal.aborted) setApplications([]);
+        if (controller.signal.aborted) return;
+        setApplicationsState((prev) => {
+          if (prev.path === absolutePath && prev.list !== undefined) return prev;
+          return { path: absolutePath, list: [] };
+        });
       },
     );
     return () => controller.abort();
   }, [absolutePath, isRemoteSession, listApplications, refresh]);
-  useEffect(() => setApplications(undefined), [absolutePath]);
+
+  const getSplitRect = useCallback(() => splitRef.current?.getBoundingClientRect() ?? null, []);
 
   const run = useCallback(
     (request: { action?: "reveal"; application?: string }, failure: string) => {
@@ -107,69 +145,107 @@ export function DocumentOpenWith({
     [absolutePath, openPath, sessionId],
   );
 
-  if (absolutePath === undefined || isRemoteSession) return null;
+  const triggerDownload = useCallback(() => {
+    if (downloadActive && downloadItem) {
+      downloads.focusItem(downloadItem.id);
+      return;
+    }
+    downloads.start({
+      sessionId,
+      filePath,
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    });
+  }, [downloadActive, downloadItem, downloads, filePath, sessionId, sizeBytes]);
+
+  const downloadControl = (
+    <DocumentDownload
+      filePath={filePath}
+      sessionId={sessionId}
+      {...(absolutePath !== undefined ? { absolutePath } : {})}
+      {...(sizeBytes !== undefined ? { sizeBytes } : {})}
+      downloads={downloads}
+      t={t}
+    />
+  );
+
+  // Remote sessions and unresolved paths keep the standalone download button.
+  if (absolutePath === undefined || isRemoteSession) return downloadControl;
+
   // Only a handler the Host marks as default stands for the primary action; the primary
   // action itself always asks the system opener, so an unmarked default still opens.
   const preferred = applications?.find((app) => app.default);
   const reveal = () => run({ action: "reveal" }, t("file.openFolder.failed"));
 
-  // No registered application (or no query support): keep the single folder button.
+  // No registered application (or no query support, e.g. Linux / relay): keep folder + download buttons.
   if (applications !== undefined && applications.length === 0) {
     return (
       <>
-        <Tooltip label={t("file.openWith.reveal")} side="bottom" delayMs={500}>
+        <Tooltip label={t("file.openFolder")} side="bottom" delayMs={500}>
           <button
             type="button"
             className={css.tool}
-            aria-label={t("file.openWith.reveal")}
+            aria-label={t("file.openFolder")}
             disabled={busy}
             onClick={reveal}
           >
             <IconFolderOpenOutlineRegular />
           </button>
         </Tooltip>
+        {downloadControl}
         {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}
       </>
     );
   }
 
-  const primaryLabel =
+  const primaryTooltip =
     applications === undefined
       ? t("file.openWith.loading")
       : preferred === undefined
         ? t("file.openWith.systemDefault")
         : t("file.openWith.open", { app: preferred.name });
-  const items: MenuEntry[] = [
-    ...(applications ?? []).map((app) => ({
-      id: app.id,
-      label: app.default ? t("file.openWith.default", { app: app.name }) : app.name,
-      icon: <AppIcon app={app} />,
-    })),
-    { type: "separator", id: "\u0000separator" },
-    { id: REVEAL_ID, label: t("file.openWith.reveal"), icon: <IconFolderOpenOutlineRegular /> },
+
+  const appItems: MenuEntry[] = (applications ?? []).map((app) => ({
+    id: app.id,
+    label: app.name,
+    icon: <AppIcon app={app} size="menu" />,
+  }));
+
+  const footerItems: MenuEntry[] = [
+    { id: REVEAL_ID, label: t("file.openFolder") },
+    { id: SAVE_AS_ID, label: t("file.openWith.saveAs") },
   ];
 
   return (
     <>
-      <span className={css.split} data-document-open-with>
-        <Tooltip label={primaryLabel} side="bottom" delayMs={500}>
+      {(downloadActive || recentlyDone) && downloadControl}
+      <span
+        ref={splitRef}
+        className={css.split}
+        data-document-open-with
+        data-open={menuOpen ? "true" : undefined}
+      >
+        <Tooltip label={primaryTooltip} side="bottom" delayMs={500}>
           <button
             type="button"
             className={css.primary}
-            aria-label={primaryLabel}
+            aria-label={primaryTooltip}
             disabled={busy || applications === undefined}
             data-document-open-default
             onClick={() => run({}, t("file.openWith.failed"))}
           >
             {applications !== undefined && preferred === undefined ? (
-              <IconShareOutlineRegular />
+              <IconShareOutlineRegular className={css.fallbackIcon} />
             ) : (
               <AppIcon app={preferred} />
             )}
+            <span className={css.primaryLabel}>{t("file.openWith.label")}</span>
           </button>
         </Tooltip>
         <Menu
           open={menuOpen}
+          className={css.menuAnchor}
+          listClassName={css.menu}
+          getAnchorRect={getSplitRect}
           anchor={
             <button
               type="button"
@@ -187,10 +263,12 @@ export function DocumentOpenWith({
               <IconChevronDownOutlineRegular />
             </button>
           }
-          items={items}
+          items={appItems}
+          footer={footerItems}
           onSelect={(id) => {
             setMenuOpen(false);
             if (id === REVEAL_ID) reveal();
+            else if (id === SAVE_AS_ID) triggerDownload();
             // A picked row names its application, even the default: the system default
             // may have changed since the list was read.
             else run({ application: id }, t("file.openWith.failed"));
@@ -198,7 +276,6 @@ export function DocumentOpenWith({
           onClose={() => setMenuOpen(false)}
           align="end"
           portal
-          dense
         />
       </span>
       {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}

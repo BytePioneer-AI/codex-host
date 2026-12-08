@@ -73,33 +73,54 @@ function run(argv) {
   var workspace = $.NSWorkspace.sharedWorkspace;
   var file = $.NSURL.fileURLWithPath(argv[0]);
   var preferred = workspace.URLForApplicationToOpenURL(file);
-  var preferredPath = preferred.isNil() ? null : ObjC.unwrap(preferred.path);
+  var preferredPath = !preferred || preferred.isNil() || preferred.path.isNil() ? null : ObjC.unwrap(preferred.path);
   var urls = workspace.URLsForApplicationsToOpenURL(file);
   var apps = [];
+  if (!urls || urls.isNil()) return JSON.stringify(apps);
   for (var i = 0; i < urls.count; i++) {
     var url = urls.objectAtIndex(i);
+    if (!url || url.isNil() || url.path.isNil()) continue;
     var path = ObjC.unwrap(url.path);
+    if (!path) continue;
     var image = null;
     if (argv[1] === 'icons') {
-      var icon = workspace.iconForFile(path);
-      var thumbnail = $.NSImage.alloc.initWithSize($.NSMakeSize(32, 32));
-      thumbnail.lockFocus;
-      icon.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 32, 32), $.NSZeroRect, $.NSCompositingOperationSourceOver, 1);
-      thumbnail.unlockFocus;
-      var bitmap = $.NSBitmapImageRep.imageRepWithData(thumbnail.TIFFRepresentation);
-      var png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
-      image = png.isNil() ? null : 'data:image/png;base64,' + ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+      try {
+        var icon = workspace.iconForFile(path);
+        if (icon && !icon.isNil()) {
+          var thumbnail = $.NSImage.alloc.initWithSize($.NSMakeSize(48, 48));
+          thumbnail.lockFocus;
+          try {
+            icon.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 48, 48), $.NSZeroRect, $.NSCompositingOperationSourceOver, 1);
+          } finally {
+            thumbnail.unlockFocus;
+          }
+          var tiff = thumbnail.TIFFRepresentation;
+          if (tiff && !tiff.isNil()) {
+            var bitmap = $.NSBitmapImageRep.imageRepWithData(tiff);
+            if (bitmap && !bitmap.isNil()) {
+              var png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+              if (png && !png.isNil()) {
+                image = 'data:image/png;base64,' + ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+              }
+            }
+          }
+        }
+      } catch (_) {
+        image = null;
+      }
     }
     var bundle = $.NSBundle.bundleWithURL(url);
-    var bundleId = bundle.isNil() || bundle.bundleIdentifier.isNil() ? null : ObjC.unwrap(bundle.bundleIdentifier);
-    var version = bundle.isNil() ? null : bundle.objectForInfoDictionaryKey('CFBundleShortVersionString');
+    var bundleId = !bundle || bundle.isNil() || bundle.bundleIdentifier.isNil() ? null : ObjC.unwrap(bundle.bundleIdentifier);
+    var version = !bundle || bundle.isNil() ? null : bundle.objectForInfoDictionaryKey('CFBundleShortVersionString');
+    var displayName = $.NSFileManager.defaultManager.displayNameAtPath(path);
+    var name = !displayName || displayName.isNil() ? path : ObjC.unwrap(displayName).replace(/\.app$/, '');
     apps.push({
       id: path,
-      name: ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(path)).replace(/\.app$/, ''),
+      name: name || path,
       default: path === preferredPath,
       icon: image,
       bundle: bundleId,
-      version: version === null || version.isNil() ? null : String(ObjC.unwrap(version))
+      version: version === null || version === undefined || version.isNil() ? null : String(ObjC.unwrap(version))
     });
   }
   return JSON.stringify(apps);
@@ -186,14 +207,24 @@ function run(argv) {
     fn dedupe(applications: Vec<Registered>) -> Vec<FileApplication> {
         let mut order: Vec<Registered> = Vec::with_capacity(applications.len());
         let mut groups = std::collections::HashMap::<(String, String), usize>::new();
+        let mut seen_ids = std::collections::HashMap::<String, usize>::new();
         for app in applications {
+            if let Some(&index) = seen_ids.get(&app.id) {
+                if app.default && !order[index].default {
+                    order[index] = app;
+                }
+                continue;
+            }
             let Some(bundle) = app.bundle.clone() else {
+                seen_ids.insert(app.id.clone(), order.len());
                 order.push(app);
                 continue;
             };
             match groups.get(&(bundle.clone(), app.name.clone())) {
                 None => {
-                    groups.insert((bundle, app.name.clone()), order.len());
+                    let index = order.len();
+                    groups.insert((bundle, app.name.clone()), index);
+                    seen_ids.insert(app.id.clone(), index);
                     order.push(app);
                 }
                 Some(&index) => {
@@ -203,6 +234,7 @@ function run(argv) {
                             || compare_versions(app.version.as_deref(), held.version.as_deref())
                                 .is_gt())
                     {
+                        seen_ids.insert(app.id.clone(), index);
                         order[index] = app;
                     }
                 }
@@ -275,6 +307,27 @@ function run(argv) {
                 app("/default", true, Some("16")),
             ]);
             assert_eq!(listed[0].id, "/default");
+
+            let bundleless = dedupe(vec![
+                Registered {
+                    id: "/bin/tool".into(),
+                    name: "Tool".into(),
+                    default: false,
+                    icon: None,
+                    bundle: None,
+                    version: None,
+                },
+                Registered {
+                    id: "/bin/tool".into(),
+                    name: "Tool".into(),
+                    default: true,
+                    icon: None,
+                    bundle: None,
+                    version: None,
+                },
+            ]);
+            assert_eq!(bundleless.len(), 1);
+            assert!(bundleless[0].default);
         }
     }
 }

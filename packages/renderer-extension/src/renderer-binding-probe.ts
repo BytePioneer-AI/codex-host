@@ -163,7 +163,13 @@ import { createDesktopTreeRelay, openLocalExtensionThread } from "./desktop-exte
 import { installDesktopExtensionHost } from "./desktop-extension-host.js";
 import { createDesktopExtensionWidgetHost } from "./desktop-extension-widget-host.js";
 import { openRendererThread } from "./renderer-fork-control.js";
+import {
+  checkingCodexSnapshot,
+  codexSnapshotFromStatus,
+  inspectCodexConnection,
+} from "./codex-connection-status.js";
 import type {
+  RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
   RendererConnectionSnapshot,
 } from "./settings/pages.js";
@@ -224,6 +230,8 @@ interface HostHarnessAvailabilityState {
   plugins: readonly HarnessPluginDescriptor[] | null;
   directoryClient: RendererModelClient | null;
   directoryError?: Error;
+  codex: RendererConnectionCodexSnapshot | null;
+  codexRequest: Promise<void> | null;
   codexAccounts: RendererCodexAccountState | null;
   availability: HarnessAvailability;
   errors: HarnessAvailabilityErrors;
@@ -1142,6 +1150,8 @@ export function installRendererBindingProbe(
   const createHostHarnessAvailabilityState = (): HostHarnessAvailabilityState => ({
     plugins: null,
     directoryClient: null,
+    codex: null,
+    codexRequest: null,
     codexAccounts: null,
     availability: {},
     errors: {},
@@ -3283,6 +3293,29 @@ export function installRendererBindingProbe(
     });
   }
 
+  function refreshCodexForHost(hostId: string, refresh = false): Promise<void> {
+    if (hostId === "durable") return Promise.resolve();
+    const state = hostHarnessAvailabilityState(hostId);
+    const client = modelClientForHost(hostId);
+    if (!client?.inspectCodexStatus) return Promise.resolve();
+    if (state.codexRequest && !refresh) return state.codexRequest;
+    if (refresh || !state.codex) {
+      state.codex = checkingCodexSnapshot(state.codex);
+      publishConnectionStatus();
+    }
+    const promise = inspectCodexConnection(client, refresh)
+      .then((snapshot) => {
+        if (disposed || modelClientForHost(hostId) !== client) return;
+        if (snapshot) state.codex = snapshot;
+      })
+      .finally(() => {
+        if (state.codexRequest === promise) state.codexRequest = null;
+        if (!disposed) publishConnectionStatus();
+      });
+    state.codexRequest = promise;
+    return promise;
+  }
+
   function refreshHarnessAvailabilityForHost(
     hostId: string,
     refresh = false,
@@ -3346,6 +3379,8 @@ export function installRendererBindingProbe(
     }
     if (state.directoryClient !== client) {
       state.plugins = null;
+      state.codex = null;
+      state.codexRequest = null;
       state.availability = {};
       state.errors = {};
       state.webUi = {};
@@ -3362,6 +3397,7 @@ export function installRendererBindingProbe(
     }
     const generation = ++state.requestGeneration;
     const promise = (async () => {
+      const codexTask = refreshCodexForHost(hostId, refresh || force);
       if (!state.plugins || force) {
         try {
           if (!client.listHarnessPlugins)
@@ -3419,14 +3455,16 @@ export function installRendererBindingProbe(
             scheduleHarnessAvailabilityRetry(hostId);
           }
           publishConnectionStatus();
+          await codexTask;
           return;
         }
       }
       const agentsToInspect = force
         ? state.plugins.map(({ id }) => id)
         : passiveHarnessAvailabilityAgents(state.availability, state.errors);
-      await Promise.all(
-        agentsToInspect.map((agent) =>
+      await Promise.all([
+        codexTask,
+        ...agentsToInspect.map((agent) =>
           observeHarnessAvailability(state, hostId, client, agent, {
             refresh,
             forcedRefresh: refresh && force,
@@ -3434,7 +3472,7 @@ export function installRendererBindingProbe(
             isCurrent: () => generation === state.requestGeneration,
           }),
         ),
-      );
+      ]);
       if (generation !== state.requestGeneration || disposed) return;
       if (retryableHarnessAvailabilityAgents(state.availability, state.errors).length === 0) {
         resetHarnessAvailabilityRetry(hostId);
@@ -3636,6 +3674,7 @@ export function installRendererBindingProbe(
             ...(directoryError instanceof RendererMethodUnavailableError
               ? { directoryUnsupported: true as const }
               : {}),
+            ...(state.codex ? { codex: state.codex } : {}),
             agents: (state.plugins ?? EMPTY_PLUGINS).map((plugin) => ({
               agent: plugin.id,
               plugin: pluginForHost(hostId, plugin.id) ?? plugin,
@@ -3675,6 +3714,22 @@ export function installRendererBindingProbe(
         action,
         ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
       });
+    },
+    async refreshCodex(hostId) {
+      await refreshCodexForHost(hostId, true);
+    },
+    async codexInstallation(hostId, action, confirmedVersion) {
+      const client = isHarnessDirectoryUnsupported(hostId) ? null : modelClientForHost(hostId);
+      if (!client?.codexInstallation)
+        throw new Error("Codex version management is unavailable on this Host");
+      const result = await client.codexInstallation({
+        action,
+        ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
+      });
+      const state = hostHarnessAvailabilityState(hostId);
+      state.codex = codexSnapshotFromStatus(result.status);
+      publishConnectionStatus();
+      return result;
     },
     async getLaunchSettings(hostId, agent) {
       const client = hostId === "local" ? modelClientForHost(hostId) : null;

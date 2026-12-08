@@ -839,6 +839,20 @@ export function installCurrentRendererAdapter(): {
     handoffThread: (input: ThreadHandoffParams) => currentModelClient().handoffThread(input),
     inspectHarness: (...args: Parameters<RendererModelClient["inspectHarness"]>) =>
       currentModelClient().inspectHarness(...args),
+    inspectCodexStatus: async (
+      ...args: Parameters<NonNullable<RendererModelClient["inspectCodexStatus"]>>
+    ) => {
+      const client = settingsModelClient();
+      if (!client.inspectCodexStatus) throw new Error("Codex status is unavailable");
+      return client.inspectCodexStatus(...args);
+    },
+    codexInstallation: async (
+      ...args: Parameters<NonNullable<RendererModelClient["codexInstallation"]>>
+    ) => {
+      const client = settingsModelClient();
+      if (!client.codexInstallation) throw new Error("Codex version management is unavailable");
+      return client.codexInstallation(...args);
+    },
     inspectThread: (input: ThreadInspectionParams) => currentModelClient().inspectThread(input),
     usesIndependentNativeInference: async (input?: NativeInferenceTarget) => {
       const client = currentModelClient();

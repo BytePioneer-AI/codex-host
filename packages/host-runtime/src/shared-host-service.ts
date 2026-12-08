@@ -178,6 +178,7 @@ export async function runSharedHostService(
           mappingStore: store,
           closeMappingStoreOnExit: false,
           officialRuntimeScope: official.officialRuntimeScope,
+          codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
           modelPrices: prices,
           usageStatistics,

@@ -25,7 +25,7 @@ const LANE_SCHEDULES = [
 const FEED_ORDER = [2, 0, 1] as const;
 
 const AGENT_DOT_COLORS: Record<string, string> = {
-  codex: "light-dark(#27272a, #d4d4d8)",
+  codex: "light-dark(#0b75d1, #66aaf9)",
   "claude-code": "light-dark(#c96a46, #e28d6b)",
   antigravity: "light-dark(#5b63d3, #8c95f7)",
   pi: "light-dark(#2b8a6e, #4eb897)",

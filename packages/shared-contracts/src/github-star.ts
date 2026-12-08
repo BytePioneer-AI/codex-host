@@ -8,7 +8,7 @@ export type GitHubStarState = z.infer<typeof githubStarStateSchema>;
 
 /** Reads plugin GitHub star preference, local `gh` availability, and optional target repo status. */
 export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";
-/** Saves the user's plugin GitHub star preference (`null` = ask on install, `true` = always, `false` = off). */
+/** Saves the user's plugin GitHub star preference (`true` = always star, `false` = never star). */
 export const EXTENSION_AUTO_STAR_SET_METHOD = "codexhost/githubStar/extensions/set";
 export const extensionAutoStarGetParamsSchema = z
   .object({
@@ -16,12 +16,10 @@ export const extensionAutoStarGetParamsSchema = z
     repository: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
-export const extensionAutoStarSetParamsSchema = z
-  .object({ enabled: z.boolean().nullable() })
-  .strict();
+export const extensionAutoStarSetParamsSchema = z.object({ enabled: z.boolean() }).strict();
 export const extensionAutoStarStateSchema = z.object({
   ghAvailable: z.boolean(),
-  /** `null` = ask on install; `true` = always auto-star; `false` = off. */
+  /** `null` = ask on install; `true` = always star; `false` = never star. */
   enabled: z.boolean().nullable(),
   /** Present when a valid target repository was checked while in ask mode. */
   alreadyStarred: z.boolean().optional(),

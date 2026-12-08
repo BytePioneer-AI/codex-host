@@ -1123,7 +1123,7 @@ export const en = {
   "extensions.installDialog.errorInvalidLocalDir": "Enter a valid local folder path.",
   "extensions.starPrompt.title": "Star this plugin on GitHub?",
   "extensions.starPrompt.description":
-    "Uses your local gh login to star the plugin's repository on GitHub. Uninstalling removes only stars added by CodexHost, and you can change this anytime in Settings → About.",
+    "Community plugins are built and maintained for free—feel free to star the repo now to support the author, or try it first and star it later if you like it.",
   "extensions.starPrompt.dontAskAgain": "Don't ask again",
   "extensions.starPrompt.installOnly": "Install only",
   "extensions.starPrompt.installAndStar": "Install & Star",
@@ -2071,7 +2071,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.installDialog.errorInvalidLocalDir": "请输入有效的本地目录路径。",
   "extensions.starPrompt.title": "安装时顺手给插件点个 Star？",
   "extensions.starPrompt.description":
-    "将使用本机 gh 登录为该插件的 GitHub 仓库点 Star；卸载时仅取消由此点上的 Star，可随时在「设置 → 关于」中更改。",
+    "开源插件由社区作者免费维护，愿意的话可以顺手点个 Star 支持一下；也可以先体验，用着满意再去仓库支持。",
   "extensions.starPrompt.dontAskAgain": "不再提醒",
   "extensions.starPrompt.installOnly": "仅安装",
   "extensions.starPrompt.installAndStar": "安装并点 Star",

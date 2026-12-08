@@ -488,18 +488,6 @@ export interface RendererSettingsMessages {
     readonly acknowledge: string;
     readonly fullNotes: string;
   };
-  readonly extensionAutoStar: {
-    readonly group: string;
-    readonly title: string;
-    readonly description: string;
-    readonly modeGroupLabel: string;
-    readonly modes: {
-      readonly ask: string;
-      readonly always: string;
-      readonly off: string;
-    };
-    readonly saveFailed: string;
-  };
   readonly updateStarCallout: string;
   readonly githubStar: string;
   readonly githubStarred: string;
@@ -839,19 +827,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     acknowledge: "Got it",
     fullNotes: "View full release notes",
   }),
-  extensionAutoStar: Object.freeze({
-    group: "Plugin stars",
-    title: "Star plugins on GitHub",
-    description:
-      "Uses your local gh login for Marketplace and GitHub installs; uninstall removes only stars CodexHost added.",
-    modeGroupLabel: "Plugin GitHub star behavior",
-    modes: Object.freeze({
-      ask: "Ask",
-      always: "Always",
-      off: "Off",
-    }),
-    saveFailed: "Couldn't save. Try again.",
-  }),
   updateStarCallout: "If CodexHost has helped you, give it a star on GitHub.",
   githubStar: "Star",
   githubStarred: "Starred",
@@ -1187,18 +1162,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     title: "更新公告",
     acknowledge: "我知道了",
     fullNotes: "查看完整更新说明",
-  }),
-  extensionAutoStar: Object.freeze({
-    group: "插件 Star",
-    title: "安装插件时点 Star",
-    description: "从插件市场或 GitHub 安装时用本机 gh 点 Star；卸载时仅取消由此点上的 Star。",
-    modeGroupLabel: "安装插件时点 Star 策略",
-    modes: Object.freeze({
-      ask: "每次询问",
-      always: "始终自动",
-      off: "关闭",
-    }),
-    saveFailed: "没有保存成功，请重试。",
   }),
   updateStarCallout: "如果 CodexHost 帮到了你，请在 GitHub 点个 Star。",
   githubStar: "Star",

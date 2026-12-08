@@ -83,7 +83,7 @@ export interface RendererDesktopExtensionsClient {
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.backendInvoke>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.backendInvoke>>;
   getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
-  setExtensionAutoStar?(enabled: boolean | null): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {

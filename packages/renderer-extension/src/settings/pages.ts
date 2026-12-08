@@ -88,10 +88,6 @@ import {
   createGitHubStarControl,
   type GitHubStarClient,
 } from "./github-star-control.js";
-import {
-  createExtensionAutoStarGroup,
-  type ExtensionAutoStarClient,
-} from "./extension-auto-star.js";
 
 export { CODEXHOST_GITHUB_REPOSITORY_URL };
 export const CODEXHOST_RELEASES_URL = `${CODEXHOST_GITHUB_REPOSITORY_URL}/releases`;
@@ -140,8 +136,7 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
 
-export interface RendererUpdateClient
-  extends MacOsSigningClient, GitHubStarClient, ExtensionAutoStarClient {
+export interface RendererUpdateClient extends MacOsSigningClient, GitHubStarClient {
   checkUpdate(): Promise<UpdateCheckResult | null>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
@@ -404,8 +399,7 @@ function aboutPage(
       if (consoleEntry) linksCard.append(consoleEntry);
       linksGroup.append(linksTitle, linksCard);
 
-      const autoStar = createExtensionAutoStarGroup(document, messages, client, context.signal);
-      page.append(header, panel, ...(autoStar ? [autoStar] : []), linksGroup);
+      page.append(header, panel, linksGroup);
       context.content.append(page);
 
       if (client) {

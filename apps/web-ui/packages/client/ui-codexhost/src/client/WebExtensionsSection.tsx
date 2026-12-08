@@ -1194,14 +1194,27 @@ export function WebExtensionsSection({
   const shouldPromptInstallStar = useCallback(
     async (repository: string | undefined): Promise<boolean> => {
       if (!repository || !transport.getAutoStar || !transport.setAutoStar) return false;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const state = await transport.getAutoStar(
-          { repository },
-          AbortSignal.timeout(INSTALL_STAR_PRECHECK_TIMEOUT_MS),
+        const timeout = new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve(null);
+          }, INSTALL_STAR_PRECHECK_TIMEOUT_MS);
+        });
+        const state = await Promise.race([
+          transport.getAutoStar({ repository }, controller.signal).catch(() => null),
+          timeout,
+        ]);
+        return (
+          state !== null &&
+          state.ghAvailable &&
+          state.enabled === null &&
+          state.alreadyStarred === false
         );
-        return state.ghAvailable && state.enabled === null && state.alreadyStarred === false;
-      } catch {
-        return false;
+      } finally {
+        clearTimeout(timer);
       }
     },
     [transport],

@@ -20,27 +20,23 @@ let root: string;
 let dataDir: string;
 /** Repositories GitHub reports as starred by the user, lowercased. */
 let starred: Set<string>;
-let deleteFails: boolean;
+let calls: Array<{ method: string; repository: string }>;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(await realpath(tmpdir()), "extension-stars-"));
   dataDir = path.join(root, "host");
   starred = new Set();
-  deleteFails = false;
+  calls = [];
   vi.mocked(execFile).mockImplementation(((
     _file: string,
     args: readonly string[],
     _options: unknown,
     callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
   ) => {
-    const method = args[1] === "--method" ? args[2] : "GET";
+    const method = args[1] === "--method" ? args[2]! : "GET";
     const repository = args.at(-1)!.replace("user/starred/", "").toLowerCase();
-    if (method === "DELETE" && deleteFails) {
-      callback(Object.assign(new Error("offline"), { code: 1 }), "", "offline");
-      return {} as ReturnType<typeof execFile>;
-    }
+    calls.push({ method, repository });
     if (method === "PUT") starred.add(repository);
-    if (method === "DELETE") starred.delete(repository);
     if (method === "GET" && !starred.has(repository))
       callback(Object.assign(new Error("gh"), { code: 1 }), "", "gh: Not Found (HTTP 404)");
     else callback(null, "", "");
@@ -73,16 +69,10 @@ async function install(id: string, source: HostExtensionProvenance, repository?:
   );
   await writeFile(path.join(localDir, "web.mjs"), "");
   await installHostExtension({ dataDir, source: { type: "localDir", localDir } });
-  // Record the provenance a catalog or GitHub download would have left behind.
   const current = path.join(dataDir, "host-extensions", id, "active.json");
   const pointer = JSON.parse(await readFile(current, "utf8"));
   await writeFile(current, JSON.stringify({ ...pointer, source }));
   expect((await readHostExtension({ dataDir, id }))?.source).toEqual(source);
-}
-
-async function uninstall(service: ExtensionGitHubStars, id: string) {
-  await rm(path.join(dataDir, "host-extensions", id), { recursive: true, force: true });
-  await service.uninstalled(dataDir, id);
 }
 
 const saved = async () =>
@@ -130,6 +120,7 @@ it("reports repo alreadyStarred only in ask mode when gh is available", async ()
     enabled: null,
     alreadyStarred: true,
   });
+
   // CodexHost repo is excluded from starring so no GET is issued.
   vi.mocked(execFile).mockClear();
   expect(await service.state(dataDir, "BytePioneer-AI/codex-host")).toEqual({
@@ -146,114 +137,49 @@ it("reports repo alreadyStarred only in ask mode when gh is available", async ()
   });
   expect(execFile).not.toHaveBeenCalled();
 
-  // Resetting to ask mode clears `enabled`.
-  expect(await service.set(dataDir, null)).toEqual({ ghAvailable: true, enabled: null });
-  expect((await saved()).enabled).toBeUndefined();
-
   // Unavailable gh never invokes execFile.
   const offline = stars(false);
   expect(await offline.state(dataDir, "owner/fresh")).toEqual({
     ghAvailable: false,
-    enabled: null,
+    enabled: true,
   });
   expect(execFile).not.toHaveBeenCalled();
 });
 
-it("does not star implicitly in ask mode and respects per-install starRepository choice", async () => {
+it("stars one-way via PUT according to explicit choice and saved preference", async () => {
   const service = stars();
   await install("one", { type: "github", repository: "owner/one" });
   await service.installed(dataDir, "one");
   expect(starred).toEqual(new Set());
 
-  // Explicit "Install & Star" in ask mode stars and records ownership, then unstars on uninstall.
+  // Explicit "Install & Star" in ask mode issues a single PUT and stores no ownership tracking.
   await service.installed(dataDir, "one", { starRepository: true });
   expect(starred).toEqual(new Set(["owner/one"]));
-  expect((await saved()).starred).toEqual(["owner/one"]);
-  await uninstall(service, "one");
-  expect(starred).toEqual(new Set());
+  expect(calls).toEqual([{ method: "PUT", repository: "owner/one" }]);
 
   // Explicit "Install only" never stars even when preference is always on.
   await service.set(dataDir, true);
   await install("two", { type: "github", repository: "owner/two" });
   await service.installed(dataDir, "two", { starRepository: false });
-  expect(starred).toEqual(new Set());
+  expect(starred).toEqual(new Set(["owner/one"]));
 });
 
-it("stars future installs when always-on without retroactively starring existing plugins, and only unstars stars it added", async () => {
+it("stars future catalog and github installs when enabled=true and skips local/zip/codex-host", async () => {
   const service = stars();
-  starred.add("owner/mine");
-  await install("preexisting", { type: "github", repository: "owner/preexisting" });
-
   expect((await service.set(dataDir, true)).enabled).toBe(true);
-  expect(starred).toEqual(new Set(["owner/mine"]));
+  expect(await saved()).toEqual({ enabled: true });
 
-  await install("one", { type: "github", repository: "owner/one" });
-  await install("mine", { type: "catalog", id: "mine" }, "https://github.com/owner/mine");
+  await install("gh-ext", { type: "github", repository: "owner/gh-ext" });
+  await install("cat-ext", { type: "catalog", id: "cat-ext" }, "https://github.com/owner/cat-ext");
   await install("local", { type: "localDir" }, "https://github.com/owner/local");
-  await install("two", { type: "github", repository: "owner/two" });
-  await install("two-b", { type: "github", repository: "owner/two" });
+  await install("zip", { type: "zip" }, "https://github.com/owner/zip");
+  await install("self", { type: "github", repository: "BytePioneer-AI/codex-host" });
 
-  for (const id of ["one", "mine", "local", "two", "two-b"]) await service.installed(dataDir, id);
-  expect(starred).toEqual(new Set(["owner/mine", "owner/one", "owner/two"]));
-  expect((await saved()).starred).toEqual(["owner/one", "owner/two"]);
-
-  for (const id of ["one", "mine", "two"]) await uninstall(service, id);
-  expect(starred).toEqual(new Set(["owner/mine", "owner/two"]));
-
-  await uninstall(service, "two-b");
-  expect(starred).toEqual(new Set(["owner/mine"]));
-  expect(await saved()).toEqual({ enabled: true, starred: [], extensions: {} });
-});
-
-it("keeps stars when the user turned it off before uninstalling", async () => {
-  const service = stars();
-  await install("one", { type: "github", repository: "owner/one" });
-  await service.set(dataDir, true);
-  await service.installed(dataDir, "one");
-  expect(starred.has("owner/one")).toBe(true);
-  await service.set(dataDir, false);
-  await uninstall(service, "one");
-  expect(starred.has("owner/one")).toBe(true);
-});
-
-it("keeps the star when discovery fails during uninstall", async () => {
-  const service = stars();
-  await service.set(dataDir, true);
-  await install("one", { type: "github", repository: "owner/one" });
-  await service.installed(dataDir, "one");
-  await rm(path.join(dataDir, "host-extensions"), { recursive: true });
-  await writeFile(path.join(dataDir, "host-extensions"), "not a directory");
-  await service.uninstalled(dataDir, "one");
-  expect(starred.has("owner/one")).toBe(true);
-});
-
-it("keeps the star when another installation is invalid", async () => {
-  const service = stars();
-  await service.set(dataDir, true);
-  for (const id of ["one", "other"]) {
-    await install(id, { type: "github", repository: "owner/one" });
+  for (const id of ["gh-ext", "cat-ext", "local", "zip", "self"]) {
     await service.installed(dataDir, id);
   }
-  await writeFile(path.join(dataDir, "host-extensions", "other", "active.json"), "invalid");
-  await uninstall(service, "one");
-  expect(starred.has("owner/one")).toBe(true);
-});
-
-it("does not retain ownership after a failed delete across reinstall", async () => {
-  const service = stars();
-  await service.set(dataDir, true);
-  await install("one", { type: "github", repository: "owner/one" });
-  await service.installed(dataDir, "one");
-  deleteFails = true;
-  await uninstall(service, "one");
-  expect((await saved()).starred).toEqual([]);
-  starred.delete("owner/one");
-  starred.add("owner/one");
-  deleteFails = false;
-  await install("one", { type: "github", repository: "owner/one" });
-  await service.installed(dataDir, "one");
-  await uninstall(service, "one");
-  expect(starred.has("owner/one")).toBe(true);
+  expect(starred).toEqual(new Set(["owner/gh-ext", "owner/cat-ext"]));
+  expect(calls.every((call) => call.method === "PUT")).toBe(true);
 });
 
 it("stars nothing when turned off even if explicit starRepository is passed", async () => {
@@ -262,5 +188,5 @@ it("stars nothing when turned off even if explicit starRepository is passed", as
   await service.set(dataDir, false);
   await service.installed(dataDir, "one", { starRepository: true });
   expect(starred).toEqual(new Set());
-  expect((await saved()).enabled).toBe(false);
+  expect(await saved()).toEqual({ enabled: false });
 });

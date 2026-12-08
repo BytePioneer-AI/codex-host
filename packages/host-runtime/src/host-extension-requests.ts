@@ -129,12 +129,8 @@ async function dispatch(
       });
     case RPC.recover:
       return manager.select({ ...params(method, input), action: "disableAll" });
-    case RPC.uninstall: {
-      const result = await manager.uninstall(params(method, input));
-      if (result.removed && options?.allowGitHubStar !== false)
-        void extensionGitHubStars.uninstalled(manager.dataDir, result.id).catch(() => undefined);
-      return result;
-    }
+    case RPC.uninstall:
+      return manager.uninstall(params(method, input));
     case RPC.asset:
       return manager.asset(params(method, input));
     case RPC.settingsGet:

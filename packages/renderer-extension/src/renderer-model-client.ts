@@ -435,7 +435,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
   getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
-  setExtensionAutoStar?(enabled: boolean | null): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -1162,7 +1162,7 @@ export function createRendererModelClient(
         ),
       );
     },
-    async setExtensionAutoStar(enabled: boolean | null) {
+    async setExtensionAutoStar(enabled: boolean) {
       return extensionAutoStarStateSchema.parse(
         await manager.sendRequest(
           EXTENSION_AUTO_STAR_SET_METHOD,

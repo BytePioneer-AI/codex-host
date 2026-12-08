@@ -34,16 +34,6 @@ export function watchReleaseAnnouncement({
     unsubscribeTheme = null;
   };
 
-  const showDialog = (dialog: WebReleaseAnnouncementControl | null): void => {
-    stopThemeSync();
-    activeDialog = dialog;
-    if (dialog) {
-      unsubscribeTheme = colorScheme.subscribe(() => {
-        activeDialog?.setColorScheme(colorScheme.get());
-      });
-    }
-  };
-
   const checkOnce = (): void => {
     if (stopped || checked || connection.state.getSnapshot() !== "connected") return;
     checked = true;
@@ -57,7 +47,7 @@ export function watchReleaseAnnouncement({
         const pages = await loadHostSettings();
         if (stopped || controller.signal.aborted || !pages.openReleaseAnnouncement) return;
         const { announcement } = result;
-        const dialog = pages.openReleaseAnnouncement(announcement, {
+        activeDialog = pages.openReleaseAnnouncement(announcement, {
           locale: locale.get(),
           colorScheme: colorScheme.get(),
           onClose() {
@@ -66,7 +56,11 @@ export function watchReleaseAnnouncement({
             void acknowledgeReleaseAnnouncement(announcement.version).catch(() => undefined);
           },
         });
-        if (dialog) showDialog(dialog);
+        if (activeDialog) {
+          unsubscribeTheme = colorScheme.subscribe(() => {
+            activeDialog?.setColorScheme(colorScheme.get());
+          });
+        }
       })
       .catch(() => {
         // Missing RPC, offline state, or script failure stays silent and unacknowledged.

@@ -142,12 +142,6 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     ...(modelClient.starGitHubRepository && {
       starGitHubRepository: modelClient.starGitHubRepository,
     }),
-    ...(modelClient.getExtensionAutoStar && {
-      getExtensionAutoStar: modelClient.getExtensionAutoStar,
-    }),
-    ...(modelClient.setExtensionAutoStar && {
-      setExtensionAutoStar: modelClient.setExtensionAutoStar,
-    }),
     checkUpdate: () => modelClient.checkUpdate(),
     startUpdate: () => modelClient.startUpdate(),
     readUpdateStatus: () => modelClient.readUpdateStatus(),

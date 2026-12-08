@@ -60,13 +60,13 @@ export type GhStarResult = "starred" | "unstarred" | "unavailable";
 
 /**
  * Calls the GitHub star endpoint for `owner/repo` through the user's `gh` login.
- * GET reports the current state, PUT stars and DELETE unstars; any failure other than a
+ * GET reports the current state and PUT stars the repository; any failure other than a
  * GET 404 (not starred) means `gh` cannot act for the user right now.
  */
 export function ghStarRequest(
   baseEnv: NodeJS.ProcessEnv,
   repository: string,
-  method: "GET" | "PUT" | "DELETE",
+  method: "GET" | "PUT",
 ): Promise<GhStarResult> {
   const env: NodeJS.ProcessEnv = {
     ...baseEnv,
@@ -86,7 +86,7 @@ export function ghStarRequest(
       method === "GET" ? ["api", endpoint] : ["api", "--method", method, endpoint],
       { env, timeout: 10_000, windowsHide: true, encoding: "utf8" },
       (error, _stdout, stderr) => {
-        if (!error) resolve(method === "DELETE" ? "unstarred" : "starred");
+        if (!error) resolve("starred");
         else if (
           method === "GET" &&
           error.code === 1 &&

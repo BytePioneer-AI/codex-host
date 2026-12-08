@@ -1746,7 +1746,7 @@ it("forwards remote groups/member/add for new harness, role, and unwrapped exist
   groups.close();
 });
 
-it("legacy groups/member/config/update skips thinking/select when model/select reports incompatible availableThinkingOptions", async () => {
+it("legacy groups/member/config/update skips thinking/select only when model actually switched and availableThinkingOptions rejects it", async () => {
   const calls: string[] = [];
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
@@ -1758,6 +1758,16 @@ it("legacy groups/member/config/update skips thinking/select when model/select r
         }
         if (method === GROUPS_GET_METHOD) {
           return { room: ROOM, messages: [], hasMore: false } as T;
+        }
+        if (method === "codexhost/thread/inspect") {
+          return {
+            owner: "external",
+            harnessId: "antigravity",
+            transportModelId: "antigravity",
+            effectiveModel: { id: "gemini-2.5-pro" },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            locked: true,
+          } as T;
         }
         if (method === "codexhost/thread/model/select") {
           return {
@@ -1793,4 +1803,57 @@ it("legacy groups/member/config/update skips thinking/select when model/select r
     });
   }
   groups.close();
+
+  // When the model did not change, an explicit unsupported thinkingOptionId must still reach thinking/select and surface its error.
+  const unchangedCalls: string[] = [];
+  const unchangedRpc = new RpcRegistry();
+  const unchangedGroups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        unchangedCalls.push(method);
+        if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD) {
+          throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+        }
+        if (method === GROUPS_GET_METHOD) {
+          return { room: ROOM, messages: [], hasMore: false } as T;
+        }
+        if (method === "codexhost/thread/inspect") {
+          return {
+            owner: "external",
+            harnessId: "antigravity",
+            transportModelId: "antigravity",
+            effectiveModel: { id: "orchestrator-neon" },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            locked: true,
+          } as T;
+        }
+        if (method === "codexhost/thread/model/select") {
+          return {
+            effectiveModel: params.model,
+            availableThinkingOptions: [],
+          } as T;
+        }
+        if (method === "codexhost/thread/thinking/select") {
+          throw new Error("Thinking option 'high' is not supported for orchestrator-neon");
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+    { emit: () => undefined },
+  );
+  unchangedGroups.register(unchangedRpc);
+  const unchangedRes = await unchangedRpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+    args: {
+      roomId: ROOM_ID,
+      memberId: MEMBER_ID,
+      model: { id: "orchestrator-neon" },
+      thinkingOptionId: "high",
+    },
+  });
+  assert.equal(unchangedRes.ok, false);
+  assert.ok(unchangedCalls.includes("codexhost/thread/thinking/select"));
+  if (!unchangedRes.ok) {
+    assert.match(unchangedRes.error.message, /not supported for orchestrator-neon/);
+  }
+  unchangedGroups.close();
 });

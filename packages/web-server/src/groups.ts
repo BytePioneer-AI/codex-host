@@ -54,6 +54,7 @@ import {
   harnessConfigurationStateSchema,
   harnessInspectionSchema,
   hostThreadIdSchema,
+  sameHarnessModelRef,
   threadInspectionSchema,
   type GroupMember,
   type GroupMemberConfigSnapshot,
@@ -61,6 +62,7 @@ import {
   type GroupRoom,
   type HarnessConfigurationState,
   type HarnessInspection,
+  type HarnessModelRef,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
@@ -866,6 +868,17 @@ export class WebGroups {
         if (!member) {
           throw new RpcError("groups/not-found", "Group member not found.");
         }
+        let previousModel: HarnessModelRef | undefined;
+        if (parsed.model !== undefined && parsed.thinkingOptionId !== undefined) {
+          try {
+            const inspected = threadInspectionSchema.parse(
+              await targetHost.request("codexhost/thread/inspect", { threadId: member.threadId }),
+            );
+            previousModel = inspected.effectiveModel;
+          } catch {
+            previousModel = undefined;
+          }
+        }
         let configuration: HarnessConfigurationState = {};
         if (parsed.model !== undefined) {
           configuration = mergeMemberConfigurationState(
@@ -878,8 +891,10 @@ export class WebGroups {
             ),
           );
         }
+        const switchedModel =
+          parsed.model !== undefined && !sameHarnessModelRef(previousModel, parsed.model);
         const modelRejectsThinking =
-          parsed.model !== undefined &&
+          switchedModel &&
           configuration.availableThinkingOptions !== undefined &&
           !configuration.availableThinkingOptions.some(
             (option) => option.id === parsed.thinkingOptionId,

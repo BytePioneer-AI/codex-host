@@ -893,6 +893,8 @@ describe("GroupComposer voice input Enter and send button alignment", () => {
         {
           roomId: baseRoom.roomId,
           content: "Prefix: spoken tail",
+          bodyContent: "Prefix: spoken tail",
+          draft: { text: "Prefix: spoken tail", spans: [] },
         },
       ]);
       expect(textarea.value).toBe("");
@@ -1032,7 +1034,14 @@ describe("GroupComposer voice input Enter and send button alignment", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(sentPayloads).toEqual([{ roomId: room.roomId, content: "@Al check this" }]);
+    expect(sentPayloads).toEqual([
+      {
+        roomId: room.roomId,
+        content: "@Al check this",
+        bodyContent: "@Al check this",
+        draft: { text: "@Al check this", spans: [] },
+      },
+    ]);
     expect(textarea.value).toBe("");
 
     voice.dispose();

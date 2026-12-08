@@ -134,13 +134,16 @@ async function callHostRpc(
   signal: AbortSignal,
   failureMessage: string,
 ): Promise<unknown> {
-  const response = await fetch("api/ch/v1/rpc", {
+  const init: RequestInit & { priority?: "high" | "low" | "auto" } = {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ method, params }),
     signal,
-  });
+    // Keep background status/quota/CLI polling below user-driven navigation and script loads on HTTP/1.1.
+    priority: "low",
+  };
+  const response = await fetch("api/ch/v1/rpc", init);
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const reply = (await response.json()) as {
     result?: unknown;

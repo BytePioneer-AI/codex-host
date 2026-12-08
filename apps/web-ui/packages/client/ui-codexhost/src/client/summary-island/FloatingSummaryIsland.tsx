@@ -2,13 +2,14 @@
  * Shared Codex-style top-right Floating Summary Island (pure glance card + portal)
  * and its matching 28px round ghost toggle button, used by Group Chat and 1-on-1 Sessions.
  */
-import { memo, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { IconSparkleRegular, Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GitBranchIcon } from "../git/GitIcon.tsx";
 import type {
   SummaryIslandChangesSectionData,
+  SummaryIslandDisplayMode,
   SummaryIslandLayout,
   SummaryIslandMemorySectionData,
   SummaryIslandSection,
@@ -29,12 +30,14 @@ export interface FloatingSummaryIslandLabels {
 
 export interface FloatingSummaryIslandProps {
   readonly open?: boolean | undefined;
+  readonly mode?: SummaryIslandDisplayMode | undefined;
   readonly sections: readonly SummaryIslandSection[];
   readonly labels: FloatingSummaryIslandLabels;
   readonly layout?: Pick<SummaryIslandLayout, "width" | "right" | "compact"> | undefined;
   readonly onOpenMemory?: (() => void) | undefined;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
   readonly onOpenChanges?: (() => void) | undefined;
+  readonly onRequestClose?: (() => void) | undefined;
   readonly surface?: "group" | "session" | undefined;
 }
 
@@ -249,15 +252,64 @@ function ChangesSection({
 
 export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
   open = true,
+  mode = "gutter",
   sections,
   labels,
   layout,
   onOpenMemory,
   onOpenSubsession,
   onOpenChanges,
+  onRequestClose,
   surface = "session",
 }: FloatingSummaryIslandProps): ReactNode {
+  const asideRef = useRef<HTMLElement | null>(null);
+  const isOverlayOpen = open && mode === "overlay" && onRequestClose !== undefined;
+
+  useEffect(() => {
+    if (!isOverlayOpen) return;
+    const handlePointerDown = (event: PointerEvent): void => {
+      const target = event.target as HTMLElement | null;
+      if (target === null) return;
+      if (asideRef.current?.contains(target)) return;
+      if (target.closest("[data-summary-island-toggle]") !== null) return;
+      onRequestClose();
+    };
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onRequestClose();
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOverlayOpen, onRequestClose]);
+
   if (sections.length === 0) return null;
+
+  const handleMemoryClick =
+    onOpenMemory === undefined
+      ? undefined
+      : () => {
+          if (mode === "overlay") onRequestClose?.();
+          onOpenMemory();
+        };
+  const handleSubsessionClick =
+    onOpenSubsession === undefined
+      ? undefined
+      : (threadId: SessionId) => {
+          if (mode === "overlay") onRequestClose?.();
+          onOpenSubsession(threadId);
+        };
+  const handleChangesClick =
+    onOpenChanges === undefined
+      ? undefined
+      : () => {
+          if (mode === "overlay") onRequestClose?.();
+          onOpenChanges();
+        };
 
   const style: CSSProperties | undefined =
     layout !== undefined
@@ -269,11 +321,14 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
 
   return (
     <aside
+      ref={asideRef}
       className={clsx(css.island, layout?.compact && css.islandCompact)}
       style={style}
+      role={mode === "overlay" ? "dialog" : undefined}
       aria-label={labels.regionLabel}
       aria-hidden={!open || undefined}
       data-open={open ? "true" : "false"}
+      data-mode={mode}
       data-floating-summary-island={surface}
     >
       <div className={css.sectionList}>
@@ -285,7 +340,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   key="memory"
                   section={section}
                   labels={labels}
-                  onOpenMemory={onOpenMemory}
+                  onOpenMemory={handleMemoryClick}
                   interactive={open}
                 />
               );
@@ -295,7 +350,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   key="subsessions"
                   section={section}
                   labels={labels}
-                  onOpenSubsession={onOpenSubsession}
+                  onOpenSubsession={handleSubsessionClick}
                   interactive={open}
                 />
               );
@@ -305,7 +360,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   key="changes"
                   section={section}
                   labels={labels}
-                  onOpenChanges={onOpenChanges}
+                  onOpenChanges={handleChangesClick}
                   interactive={open}
                 />
               );

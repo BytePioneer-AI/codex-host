@@ -11,61 +11,133 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GitSessionState } from "../git/git-store.ts";
 
-/** Full desktop width (px) of the floating island when right gutter has room. */
+/** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel. */
 export const SUMMARY_ISLAND_MAX_WIDTH = 292;
 
-/** Fallback floating-popover width (px) when the right gutter is tight or viewport is narrow. */
-export const SUMMARY_ISLAND_OVERLAY_WIDTH = 268;
+/** Standard inset (px) from the right edge of the conversation/group pane. */
+export const SUMMARY_ISLAND_RIGHT_INSET = 14;
 
-/** Minimum right-gutter width (px) required to fit the island strictly inside the gutter without overlapping messages. */
-export const SUMMARY_ISLAND_MIN_GUTTER = 188;
+/**
+ * Right-edge padding reserve (px) applied to the centered chat column in `shift` mode.
+ * Shifting the content box by 308px moves the centered column left by 154px — matching
+ * Codex Desktop's `-(308 + panelWidth - 300) / 2` shift so the 292px island never covers text.
+ */
+export const SUMMARY_ISLAND_SHIFT_RESERVE = 308;
+
+/** Minimum single-side gutter (px) required for `shift` mode without squeezing messages or composer. */
+export const SUMMARY_ISLAND_OVERLAY_THRESHOLD = 192;
+
+/** Minimum single-side gutter (px) where the 292px island fits in the right gutter without shifting chat. */
+export const SUMMARY_ISLAND_GUTTER_THRESHOLD = 340;
 
 /** Island width threshold (px) below which compact horizontal padding and typography activate. */
 export const SUMMARY_ISLAND_COMPACT_THRESHOLD = 240;
 
+/**
+ * Codex-aligned 3-tier responsive presentation mode:
+ * - `gutter`: ultra-wide pane; pinned island sits quietly in the right gutter with zero shift.
+ * - `shift`: medium-wide pane; pinned island opens full-width while chat smoothly shifts left.
+ * - `overlay`: tight pane / narrow window; degrades to a dismissible Popover (closed by default,
+ *   independent from the persisted wide-screen pinned preference).
+ */
+export type SummaryIslandDisplayMode = "gutter" | "shift" | "overlay";
+
 export interface SummaryIslandLayout {
   readonly visible: boolean;
+  readonly mode: SummaryIslandDisplayMode;
   readonly width: number;
   readonly right: number;
+  readonly shiftReserve: number;
   readonly compact: boolean;
 }
 
+export interface SummaryIslandResolvedState {
+  readonly open: boolean;
+  readonly activeShiftReserve: number;
+  readonly isOverlay: boolean;
+}
+
 /**
- * Compute floating-island geometry from the main column width and centered chat column width.
- * Available at any viewport width: sizes cleanly inside wide right gutters, and falls back to
- * a clamped top-right floating card when the gutter is tight or the window is narrow.
+ * Compute Codex-aligned floating-island geometry & display mode (`gutter` / `shift` / `overlay`)
+ * from the main column width and centered chat column width.
  */
 export function computeSummaryIslandLayout(
   hostWidth: number,
   chatContentWidth?: number | undefined,
 ): SummaryIslandLayout {
   if (!Number.isFinite(hostWidth) || hostWidth <= 0) {
-    return { visible: false, width: 0, right: 14, compact: false };
+    return {
+      visible: false,
+      mode: "overlay",
+      width: 0,
+      right: SUMMARY_ISLAND_RIGHT_INSET,
+      shiftReserve: 0,
+      compact: false,
+    };
   }
   const effectiveChatWidth =
     chatContentWidth !== undefined && Number.isFinite(chatContentWidth) && chatContentWidth > 0
       ? chatContentWidth
       : Math.min(920, Math.max(680, hostWidth * 0.64));
   const rightGutter = (hostWidth - effectiveChatWidth) / 2;
-  if (rightGutter < SUMMARY_ISLAND_MIN_GUTTER) {
-    const right = hostWidth < 480 ? 10 : 14;
-    const maxFitting = Math.max(180, Math.floor(hostWidth - right * 2));
-    const width = Math.min(SUMMARY_ISLAND_OVERLAY_WIDTH, maxFitting);
+
+  if (rightGutter >= SUMMARY_ISLAND_GUTTER_THRESHOLD) {
     return {
       visible: true,
-      width,
-      right,
-      compact: width < SUMMARY_ISLAND_COMPACT_THRESHOLD,
+      mode: "gutter",
+      width: SUMMARY_ISLAND_MAX_WIDTH,
+      right: SUMMARY_ISLAND_RIGHT_INSET,
+      shiftReserve: 0,
+      compact: false,
     };
   }
-  const right = rightGutter >= SUMMARY_ISLAND_MAX_WIDTH + 24 ? 14 : 8;
-  const gapToChat = right === 14 ? 10 : 6;
-  const width = Math.min(SUMMARY_ISLAND_MAX_WIDTH, Math.floor(rightGutter - right - gapToChat));
+
+  if (rightGutter >= SUMMARY_ISLAND_OVERLAY_THRESHOLD) {
+    return {
+      visible: true,
+      mode: "shift",
+      width: SUMMARY_ISLAND_MAX_WIDTH,
+      right: SUMMARY_ISLAND_RIGHT_INSET,
+      shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
+      compact: false,
+    };
+  }
+
+  const right = hostWidth < 480 ? 10 : SUMMARY_ISLAND_RIGHT_INSET;
+  const maxFitting = Math.max(180, Math.floor(hostWidth - right * 2));
+  const width = Math.min(SUMMARY_ISLAND_MAX_WIDTH, maxFitting);
   return {
-    visible: width >= 172,
+    visible: true,
+    mode: "overlay",
     width,
     right,
+    shiftReserve: 0,
     compact: width < SUMMARY_ISLAND_COMPACT_THRESHOLD,
+  };
+}
+
+/**
+ * Resolve effective open state and active chat-column shift reserve from layout mode,
+ * persisted wide-screen pinned preference, ephemeral overlay popover state, and right-sidebar suppression.
+ */
+export function resolveSummaryIslandState(
+  layout: SummaryIslandLayout,
+  pinnedOpen: boolean,
+  overlayOpen: boolean,
+  suppressed: boolean,
+): SummaryIslandResolvedState {
+  const isOverlay = layout.mode === "overlay";
+  if (!layout.visible || suppressed) {
+    return { open: false, activeShiftReserve: 0, isOverlay };
+  }
+  if (isOverlay) {
+    return { open: overlayOpen, activeShiftReserve: 0, isOverlay: true };
+  }
+  const open = pinnedOpen;
+  return {
+    open,
+    activeShiftReserve: open && layout.mode === "shift" ? layout.shiftReserve : 0,
+    isOverlay: false,
   };
 }
 

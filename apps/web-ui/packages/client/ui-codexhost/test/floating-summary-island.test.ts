@@ -305,9 +305,16 @@ describe("summary island preference persistence", () => {
 });
 
 describe("computeSummaryIslandLayout", () => {
-  it("hides below minimum width or insufficient right gutter and adapts cleanly across laptop and desktop widths", () => {
-    expect(computeSummaryIslandLayout(1000).visible).toBe(false);
-    expect(computeSummaryIslandLayout(1160, 900).visible).toBe(false);
+  it("hides below phone/narrow width and adapts across tight-gutter, laptop, and wide desktop widths", () => {
+    expect(computeSummaryIslandLayout(700).visible).toBe(false);
+
+    // Widened chat column or medium laptop window -> falls back to top-right floating popover width
+    expect(computeSummaryIslandLayout(1160, 900)).toEqual({
+      visible: true,
+      width: 268,
+      right: 14,
+      compact: false,
+    });
 
     // 1440px laptop with ~280px left sidebar -> 1160px main column, ~742px chat column -> compact non-overlapping island
     const laptop = computeSummaryIslandLayout(1160, 742);

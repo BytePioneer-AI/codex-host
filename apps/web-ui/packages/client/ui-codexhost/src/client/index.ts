@@ -91,6 +91,7 @@ import {
   type DocumentDownloadActionFace,
   type DocumentDownloadFace,
 } from "./DocumentDownload.tsx";
+import { DocumentOpenWith, type DocumentOpenWithFace } from "./DocumentOpenWith.tsx";
 import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
 import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
@@ -312,17 +313,28 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "sidebar.right.tab.document.actions",
-        id: "codexhost-download",
+        id: "codexhost-open-with",
         locale: NS,
-        inject: (): DocumentDownloadFace => ({
-          downloads,
-          revealFolder: (sessionId: string, path: string) =>
+        inject: (): DocumentOpenWithFace => ({
+          listApplications: (path, signal) =>
+            ctx.remote.session.workspacePathApplications({ path }, signal),
+          openPath: ({ sessionId, ...request }) =>
             ctx.remote.session.openWorkspacePath({
               sessionId: sessionId as SessionId,
-              path,
-              action: "reveal",
+              ...request,
             }),
         }),
+      },
+      DocumentOpenWith,
+    ),
+  );
+  ctx.slots.inject("sidebar.right.tab.document.actions", () =>
+    ctx.slots.register(
+      {
+        name: "sidebar.right.tab.document.actions",
+        id: "codexhost-download",
+        locale: NS,
+        inject: (): DocumentDownloadFace => ({ downloads }),
       },
       DocumentDownload,
     ),

@@ -1,0 +1,95 @@
+/* Split button sized to TextPreview's 28px header row: default app + chooser. */
+.split {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  box-sizing: border-box;
+  height: 24px;
+  margin-inline: 2px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-separator);
+  border-radius: 9px;
+}
+
+.primary,
+.chevron,
+.tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.primary {
+  width: 30px;
+}
+
+.chevron {
+  width: 18px;
+  border-inline-start: 1px solid var(--dsw-alias-separator);
+}
+
+.chevron svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Matches TextPreview's 28px header icon button. */
+.tool {
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+.primary:disabled,
+.chevron:disabled,
+.tool:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .primary:hover:not(:disabled),
+  .chevron:hover:not(:disabled),
+  .tool:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.primary:active:not(:disabled),
+.chevron:active:not(:disabled),
+.tool:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.appIcon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.appIconPlaceholder {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--dsw-alias-bg-skeleton);
+  border-radius: 4px;
+}

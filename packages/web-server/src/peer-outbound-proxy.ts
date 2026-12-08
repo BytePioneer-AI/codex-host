@@ -28,10 +28,23 @@ const MAX_CACHED_PROXY_AGENTS = 16;
 const CONNECT_SIGNAL = Symbol("peerConnectSignal");
 const CONNECT_TIMEOUT = Symbol("peerConnectTimeoutMs");
 
-const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {} });
-const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {} });
-const directNoKeepAliveHttpAgent = new HttpAgent({ keepAlive: false, proxyEnv: {} });
-const directNoKeepAliveHttpsAgent = new HttpsAgent({ keepAlive: false, proxyEnv: {} });
+// Happy Eyeballs (`autoSelectFamily`) is disabled on peer connections: the direct path pins DNS
+// via `createPinnedLookup`, which already selects a verified address deterministically. With
+// `autoSelectFamily` left on, a pinned lookup returns every address (`all: true`), Node tries them
+// all, and when the network drops (EHOSTUNREACH/ENETUNREACH) the resulting AggregateError is
+// emitted on the TLSSocket before the request's error listener is attached, crashing the process.
+const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {}, autoSelectFamily: false });
+const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {}, autoSelectFamily: false });
+const directNoKeepAliveHttpAgent = new HttpAgent({
+  keepAlive: false,
+  proxyEnv: {},
+  autoSelectFamily: false,
+});
+const directNoKeepAliveHttpsAgent = new HttpsAgent({
+  keepAlive: false,
+  proxyEnv: {},
+  autoSelectFamily: false,
+});
 const proxyHttpsAgents = new Map<string, ProxyHttpsAgent>();
 
 type ProxyConnectOptions = HttpsRequestOptions & {

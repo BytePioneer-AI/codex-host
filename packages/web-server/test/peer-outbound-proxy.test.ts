@@ -445,6 +445,46 @@ it("rejects out-of-range upstream HTTP status codes cleanly without uncaughtExce
   assert.deepEqual(uncaught, []);
 });
 
+it("surfaces DNS-pinned peer connection failures as a plain error, not a Happy Eyeballs AggregateError", async (t) => {
+  withProxyEnvironment(t, {});
+
+  // Reserve a port and close it so every loopback address fails to connect.
+  const portServer = createNetServer();
+  portServer.listen(0, "127.0.0.1");
+  await once(portServer, "listening");
+  const closedPort = (portServer.address() as { port: number }).port;
+  portServer.close();
+  await once(portServer, "close");
+
+  // A hostname resolving to both loopback families. With Node's Happy Eyeballs (autoSelectFamily)
+  // enabled, the pinned lookup returns every address and Node races both families; when the network
+  // drops, the resulting AggregateError is emitted on the TLSSocket before an error listener is
+  // attached, crashing the process. The peer path must pin to a single verified address so a
+  // failure is a normal rejected request.
+  const dnsLookup = async () => [
+    { address: "::1", family: 6 as const },
+    { address: "127.0.0.1", family: 4 as const },
+  ];
+
+  const uncaught: unknown[] = [];
+  const onUncaught = (err: unknown) => {
+    uncaught.push(err);
+  };
+  process.on("uncaughtException", onUncaught);
+  t.after(() => process.off("uncaughtException", onUncaught));
+
+  await assert.rejects(
+    () =>
+      peerOutboundFetch(`https://peer.relay.test:${closedPort}/api/peer/v1/manifest`, {
+        dnsLookup,
+        allowLoopback: true,
+        signal: AbortSignal.timeout(2_000),
+      }),
+    (err: unknown) => err instanceof Error && !(err instanceof AggregateError),
+  );
+  assert.deepEqual(uncaught, []);
+});
+
 it("routes HTTPS Remote Peer probes and RPCs through the user's CONNECT proxy and reuses tunnels", async (t) => {
   const sniSeen: string[] = [];
   const peerServer = createHttpsServer(credentials, (req, res) => {

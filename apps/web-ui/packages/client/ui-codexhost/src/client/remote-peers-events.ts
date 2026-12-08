@@ -11,6 +11,7 @@ const HOST_SCOPE_FILTER_STORAGE_KEY = "codexhost.sidebar.hostScopeFilter.v1";
 
 export interface OpenAddRemoteWorkspaceDetail {
   hostId?: string;
+  preferRemote?: boolean;
 }
 
 export interface RemoteWorkspaceCreatedDetail {

@@ -396,7 +396,7 @@ export function buildRemoteUpgradeCommand(version?: string, remoteDataDir?: stri
     'if [ -n "$_ch_data" ]; then',
     '  case "$_ch_data" in',
     "    /*) ;;",
-    '    *) mkdir -p "$_ch_data" && _ch_data=$(cd "$_ch_data" && pwd) || exit $? ;;',
+    '    *) mkdir -p -- "$_ch_data" && _ch_data=$(CDPATH= cd -- "$_ch_data" && pwd) || exit $? ;;',
     "  esac",
     "fi",
     'if _ch_is_node_script "$_ch_bin"; then',

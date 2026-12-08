@@ -344,9 +344,8 @@ export function compareParsedSemver(
     const aNum = /^\d+$/u.test(a);
     const bNum = /^\d+$/u.test(b);
     if (aNum && bNum) {
-      const aVal = Number(a);
-      const bVal = Number(b);
-      if (aVal !== bVal) return aVal < bVal ? -1 : 1;
+      if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+      if (a !== b) return a < b ? -1 : 1;
       continue;
     }
     if (aNum !== bNum) return aNum ? -1 : 1;

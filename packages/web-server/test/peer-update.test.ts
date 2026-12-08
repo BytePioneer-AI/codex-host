@@ -158,6 +158,42 @@ it("caches latest formal release across callers, reuses local update check, and 
   assert.equal(githubCalls, 2);
   assert.equal(seenIfNoneMatch, '"etag-v0.38.2"');
 
+  // Offline fallback does not overwrite a previously confirmed newer release with an older local version.
+  let online = true;
+  const stickyCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    ttlMs: 1_000,
+    disableGitHubFallback: true,
+    checkLocalUpdate: async () =>
+      online
+        ? {
+            currentVersion: "0.38.0",
+            installation: "npm",
+            latestVersion: "0.40.0",
+            updateAvailable: true,
+            installationAvailable: true,
+            releaseNotes: null,
+            releaseNotesUrl: null,
+            status: null,
+            error: null,
+          }
+        : {
+            currentVersion: "0.38.0",
+            installation: "npm",
+            latestVersion: null,
+            updateAvailable: false,
+            installationAvailable: false,
+            releaseNotes: null,
+            releaseNotesUrl: null,
+            status: null,
+            error: "network unreachable",
+          },
+  });
+  assert.equal(await stickyCache.resolve(), "0.40.0");
+  online = false;
+  currentTime += 2_000;
+  assert.equal(await stickyCache.resolve(), "0.40.0");
+
   // 3. Offline fallback uses local installed stable version (never a source checkout).
   const offlineInstalledCache = new PeerLatestReleaseCache({
     now: () => currentTime,
@@ -325,7 +361,7 @@ it("enforces strict validation, active-task protection, and idempotency on /api/
   assert.equal(statusPayload.status?.phase, "downloading");
   assert.equal(statusPayload.status?.npmDownload?.completed, 1);
 
-  // 7. Source checkout (installation: null) returns 422 unsupported.
+  // 7. Source checkout (installation: null) returns 422 unsupported without leaking internal paths.
   activeStatus = null;
   runningTaskCount = 0;
   installation = null;
@@ -335,6 +371,9 @@ it("enforces strict validation, active-task protection, and idempotency on /api/
     body: JSON.stringify({}),
   });
   assert.equal(unsupported.status, 422);
+  const unsupportedBody = (await unsupported.json()) as { code: string; error: string };
+  assert.equal(unsupportedBody.code, "unsupported");
+  assert.equal(unsupportedBody.error.includes("Source checkout"), false);
 
   // 8. Already up-to-date returns 200 up-to-date.
   installation = "npm";
@@ -875,7 +914,8 @@ it("falls back to Path B SSH upgrade + restart for legacy SSH peers returning 40
   }
 
   assert.equal(sshUpgradeCalls, 1);
-  assert.equal(lastUpgradedVersion, "0.38.0");
+  // SSH fallback always installs npm `latest` rather than pinning cached latestVersion.
+  assert.equal(lastUpgradedVersion, undefined);
   assert.equal(listed!.peers[0]?.upgrade?.phase, "succeeded");
   assert.equal(listed!.peers[0]?.upgrade?.path, "ssh");
   assert.equal(listed!.peers[0]?.upgrade?.updatedVersion, "0.38.0");
@@ -884,4 +924,156 @@ it("falls back to Path B SSH upgrade + restart for legacy SSH peers returning 40
     c.isRemotePeerVersionOutdated(listed!.peers[0]?.version, listed!.latestVersion),
     false,
   );
+});
+
+it("fails Path B SSH upgrade when reconnected peer still serves the old version and coalesces concurrent starts", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-upgrade-path-b-verify-"));
+  const remoteToken = "ssh-verify-token";
+  const epoch = randomUUID();
+  let sshUpgradeCalls = 0;
+  const openStreams = new Set<ServerResponse>();
+
+  const remoteServer = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${remoteToken}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          version: "0.36.0",
+          epoch,
+          platform: "linux",
+          hostname: "stale-vps",
+          homeDir: "/root",
+          nodeId: "node-stale-vps",
+          projects: [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/events") {
+      openStreams.add(res);
+      res.on("close", () => openStreams.delete(res));
+      res.writeHead(200);
+      res.write(
+        `${JSON.stringify({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: true })}\n`,
+      );
+      return;
+    }
+    res
+      .writeHead(404, { "content-type": "application/json" })
+      .end(JSON.stringify({ error: "Unknown peer endpoint" }));
+  });
+  remoteServer.listen(0, "127.0.0.1");
+  await once(remoteServer, "listening");
+  const remotePort = (remoteServer.address() as { port: number }).port;
+
+  const store = new PeerHostStore(new DataDir(root));
+  store.save([
+    {
+      peerId: "stale-vps-ssh",
+      nodeId: "node-stale-vps",
+      name: "Stale VPS",
+      origin: "ssh://root@198.51.100.10:22",
+      token: remoteToken,
+      enabled: true,
+      transportKind: "ssh",
+      ssh: { host: "198.51.100.10", user: "root", port: 22, authMode: "key" },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+
+  const fakeTunnelSpawn = (() => {
+    const child = {
+      exitCode: null,
+      signalCode: null,
+      stderr: { on() {} },
+      once() {},
+      kill() {
+        (child as { exitCode: number | null }).exitCode = 0;
+        return true;
+      },
+    };
+    return child;
+  }) as unknown as NonNullable<Parameters<typeof upgradeRemoteCodexhost>[1]>["spawnImpl"];
+
+  const manager = new PeerHostManager(store, async () => [], new EventHub(root), {
+    upgradePoll: { intervalMs: 15, timeoutMs: 120, terminalClearMs: 60_000 },
+    sshRuntime: {
+      spawnImpl: fakeTunnelSpawn,
+      allocatePortImpl: async () => remotePort,
+      waitForReadyImpl: async () => true,
+      handshakeImpl: async () => ({
+        ok: true,
+        latencyMs: 5,
+        handshake: {
+          port: remotePort,
+          token: remoteToken,
+          nodeId: "node-stale-vps",
+          version: "0.36.0",
+          platform: "linux",
+          hostname: "stale-vps",
+        },
+      }),
+      upgradeRemoteImpl: async () => {
+        sshUpgradeCalls += 1;
+        await sleep(30);
+        // Simulate npm reporting 0.38.0 while the old service never restarted (manifest remains 0.36.0).
+        return {
+          ok: true,
+          version: "0.38.0",
+          restarted: true,
+          message: "Upgraded @codexhost/cli (0.38.0)",
+        };
+      },
+    },
+  });
+
+  t.after(() => {
+    manager.close();
+    for (const s of openStreams) s.destroy();
+    remoteServer.closeAllConnections();
+    remoteServer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  manager.register(rpc);
+  const authCtx = { local: true, credential: "local", release() {} };
+
+  let listed: c.RemotePeerListResult;
+  for (let i = 0; i < 60; i++) {
+    listed = (await rpc.dispatch(c.REMOTE_PEERS_METHODS.list, { args: {} }, authCtx))
+      .value as c.RemotePeerListResult;
+    if (listed.peers[0]?.state === "connected") break;
+    await sleep(20);
+  }
+
+  // Concurrent upgrade calls before tracked state is set must not spawn duplicate SSH installs.
+  const [first, second] = await Promise.all([
+    rpc.dispatch(c.REMOTE_PEERS_METHODS.upgrade, { args: { peerId: "stale-vps-ssh" } }, authCtx),
+    rpc.dispatch(c.REMOTE_PEERS_METHODS.upgrade, { args: { peerId: "stale-vps-ssh" } }, authCtx),
+  ]);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  const statuses = [
+    c.remotePeerUpgradeResultSchema.parse(first.value).status,
+    c.remotePeerUpgradeResultSchema.parse(second.value).status,
+  ].sort();
+  assert.deepEqual(statuses, ["in-progress", "started"]);
+
+  for (let i = 0; i < 100; i++) {
+    listed = (await rpc.dispatch(c.REMOTE_PEERS_METHODS.list, { args: {} }, authCtx))
+      .value as c.RemotePeerListResult;
+    if (listed!.peers[0]?.upgrade?.phase === "failed") break;
+    await sleep(20);
+  }
+
+  assert.equal(sshUpgradeCalls, 1);
+  assert.equal(listed!.peers[0]?.upgrade?.phase, "failed");
+  assert.equal(listed!.peers[0]?.upgrade?.targetVersion, "0.38.0");
+  assert.match(listed!.peers[0]?.upgrade?.error ?? "", /0\.36\.0.*0\.38\.0/u);
 });

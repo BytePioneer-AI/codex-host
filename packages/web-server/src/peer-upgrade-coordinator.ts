@@ -24,10 +24,13 @@ const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_POLL_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_TERMINAL_CLEAR_MS = 60_000;
 const LEGACY_RUNNING_TASK_CHECK_TIMEOUT_MS = 3_000;
+const SSH_VERSION_VERIFY_TIMEOUT_MS = 15_000;
 
 interface TrackedUpgrade {
   state: c.RemotePeerUpgradeState;
   abort: AbortController;
+  expectedOrigin: string;
+  expectedNodeId?: string | undefined;
   clearTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -79,6 +82,7 @@ function cloneState(state: c.RemotePeerUpgradeState): c.RemotePeerUpgradeState {
 
 export class PeerUpgradeCoordinator {
   private readonly tracked = new Map<string, TrackedUpgrade>();
+  private readonly starting = new Set<string>();
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
   private readonly terminalClearMs: number;
@@ -182,177 +186,265 @@ export class PeerUpgradeCoordinator {
     }
 
     const existing = this.tracked.get(peerId);
-    if (existing && c.isRemotePeerUpgradeActivePhase(existing.state.phase)) {
+    if (
+      this.starting.has(peerId) ||
+      (existing && c.isRemotePeerUpgradeActivePhase(existing.state.phase))
+    ) {
       return c.remotePeerUpgradeResultSchema.parse({
         status: "in-progress",
-        path: existing.state.path,
+        ...(existing ? { path: existing.state.path } : {}),
         peer: this.deps.summarize(client),
-        ...(existing.state.previousVersion
+        ...(existing?.state.previousVersion
           ? { currentVersion: existing.state.previousVersion }
           : {}),
-        ...(existing.state.targetVersion ? { targetVersion: existing.state.targetVersion } : {}),
+        ...(existing?.state.targetVersion ? { targetVersion: existing.state.targetVersion } : {}),
       });
     }
 
     const previousVersion = c.formatRemotePeerVersion(client.manifest?.version);
     const knownLatest = this.deps.latestVersion() ?? undefined;
+    const expectedOrigin = client.record.origin;
+    const expectedNodeId = client.manifest?.nodeId ?? client.record.nodeId;
 
-    // Path A: Attempt peer native self-update endpoint (`POST /api/peer/v1/update`).
-    const native = await client.triggerSelfUpdate(
-      confirmRunningTasks === undefined ? {} : { confirmRunningTasks },
-      signal,
-    );
-
-    if (native.kind === "ok") {
-      const { data } = native;
-      if (data.outcome === "up-to-date") {
-        await client.probe(signal).catch(() => undefined);
+    this.starting.add(peerId);
+    try {
+      const startPeerApiTracking = (
+        initialState: c.RemotePeerUpgradeState,
+        targetVersion: string | undefined,
+      ): boolean => {
+        if (this.closed || this.deps.getClient(peerId) !== client) return false;
         this.clearPeer(peerId);
+        const entry: TrackedUpgrade = {
+          state: initialState,
+          abort: new AbortController(),
+          expectedOrigin,
+          expectedNodeId,
+        };
+        this.tracked.set(peerId, entry);
         this.deps.changed(client.hostId);
+        void this.monitorPeerApiUpgrade(peerId, entry, targetVersion, previousVersion);
+        return true;
+      };
+
+      // Path A: Attempt peer native self-update endpoint (`POST /api/peer/v1/update`).
+      const native = await client.triggerSelfUpdate(
+        confirmRunningTasks === undefined ? {} : { confirmRunningTasks },
+        signal,
+      );
+
+      if (native.kind === "ok") {
+        const { data } = native;
+        if (data.outcome === "up-to-date") {
+          await client.probe(signal).catch(() => undefined);
+          this.clearPeer(peerId);
+          this.deps.changed(client.hostId);
+          return c.remotePeerUpgradeResultSchema.parse({
+            status: "up-to-date",
+            path: "peer-api",
+            peer: this.deps.summarize(client),
+            ...(data.currentVersion || previousVersion
+              ? { currentVersion: data.currentVersion ?? previousVersion }
+              : {}),
+            ...(data.latestVersion || knownLatest
+              ? { targetVersion: data.latestVersion ?? knownLatest }
+              : {}),
+          });
+        }
+
+        const targetVersion = data.targetVersion ?? data.status?.version ?? knownLatest;
+        const initialState: c.RemotePeerUpgradeState = {
+          phase: data.status?.phase ?? "starting",
+          path: "peer-api",
+          ...(targetVersion ? { targetVersion } : {}),
+          ...(previousVersion ? { previousVersion } : {}),
+          ...((data.installation ?? data.status?.installation)
+            ? { installation: data.installation ?? data.status?.installation ?? undefined }
+            : {}),
+          ...(data.status?.downloadedBytes !== undefined
+            ? { downloadedBytes: data.status.downloadedBytes }
+            : {}),
+          ...(data.status?.totalBytes !== undefined ? { totalBytes: data.status.totalBytes } : {}),
+          ...(data.status?.npmDownload !== undefined
+            ? { npmDownload: data.status.npmDownload }
+            : {}),
+          updatedAt: Math.floor(Date.now() / 1000),
+        };
+        startPeerApiTracking(initialState, targetVersion);
+
         return c.remotePeerUpgradeResultSchema.parse({
-          status: "up-to-date",
+          status: data.outcome === "in-progress" ? "in-progress" : "started",
           path: "peer-api",
           peer: this.deps.summarize(client),
-          ...(data.currentVersion || previousVersion
+          ...((data.currentVersion ?? previousVersion)
             ? { currentVersion: data.currentVersion ?? previousVersion }
             : {}),
-          ...(data.latestVersion || knownLatest
-            ? { targetVersion: data.latestVersion ?? knownLatest }
+          ...(targetVersion ? { targetVersion } : {}),
+        });
+      }
+
+      if (native.kind === "confirm-running-tasks") {
+        return c.remotePeerUpgradeResultSchema.parse({
+          status: "confirm-running-tasks",
+          path: "peer-api",
+          peer: this.deps.summarize(client),
+          runningTaskCount: native.runningTaskCount,
+          ...((native.currentVersion ?? previousVersion)
+            ? { currentVersion: native.currentVersion ?? previousVersion }
+            : {}),
+          ...((native.targetVersion ?? knownLatest)
+            ? { targetVersion: native.targetVersion ?? knownLatest }
             : {}),
         });
       }
 
-      const targetVersion = data.targetVersion ?? data.status?.version ?? knownLatest;
-      const initialState: c.RemotePeerUpgradeState = {
-        phase: data.status?.phase ?? "starting",
-        path: "peer-api",
-        ...(targetVersion ? { targetVersion } : {}),
-        ...(previousVersion ? { previousVersion } : {}),
-        ...((data.installation ?? data.status?.installation)
-          ? { installation: data.installation ?? data.status?.installation ?? undefined }
-          : {}),
-        ...(data.status?.downloadedBytes !== undefined
-          ? { downloadedBytes: data.status.downloadedBytes }
-          : {}),
-        ...(data.status?.totalBytes !== undefined ? { totalBytes: data.status.totalBytes } : {}),
-        ...(data.status?.npmDownload !== undefined ? { npmDownload: data.status.npmDownload } : {}),
-        updatedAt: Math.floor(Date.now() / 1000),
-      };
-      this.clearPeer(peerId);
-      const entry: TrackedUpgrade = { state: initialState, abort: new AbortController() };
-      this.tracked.set(peerId, entry);
-      this.deps.changed(client.hostId);
-      void this.monitorPeerApiUpgrade(peerId, entry, targetVersion, previousVersion);
+      if (native.kind === "busy") {
+        const initialState: c.RemotePeerUpgradeState = {
+          phase: "starting",
+          path: "peer-api",
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+          ...(previousVersion ? { previousVersion } : {}),
+          updatedAt: Math.floor(Date.now() / 1000),
+        };
+        startPeerApiTracking(initialState, knownLatest);
+        return c.remotePeerUpgradeResultSchema.parse({
+          status: "in-progress",
+          path: "peer-api",
+          peer: this.deps.summarize(client),
+          ...(previousVersion ? { currentVersion: previousVersion } : {}),
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+        });
+      }
 
-      return c.remotePeerUpgradeResultSchema.parse({
-        status: data.outcome === "in-progress" ? "in-progress" : "started",
-        path: "peer-api",
-        peer: this.deps.summarize(client),
-        ...((data.currentVersion ?? previousVersion)
-          ? { currentVersion: data.currentVersion ?? previousVersion }
-          : {}),
-        ...(targetVersion ? { targetVersion } : {}),
-      });
-    }
+      if (native.kind === "unsupported") {
+        return c.remotePeerUpgradeResultSchema.parse({
+          status: "unsupported",
+          path: "peer-api",
+          peer: this.deps.summarize(client),
+          ...(previousVersion ? { currentVersion: previousVersion } : {}),
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+          recommendedCommand: LEGACY_RECOMMENDED_UPGRADE_COMMAND,
+          fallbackCommand: LEGACY_NPM_UPGRADE_COMMAND,
+          error: this.sanitizeError(native.message, client),
+        });
+      }
 
-    if (native.kind === "confirm-running-tasks") {
-      return c.remotePeerUpgradeResultSchema.parse({
-        status: "confirm-running-tasks",
-        path: "peer-api",
-        peer: this.deps.summarize(client),
-        runningTaskCount: native.runningTaskCount,
-        ...((native.currentVersion ?? previousVersion)
-          ? { currentVersion: native.currentVersion ?? previousVersion }
-          : {}),
-        ...((native.targetVersion ?? knownLatest)
-          ? { targetVersion: native.targetVersion ?? knownLatest }
-          : {}),
-      });
-    }
+      if (native.kind === "failed") {
+        // If POST timed out or dropped after the peer already accepted the update, attach tracking.
+        const liveStatus = client.isHttpReady
+          ? await client
+              .readSelfUpdateStatus(signal)
+              .then((reply) => reply?.status ?? null)
+              .catch(() => null)
+          : null;
+        if (liveStatus && c.isRemotePeerUpgradeActivePhase(liveStatus.phase)) {
+          const targetVersion = liveStatus.version || knownLatest;
+          const recoveredState: c.RemotePeerUpgradeState = {
+            phase: liveStatus.phase,
+            path: "peer-api",
+            ...(targetVersion ? { targetVersion } : {}),
+            ...(previousVersion ? { previousVersion } : {}),
+            installation: liveStatus.installation,
+            ...(liveStatus.downloadedBytes !== undefined
+              ? { downloadedBytes: liveStatus.downloadedBytes }
+              : {}),
+            ...(liveStatus.totalBytes !== undefined ? { totalBytes: liveStatus.totalBytes } : {}),
+            ...(liveStatus.npmDownload !== undefined
+              ? { npmDownload: liveStatus.npmDownload }
+              : {}),
+            updatedAt: Math.floor(Date.now() / 1000),
+          };
+          startPeerApiTracking(recoveredState, targetVersion);
+          return c.remotePeerUpgradeResultSchema.parse({
+            status: "in-progress",
+            path: "peer-api",
+            peer: this.deps.summarize(client),
+            ...(previousVersion ? { currentVersion: previousVersion } : {}),
+            ...(targetVersion ? { targetVersion } : {}),
+          });
+        }
+        return c.remotePeerUpgradeResultSchema.parse({
+          status: "failed",
+          path: "peer-api",
+          peer: this.deps.summarize(client),
+          ...(previousVersion ? { currentVersion: previousVersion } : {}),
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+          error: this.sanitizeError(native.message, client),
+        });
+      }
 
-    if (native.kind === "busy") {
-      return c.remotePeerUpgradeResultSchema.parse({
-        status: "in-progress",
-        path: "peer-api",
-        peer: this.deps.summarize(client),
-        ...(previousVersion ? { currentVersion: previousVersion } : {}),
-        ...(knownLatest ? { targetVersion: knownLatest } : {}),
-      });
-    }
+      // HTTP 404 -> legacy peer without `/api/peer/v1/update`.
+      // Path B: SSH-managed remote peer fallback (upgrade + restart over SSH channel).
+      if (isSshPeerRecord(client.record) && client.record.ssh) {
+        if (confirmRunningTasks !== true) {
+          const runningTaskCount = await this.checkLegacyRunningTaskCount(client, signal);
+          if (runningTaskCount > 0) {
+            return c.remotePeerUpgradeResultSchema.parse({
+              status: "confirm-running-tasks",
+              path: "ssh",
+              peer: this.deps.summarize(client),
+              runningTaskCount,
+              ...(previousVersion ? { currentVersion: previousVersion } : {}),
+              ...(knownLatest ? { targetVersion: knownLatest } : {}),
+            });
+          }
+        }
 
-    if (native.kind === "unsupported") {
+        if (this.closed || this.deps.getClient(peerId) !== client) {
+          return c.remotePeerUpgradeResultSchema.parse({
+            status: "failed",
+            path: "ssh",
+            peer: this.deps.summarize(client),
+            error: "Remote peer changed before upgrade started",
+          });
+        }
+
+        const initialState: c.RemotePeerUpgradeState = {
+          phase: "installing",
+          path: "ssh",
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+          ...(previousVersion ? { previousVersion } : {}),
+          installation: "npm",
+          updatedAt: Math.floor(Date.now() / 1000),
+        };
+        this.clearPeer(peerId);
+        const entry: TrackedUpgrade = {
+          state: initialState,
+          abort: new AbortController(),
+          expectedOrigin,
+          expectedNodeId,
+        };
+        this.tracked.set(peerId, entry);
+        this.deps.changed(client.hostId);
+        void this.runSshLegacyUpgrade(
+          peerId,
+          client,
+          entry,
+          knownLatest,
+          previousVersion,
+          sessionId,
+        );
+
+        return c.remotePeerUpgradeResultSchema.parse({
+          status: "started",
+          path: "ssh",
+          peer: this.deps.summarize(client),
+          ...(previousVersion ? { currentVersion: previousVersion } : {}),
+          ...(knownLatest ? { targetVersion: knownLatest } : {}),
+        });
+      }
+
+      // Path C: Relay / Direct legacy peer graceful degradation.
       return c.remotePeerUpgradeResultSchema.parse({
-        status: "unsupported",
-        path: "peer-api",
+        status: "unsupported-legacy",
         peer: this.deps.summarize(client),
         ...(previousVersion ? { currentVersion: previousVersion } : {}),
         ...(knownLatest ? { targetVersion: knownLatest } : {}),
         recommendedCommand: LEGACY_RECOMMENDED_UPGRADE_COMMAND,
         fallbackCommand: LEGACY_NPM_UPGRADE_COMMAND,
-        error: this.sanitizeError(native.message, client),
       });
+    } finally {
+      this.starting.delete(peerId);
     }
-
-    if (native.kind === "failed") {
-      return c.remotePeerUpgradeResultSchema.parse({
-        status: "failed",
-        path: "peer-api",
-        peer: this.deps.summarize(client),
-        ...(previousVersion ? { currentVersion: previousVersion } : {}),
-        ...(knownLatest ? { targetVersion: knownLatest } : {}),
-        error: this.sanitizeError(native.message, client),
-      });
-    }
-
-    // HTTP 404 -> legacy peer without `/api/peer/v1/update`.
-    // Path B: SSH-managed remote peer fallback (upgrade + restart over SSH channel).
-    if (isSshPeerRecord(client.record) && client.record.ssh) {
-      if (confirmRunningTasks !== true) {
-        const runningTaskCount = await this.checkLegacyRunningTaskCount(client, signal);
-        if (runningTaskCount > 0) {
-          return c.remotePeerUpgradeResultSchema.parse({
-            status: "confirm-running-tasks",
-            path: "ssh",
-            peer: this.deps.summarize(client),
-            runningTaskCount,
-            ...(previousVersion ? { currentVersion: previousVersion } : {}),
-            ...(knownLatest ? { targetVersion: knownLatest } : {}),
-          });
-        }
-      }
-
-      const initialState: c.RemotePeerUpgradeState = {
-        phase: "installing",
-        path: "ssh",
-        ...(knownLatest ? { targetVersion: knownLatest } : {}),
-        ...(previousVersion ? { previousVersion } : {}),
-        installation: "npm",
-        updatedAt: Math.floor(Date.now() / 1000),
-      };
-      this.clearPeer(peerId);
-      const entry: TrackedUpgrade = { state: initialState, abort: new AbortController() };
-      this.tracked.set(peerId, entry);
-      this.deps.changed(client.hostId);
-      void this.runSshLegacyUpgrade(peerId, client, entry, knownLatest, previousVersion, sessionId);
-
-      return c.remotePeerUpgradeResultSchema.parse({
-        status: "started",
-        path: "ssh",
-        peer: this.deps.summarize(client),
-        ...(previousVersion ? { currentVersion: previousVersion } : {}),
-        ...(knownLatest ? { targetVersion: knownLatest } : {}),
-      });
-    }
-
-    // Path C: Relay / Direct legacy peer graceful degradation.
-    return c.remotePeerUpgradeResultSchema.parse({
-      status: "unsupported-legacy",
-      peer: this.deps.summarize(client),
-      ...(previousVersion ? { currentVersion: previousVersion } : {}),
-      ...(knownLatest ? { targetVersion: knownLatest } : {}),
-      recommendedCommand: LEGACY_RECOMMENDED_UPGRADE_COMMAND,
-      fallbackCommand: LEGACY_NPM_UPGRADE_COMMAND,
-    });
   }
 
   private async monitorPeerApiUpgrade(
@@ -368,7 +460,14 @@ export class PeerUpgradeCoordinator {
 
     while (!signal.aborted && !this.closed && this.tracked.get(peerId) === entry) {
       const client = this.deps.getClient(peerId);
-      if (!client || !client.record.enabled) {
+      if (
+        !client ||
+        !client.record.enabled ||
+        client.record.origin !== entry.expectedOrigin ||
+        (entry.expectedNodeId !== undefined &&
+          client.manifest?.nodeId !== undefined &&
+          client.manifest.nodeId !== entry.expectedNodeId)
+      ) {
         this.clearPeer(peerId);
         return;
       }
@@ -531,8 +630,9 @@ export class PeerUpgradeCoordinator {
   ): Promise<void> {
     const signal = entry.abort.signal;
     try {
+      // Always install `@codexhost/cli@latest` on the SSH fallback path rather than pinning a
+      // potentially stale or offline-fallback cached version.
       const outcome = await this.deps.upgradeSshRemote(initialClient, {
-        ...(knownLatest ? { version: knownLatest } : {}),
         ...(sessionId ? { sessionId } : {}),
         signal,
       });
@@ -572,15 +672,57 @@ export class PeerUpgradeCoordinator {
       });
       if (signal.aborted || this.closed || this.tracked.get(peerId) !== entry) return;
 
-      const updatedVersion =
-        c.formatRemotePeerVersion(reconnected.manifest?.version) ?? upgradedTarget;
+      let liveVersion = c.formatRemotePeerVersion(reconnected.manifest?.version);
+      const verifyDeadline =
+        Date.now() + Math.min(SSH_VERSION_VERIFY_TIMEOUT_MS, this.pollTimeoutMs);
+      while (
+        !versionReachedTarget(liveVersion, upgradedTarget, previousVersion) &&
+        Date.now() < verifyDeadline &&
+        !signal.aborted &&
+        !this.closed &&
+        this.tracked.get(peerId) === entry &&
+        this.deps.getClient(peerId) === reconnected
+      ) {
+        try {
+          await delay(this.pollIntervalMs, undefined, { signal });
+        } catch {
+          return;
+        }
+        if (signal.aborted || this.closed || this.tracked.get(peerId) !== entry) return;
+        await reconnected.probe(signal).catch(() => undefined);
+        liveVersion = c.formatRemotePeerVersion(reconnected.manifest?.version);
+      }
+      if (signal.aborted || this.closed || this.tracked.get(peerId) !== entry) return;
+
+      if (!versionReachedTarget(liveVersion, upgradedTarget, previousVersion)) {
+        const expectedLabel = upgradedTarget ? `v${upgradedTarget}` : "the new version";
+        const detail = liveVersion
+          ? `Remote peer reconnected on v${liveVersion} instead of ${expectedLabel}; restart codexhost on that host to finish upgrading`
+          : `Could not verify the upgraded version (${expectedLabel}) after reconnecting`;
+        this.setTrackedState(
+          peerId,
+          entry,
+          {
+            ...entry.state,
+            phase: "failed",
+            ...(upgradedTarget ? { targetVersion: upgradedTarget } : {}),
+            ...(previousVersion ? { previousVersion } : {}),
+            error: detail,
+            updatedAt: Math.floor(Date.now() / 1000),
+          },
+          reconnected.hostId,
+        );
+        return;
+      }
+
       this.setTrackedState(
         peerId,
         entry,
         {
           ...entry.state,
           phase: "succeeded",
-          ...(updatedVersion ? { updatedVersion, targetVersion: updatedVersion } : {}),
+          ...(upgradedTarget ? { targetVersion: upgradedTarget } : {}),
+          ...(liveVersion ? { updatedVersion: liveVersion } : {}),
           ...(previousVersion ? { previousVersion } : {}),
           updatedAt: Math.floor(Date.now() / 1000),
         },

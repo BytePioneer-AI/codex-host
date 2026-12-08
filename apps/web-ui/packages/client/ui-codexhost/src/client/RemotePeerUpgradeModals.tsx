@@ -7,7 +7,6 @@ import {
   Modal,
   useCopyFeedback,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { copyText } from "./api.ts";
 import { normalizeHostPlatform } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate as Translate } from "./RemotePeerModals.tsx";
 import type { RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
@@ -22,16 +21,7 @@ function CopyCommandRow({
   command: string;
   t: Translate;
 }): ReactNode {
-  const { copied, markCopied } = useCopyFeedback();
-
-  const handleCopy = async (): Promise<void> => {
-    try {
-      await copyText(command);
-      markCopied();
-    } catch {
-      // Clipboard may be unavailable in restricted contexts; command remains selectable.
-    }
-  };
+  const { copied, onCopy } = useCopyFeedback(command);
 
   return (
     <div className={css.upgradeCommandGroup}>
@@ -40,11 +30,11 @@ function CopyCommandRow({
         <code className={css.upgradeCommandCode}>{command}</code>
         <Button
           variant="outline"
-          size="xs"
+          size="sm"
           icon={
             copied ? <IconCheckOutlineRegular size={12} /> : <IconCopyOutlineRegular size={12} />
           }
-          onClick={() => void handleCopy()}
+          onClick={onCopy}
         >
           {t(copied ? "remotePeers.upgrade.legacy.copied" : "remotePeers.upgrade.legacy.copy")}
         </Button>

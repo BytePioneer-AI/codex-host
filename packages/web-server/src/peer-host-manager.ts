@@ -1659,7 +1659,7 @@ export class PeerHostManager {
               return { peer: this.summarize(client) };
             }
             const next = this.install(record, probedClient);
-            if (!record.enabled) this.upgrades.clearPeer(peerId);
+            if (!record.enabled || record.origin !== old.origin) this.upgrades.clearPeer(peerId);
             this.changed(next.hostId);
             return { peer: this.summarize(next) };
           }

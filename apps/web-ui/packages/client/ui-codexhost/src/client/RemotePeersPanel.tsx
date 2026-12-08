@@ -30,6 +30,7 @@ import { PeerColorPicker, PEER_COLOR_LABEL } from "./PeerColorPicker.tsx";
 import {
   dispatchOpenAddRemoteWorkspace,
   dispatchRemotePeersUpdated,
+  REMOTE_PEERS_SERVER_CHANGED_EVENT,
   REMOTE_PEERS_UPDATED_EVENT,
   type RemotePeersUpdatedDetail,
 } from "./remote-peers-events.ts";
@@ -328,6 +329,17 @@ export function RemotePeersPanel({
     };
   }, [loadPeers]);
 
+  const commitLocalPeersUpdate = useCallback(
+    (updater: (peers: RemotePeerSummaryWithSsh[]) => RemotePeerSummaryWithSsh[]): void => {
+      loadSeqRef.current += 1;
+      updateCachedPeers(updater);
+      setView((current) =>
+        current.kind === "ready" ? { ...current, peers: updater(current.peers) } : current,
+      );
+    },
+    [],
+  );
+
   useEffect(() => {
     const refresh = () => {
       void loadPeers("background", true);
@@ -337,14 +349,24 @@ export function RemotePeersPanel({
       if (detail?.source === selfEventSource) return;
       refresh();
     };
+    let serverChangedTimer: ReturnType<typeof setTimeout> | undefined;
+    const onServerPeersChanged = () => {
+      clearTimeout(serverChangedTimer);
+      serverChangedTimer = setTimeout(() => {
+        void loadPeers("silent", true);
+      }, 150);
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener(REMOTE_PEERS_UPDATED_EVENT, onPeersUpdated);
+    window.addEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onServerPeersChanged);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      clearTimeout(serverChangedTimer);
       window.removeEventListener(REMOTE_PEERS_UPDATED_EVENT, onPeersUpdated);
+      window.removeEventListener(REMOTE_PEERS_SERVER_CHANGED_EVENT, onServerPeersChanged);
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
@@ -417,10 +439,7 @@ export function RemotePeersPanel({
     const optimistic: RemotePeerSummaryWithSsh = { ...peer, color };
     const replaceOptimistic = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
       peers.map((item) => (item.peerId === peer.peerId ? optimistic : item));
-    updateCachedPeers(replaceOptimistic);
-    setView((current) =>
-      current.kind === "ready" ? { ...current, peers: replaceOptimistic(current.peers) } : current,
-    );
+    commitLocalPeersUpdate(replaceOptimistic);
     try {
       const { peer: updated } = await remotePeersApi.update({
         peerId: peer.peerId,
@@ -428,18 +447,12 @@ export function RemotePeersPanel({
       });
       const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
-      updateCachedPeers(replacePeer);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(replacePeer);
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
       const revertPeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === peer.peerId ? peer : item));
-      updateCachedPeers(revertPeer);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: revertPeer(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(revertPeer);
       setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
     }
   };
@@ -457,10 +470,7 @@ export function RemotePeersPanel({
       });
       const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
-      updateCachedPeers(replacePeer);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(replacePeer);
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
       setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
@@ -480,10 +490,7 @@ export function RemotePeersPanel({
       const { peer: updated } = await remotePeersApi.reconnect(peer.peerId);
       const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
-      updateCachedPeers(replacePeer);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(replacePeer);
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
       setActionError(t("remotePeers.actionFailed", { message: messageOf(cause) }));
@@ -531,10 +538,7 @@ export function RemotePeersPanel({
       await remotePeersApi.remove(removedPeerId);
       const filterRemoved = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.filter((item) => item.peerId !== removedPeerId);
-      updateCachedPeers(filterRemoved);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: filterRemoved(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(filterRemoved);
       setRemovingPeer(null);
       dispatchRemotePeersUpdated({ source: selfEventSource });
     } catch (cause) {
@@ -559,10 +563,7 @@ export function RemotePeersPanel({
       });
       const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === result.peer.peerId ? result.peer : item));
-      updateCachedPeers(replacePeer);
-      setView((current) =>
-        current.kind === "ready" ? { ...current, peers: replacePeer(current.peers) } : current,
-      );
+      commitLocalPeersUpdate(replacePeer);
       if (result.status === "confirm-running-tasks") {
         setConfirmTasksUpgrade({
           peer: result.peer,
@@ -1152,12 +1153,7 @@ export function RemotePeersPanel({
           onPeerUpdated={(updated) => {
             const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
               peers.map((item) => (item.peerId === updated.peerId ? updated : item));
-            updateCachedPeers(replacePeer);
-            setView((current) =>
-              current.kind === "ready"
-                ? { ...current, peers: replacePeer(current.peers) }
-                : current,
-            );
+            commitLocalPeersUpdate(replacePeer);
             dispatchRemotePeersUpdated({ source: selfEventSource });
           }}
           onSynced={async (report) => {
@@ -1177,12 +1173,7 @@ export function RemotePeersPanel({
           onSaved={(updated) => {
             const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
               peers.map((item) => (item.peerId === updated.peerId ? updated : item));
-            updateCachedPeers(replacePeer);
-            setView((current) =>
-              current.kind === "ready"
-                ? { ...current, peers: replacePeer(current.peers) }
-                : current,
-            );
+            commitLocalPeersUpdate(replacePeer);
             setEditingPeer(null);
           }}
         />

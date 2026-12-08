@@ -170,7 +170,7 @@ export function createPeerUpdateController(
       if (checked.installation === null) {
         sendJson(response, 422, {
           code: "unsupported",
-          error: checked.error ?? "This peer installation cannot update itself automatically",
+          error: "This peer installation cannot update itself automatically",
           currentVersion: checked.currentVersion,
         });
         return;
@@ -180,7 +180,7 @@ export function createPeerUpdateController(
         if (checked.error && checked.latestVersion === null) {
           sendJson(response, 502, {
             code: "check-failed",
-            error: checked.error,
+            error: "Failed to check for updates on this peer",
             currentVersion: checked.currentVersion,
           });
           return;
@@ -202,9 +202,7 @@ export function createPeerUpdateController(
       if (!checked.installationAvailable) {
         sendJson(response, 422, {
           code: "installation-unavailable",
-          error:
-            checked.error ??
-            "The latest update is not yet available for this peer's installation channel",
+          error: "The latest update is not yet available for this peer's installation channel",
           currentVersion: checked.currentVersion,
           ...(checked.latestVersion ? { targetVersion: checked.latestVersion } : {}),
         });
@@ -257,11 +255,10 @@ export function createPeerUpdateController(
         if (error instanceof PeerEndpointError) {
           sendJson(response, error.status, { code: "request-error", error: error.message });
         } else {
-          const message =
-            error instanceof Error && error.message.trim()
-              ? error.message.trim().slice(0, 500)
-              : "Remote update request failed";
-          sendJson(response, 500, { code: "update-failed", error: message });
+          sendJson(response, 500, {
+            code: "update-failed",
+            error: "Remote update request failed",
+          });
         }
         request.resume();
       }

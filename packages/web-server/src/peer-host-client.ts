@@ -1079,7 +1079,8 @@ export class PeerHostClient {
       return { kind: "failed", message: "Remote peer is not connected" };
     }
     const body = c.remotePeerSelfUpdateRequestSchema.parse(params);
-    const timeoutSignal = AbortSignal.timeout(60_000);
+    // Exceed the peer's combined check (30s) + start (60s) budget so Hub does not time out prematurely.
+    const timeoutSignal = AbortSignal.timeout(95_000);
     const combinedSignal = signal
       ? AbortSignal.any([signal, this.life.signal, timeoutSignal])
       : AbortSignal.any([this.life.signal, timeoutSignal]);

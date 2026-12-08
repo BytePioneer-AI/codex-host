@@ -161,8 +161,9 @@ export class PeerLatestReleaseCache {
       }
     }
 
-    // 3. Offline fallback: if local host is a genuine installed stable release, use it as known baseline.
-    if (resolved === null && this.localInstalledVersion !== null) {
+    // 3. Offline fallback: if no confirmed version is cached yet and local host is a genuine
+    //    installed stable release, use it as an initial baseline without downgrading confirmed cache.
+    if (resolved === null && this.cachedVersion === null && this.localInstalledVersion !== null) {
       resolved = this.localInstalledVersion;
     }
 

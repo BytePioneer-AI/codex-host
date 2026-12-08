@@ -16,6 +16,7 @@
     "allow-window-visibility-get",
     "allow-window-zoom-get",
     "allow-window-zoom-step",
-    "allow-window-zoom-set"
+    "allow-window-zoom-set",
+    "allow-shortcut-recording-set"
   ]
 }

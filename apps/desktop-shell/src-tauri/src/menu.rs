@@ -7,10 +7,41 @@
 //! handles directly.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::tray::quit;
 use crate::{MAIN, set_visible};
+
+/// Accelerated menu items with their key bindings, so recording a shortcut can
+/// take the keys away from the native menu and give them back afterwards.
+struct MenuAccelerators(Vec<(MenuItem<Wry>, &'static str)>);
+
+/// Remove (`suppressed`) or restore the native menu accelerators. Idempotent; a failed
+/// suppression rolls back so the menu is never left half-disabled.
+pub(crate) fn set_accelerators_suppressed(app: &AppHandle, suppressed: bool) -> Result<(), String> {
+    let Some(items) = app.try_state::<MenuAccelerators>() else {
+        return if suppressed {
+            Err("Menu accelerators are not available".into())
+        } else {
+            Ok(())
+        };
+    };
+    let mut error = None;
+    for (item, accelerator) in &items.0 {
+        if let Err(err) = item.set_accelerator(if suppressed { None } else { Some(*accelerator) }) {
+            error = Some(err.to_string());
+        }
+    }
+    if let Some(error) = error {
+        if suppressed {
+            for (item, accelerator) in &items.0 {
+                let _ = item.set_accelerator(Some(*accelerator));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
 
 /// Run JavaScript in the live main window. A no-op when the window is still on
 /// an embedded onboarding/loading page (where the Web UI bridges don't exist).
@@ -33,8 +64,13 @@ fn menu_command(app: &AppHandle, command_id: &str) {
 /// Build and install the macOS application menu bar, localized by `locale`.
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     let label = |zh: &'static str, en: &'static str| if locale.starts_with("zh") { zh } else { en };
+    let accelerators = std::cell::RefCell::new(Vec::new());
     let item = |id: &'static str, text: &'static str, accelerator: Option<&'static str>| {
-        MenuItem::with_id(app, id, text, true, accelerator)
+        let item = MenuItem::with_id(app, id, text, true, accelerator)?;
+        if let Some(accelerator) = accelerator {
+            accelerators.borrow_mut().push((item.clone(), accelerator));
+        }
+        Ok::<_, tauri::Error>(item)
     };
 
     // Application menu (macOS shows this as the app name).
@@ -186,5 +222,6 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     });
 
     app.set_menu(menu)?;
+    app.manage(MenuAccelerators(accelerators.into_inner()));
     Ok(())
 }

@@ -128,6 +128,12 @@ function __codexhostDesktopShellInit(config) {
     });
   }
 
+  window.__codexhostShortcutRecording = Object.freeze({
+    set: async (active) => {
+      await invoke("shortcut_recording_set", { active: Boolean(active) });
+    },
+  });
+
   window.__codexhostZoom = Object.freeze({
     getState: () => currentZoomState,
     refresh: () => syncZoomFromShell(),

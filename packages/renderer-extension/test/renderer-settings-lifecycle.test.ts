@@ -439,4 +439,99 @@ describe("Renderer Settings lifecycle", () => {
 
     lifecycle.dispose();
   });
+
+  it("syncs on local extension changes and polls every 5s for changes from other clients", async () => {
+    vi.useFakeTimers();
+    const title = { en: "Ext A", "zh-CN": "扩展 A" };
+    const extension = {
+      id: "ext-a",
+      state: "valid",
+      activationId: "00000000-0000-4000-8000-000000000000",
+      digest: "a".repeat(64),
+      installedAt: "2026-01-01T00:00:00.000Z",
+      manifest: {
+        manifestVersion: 2,
+        id: "ext-a",
+        name: title,
+        description: title,
+        version: "1.0.0",
+        page: { apiVersion: 1, entry: "page/index.mjs" },
+      },
+    } as const;
+    let listener: (() => void) | undefined;
+    const unsubscribe = vi.fn(() => {
+      listener = undefined;
+    });
+    const listHostExtensions = vi
+      .fn()
+      .mockResolvedValueOnce({
+        revision: 1,
+        configuration: { revision: 1, enabled: [extension.id] },
+        diagnostics: [],
+        extensions: [{ ...extension, enabled: true }],
+      })
+      .mockResolvedValueOnce({
+        revision: 2,
+        configuration: { revision: 2, enabled: [] },
+        diagnostics: [],
+        extensions: [{ ...extension, enabled: false }],
+      })
+      .mockResolvedValueOnce({
+        revision: 3,
+        configuration: { revision: 3, enabled: [extension.id] },
+        diagnostics: [],
+        extensions: [{ ...extension, enabled: true }],
+      });
+
+    const ownerWindow = {
+      navigator: { languages: ["en"] },
+      document: { visibilityState: "visible" },
+      setTimeout,
+      clearTimeout,
+    } as unknown as Window;
+
+    const desktopExtensionsClient = {
+      listHostExtensions,
+      subscribeHostExtensionsChanged: (cb: () => void) => {
+        listener = cb;
+        return unsubscribe;
+      },
+    };
+    const lifecycle = installRendererSettingsLifecycle(ownerWindow, {
+      getDesktopExtensionsClient: () => desktopExtensionsClient,
+    });
+
+    const shellCall = vi.mocked(installRendererSettingsShell).mock.calls.at(-1);
+    const shellOptions = shellCall?.[3];
+    const pluginPages = shellOptions?.pluginPages;
+    if (!shellOptions?.onOpenChange || !pluginPages) {
+      throw new Error("Expected shell onOpenChange and pluginPages options");
+    }
+
+    shellOptions.onOpenChange(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listHostExtensions).toHaveBeenCalledTimes(1);
+    expect(pluginPages.hasPageForExtension("ext-a")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(listHostExtensions).toHaveBeenCalledTimes(1);
+
+    // Local mutations trigger immediate sync.
+    listener?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listHostExtensions).toHaveBeenCalledTimes(2);
+    expect(pluginPages.hasPageForExtension("ext-a")).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listHostExtensions).toHaveBeenCalledTimes(3);
+    expect(pluginPages.hasPageForExtension("ext-a")).toBe(true);
+
+    // Closing Settings cleans up the subscription and stops polling.
+    shellOptions.onOpenChange(false);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listHostExtensions).toHaveBeenCalledTimes(3);
+
+    lifecycle.dispose();
+  });
 });

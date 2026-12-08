@@ -470,7 +470,7 @@ describe("rankHostExtensionCatalogEntries", () => {
       downloads7d: 200,
     });
 
-    for (const sortMode of ["recommended", "downloads", "newest", "updated"] as const) {
+    for (const sortMode of ["recommended", "downloads", "likes", "newest", "updated"] as const) {
       const onWeb = rankHostExtensionCatalogEntries([desktopOnlyHuge, webApp], {
         host: "web",
         sortMode,
@@ -487,22 +487,25 @@ describe("rankHostExtensionCatalogEntries", () => {
     }
   });
 
-  it("sorts explicitly by downloads, newest, and updated timestamps", () => {
+  it("sorts explicitly by downloads, likes, newest, and updated timestamps", () => {
     const a = makeEntry({
       id: "ext-a",
       downloads: 100,
+      likes: 12,
       publishedAt: "2026-11-10T00:00:00.000Z",
       updatedAt: "2026-12-04T09:00:00.000Z",
     });
     const b = makeEntry({
       id: "ext-b",
       downloads: 500,
+      likes: 12,
       publishedAt: "2026-11-01T00:00:00.000Z",
       updatedAt: "2026-11-05T00:00:00.000Z",
     });
     const c = makeEntry({
       id: "ext-c",
       downloads: 25,
+      likes: 40,
       publishedAt: "2026-12-03T00:00:00.000Z",
       updatedAt: "2026-12-03T00:00:00.000Z",
     });
@@ -512,6 +515,11 @@ describe("rankHostExtensionCatalogEntries", () => {
         (e) => e.id,
       ),
     ).toEqual(["ext-b", "ext-a", "ext-c"]);
+    expect(
+      rankHostExtensionCatalogEntries([a, b, c], { host: "web", sortMode: "likes" }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["ext-c", "ext-b", "ext-a"]);
     expect(
       rankHostExtensionCatalogEntries([a, b, c], { host: "web", sortMode: "newest" }).map(
         (e) => e.id,

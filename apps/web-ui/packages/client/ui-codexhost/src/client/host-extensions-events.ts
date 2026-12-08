@@ -5,24 +5,28 @@
  * across visible same-origin tabs via Web Locks + BroadcastChannel so concurrent tabs do not
  * exhaust the browser's HTTP/1.1 per-origin connection pool.
  */
-import { clientChannelEventSchema, type ClientChannelCursor } from "@codexhost/shared-contracts";
+import {
+  AGENT_ROLES_CAPABILITY,
+  GROUP_ROOMS_CAPABILITY,
+  THREAD_SECTION_CAPABILITY,
+  clientChannelEventSchema,
+  type ClientChannelCursor,
+} from "@codexhost/shared-contracts";
 
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
-  readonly onExtensionsChanged: (revision: number) => void;
+  readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
+  readonly onHarnessInspectionChanged?: ((harnessId: string) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
 }
 
-interface EventListener {
-  readonly onExtensionsChanged: (revision: number) => void;
-  readonly onThreadTreeChanged?: (() => void) | undefined;
-  readonly onReconnect?: (() => void) | undefined;
-}
+type EventListener = Omit<SubscribeHostExtensionEventsOptions, "document">;
 
 type BroadcastPayload =
   | { readonly type: "extensions-changed"; readonly revision: number }
   | { readonly type: "thread-tree-changed" }
+  | { readonly type: "harness-inspection-changed"; readonly harnessId: string }
   | { readonly type: "reconnect" };
 
 const THREAD_TREE_EVENT_PATTERN =
@@ -72,7 +76,7 @@ function createSharedEventStream(
     if (disposed) return;
     for (const listener of [...listeners]) {
       try {
-        listener.onExtensionsChanged(revision);
+        listener.onExtensionsChanged?.(revision);
       } catch {
         // Isolate subscriber errors.
       }
@@ -122,6 +126,27 @@ function createSharedEventStream(
     }
   };
 
+  const emitHarnessInspectionChanged = (harnessId: string, propagate: boolean): void => {
+    if (disposed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener.onHarnessInspectionChanged?.(harnessId);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+    if (propagate && channel) {
+      try {
+        channel.postMessage({
+          type: "harness-inspection-changed",
+          harnessId,
+        } satisfies BroadcastPayload);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+  };
+
   const clearReconnect = (): void => {
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
@@ -151,10 +176,16 @@ function createSharedEventStream(
     const controller = new AbortController();
     streamAbort = controller;
 
-    const query =
-      cursor !== undefined
-        ? `?epoch=${encodeURIComponent(cursor.epoch)}&after=${encodeURIComponent(String(cursor.sequence))}`
-        : "";
+    const params = new URLSearchParams({
+      [THREAD_SECTION_CAPABILITY]: "1",
+      [GROUP_ROOMS_CAPABILITY]: "1",
+      [AGENT_ROLES_CAPABILITY]: "1",
+    });
+    if (cursor !== undefined) {
+      params.set("epoch", cursor.epoch);
+      params.set("after", String(cursor.sequence));
+    }
+    const query = `?${params.toString()}`;
 
     try {
       const response = await fetch(`api/ch/v1/events${query}`, {
@@ -196,6 +227,8 @@ function createSharedEventStream(
                 cursor = event.cursor;
                 if (event.type === "extensions-changed") {
                   emitExtensionsChanged(event.revision, true);
+                } else if (event.type === "harness-inspection-changed") {
+                  emitHarnessInspectionChanged(event.harnessId, true);
                 } else if (
                   event.type === "changed" &&
                   THREAD_TREE_EVENT_PATTERN.test(event.method)
@@ -275,6 +308,11 @@ function createSharedEventStream(
       emitExtensionsChanged(payload.revision, false);
     } else if (payload.type === "thread-tree-changed") {
       emitThreadTreeChanged(false);
+    } else if (
+      payload.type === "harness-inspection-changed" &&
+      typeof payload.harnessId === "string"
+    ) {
+      emitHarnessInspectionChanged(payload.harnessId, false);
     } else if (payload.type === "reconnect") {
       emitReconnect(false);
     }
@@ -321,8 +359,8 @@ function createSharedEventStream(
 export function subscribeHostExtensionEvents(
   options: SubscribeHostExtensionEventsOptions,
 ): () => void {
-  const { onExtensionsChanged, onThreadTreeChanged, onReconnect } = options;
-  const doc: StreamDocument | undefined = options.document;
+  const { document, ...listener } = options;
+  const doc: StreamDocument | undefined = document;
   let shared = doc ? doc[STREAM_KEY] : fallbackStream;
   if (!shared) {
     shared = createSharedEventStream(doc, () => {
@@ -332,5 +370,5 @@ export function subscribeHostExtensionEvents(
     if (doc) doc[STREAM_KEY] = shared;
     else fallbackStream = shared;
   }
-  return shared.subscribe({ onExtensionsChanged, onThreadTreeChanged, onReconnect });
+  return shared.subscribe(listener);
 }

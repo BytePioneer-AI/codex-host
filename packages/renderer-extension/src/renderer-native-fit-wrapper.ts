@@ -21,9 +21,22 @@ import {
  *     </span>
  *   </span>
  *
+ * On newer Desktop builds, the leading Permissions fit-wrapper (and optional
+ * siblings such as mode pills) is further wrapped in a non-shrinking fit-group
+ * container:
+ *   <div (min-width: min-content; flex-grow: 2)>       <- group
+ *     <div (display: flex; min-width: min-content)>
+ *       <span ... />                                   <- wrapper
+ *       [optional Desktop siblings, e.g. Plan pill]
+ *     </div>
+ *   </div>
+ *
  * Injecting codexhost controls into `overlay` confines them to the width
- * budgeted for a single native button, and hiding only the inner `<button>`
- * leaves `wrapper` + `sizer` claiming flex space as a blank spacer.
+ * budgeted for a single native button, injecting them inside `group` traps
+ * them in a `min-width: min-content` block that cannot flex-shrink (causing
+ * composer overflow and a horizontal scrollbar), and hiding only the inner
+ * `<button>` leaves `wrapper` + `sizer` claiming flex space as a blank spacer.
+ * `group` itself is never hidden or mutated so Desktop's own siblings stay intact.
  *
  * Overrides use codexhost-owned data attributes styled by
  * `ensureRendererTriggerChipStyle` (already mounted alongside composer chips)
@@ -43,6 +56,42 @@ export interface NativeFitControlWrapper {
   slot: HTMLElement;
   overlay: HTMLElement;
   sizer: HTMLElement;
+  /** Optional outer `min-width: min-content` fit-group container around `wrapper`. */
+  group: HTMLElement | null;
+  /** Whether `group` carries positive `flex-grow` (acts as a spacer before trailing actions). */
+  groupGrows: boolean;
+}
+
+interface FitWrapperGroupSnapshot {
+  parent: HTMLElement | null;
+  grandparent: HTMLElement | null;
+  grandparentHasSingleChild: boolean;
+  parentClass: string | null;
+  parentStyle: string | null;
+  grandparentClass: string | null;
+  grandparentStyle: string | null;
+}
+
+const fitWrapperGroupSnapshots = new WeakMap<NativeFitControlWrapper, FitWrapperGroupSnapshot>();
+
+function readElementAttribute(element: Element | null | undefined, name: string): string | null {
+  return element && typeof element.getAttribute === "function" ? element.getAttribute(name) : null;
+}
+
+function captureGroupSnapshot(wrapper: HTMLElement): FitWrapperGroupSnapshot {
+  const parent = wrapper.parentElement;
+  const grandparent = parent?.parentElement ?? null;
+  const grandparentHasSingleChild =
+    grandparent !== null && grandparent.children.length === 1 && grandparent.children[0] === parent;
+  return {
+    parent,
+    grandparent,
+    grandparentHasSingleChild,
+    parentClass: grandparentHasSingleChild ? readElementAttribute(parent, "class") : null,
+    parentStyle: grandparentHasSingleChild ? readElementAttribute(parent, "style") : null,
+    grandparentClass: grandparentHasSingleChild ? readElementAttribute(grandparent, "class") : null,
+    grandparentStyle: grandparentHasSingleChild ? readElementAttribute(grandparent, "style") : null,
+  };
 }
 
 export type NativeFitWrapperMode = "visible" | "hidden" | "spacer" | "collapsed-for-leading";
@@ -59,15 +108,59 @@ function readComputedStyle(element: Element): CSSStyleDeclaration | null {
 
 function effectiveStyleValue(
   element: Element,
-  property: "position" | "visibility" | "display",
+  property: "position" | "visibility" | "display" | "minWidth" | "flexGrow",
 ): string {
   const computed = readComputedStyle(element)?.[property];
   if (computed) return computed;
   return (element as HTMLElement).style?.[property] ?? "";
 }
 
+function isDisplayContentsElement(element: Element): boolean {
+  return effectiveStyleValue(element, "display") === "contents";
+}
+
 function isSpan(element: Element | null | undefined): element is HTMLElement {
   return element !== null && element !== undefined && element.localName === "span";
+}
+
+function isDiv(element: Element | null | undefined): element is HTMLElement {
+  return element !== null && element !== undefined && element.localName === "div";
+}
+
+function findNativeFitControlGroup(
+  wrapper: HTMLElement,
+  composer: Element,
+): { group: HTMLElement; groupGrows: boolean } | null {
+  const groupInner = wrapper.parentElement;
+  const groupOuter = groupInner?.parentElement;
+  if (
+    !isDiv(groupInner) ||
+    !isDiv(groupOuter) ||
+    groupInner === composer ||
+    groupOuter === composer ||
+    !groupOuter.parentElement
+  ) {
+    return null;
+  }
+  if (typeof composer.contains === "function" && !composer.contains(groupOuter)) {
+    return null;
+  }
+  if (groupOuter.children.length !== 1 || groupOuter.children[0] !== groupInner) {
+    return null;
+  }
+  const innerDisplay = effectiveStyleValue(groupInner, "display");
+  if (
+    (innerDisplay !== "flex" && innerDisplay !== "inline-flex") ||
+    effectiveStyleValue(groupInner, "minWidth") !== "min-content" ||
+    effectiveStyleValue(groupOuter, "minWidth") !== "min-content"
+  ) {
+    return null;
+  }
+  const flexGrow = Number.parseFloat(effectiveStyleValue(groupOuter, "flexGrow"));
+  return {
+    group: groupOuter,
+    groupGrows: Number.isFinite(flexGrow) && flexGrow > 0,
+  };
 }
 
 function matchStructuralFitShell(
@@ -96,7 +189,7 @@ function matchStructuralFitShell(
   ) {
     return null;
   }
-  return { wrapper, slot, overlay, sizer: sibling };
+  return { wrapper, slot, overlay, sizer: sibling, group: null, groupGrows: false };
 }
 
 export function findNativeFitControlWrapper(
@@ -123,7 +216,14 @@ export function findNativeFitControlWrapper(
         effectiveStyleValue(structural.wrapper, "position") === "relative" &&
         effectiveStyleValue(structural.sizer, "visibility") === "hidden"
       ) {
-        return structural;
+        const matchedGroup = findNativeFitControlGroup(structural.wrapper, composer);
+        const result: NativeFitControlWrapper = {
+          ...structural,
+          group: matchedGroup?.group ?? null,
+          groupGrows: matchedGroup?.groupGrows ?? false,
+        };
+        fitWrapperGroupSnapshots.set(result, captureGroupSnapshot(structural.wrapper));
+        return result;
       }
     } else {
       intermediateNonSpans.push(candidate);
@@ -153,6 +253,44 @@ export function isNativeFitWrapperCurrent(
   }
   if (typeof composer.contains === "function" && !composer.contains(state.wrapper)) {
     return false;
+  }
+  const currentParent = state.wrapper.parentElement;
+  if (!currentParent) return false;
+  const currentGrandparent = currentParent.parentElement;
+  const snapshot = fitWrapperGroupSnapshots.get(state);
+  if (snapshot) {
+    if (currentParent !== snapshot.parent || currentGrandparent !== snapshot.grandparent) {
+      return false;
+    }
+    const currentSingleChild =
+      currentGrandparent !== null &&
+      currentGrandparent.children.length === 1 &&
+      currentGrandparent.children[0] === currentParent;
+    if (currentSingleChild !== snapshot.grandparentHasSingleChild) {
+      return false;
+    }
+    if (
+      currentSingleChild &&
+      (readElementAttribute(currentParent, "class") !== snapshot.parentClass ||
+        readElementAttribute(currentParent, "style") !== snapshot.parentStyle ||
+        readElementAttribute(currentGrandparent, "class") !== snapshot.grandparentClass ||
+        readElementAttribute(currentGrandparent, "style") !== snapshot.grandparentStyle)
+    ) {
+      return false;
+    }
+  }
+  if (state.group) {
+    if (
+      state.group === composer ||
+      !state.group.isConnected ||
+      !state.group.parentElement ||
+      (typeof composer.contains === "function" && !composer.contains(state.group)) ||
+      state.group.children.length !== 1 ||
+      state.group.children[0] !== currentParent ||
+      currentGrandparent !== state.group
+    ) {
+      return false;
+    }
   }
   return (
     state.overlay.parentElement === state.slot &&
@@ -199,4 +337,158 @@ export function setNativeFitWrapperMode(
   }
   setAttributeIfChanged(state.wrapper, FIT_WRAPPER_MODE_ATTRIBUTE, "collapsed");
   setAttributeIfChanged(state.sizer, FIT_WRAPPER_SIZER_ATTRIBUTE, "hidden");
+}
+
+interface CachedTrailingPathNode {
+  element: HTMLElement;
+  parent: HTMLElement | null;
+  classAttr: string | null;
+  styleAttr: string | null;
+}
+
+interface CachedTrailingBoundary {
+  reference: HTMLElement;
+  referenceChain: readonly { element: HTMLElement; parent: HTMLElement | null }[];
+  trailingAnchor: HTMLElement;
+  lca: HTMLElement;
+  boundary: HTMLElement;
+  path: readonly CachedTrailingPathNode[];
+}
+
+const trailingBoundaryCache = new WeakMap<object, CachedTrailingBoundary>();
+
+function collectChainToAncestor(
+  start: HTMLElement,
+  ancestor: HTMLElement,
+): { element: HTMLElement; parent: HTMLElement | null }[] {
+  const chain: { element: HTMLElement; parent: HTMLElement | null }[] = [];
+  for (let node: HTMLElement | null = start; node && node !== ancestor; node = node.parentElement) {
+    chain.push({ element: node, parent: node.parentElement });
+  }
+  return chain;
+}
+
+function isCachedTrailingBoundaryCurrent(
+  cached: CachedTrailingBoundary,
+  reference: HTMLElement,
+  trailingAnchor: HTMLElement,
+  composer: Element,
+): boolean {
+  if (
+    cached.reference !== reference ||
+    cached.trailingAnchor !== trailingAnchor ||
+    !cached.lca.isConnected ||
+    !cached.boundary.isConnected
+  ) {
+    return false;
+  }
+  if (typeof composer.contains === "function" && !composer.contains(cached.lca)) return false;
+  for (const link of cached.referenceChain) {
+    if (!link.element.isConnected || link.element.parentElement !== link.parent) return false;
+  }
+  for (const node of cached.path) {
+    if (
+      !node.element.isConnected ||
+      node.element.parentElement !== node.parent ||
+      readElementAttribute(node.element, "class") !== node.classAttr ||
+      readElementAttribute(node.element, "style") !== node.styleAttr
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function clearOuterTrailingBoundaryCache(cacheKey: object): void {
+  trailingBoundaryCache.delete(cacheKey);
+}
+
+/**
+ * Resolves the outer trailing boundary (typically `FooterControls` or
+ * `FooterActions`) directly before which shrinkable trailing controls
+ * (`modelPicker`, `usage`, `harnessCommands`) should be inserted on Desktop's
+ * fit-control footer so they sit in the shrinkable outer flex row rather than
+ * inside `shrink-0` `FooterActions`.
+ */
+export function findOuterTrailingBoundaryForFitFooter(
+  cacheKey: object,
+  composer: Element,
+  trailingAnchor: HTMLElement,
+  options: {
+    modelWrapper?: HTMLElement | null | undefined;
+    permissionFit?: NativeFitControlWrapper | null | undefined;
+    permissionAnchor?: HTMLElement | null | undefined;
+  },
+): HTMLElement | null {
+  if (!trailingAnchor.parentElement) {
+    trailingBoundaryCache.delete(cacheKey);
+    return null;
+  }
+  const { modelWrapper, permissionFit, permissionAnchor } = options;
+  const permissionGroup =
+    permissionFit?.group && permissionFit.groupGrows ? permissionFit.group : null;
+  const reference = modelWrapper ?? permissionGroup;
+  if (!reference || reference.contains?.(trailingAnchor)) {
+    trailingBoundaryCache.delete(cacheKey);
+    return null;
+  }
+  if (!modelWrapper) {
+    const cached = trailingBoundaryCache.get(cacheKey);
+    if (cached && isCachedTrailingBoundaryCurrent(cached, reference, trailingAnchor, composer)) {
+      return cached.boundary === permissionAnchor ? null : cached.boundary;
+    }
+  } else {
+    trailingBoundaryCache.delete(cacheKey);
+  }
+  const ancestors = new Set<HTMLElement>();
+  for (
+    let node: HTMLElement | null = reference.parentElement;
+    node && node !== composer;
+    node = node.parentElement
+  ) {
+    ancestors.add(node);
+  }
+  const trailingPath: HTMLElement[] = [];
+  for (
+    let child: HTMLElement | null = trailingAnchor;
+    child && child !== composer;
+    child = child.parentElement
+  ) {
+    trailingPath.push(child);
+    const parent = child.parentElement;
+    if (parent && ancestors.has(parent)) {
+      if (modelWrapper) {
+        return child === permissionAnchor ? null : child;
+      }
+      // Without a Model fit-wrapper, `reference` is the growing leading fit-group
+      // whose LCA with `trailingAnchor` is the outer flex row. Unwrap any
+      // `display: contents` wrappers (`trailingControls`, `FooterControls`) so
+      // shrinkable trailing chips land directly before `FooterActions` instead
+      // of jumping ahead of a sibling native Model button.
+      let boundary: HTMLElement = trailingAnchor;
+      for (let index = trailingPath.length - 1; index > 0; index -= 1) {
+        const candidate = trailingPath[index];
+        if (candidate && !isDisplayContentsElement(candidate)) {
+          boundary = candidate;
+          break;
+        }
+      }
+      trailingBoundaryCache.set(cacheKey, {
+        reference,
+        referenceChain: collectChainToAncestor(reference, parent),
+        trailingAnchor,
+        lca: parent,
+        boundary,
+        path: trailingPath.map((element) => ({
+          element,
+          parent: element.parentElement,
+          classAttr: readElementAttribute(element, "class"),
+          styleAttr: readElementAttribute(element, "style"),
+        })),
+      });
+      return boundary === permissionAnchor ? null : boundary;
+    }
+  }
+  trailingBoundaryCache.delete(cacheKey);
+  return null;
 }

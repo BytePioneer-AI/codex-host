@@ -2,6 +2,7 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  formatGroupMemberMentionLink,
   parseGroupContextMessage,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
@@ -43,6 +44,7 @@ it("packs only unread public messages from other Threads and includes rules and 
     "Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget).",
   );
   expect(context).toContain("use a non-blocking/daemon schedule and finish this turn");
+  expect(context).toContain("background wake replies automatically post back to this group");
   expect(context).toContain(`"$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..."`);
   expect(context).toContain("<roster>\n");
   expect(context).toContain('<member name="pi"/>');
@@ -623,4 +625,204 @@ it("explains in context guidance when the current group leader is muted without 
   expect(midRoom).toContain(
     "<leader_mode>Leader mode: Architect is the group leader (muted). Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.</leader_mode>",
   );
+});
+
+it("preserves trailing @mention handoff instructions when truncating oversized messages and clarifies wake-time <activity> guidance", () => {
+  const reviewer = groupMember("reviewer", { displayName: "Reviewer", lastRosterVersion: 0 });
+  const coder = groupMember("coder", { displayName: "Coder" });
+  const room = groupRoom([coder, reviewer]);
+  const handoffMention = formatGroupMemberMentionLink("Reviewer", reviewer.memberId);
+  const longAnalysis = "详细代码分析与改动说明。".repeat(300); // > 9 KiB UTF-8
+  const tailInstruction = `最后请 ${handoffMention} 重点复核并发锁与重试边界，通过后推进合并。`;
+  const messages = [
+    groupMessage(room.roomId, 12, `${longAnalysis}\n${tailInstruction}`, {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    }),
+  ];
+
+  const packed = packGroupContextWithImages(room, reviewer, messages);
+  expect(packed.context).toContain("Write plain @Name (no backticks)");
+  expect(packed.context).toContain(
+    "<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it).",
+  );
+  const msgMatch = packed.context.match(/<msg seq="12"[\s\S]*?<\/msg>\n/u);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(msgMatch![0]).toContain(handoffMention);
+  expect(msgMatch![0]).toContain("重点复核并发锁与重试边界");
+  expect(msgMatch![0]).toContain(
+    `… [truncated; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 12 --to 12 --format text]</msg>`,
+  );
+  expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Also verify mid-tail mention followed by a long appendix still preserves the mention targeted at self.
+  const midMentionMsg = groupMessage(
+    room.roomId,
+    13,
+    `${longAnalysis}\n请 ${handoffMention} 接手修复重试定时器。\n${"附注日志行\n".repeat(120)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const syncedReviewer = { ...reviewer, lastRosterVersion: room.rosterVersion };
+  const midPacked = packGroupContextWithImages(room, syncedReviewer, [midMentionMsg]);
+  const midMatch = midPacked.context.match(/<msg seq="13"[\s\S]*?<\/msg>\n/u);
+  expect(midMatch).not.toBeNull();
+  expect(Buffer.byteLength(midMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(midMatch![0]).toContain(handoffMention);
+  expect(midMatch![0]).toContain("接手修复重试定时器");
+
+  // Never evict an already-visible self mention from the head just to excerpt another teammate's later mention.
+  const other = groupMember("qa", { displayName: "QA" });
+  const threeRoom = groupRoom([coder, reviewer, other]);
+  const otherMention = formatGroupMemberMentionLink("QA", other.memberId);
+  const headPadding = "A".repeat(3_400);
+  const tailPadding = "B".repeat(2_500);
+  const preserveSelfMsg = groupMessage(
+    threeRoom.roomId,
+    14,
+    `${headPadding}\n请 ${handoffMention} 确认当前 PR。\n${tailPadding}\n顺便 ${otherMention} 稍后补充回归。\n${"C".repeat(1_200)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId, other.memberId],
+    },
+  );
+  const preserveSelfPacked = packGroupContextWithImages(
+    threeRoom,
+    { ...reviewer, lastRosterVersion: threeRoom.rosterVersion },
+    [preserveSelfMsg],
+  );
+  const preserveSelfMatch = preserveSelfPacked.context.match(/<msg seq="14"[\s\S]*?<\/msg>\n/u);
+  expect(preserveSelfMatch).not.toBeNull();
+  expect(Buffer.byteLength(preserveSelfMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(preserveSelfMatch![0]).toContain(handoffMention);
+  expect(preserveSelfMatch![0]).toContain("确认当前 PR");
+
+  // When an omitted mention line starts with escape-heavy characters (e.g. 200 '&' -> 1000 escaped bytes),
+  // start the excerpt at the mention itself instead of exhausting the tail budget on the prefix.
+  const ampPrefixMsg = groupMessage(
+    room.roomId,
+    15,
+    `${longAnalysis}\n${"&".repeat(200)} ${handoffMention} 处理高转义行交接。\n${"附录\n".repeat(300)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const ampPacked = packGroupContextWithImages(room, syncedReviewer, [ampPrefixMsg]);
+  const ampMatch = ampPacked.context.match(/<msg seq="15"[\s\S]*?<\/msg>\n/u);
+  expect(ampMatch).not.toBeNull();
+  expect(Buffer.byteLength(ampMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(ampMatch![0]).toContain(handoffMention);
+  expect(ampMatch![0]).toContain("处理高转义行交接");
+
+  // Code-block example mentions must not count as omitted live mentions and displace a visible real handoff.
+  const codeExampleMsg = groupMessage(
+    room.roomId,
+    16,
+    `${"D".repeat(3_400)}\n真实交接：请 ${handoffMention} 审阅实现。\n${"E".repeat(1_500)}\n\`\`\`md\n示例：${handoffMention}\n\`\`\`\n${"F".repeat(600)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const codeExamplePacked = packGroupContextWithImages(room, syncedReviewer, [codeExampleMsg]);
+  const codeExampleMatch = codeExamplePacked.context.match(/<msg seq="16"[\s\S]*?<\/msg>\n/u);
+  expect(codeExampleMatch).not.toBeNull();
+  expect(codeExampleMatch![0]).toContain("真实交接");
+  expect(codeExampleMatch![0]).toContain(handoffMention);
+
+  // Drop a long non-escaped line prefix when keeping it would crowd out the post-mention handoff instruction.
+  const longPrefixLineMsg = groupMessage(
+    room.roomId,
+    17,
+    `${longAnalysis}\n${"P".repeat(704)} ${handoffMention} 修复定时器\n${"附录\n".repeat(300)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [reviewer.memberId],
+    },
+  );
+  const longPrefixPacked = packGroupContextWithImages(room, syncedReviewer, [longPrefixLineMsg]);
+  const longPrefixMatch = longPrefixPacked.context.match(/<msg seq="17"[\s\S]*?<\/msg>\n/u);
+  expect(longPrefixMatch).not.toBeNull();
+  expect(Buffer.byteLength(longPrefixMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+  expect(longPrefixMatch![0]).toContain(handoffMention);
+  expect(longPrefixMatch![0]).toContain("修复定时器");
+
+  // Under a tight overall fallback budget (~512-516 B where default floor((B - 5) / 2) = 253 B < 256 B link),
+  // reallocating the excerpt budget keeps the complete escape-heavy tail link instead of breaking it.
+  const ampReviewer = groupMember("amprev", {
+    displayName: "&".repeat(40),
+    lastRosterVersion: 1,
+    lastMemoryVersion: 1,
+  });
+  const tightRoom = groupRoom([coder, ampReviewer], { memoryVersion: 2 });
+  const heavyLink = formatGroupMemberMentionLink(ampReviewer.displayName, ampReviewer.memberId);
+  const tightMsg = groupMessage(
+    tightRoom.roomId,
+    18,
+    `${"X".repeat(120)} ${heavyLink} head-handoff ${"Y".repeat(600)}\n${heavyLink} tail-handoff\n${"Z".repeat(600)}`,
+    {
+      senderType: "agent",
+      senderMemberId: coder.memberId,
+      senderHandle: coder.handle,
+      senderName: coder.displayName,
+      senderThreadId: coder.threadId,
+      mentionedMemberIds: [ampReviewer.memberId],
+    },
+  );
+  // Size the memory payload so the single-message fallback text budget lands strictly in [512, 516] bytes
+  // (where floor((budget - 5) / 2) < 256 bytes, exercising the expanded excerpt budget path).
+  const tightPacked = packGroupContextWithImages(tightRoom, ampReviewer, [tightMsg], {
+    memory: { version: 2, content: "M".repeat(15_217) },
+    includeMemory: true,
+  });
+  expect(Buffer.byteLength(tightPacked.context, "utf8")).toBeLessThanOrEqual(
+    GROUP_CONTEXT_MAX_BYTES,
+  );
+  const escapedHeavyLink = heavyLink.replaceAll("&", "&amp;");
+  const tightMsgMatch = tightPacked.context.match(/<msg seq="18"[^>]*>([\s\S]*?)<\/msg>\n/u);
+  expect(tightMsgMatch).not.toBeNull();
+  const tightBody = tightMsgMatch![1]!.split("\n… [truncated;")[0]!;
+  // Body budget is 513 B (< 517 B so default floor((B - 5) / 2) = 254 B < 256 B link),
+  // and head stops cleanly before an "&amp;" entity boundary (~509 B emitted).
+  expect(Buffer.byteLength(tightBody, "utf8")).toBeGreaterThanOrEqual(505);
+  expect(Buffer.byteLength(tightBody, "utf8")).toBeLessThan(517);
+  expect(tightPacked.context).toContain(`\n…\n${escapedHeavyLink}`);
 });

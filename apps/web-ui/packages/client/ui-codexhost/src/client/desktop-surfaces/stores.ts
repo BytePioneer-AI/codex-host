@@ -72,7 +72,17 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
   const byId: Record<string, SessionSummary> = {};
   const statusMap = new Map<
     SessionId,
-    { running: boolean; completed: boolean; pendingInteraction?: undefined }
+    {
+      running: boolean;
+      completed: boolean;
+      pendingInteraction?:
+        | {
+            readonly key: string;
+            readonly kind: "approval" | "plan-review" | "question";
+            readonly sessionId: SessionId;
+          }
+        | undefined;
+    }
   >();
   for (const thread of threads) {
     const id = thread.id as SessionId;
@@ -85,10 +95,25 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
       running: thread.running,
       blank: false,
       retainedBy: {},
-      projectionValues: {},
+      projectionValues: {
+        threadTreeParent: thread.parentThreadId ?? null,
+        ...(thread.failed ? { threadFailed: true } : {}),
+      },
     } as unknown as SessionSummary;
-    if (thread.running) {
-      statusMap.set(id, { running: true, completed: false });
+    if (thread.running || thread.pendingInteractionKind !== undefined) {
+      statusMap.set(id, {
+        running: thread.running,
+        completed: false,
+        ...(thread.pendingInteractionKind !== undefined
+          ? {
+              pendingInteraction: {
+                key: `desktop:${id}:${thread.pendingInteractionKind}`,
+                kind: thread.pendingInteractionKind,
+                sessionId: id,
+              },
+            }
+          : {}),
+      });
     }
   }
   const list = {
@@ -265,6 +290,9 @@ export function createDesktopStores(
       groupStore.setShowInSidebar(visible, { fromSync: true });
     }) ?? (() => {});
 
+  let disposed = false;
+  let rolesRefreshSeq = 0;
+
   const applyRoles = (roles: readonly AgentRole[]): readonly AgentRole[] => {
     publishRoleAvatars(roles);
     rolesStore.set({ roles, status: "ready", error: null });
@@ -272,13 +300,27 @@ export function createDesktopStores(
   };
 
   const refreshRoles = async (): Promise<readonly AgentRole[]> => {
-    rolesStore.set({ ...rolesStore.getSnapshot(), status: "loading", error: null });
+    const requestSeq = ++rolesRefreshSeq;
+    const current = rolesStore.getSnapshot();
+    if (current.status !== "ready" || current.error !== null) {
+      rolesStore.set({
+        ...current,
+        status: current.status === "ready" ? "ready" : "loading",
+        error: null,
+      });
+    }
     try {
       const result = await adapter.rpc<RolesListResult>(ROLES_LIST_METHOD, {
         locale: adapter.locale,
       });
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        return rolesStore.getSnapshot().roles;
+      }
       return applyRoles(result.roles);
     } catch (error: unknown) {
+      if (disposed || requestSeq !== rolesRefreshSeq) {
+        throw error;
+      }
       rolesStore.set({
         roles: rolesStore.getSnapshot().roles,
         status: "error",
@@ -319,7 +361,6 @@ export function createDesktopStores(
   const ACTIVE_POLL_INTERVAL_MS = 5_000;
   const SIDEBAR_IDLE_POLL_INTERVAL_MS = 15_000;
 
-  let disposed = false;
   let interactiveSurfaceCount = 0;
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
@@ -334,6 +375,7 @@ export function createDesktopStores(
         const { list, status } = buildSessionSnapshots(threads);
         sessionsList.set(list);
         sessionStatus.set(status);
+        groupStore.reconcileSessionList(list);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
       } catch {
         // Keep prior snapshot when thread/list is momentarily busy.
@@ -506,6 +548,10 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
   });
+  const unsubscribeRoles =
+    adapter.subscribeRolesChanged?.(() => {
+      if (!disposed) void refreshRoles().catch(() => undefined);
+    }) ?? (() => {});
   const unsubscribeLocale = adapter.subscribeLocale(() => {
     if (!disposed) void refreshRoles().catch(() => undefined);
   });
@@ -553,6 +599,7 @@ export function createDesktopStores(
       unsubShowGroups();
       unsubModalWatch();
       unsubscribeGroups();
+      unsubscribeRoles();
       unsubscribeLocale();
       unsubscribeHarnessCatalog?.();
       unsubscribeHarnessCatalog = null;

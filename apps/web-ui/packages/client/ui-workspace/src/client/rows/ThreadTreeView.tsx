@@ -12,18 +12,32 @@ import {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { deriveThreadForest, type SessionNode } from "../tree.ts";
-import { visibleThreadRows } from "../thread-tree.ts";
+import {
+  THREAD_CHILDREN_INITIAL_LIMIT,
+  THREAD_CHILDREN_PAGE_SIZE,
+  threadChildrenWindow,
+  visibleThreadRowKeys,
+  visibleThreadRows,
+} from "../thread-tree.ts";
 import { hasExplicitTreeStyle, type ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
 import { collectHiddenGroupMemberIds } from "./sidebar-window.ts";
 
 const EMPTY_EXPANSION: Readonly<Record<string, boolean>> = {};
 const EMPTY_FOREST: readonly SessionNode[] = [];
 const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
+const DEFAULT_ROW_KEY_OF = (id: string): string => `session:${id}`;
+
 const ThreadTreeContext = createContext<{
   t: WorkspaceBrowserProps["t"];
   forest: readonly SessionNode[];
   expansion: Readonly<Record<string, boolean>>;
   rows: (roots: readonly SessionNode[]) => SessionNode[];
+  rowKeys: (roots: readonly SessionNode[], keyOf?: (id: string) => string) => string[];
+  childWindow: (
+    parentId: string,
+    children: readonly SessionNode[],
+  ) => { rows: readonly SessionNode[]; hiddenCount: number };
+  showMoreChildren: (parentId: string) => void;
   toggle: (id: string, expanded: boolean, occurrence?: string) => void;
   markCompletionsRead: (sessionIds: Iterable<SessionId>) => void;
   collapseStyle: ThreadTreeCollapseStyle;
@@ -41,6 +55,10 @@ const ThreadTreeContext = createContext<{
   forest: EMPTY_FOREST,
   expansion: EMPTY_EXPANSION,
   rows: (roots) => visibleThreadRows(roots, EMPTY_EXPANSION),
+  rowKeys: (roots, keyOf = DEFAULT_ROW_KEY_OF) =>
+    visibleThreadRowKeys(roots, EMPTY_EXPANSION, keyOf),
+  childWindow: (_parentId, children) => threadChildrenWindow(children),
+  showMoreChildren: () => {},
   toggle: () => {},
   markCompletionsRead: () => {},
   collapseStyle: "summary",
@@ -81,6 +99,8 @@ export function ThreadTreeViewProvider({
   // Only direct fold controls supply an occurrence; reveals and restored folds never do.
   const [promptOccurrence, setPromptOccurrence] = useState<string>();
   const dismissStylePrompt = useCallback(() => setPromptOccurrence(undefined), []);
+  const [childLimits, setChildLimits] = useState<Readonly<Record<string, number>>>({});
+  const [revealedId, setRevealedId] = useState<SessionId | undefined>(undefined);
   const list = useSessions((state) => state);
   const pinnedSessionIds = useWorkspaces((state) => state.pinnedSessionIds);
   const archivedSessionIds = useWorkspaces((state) => state.archivedSessionIds);
@@ -122,11 +142,14 @@ export function ThreadTreeViewProvider({
     ],
   );
   const targets = useMemo(() => {
-    const result = new Map<SessionId, { root: SessionNode; ancestors: string[] }>();
+    const result = new Map<
+      SessionId,
+      { root: SessionNode; node: SessionNode; ancestors: string[] }
+    >();
     for (const root of forest) {
       const stack: { node: SessionNode; ancestors: string[] }[] = [{ node: root, ancestors: [] }];
       for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-        result.set(entry.node.id, { root, ancestors: entry.ancestors });
+        result.set(entry.node.id, { root, node: entry.node, ancestors: entry.ancestors });
         for (const child of entry.node.tree?.children ?? [])
           stack.push({ node: child, ancestors: [...entry.ancestors, entry.node.id] });
       }
@@ -140,6 +163,7 @@ export function ThreadTreeViewProvider({
   const selectSidebarRow = useCallback(
     (id: SessionId) => {
       sidebarSelection.current = id;
+      setRevealedId(undefined);
       actions.setThreadsExpanded(targets.get(id)?.ancestors ?? [], true);
     },
     [actions, targets],
@@ -147,6 +171,7 @@ export function ThreadTreeViewProvider({
   const reveal = useCallback(
     (id: SessionId) => {
       sidebarSelection.current = undefined;
+      setRevealedId(id);
       const target = targets.get(id);
       if (target === undefined) return;
       actions.setThreadsExpanded(target.ancestors, true);
@@ -160,6 +185,7 @@ export function ThreadTreeViewProvider({
       navigationSeen.current = "";
       return;
     }
+    if (revealedId !== undefined && current === revealedId) setRevealedId(undefined);
     const target = targets.get(current);
     if (target === undefined) return;
     // Only a change of the open Thread counts as navigation; tree or group
@@ -167,14 +193,54 @@ export function ThreadTreeViewProvider({
     if (navigationSeen.current === current) return;
     navigationSeen.current = current;
     if (!isSidebarSelection(current)) reveal(current);
-  }, [current, isSidebarSelection, reveal, targets]);
+  }, [current, isSidebarSelection, reveal, revealedId, targets]);
+  const showMoreChildren = useCallback((parentId: string) => {
+    setChildLimits((prev) => ({
+      ...prev,
+      [parentId]: (prev[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT) + THREAD_CHILDREN_PAGE_SIZE,
+    }));
+  }, []);
+  const resetChildLimitsFor = useCallback(
+    (id: string) => {
+      const descendants = targets.get(id as SessionId)?.node.tree?.descendantIds ?? [];
+      setChildLimits((prev) => {
+        const toDelete = [id, ...descendants].filter((key) => key in prev);
+        if (toDelete.length === 0) return prev;
+        const next = { ...prev };
+        for (const key of toDelete) delete next[key];
+        return next;
+      });
+    },
+    [targets],
+  );
+  const windowOptions = useMemo(
+    () => ({
+      childLimits,
+      defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT,
+      currentId: current,
+      revealId: revealedId,
+    }),
+    [childLimits, current, revealedId],
+  );
   const value = useMemo(
     () => ({
       t: browser.t,
       forest,
       expansion,
-      rows: (roots: readonly SessionNode[]) => visibleThreadRows(roots, expansion),
+      rows: (roots: readonly SessionNode[]) => visibleThreadRows(roots, expansion, windowOptions),
+      rowKeys: (
+        roots: readonly SessionNode[],
+        keyOf: (id: string) => string = DEFAULT_ROW_KEY_OF,
+      ) => visibleThreadRowKeys(roots, expansion, keyOf, windowOptions),
+      childWindow: (parentId: string, children: readonly SessionNode[]) =>
+        threadChildrenWindow(
+          children,
+          childLimits[parentId] ?? THREAD_CHILDREN_INITIAL_LIMIT,
+          windowOptions,
+        ),
+      showMoreChildren,
       toggle: (id: string, expanded: boolean, occurrence?: string) => {
+        if (!expanded) resetChildLimitsFor(id);
         actions.setThreadsExpanded([id], expanded);
         if (expanded && occurrence !== undefined && !explicitlyChosen)
           setPromptOccurrence(occurrence);
@@ -199,6 +265,10 @@ export function ThreadTreeViewProvider({
       actions,
       forest,
       expansion,
+      childLimits,
+      windowOptions,
+      showMoreChildren,
+      resetChildLimitsFor,
       targets,
       reveal,
       selectSidebarRow,

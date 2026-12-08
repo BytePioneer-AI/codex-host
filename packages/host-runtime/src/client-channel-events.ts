@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ClientChannelCursor, ClientChannelEvent } from "@codexhost/shared-contracts";
 
+export type TurnNotificationClassification =
+  | { readonly kind: "none" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "resolved"; readonly roomId: string; readonly silent: boolean };
+
 /** Bounded, process-local invalidation journal. No transcript or independent
  * Session ownership is stored here. Slow listeners detach instead of blocking GUI. */
 export class ClientChannelEvents {
@@ -8,18 +13,48 @@ export class ClientChannelEvents {
   private sequence = 0;
   private history: Array<Exclude<ClientChannelEvent, { type: "hello" }>> = [];
   private listeners = new Set<(event: ClientChannelEvent) => void>();
+  private turnNotificationClassifier:
+    ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined;
   constructor(private readonly capacity = 512) {}
   get cursor(): ClientChannelCursor {
     return { epoch: this.epoch, sequence: this.sequence };
   }
-  changed(threadId: string, method: string): void {
+  setTurnNotificationClassifier(
+    classifier: ((threadId: string, turnId: string) => TurnNotificationClassification) | undefined,
+  ): void {
+    this.turnNotificationClassifier = classifier;
+  }
+  changed(threadId: string, method: string, turnId?: string): void {
+    const classification =
+      method === "turn/completed" && turnId !== undefined && turnId.length > 0
+        ? this.turnNotificationClassifier?.(threadId, turnId)
+        : undefined;
     const event: Extract<ClientChannelEvent, { type: "changed" }> = {
       type: "changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       threadId,
       method,
+      ...(classification?.kind === "pending" ? { groupNotificationPending: true } : {}),
+      ...(classification?.kind === "resolved" ? { groupNotificationSuppressed: true } : {}),
     };
     this.publish(event);
+  }
+  groupTurnNotification(input: {
+    threadId: string;
+    turnId: string;
+    roomId?: string;
+    silent: boolean;
+    failed?: boolean;
+  }): void {
+    this.publish({
+      type: "group-turn-notification",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
+      threadId: input.threadId,
+      turnId: input.turnId,
+      ...(input.roomId !== undefined ? { roomId: input.roomId } : {}),
+      silent: input.silent,
+      ...(input.failed !== undefined ? { failed: input.failed } : {}),
+    });
   }
   projectsChanged(): void {
     this.publish({
@@ -32,6 +67,12 @@ export class ClientChannelEvents {
       type: "groups-changed",
       cursor: { epoch: this.epoch, sequence: ++this.sequence },
       ...(roomId ? { roomId } : {}),
+    });
+  }
+  rolesChanged(): void {
+    this.publish({
+      type: "roles-changed",
+      cursor: { epoch: this.epoch, sequence: ++this.sequence },
     });
   }
   sectionsChanged(): void {

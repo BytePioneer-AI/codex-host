@@ -186,7 +186,7 @@
   width: 28px;
   height: 28px;
   padding: 6px;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  color: var(--dsw-alias-label-secondary);
   line-height: 1;
   background: transparent;
   border: none;

@@ -2,6 +2,7 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  maskGroupMentionCode,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -39,19 +40,6 @@ const suffix = "</messages>\n</codexhost_group>";
 
 function omission(room: GroupRoom, seq: number | string): string {
   return `<![CDATA[Earlier messages (seq 1..${seq}) omitted; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} --from 1 --to ${seq} --format text to inspect.]]>\n`;
-}
-
-function truncateEscaped(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  let budget = maxBytes;
-  let excerpt = "";
-  for (const point of text) {
-    const escaped = escape(point);
-    budget -= bytes(escaped);
-    if (budget < 0) break;
-    excerpt += escaped;
-  }
-  return excerpt;
 }
 
 const LEADER_MODE_OFF_SENTENCE =
@@ -106,15 +94,14 @@ function rulesBlock(
 ): string {
   const leaderRule = leaderRuleSentence(room, self);
   return (
-    `Public group chat: reply directly to the group. Write @Name ONLY when you need that teammate to act next. ` +
-    `Do NOT put @ before names when quoting, thanking, reporting status, or naming later teammates—use plain names without @. ` +
-    `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps (such as fix then review), only @mention the person who should act now. ` +
-    `Avoid @mentioning teammates marked working, blocked, or queued in <activity>; refer to them without @ instead. ` +
+    `Public group chat: reply directly to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
+    `Eligible teammates you @mention in one message can run in parallel (subject to busy queueing, blocked state, and the relay budget). For ordered steps, only @mention who acts now. ` +
+    `<activity> is a wake-time snapshot: avoid @mentioning blocked teammates, but still @mention working/queued ones for concrete handoffs (Host queues it). ` +
     `${leaderRule ? `${escape(leaderRule)} ` : ""}` +
     `If no new action or substantive reply is needed from you, output only ${GROUP_NO_REPLY_MARKER} to stay silent. ` +
     `Keep group replies concise: put long reports or large diffs in workspace files or shared room memory and post only a short summary with paths. ` +
     `Shared room memory: run "$CODEXHOST_CLI_PATH" group memory read|update ${room.roomId} to sync durable decisions, goals, or handoff state across all harnesses (keep concise). ` +
-    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; when a background wake has news, post via "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "...".\n`
+    `For recurring checks or background monitoring, use a non-blocking/daemon schedule and finish this turn so new group messages stay unblocked; background wake replies automatically post back to this group (output only ${GROUP_NO_REPLY_MARKER} to stay silent, or use "$CODEXHOST_CLI_PATH" group post ${room.roomId} --message "..." for mid-turn updates or targeting a specific room).\n`
   );
 }
 
@@ -290,10 +277,210 @@ function resolveTruncatedMessageEnvelope(
   return budget >= 0 ? { open, close, budget } : null;
 }
 
+const MIN_HEAD_TAIL_TEXT_BUDGET_BYTES = 512;
+const MAX_TRUNCATED_TAIL_BYTES = 768;
+const MIN_HEAD_BUDGET_WITH_EXCERPT_BYTES = 64;
+const MIDDLE_OMISSION_MARKER = "\n…\n";
+const MENTION_LINK_PATTERN = /\[@[^\]\n]+\]\(group-member:\/\/([A-Za-z0-9._:%-]+)\)/gu;
+
+function truncateEscapedWithLength(
+  text: string,
+  maxBytes: number,
+): { readonly escaped: string; readonly consumedChars: number } {
+  if (maxBytes <= 0) return { escaped: "", consumedChars: 0 };
+  let budget = maxBytes;
+  let excerpt = "";
+  let consumedChars = 0;
+  for (const point of text) {
+    const escaped = escape(point);
+    budget -= bytes(escaped);
+    if (budget < 0) break;
+    excerpt += escaped;
+    consumedChars += point.length;
+  }
+  return { escaped: excerpt, consumedChars };
+}
+
+interface MentionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly target: string;
+}
+
+function collectMentionSpans(text: string): MentionSpan[] {
+  const spans: MentionSpan[] = [];
+  // Mask fenced, indented, and inline code while preserving exact character offsets so code
+  // examples never masquerade as live handoff mentions.
+  for (const match of maskGroupMentionCode(text).matchAll(MENTION_LINK_PATTERN)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    spans.push({ start, end, target: match[1] ?? "" });
+  }
+  return spans;
+}
+
+function findMentionLinkEndCovering(
+  spans: readonly MentionSpan[],
+  index: number,
+): number | undefined {
+  for (const span of spans) {
+    if (span.start < index && index < span.end) return span.end;
+    if (span.start >= index) break;
+  }
+  return undefined;
+}
+
+function sliceTailWithinBudget(
+  text: string,
+  tailBudget: number,
+  mentionSpans: readonly MentionSpan[],
+): { readonly startOffset: number; readonly rawTail: string } | null {
+  const points = Array.from(text);
+  let remainingTail = tailBudget;
+  let tailStartPoint = points.length;
+  for (let i = points.length - 1; i >= 0; i--) {
+    const escapedPointBytes = bytes(escape(points[i]!));
+    if (escapedPointBytes > remainingTail) break;
+    remainingTail -= escapedPointBytes;
+    tailStartPoint = i;
+  }
+  if (tailStartPoint <= 0 || tailStartPoint >= points.length) return null;
+
+  let cutOffset = points.slice(0, tailStartPoint).join("").length;
+  const splitLinkEnd = findMentionLinkEndCovering(mentionSpans, cutOffset);
+  if (splitLinkEnd !== undefined && splitLinkEnd < text.length) {
+    cutOffset = splitLinkEnd;
+  }
+
+  let rawTail = text.slice(cutOffset);
+  const firstNewline = rawTail.indexOf("\n");
+  if (firstNewline >= 0 && firstNewline <= Math.floor(rawTail.length / 3)) {
+    const afterNewline = rawTail.slice(firstNewline + 1);
+    if (afterNewline.trim().length > 0) {
+      cutOffset += firstNewline + 1;
+      rawTail = afterNewline;
+    }
+  }
+
+  const trimmedTail = rawTail.replace(/^\s+/u, "");
+  if (!trimmedTail) return null;
+  const startOffset = cutOffset + (rawTail.length - trimmedTail.length);
+  return { startOffset, rawTail: trimmedTail };
+}
+
+function truncateTextPreservingMention(
+  text: string,
+  maxBytes: number,
+  truncation: string,
+  selfMemberId?: string,
+): string {
+  const plainHead = truncateEscapedWithLength(text, maxBytes);
+  if (maxBytes < MIN_HEAD_TAIL_TEXT_BUDGET_BYTES) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const mentionSpans = collectMentionSpans(text);
+  let latestOmittedSelf: MentionSpan | undefined;
+  let latestOmittedAny: MentionSpan | undefined;
+  let latestVisibleSelf: MentionSpan | undefined;
+  for (const span of mentionSpans) {
+    if (span.end > plainHead.consumedChars) {
+      latestOmittedAny = span;
+      if (selfMemberId && span.target === selfMemberId) {
+        latestOmittedSelf = span;
+      }
+    } else if (selfMemberId && span.target === selfMemberId) {
+      latestVisibleSelf = span;
+    }
+  }
+  const omittedMention = latestOmittedSelf ?? latestOmittedAny;
+  if (omittedMention === undefined) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+
+  const middleBytes = bytes(MIDDLE_OMISSION_MARKER);
+  const maxExcerptBudget = maxBytes - middleBytes - MIN_HEAD_BUDGET_WITH_EXCERPT_BYTES;
+  if (maxExcerptBudget <= 0) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const mentionLinkBytes = bytes(escape(text.slice(omittedMention.start, omittedMention.end)));
+  if (mentionLinkBytes > maxExcerptBudget) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const defaultTailBudget = Math.min(
+    MAX_TRUNCATED_TAIL_BYTES,
+    Math.floor((maxBytes - middleBytes) / 2),
+  );
+  const tailBudget = Math.min(
+    maxExcerptBudget,
+    Math.max(defaultTailBudget, Math.min(MAX_TRUNCATED_TAIL_BYTES, mentionLinkBytes)),
+  );
+  if (tailBudget < mentionLinkBytes) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+
+  let excerptStart = 0;
+  let excerptEnd = 0;
+  let escapedExcerpt = "";
+  const naturalTail = sliceTailWithinBudget(text, tailBudget, mentionSpans);
+  if (naturalTail && naturalTail.startOffset <= omittedMention.start) {
+    excerptStart = naturalTail.startOffset;
+    excerptEnd = text.length;
+    escapedExcerpt = escape(naturalTail.rawTail);
+  } else {
+    const lineStart = text.lastIndexOf("\n", omittedMention.start);
+    const nextNewline = text.indexOf("\n", omittedMention.end);
+    const lineEnd = nextNewline >= 0 ? nextNewline : text.length;
+    let preferredStart = omittedMention.start;
+    if (lineStart >= 0) {
+      const rawPrefix = text.slice(lineStart + 1, omittedMention.start);
+      const trimmedPrefix = rawPrefix.replace(/^\s+/u, "");
+      const leadingWs = rawPrefix.length - trimmedPrefix.length;
+      const prefixStart = lineStart + 1 + leadingWs;
+      const wholeLineBytes = bytes(escape(text.slice(prefixStart, lineEnd)));
+      const mentionToLineEndBytes = bytes(escape(text.slice(omittedMention.start, lineEnd)));
+      const prefixBytes = bytes(escape(trimmedPrefix));
+      const keepPrefix =
+        wholeLineBytes <= tailBudget ||
+        (mentionToLineEndBytes > tailBudget &&
+          prefixBytes <= Math.floor(tailBudget / 4) &&
+          prefixBytes + mentionLinkBytes + 128 <= tailBudget);
+      if (keepPrefix) {
+        preferredStart = prefixStart;
+      }
+    }
+    const candidate = text.slice(preferredStart);
+    const fitted = truncateEscapedWithLength(candidate, tailBudget);
+    excerptStart = preferredStart;
+    excerptEnd = preferredStart + fitted.consumedChars;
+    escapedExcerpt = fitted.escaped;
+  }
+
+  // Only replace the plain head if the selected mention link fits completely inside the excerpt.
+  if (!escapedExcerpt || excerptStart <= 0 || excerptEnd < omittedMention.end) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const headBudget = maxBytes - middleBytes - bytes(escapedExcerpt);
+  if (headBudget <= 0) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  const head = truncateEscapedWithLength(text.slice(0, excerptStart), headBudget);
+  // Never drop an already-visible mention of the waking member just to pull in someone else's mention.
+  if (
+    latestOmittedSelf === undefined &&
+    latestVisibleSelf !== undefined &&
+    latestVisibleSelf.end > head.consumedChars &&
+    !(latestVisibleSelf.start >= excerptStart && latestVisibleSelf.end <= excerptEnd)
+  ) {
+    return `${plainHead.escaped}${truncation}`;
+  }
+  return `${head.escaped}${MIDDLE_OMISSION_MARKER}${escapedExcerpt}${truncation}`;
+}
+
 function serializeTruncatedMessageForBudget(
   msg: GroupMessage,
   maxBytes: number,
   truncation: string,
+  selfMemberId?: string,
 ): string | null {
   const envelope = resolveTruncatedMessageEnvelope(msg, maxBytes, bytes(truncation));
   if (envelope === null) return null;
@@ -314,18 +501,31 @@ function serializeTruncatedMessageForBudget(
       if (hasText) {
         const attachmentTail = `\n${keptAttachments.join("\n")}`;
         const textBudget = envelope.budget - bytes(attachmentTail);
-        return `${envelope.open}${truncateEscaped(msg.content, textBudget)}${truncation}${attachmentTail}${envelope.close}`;
+        const body = truncateTextPreservingMention(
+          msg.content,
+          textBudget,
+          truncation,
+          selfMemberId,
+        );
+        return `${envelope.open}${body}${attachmentTail}${envelope.close}`;
       }
       return `${envelope.open}${keptAttachments.join("\n")}${truncation}${envelope.close}`;
     }
   }
-  return `${envelope.open}${truncateEscaped(formatMessageBody(msg), envelope.budget)}${truncation}${envelope.close}`;
+  const body = truncateTextPreservingMention(
+    formatMessageBody(msg),
+    envelope.budget,
+    truncation,
+    selfMemberId,
+  );
+  return `${envelope.open}${body}${envelope.close}`;
 }
 
 function serializeMessageWithinBudget(
   room: GroupRoom,
   msg: GroupMessage,
   maxBytes: number,
+  selfMemberId?: string,
 ): { readonly serialized: string; readonly truncated: boolean } | null {
   const body = formatMessageBody(msg);
   const [open, close] = messageParts(msg);
@@ -335,15 +535,30 @@ function serializeMessageWithinBudget(
   }
   const hasAttachments = (msg.attachments?.length ?? 0) > 0;
   const preferredTruncation = perMessageTruncationSuffix(room, msg.seq, hasAttachments);
-  const withPreferred = serializeTruncatedMessageForBudget(msg, maxBytes, preferredTruncation);
+  const withPreferred = serializeTruncatedMessageForBudget(
+    msg,
+    maxBytes,
+    preferredTruncation,
+    selfMemberId,
+  );
   if (withPreferred !== null) {
     return { serialized: withPreferred, truncated: true };
   }
-  const withCompactNewline = serializeTruncatedMessageForBudget(msg, maxBytes, "\n… [truncated]");
+  const withCompactNewline = serializeTruncatedMessageForBudget(
+    msg,
+    maxBytes,
+    "\n… [truncated]",
+    selfMemberId,
+  );
   if (withCompactNewline !== null) {
     return { serialized: withCompactNewline, truncated: true };
   }
-  const withCompact = serializeTruncatedMessageForBudget(msg, maxBytes, "… [truncated]");
+  const withCompact = serializeTruncatedMessageForBudget(
+    msg,
+    maxBytes,
+    "… [truncated]",
+    selfMemberId,
+  );
   if (withCompact !== null) {
     return { serialized: withCompact, truncated: true };
   }
@@ -353,8 +568,14 @@ function serializeMessageWithinBudget(
 function serializeUnreadMessage(
   room: GroupRoom,
   msg: GroupMessage,
+  selfMemberId?: string,
 ): { readonly serialized: string; readonly truncated: boolean } {
-  const fitted = serializeMessageWithinBudget(room, msg, GROUP_SINGLE_MESSAGE_MAX_BYTES);
+  const fitted = serializeMessageWithinBudget(
+    room,
+    msg,
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+    selfMemberId,
+  );
   if (fitted !== null) return fitted;
   const [fallbackOpen, fallbackClose] = messageParts(msg, "…");
   return {
@@ -443,7 +664,7 @@ export function packGroupContextWithImages(
   let omittedThrough = 0;
   for (let index = unread.length - 1; index >= 0; index--) {
     const msg = unread[index]!;
-    const { serialized } = serializeUnreadMessage(room, msg);
+    const { serialized } = serializeUnreadMessage(room, msg, member.memberId);
     const needed =
       bytes(serialized) + (index > 0 ? bytes(omission(room, unread[index - 1]!.seq)) : 0);
     if (needed <= remaining) {
@@ -455,7 +676,12 @@ export function packGroupContextWithImages(
     omittedThrough = msg.seq;
     if (!packed.length) {
       const fallbackBudget = remaining - bytes(omission(room, msg.seq));
-      const fallbackFitted = serializeMessageWithinBudget(room, msg, fallbackBudget);
+      const fallbackFitted = serializeMessageWithinBudget(
+        room,
+        msg,
+        fallbackBudget,
+        member.memberId,
+      );
       if (fallbackFitted !== null) {
         packed.push(fallbackFitted.serialized);
         packedMessages.push(msg);

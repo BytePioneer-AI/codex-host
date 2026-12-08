@@ -21,6 +21,14 @@
   box-sizing: border-box;
   min-height: 76px;
   padding: 10px 28px 0 20px;
+  /* Window chrome (title crumbs, view tabs, actions) is not selectable text. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.header :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .header:where(:not(:has(.tabs))) {
@@ -216,7 +224,7 @@ button.crumb:hover {
   padding: 0;
   border-radius: 50%;
   corner-shape: round;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  color: var(--dsw-alias-label-secondary);
   transition:
     background-color 140ms ease,
     color 140ms ease;
@@ -937,6 +945,18 @@ button.crumb:hover {
 .embeddedBody[data-content-phase="active"] .viewArea {
   flex: 1 0 auto;
   min-height: auto;
+}
+
+/* Apple WebKit retains an orphaned scrolled-contents WKCompositingLayer and
+   CAIOSurface whenever an overflow scroller paints directly onto that layer
+   across content resizes or switches. Promoting the content container via
+   `will-change: opacity` keeps scrolled-contents non-drawing while preserving
+   `position: sticky` and viewport `position: fixed` semantics. */
+@supports (font: -apple-system-body) {
+  .root[data-phase="active"] .viewArea,
+  .embeddedBody[data-content-phase="active"] .viewArea {
+    will-change: opacity;
+  }
 }
 
 .root[data-phase="active"] .composerSeat,

@@ -60,7 +60,9 @@ import { observeRendererCompactComposer } from "./renderer-trigger-chip-style.js
 import { isNativeModelLoadingButton } from "./renderer-native-model-loading.js";
 import { isNativeModelRetryButton } from "./renderer-native-model-retry.js";
 import {
+  clearOuterTrailingBoundaryCache,
   findNativeFitControlWrapper,
+  findOuterTrailingBoundaryForFitFooter,
   isNativeFitWrapperCurrent,
   restoreNativeFitWrapper,
   setNativeFitWrapperMode,
@@ -527,42 +529,34 @@ function isContextInsideModelFitWrapper(control: ComposerAgentControl): boolean 
   return Boolean(modelWrapper && context && modelWrapper.contains?.(context));
 }
 
-function outerTrailingBoundaryForModelFitWrapper(
+function hasFitFooter(control: ComposerAgentControl): boolean {
+  return Boolean(
+    control.nativeModelControl?.fitWrapper ||
+    control.nativePermissionModeControl?.fitWrapper?.group,
+  );
+}
+
+function outerTrailingBoundaryForFitFooter(
   control: ComposerAgentControl,
   trailingAnchor: HTMLElement,
 ): HTMLElement | null {
-  const modelWrapper = control.nativeModelControl?.fitWrapper?.wrapper;
-  if (!modelWrapper || !trailingAnchor.parentElement) return null;
-  const ancestors = new Set<HTMLElement>();
-  for (
-    let node: HTMLElement | null = modelWrapper.parentElement;
-    node && node !== control.composer;
-    node = node.parentElement
-  ) {
-    ancestors.add(node);
-  }
-  for (
-    let child: HTMLElement | null = trailingAnchor;
-    child && child !== control.composer;
-    child = child.parentElement
-  ) {
-    const parent = child.parentElement;
-    if (parent && ancestors.has(parent)) {
-      return child;
-    }
-  }
-  return null;
+  return findOuterTrailingBoundaryForFitFooter(control, control.composer, trailingAnchor, {
+    modelWrapper: control.nativeModelControl?.fitWrapper?.wrapper,
+    permissionFit: control.nativePermissionModeControl?.fitWrapper,
+    permissionAnchor: permissionPlacementAnchor(control.nativePermissionModeControl),
+  });
 }
 
 function usagePlacementAnchor(control: ComposerAgentControl): HTMLElement | null {
   const modelRoot = control.modelPicker?.root;
   // On Desktop's fit-control footer, the native radial Context indicator lives
   // inside the Model fit-wrapper's 16px leading slot, and `modelPicker.root`
-  // is placed in the outer shrinkable row directly before `FooterActions`.
+  // is placed in the outer shrinkable row directly before `FooterActions` (or
+  // kept inside `FooterActions` when the leading fit-group does not grow).
   // Anchoring Usage (and Harness Commands) to `modelPicker.root` keeps all
-  // shrinkable trailing chips together in that outer row — both before and
-  // after Context mounts, and in native Codex mode as well.
-  if (control.nativeModelControl?.fitWrapper && modelRoot?.parentElement) {
+  // shrinkable trailing chips together — both before and after Context mounts,
+  // in native Codex mode, and when the native Model control has no fit-wrapper.
+  if (hasFitFooter(control) && modelRoot?.parentElement) {
     return modelRoot;
   }
   const context = control.nativeContextUsageControl?.element;
@@ -577,16 +571,20 @@ function usagePlacementAnchor(control: ComposerAgentControl): HTMLElement | null
   return modelRoot?.parentElement ? modelRoot : null;
 }
 
+function verifiedPermissionModePickerRoot(control: ComposerAgentControl): HTMLElement | null {
+  // An unverified picker can be mounted at the Composer's end, outside the toolbar.
+  if (!control.nativePermissionModeControlVerified) return null;
+  const root = control.permissionModePicker?.root;
+  return root?.parentElement ? root : null;
+}
+
 /**
  * Credits stays attached to the renderer-owned permission-mode slot. It is
  * independent from the native context indicator because Credits describes
  * account limits, not the current thread's context window.
  */
 export function creditsPlacementAnchor(control: ComposerAgentControl): HTMLElement | null {
-  // An unverified picker can be mounted at the Composer's end, outside the toolbar.
-  if (!control.nativePermissionModeControlVerified) return null;
-  const root = control.permissionModePicker?.root;
-  return root?.parentElement ? root : null;
+  return verifiedPermissionModePickerRoot(control);
 }
 
 /**
@@ -644,7 +642,7 @@ function refreshTrailingClusterPlacement(control: ComposerAgentControl): void {
   const parent = anchor.parentElement;
   if (!parent || typeof parent.insertBefore !== "function") return;
   if (!parent.isConnected || !control.composer.contains(parent)) return;
-  const outerBoundary = outerTrailingBoundaryForModelFitWrapper(control, anchor);
+  const outerBoundary = outerTrailingBoundaryForFitFooter(control, anchor);
   const outerParent =
     outerBoundary && outerBoundary !== anchor ? outerBoundary.parentElement : null;
   if (
@@ -712,7 +710,7 @@ function permissionPlacementAnchor(
   state: NativeControlState | null | undefined,
 ): HTMLElement | null {
   if (!state) return null;
-  return state.fitWrapper?.wrapper ?? state.element;
+  return state.fitWrapper?.group ?? state.fitWrapper?.wrapper ?? state.element;
 }
 
 function refreshNativePermissionModeControl(control: ComposerAgentControl): void {
@@ -730,13 +728,23 @@ function refreshNativePermissionModeControl(control: ComposerAgentControl): void
   syncRendererPermissionModeTriggerClass(control.permissionModePicker);
   const anchor = permissionPlacementAnchor(control.nativePermissionModeControl);
   const parent = anchor?.parentElement;
+  // `composerIndicators` sits immediately between `permissionModePicker` and
+  // `anchor` so a growing `group` spacer never pushes countdown indicators
+  // across the row; keep that slot stable to avoid idle DOM mutations.
+  const indicatorsRoot = control.composerIndicators?.root;
+  const expectedNextSibling =
+    indicatorsRoot &&
+    indicatorsRoot.parentElement === parent &&
+    indicatorsRoot.nextElementSibling === anchor
+      ? indicatorsRoot
+      : anchor;
   if (
     parent &&
     anchor &&
     (control.permissionModePicker.root.parentElement !== parent ||
-      control.permissionModePicker.root.nextElementSibling !== anchor)
+      control.permissionModePicker.root.nextElementSibling !== expectedNextSibling)
   ) {
-    parent.insertBefore(control.permissionModePicker.root, anchor);
+    parent.insertBefore(control.permissionModePicker.root, expectedNextSibling);
   }
 }
 
@@ -780,11 +788,7 @@ export function reconcileComposerNativeControls(
   refreshTrailingClusterPlacement(control);
   refreshUsagePlacement(control);
   refreshCreditsPlacement(control);
-  control.composerIndicators?.place(
-    control.nativePermissionModeControlVerified
-      ? permissionPlacementAnchor(control.nativePermissionModeControl)
-      : null,
-  );
+  control.composerIndicators?.place(verifiedPermissionModePickerRoot(control));
   setNativeControlHidden(
     control.nativeModelControl,
     hideModel,
@@ -1049,6 +1053,7 @@ export function renderComposerAgentControl(
 }
 
 export function disposeComposerAgentControl(control: ComposerAgentControl): void {
+  clearOuterTrailingBoundaryCache(control);
   control.stopCompactLayout?.();
   if (control.sendDisabledBeforeSwitch !== null) {
     control.sendButton.disabled = nativeSendDisabled(

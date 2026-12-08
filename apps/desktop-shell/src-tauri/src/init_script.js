@@ -189,13 +189,15 @@ function __codexhostDesktopShellInit(config) {
         : "unsupported";
 
     const dispatchNotificationClick = (payload) => {
-      const normalized =
-        payload &&
-        typeof payload === "object" &&
-        typeof payload.sessionId === "string" &&
-        payload.sessionId.length > 0
-          ? { sessionId: payload.sessionId }
-          : {};
+      const normalized = {};
+      if (payload && typeof payload === "object") {
+        if (typeof payload.sessionId === "string" && payload.sessionId.length > 0) {
+          normalized.sessionId = payload.sessionId;
+        }
+        if (typeof payload.roomId === "string" && payload.roomId.length > 0) {
+          normalized.roomId = payload.roomId;
+        }
+      }
       try {
         window.dispatchEvent(
           new CustomEvent("codexhost://notification-click", { detail: normalized }),
@@ -233,6 +235,7 @@ function __codexhostDesktopShellInit(config) {
               body: String(payload?.body ?? ""),
               tag: typeof payload?.tag === "string" ? payload.tag : null,
               sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
+              roomId: typeof payload?.roomId === "string" ? payload.roomId : null,
               kind: typeof payload?.kind === "string" ? payload.kind : null,
             },
           }),
@@ -799,6 +802,22 @@ function __codexhostDesktopShellInit(config) {
       })
       .catch(() => {});
   };
+
+  // The webview's default menu is a browser's (Back, Reload, Inspect), which
+  // has no place in an app window. Menus the page builds itself have already
+  // called preventDefault by the time this bubbles up; of the rest, keep only
+  // the text-editing menu over fields and the Copy / Look Up menu over a
+  // selection.
+  window.addEventListener("contextmenu", (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) {
+      return;
+    }
+    const selection = window.getSelection?.();
+    if (selection && !selection.isCollapsed && selection.toString().trim() !== "") return;
+    event.preventDefault();
+  });
 
   if (isWindows || isMacos) {
     document.addEventListener("mousedown", (event) => {

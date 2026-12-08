@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <strings.h>
 
-typedef void (*CHNotificationClickCallback)(const char *session_id);
+typedef void (*CHNotificationClickCallback)(const char *session_id, const char *room_id);
 typedef void (*CHPermissionCallback)(void *ctx, int32_t permission);
 typedef void (*CHRequestPermissionCallback)(void *ctx, int32_t permission, const char *error);
 typedef void (*CHShowCallback)(void *ctx, const char *error);
@@ -45,14 +45,18 @@ static dispatch_queue_t callbackLockQueue(void) {
     return queue;
 }
 
-static void dispatchSessionClick(id rawSessionId) {
+static void dispatchNotificationClick(id rawSessionId, id rawRoomId) {
     NSString *sessionId = [rawSessionId isKindOfClass:[NSString class]] ? (NSString *)rawSessionId : nil;
+    NSString *roomId = [rawRoomId isKindOfClass:[NSString class]] ? (NSString *)rawRoomId : nil;
     __block CHNotificationClickCallback callback = NULL;
     dispatch_sync(callbackLockQueue(), ^{
         callback = gClickCallback;
     });
     if (callback != NULL) {
-        callback(sessionId.length > 0 ? sessionId.UTF8String : NULL);
+        callback(
+            sessionId.length > 0 ? sessionId.UTF8String : NULL,
+            roomId.length > 0 ? roomId.UTF8String : NULL
+        );
     }
 }
 
@@ -215,7 +219,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     (void)center;
     if (![response.actionIdentifier isEqualToString:UNNotificationDismissActionIdentifier]) {
         NSDictionary *userInfo = response.notification.request.content.userInfo;
-        dispatchSessionClick(userInfo[@"sessionId"]);
+        dispatchNotificationClick(userInfo[@"sessionId"], userInfo[@"roomId"]);
     }
     completionHandler();
 }
@@ -249,7 +253,7 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 - (void)userNotificationCenter:(NSUserNotificationCenter *)center
        didActivateNotification:(NSUserNotification *)notification {
     NSDictionary *userInfo = notification.userInfo;
-    dispatchSessionClick(userInfo[@"sessionId"]);
+    dispatchNotificationClick(userInfo[@"sessionId"], userInfo[@"roomId"]);
     [center removeDeliveredNotification:notification];
 }
 
@@ -263,12 +267,30 @@ static NSString *optionalUTF8String(const char *raw) {
     return [NSString stringWithUTF8String:raw];
 }
 
+static NSDictionary * _Nullable buildNotificationUserInfo(
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
+) {
+    if (sessionId.length == 0 && roomId.length == 0) {
+        return nil;
+    }
+    NSMutableDictionary *userInfo = [NSMutableDictionary dictionaryWithCapacity:2];
+    if (sessionId.length > 0) {
+        userInfo[@"sessionId"] = sessionId;
+    }
+    if (roomId.length > 0) {
+        userInfo[@"roomId"] = roomId;
+    }
+    return userInfo;
+}
+
 API_AVAILABLE(macos(10.14))
 UNNotificationRequest *codexhost_macos_notifications_build_un_request(
     NSString * _Nullable title,
     NSString * _Nullable body,
     NSString * _Nullable tag,
-    NSString * _Nullable sessionId
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
 ) {
     UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
     content.title = title.length > 0 ? title : @"CodexHost";
@@ -279,8 +301,9 @@ UNNotificationRequest *codexhost_macos_notifications_build_un_request(
     if (tag.length > 0) {
         content.threadIdentifier = tag;
     }
-    if (sessionId.length > 0) {
-        content.userInfo = @{ @"sessionId": sessionId };
+    NSDictionary *userInfo = buildNotificationUserInfo(sessionId, roomId);
+    if (userInfo != nil) {
+        content.userInfo = userInfo;
     }
     return [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
                                                 content:content
@@ -293,7 +316,8 @@ NSUserNotification *codexhost_macos_notifications_build_legacy_notification(
     NSString * _Nullable title,
     NSString * _Nullable body,
     NSString * _Nullable tag,
-    NSString * _Nullable sessionId
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
 ) {
     (void)tag;
     NSUserNotification *notification = [[NSUserNotification alloc] init];
@@ -303,8 +327,9 @@ NSUserNotification *codexhost_macos_notifications_build_legacy_notification(
     }
     notification.identifier = NSUUID.UUID.UUIDString;
     notification.soundName = NSUserNotificationDefaultSoundName;
-    if (sessionId.length > 0) {
-        notification.userInfo = @{ @"sessionId": sessionId };
+    NSDictionary *userInfo = buildNotificationUserInfo(sessionId, roomId);
+    if (userInfo != nil) {
+        notification.userInfo = userInfo;
     }
     return notification;
 }
@@ -313,7 +338,8 @@ static BOOL deliverViaLegacyCenter(
     NSString * _Nullable title,
     NSString * _Nullable body,
     NSString * _Nullable tag,
-    NSString * _Nullable sessionId
+    NSString * _Nullable sessionId,
+    NSString * _Nullable roomId
 ) {
     NSUserNotificationCenter *center = legacyCenterOrNil();
     if (center == nil) {
@@ -321,7 +347,7 @@ static BOOL deliverViaLegacyCenter(
     }
     @try {
         NSUserNotification *notification =
-            codexhost_macos_notifications_build_legacy_notification(title, body, tag, sessionId);
+            codexhost_macos_notifications_build_legacy_notification(title, body, tag, sessionId, roomId);
         [center deliverNotification:notification];
         return YES;
     } @catch (NSException *exception) {
@@ -462,6 +488,7 @@ void codexhost_macos_notifications_show(
     const char *body_utf8,
     const char *tag_utf8,
     const char *session_id_utf8,
+    const char *room_id_utf8,
     void *ctx,
     CHShowCallback callback
 ) {
@@ -471,6 +498,7 @@ void codexhost_macos_notifications_show(
         NSString *body = optionalUTF8String(body_utf8);
         NSString *tag = optionalUTF8String(tag_utf8);
         NSString *sessionId = optionalUTF8String(session_id_utf8);
+        NSString *roomId = optionalUTF8String(room_id_utf8);
 
         if (backend == CH_BACKEND_USER_NOTIFICATIONS) {
             if (@available(macOS 10.14, *)) {
@@ -478,7 +506,7 @@ void codexhost_macos_notifications_show(
                 if (center != nil) {
                     @try {
                         UNNotificationRequest *request =
-                            codexhost_macos_notifications_build_un_request(title, body, tag, sessionId);
+                            codexhost_macos_notifications_build_un_request(title, body, tag, sessionId, roomId);
                         [center addNotificationRequest:request withCompletionHandler:^(NSError * _Nullable error) {
                             @autoreleasepool {
                                 callback(ctx, error != nil ? error.localizedDescription.UTF8String : NULL);
@@ -492,7 +520,7 @@ void codexhost_macos_notifications_show(
             }
         }
 
-        if (deliverViaLegacyCenter(title, body, tag, sessionId)) {
+        if (deliverViaLegacyCenter(title, body, tag, sessionId, roomId)) {
             callback(ctx, NULL);
             return;
         }

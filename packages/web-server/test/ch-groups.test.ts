@@ -11,6 +11,7 @@ import {
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -18,6 +19,7 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -1372,4 +1374,201 @@ it("deduplicates write-RPC groups-changed emission when host realtime already pu
   assert.equal(emitted.length, 2);
 
   groups.close();
+});
+
+it("forwards member config inspect & update to remote peers with projected thread IDs and falls back on legacy hosts", async () => {
+  const HOST_ID = "peer-member-cfg";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999991";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const modernPeer = {
+    hostId: HOST_ID,
+    displayName: "modern",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        calls.push({ method, params });
+        if (method === GROUPS_INSPECT_MEMBER_CONFIG_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            members: [
+              {
+                memberId: MEMBER_ID,
+                threadId: "thread-1",
+                harnessId: "claude-code",
+                effectiveModel: { id: "claude-sonnet-4-5" },
+                effectivePermissionModeId: "default",
+                capabilities: {
+                  selectModel: true,
+                  selectThinkingOption: true,
+                  selectPermissionMode: true,
+                  permissionModeScope: "live",
+                },
+              },
+            ],
+          } as T;
+        }
+        if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD) {
+          return {
+            roomId: REMOTE_ROOM_ID,
+            memberId: MEMBER_ID,
+            threadId: "thread-1",
+            configuration: {
+              effectiveModel: { id: "claude-opus-4-6" },
+              effectivePermissionModeId: "acceptEdits",
+            },
+          } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => undefined },
+    {
+      peers: () => [modernPeer],
+      peer: (hostId) => (hostId === HOST_ID ? modernPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const inspected = await rpc.dispatch(GROUPS_INSPECT_MEMBER_CONFIG_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.equal(inspected.ok, true, inspected.ok ? undefined : inspected.error.message);
+  if (inspected.ok) {
+    assert.deepEqual(inspected.value, {
+      roomId: PROJECTED_ROOM_ID,
+      members: [
+        {
+          memberId: MEMBER_ID,
+          threadId: remoteSessionId(HOST_ID, "thread-1"),
+          harnessId: "claude-code",
+          effectiveModel: { id: "claude-sonnet-4-5" },
+          effectivePermissionModeId: "default",
+          capabilities: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: true,
+            permissionModeScope: "live",
+          },
+        },
+      ],
+    });
+  }
+
+  const updated = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      memberId: MEMBER_ID,
+      model: { id: "claude-opus-4-6" },
+      permissionModeId: "acceptEdits",
+    },
+  });
+  assert.equal(updated.ok, true, updated.ok ? undefined : updated.error.message);
+  if (updated.ok) {
+    assert.deepEqual(updated.value, {
+      roomId: PROJECTED_ROOM_ID,
+      memberId: MEMBER_ID,
+      threadId: remoteSessionId(HOST_ID, "thread-1"),
+      configuration: {
+        effectiveModel: { id: "claude-opus-4-6" },
+        effectivePermissionModeId: "acceptEdits",
+      },
+    });
+  }
+  groups.close();
+
+  // Legacy local host fallback when codexhost/groups/member/config/* is unavailable (-32601).
+  const legacyCalls: string[] = [];
+  const legacyRpc = new RpcRegistry();
+  const legacyGroups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyCalls.push(method);
+        if (
+          method === GROUPS_INSPECT_MEMBER_CONFIG_METHOD ||
+          method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD
+        ) {
+          throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+        }
+        if (method === GROUPS_GET_METHOD) {
+          return { room: ROOM, messages: [], hasMore: false } as T;
+        }
+        if (method === "codexhost/thread/inspect") {
+          return {
+            owner: "external",
+            harnessId: "claude-code",
+            transportModelId: "claude-code",
+            effectiveModel: { id: "claude-sonnet-4-5" },
+            effectivePermissionModeId: "default",
+            locked: true,
+          } as T;
+        }
+        if (method === "codexhost/harness/inspect") {
+          return {
+            status: "ready",
+            catalog: {
+              models: [{ ref: { id: "claude-sonnet-4-5" }, label: "Claude Sonnet 4.5" }],
+              defaultModel: { id: "claude-sonnet-4-5" },
+              thinkingOptions: [],
+            },
+            permissionModes: {
+              modes: [
+                { id: "default", label: "Default" },
+                { id: "acceptEdits", label: "Accept edits" },
+              ],
+              defaultModeId: "default",
+            },
+            capabilities: {
+              configuration: {
+                selectModel: true,
+                selectThinkingOption: false,
+                selectPermissionMode: true,
+                permissionModeScope: "live",
+              },
+              history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+            },
+          } as T;
+        }
+        if (method === "codexhost/thread/permission-mode/select") {
+          return { effectivePermissionModeId: params.permissionModeId } as T;
+        }
+        throw new Error(`unexpected legacy method ${method}`);
+      },
+    },
+    { emit: () => undefined },
+  );
+  legacyGroups.register(legacyRpc);
+
+  const legacyInspect = await legacyRpc.dispatch(GROUPS_INSPECT_MEMBER_CONFIG_METHOD, {
+    args: { roomId: ROOM_ID },
+  });
+  assert.equal(legacyInspect.ok, true, legacyInspect.ok ? undefined : legacyInspect.error.message);
+
+  const legacyUpdate = await legacyRpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+    args: { roomId: ROOM_ID, memberId: MEMBER_ID, permissionModeId: "acceptEdits" },
+  });
+  assert.equal(legacyUpdate.ok, true, legacyUpdate.ok ? undefined : legacyUpdate.error.message);
+  if (legacyUpdate.ok) {
+    assert.deepEqual(legacyUpdate.value, {
+      roomId: ROOM_ID,
+      memberId: MEMBER_ID,
+      threadId: "thread-1",
+      configuration: { effectivePermissionModeId: "acceptEdits" },
+    });
+  }
+  assert.ok(legacyCalls.includes("codexhost/thread/inspect"));
+  assert.ok(legacyCalls.includes("codexhost/harness/inspect"));
+  assert.ok(legacyCalls.includes("codexhost/thread/permission-mode/select"));
+  legacyGroups.close();
 });

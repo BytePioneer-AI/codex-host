@@ -350,19 +350,25 @@ export function Menu({
 
       let x: number;
       let y: number;
+      const topMargin = overlayTopMargin(MARGIN);
       if (side === "right") {
         x = r.right + 4;
         y = r.top;
-      } else if (align === "start") {
-        x = r.left;
-        y = side === "bottom" ? r.bottom + 4 : r.top - lh - 4;
       } else {
-        x = r.right - lw;
-        y = side === "bottom" ? r.bottom + 4 : r.top - lh - 4;
+        x = align === "start" ? r.left : r.right - lw;
+        if (side === "bottom") {
+          const fitsBelow = lh <= 0 || r.bottom + 4 + lh <= vh - MARGIN;
+          const fitsAbove = lh > 0 && r.top - 4 - lh >= topMargin;
+          y = !fitsBelow && fitsAbove ? r.top - lh - 4 : r.bottom + 4;
+        } else {
+          const fitsAbove = lh <= 0 || r.top - 4 - lh >= topMargin;
+          const fitsBelow = lh > 0 && r.bottom + 4 + lh <= vh - MARGIN;
+          y = !fitsAbove && fitsBelow ? r.bottom + 4 : r.top - lh - 4;
+        }
       }
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
-      if (lh > 0) y = Math.min(Math.max(y, overlayTopMargin(MARGIN)), vh - lh - MARGIN);
+      if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
 
       setFixedPos((current) =>
         current?.left === x && current.top === y ? current : { left: x, top: y },

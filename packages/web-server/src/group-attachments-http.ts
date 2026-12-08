@@ -1,17 +1,215 @@
-/** Group Chat attachment upload and image preview HTTP endpoints, reusing WebFiles and WebImages. */
+/** Group Chat attachment upload, image preview, and download HTTP endpoints (local & remote Peer proxy). */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { pipeline } from "node:stream/promises";
 import { groupRoomIdSchema, type GroupAttachment } from "@codexhost/shared-contracts";
-import type { WebFiles } from "./web-files.ts";
-import type { WebImages } from "./web-images.ts";
+import { remoteGroupRoomIdentity } from "./groups.ts";
+import { parseContentLength } from "./http-content-length.ts";
+import { matchesImageETag, PEER_IMAGE_SECURITY_HEADERS } from "./peer-image-http.ts";
+import type { PeerAttachmentEndpoint } from "./remote-peer-attachments.ts";
 import { RpcError } from "./transport.ts";
+import { WEB_FILE_ATTACHMENT_PREFIX, type WebFiles } from "./web-files.ts";
+import type { WebImages } from "./web-images.ts";
+import { formatAttachmentContentDisposition } from "./workspace-file-actions.ts";
 
 export const GROUP_ATTACHMENT_UPLOAD_PATH = "/api/codexhost/groups/upload";
 export const GROUP_ATTACHMENT_IMAGE_PATH = "/api/codexhost/groups/image";
+export const GROUP_ATTACHMENT_DOWNLOAD_PATH = "/api/codexhost/groups/download";
 
-export async function serveGroupAttachmentUpload(
-  files: WebFiles,
+export interface RemoteGroupAttachmentsProxy {
+  peerClient(hostId: string): PeerAttachmentEndpoint | undefined;
+  uploadGroupAttachment(
+    peer: PeerAttachmentEndpoint | undefined,
+    roomId: string,
+    chunks: AsyncIterable<Uint8Array>,
+    name?: string,
+    imageMediaType?: string,
+    contentLength?: number,
+  ): Promise<GroupAttachment>;
+  serveGroupImage(
+    peer: PeerAttachmentEndpoint | undefined,
+    attachmentId: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void>;
+  serveGroupDownload(
+    peer: PeerAttachmentEndpoint | undefined,
+    attachmentId: string,
+    name: string | undefined,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void>;
+}
+
+const GROUP_ATTACHMENT_SECURITY_HEADERS = {
+  ...PEER_IMAGE_SECURITY_HEADERS,
+} as const;
+
+export async function storeLocalGroupAttachment(
+  files: Pick<WebFiles, "upload" | "resolve"> & Partial<Pick<WebFiles, "consume">>,
+  roomId: string,
+  chunks: AsyncIterable<Uint8Array>,
+  name?: string,
+  imageMediaType?: string,
+): Promise<GroupAttachment> {
+  const scopeId = `group:${roomId}`;
+  const { receiptId } = await files.upload(scopeId, chunks, name, imageMediaType);
+  const [saved] = await files.resolve(scopeId, [receiptId]);
+  files.consume?.(scopeId, [receiptId]);
+  if (!saved) {
+    throw new RpcError("gateway/internal", "Stored attachment unavailable");
+  }
+  return saved.image
+    ? {
+        kind: "image",
+        attachmentId: saved.image.attachmentId,
+        name: saved.file.name,
+        path: saved.path,
+        bytes: saved.image.bytes,
+        mediaType: saved.image.mediaType,
+        width: saved.image.width,
+        height: saved.image.height,
+      }
+    : {
+        kind: "file",
+        attachmentId: saved.file.attachmentId,
+        name: saved.file.name,
+        path: saved.path,
+        bytes: saved.file.bytes,
+      };
+}
+
+export function serveLocalGroupAttachmentImage(
+  images: Pick<WebImages, "readBytes">,
+  attachmentId: string,
   request: IncomingMessage,
   response: ServerResponse,
+): void {
+  const isHead = request.method === "HEAD";
+  if (request.method !== "GET" && !isHead) {
+    response
+      .writeHead(405, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  if (!attachmentId.startsWith("web-image:")) {
+    response
+      .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  try {
+    const image = images.readBytes(attachmentId);
+    const etag = `"${image.leaf}"`;
+    const cacheHeaders = {
+      "cache-control": "private, max-age=31536000, immutable",
+      etag,
+      vary: "Authorization, Cookie",
+      ...GROUP_ATTACHMENT_SECURITY_HEADERS,
+    };
+    if (matchesImageETag(request.headers["if-none-match"], etag)) {
+      response.writeHead(304, cacheHeaders).end();
+      return;
+    }
+    response
+      .writeHead(200, {
+        ...cacheHeaders,
+        "content-type": image.ref.mediaType,
+        "content-length": String(image.bytes.byteLength),
+      })
+      .end(isHead ? undefined : image.bytes);
+  } catch {
+    response
+      .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+  }
+}
+
+export async function serveLocalGroupAttachmentDownload(
+  files: Pick<WebFiles, "openByAttachmentId">,
+  images: Pick<WebImages, "readBytes">,
+  attachmentId: string,
+  requestedName: string | undefined,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const isHead = request.method === "HEAD";
+  if (request.method !== "GET" && !isHead) {
+    response
+      .writeHead(405, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  if (attachmentId.startsWith("web-image:")) {
+    try {
+      const image = images.readBytes(attachmentId);
+      const displayName = requestedName?.trim() || image.leaf;
+      response
+        .writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-disposition": formatAttachmentContentDisposition(displayName),
+          "content-length": String(image.bytes.byteLength),
+          "cache-control": "private, no-store",
+          ...GROUP_ATTACHMENT_SECURITY_HEADERS,
+        })
+        .end(isHead ? undefined : image.bytes);
+    } catch {
+      response
+        .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+    }
+    return;
+  }
+  if (!attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX)) {
+    response
+      .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  const opened = await files.openByAttachmentId(attachmentId);
+  if (!opened) {
+    response
+      .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  try {
+    const displayName = requestedName?.trim() || opened.name;
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": formatAttachmentContentDisposition(displayName),
+      "content-length": String(opened.bytes),
+      "cache-control": "private, no-store",
+      ...GROUP_ATTACHMENT_SECURITY_HEADERS,
+    });
+    if (isHead || opened.bytes === 0) {
+      response.end();
+      return;
+    }
+    await pipeline(
+      opened.handle.createReadStream({
+        autoClose: false,
+        end: Math.max(0, opened.bytes - 1),
+      }),
+      response,
+    );
+  } catch {
+    if (!response.headersSent && !response.destroyed && !response.writableEnded) {
+      response
+        .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+    } else if (!response.destroyed) {
+      response.destroy();
+    }
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+export async function serveGroupAttachmentUpload(
+  files: Pick<WebFiles, "upload" | "resolve"> & Partial<Pick<WebFiles, "consume">>,
+  request: IncomingMessage,
+  response: ServerResponse,
+  remote?: RemoteGroupAttachmentsProxy,
 ): Promise<void> {
   const send = (status: number, body: unknown) =>
     response
@@ -38,36 +236,37 @@ export async function serveGroupAttachmentUpload(
     const name = url.searchParams.get("name") ?? undefined;
     const rawMediaType = url.searchParams.get("imageMediaType")?.trim();
     const imageMediaType = rawMediaType && rawMediaType.length > 0 ? rawMediaType : undefined;
-    const scopeId = `group:${parsedRoomId.data}`;
     const chunks = async function* () {
       for await (const chunk of request.iterator({ destroyOnReturn: false })) {
         yield chunk as Buffer;
       }
     };
-    const { receiptId } = await files.upload(scopeId, chunks(), name, imageMediaType);
-    const [saved] = await files.resolve(scopeId, [receiptId]);
-    if (!saved) {
-      send(500, { ok: false, error: { message: "Stored attachment unavailable" } });
-      return;
+    const remoteIdentity = remoteGroupRoomIdentity(parsedRoomId.data);
+    let value: GroupAttachment;
+    if (remoteIdentity !== undefined) {
+      if (!remote) {
+        throw new RpcError(
+          "remote/group-attachments-unsupported",
+          "Remote peer does not support group attachments; update the remote host.",
+        );
+      }
+      value = await remote.uploadGroupAttachment(
+        remote.peerClient(remoteIdentity.hostId),
+        remoteIdentity.roomId,
+        chunks(),
+        name,
+        imageMediaType,
+        parseContentLength(request.headers["content-length"]),
+      );
+    } else {
+      value = await storeLocalGroupAttachment(
+        files,
+        parsedRoomId.data,
+        chunks(),
+        name,
+        imageMediaType,
+      );
     }
-    const value: GroupAttachment = saved.image
-      ? {
-          kind: "image",
-          attachmentId: saved.image.attachmentId,
-          name: saved.file.name,
-          path: saved.path,
-          bytes: saved.image.bytes,
-          mediaType: saved.image.mediaType,
-          width: saved.image.width,
-          height: saved.image.height,
-        }
-      : {
-          kind: "file",
-          attachmentId: saved.file.attachmentId,
-          name: saved.file.name,
-          path: saved.path,
-          bytes: saved.file.bytes,
-        };
     send(200, { ok: true, value });
   } catch (error) {
     send(200, {
@@ -82,28 +281,103 @@ export async function serveGroupAttachmentUpload(
   }
 }
 
-export function serveGroupAttachmentImage(
-  images: WebImages,
+export async function serveGroupAttachmentImage(
+  images: Pick<WebImages, "readBytes">,
   request: IncomingMessage,
   response: ServerResponse,
-): void {
+  remote?: RemoteGroupAttachmentsProxy,
+): Promise<void> {
   const url = new URL(request.url ?? "", "http://localhost");
   const id = url.searchParams.get("id") ?? "";
   if (!id.startsWith("web-image:")) {
-    response.writeHead(400, { "cache-control": "no-store" }).end();
+    response
+      .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
     return;
   }
-  try {
-    const image = images.readBytes(id);
-    response
-      .writeHead(200, {
-        "content-type": image.ref.mediaType,
-        "content-length": String(image.bytes.byteLength),
-        "cache-control": "private, max-age=31536000, immutable",
-        "x-content-type-options": "nosniff",
-      })
-      .end(image.bytes);
-  } catch {
-    response.writeHead(404, { "cache-control": "no-store" }).end();
+  const rawRoomId = url.searchParams.get("roomId");
+  if (rawRoomId !== null) {
+    const parsedRoomId = groupRoomIdSchema.safeParse(rawRoomId);
+    if (!parsedRoomId.success) {
+      response
+        .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+      return;
+    }
+    let remoteIdentity: { readonly hostId: string; readonly roomId: string } | undefined;
+    try {
+      remoteIdentity = remoteGroupRoomIdentity(parsedRoomId.data);
+    } catch {
+      response
+        .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+      return;
+    }
+    if (remoteIdentity !== undefined) {
+      if (!remote) {
+        response
+          .writeHead(404, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+          .end();
+        return;
+      }
+      await remote.serveGroupImage(remote.peerClient(remoteIdentity.hostId), id, request, response);
+      return;
+    }
   }
+  serveLocalGroupAttachmentImage(images, id, request, response);
+}
+
+export async function serveGroupAttachmentDownload(
+  files: Pick<WebFiles, "openByAttachmentId">,
+  images: Pick<WebImages, "readBytes">,
+  request: IncomingMessage,
+  response: ServerResponse,
+  remote?: RemoteGroupAttachmentsProxy,
+): Promise<void> {
+  const url = new URL(request.url ?? "", "http://localhost");
+  const id = url.searchParams.get("id") ?? "";
+  if (!id.startsWith(WEB_FILE_ATTACHMENT_PREFIX) && !id.startsWith("web-image:")) {
+    response
+      .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+      .end();
+    return;
+  }
+  const rawName = url.searchParams.get("name")?.trim();
+  const name = rawName && rawName.length > 0 ? rawName : undefined;
+  const rawRoomId = url.searchParams.get("roomId");
+  if (rawRoomId !== null) {
+    const parsedRoomId = groupRoomIdSchema.safeParse(rawRoomId);
+    if (!parsedRoomId.success) {
+      response
+        .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+      return;
+    }
+    let remoteIdentity: { readonly hostId: string; readonly roomId: string } | undefined;
+    try {
+      remoteIdentity = remoteGroupRoomIdentity(parsedRoomId.data);
+    } catch {
+      response
+        .writeHead(400, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+        .end();
+      return;
+    }
+    if (remoteIdentity !== undefined) {
+      if (!remote) {
+        response
+          .writeHead(501, { "cache-control": "no-store", ...GROUP_ATTACHMENT_SECURITY_HEADERS })
+          .end();
+        return;
+      }
+      await remote.serveGroupDownload(
+        remote.peerClient(remoteIdentity.hostId),
+        id,
+        name,
+        request,
+        response,
+      );
+      return;
+    }
+  }
+  await serveLocalGroupAttachmentDownload(files, images, id, name, request, response);
 }

@@ -5,6 +5,19 @@ export const en = {
   subtitle: "Reusable teammates that start a chat with the right Harness, model, and instructions.",
   count: "{count}",
   new: "New Role",
+  "prompt.copyCreate": "Create with AI",
+  "prompt.copyOptimize": "Improve with AI",
+  "prompt.createGuide":
+    "Copy and paste into any chat with your requirements. After you confirm, the agent writes the Role file and refreshes automatically.",
+  "prompt.optimizeGuide":
+    "Copy and paste back into a chat that just used this Role so the agent can review pitfalls and update it.",
+  "prompt.copyAction": "Copy prompt",
+  "prompt.copied": "Copied",
+  "prompt.copyFailed": "Couldn’t copy prompt.",
+  "prompt.createTemplate":
+    "Help me create a new CodexHost Role. First run `codexhost role --help` and `codexhost role list` to check the directory and format rules, and run `codexhost harness list` / `codexhost harness inspect <id>` to pick the engine, model, and thinking level. Propose the Role plan based on my requirements first; wait for my confirmation before writing the .md file and validating it with `codexhost role check`. My requirements:",
+  "prompt.optimizeTemplate":
+    'Based on this conversation\'s history and pitfalls, analyze how to improve the CodexHost Role "{name}" (slug: {slug}). First run `codexhost role list` to locate and read the current Role file, then review it against `codexhost role --help` and propose specific improvements; wait for my confirmation before editing the file and validating it with `codexhost role check {slug}`.',
   loading: "Loading Roles…",
   loadFailed: "Couldn’t load Roles. {message}",
   retry: "Retry",
@@ -71,9 +84,15 @@ export const en = {
   "editor.expand": "Expand",
   "editor.collapse": "Collapse",
   "editor.save": "Save",
+  "editor.saveAsNew": "Save as new Role",
   "editor.create": "Create",
   "editor.saving": "Saving…",
   "editor.saveFailed": "Couldn’t save the Role. {message}",
+  "editor.externalDeleted":
+    "This Role file was deleted on disk. Close this drawer, or save your edits as a new Role.",
+  "editor.externalUpdated":
+    "This Role file changed on disk. Keep your edits or reload the latest version.",
+  "editor.reloadExternal": "Reload",
   "editor.saveAndSubmit": "Save & submit",
   "editor.submitPolishHint": "Best after battle-testing in real chats",
   "preview.untitled": "Untitled Role",
@@ -171,6 +190,18 @@ export const zh: Record<RolesLocaleKey, string> = {
   subtitle: "可复用的同事：带着合适的 Harness、模型与指令，一键开始对话。",
   count: "{count}",
   new: "新建角色",
+  "prompt.copyCreate": "AI 创建角色",
+  "prompt.copyOptimize": "AI 优化角色",
+  "prompt.createGuide":
+    "复制后粘贴到任意对话并补上需求，Agent 确认后会直接写入角色文件并自动刷新。",
+  "prompt.optimizeGuide": "复制后粘贴回刚用过该角色的对话，让 Agent 结合踩坑点分析并更新角色。",
+  "prompt.copyAction": "复制提示词",
+  "prompt.copied": "已复制",
+  "prompt.copyFailed": "无法复制到剪贴板。",
+  "prompt.createTemplate":
+    "帮我创建一个新的 CodexHost 角色。先运行 codexhost role --help 和 codexhost role list 了解目录与格式规范，并运行 codexhost harness list 和 codexhost harness inspect <id> 选择合适的引擎、模型与思考档位。先根据我的需求给出角色方案，等我确认后再写入 .md 文件并运行 codexhost role check 校验。我的需求是：",
+  "prompt.optimizeTemplate":
+    "结合当前会话的历史过程和踩坑点，分析如何优化 CodexHost 角色「{name}」（slug: {slug}）。先通过 codexhost role list 找到并读取现行角色文件，对照 codexhost role --help 规范给出问题分析与具体改动方案；等我确认后再修改文件，并运行 codexhost role check {slug} 校验。",
   loading: "正在加载角色…",
   loadFailed: "无法加载角色。{message}",
   retry: "重试",
@@ -234,9 +265,13 @@ export const zh: Record<RolesLocaleKey, string> = {
   "editor.expand": "展开",
   "editor.collapse": "收起",
   "editor.save": "保存",
+  "editor.saveAsNew": "另存为新角色",
   "editor.create": "创建",
   "editor.saving": "保存中…",
   "editor.saveFailed": "无法保存角色。{message}",
+  "editor.externalDeleted": "该角色文件已在外部删除。你可以关闭抽屉，或将当前内容另存为新角色。",
+  "editor.externalUpdated": "该角色文件已在外部更新。你可以保留当前编辑，或重新加载最新内容。",
+  "editor.reloadExternal": "重新加载",
   "editor.saveAndSubmit": "保存并投稿",
   "editor.submitPolishHint": "建议先在真实对话中打磨顺手后再投稿",
   "preview.untitled": "未命名角色",

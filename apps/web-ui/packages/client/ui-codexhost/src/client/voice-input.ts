@@ -1,10 +1,37 @@
-import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {
   VoiceAudioFormat,
   VoiceErrorCode,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
+import { isNativeShell } from "./shell-notifications.ts";
 import { convertAudioBlobToPcm16Wav, isWavMimeType } from "./voice-wav.ts";
+
+/** Cursor or end-of-draft range captured before asynchronous transcription. */
+export interface VoiceInsertionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly draftRev: number;
+}
+
+/** Minimal composer action surface required by {@link VoiceInput}. */
+export interface VoiceComposerActions {
+  captureInsertion(placement?: "end"): VoiceInsertionSpan;
+  insertText(text: string, span: VoiceInsertionSpan): boolean;
+  persistDraft(): void;
+  submit(): void;
+}
+
+export const GROUP_VOICE_KEY_PREFIX = "group:";
+
+export function groupVoiceKey(roomId: string): string {
+  return `${GROUP_VOICE_KEY_PREFIX}${roomId}`;
+}
+
+export function roomIdFromGroupVoiceKey(key: string): string | undefined {
+  return key.startsWith(GROUP_VOICE_KEY_PREFIX)
+    ? key.slice(GROUP_VOICE_KEY_PREFIX.length)
+    : undefined;
+}
 
 /** Service codes plus browser-side recording failures; the view localizes them. */
 export type VoiceInputError =
@@ -17,10 +44,14 @@ export type VoiceInputError =
   | "no-microphone"
   | "record-failed";
 
-function isDesktopShell(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    (window as { __CODEXHOST_DESKTOP_SHELL__?: boolean }).__CODEXHOST_DESKTOP_SHELL__ === true
+function logVoiceRecordFailure(stage: string, error: unknown): void {
+  const err = error as { name?: unknown; message?: unknown } | null | undefined;
+  const name = typeof err?.name === "string" && err.name.length > 0 ? err.name : "UnknownError";
+  const message = typeof err?.message === "string" ? err.message : "";
+  console.warn(
+    message
+      ? `[voice-input] recording failed (${stage}): ${name}: ${message}`
+      : `[voice-input] recording failed (${stage}): ${name}`,
   );
 }
 
@@ -66,7 +97,7 @@ export interface VoiceInputOptions {
 const IDLE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 
 interface SessionBindingEntry {
-  actions: InputActions;
+  actions: VoiceComposerActions;
   locked: boolean;
   available: boolean;
   tokens: Set<symbol>;
@@ -75,8 +106,8 @@ interface SessionBindingEntry {
 interface SessionVoiceEntry {
   state: VoiceInputState;
   insertion?: {
-    actions: InputActions;
-    span: ReturnType<InputActions["captureInsertion"]>;
+    actions: VoiceComposerActions;
+    span: VoiceInsertionSpan;
   };
   audio?: Blob;
   abort?: AbortController;
@@ -234,7 +265,12 @@ export class VoiceInput {
    * from {@link syncBinding} prevents transient `locked`/`available` updates from
    * disrupting an active recording or invalidating an in-flight transcription.
    */
-  bind(sessionId: string, actions: InputActions, locked = false, available = true): () => void {
+  bind(
+    sessionId: string,
+    actions: VoiceComposerActions,
+    locked = false,
+    available = true,
+  ): () => void {
     let binding = this.bindings.get(sessionId);
     if (!binding) {
       binding = { actions, locked, available, tokens: new Set() };
@@ -267,7 +303,12 @@ export class VoiceInput {
   }
 
   /** Update transient composer flags without changing the Session's mount identity. */
-  syncBinding(sessionId: string, actions: InputActions, locked: boolean, available: boolean): void {
+  syncBinding(
+    sessionId: string,
+    actions: VoiceComposerActions,
+    locked: boolean,
+    available: boolean,
+  ): void {
     const binding = this.bindings.get(sessionId);
     if (!binding) return;
     binding.actions = actions;
@@ -322,7 +363,7 @@ export class VoiceInput {
       const error: VoiceInputError =
         typeof window !== "undefined" && !window.isSecureContext
           ? "browser-unsupported"
-          : isDesktopShell()
+          : isNativeShell()
             ? "shell-unsupported"
             : "recording-unsupported";
       this.updateEntry(sessionId, entry, {
@@ -340,17 +381,42 @@ export class VoiceInput {
         return;
       }
       this.stream = stream;
-      const mimeType = ["audio/webm;codecs=opus", "audio/mp4;codecs=mp4a.40.2", "audio/mp4"].find(
-        (type) => MediaRecorder.isTypeSupported(type),
+      let selectedMimeType = [
+        "audio/webm;codecs=opus",
+        "audio/mp4;codecs=mp4a.40.2",
+        "audio/mp4",
+      ].find(
+        (type) =>
+          typeof MediaRecorder.isTypeSupported === "function" &&
+          MediaRecorder.isTypeSupported(type),
       );
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      let recorder: MediaRecorder;
+      if (selectedMimeType) {
+        try {
+          recorder = new MediaRecorder(stream, { mimeType: selectedMimeType });
+        } catch (error) {
+          if ((error as { name?: string })?.name !== "NotSupportedError") throw error;
+          selectedMimeType = undefined;
+          recorder = new MediaRecorder(stream);
+        }
+      } else {
+        recorder = new MediaRecorder(stream);
+      }
       this.recorder = recorder;
       const chunks: Blob[] = [];
       recorder.ondataavailable = (event) => {
         if (generation === entry.generation && event.data.size > 0) chunks.push(event.data);
       };
-      recorder.onerror = () => {
+      recorder.onerror = (event?: Event) => {
         if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
+        const eventLike = event as { error?: unknown; message?: unknown } | undefined;
+        logVoiceRecordFailure(
+          "recorder.onerror",
+          eventLike?.error ??
+            (typeof eventLike?.message === "string"
+              ? { name: "MediaRecorderError", message: eventLike.message }
+              : undefined),
+        );
         this.discard(sessionId);
         const failed = this.getOrCreateEntry(sessionId);
         this.updateEntry(sessionId, failed, { phase: "idle", seconds: 0, error: "record-failed" });
@@ -365,7 +431,7 @@ export class VoiceInput {
         }
         if (generation !== entry.generation || this.entries.get(sessionId) !== entry) return;
         entry.audio = new Blob(chunks, {
-          type: recorder.mimeType || chunks[0]?.type || mimeType || "audio/webm",
+          type: recorder.mimeType || chunks[0]?.type || selectedMimeType || "audio/webm",
         });
         if (!entry.cancelling) {
           void this.retry(sessionId);
@@ -397,17 +463,25 @@ export class VoiceInput {
       if (this.activeMicSessionId === sessionId) this.releaseActiveMic();
       this.releaseRetain(entry);
       const name = (error as { name?: string })?.name;
+      const mappedError: VoiceInputError =
+        name === "NotAllowedError" || name === "PermissionDeniedError"
+          ? isNativeShell()
+            ? "shell-permission-denied"
+            : "permission-denied"
+          : name === "SecurityError" &&
+              typeof window !== "undefined" &&
+              window.isSecureContext === false
+            ? "browser-unsupported"
+            : name === "NotFoundError"
+              ? "no-microphone"
+              : "record-failed";
+      if (mappedError === "record-failed") {
+        logVoiceRecordFailure("start", error);
+      }
       this.updateEntry(sessionId, entry, {
         phase: "idle",
         seconds: 0,
-        error:
-          name === "NotAllowedError"
-            ? isDesktopShell()
-              ? "shell-permission-denied"
-              : "permission-denied"
-            : name === "NotFoundError"
-              ? "no-microphone"
-              : "record-failed",
+        error: mappedError,
       });
     }
   }

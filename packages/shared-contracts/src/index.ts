@@ -120,6 +120,7 @@ export type {
 } from "./harness-plugins.js";
 export * from "./harness-launch-settings.js";
 export * from "./harness-installation.js";
+export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
   codexAccountUsageParamsSchema,
@@ -215,6 +216,8 @@ export {
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   harnessInspectionSchema,
+  HARNESS_INSPECTION_CHANGED_METHOD,
+  harnessInspectionChangedParamsSchema,
   harnessModelCatalogSchema,
   catalogModelForRef,
   harnessModelRefIdSchema,
@@ -587,6 +590,7 @@ export {
   remotePeerHarnessPresentationPath,
   remotePeerPromptParamsSchema,
   remotePeerUploadResultSchema,
+  remotePeerGroupUploadResultSchema,
   remotePeerPromptResultSchema,
   remotePeerDirectoryEntrySchema,
   remotePeerListDirsParamsSchema,
@@ -649,6 +653,7 @@ export {
   type RemotePeerManifest,
   type RemotePeerPromptParams,
   type RemotePeerUploadResult,
+  type RemotePeerGroupUploadResult,
   type RemotePeerPromptResult,
   type RemotePeerDirectoryEntry,
   type RemotePeerListDirsParams,

@@ -223,6 +223,79 @@ describe("native shell notification driver", () => {
       }),
     ).toBe(false);
   });
+
+  it("suppresses group notifications only when focused in foreground viewing that exact group room", () => {
+    const viewingSession = (id: string) => id === "thread-1";
+    const viewingRoom = (roomId: string) => roomId === "room-1";
+
+    // Viewing the exact group room in foreground -> suppress.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(false);
+
+    // Viewing a different group room -> deliver.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-2",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+
+    // Viewing the member's 1:1 thread instead of the group room -> still deliver the group notification!
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: () => false,
+      }),
+    ).toBe(true);
+
+    // Unfocused or hidden window -> deliver even when active room matches.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: false,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "hidden",
+        hasFocus: true,
+        sessionId: "thread-1",
+        roomId: "room-1",
+        isSessionInMainView: viewingSession,
+        isRoomInMainView: viewingRoom,
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("browser Web Push blind spot fixes", () => {

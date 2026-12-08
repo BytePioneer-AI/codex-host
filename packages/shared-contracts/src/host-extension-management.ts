@@ -6,6 +6,7 @@ import {
   DESKTOP_EXTENSION_SCREENSHOT_LIMIT,
   DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
   DESKTOP_EXTENSION_ZIP_MAX_BYTES,
+  EXTENSION_LIKES_MAX_PER_EXTENSION,
   desktopExtensionCatalogEntrySchema,
   desktopExtensionHttpUrlSchema,
 } from "./desktop-extensions.js";
@@ -108,6 +109,10 @@ export const hostExtensionsCatalogResultSchema = hostExtensionCatalogSchema.exte
   fetchedAt: z.iso.datetime(),
   cached: z.boolean(),
   stale: z.boolean().optional(),
+  likes: z.record(hostExtensionIdSchema, z.number().int().nonnegative()).optional(),
+  myLikes: z
+    .record(hostExtensionIdSchema, z.number().int().min(0).max(EXTENSION_LIKES_MAX_PER_EXTENSION))
+    .optional(),
 });
 export type HostExtensionCatalog = z.infer<typeof hostExtensionCatalogSchema>;
 export type HostExtensionCatalogEntry = z.infer<typeof hostExtensionCatalogEntrySchema>;
@@ -274,6 +279,7 @@ export const HOST_EXTENSIONS_RPC = {
   catalog: "codexhost/extensions/catalog",
   catalogIcon: "codexhost/extensions/catalogIcon",
   catalogScreenshot: "codexhost/extensions/catalogScreenshot",
+  like: "codexhost/extensions/like",
   install: "codexhost/extensions/install",
   update: "codexhost/extensions/update",
   enable: "codexhost/extensions/enable",
@@ -335,6 +341,16 @@ export const hostExtensionsCatalogScreenshotResultSchema = z.strictObject({
   mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
   base64: base64(DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES),
 });
+export const hostExtensionsLikeParamsSchema = z.strictObject({ ...id });
+export const hostExtensionsLikeResultSchema = z.strictObject({
+  ...id,
+  likes: z.number().int().nonnegative(),
+  myLikes: z.number().int().min(0).max(EXTENSION_LIKES_MAX_PER_EXTENSION),
+  maxLikes: z.literal(EXTENSION_LIKES_MAX_PER_EXTENSION),
+  limitReached: z.boolean().optional(),
+});
+export type HostExtensionsLikeParams = z.infer<typeof hostExtensionsLikeParamsSchema>;
+export type HostExtensionsLikeResult = z.infer<typeof hostExtensionsLikeResultSchema>;
 export const hostExtensionSettingsSchema = z.strictObject({
   settingsRevision: hostExtensionRevisionSchema,
   values: jsonObjectSchema,
@@ -363,6 +379,10 @@ export const hostExtensionsRpcSchemas = {
   [HOST_EXTENSIONS_RPC.catalogScreenshot]: {
     params: z.strictObject({ ...id, index: hostExtensionCatalogScreenshotIndexSchema }),
     result: hostExtensionsCatalogScreenshotResultSchema,
+  },
+  [HOST_EXTENSIONS_RPC.like]: {
+    params: hostExtensionsLikeParamsSchema,
+    result: hostExtensionsLikeResultSchema,
   },
   [HOST_EXTENSIONS_RPC.install]: {
     params: z.strictObject({ source: hostExtensionInstallSourceSchema }),

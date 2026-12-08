@@ -92,6 +92,8 @@ interface SidebarRightSessions {
   readonly ready: ObservableSnapshot<SessionId | undefined>;
   /** Whether the on-screen Session's right Sidebar is currently expanded. */
   readonly expanded: ObservableSnapshot<boolean>;
+  /** The active tab of the on-screen Session's active pane, when expanded or not. */
+  readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
   /** Open tab metadata across saved and adopted Sessions. */
   readonly openTabs: SidebarTabInventory["source"];
 }
@@ -120,16 +122,21 @@ export function createSidebarRightController(
   const onScreen = createSnapshotStore<SessionId | undefined>(undefined);
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const expanded = createSnapshotStore<boolean>(false);
+  const activeTab = createSnapshotStore<TabRecord | undefined>(undefined);
   const inventory = new SidebarTabInventory();
   const syncDerived = (): void => {
     const current = onScreen.getSnapshot();
     const adoption = current === undefined ? undefined : adopted.get(current);
     const nextReady = adoption === undefined ? undefined : current;
     if (ready.getSnapshot() !== nextReady) ready.set(nextReady);
-    const nextExpanded =
-      current !== undefined &&
-      adoption?.store.getSnapshot().bySession[current]?.layout.expanded === true;
+    const layout =
+      current === undefined ? undefined : adoption?.store.getSnapshot().bySession[current]?.layout;
+    const nextExpanded = layout?.expanded === true;
     if (expanded.getSnapshot() !== nextExpanded) expanded.set(nextExpanded);
+    const activePane = layout === undefined ? undefined : getPane(layout, layout.activePaneId);
+    const nextActiveTab =
+      activePane?.activeTabId === undefined ? undefined : layout?.tabs[activePane.activeTabId];
+    if (activeTab.getSnapshot() !== nextActiveTab) activeTab.set(nextActiveTab);
   };
   const controller = new SidebarRightController(tabs, pin, host, {
     adopted,
@@ -137,6 +144,7 @@ export function createSidebarRightController(
     onScreen,
     ready,
     expanded,
+    activeTab,
     openTabs: inventory.source,
   });
   return {
@@ -326,6 +334,8 @@ export class SidebarRightController implements ISidebarRight {
   readonly ready: ObservableSnapshot<SessionId | undefined>;
   /** Reactive expansion state of the on-screen Session's right Sidebar. */
   readonly expanded: ObservableSnapshot<boolean>;
+  /** Reactive active tab of the on-screen Session's active pane. */
+  readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
   private readonly adopted: ReadonlyMap<SessionId, Adoption>;
   private readonly rooms: ReadonlyMap<SessionId, RoomRule>;
   private readonly closeHandlers = new Map<string, SidebarRightCloseHandler>();
@@ -368,6 +378,7 @@ export class SidebarRightController implements ISidebarRight {
     this.mounted = sessions.onScreen;
     this.ready = sessions.ready;
     this.expanded = sessions.expanded;
+    this.activeTab = sessions.activeTab;
     this.openTabs = sessions.openTabs;
     this.tabDomain = new TabDomain(this, pin);
   }

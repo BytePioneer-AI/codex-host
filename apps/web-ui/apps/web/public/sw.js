@@ -348,9 +348,13 @@ function offlineResponse() {
     });
     window.addEventListener("offline", updateDescription);
     navigator.serviceWorker.addEventListener("message", (event) => {
-      const { type, sessionId } = event.data;
-      if (type === "codexhost/open-session" && typeof sessionId === "string") {
-        location.href = "./?session=" + encodeURIComponent(sessionId);
+      const { type, sessionId, roomId } = event.data;
+      if (type === "codexhost/open-session") {
+        if (typeof roomId === "string" && roomId.length > 0) {
+          location.href = "./?room=" + encodeURIComponent(roomId);
+        } else if (typeof sessionId === "string") {
+          location.href = "./?session=" + encodeURIComponent(sessionId);
+        }
       }
     });
   </script>
@@ -422,7 +426,7 @@ self.addEventListener("push", (event) => {
         renotify: Boolean(message.tag),
         icon: "icon-192.png",
         badge: "icon-192.png",
-        data: { url: message.url || "./", sessionId: message.sessionId },
+        data: { url: message.url || "./", sessionId: message.sessionId, roomId: message.roomId },
         requireInteraction: message.kind === "approval" || message.kind === "question",
       });
     })(),
@@ -438,9 +442,11 @@ self.addEventListener("notificationclick", (event) => {
       for (const client of windows) {
         if (client.url.startsWith(self.registration.scope)) {
           await client.focus();
+          const roomId = event.notification.data?.roomId;
           client.postMessage({
             type: "codexhost/open-session",
             sessionId: event.notification.data?.sessionId,
+            ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
           });
           return;
         }

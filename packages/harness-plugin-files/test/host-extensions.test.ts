@@ -535,6 +535,7 @@ it("overlays live download counts from the stats worker onto catalog entries", a
 
   let statsAvailable = true;
   let includeDownloads7d = true;
+  let includeLikes = true;
   vi.stubEnv("CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL", "https://stats.example/counter/");
   vi.stubGlobal("fetch", async (request: string) => {
     if (request === HOST_EXTENSION_CATALOG_URL || request === HOST_EXTENSION_CATALOG_MIRROR_URL)
@@ -545,6 +546,16 @@ it("overlays live download counts from the stats worker onto catalog entries", a
         generatedAt: "2026-11-24T02:53:49.535Z",
         downloads: { "focus-pomodoro": 466, "sidebar-thread-tree": 578 },
         ...(includeDownloads7d ? { downloads7d: { "focus-pomodoro": 88 } } : {}),
+        ...(includeLikes
+          ? {
+              likes: {
+                "focus-pomodoro": 19,
+                "negative-like": -1,
+                "float-like": 1.5,
+                Invalid_ID: 7,
+              },
+            }
+          : {}),
       });
     }
     throw new Error(`Unexpected URL ${request}`);
@@ -552,33 +563,48 @@ it("overlays live download counts from the stats worker onto catalog entries", a
 
   const live = await fetchHostExtensionCatalog({ forceRefresh: true });
   expect(
-    live.extensions.map(({ id, downloads, downloads7d }) => ({ id, downloads, downloads7d })),
-  ).toEqual([
-    { id: "focus-pomodoro", downloads: 466, downloads7d: 88 },
-    { id: "sidebar-thread-tree", downloads: 578, downloads7d: 0 },
-  ]);
-
-  includeDownloads7d = false;
-  const legacyStats = await fetchHostExtensionCatalog({ forceRefresh: true });
-  expect(
-    legacyStats.extensions.map(({ id, downloads, downloads7d }) => ({
+    live.extensions.map(({ id, downloads, downloads7d, likes }) => ({
       id,
       downloads,
       downloads7d,
+      likes,
     })),
   ).toEqual([
-    { id: "focus-pomodoro", downloads: 466, downloads7d: undefined },
-    { id: "sidebar-thread-tree", downloads: 578, downloads7d: undefined },
+    { id: "focus-pomodoro", downloads: 466, downloads7d: 88, likes: 19 },
+    { id: "sidebar-thread-tree", downloads: 578, downloads7d: 0, likes: undefined },
   ]);
+  expect(live.likes).toEqual({ "focus-pomodoro": 19 });
+
+  includeDownloads7d = false;
+  includeLikes = false;
+  const legacyStats = await fetchHostExtensionCatalog({ forceRefresh: true });
+  expect(
+    legacyStats.extensions.map(({ id, downloads, downloads7d, likes }) => ({
+      id,
+      downloads,
+      downloads7d,
+      likes,
+    })),
+  ).toEqual([
+    { id: "focus-pomodoro", downloads: 466, downloads7d: undefined, likes: undefined },
+    { id: "sidebar-thread-tree", downloads: 578, downloads7d: undefined, likes: undefined },
+  ]);
+  expect(legacyStats.likes).toBeUndefined();
 
   statsAvailable = false;
   const fallback = await fetchHostExtensionCatalog({ forceRefresh: true });
   expect(
-    fallback.extensions.map(({ id, downloads, downloads7d }) => ({ id, downloads, downloads7d })),
+    fallback.extensions.map(({ id, downloads, downloads7d, likes }) => ({
+      id,
+      downloads,
+      downloads7d,
+      likes,
+    })),
   ).toEqual([
-    { id: "focus-pomodoro", downloads: undefined, downloads7d: undefined },
-    { id: "sidebar-thread-tree", downloads: 45, downloads7d: undefined },
+    { id: "focus-pomodoro", downloads: undefined, downloads7d: undefined, likes: undefined },
+    { id: "sidebar-thread-tree", downloads: 45, downloads7d: undefined, likes: undefined },
   ]);
+  expect(fallback.likes).toBeUndefined();
 });
 
 it("resolves extension stats URL overrides and reports catalog installs best-effort", async () => {

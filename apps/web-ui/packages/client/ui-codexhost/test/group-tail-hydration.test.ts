@@ -4,7 +4,10 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { GroupTimeline } from "../src/client/groups/GroupTimeline.tsx";
+import {
+  GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX,
+  GroupTimeline,
+} from "../src/client/groups/GroupTimeline.tsx";
 import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
 import {
@@ -376,29 +379,121 @@ describe("useGroupTailHydration", () => {
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
       expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
 
-      // Appending a genuinely new user message (seq=101) should scroll to bottom and resume tail follow.
-      const withNewUser: GroupMessage[] = [
+      // Appending a new user message while reading far above (>300px from bottom) must stay put
+      // and keep the scroll-to-bottom button visible.
+      const withFarUser: GroupMessage[] = [
         ...cachedMessages,
         {
           roomId: "room-1",
           seq: 101,
           messageId: "msg-101",
           senderType: "user",
-          content: "Fresh user message",
+          content: "Fresh user message while reading history",
           mentionedMemberIds: [],
           hopCount: 0,
           createdAt: "2026-06-01T10:06:00.000Z",
         },
       ];
       await act(async () => {
-        root.render(renderTimeline(withNewUser));
+        root.render(renderTimeline(withFarUser));
       });
-      expect(scroller.scrollTop).toBe(4000);
+      expect(scroller.scrollTop).toBe(500);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).not.toBeNull();
+
+      // Scrolling near bottom (<=300px, e.g. 60px from bottom -> scrollTop = 3440 with scrollHeight = 4000)
+      // and posting a tall (>300px) user message must still auto-scroll to bottom using the pre-submit baseline.
+      let dynamicScrollHeight = 4000;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => dynamicScrollHeight,
+        configurable: true,
+      });
+      scroller.scrollTop = 3440; // distanceToBottom = 3500 - 3440 = 60 <= 300
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+
+      // Post-mount scrollHeight grows by +400px (post-mount distance = 460 > 300), yet pre-submit was 60 <= 300.
+      dynamicScrollHeight = 4400;
+      const withTallNearUser: GroupMessage[] = [
+        ...withFarUser,
+        {
+          roomId: "room-1",
+          seq: 102,
+          messageId: "msg-102",
+          senderType: "user",
+          content: "Tall user message sent near bottom",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:10.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(renderTimeline(withTallNearUser));
+      });
+      expect(scroller.scrollTop).toBe(4400);
       expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
       expect(onFollowingTailChange).toHaveBeenCalledWith(true);
 
-      // Switching to a second mid-history room: a new user message followed by an agent message
-      // arriving while the tail slice is still unmounted must still scroll to bottom once tail hydrates.
+      // Also verify exact 300px threshold follows on a normal user message, while 301px stays put.
+      onFollowingTailChange.mockClear();
+      // floor = 4400 - 500 = 3900; scroll to 3900 - 301 = 3599 (301px from bottom).
+      scroller.scrollTop = 3900 - (GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX + 1);
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      dynamicScrollHeight = 4480;
+      const with301User: GroupMessage[] = [
+        ...withTallNearUser,
+        {
+          roomId: "room-1",
+          seq: 103,
+          messageId: "msg-103",
+          senderType: "user",
+          content: "User message at 301px",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:20.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(renderTimeline(with301User));
+      });
+      expect(scroller.scrollTop).toBe(3900 - (GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX + 1));
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).not.toBeNull();
+
+      // Now move to exact 300px (floor = 4480 - 500 = 3980 -> top = 3680) and send a normal message.
+      scroller.scrollTop = 3980 - GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      dynamicScrollHeight = 4560;
+      const with300User: GroupMessage[] = [
+        ...with301User,
+        {
+          roomId: "room-1",
+          seq: 104,
+          messageId: "msg-104",
+          senderType: "user",
+          content: "User message at 300px",
+          mentionedMemberIds: [],
+          hopCount: 0,
+          createdAt: "2026-06-01T10:06:30.000Z",
+        },
+      ];
+      await act(async () => {
+        root.render(renderTimeline(with300User));
+      });
+      expect(scroller.scrollTop).toBe(4560);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+
+      // Switching to a second mid-history room (tailEndIndex !== null): posting a new user message
+      // while the tail slice is still unmounted must stay put even after tail hydration finishes.
+      dynamicScrollHeight = 4000;
       const room2: GroupRoom = { ...room, roomId: "room-2" };
       store.store.update((draft) => {
         draft.rooms = [room, room2];
@@ -432,7 +527,7 @@ describe("useGroupTailHydration", () => {
       onFollowingTailChange.mockClear();
       scroller.scrollTop = 500;
 
-      // While tail is still hydrating, user posts seq=101 and then agent replies seq=102.
+      // While tail is still hydrating (tailEndIndex !== null), user posts seq=101 and agent replies seq=102.
       const room2WithUser: GroupMessage[] = [
         ...room2Messages,
         {
@@ -506,9 +601,10 @@ describe("useGroupTailHydration", () => {
         });
       }
       expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(102);
-      expect(scroller.scrollTop).toBe(4000);
-      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
-      expect(onFollowingTailChange).toHaveBeenCalledWith(true);
+      expect(scroller.scrollTop).toBe(500);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
+      expect(host.querySelector("[data-group-scroll-to-bottom]")).not.toBeNull();
 
       // Switching to a third mid-history room: if the reader explicitly loads earlier / scrolls upward
       // after a new user message arrives during hydration, upward reading cancels the pending auto-scroll.
@@ -1052,7 +1148,8 @@ describe("useGroupTailHydration", () => {
         Element.prototype.getBoundingClientRect = origGetBoundingClientRect;
       }
 
-      // 4. Downward scroll approaching unmounted tail flushes hydration without canceling pending user tail scroll.
+      // 4. Downward scroll approaching unmounted tail flushes hydration while keeping reader in place
+      // when an earlier user message arrived during bounded mid-history hydration.
       store.saveScrollState(roomDownward.roomId, {
         scrollTop: 500,
         followingTail: false,
@@ -1065,7 +1162,7 @@ describe("useGroupTailHydration", () => {
         root.render(renderRoom(roomDownward, msgsDownward));
       });
       expect(host.querySelectorAll("[data-group-msg-seq]").length).toBeLessThan(100);
-      // New user message arrives while tail is unmounted -> sets pendingUserScrollRef.
+      // New user message arrives while tail is unmounted -> must NOT latch pendingUserScrollRef.
       const msgsDownwardWithUser: GroupMessage[] = [
         ...msgsDownward,
         {
@@ -1083,13 +1180,14 @@ describe("useGroupTailHydration", () => {
         root.render(renderRoom(roomDownward, msgsDownwardWithUser));
       });
       // Reader scrolls downward into the <600px bottom zone (scrollTop 500 -> 800; distanceToBottom = 300).
+      // Tail flushes cleanly without jumping to bottom.
       scroller.scrollTop = 800;
       await act(async () => {
         scroller.dispatchEvent(new Event("scroll"));
       });
       expect(host.querySelectorAll("[data-group-msg-seq]").length).toBe(101);
-      expect(scroller.scrollTop).toBe(1600);
-      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      expect(scroller.scrollTop).toBe(800);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
     } finally {
       store.dispose();
       await act(async () => {

@@ -33,6 +33,7 @@ import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
+import { RolePromptPopover } from "./RolePromptPopover.tsx";
 import { RoleSubmitModal } from "./RoleSubmitModal.tsx";
 import { compareCatalogRole } from "./role-diff.ts";
 import css from "./RolesPage.module.css";
@@ -134,6 +135,7 @@ export function RolesPage({
   const [deleting, setDeleting] = useState(false);
   const [startingSlug, setStartingSlug] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [createPromptOpen, setCreatePromptOpen] = useState(false);
   const myLikesRef = useRef<Record<string, number>>({});
   const inflightLikesRef = useRef<Record<string, number>>({});
 
@@ -489,6 +491,38 @@ export function RolesPage({
     });
   };
 
+  const [confirmedEditorRole, setConfirmedEditorRole] = useState<{
+    readonly target: RoleEditorTarget;
+    readonly role: AgentRole | null;
+  } | null>(null);
+
+  const readyEditorRole =
+    editorTarget?.mode === "edit" && roleState.status === "ready"
+      ? (localRolesBySlug.get(editorTarget.role.slug) ?? null)
+      : undefined;
+
+  if (editorTarget?.mode === "edit" && roleState.status === "ready") {
+    const confirmed = readyEditorRole ?? null;
+    if (
+      confirmedEditorRole === null ||
+      confirmedEditorRole.target !== editorTarget ||
+      confirmedEditorRole.role !== confirmed
+    ) {
+      setConfirmedEditorRole({ target: editorTarget, role: confirmed });
+    }
+  } else if (editorTarget?.mode !== "edit" && confirmedEditorRole !== null) {
+    setConfirmedEditorRole(null);
+  }
+
+  const liveEditorRole: AgentRole | null | undefined =
+    editorTarget?.mode === "edit"
+      ? roleState.status === "ready"
+        ? readyEditorRole
+        : confirmedEditorRole?.target === editorTarget
+          ? confirmedEditorRole.role
+          : undefined
+      : undefined;
+
   const isLoading =
     (roleState.status === "idle" || roleState.status === "loading") && roleState.roles.length === 0;
   const isError = roleState.status === "error" && roleState.roles.length === 0;
@@ -517,19 +551,38 @@ export function RolesPage({
               {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
             </p>
           </div>
-          <Button
-            variant="primary"
-            size="sm"
-            className={css.newButton}
-            icon={<IconPlusOutlineRegular size={14} />}
-            onClick={() => {
-              setActionError(null);
-              setNotice(null);
-              setEditorTarget({ mode: "create" });
-            }}
-          >
-            {t("new")}
-          </Button>
+          <div className={css.headerActions}>
+            <RolePromptPopover
+              kind="create"
+              open={createPromptOpen}
+              onOpenChange={setCreatePromptOpen}
+              triggerLabel={t("prompt.copyCreate")}
+              triggerClassName={css.promptCopyButton}
+              preferredSide="bottom"
+              preferredAlign="end"
+              guide={t("prompt.createGuide")}
+              promptText={t("prompt.createTemplate")}
+              copyLabel={t("prompt.copyAction")}
+              copiedLabel={t("prompt.copied")}
+              closeLabel={t("editor.close")}
+              copyFailedLabel={t("prompt.copyFailed")}
+              onCopyError={(message) => setActionError(message)}
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              className={css.newButton}
+              icon={<IconPlusOutlineRegular size={14} />}
+              onClick={() => {
+                setCreatePromptOpen(false);
+                setActionError(null);
+                setNotice(null);
+                setEditorTarget({ mode: "create" });
+              }}
+            >
+              {t("new")}
+            </Button>
+          </div>
         </header>
 
         <div className={css.toolbar}>
@@ -827,6 +880,7 @@ export function RolesPage({
 
       <RoleEditorDrawer
         target={editorTarget}
+        liveRole={liveEditorRole}
         harnesses={harnesses}
         defaultHarnessId={defaultHarnessId}
         defaultModelLabelOf={defaultModelLabelOf}

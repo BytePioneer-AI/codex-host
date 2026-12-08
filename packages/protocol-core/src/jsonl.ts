@@ -61,9 +61,11 @@ export function encodeJsonFrame(value: JsonValue): Buffer {
   return Buffer.from(`${JSON.stringify(jsonValueSchema.parse(value))}\n`, "utf8");
 }
 
-async function writeBytes(stream: Writable, bytes: Buffer<ArrayBufferLike>): Promise<void> {
-  if (stream.write(bytes)) return;
-  await new Promise<void>((resolve, reject) => {
+const pendingWrites = new WeakMap<Writable, Promise<void>>();
+const closedWrites = new WeakMap<Writable, Promise<void>>();
+
+function waitForDrain(stream: Writable): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const cleanup = (): void => {
       stream.off("drain", onDrain);
       stream.off("error", onError);
@@ -85,6 +87,74 @@ async function writeBytes(stream: Writable, bytes: Buffer<ArrayBufferLike>): Pro
     stream.once("error", onError);
     stream.once("close", onClose);
   });
+}
+
+function writeClosedStream(stream: Writable, bytes: Buffer<ArrayBufferLike>): Promise<void> {
+  if (stream.writableEnded && !stream.destroyed) {
+    return Promise.reject(
+      stream.errored ?? new Error("Protocol stream closed before pending write drained"),
+    );
+  }
+  const pending = closedWrites.get(stream);
+  if (pending) return pending;
+  const closed = new Promise<void>((_resolve, reject) => {
+    const cleanup = (): void => {
+      stream.off("error", onError);
+      stream.off("close", onClose);
+      closedWrites.delete(stream);
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(stream.errored ?? new Error("Protocol stream closed before pending write drained"));
+    };
+    stream.once("error", onError);
+    stream.once("close", onClose);
+    // A closed stream may still have an error or close event queued for the next tick.
+    if (stream.closed) setImmediate(cleanup);
+    stream.write(bytes, (error) => {
+      reject(
+        stream.errored ?? error ?? new Error("Protocol stream closed before pending write drained"),
+      );
+    });
+  });
+  closedWrites.set(stream, closed);
+  return closed;
+}
+
+function writeDirect(stream: Writable, bytes: Buffer<ArrayBufferLike>): Promise<void> | undefined {
+  if (stream.destroyed || stream.writableEnded) {
+    return writeClosedStream(stream, bytes);
+  }
+  if (stream.write(bytes)) return undefined;
+  return waitForDrain(stream);
+}
+
+function trackPendingWrite(stream: Writable, write: Promise<void>): Promise<void> {
+  const settled = write.then(
+    () => {
+      if (pendingWrites.get(stream) === settled) pendingWrites.delete(stream);
+    },
+    () => {
+      if (pendingWrites.get(stream) === settled) pendingWrites.delete(stream);
+    },
+  );
+  pendingWrites.set(stream, settled);
+  return write;
+}
+
+function writeBytes(stream: Writable, bytes: Buffer<ArrayBufferLike>): Promise<void> {
+  const previous = pendingWrites.get(stream);
+  if (!previous) {
+    const drain = writeDirect(stream, bytes);
+    if (!drain) return Promise.resolve();
+    return trackPendingWrite(stream, drain);
+  }
+  const next = previous.then(() => writeDirect(stream, bytes));
+  return trackPendingWrite(stream, next);
 }
 
 export function writeJsonFrame(stream: Writable, value: JsonValue): Promise<void> {

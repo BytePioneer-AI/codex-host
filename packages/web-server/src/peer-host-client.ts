@@ -844,6 +844,8 @@ export class PeerHostClient {
         const query = new URLSearchParams({
           [c.THREAD_SECTION_CAPABILITY]: "1",
           [c.GROUP_ROOMS_CAPABILITY]: "1",
+          [c.AGENT_ROLES_CAPABILITY]: "1",
+          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
         });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);

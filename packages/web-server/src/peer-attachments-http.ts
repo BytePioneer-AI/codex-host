@@ -3,9 +3,15 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { ChSessions } from "./ch-sessions.ts";
 import { compressResponse } from "./compression.ts";
+import {
+  serveLocalGroupAttachmentDownload,
+  serveLocalGroupAttachmentImage,
+  storeLocalGroupAttachment,
+} from "./group-attachments-http.ts";
 import {
   matchesImageETag,
   PEER_IMAGE_SECURITY_HEADERS,
@@ -15,18 +21,26 @@ import { RpcError, type RpcRegistry } from "./transport.ts";
 import type { WebFiles } from "./web-files.ts";
 import { inspectImage, WEB_IMAGE_LIMITS, type WebImages } from "./web-images.ts";
 
-export type PeerAttachmentsRoute = "uploads" | "prompt" | "file";
+export type PeerAttachmentsRoute =
+  | "uploads"
+  | "prompt"
+  | "file"
+  | "group-attachments/upload"
+  | "group-attachments/image"
+  | "group-attachments/download";
 
 export interface PeerAttachmentsDeps {
   sessions: Pick<ChSessions, "uploadFile" | "localWorkspaceRoot"> &
     Partial<Pick<ChSessions, "ensureLocalWorkspaceRoot">>;
-  files: Pick<WebFiles, "upload" | "bind" | "reference">;
-  images: Pick<WebImages, "idForPath">;
+  files: Pick<WebFiles, "upload" | "bind" | "reference"> &
+    Partial<Pick<WebFiles, "resolve" | "consume" | "openByAttachmentId">>;
+  images: Pick<WebImages, "idForPath"> & Partial<Pick<WebImages, "readBytes">>;
   rpc: Pick<RpcRegistry, "dispatch">;
 }
 
 const MAX_PROMPT_BODY_BYTES = 16 * 1024 * 1024;
 const PEER_UPLOAD_SCOPE_PREFIX = "peer-upload:";
+const LOCAL_GROUP_ROOM_ID_SCHEMA = z.uuidv4();
 
 async function sendJson(
   request: IncomingMessage,
@@ -563,6 +577,107 @@ async function handleFile(
   response.end(isHead ? undefined : image.bytes);
 }
 
+async function handleGroupUpload(
+  request: IncomingMessage,
+  response: ServerResponse,
+  deps: PeerAttachmentsDeps,
+): Promise<void> {
+  try {
+    if (request.method !== "POST") {
+      await sendJson(request, response, 405, { error: "Method not allowed" });
+      return;
+    }
+    const contentType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+    if (contentType !== "application/octet-stream") {
+      await sendJson(request, response, 415, {
+        error: "content type must be application/octet-stream",
+      });
+      return;
+    }
+    if (!deps.files.resolve) {
+      await sendJson(request, response, 404, { error: "Group attachments unavailable" });
+      return;
+    }
+    const url = new URL(request.url ?? "", "http://localhost");
+    const parsedRoomId = LOCAL_GROUP_ROOM_ID_SCHEMA.safeParse(url.searchParams.get("roomId"));
+    if (!parsedRoomId.success) {
+      await sendJson(request, response, 400, { error: "valid local roomId is required" });
+      return;
+    }
+    const name = url.searchParams.get("name") ?? undefined;
+    const rawMediaType = url.searchParams.get("imageMediaType")?.trim();
+    const imageMediaType = rawMediaType && rawMediaType.length > 0 ? rawMediaType : undefined;
+    const chunks = async function* (): AsyncGenerator<Uint8Array> {
+      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+        yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      }
+    };
+    const value = await storeLocalGroupAttachment(
+      {
+        upload: deps.files.upload.bind(deps.files),
+        resolve: deps.files.resolve.bind(deps.files),
+        ...(deps.files.consume ? { consume: deps.files.consume.bind(deps.files) } : {}),
+      },
+      parsedRoomId.data,
+      chunks(),
+      name,
+      imageMediaType,
+    );
+    await sendJson(
+      request,
+      response,
+      200,
+      c.remotePeerGroupUploadResultSchema.parse({ ok: true, value }),
+    );
+  } catch (error) {
+    await sendJson(request, response, 200, errorEnvelope(error, "Group attachment upload failed"));
+  } finally {
+    request.resume();
+  }
+}
+
+async function handleGroupImage(
+  request: IncomingMessage,
+  response: ServerResponse,
+  deps: PeerAttachmentsDeps,
+): Promise<void> {
+  if (!deps.images.readBytes) {
+    sendPlain(response, 404, "image unavailable", request.method === "HEAD");
+    return;
+  }
+  const url = new URL(request.url ?? "", "http://localhost");
+  const id = url.searchParams.get("id") ?? "";
+  serveLocalGroupAttachmentImage(
+    { readBytes: deps.images.readBytes.bind(deps.images) },
+    id,
+    request,
+    response,
+  );
+}
+
+async function handleGroupDownload(
+  request: IncomingMessage,
+  response: ServerResponse,
+  deps: PeerAttachmentsDeps,
+): Promise<void> {
+  if (!deps.files.openByAttachmentId || !deps.images.readBytes) {
+    sendPlain(response, 404, "file unavailable", request.method === "HEAD");
+    return;
+  }
+  const url = new URL(request.url ?? "", "http://localhost");
+  const id = url.searchParams.get("id") ?? "";
+  const rawName = url.searchParams.get("name")?.trim();
+  const name = rawName && rawName.length > 0 ? rawName : undefined;
+  await serveLocalGroupAttachmentDownload(
+    { openByAttachmentId: deps.files.openByAttachmentId.bind(deps.files) },
+    { readBytes: deps.images.readBytes.bind(deps.images) },
+    id,
+    name,
+    request,
+    response,
+  );
+}
+
 export async function servePeerAttachments(
   request: IncomingMessage,
   response: ServerResponse,
@@ -571,5 +686,8 @@ export async function servePeerAttachments(
 ): Promise<void> {
   if (route === "uploads") return handleUploads(request, response, deps);
   if (route === "prompt") return handlePrompt(request, response, deps);
+  if (route === "group-attachments/upload") return handleGroupUpload(request, response, deps);
+  if (route === "group-attachments/image") return handleGroupImage(request, response, deps);
+  if (route === "group-attachments/download") return handleGroupDownload(request, response, deps);
   return handleFile(request, response, deps);
 }

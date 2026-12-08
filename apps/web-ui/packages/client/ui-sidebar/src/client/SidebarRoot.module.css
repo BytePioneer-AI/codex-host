@@ -34,6 +34,15 @@
      scrollbar uses the l2 pair. .quietBars hides it without changing layout. */
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  /* App chrome: the brand, navigation and Thread list are controls, not text,
+     so a drag or select-all does not paint them; fields opt back in below. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.root :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :global(body[data-ds-dark-theme]) .root {
@@ -88,10 +97,6 @@
   transform: translateY(1px);
 }
 
-:global([data-windows-titlebar]) .brandMark {
-  transform: translateX(1px);
-}
-
 :global([data-windows-titlebar]) .brandName {
   font-weight: 400;
 }
@@ -138,10 +143,6 @@
   border-radius: 50%;
   corner-shape: round;
   color: var(--dsw-alias-label-secondary);
-}
-
-:global([data-windows-titlebar]) .collapsed .toggle .panelIcon {
-  display: inline;
 }
 
 /* Scrollbars in the column are a pointer affordance: the shell adds this
@@ -249,7 +250,7 @@
   justify-content: flex-end;
   gap: 8px;
   height: 44px;
-  padding: 4px 0 4px 4px;
+  padding: 4px 0 4px 8px;
   margin-bottom: 4px;
   box-sizing: border-box;
   overflow: hidden;
@@ -288,21 +289,13 @@
   cursor: default;
 }
 
-/* Mark and name are independent slots; the shell owns their shared baseline,
-   spacing, and height so either occupant can vary in width. */
+/* Text-only brand container; owns baseline and clipping so the wordmark stays single-line. */
 .brandIdentity {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   height: 24px;
   min-width: 0;
-}
-
-.brandMark {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  max-width: 100%;
 }
 
 .brandName {
@@ -379,27 +372,6 @@
   /* Rail hovers share the panel rows' and New Session's 12px rounding. */
   border-radius: var(--dsw-radius-md);
   corner-shape: var(--dsw-corner-shape);
-}
-
-/* Rail logo swap: collapsed, the toggle rests as the whale mark (brand ink,
-   no hover circle) and hovering reveals the panel icon — the expand
-   affordance (figma sidebar-hover flow). Expanded it is a plain panel icon. */
-.collapsed .toggle .panelIcon {
-  display: none;
-}
-
-.collapsed .toggle:hover .panelIcon {
-  display: inline;
-}
-
-.collapsed .toggle:hover .railMark {
-  display: none;
-}
-
-.railMark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 /* Rail icons ride the primary ink (figma rail spec); expanded keeps the

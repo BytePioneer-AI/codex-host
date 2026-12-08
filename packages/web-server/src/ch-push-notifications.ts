@@ -18,6 +18,8 @@ export interface ChPushNotificationOptions {
   hasListeners?: () => boolean;
   /** Maps a Host threadId to the client-facing session/tag ID (e.g. remoteSessionId for Peers). */
   sessionId?: (threadId: string) => string;
+  /** Maps a Host roomId to the client-facing room ID (e.g. remoteGroupRoomId for Peers). */
+  roomId?: (roomId: string) => string;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -27,6 +29,7 @@ export class ChPushNotifications {
   private readonly onNotification: ((message: PushMessage) => void) | undefined;
   private readonly hasOnlineListeners: () => boolean;
   private readonly mapSessionId: (threadId: string) => string;
+  private readonly mapRoomId: (roomId: string) => string;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private epoch: string | undefined;
@@ -44,6 +47,7 @@ export class ChPushNotifications {
     this.hasOnlineListeners =
       options.hasListeners ?? (options.onNotification ? () => true : () => false);
     this.mapSessionId = options.sessionId ?? ((threadId) => threadId);
+    this.mapRoomId = options.roomId ?? ((roomId) => roomId);
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -70,17 +74,24 @@ export class ChPushNotifications {
       return;
     }
     if (
-      event.type !== "changed" ||
+      (event.type !== "changed" && event.type !== "group-turn-notification") ||
       event.cursor.epoch !== this.epoch ||
       event.cursor.sequence <= this.sequence
     )
       return;
     this.sequence = event.cursor.sequence;
-    if (
-      !this.shouldNotify() ||
-      (event.method !== "turn/completed" && !INTERACTION_METHODS.has(event.method))
-    )
+    if (!this.shouldNotify()) return;
+    if (event.type === "changed") {
+      if (event.method === "turn/completed") {
+        if (event.groupNotificationPending === true || event.groupNotificationSuppressed === true) {
+          return;
+        }
+      } else if (!INTERACTION_METHODS.has(event.method)) {
+        return;
+      }
+    } else if (event.silent) {
       return;
+    }
     const generation = this.generation;
     const reading = (this.reads.get(event.threadId) ?? Promise.resolve())
       .then(() => this.reconcile(event, generation))
@@ -98,7 +109,7 @@ export class ChPushNotifications {
   }
 
   private async reconcile(
-    event: Extract<HostClientUpdate, { type: "changed" }>,
+    event: Extract<HostClientUpdate, { type: "changed" | "group-turn-notification" }>,
     generation: number,
   ): Promise<void> {
     if (!this.current(generation) || !this.shouldNotify()) return;
@@ -106,30 +117,55 @@ export class ChPushNotifications {
     if (!this.current(generation) || snapshot.cursor.epoch !== event.cursor.epoch) return;
     const title = threadListTitle({ ...snapshot.thread, id: event.threadId });
     const sessionId = this.mapSessionId(event.threadId);
-    const messages: Array<{ key: string; message: PushMessage }> = [];
-    if (event.method === "turn/completed") {
+    const rawRoomId = event.type === "group-turn-notification" ? event.roomId : undefined;
+    const roomId = rawRoomId === undefined ? undefined : this.mapRoomId(rawRoomId);
+    const messages: Array<{ key: string; message: PushMessage; roomId?: string }> = [];
+    if (event.type === "group-turn-notification" || event.method === "turn/completed") {
       // The channel carries invalidations, not a Turn payload. Its page is newest first.
-      const turn = snapshot.turnsPage.data.find((value) => value.status !== "inProgress");
-      if (turn && (turn.status === "completed" || turn.status === "failed"))
+      const turn =
+        event.type === "group-turn-notification"
+          ? snapshot.turnsPage.data.find(
+              (value) => value.id === event.turnId && value.status !== "inProgress",
+            )
+          : snapshot.turnsPage.data.find((value) => value.status !== "inProgress");
+      const status =
+        turn !== undefined
+          ? turn.status
+          : event.type === "group-turn-notification" && event.failed !== undefined
+            ? event.failed
+              ? "failed"
+              : "completed"
+            : undefined;
+      if (status === "completed" || status === "failed") {
+        const turnId = event.type === "group-turn-notification" ? event.turnId : turn!.id;
         messages.push({
-          key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turn.id]),
+          key: JSON.stringify([event.cursor.epoch, event.threadId, "turn", turnId]),
+          ...(roomId !== undefined ? { roomId } : {}),
           message: {
-            kind: turn.status === "failed" ? "error" : "turn",
+            kind: status === "failed" ? "error" : "turn",
             title,
-            body: turn.status === "failed" ? "运行失败" : "已回复",
+            body: status === "failed" ? "运行失败" : "已回复",
+          },
+        });
+      }
+    }
+    if (event.type === "changed") {
+      for (const pending of snapshot.interactions)
+        messages.push({
+          key: JSON.stringify([
+            event.cursor.epoch,
+            event.threadId,
+            "interaction",
+            pending.requestId,
+          ]),
+          message: {
+            kind: pending.kind,
+            title,
+            body: pending.kind === "approval" ? "待授权" : "待回答",
           },
         });
     }
-    for (const pending of snapshot.interactions)
-      messages.push({
-        key: JSON.stringify([event.cursor.epoch, event.threadId, "interaction", pending.requestId]),
-        message: {
-          kind: pending.kind,
-          title,
-          body: pending.kind === "approval" ? "待授权" : "待回答",
-        },
-      });
-    for (const { key, message } of messages) {
+    for (const { key, message, roomId: targetRoomId } of messages) {
       if (!this.current(generation)) return;
       if (this.delivered.has(key)) continue;
       this.delivered.add(key);
@@ -141,7 +177,11 @@ export class ChPushNotifications {
         ...message,
         tag: sessionId,
         sessionId,
-        url: `./?session=${encodeURIComponent(sessionId)}`,
+        ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
+        url:
+          targetRoomId !== undefined
+            ? `./?room=${encodeURIComponent(targetRoomId)}`
+            : `./?session=${encodeURIComponent(sessionId)}`,
       };
       if (this.onNotification !== undefined) {
         try {

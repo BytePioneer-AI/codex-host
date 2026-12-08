@@ -9,8 +9,11 @@ import { tmpdir } from "node:os";
 import { it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
+  AGENT_ROLES_CAPABILITY,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
+  GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
   HOST_EXTENSION_UPLOAD_PATH,
@@ -389,6 +392,138 @@ it("negotiates section invalidations on the Web event stream without a legacy cu
     method: "thread/name/updated",
   });
   assert.deepEqual(capableFrames[2], legacyFrames[2]);
+});
+
+it("negotiates role invalidations on the Web event stream without a legacy cursor gap", async (t) => {
+  const host = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/events`;
+  const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
+  const [legacy, capable] = await Promise.all([
+    fetch(url, options),
+    fetch(`${url}?${AGENT_ROLES_CAPABILITY}=1`, options),
+  ]);
+  const cursor = { epoch: host.epoch, sequence: ++host.sequence };
+  for (const listener of host.listeners) listener({ type: "roles-changed", cursor });
+  host.changed("shared", "thread/name/updated");
+
+  async function readThree(response: Response) {
+    assert.equal(response.status, 200);
+    const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let text = "";
+      while (text.split("\n").length <= 3) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        text += next.value;
+      }
+      return text
+        .trim()
+        .split("\n")
+        .map((line) => clientChannelEventSchema.parse(JSON.parse(line)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+  const [legacyFrames, capableFrames] = await Promise.all([readThree(legacy), readThree(capable)]);
+  assert.deepEqual(legacyFrames[1], { type: "hello", version: 1, reset: true, cursor });
+  assert.deepEqual(capableFrames[1], { type: "roles-changed", cursor });
+  assert.deepEqual(legacyFrames[2], {
+    type: "changed",
+    cursor: { epoch: host.epoch, sequence: cursor.sequence + 1 },
+    threadId: "shared",
+    method: "thread/name/updated",
+  });
+  assert.deepEqual(capableFrames[2], legacyFrames[2]);
+});
+
+it("gates group-turn-notification behind groupTurnNotificationsV1 independently of groupRoomsV1", async (t) => {
+  const host = new FakeChChannel();
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const controller = new AbortController();
+  t.after(() => {
+    controller.abort();
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/events`;
+  const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]) };
+  const [legacy, v037, capable] = await Promise.all([
+    fetch(url, options),
+    fetch(`${url}?${GROUP_ROOMS_CAPABILITY}=1`, options),
+    fetch(`${url}?${GROUP_ROOMS_CAPABILITY}=1&${GROUP_TURN_NOTIFICATIONS_CAPABILITY}=1`, options),
+  ]);
+  const groupsCursor = { epoch: host.epoch, sequence: ++host.sequence };
+  const groupsEvent = { type: "groups-changed" as const, cursor: groupsCursor, roomId: "room-1" };
+  for (const listener of host.listeners) listener(groupsEvent);
+
+  const notificationCursor = { epoch: host.epoch, sequence: ++host.sequence };
+  const notificationEvent = {
+    type: "group-turn-notification" as const,
+    cursor: notificationCursor,
+    threadId: "shared",
+    turnId: "turn-1",
+    roomId: "room-1",
+    silent: false,
+  };
+  for (const listener of host.listeners) listener(notificationEvent);
+  host.changed("shared", "thread/name/updated");
+
+  async function readFour(response: Response) {
+    assert.equal(response.status, 200);
+    const reader = defined(response.body).pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let text = "";
+      while (text.split("\n").length <= 4) {
+        const next = await reader.read();
+        assert.equal(next.done, false);
+        text += next.value;
+      }
+      return text
+        .trim()
+        .split("\n")
+        .map((line) => clientChannelEventSchema.parse(JSON.parse(line)));
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  const [legacyFrames, v037Frames, capableFrames] = await Promise.all([
+    readFour(legacy),
+    readFour(v037),
+    readFour(capable),
+  ]);
+  const changed = {
+    type: "changed",
+    cursor: { epoch: host.epoch, sequence: notificationCursor.sequence + 1 },
+    threadId: "shared",
+    method: "thread/name/updated",
+  };
+  assert.deepEqual(legacyFrames.slice(1), [
+    { type: "hello", version: 1, reset: true, cursor: groupsCursor },
+    { type: "hello", version: 1, reset: true, cursor: notificationCursor },
+    changed,
+  ]);
+  assert.deepEqual(v037Frames.slice(1), [
+    groupsEvent,
+    { type: "hello", version: 1, reset: true, cursor: notificationCursor },
+    changed,
+  ]);
+  assert.deepEqual(capableFrames.slice(1), [groupsEvent, notificationEvent, changed]);
 });
 
 it("preserves numeric Host errors on every native client operation", async (t) => {

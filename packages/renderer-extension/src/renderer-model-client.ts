@@ -238,10 +238,14 @@ import {
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
   credentialImportsResultSchema,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
+  harnessAccountsChangedSchema,
   type CredentialImportsRequest,
   type CredentialImportsResult,
+  type HarnessAccountsChanged,
 } from "@codexhost/shared-contracts";
 
+export { HARNESS_ACCOUNTS_CHANGED_METHOD };
 export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/sources";
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
@@ -460,6 +464,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
+  subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
   /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
@@ -1299,6 +1304,21 @@ export function createRendererModelClient(
         const state = codexAccountChangedSchema.safeParse(notification.params);
         if (state.success) listener(state.data);
       });
+    },
+    subscribeHarnessAccounts(listener: (event: HarnessAccountsChanged) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) {
+        throw new Error("Renderer Harness Account notification callback is unavailable");
+      }
+      return notifications.addNotificationCallback(
+        HARNESS_ACCOUNTS_CHANGED_METHOD,
+        (notification) => {
+          if (!isRecord(notification) || notification.method !== HARNESS_ACCOUNTS_CHANGED_METHOD)
+            return;
+          const event = harnessAccountsChangedSchema.safeParse(notification.params);
+          if (event.success) listener(event.data);
+        },
+      );
     },
     async sendDesktopSurfaceRequest<T = unknown>(
       method: string,

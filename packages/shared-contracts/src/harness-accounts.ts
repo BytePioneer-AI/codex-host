@@ -69,3 +69,8 @@ export const harnessAccountListResultSchema = z
   })
   .strict();
 export type HarnessAccountListResult = z.infer<typeof harnessAccountListResultSchema>;
+
+/** Notification that the Host refreshed an external Harness Account cache; re-read it without `refresh`. */
+export const HARNESS_ACCOUNTS_CHANGED_METHOD = "codexhost/harness/accounts/changed";
+export const harnessAccountsChangedSchema = z.object({ harnessId: harnessIdSchema.optional() });
+export type HarnessAccountsChanged = z.infer<typeof harnessAccountsChangedSchema>;

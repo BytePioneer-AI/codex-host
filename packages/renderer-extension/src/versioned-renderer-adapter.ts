@@ -956,6 +956,15 @@ export function installCurrentRendererAdapter(): {
       if (!client.subscribeCodexAccounts) throw new Error("Codex Account updates are unavailable");
       return client.subscribeCodexAccounts(listener);
     },
+    subscribeHarnessAccounts: (
+      listener: Parameters<NonNullable<RendererModelClient["subscribeHarnessAccounts"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.subscribeHarnessAccounts) {
+        throw new Error("Harness Account updates are unavailable");
+      }
+      return client.subscribeHarnessAccounts(listener);
+    },
   });
   const forkControl = installRendererForkControl({
     getClient: () => modelControl,

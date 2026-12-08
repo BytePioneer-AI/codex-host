@@ -165,6 +165,16 @@ function rejectUnknown(parsed: DelegationCliArguments, allowed: readonly string[
   }
 }
 
+/** A flag that is `true` alone, or `true`/`false` when that word follows it. */
+function optionalBoolean(parsed: DelegationCliArguments, name: string): boolean | undefined {
+  const raw = value(parsed, name);
+  if (raw === undefined) return undefined;
+  if (raw !== "true" && raw !== "false") {
+    throw new DelegationControlError("INVALID_ARGUMENT", `${name} must be true or false`);
+  }
+  return raw === "true";
+}
+
 async function requestRuntime(input: {
   environment: NodeJS.ProcessEnv;
   path: string;
@@ -315,8 +325,14 @@ export async function runDelegationCli(input: {
         "--format must be json, compact or text",
       );
     }
-    if (format === "text")
-      assertDelegationTextCommand(group === "events" ? group : `${group} ${command}`);
+    // `harness account list` is the one nested command, so its text name has three words.
+    const textCommand =
+      group === "events"
+        ? group
+        : group === "harness" && command === "account"
+          ? "harness account list"
+          : `${group} ${command}`;
+    if (format === "text") assertDelegationTextCommand(textCommand);
     const writeResult = (
       name: DelegationCliCommand,
       body: unknown,
@@ -500,6 +516,64 @@ export async function runDelegationCli(input: {
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }),
       );
+      return 0;
+    }
+    if (group === "harness" && command === "recycle") {
+      rejectUnknown(parsed, ["--refresh-account"]);
+      if (parsed.positionals.length > 1) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "harness recycle accepts at most one Harness identifier",
+        );
+      }
+      const harnessId = parsed.positionals[0];
+      const refreshAccount = optionalBoolean(parsed, "--refresh-account");
+      writeResult(
+        "harness recycle",
+        await requestRuntime({
+          environment,
+          path: "/v1/harness/recycle",
+          body: {
+            ...(harnessId ? { harnessId } : {}),
+            ...(refreshAccount !== undefined ? { refreshAccount } : {}),
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
+    if (group === "harness" && command === "account") {
+      rejectUnknown(parsed, ["--refresh"]);
+      const [subcommand, harnessId, ...extra] = parsed.positionals;
+      if (subcommand !== "list") {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "Unknown harness account command; use harness account list",
+        );
+      }
+      if (extra.length > 0) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "harness account list accepts at most one Harness identifier",
+        );
+      }
+      const refresh = optionalBoolean(parsed, "--refresh");
+      const result = await requestRuntime({
+        environment,
+        path: "/v1/harness/accounts",
+        body: {
+          ...(harnessId ? { harnessId } : {}),
+          ...(refresh !== undefined ? { refresh } : {}),
+        },
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      if (format === "text" && harnessId === "codex") {
+        output.write(
+          "codex: skipped (unsupported) — the official Codex Account is not listed here; use the existing official Account entry.\n",
+        );
+      } else {
+        writeResult("harness account list", result);
+      }
       return 0;
     }
     if (group === "harness" && command === "inspect") {

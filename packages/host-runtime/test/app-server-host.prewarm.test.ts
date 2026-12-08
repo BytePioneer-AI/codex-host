@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
+import { FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   encodeHarnessPluginRoute,
@@ -7,6 +8,7 @@ import {
   harnessPluginRouteSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
+  SESSIONS_RECYCLE_METHOD,
   THREAD_PREWARM_DISCARD_METHOD,
 } from "@codexhost/shared-contracts";
 import {
@@ -28,6 +30,11 @@ function firstSession(f: Fixture) {
 }
 async function discard(f: Fixture, threadId: string, id = 30) {
   writeRequest(f.desktopInput, { id, method: THREAD_PREWARM_DISCARD_METHOD, params: { threadId } });
+  return f.collector.waitFor((message) => message.id === id);
+}
+
+async function recycle(f: Fixture, params: JsonObject = {}, id = 60) {
+  writeRequest(f.desktopInput, { id, method: SESSIONS_RECYCLE_METHOD, params });
   return f.collector.waitFor((message) => message.id === id);
 }
 
@@ -412,6 +419,171 @@ describe("external Thread prewarm lifecycle", () => {
       });
       expect(await f.collector.waitFor((message) => message.id === 50)).toHaveProperty("error");
       close.mockRestore();
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("rejects a submission and a second discard that arrive while the batch recycle is closing a prewarm", async () => {
+    const f = createFixture();
+    answerEmptyOfficialLists(f);
+    try {
+      const threadId = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const session = firstSession(f);
+      const closing = Promise.withResolvers<void>();
+      const close = vi.spyOn(session, "close").mockImplementation(async () => {
+        await closing.promise;
+        await FakeHarnessSession.prototype.close.call(session);
+      });
+      const execute = vi.spyOn(session, "execute");
+      const recycled = recycle(f);
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+
+      writeRequest(f.desktopInput, {
+        id: 61,
+        method: "turn/start",
+        params: { threadId, input: [{ type: "text", text: "too late" }] },
+      });
+      const discarded = discard(f, threadId, 62);
+      closing.resolve();
+
+      expect(await recycled).toMatchObject({
+        result: {
+          released: [],
+          skipped: [],
+          prewarmsDiscarded: [{ threadId, harnessId: "pi" }],
+          prewarmsSkipped: [],
+          harnesses: [{ harnessId: "pi", status: "recycled", prewarmsDiscardedCount: 1 }],
+        },
+      });
+      // The queued submission runs after the close: no external Turn accepts the stale ID, and
+      // the old Session never executes it. (An unknown ID is left to the official Codex path.)
+      expect(await f.collector.waitFor((message) => message.id === 61)).not.toHaveProperty(
+        "result.turn",
+      );
+      expect(await discarded).toMatchObject({ result: { discarded: false } });
+      expect(execute).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      expect(startedThreads(f, threadId)).toEqual([]);
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull();
+      expect(await list(f, 63)).toEqual([]);
+      expect(await discard(f, threadId, 64)).toMatchObject({ result: { discarded: false } });
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("keeps a claimed prewarm out of the batch recycle, and never runs a later submission on a discarded one", async () => {
+    const f = createFixture();
+    answerEmptyOfficialLists(f);
+    try {
+      const claimed = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const abandoned = await startExternalThread(f, "codexhost/pi-native", 2, {
+        codexhostPrewarm: true,
+      });
+      const [claimedSession, abandonedSession] = f.adapter.sessions;
+      if (!claimedSession || !abandonedSession) throw new Error("Missing test Sessions");
+      const claimedClose = vi.spyOn(claimedSession, "close");
+      const abandonedExecute = vi.spyOn(abandonedSession, "execute");
+
+      const turnId = await startPiTurn(f, claimed, 3);
+      expect(await recycle(f)).toMatchObject({
+        result: {
+          released: [],
+          skipped: [{ threadId: claimed, harnessId: "pi", reason: "operation" }],
+          prewarmsDiscarded: [{ threadId: abandoned, harnessId: "pi" }],
+          prewarmsSkipped: [],
+          harnesses: [
+            {
+              harnessId: "pi",
+              status: "recycled",
+              skippedCount: 1,
+              prewarmsDiscardedCount: 1,
+            },
+          ],
+        },
+      });
+      claimedSession.succeedTurn();
+      await f.collector.waitFor((message) => message.method === "turn/completed");
+      expect(claimedClose).not.toHaveBeenCalled();
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(claimed))).toMatchObject({
+        state: "ready",
+        turnMappings: [{ hostTurnId: turnId }],
+      });
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(abandoned))).toBeNull();
+
+      writeRequest(f.desktopInput, {
+        id: 61,
+        method: "turn/start",
+        params: { threadId: abandoned, input: [{ type: "text", text: "must not run" }] },
+      });
+      expect(await f.collector.waitFor((message) => message.id === 61)).not.toHaveProperty(
+        "result.turn",
+      );
+      expect(abandonedExecute).not.toHaveBeenCalled();
+      expect(startedThreads(f, abandoned)).toEqual([]);
+      expect(await list(f, 62)).toEqual([claimed]);
+    } finally {
+      await stopFixture(f);
+    }
+  });
+
+  it("keeps a prewarm whose close failed blocking submissions while the batch still discards the others", async () => {
+    const f = createFixture();
+    answerEmptyOfficialLists(f);
+    try {
+      const faulted = await startExternalThread(f, "codexhost/pi-native", 1, {
+        codexhostPrewarm: true,
+      });
+      const discarded = await startExternalThread(f, "codexhost/pi-native", 2, {
+        codexhostPrewarm: true,
+      });
+      const [faultedSession, discardedSession] = f.adapter.sessions;
+      if (!faultedSession || !discardedSession) throw new Error("Missing test Sessions");
+      const faultedExecute = vi.spyOn(faultedSession, "execute");
+      vi.spyOn(faultedSession, "close").mockRejectedValueOnce(new Error("close failed"));
+      const discardedClose = vi.spyOn(discardedSession, "close");
+
+      expect(await recycle(f)).toMatchObject({
+        result: {
+          released: [],
+          prewarmsDiscarded: [{ threadId: discarded, harnessId: "pi" }],
+          prewarmsSkipped: [{ threadId: faulted, harnessId: "pi" }],
+          skipped: [{ threadId: faulted, harnessId: "pi", reason: "persistence" }],
+          harnesses: [
+            {
+              harnessId: "pi",
+              status: "recycled",
+              skippedCount: 1,
+              prewarmsDiscardedCount: 1,
+              prewarmsSkippedCount: 1,
+            },
+          ],
+        },
+      });
+      expect(discardedClose).toHaveBeenCalledOnce();
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(faulted))).not.toBeNull();
+      expect(await f.mappingStore.getThread(hostThreadIdSchema.parse(discarded))).toBeNull();
+
+      const submit = async (id: number, threadId: string) => {
+        writeRequest(f.desktopInput, {
+          id,
+          method: "turn/start",
+          params: { threadId, input: [{ type: "text", text: "must not run" }] },
+        });
+        return f.collector.waitFor((message) => message.id === id);
+      };
+      // The faulted lease refuses the submission; the discarded ID starts no external Turn.
+      expect(await submit(61, faulted)).toHaveProperty("error");
+      expect(await submit(62, discarded)).not.toHaveProperty("result.turn");
+      expect(faultedExecute).not.toHaveBeenCalled();
+      expect(startedThreads(f, faulted)).toEqual([]);
+      expect(await list(f, 63)).toEqual([]);
     } finally {
       await stopFixture(f);
     }

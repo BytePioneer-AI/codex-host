@@ -21,6 +21,7 @@ import {
   CODEX_ACCOUNT_REFRESH_METHOD,
   HARNESS_ACCOUNT_INSPECT_METHOD,
   HARNESS_ACCOUNT_SOURCES_METHOD,
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
   HARNESS_INSPECT_METHOD,
   HARNESS_PLUGIN_LIST_METHOD,
   HARNESS_WEB_UI_OPEN_METHOD,
@@ -382,6 +383,62 @@ describe("Renderer fixed Model request client", () => {
     expect(remove).toHaveBeenCalledTimes(2);
   });
 
+  it("relays Harness Account cache changes with validated params until unsubscribed", () => {
+    expect(() =>
+      createRendererModelClient([{ sendRequest: vi.fn() }])?.subscribeHarnessAccounts?.(vi.fn()),
+    ).toThrow("Renderer Harness Account notification callback is unavailable");
+
+    const callbacks: { method: string; callback: (notification: unknown) => void }[] = [];
+    const client = createRendererModelClient([
+      {
+        sendRequest: vi.fn(),
+        addNotificationCallback(method: string, callback: (notification: unknown) => void) {
+          const entry = { method, callback };
+          callbacks.push(entry);
+          return () => {
+            const index = callbacks.indexOf(entry);
+            if (index >= 0) callbacks.splice(index, 1);
+          };
+        },
+      },
+    ]);
+    if (!client?.subscribeHarnessAccounts) throw new Error("Missing Harness Account subscription");
+    const changed = vi.fn();
+    const otherPage = vi.fn();
+    const unsubscribe = client.subscribeHarnessAccounts(changed);
+    client.subscribeHarnessAccounts(otherPage);
+    expect(callbacks.map(({ method }) => method)).toEqual([
+      HARNESS_ACCOUNTS_CHANGED_METHOD,
+      HARNESS_ACCOUNTS_CHANGED_METHOD,
+    ]);
+    // The channel hands every notification to every callback; the page callback filters itself.
+    const notify = (notification: unknown) => {
+      for (const { callback } of callbacks) callback(notification);
+    };
+    const changedNotification = (params: unknown) => ({
+      method: HARNESS_ACCOUNTS_CHANGED_METHOD,
+      params,
+    });
+
+    notify(changedNotification({}));
+    notify(changedNotification({ harnessId: "sample-agent", refreshToken: "private" }));
+    expect(changed.mock.calls).toEqual([[{}], [{ harnessId: "sample-agent" }]]);
+
+    changed.mockClear();
+    for (const params of [undefined, null, "sample-agent", { harnessId: "" }, { harnessId: 7 }]) {
+      notify(changedNotification(params));
+    }
+    notify({ method: HARNESS_ACCOUNT_INSPECT_METHOD, params: { harnessId: "sample-agent" } });
+    notify("not a notification");
+    expect(changed).not.toHaveBeenCalled();
+
+    unsubscribe();
+    expect(callbacks.map(({ method }) => method)).toEqual([HARNESS_ACCOUNTS_CHANGED_METHOD]);
+    notify(changedNotification({ harnessId: "sample-agent" }));
+    expect(changed).not.toHaveBeenCalled();
+    expect(otherPage).toHaveBeenLastCalledWith({ harnessId: "sample-agent" });
+  });
+
   it("reads and validates progressive read-only accounts from the bound Host", async () => {
     const account = {
       harnessId: "sample-agent",
@@ -697,6 +754,7 @@ describe("Renderer fixed Model request client", () => {
       "startUpdate",
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
+      "subscribeHarnessAccounts",
       "subscribeHarnessDisplaySettings",
       "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",

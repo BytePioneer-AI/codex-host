@@ -28,6 +28,7 @@ import {
 } from "./remote-control-app-server.js";
 import { createRemoteAppServerWebSocketListener } from "./remote-app-server.js";
 import { HarnessAvailabilityCache } from "./availability-cache.js";
+import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 
 /** Rust owns the process tree. This owner outlives every Web/Desktop connection. */
 export async function runSharedHostService(
@@ -166,6 +167,8 @@ export async function runSharedHostService(
         const availabilityCache = new HarnessAvailabilityCache(
           path.join(env.CODEXHOST_DATA_DIR, "cache", "harness-availability-v1.json"),
         );
+        // One Account snapshot cache: the forced refresh of any connection notifies every other.
+        const accountInspections = new HarnessAccountInspectionCache();
         const host = new AppServerHost({
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
@@ -185,6 +188,7 @@ export async function runSharedHostService(
           releaseAnnouncement,
           productTelemetry,
           availabilityCache,
+          accountInspections,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
@@ -222,6 +226,7 @@ export async function runSharedHostService(
           releaseAnnouncement,
           productTelemetry,
           availabilityCache,
+          accountInspections,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           delegation: () => delegation,
           register: (api: DelegationControlRegistration) => registry.register(api),

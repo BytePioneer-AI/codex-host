@@ -70,6 +70,7 @@ import {
 } from "./network-urls.ts";
 import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
 import {
+  HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   REMOTE_PEERS_CHANGED_EVENT,
@@ -561,6 +562,15 @@ const stopEpoch = chHost.realtime?.subscribe((event) => {
   } else if (event.type === "connection" && !event.online) {
     peerEpoch = undefined;
   }
+});
+// Only an explicit Host notification reaches browsers: a `hello` replay after a
+// reconnect must not read as a cache change.
+const stopHarnessAccountsChanged = chHost.realtime?.subscribe((event) => {
+  if (event.type !== "harness-accounts-changed") return;
+  events.emit(
+    HARNESS_ACCOUNTS_CHANGED_METHOD,
+    event.harnessId === undefined ? {} : { harnessId: event.harnessId },
+  );
 });
 async function resolvePeerEpoch(): Promise<string | undefined> {
   if (peerEpoch !== undefined || !chHost.realtime) return peerEpoch;
@@ -1473,6 +1483,7 @@ function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
       stopEpoch?.();
+      stopHarnessAccountsChanged?.();
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerManager.close();

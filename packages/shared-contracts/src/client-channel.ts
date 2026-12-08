@@ -2,6 +2,7 @@ import { jsonObjectSchema } from "./json-value.js";
 import { z } from "zod";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
+import { harnessIdSchema } from "./ids.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
@@ -334,6 +335,11 @@ export const clientChannelEventSchema = z.discriminatedUnion("type", [
     type: z.literal("harness-inspection-changed"),
     cursor: clientChannelCursorSchema,
     harnessId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("harness-accounts-changed"),
+    cursor: clientChannelCursorSchema,
+    harnessId: harnessIdSchema.optional(),
   }),
   z.object({ type: z.literal("display-settings-changed"), cursor: clientChannelCursorSchema }),
   z.object({ type: z.literal("sections-changed"), cursor: clientChannelCursorSchema }),

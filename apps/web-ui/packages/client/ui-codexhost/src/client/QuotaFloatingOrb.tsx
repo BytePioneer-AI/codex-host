@@ -51,6 +51,8 @@ import css from "./QuotaFloatingOrb.module.css";
 export interface QuotaFloatingOrbFace {
   connection: Pick<ConnectionHandle, "state">;
   openSection: (id: string) => void;
+  /** Subscribe to Host notifications that a Harness Account cache was refreshed. */
+  subscribeHarnessAccountsChanged: (listener: () => void) => () => void;
 }
 
 type QuotaFloatingOrbProps = PropsLocale<"codexhostImport"> & QuotaFloatingOrbFace;
@@ -228,7 +230,12 @@ function accountHeadingDetail(
   return account.plan;
 }
 
-export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOrbProps) {
+export function QuotaFloatingOrb({
+  connection,
+  openSection,
+  subscribeHarnessAccountsChanged,
+  t,
+}: QuotaFloatingOrbProps) {
   const connected =
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
   const settingsOpen = useSyncExternalStore(
@@ -281,6 +288,9 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const suppressNextClickRef = useRef(false);
+  const pendingExternalRefreshRef = useRef(false);
+  const subscribeHarnessAccountsChangedRef = useRef(subscribeHarnessAccountsChanged);
+  subscribeHarnessAccountsChangedRef.current = subscribeHarnessAccountsChanged;
 
   const cancelRetreat = useCallback(() => {
     if (retreatTimerRef.current !== null) {
@@ -350,6 +360,12 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
     }, REFRESH_INTERVAL_MS);
     const onVisibilityChange = (): void => {
       if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
+      if (pendingExternalRefreshRef.current) {
+        // The Host cache changed while the page could not show it; read it now.
+        pendingExternalRefreshRef.current = false;
+        runFetch({ refresh: false });
+        return;
+      }
       if (Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
         runFetch();
       }
@@ -364,6 +380,25 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       setRefreshing(false);
     };
   }, [connected, prefs.quotaOrbHidden, runFetch]);
+
+  useEffect(() => {
+    // The Host already refreshed its cache: read it back, never ask for another probe.
+    return subscribeHarnessAccountsChangedRef.current(() => {
+      if (
+        connectedRef.current &&
+        !opsPreferencesStore.getSnapshot().quotaOrbHidden &&
+        !settingsOpenStore.getSnapshot() &&
+        document.visibilityState === "visible"
+      ) {
+        pendingExternalRefreshRef.current = false;
+        runFetch({ refresh: false });
+        return;
+      }
+      // Deferred like every other refresh while the settings page is open; its closing effect
+      // or the next visible poll consumes the flag, so neither has to read twice.
+      pendingExternalRefreshRef.current = true;
+    });
+  }, [runFetch]);
 
   useEffect(() => {
     return subscribeLiveQuota((entry) => {
@@ -381,6 +416,7 @@ export function QuotaFloatingOrb({ connection, openSection, t }: QuotaFloatingOr
       return;
     }
     if (wasOpen && connected && !prefs.quotaOrbHidden && document.visibilityState === "visible") {
+      pendingExternalRefreshRef.current = false;
       runFetch();
     }
   }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen]);

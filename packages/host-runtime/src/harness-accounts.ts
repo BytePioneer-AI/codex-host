@@ -118,11 +118,44 @@ interface CachedHarnessAccountInspection {
 export class HarnessAccountInspectionCache {
   readonly #results = new Map<HarnessId, CachedHarnessAccountInspection>();
   readonly #flights = new Map<HarnessId, Promise<HarnessAccountInspectResult>>();
+  readonly #listeners = new Set<
+    (harnessId: HarnessId, result: HarnessAccountInspectResult) => void
+  >();
 
   constructor(
     private readonly ttlMs = DEFAULT_ACCOUNT_CACHE_TTL_MS,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /**
+   * Called after a forced refresh (`inspect(..., true)`) stored its new snapshot, never after a
+   * cached or read-only answer, so a notification cannot feed back into another refresh.
+   * One cache may serve several Host connections; each subscriber forwards to its own clients.
+   * Listener exceptions are discarded so they cannot fail the refresh that stored the snapshot.
+   */
+  subscribe(
+    listener: (harnessId: HarnessId, result: HarnessAccountInspectResult) => void,
+  ): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /**
+   * Drops the cached snapshot of one Harness, or of every Harness. A read-only inspection that is
+   * already in flight keeps running and still answers its callers, but no longer refills the
+   * cache, and later read-only calls start a fresh inspection instead of joining it.
+   */
+  invalidate(harnessId?: HarnessId): void {
+    if (harnessId === undefined) {
+      this.#results.clear();
+      this.#flights.clear();
+    } else {
+      this.#results.delete(harnessId);
+      this.#flights.delete(harnessId);
+    }
+  }
 
   inspect(
     adapter: HarnessAdapter,
@@ -142,11 +175,23 @@ export class HarnessAccountInspectionCache {
       refresh ? { refresh: true } : undefined,
     )
       .then((result) => {
+        // Only the flight still registered for this Harness may write back: one that
+        // `invalidate()` dropped while it was running must not put its stale snapshot back.
         if (this.#flights.get(adapter.harnessId) === flight) {
           this.#results.set(adapter.harnessId, {
             result,
             freshUntil: this.now() + this.ttlMs,
           });
+          if (refresh) {
+            // The snapshot is already stored; a failed notification must not fail the refresh.
+            for (const listener of [...this.#listeners]) {
+              try {
+                listener(adapter.harnessId, result);
+              } catch {
+                // Keep notifying the remaining subscribers.
+              }
+            }
+          }
         }
         return result;
       })

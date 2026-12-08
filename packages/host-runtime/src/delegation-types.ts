@@ -2,7 +2,11 @@ import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
-import type { PeerDelegationHostsResult } from "@codexhost/shared-contracts";
+import type {
+  HarnessAccountInspectResult,
+  PeerDelegationHostsResult,
+  SessionsRecycleResult,
+} from "@codexhost/shared-contracts";
 import type {
   HarnessInspection,
   HarnessModelRef,
@@ -488,11 +492,33 @@ export interface DelegationWatchApi {
   mail(input: ThreadMailInput): Promise<ThreadSendResult | ThreadSendMailboxResult>;
 }
 
+/** Explicit idle-session recycle; `harnessId` may be an external Harness or `codex`. */
+export interface HarnessRecycleInput {
+  /** Remote Hosts are not supported; omit it or pass `"local"`. */
+  hostId?: string;
+  harnessId?: string;
+  refreshAccount?: boolean;
+}
+/** Read-only Account and quota snapshots of the external Harnesses with account telemetry. */
+export interface HarnessAccountCliListInput {
+  /** Remote Hosts are not supported; omit it or pass `"local"`. */
+  hostId?: string;
+  harnessId?: string;
+  /** Probe the Harness and refresh the Host cache instead of reading the cached snapshot. */
+  refresh?: boolean;
+}
+export interface HarnessAccountCliListResult {
+  accounts: HarnessAccountInspectResult[];
+}
+
 export interface DelegationControlApi {
   groups?: GroupCliApi | undefined;
   listHosts?(): Promise<PeerDelegationHostsResult>;
   listHarnesses(input?: HarnessListInput): Promise<HarnessListResult>;
   inspect(input: HarnessInspectInput): Promise<HarnessInspectResult>;
+  /** Optional for older control registrations that cannot recycle idle Sessions. */
+  recycleHarness?(input?: HarnessRecycleInput): Promise<SessionsRecycleResult>;
+  listHarnessAccounts?(input?: HarnessAccountCliListInput): Promise<HarnessAccountCliListResult>;
   start(input: DelegationStartInput): Promise<DelegationStartResult>;
   send(input: ThreadSendInput): Promise<ThreadSendResult>;
   cancel(input: ThreadCancelInput): Promise<ThreadCancelResult>;

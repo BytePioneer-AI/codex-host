@@ -23,6 +23,35 @@ function successfulFetch(body: unknown): typeof fetch {
   ) as unknown as typeof fetch;
 }
 
+const runtimeEnvironment = {
+  [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
+  [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
+};
+
+/** The minimum a listed Account must report; quotas are required, identity is not. */
+const balance = { amount: 12, currency: "USD" };
+
+async function runCli(arguments_: string[], response: unknown) {
+  const output = new PassThrough();
+  const diagnosticOutput = new PassThrough();
+  const fetchImpl = successfulFetch(response);
+  const code = await runDelegationCli({
+    arguments: arguments_,
+    environment: runtimeEnvironment,
+    output,
+    diagnosticOutput,
+    fetchImpl,
+  });
+  const [call] = vi.mocked(fetchImpl).mock.calls;
+  return {
+    code,
+    stdout: outputText(output),
+    stderr: outputText(diagnosticOutput),
+    route: call ? new URL(String(call[0])).pathname : undefined,
+    body: call ? (JSON.parse(String(call[1]?.body)) as Record<string, unknown>) : undefined,
+  };
+}
+
 async function answersFixture() {
   const directory = await mkdtemp(path.join(tmpdir(), "codexhost-cli-answers-"));
   return {
@@ -175,6 +204,52 @@ describe("delegation CLI", () => {
     const output = new PassThrough();
     await expect(runDelegationCli({ arguments: ["delegate", "--help"], output })).resolves.toBe(0);
     expect(outputText(output)).toBe(DELEGATION_HELP);
+  });
+
+  it("recycles idle Sessions and lists Accounts through the Runtime", async () => {
+    const recycled = {
+      released: [{ threadId: "idle-1", harnessId: "pi" }],
+      skipped: [{ threadId: "busy-1", harnessId: "pi", reason: "operation" }],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [],
+      harnesses: [
+        {
+          harnessId: "pi",
+          status: "recycled",
+          releasedCount: 1,
+          skippedCount: 1,
+          prewarmsDiscardedCount: 0,
+          prewarmsSkippedCount: 0,
+        },
+      ],
+      accounts: [
+        { harnessId: "pi", harnessName: "Pi", account: { email: "a@b.test", balance: balance } },
+      ],
+    };
+    const listed = {
+      accounts: [{ harnessId: "pi", harnessName: "Pi", account: { email: "a@b.test", balance } }],
+    };
+
+    const recycle = await runCli(["harness", "recycle", "pi", "--refresh-account"], recycled);
+    expect(recycle.code).toBe(0);
+    expect(recycle.route).toBe("/v1/harness/recycle");
+    expect(recycle.body).toEqual({ harnessId: "pi", refreshAccount: true });
+    expect(JSON.parse(recycle.stdout)).toEqual(recycled);
+
+    const accounts = await runCli(["harness", "account", "list", "pi", "--refresh"], listed);
+    expect(accounts.code).toBe(0);
+    expect(accounts.route).toBe("/v1/harness/accounts");
+    expect(accounts.body).toEqual({ harnessId: "pi", refresh: true });
+    expect(JSON.parse(accounts.stdout)).toEqual(listed);
+
+    const compact = await runCli(["harness", "account", "list", "--format", "compact"], listed);
+    expect(compact.body).toEqual({});
+    expect(JSON.parse(compact.stdout)).toEqual({
+      accounts: [{ harnessId: "pi", harnessName: "Pi", account: "a@b.test" }],
+    });
+
+    const text = await runCli(["harness", "account", "list", "--format", "text"], listed);
+    expect(text.stdout).toBe("pi (Pi): a@b.test\n");
   });
 
   it("inspects Harness configuration through the Runtime", async () => {

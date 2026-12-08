@@ -212,3 +212,140 @@ describe("read-only Harness accounts", () => {
     expect(await inspectHarnessAccounts([hung, malformed], [], 5)).toEqual({ accounts: [] });
   });
 });
+
+describe("Harness Account cache invalidation and change notification", () => {
+  const next: HarnessAccountSnapshot = {
+    ...snapshot,
+    credits: { usedPercent: 51, periodType: "five_hour" },
+  };
+  const staleSnapshot: HarnessAccountSnapshot = {
+    ...snapshot,
+    credits: { usedPercent: 90, periodType: "five_hour" },
+  };
+
+  it.each(["one Harness", "every Harness"] as const)(
+    "starts a fresh read-only flight after invalidate() of %s; a stale flight settling first changes nothing",
+    async (scope) => {
+      const oldRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+      const newRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+      const inspectAccount = vi
+        .fn<() => Promise<HarnessAccountSnapshot | null>>()
+        .mockReturnValueOnce(oldRead.promise)
+        .mockReturnValueOnce(newRead.promise);
+      const native = Object.assign(adapter("pi"), { inspectAccount });
+      const cache = new HarnessAccountInspectionCache();
+
+      const stale = cache.inspect(native, []);
+      await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+      if (scope === "one Harness") cache.invalidate(native.harnessId);
+      else cache.invalidate();
+      const fresh = cache.inspect(native, []);
+      expect(fresh).not.toBe(stale);
+      await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledTimes(2));
+      expect(inspectAccount).toHaveBeenLastCalledWith();
+
+      // The dropped flight still answers its caller, but stores nothing and keeps the new flight.
+      oldRead.resolve(snapshot);
+      expect((await stale).account).toEqual(snapshot);
+      expect(cache.inspect(native, [])).toBe(fresh);
+      newRead.resolve(next);
+      expect((await fresh).account).toEqual(next);
+      expect((await cache.inspect(native, [])).account).toEqual(next);
+      expect(inspectAccount).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps the newer snapshot when a flight dropped by invalidate() settles after it", async () => {
+    const oldRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    const newRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    const inspectAccount = vi
+      .fn<() => Promise<HarnessAccountSnapshot | null>>()
+      .mockReturnValueOnce(oldRead.promise)
+      .mockReturnValueOnce(newRead.promise);
+    const native = Object.assign(adapter("pi"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache();
+
+    const stale = cache.inspect(native, []);
+    await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+    cache.invalidate(native.harnessId);
+    const fresh = cache.inspect(native, []);
+    newRead.resolve(next);
+    expect((await fresh).account).toEqual(next);
+    oldRead.resolve(snapshot);
+    expect((await stale).account).toEqual(snapshot);
+    expect((await cache.inspect(native, [])).account).toEqual(next);
+    expect(inspectAccount).toHaveBeenCalledTimes(2);
+  });
+
+  it("notifies once per forced refresh only: never for a cache fill, a cache hit, or the re-read a notification triggers", async () => {
+    let version = 0;
+    const native = Object.assign(adapter("pi"), {
+      inspectAccount: vi.fn(async (): Promise<HarnessAccountSnapshot | null> => ({
+        ...snapshot,
+        credits: { usedPercent: ++version, periodType: "five_hour" },
+      })),
+    });
+    const cache = new HarnessAccountInspectionCache();
+    const listener = vi.fn();
+    const unsubscribe = cache.subscribe(listener);
+
+    expect((await cache.inspect(native, [])).account?.credits?.usedPercent).toBe(1);
+    expect((await cache.inspect(native, [])).account?.credits?.usedPercent).toBe(1);
+    expect(listener).not.toHaveBeenCalled();
+
+    const forced = await cache.inspect(native, [], true);
+    expect(forced.account?.credits?.usedPercent).toBe(2);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenLastCalledWith(native.harnessId, forced);
+
+    expect((await cache.inspect(native, [])).account?.credits?.usedPercent).toBe(2);
+    expect(listener).toHaveBeenCalledOnce();
+
+    unsubscribe();
+    await cache.inspect(native, [], true);
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it("does not notify when a forced flight dropped by invalidate() settles late", async () => {
+    const droppedRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    const liveRead = Promise.withResolvers<HarnessAccountSnapshot | null>();
+    const inspectAccount = vi
+      .fn<() => Promise<HarnessAccountSnapshot | null>>()
+      .mockReturnValueOnce(droppedRead.promise)
+      .mockReturnValueOnce(liveRead.promise);
+    const native = Object.assign(adapter("pi"), { inspectAccount });
+    const cache = new HarnessAccountInspectionCache();
+    const listener = vi.fn();
+    cache.subscribe(listener);
+
+    const dropped = cache.inspect(native, [], true);
+    await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+    cache.invalidate(native.harnessId);
+    const live = cache.inspect(native, [], true);
+    liveRead.resolve(snapshot);
+    expect((await live).account).toEqual(snapshot);
+    droppedRead.resolve(staleSnapshot);
+    expect((await dropped).account).toEqual(staleSnapshot);
+    expect(listener).toHaveBeenCalledOnce();
+    expect((await cache.inspect(native, [])).account).toEqual(snapshot);
+  });
+
+  it("keeps notifying the remaining subscribers when one throws, without failing the refresh", async () => {
+    const native = Object.assign(adapter("pi"), { inspectAccount: vi.fn(async () => snapshot) });
+    const cache = new HarnessAccountInspectionCache();
+    cache.subscribe(() => {
+      throw new Error("listener failed");
+    });
+    const healthy = vi.fn();
+    cache.subscribe(healthy);
+    cache.subscribe(() => {
+      throw new Error("another listener failed");
+    });
+    const last = vi.fn();
+    cache.subscribe(last);
+
+    await expect(cache.inspect(native, [], true)).resolves.toMatchObject({ account: snapshot });
+    expect(healthy).toHaveBeenCalledOnce();
+    expect(last).toHaveBeenCalledOnce();
+  });
+});

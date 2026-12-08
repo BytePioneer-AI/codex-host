@@ -36,7 +36,7 @@ Read a file explicitly linked in the latest final report, inside the Thread work
 Register a named external client for HTTP/MCP or a separate CLI identity. Normal same-user CLI calls authenticate automatically and do not need registration. Prints the client token once; it is not stored in a readable form and cannot be shown again.
 The client sets CODEXHOST_CLIENT_TOKEN (or CODEXHOST_CLIENT_TOKEN_FILE) and then uses the same delegate, thread and harness commands, or the MCP endpoint, against the external client listener (127.0.0.1:4398 unless CODEXHOST_EXTERNAL_CLIENT_PORT says otherwise).
 Names use lowercase letters, digits and hyphens; local-cli is reserved.
---scope read allows host info, project list, harness list and inspect, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
+--scope read allows host info, project list, harness list, inspect and account list, thread read, file, wait, list and watches, group list, read and memory read, and events only. dispatch (default) also allows delegate start, thread send, answer, export, cancel and watch, harness recycle, and group post, member rebind and memory update; a read client gets FORBIDDEN for those.`,
   "client set": `codexhost client set <name> --scope read|dispatch
 Change a client's scope. Takes effect on its next request; the token stays the same.`,
   events: `codexhost events [--after <id>] [--limit <n>] [--follow true|false]
@@ -54,6 +54,15 @@ List Harnesses available in the active Runtime, or on a paired remote-peer:<id> 
 Read available Models, native defaults, Thinking options, and configuration capabilities.
 Use the returned Model and Thinking IDs for explicit selections.
 Copy the displayed ID into --model. Advertised tiers use ~fast for Fast or ~ultrafast for Ultrafast. In JSON, a Fast variant is listed under fastModel.id.`,
+  "harness recycle": `codexhost harness recycle [<harness>] [--refresh-account] [--format json|compact|text]
+Close the idle Sessions of one external Harness, or of all of them, now. Requires dispatch scope. Running, background, approval-pending, closing and subagent Sessions are kept and reported as skipped with the reason. Unclaimed prewarm drafts are discarded first, before idle Sessions. The idle-release switch and timeout are ignored; every safety guard still applies. An unknown Harness is rejected.
+The official codex Harness is never recycled here: it is reported as skipped (unsupported). Use the existing official Account entry for it.
+Each targeted Harness reports recycled once its scan ran, also when nothing was idle; the counts tell what happened. A Harness whose scan failed reports failed with the reason. JSON and compact keep the full Session lists; compact only reduces each refreshed Account entry to its Harness and a one-line account summary. Text instead gives the counts per Harness; a kept prewarm Session is reported under prewarms left, not counted again as skipped.
+--refresh-account (or --refresh-account true) also probes the Account and quota of each targeted Harness after the recycle, stores the snapshot in the Host cache and tells Desktop and Web to re-read it. Only Harnesses whose Adapter supports a forced Account probe re-probe; the others answer from their native state. Text lists each refreshed Account as unavailable or with its email or label and plan.`,
+  "harness account list": `codexhost harness account list [<harness>] [--refresh [true|false]] [--format json|compact|text]
+Read the Account and quota snapshot of every external Harness that has native account telemetry, or of one Harness. Read-only: no Account is changed, switched or logged in. An unknown Harness is rejected. The official codex Account is not listed here; use the existing official Account entry.
+By default a fresh Host cache answer is reused; a missing or stale one reads the native Account state again but never notifies anyone. --refresh (or --refresh true) bypasses the cache instead, stores the new snapshot and tells Desktop and Web to re-read it; --refresh false reads the cache. Only Harnesses whose Adapter supports a forced Account probe bypass their own cooldown; the others answer from their native state.
+Compact keeps one reduced JSON object per Harness: harnessId, harnessName and a one-line account summary (unavailable, or the email or label and the plan). Text prints that summary as one line per Harness.`,
   "delegate start": `codexhost delegate start (--harness <id> | --role <slug> | --role <slug> --harness <id>) (--task <text> | --task-file <path|->) [--host <hostId>] [--task-name <name>] [--cwd <path>] [--worktree <branch>] [--base <ref>] [--model <id>] [--thinking <option-id>] [--parent-thread <thread>] [--request-id <id>] [--ref <uri>]... [--watch true|false] [--watch-timeout-ms <n>] [--format json|compact|text]
 Create an independent child Thread, submit the task, and return immediately.
 --host targets a paired remote-peer:<id> Host (requires explicit --cwd on the remote Host; --worktree/--base run on the remote Host; --watch true registers a watch on this Host notifying the local parent or external client).
@@ -152,6 +161,8 @@ export const DELEGATION_HELP = `usage:
   codexhost thread file <thread> --path <file>
   codexhost harness list
   codexhost harness inspect <harness>
+  codexhost harness recycle [<harness>]
+  codexhost harness account list [<harness>]
   codexhost delegate start (--harness <id> | --role <slug>) (--task <text> | --task-file <path|->)
   codexhost thread send <thread> (--message <text> | --message-file <path|->) [--interrupt] [--steer true|false] [--mailbox true] [--watch true]
   codexhost thread cancel <thread>

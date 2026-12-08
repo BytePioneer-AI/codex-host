@@ -105,7 +105,11 @@ export function peerRequestError(error: unknown): RpcError {
   if (details.causeCode !== undefined && UNREACHABLE_CODES.has(details.causeCode)) {
     return new RpcError("remote/offline", "Remote peer is unreachable", details);
   }
-  return new RpcError("remote/request-failed", "Remote peer request failed", details);
+  const message =
+    details.causeCode !== undefined
+      ? `Remote peer request failed (${details.causeCode})`
+      : "Remote peer request failed";
+  return new RpcError("remote/request-failed", message, details);
 }
 
 export async function readPeerJson(

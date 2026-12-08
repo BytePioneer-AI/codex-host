@@ -2951,10 +2951,19 @@ export class RemoteSessions {
         requireCurrent();
         // The Peer event stream owns connection state; history uses a separate HTTP request.
         if (current.peerReadingKey === readingKey && !this.closed) {
+          const code = error instanceof RpcError ? error.code : "remote/read-failed";
+          console.warn(
+            "[remote-sessions] peer history read failed:",
+            current.identity.hostId,
+            code,
+            error instanceof RpcError
+              ? error.details
+              : { errorType: error instanceof Error ? error.name : typeof error },
+          );
           if (error instanceof RpcError && error.code === "remote/connection-changed")
             this.clearPending(id);
           current.historyError = {
-            code: error instanceof RpcError ? error.code : "remote/read-failed",
+            code,
             message: error instanceof Error ? error.message : String(error),
           };
           current.view?.log.setProjection("remoteHistoryError", current.historyError);

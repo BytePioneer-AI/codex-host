@@ -12,11 +12,13 @@ import { SubjectAlternativeNameExtension, X509CertificateGenerator } from "@pecu
 import { PeerHostClient, peerFetch } from "../src/peer-host-client.ts";
 import { PeerHostPolicyError, type PeerRecord } from "../src/peer-host-store.ts";
 import {
+  createPinnedLookup,
   openPeerHttpRequest,
   peerOutboundFetch,
   PeerProxyConfigError,
   resolvePeerProxyUrl,
 } from "../src/peer-outbound-proxy.ts";
+import { peerRequestError } from "../src/peer-request-error.ts";
 import { RemotePeerAttachments } from "../src/remote-peer-attachments.ts";
 import { RemotePeerWorkspaceFiles } from "../src/remote-peer-workspace-files.ts";
 import { RpcError } from "../src/transport.ts";
@@ -1079,10 +1081,136 @@ it("enforces an absolute deadline timeout on slow-trickling CONNECT handshakes",
         req.once("error", reject);
         req.once("response", () => resolve());
       }),
-    /Proxy CONNECT timed out/u,
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /Proxy CONNECT timed out/u);
+      assert.equal((err as NodeJS.ErrnoException).code, "ETIMEDOUT");
+      assert.equal(peerRequestError(err).code, "remote/timeout");
+      return true;
+    },
   );
   const elapsedMs = Date.now() - startedAt;
   assert.ok(elapsedMs < 1_000, `absolute CONNECT deadline took too long: ${elapsedMs}ms`);
+
+  // Also verify Proxy TLS handshake timeouts carry ETIMEDOUT and map to remote/timeout.
+  const stalledTlsProxy = createNetServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      // Stall after CONNECT 200 without answering the inner TLS ClientHello.
+    });
+  });
+  stalledTlsProxy.listen(0, "127.0.0.1");
+  await once(stalledTlsProxy, "listening");
+  t.after(() => stalledTlsProxy.close());
+  const stalledTlsProxyPort = (stalledTlsProxy.address() as { port: number }).port;
+
+  const tlsReq = openPeerHttpRequest(
+    new URL("https://mehost.relay.test:443/api/peer/v1/manifest"),
+    {
+      method: "GET",
+      headers: {},
+      proxy: new URL(`http://127.0.0.1:${stalledTlsProxyPort}`),
+      keepAlive: false,
+      connectTimeoutMs: 120,
+    },
+  );
+  tlsReq.end();
+  await assert.rejects(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        tlsReq.once("error", reject);
+        tlsReq.once("response", () => resolve());
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /Proxy TLS handshake timed out/u);
+      assert.equal((err as NodeJS.ErrnoException).code, "ETIMEDOUT");
+      assert.equal(peerRequestError(err).code, "remote/timeout");
+      return true;
+    },
+  );
+});
+
+it("reuses keep-alive HTTPS connections for pinned DNS lookups and isolates pools when resolved IPs change", async (t) => {
+  withProxyEnvironment(t, {});
+
+  let v4Handshakes = 0;
+  const v4Connections: Array<string | undefined> = [];
+  const serverV4 = createHttpsServer(credentials, (req, res) => {
+    v4Connections.push(req.headers.connection);
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ server: "v4" }));
+  });
+  serverV4.on("secureConnection", () => {
+    v4Handshakes += 1;
+  });
+  serverV4.listen(0, "127.0.0.1");
+  await once(serverV4, "listening");
+  t.after(() => {
+    serverV4.closeAllConnections();
+    serverV4.close();
+  });
+  const sharedPort = (serverV4.address() as { port: number }).port;
+
+  let v6Handshakes = 0;
+  const v6Connections: Array<string | undefined> = [];
+  const serverV6 = createHttpsServer(credentials, (req, res) => {
+    v6Connections.push(req.headers.connection);
+    res
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ server: "v6" }));
+  });
+  serverV6.on("secureConnection", () => {
+    v6Handshakes += 1;
+  });
+  serverV6.listen(sharedPort, "::1");
+  await once(serverV6, "listening");
+  t.after(() => {
+    serverV6.closeAllConnections();
+    serverV6.close();
+  });
+
+  const url = `https://pinned.relay.test:${sharedPort}/api/ch/v1/snapshot`;
+  const v4Lookup = async () => [{ address: "127.0.0.1", family: 4 as const }];
+  const v6Lookup = async () => [{ address: "::1", family: 6 as const }];
+
+  const first = await peerOutboundFetch(url, { allowLoopback: true, dnsLookup: v4Lookup });
+  assert.deepEqual(await first.json(), { server: "v4" });
+  const second = await peerOutboundFetch(url, { allowLoopback: true, dnsLookup: v4Lookup });
+  assert.deepEqual(await second.json(), { server: "v4" });
+
+  assert.equal(
+    v4Handshakes,
+    1,
+    "consecutive pinned-DNS requests should reuse the keep-alive TLS socket",
+  );
+  assert.deepEqual(v4Connections, ["keep-alive", "keep-alive"]);
+
+  // Changing the resolved IP for the exact same hostname + port must use an isolated agent pool.
+  const third = await peerOutboundFetch(url, { allowLoopback: true, dnsLookup: v6Lookup });
+  assert.deepEqual(await third.json(), { server: "v6" });
+  assert.equal(v6Handshakes, 1);
+  assert.deepEqual(v6Connections, ["keep-alive"]);
+
+  // Explicit keepAlive: false still opens a fresh non-pooled connection with Connection: close.
+  const oneShot = openPeerHttpRequest(new URL(url), {
+    method: "GET",
+    headers: {},
+    lookup: createPinnedLookup([{ address: "127.0.0.1", family: 4 }]),
+    keepAlive: false,
+  });
+  await new Promise<void>((resolve, reject) => {
+    oneShot.once("error", reject);
+    oneShot.once("response", (res) => {
+      res.resume();
+      res.once("end", () => resolve());
+    });
+    oneShot.end();
+  });
+  assert.equal(v4Handshakes, 2);
+  assert.equal(v4Connections.at(-1), "close");
 });
 
 it("enforces DNS host policy on peerOutboundFetch, reuses probed addresses in workspace files, and cancels upload streams on DNS abort", async (t) => {

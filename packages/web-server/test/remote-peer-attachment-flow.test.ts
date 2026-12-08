@@ -581,27 +581,53 @@ it("executes end-to-end Peer attachment upload, prompt, draft retry, preview, le
 
   const initialView = await remoteSessions.read(modernSessionId, true);
   const realFetch = globalThis.fetch;
-  for (const [failure, code] of [
-    [new DOMException("snapshot timed out", "TimeoutError"), "remote/timeout"],
-    [
-      new TypeError("fetch failed", {
-        cause: Object.assign(new Error(), { code: "ECONNREFUSED" }),
-      }),
-      "remote/offline",
-    ],
-  ] as const) {
-    const fetchMock = t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
-      if (url === `${modernPeer.origin}/api/ch/v1/snapshot`) return Promise.reject(failure);
-      return realFetch(url, init);
-    });
-    try {
-      await assert.rejects(remoteSessions.read(modernSessionId, true), { code });
-      assert.deepEqual(initialView.log.projections.nativeConnection, { state: "connected" });
-      assert.equal((initialView.log.projections.remoteHistoryError as { code: string }).code, code);
-    } finally {
-      fetchMock.mock.restore();
+  const warnings: unknown[][] = [];
+  const warnMock = t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args);
+  });
+  try {
+    for (const [failure, code] of [
+      [new DOMException("snapshot timed out", "TimeoutError"), "remote/timeout"],
+      [
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error(), { code: "ECONNREFUSED" }),
+        }),
+        "remote/offline",
+      ],
+    ] as const) {
+      const fetchMock = t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+        if (url === `${modernPeer.origin}/api/ch/v1/snapshot`) return Promise.reject(failure);
+        return realFetch(url, init);
+      });
+      try {
+        await assert.rejects(remoteSessions.read(modernSessionId, true), { code });
+        assert.deepEqual(initialView.log.projections.nativeConnection, { state: "connected" });
+        assert.equal(
+          (initialView.log.projections.remoteHistoryError as { code: string }).code,
+          code,
+        );
+      } finally {
+        fetchMock.mock.restore();
+      }
     }
+  } finally {
+    warnMock.mock.restore();
   }
+  assert.ok(
+    warnings.some(
+      (entry) =>
+        entry[0] === "[remote-sessions] peer history read failed:" &&
+        entry[1] === modernHostId &&
+        entry[2] === "remote/offline" &&
+        (entry[3] as { causeCode?: string } | undefined)?.causeCode === "ECONNREFUSED",
+    ),
+    "readPeer failure should emit a sanitized server warning with hostId, code, and details",
+  );
+  assert.equal(
+    JSON.stringify(warnings).includes(modernPeer.token),
+    false,
+    "readPeer warning logs must never include peer tokens",
+  );
   const retried = await remoteSessions.read(modernSessionId, true);
   assert.equal(retried.log.projections.remoteHistoryError, null);
 

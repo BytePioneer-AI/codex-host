@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import clsx from "clsx";
 import {
   stripGroupMentionLinks,
   type GroupAttachment,
@@ -37,6 +38,7 @@ import {
   PLAIN_HARNESS_ACCENT,
   resolveMemberAccent,
 } from "./GroupAvatarStack.tsx";
+import { FilterFunnelIcon } from "./GroupChatHeader.tsx";
 import {
   GroupImageLightbox,
   GroupLinkMenu,
@@ -62,6 +64,13 @@ import {
   EMPTY_GROUP_ANNOTATIONS,
   parseGroupAnnotatedContent,
 } from "./response-annotations.tsx";
+import {
+  EMPTY_SENDER_FILTER,
+  filterGroupLiveEntries,
+  filterGroupMessages,
+  matchesSenderFilter,
+  serializeSenderFilterKey,
+} from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import { useGroupTailHydration } from "./tail-hydration.ts";
 import {
@@ -112,6 +121,9 @@ export interface GroupTimelineProps {
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
   readonly onOpenFile?: GroupOpenFileHandler | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
+  readonly selectedSenderIds?: ReadonlySet<string> | undefined;
+  readonly selectedSenderSummary?: string | undefined;
+  readonly onClearSenderFilter?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -233,13 +245,24 @@ export const GroupTimeline = memo(function GroupTimeline({
   onFollowingTailChange,
   onOpenFile,
   hideLocalFileActions = false,
+  selectedSenderIds,
+  selectedSenderSummary,
+  onClearSenderFilter,
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [previewImage, setPreviewImage] = useState<GroupPreviewImageState | null>(null);
   const [linkMenu, setLinkMenu] = useState<GroupLinkMenuState | null>(null);
-  const savedScroll = groupStore.getScrollState(room.roomId);
+  const activeFilterIds = selectedSenderIds ?? EMPTY_SENDER_FILTER;
+  const isFilterActive = activeFilterIds.size > 0;
+  const filterKey = useMemo(() => serializeSenderFilterKey(activeFilterIds), [activeFilterIds]);
+  const viewKey = filterKey === "" ? room.roomId : `${room.roomId}::${filterKey}`;
+  const filteredMessages = useMemo(
+    () => filterGroupMessages(messages, activeFilterIds),
+    [messages, activeFilterIds],
+  );
+  const savedScroll = isFilterActive ? undefined : groupStore.getScrollState(room.roomId);
   const hasSavedNonTailScroll = savedScroll !== undefined && !savedScroll.followingTail;
 
   const [showToBottom, setShowToBottom] = useState(false);
@@ -252,7 +275,8 @@ export const GroupTimeline = memo(function GroupTimeline({
   const roomIdRef = useRef(room.roomId);
   roomIdRef.current = room.roomId;
 
-  const hydratedRoomRef = useRef<string | null>(null);
+  const initializedViewKeyRef = useRef<string | null>(null);
+  const hydratedViewKeyRef = useRef<string | null>(null);
   const headAnchorRef = useRef<{
     readonly seq: number;
     readonly top: number;
@@ -274,6 +298,8 @@ export const GroupTimeline = memo(function GroupTimeline({
   const lastInnerWidthRef = useRef<number>(0);
   const lastScrollSnapshotRef = useRef<{
     readonly roomId: string;
+    readonly viewKey: string;
+    readonly isFilterActive: boolean;
     readonly scrollTop: number;
     readonly followingTail: boolean;
     readonly anchorSeq?: number | undefined;
@@ -296,15 +322,17 @@ export const GroupTimeline = memo(function GroupTimeline({
       lastScrollTopRef.current = clampedTop;
       tailScrollTopRef.current = clampedTop;
       recordLayoutMetrics(el);
-      if (hydratedRoomRef.current === roomIdRef.current) {
+      if (hydratedViewKeyRef.current === viewKey) {
         lastScrollSnapshotRef.current = {
           roomId: roomIdRef.current,
+          viewKey,
+          isFilterActive,
           scrollTop: clampedTop,
           followingTail: true,
         };
       }
     },
-    [recordLayoutMetrics],
+    [recordLayoutMetrics, viewKey, isFilterActive],
   );
 
   const applySavedAnchor = useCallback(
@@ -378,8 +406,8 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   const { visibleMessages, tailStartIndex, tailEndIndex, tailHydrating, flushTailHydration } =
     useGroupTailHydration({
-      roomId: room.roomId,
-      messages,
+      roomId: viewKey,
+      messages: filteredMessages,
       hasSavedNonTailScroll,
       savedAnchorSeq: hasSavedNonTailScroll ? savedScroll?.anchorSeq : undefined,
       onBeforePrepend: handleBeforePrependBatch,
@@ -714,16 +742,29 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
 
-  // Persist current room scroll position on room switch or unmount.
+  useLayoutEffect(() => {
+    if (!isFilterActive) return;
+    return groupStore.acquireSenderFilterProtection(room.roomId);
+  }, [groupStore, room.roomId, isFilterActive]);
+
+  // Persist current room scroll position on room switch or unmount (never overwrite with filtered scroll).
   useLayoutEffect(() => {
     const roomId = room.roomId;
+    const cleanupViewKey = viewKey;
+    const cleanupFilterActive = isFilterActive;
     return () => {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      if (cleanupFilterActive) return;
       const snapshot = lastScrollSnapshotRef.current;
-      if (snapshot === null || snapshot.roomId !== roomId || hydratedRoomRef.current !== roomId) {
+      if (
+        snapshot === null ||
+        snapshot.roomId !== roomId ||
+        snapshot.viewKey !== cleanupViewKey ||
+        hydratedViewKeyRef.current !== cleanupViewKey
+      ) {
         return;
       }
       const lock = resizeAnchorLockRef.current;
@@ -735,12 +776,13 @@ export const GroupTimeline = memo(function GroupTimeline({
           ? { anchorSeq: lock.anchorSeq, anchorOffsetTop: lock.anchorOffsetTop }
           : undefined;
       const current = scrollRef.current;
-      const domMatchesRoom =
+      const domMatchesView =
         current !== null &&
         current.clientHeight > 0 &&
-        current.getAttribute("data-group-room-id") === roomId;
+        current.getAttribute("data-group-room-id") === roomId &&
+        current.getAttribute("data-group-view-key") === cleanupViewKey;
       const liveAnchor =
-        snapshot.followingTail || lockedAnchor !== undefined || !domMatchesRoom
+        snapshot.followingTail || lockedAnchor !== undefined || !domMatchesView
           ? undefined
           : captureVisibleScrollAnchor(current);
       const anchor =
@@ -757,7 +799,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         ...(anchor ?? {}),
       });
     };
-  }, [room.roomId, groupStore]);
+  }, [room.roomId, viewKey, isFilterActive, groupStore]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -832,7 +874,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       lastInnerWidthRef.current = innerEl.clientWidth;
     }
     const observer = new ResizeObserver(() => {
-      if (el.clientHeight === 0 || hydratedRoomRef.current !== room.roomId) return;
+      if (el.clientHeight === 0 || hydratedViewKeyRef.current !== viewKey) return;
       const currentClientWidth = el.clientWidth;
       const currentInnerWidth = innerEl?.clientWidth ?? 0;
       const widthChanged =
@@ -840,7 +882,6 @@ export const GroupTimeline = memo(function GroupTimeline({
         (lastInnerWidthRef.current > 0 && currentInnerWidth !== lastInnerWidthRef.current);
       lastClientWidthRef.current = currentClientWidth;
       lastInnerWidthRef.current = currentInnerWidth;
-
       if (stickToBottomRef.current && tailEndIndexRef.current === null) {
         resizeAnchorLockRef.current = null;
         const tailDecision = evaluateTailResize({
@@ -858,6 +899,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           recordLayoutMetrics(el);
           lastScrollSnapshotRef.current = {
             roomId: room.roomId,
+            viewKey,
+            isFilterActive,
             scrollTop: clampedTop,
             followingTail: true,
           };
@@ -875,6 +918,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         const gestureAnchor = captureVisibleScrollAnchor(el);
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
+          viewKey,
+          isFilterActive,
           scrollTop: el.scrollTop,
           followingTail: false,
           ...(gestureAnchor ?? {}),
@@ -912,6 +957,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           }
           lastScrollSnapshotRef.current = {
             roomId: room.roomId,
+            viewKey,
+            isFilterActive,
             scrollTop: el.scrollTop,
             followingTail: false,
             anchorSeq: lockedAnchor.anchorSeq,
@@ -927,7 +974,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     observer.observe(el);
     if (innerEl !== null) observer.observe(innerEl);
     return () => observer.disconnect();
-  }, [room.roomId, applySavedAnchor, recordLayoutMetrics, scrollToTail]);
+  }, [room.roomId, viewKey, isFilterActive, applySavedAnchor, recordLayoutMetrics, scrollToTail]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -936,33 +983,47 @@ export const GroupTimeline = memo(function GroupTimeline({
     const fullLatestMessage = messages[messages.length - 1];
     const fullLatestSeq = fullLatestMessage?.seq ?? 0;
 
-    if (hydratedRoomRef.current !== room.roomId) {
+    const viewNeedsInit = initializedViewKeyRef.current !== viewKey;
+    if (viewNeedsInit) {
+      initializedViewKeyRef.current = viewKey;
+      hydratedViewKeyRef.current = null;
       pendingRestoreAnchorRef.current = null;
       resizeAnchorLockRef.current = null;
       pendingUserGestureUntilRef.current = 0;
       lastLayoutMetricsRef.current = null;
       lastClientWidthRef.current = el.clientWidth;
       lastInnerWidthRef.current = innerRef.current?.clientWidth ?? 0;
+      headAnchorRef.current = null;
+      pendingUserScrollRef.current = false;
+      lastScrollSnapshotRef.current = null;
+      reportedFollowingTailRef.current = null;
+    }
+
+    if (hydratedViewKeyRef.current !== viewKey) {
       if (visibleMessages.length === 0) {
-        hydratedRoomRef.current = null;
         lastFirstSeqRef.current = 0;
         lastFullSeqRef.current = fullLatestSeq;
-        pendingUserScrollRef.current = false;
-        headAnchorRef.current = null;
-        lastScrollSnapshotRef.current = null;
-        updateFollowingTail(true, { forceNotify: true });
-        if (pendingLiveScrollRef.current) {
+        if (viewNeedsInit) {
+          const savedEmpty = isFilterActive ? undefined : groupStore.getScrollState(room.roomId);
+          updateFollowingTail(savedEmpty === undefined || savedEmpty.followingTail, {
+            forceNotify: true,
+          });
+          if (pendingLiveScrollRef.current && stickToBottomRef.current) {
+            pendingLiveScrollRef.current = false;
+            scrollToTail(el);
+          }
+        } else if (pendingLiveScrollRef.current) {
           pendingLiveScrollRef.current = false;
-          scrollToTail(el);
+          if (stickToBottomRef.current) {
+            scrollToTail(el);
+          }
         }
         recordLayoutMetrics(el);
         return;
       }
-      hydratedRoomRef.current = room.roomId;
+      hydratedViewKeyRef.current = viewKey;
       pendingLiveScrollRef.current = false;
-      pendingUserScrollRef.current = false;
-      reportedFollowingTailRef.current = null;
-      const saved = groupStore.getScrollState(room.roomId);
+      const saved = isFilterActive ? undefined : groupStore.getScrollState(room.roomId);
       if (saved !== undefined && !saved.followingTail) {
         let restoredByAnchor = false;
         if (saved.anchorSeq !== undefined && saved.anchorOffsetTop !== undefined) {
@@ -1003,13 +1064,36 @@ export const GroupTimeline = memo(function GroupTimeline({
               : undefined;
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
+          viewKey,
+          isFilterActive,
+          scrollTop: el.scrollTop,
+          followingTail: false,
+          ...(snapshotAnchor ?? {}),
+        };
+      } else if (!viewNeedsInit && !stickToBottomRef.current) {
+        // Preserve upward reading state established while visibleMessages was empty (e.g. scrolling
+        // up through a filtered live reply before the first matching historical message commits).
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, false);
+        }
+        updateFollowingTail(false, {
+          forceNotify: true,
+          awayFromBottom: tailEndIndexRef.current !== null || !isNearBottom(el),
+        });
+        const snapshotAnchor = el.clientHeight > 0 ? captureVisibleScrollAnchor(el) : undefined;
+        lastScrollSnapshotRef.current = {
+          roomId: room.roomId,
+          viewKey,
+          isFilterActive,
           scrollTop: el.scrollTop,
           followingTail: false,
           ...(snapshotAnchor ?? {}),
         };
       } else {
         scrollToTail(el);
-        groupStore.setFollowingTail(room.roomId, true);
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, true);
+        }
         updateFollowingTail(true, { forceNotify: true });
       }
       lastFirstSeqRef.current = firstSeq;
@@ -1028,7 +1112,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       for (let i = messages.length - 1; i >= 0; i -= 1) {
         const msg = messages[i]!;
         if (msg.seq <= prevFullSeq) break;
-        if (msg.senderType === "user") {
+        if (msg.senderType === "user" && matchesSenderFilter(msg, activeFilterIds)) {
           appendedUserMessage = true;
           break;
         }
@@ -1072,12 +1156,16 @@ export const GroupTimeline = memo(function GroupTimeline({
       const atBottom = tailEndIndexRef.current === null && isNearBottom(el);
       if (!atBottom) {
         updateFollowingTail(false);
-        groupStore.setFollowingTail(room.roomId, false);
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, false);
+        }
       } else {
         setShowToBottom(false);
       }
       lastScrollSnapshotRef.current = {
         roomId: room.roomId,
+        viewKey,
+        isFilterActive,
         scrollTop: el.scrollTop,
         followingTail: stickToBottomRef.current,
         anchorSeq: pendingRestore.anchorSeq,
@@ -1089,7 +1177,9 @@ export const GroupTimeline = memo(function GroupTimeline({
         resizeAnchorLockRef.current = null;
         scrollToTail(el);
         pendingUserScrollRef.current = false;
-        groupStore.setFollowingTail(room.roomId, true);
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, true);
+        }
         updateFollowingTail(true);
       } else {
         const prevAnchor = headAnchorRef.current;
@@ -1112,7 +1202,9 @@ export const GroupTimeline = memo(function GroupTimeline({
         const atBottom = tailEndIndexRef.current === null && isNearBottom(el);
         if (!atBottom) {
           updateFollowingTail(false);
-          groupStore.setFollowingTail(room.roomId, false);
+          if (!isFilterActive) {
+            groupStore.setFollowingTail(room.roomId, false);
+          }
         } else {
           setShowToBottom(false);
         }
@@ -1122,6 +1214,8 @@ export const GroupTimeline = memo(function GroupTimeline({
             : captureVisibleScrollAnchor(el);
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
+          viewKey,
+          isFilterActive,
           scrollTop: el.scrollTop,
           followingTail: stickToBottomRef.current,
           ...(nextAnchor ?? {}),
@@ -1135,7 +1229,9 @@ export const GroupTimeline = memo(function GroupTimeline({
       resizeAnchorLockRef.current = null;
       scrollToTail(el);
       pendingUserScrollRef.current = false;
-      groupStore.setFollowingTail(room.roomId, true);
+      if (!isFilterActive) {
+        groupStore.setFollowingTail(room.roomId, true);
+      }
       updateFollowingTail(true);
     } else if (pendingLiveScrollRef.current) {
       pendingLiveScrollRef.current = false;
@@ -1157,6 +1253,9 @@ export const GroupTimeline = memo(function GroupTimeline({
     recordLayoutMetrics(el);
   }, [
     room.roomId,
+    viewKey,
+    isFilterActive,
+    activeFilterIds,
     messages,
     visibleMessages,
     groupStore,
@@ -1174,11 +1273,15 @@ export const GroupTimeline = memo(function GroupTimeline({
     if (el !== null) {
       const awayFromBottom = tailEndIndexRef.current !== null || !isNearBottom(el);
       updateFollowingTail(false, { awayFromBottom });
-      if (hydratedRoomRef.current === room.roomId) {
-        groupStore.setFollowingTail(room.roomId, false);
+      if (hydratedViewKeyRef.current === viewKey) {
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, false);
+        }
         const anchor = el.clientHeight > 0 ? captureVisibleScrollAnchor(el) : undefined;
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
+          viewKey,
+          isFilterActive,
           scrollTop: el.scrollTop,
           followingTail: false,
           ...(anchor ?? {}),
@@ -1187,7 +1290,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
     flushTailHydration();
     return true;
-  }, [flushTailHydration, groupStore, room.roomId, updateFollowingTail]);
+  }, [flushTailHydration, groupStore, isFilterActive, room.roomId, updateFollowingTail, viewKey]);
 
   useEffect(() => {
     if (!tailHydrating) return;
@@ -1290,7 +1393,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       if (currentInnerWidth > 0) lastInnerWidthRef.current = currentInnerWidth;
       return;
     }
-    if (!stickToBottomRef.current && hydratedRoomRef.current === room.roomId) {
+    if (!stickToBottomRef.current && hydratedViewKeyRef.current === viewKey) {
       if (hasPendingUserGesture) {
         resizeAnchorLockRef.current = null;
       } else {
@@ -1341,6 +1444,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           setShowToBottom(tailEndIndexRef.current !== null || !isNearBottom(el));
           lastScrollSnapshotRef.current = {
             roomId: room.roomId,
+            viewKey,
+            isFilterActive,
             scrollTop: currentScrollTop,
             followingTail: false,
             anchorSeq: classification.nextLock.anchorSeq,
@@ -1385,10 +1490,12 @@ export const GroupTimeline = memo(function GroupTimeline({
         } else {
           // Scrolling downward toward unmounted tail messages must flush without canceling
           // any pending scroll-to-user-tail intent.
-          if (hydratedRoomRef.current === room.roomId) {
+          if (hydratedViewKeyRef.current === viewKey) {
             const scrollAnchor = el.clientHeight > 0 ? captureVisibleScrollAnchor(el) : undefined;
             lastScrollSnapshotRef.current = {
               roomId: room.roomId,
+              viewKey,
+              isFilterActive,
               scrollTop: currentScrollTop,
               followingTail: false,
               ...(scrollAnchor ?? {}),
@@ -1406,23 +1513,38 @@ export const GroupTimeline = memo(function GroupTimeline({
         ? Math.max(tailScrollTopRef.current, currentScrollTop)
         : currentScrollTop;
     }
-    if (hydratedRoomRef.current === room.roomId) {
-      groupStore.setFollowingTail(room.roomId, followingTail);
+    if (hydratedViewKeyRef.current === viewKey) {
+      if (!isFilterActive) {
+        groupStore.setFollowingTail(room.roomId, followingTail);
+      }
       const scrollAnchor =
         followingTail || el.clientHeight === 0 ? undefined : captureVisibleScrollAnchor(el);
       lastScrollSnapshotRef.current = {
         roomId: room.roomId,
+        viewKey,
+        isFilterActive,
         scrollTop: currentScrollTop,
         followingTail,
         ...(scrollAnchor ?? {}),
       };
     }
-    if (hydratedRoomRef.current === room.roomId && saveTimerRef.current === null) {
+    if (
+      !isFilterActive &&
+      hydratedViewKeyRef.current === viewKey &&
+      saveTimerRef.current === null
+    ) {
       const roomId = room.roomId;
+      const scheduledViewKey = viewKey;
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         const snapshot = lastScrollSnapshotRef.current;
-        if (snapshot === null || snapshot.roomId !== roomId || hydratedRoomRef.current !== roomId) {
+        if (
+          snapshot === null ||
+          snapshot.roomId !== roomId ||
+          snapshot.viewKey !== scheduledViewKey ||
+          snapshot.isFilterActive ||
+          hydratedViewKeyRef.current !== scheduledViewKey
+        ) {
           return;
         }
         const lock = resizeAnchorLockRef.current;
@@ -1437,7 +1559,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         const domMatchesRoom =
           current !== null &&
           current.clientHeight > 0 &&
-          current.getAttribute("data-group-room-id") === roomId;
+          current.getAttribute("data-group-room-id") === roomId &&
+          current.getAttribute("data-group-view-key") === scheduledViewKey;
         const liveAnchor =
           snapshot.followingTail || lockedAnchor !== undefined || !domMatchesRoom
             ? undefined
@@ -1465,8 +1588,10 @@ export const GroupTimeline = memo(function GroupTimeline({
     flushTailHydrationForUpwardRead,
     groupStore,
     recordLayoutMetrics,
+    isFilterActive,
     room.roomId,
     updateFollowingTail,
+    viewKey,
   ]);
 
   const handleScrollToBottom = useCallback((): void => {
@@ -1483,17 +1608,23 @@ export const GroupTimeline = memo(function GroupTimeline({
     if (tailEndIndexRef.current !== null) {
       pendingUserScrollRef.current = true;
       updateFollowingTail(true);
-      if (hydratedRoomRef.current === room.roomId) {
-        groupStore.setFollowingTail(room.roomId, true);
+      if (hydratedViewKeyRef.current === viewKey) {
+        if (!isFilterActive) {
+          groupStore.setFollowingTail(room.roomId, true);
+        }
         lastScrollSnapshotRef.current = {
           roomId: room.roomId,
+          viewKey,
+          isFilterActive,
           scrollTop: el.scrollHeight,
           followingTail: true,
         };
-        groupStore.saveScrollState(room.roomId, {
-          scrollTop: el.scrollHeight,
-          followingTail: true,
-        });
+        if (!isFilterActive) {
+          groupStore.saveScrollState(room.roomId, {
+            scrollTop: el.scrollHeight,
+            followingTail: true,
+          });
+        }
       }
       flushTailHydration();
       return;
@@ -1501,14 +1632,22 @@ export const GroupTimeline = memo(function GroupTimeline({
     pendingUserScrollRef.current = false;
     scrollToTail(el);
     updateFollowingTail(true);
-    if (hydratedRoomRef.current === room.roomId) {
+    if (hydratedViewKeyRef.current === viewKey && !isFilterActive) {
       groupStore.setFollowingTail(room.roomId, true);
       groupStore.saveScrollState(room.roomId, {
         scrollTop: Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight)),
         followingTail: true,
       });
     }
-  }, [flushTailHydration, groupStore, room.roomId, scrollToTail, updateFollowingTail]);
+  }, [
+    flushTailHydration,
+    groupStore,
+    isFilterActive,
+    room.roomId,
+    scrollToTail,
+    updateFollowingTail,
+    viewKey,
+  ]);
 
   const handleLoadEarlier = useCallback((): void => {
     pendingRestoreAnchorRef.current = null;
@@ -1602,7 +1741,6 @@ export const GroupTimeline = memo(function GroupTimeline({
     };
   }, [room.roomId]);
 
-  const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
   const [expandedDelegationState, setExpandedDelegationState] = useState<{
     readonly roomId: string;
     readonly anchorMessageIds: ReadonlySet<string>;
@@ -1699,6 +1837,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
   }, [tailHydrating, visibleMessages, expandedDelegationState, scrollToAnnotation, showToast, t]);
 
+  const effectiveHasLiveEntries =
+    hasLiveEntries ??
+    (liveEntries !== undefined &&
+      filterGroupLiveEntries(liveEntries, activeFilterIds).some(
+        (entry) => focusedMemberId == null || entry.member.memberId === focusedMemberId,
+      ));
+
   return (
     <>
       <div className={css.timelineFrame}>
@@ -1707,27 +1852,66 @@ export const GroupTimeline = memo(function GroupTimeline({
           className={css.timelineScroll}
           data-group-timeline-scroll=""
           data-group-room-id={room.roomId}
+          data-group-view-key={viewKey}
           onScroll={handleScroll}
         >
           <div ref={innerRef} className={css.timelineInner}>
-            {hasMore && (
-              <div className={css.loadEarlierWrap}>
-                <button
-                  type="button"
-                  className={css.loadEarlierBtn}
-                  disabled={loadingOlder}
-                  onClick={handleLoadEarlier}
-                >
-                  {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
-                </button>
-              </div>
-            )}
+            {hasMore &&
+              !(isFilterActive && filteredMessages.length === 0 && !effectiveHasLiveEntries) && (
+                <div className={css.loadEarlierWrap}>
+                  <button
+                    type="button"
+                    className={css.loadEarlierBtn}
+                    disabled={loadingOlder}
+                    onClick={handleLoadEarlier}
+                  >
+                    {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
+                  </button>
+                </div>
+              )}
 
-            {messages.length === 0 && !effectiveHasLiveEntries && (
+            {!isFilterActive && messages.length === 0 && !effectiveHasLiveEntries && (
               <div className={css.emptyTimeline}>
                 <GroupAvatarStack members={room.members} size="md" />
                 <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
                 <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
+              </div>
+            )}
+
+            {isFilterActive && filteredMessages.length === 0 && !effectiveHasLiveEntries && (
+              <div className={css.emptyTimeline} data-group-filter-empty="">
+                <span className={css.filterEmptyIconWrap} aria-hidden="true">
+                  <FilterFunnelIcon size={20} />
+                </span>
+                <h2 className={css.emptyTitle}>{t("filter.emptyTitle")}</h2>
+                <p className={css.emptyBody}>
+                  {t(hasMore ? "filter.emptyBodyHasMore" : "filter.emptyBody", {
+                    names: selectedSenderSummary ?? "",
+                  })}
+                </p>
+                <div className={css.filterEmptyActions}>
+                  {hasMore && (
+                    <button
+                      type="button"
+                      className={clsx(css.filterEmptyAction, css.filterEmptyPrimaryAction)}
+                      disabled={loadingOlder}
+                      data-group-filter-empty-load-earlier=""
+                      onClick={handleLoadEarlier}
+                    >
+                      {loadingOlder ? t("timeline.loadingEarlier") : t("timeline.loadEarlier")}
+                    </button>
+                  )}
+                  {onClearSenderFilter !== undefined && (
+                    <button
+                      type="button"
+                      className={css.filterEmptyAction}
+                      data-group-filter-empty-clear=""
+                      onClick={onClearSenderFilter}
+                    >
+                      {t("filter.clearFilter")}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1866,6 +2050,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               collapseBackgroundWorkers={collapseInternalDelegations}
               liveObserver={liveObserver}
               liveEntries={liveEntries}
+              selectedSenderIds={activeFilterIds}
               defaultCwd={room.defaultCwd}
               isRemoteRoom={isRemoteRoom}
               remoteFilePreview={remoteFilePreview}

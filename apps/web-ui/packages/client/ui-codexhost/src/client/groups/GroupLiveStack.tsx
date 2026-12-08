@@ -31,6 +31,7 @@ import type {
   GroupLiveObserver,
   GroupLiveSnapshot,
 } from "./live-observer.ts";
+import { filterGroupLiveEntries } from "./sender-filter.ts";
 import css from "./GroupChatPage.module.css";
 
 const EMPTY_LIVE_SNAPSHOT: GroupLiveSnapshot = { roomId: null, entries: [] };
@@ -71,6 +72,7 @@ export interface GroupLiveStackProps {
   readonly collapseBackgroundWorkers?: boolean | undefined;
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
+  readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
   readonly remoteFilePreview: boolean;
@@ -118,6 +120,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   collapseBackgroundWorkers = false,
   liveObserver,
   liveEntries: fallbackEntries,
+  selectedSenderIds,
   defaultCwd,
   isRemoteRoom,
   remoteFilePreview,
@@ -157,13 +160,15 @@ export const GroupLiveStack = memo(function GroupLiveStack({
         ? observedSnapshot.entries
         : []
       : (fallbackEntries ?? []);
-  const liveEntries = useMemo(
-    () =>
-      focusedMemberId != null
-        ? rawLiveEntries.filter((entry) => entry.member.memberId === focusedMemberId)
-        : rawLiveEntries,
-    [focusedMemberId, rawLiveEntries],
-  );
+  const liveEntries = useMemo(() => {
+    const senderFiltered =
+      selectedSenderIds === undefined || selectedSenderIds.size === 0
+        ? rawLiveEntries
+        : filterGroupLiveEntries(rawLiveEntries, selectedSenderIds);
+    return focusedMemberId != null
+      ? senderFiltered.filter((entry) => entry.member.memberId === focusedMemberId)
+      : senderFiltered;
+  }, [focusedMemberId, rawLiveEntries, selectedSenderIds]);
 
   const liveStackRef = useRef<HTMLDivElement>(null);
   const [tickerExpanded, setTickerExpanded] = useState(false);

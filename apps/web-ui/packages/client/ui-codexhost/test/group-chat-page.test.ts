@@ -7,12 +7,16 @@ import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/c
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { GitApi } from "../src/client/git/git-api.ts";
+import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
 import { setGroupRpcTransport } from "../src/client/groups/api.ts";
 import { GroupChatPage } from "../src/client/groups/GroupChatPage.tsx";
 import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
 import { GroupStore } from "../src/client/groups/store.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../src/client/roles/RolesPage.tsx";
+import { useGitSummaryStatus } from "../src/client/summary-island/useGitSummaryStatus.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -230,5 +234,181 @@ describe("GroupChatPage", () => {
       });
     });
     expect(container.querySelector(`[data-group-chat-page="${room.roomId}"]`)).not.toBeNull();
+  });
+});
+
+describe("useGitSummaryStatus", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+  let gitStore: GitWorkbenchStore | null = null;
+
+  afterEach(async () => {
+    if (root !== null) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container?.remove();
+    container = null;
+    gitStore?.dispose();
+    gitStore = null;
+  });
+
+  it("refreshes cached session Git status on revisit, focus recovery, and short turn completion", async () => {
+    let nowMs = 10_000;
+    let sessionABranch = "main";
+    let sessionAAdditions = 10;
+
+    const api: GitApi = {
+      repos: vi.fn(async ({ sessionId }) => ({
+        workspaceRoot: `/repo/${sessionId}`,
+        defaultRepoRoot: `/repo/${sessionId}`,
+        repos: [
+          {
+            repoRoot: `/repo/${sessionId}`,
+            name: sessionId,
+            kind: "current" as const,
+            branch: sessionId === "session-a" ? sessionABranch : "main",
+          },
+        ],
+      })),
+      status: vi.fn(async ({ sessionId }) => ({
+        isGitRepo: true,
+        repoRoot: `/repo/${sessionId}`,
+        branch: sessionId === "session-a" ? sessionABranch : "main",
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        unstaged: [],
+        conflicted: [],
+        stagedTotals: { additions: 0, deletions: 0 },
+        unstagedTotals: {
+          additions: sessionId === "session-a" ? sessionAAdditions : 0,
+          deletions: 0,
+        },
+        canWrite: true,
+      })),
+      diff: vi.fn(),
+      branches: vi.fn(),
+      commits: vi.fn(),
+      commitFiles: vi.fn(),
+      stage: vi.fn(),
+      unstage: vi.fn(),
+      discard: vi.fn(),
+      commit: vi.fn(),
+      push: vi.fn(),
+      pull: vi.fn(),
+      checkout: vi.fn(),
+      addRepo: vi.fn(),
+      removeRepo: vi.fn(),
+    };
+
+    gitStore = new GitWorkbenchStore({ api, now: () => nowMs, throttleMs: 1500, storage: null });
+
+    let latestBranch: string | undefined;
+    let latestAdditions = 0;
+
+    function Harness({
+      sessionId,
+      enabled,
+      refreshToken,
+    }: {
+      readonly sessionId: SessionId;
+      readonly enabled: boolean;
+      readonly refreshToken?: boolean;
+    }) {
+      const { state } = useGitSummaryStatus({
+        gitStore: gitStore!,
+        sessionId,
+        enabled,
+        refreshToken,
+      });
+      latestBranch = state.status?.branch;
+      latestAdditions = state.status?.unstagedTotals?.additions ?? 0;
+      return null;
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    // 1. Initial load for session-a
+    await act(async () => {
+      root!.render(
+        createElement(Harness, {
+          sessionId: "session-a" as SessionId,
+          enabled: true,
+          refreshToken: false,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(latestBranch).toBe("main");
+    expect(latestAdditions).toBe(10);
+
+    // 2. Switch to session-b, modify session-a externally, then return to session-a with unchanged refreshToken
+    await act(async () => {
+      root!.render(
+        createElement(Harness, {
+          sessionId: "session-b" as SessionId,
+          enabled: true,
+          refreshToken: false,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    nowMs += 2000;
+    sessionABranch = "feat/fresh";
+    sessionAAdditions = 42;
+
+    await act(async () => {
+      root!.render(
+        createElement(Harness, {
+          sessionId: "session-a" as SessionId,
+          enabled: true,
+          refreshToken: false,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(latestBranch).toBe("feat/fresh");
+    expect(latestAdditions).toBe(42);
+
+    // 3. Focus recovery refreshes while active
+    nowMs += 2000;
+    sessionAAdditions = 77;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    expect(latestAdditions).toBe(77);
+
+    // 4. Short turn completion (running: true -> false within throttle window) still refreshes
+    nowMs += 300;
+    await act(async () => {
+      root!.render(
+        createElement(Harness, {
+          sessionId: "session-a" as SessionId,
+          enabled: true,
+          refreshToken: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    nowMs += 300;
+    sessionAAdditions = 105;
+    await act(async () => {
+      root!.render(
+        createElement(Harness, {
+          sessionId: "session-a" as SessionId,
+          enabled: true,
+          refreshToken: false,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(latestAdditions).toBe(105);
   });
 });

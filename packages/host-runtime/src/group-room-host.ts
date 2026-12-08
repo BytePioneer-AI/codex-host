@@ -5908,6 +5908,7 @@ export class GroupRoomHost {
     const raw = await finalText();
     const primary = typeof raw === "string" ? raw : raw?.text;
     const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
+    const trailingNoReply = typeof raw === "string" ? false : raw?.trailingNoReply === true;
     const hasPrimary = Boolean(primary?.trim());
     if (this.#closed) return;
     if (dispatch !== undefined && this.#dispatches.isTerminal(roomId, dispatch.dispatchId)) {
@@ -5920,7 +5921,7 @@ export class GroupRoomHost {
         return false;
       }
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (hasPrimary && isGroupNoReply(primary!)) {
+      if (hasPrimary && (isGroupNoReply(primary!) || (hasCliPost && trailingNoReply))) {
         if (dispatch !== undefined) {
           this.#dispatches.complete(roomId, dispatch.dispatchId, now(), durationMs);
           this.#notifyWaiters(roomId);

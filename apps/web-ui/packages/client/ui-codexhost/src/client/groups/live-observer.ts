@@ -60,6 +60,7 @@ export interface GroupLiveSnapshot {
 export interface GroupLiveMetaSnapshot {
   readonly roomId: string | null;
   readonly hasEntries: boolean;
+  readonly entryMemberIds: readonly string[];
   readonly needsYouMemberIds: readonly string[];
 }
 
@@ -281,6 +282,7 @@ export class GroupLiveObserver {
   private metaSnapshot: GroupLiveMetaSnapshot = {
     roomId: null,
     hasEntries: false,
+    entryMemberIds: [],
     needsYouMemberIds: [],
   };
   private disposed = false;
@@ -1116,17 +1118,20 @@ export class GroupLiveObserver {
       entries,
     };
     const nextHasEntries = entries.length > 0;
+    const nextEntryMemberIds = entries.map((entry) => entry.member.memberId);
     const nextNeedsYouIds = entries
       .filter((entry) => entry.activity.phase === "needs-you")
       .map((entry) => entry.member.memberId);
     const metaChanged =
       this.metaSnapshot.roomId !== this.roomId ||
       this.metaSnapshot.hasEntries !== nextHasEntries ||
+      !sameStringArray(this.metaSnapshot.entryMemberIds, nextEntryMemberIds) ||
       !sameStringArray(this.metaSnapshot.needsYouMemberIds, nextNeedsYouIds);
     if (metaChanged) {
       this.metaSnapshot = {
         roomId: this.roomId,
         hasEntries: nextHasEntries,
+        entryMemberIds: nextEntryMemberIds,
         needsYouMemberIds: nextNeedsYouIds,
       };
     }

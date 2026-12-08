@@ -78,7 +78,11 @@ import {
   extractGroupTurnCompletion,
   sanitizeGroupFailureReason,
 } from "../src/group-room-host.js";
-import { groupTurnFinal, readExternalGroupFinalResult } from "../src/group-turn-text.js";
+import {
+  groupSnapshotTurnFinal,
+  groupTurnFinal,
+  readExternalGroupFinalResult,
+} from "../src/group-turn-text.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   createFixture,
@@ -7676,6 +7680,227 @@ it("rescues commentary-only turns when they contain an eligible teammate @mentio
     expect((await host.read({ roomId: room.roomId })).messages).toHaveLength(
       countBeforeBlockedComplete,
     );
+  } finally {
+    host.close();
+  }
+});
+
+it("preserves prior substantive replies before trailing [[NO_REPLY]] while keeping pure silence, commentary suppression, and CLI post suppression intact", async () => {
+  expect(
+    groupTurnFinal([
+      { type: "agentMessage", phase: "final_answer", text: "Root cause identified." },
+      { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+    ]),
+  ).toEqual({ text: "Root cause identified.", trailingNoReply: true });
+
+  expect(
+    groupTurnFinal([
+      { type: "agentMessage", text: "Preliminary summary" },
+      { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+    ]),
+  ).toEqual({ text: "Preliminary summary", trailingNoReply: true });
+
+  expect(
+    groupTurnFinal([
+      { type: "agentMessage", text: "Unphased reply" },
+      { type: "agentMessage", text: `\`${GROUP_NO_REPLY_MARKER}\`` },
+    ]),
+  ).toEqual({ text: "Unphased reply", trailingNoReply: true });
+
+  expect(
+    groupTurnFinal([
+      { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      { type: "agentMessage", phase: "final_answer", text: "Recovered answer" },
+    ]),
+  ).toEqual({ text: "Recovered answer" });
+
+  expect(
+    groupTurnFinal([
+      { type: "agentMessage", phase: "commentary", text: "Checking @Beta status..." },
+      { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+    ]),
+  ).toEqual({ text: GROUP_NO_REPLY_MARKER });
+
+  expect(
+    groupTurnFinal([{ type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER }]),
+  ).toEqual({ text: GROUP_NO_REPLY_MARKER });
+
+  const nativeTurnRef = {
+    harnessId: harnessIdSchema.parse("pi"),
+    nativeSessionId: "sess-trailing-nr",
+    nativeTurnKey: "native-turn-trailing-nr",
+    formatVersion: 1 as const,
+  };
+  const makeSnapshotTurn = (
+    items: Array<{ phase?: "commentary" | "final_answer"; text: string }>,
+  ) => ({
+    nativeTurnRef,
+    input: [{ type: "text" as const, text: "wake" }],
+    items: items.map((entry, idx) => ({
+      item: {
+        type: "agentMessage" as const,
+        itemId: hostItemIdSchema.parse(`item-nr-${idx}`),
+        ...(entry.phase !== undefined ? { phase: entry.phase } : {}),
+        text: entry.text,
+      },
+      outcome: { status: "succeeded" as const },
+    })),
+    outcome: { status: "succeeded" as const },
+  });
+
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([
+        { phase: "final_answer", text: "Snapshot substantive answer" },
+        { phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      ]),
+    ),
+  ).toEqual({ text: "Snapshot substantive answer", trailingNoReply: true });
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([
+        { text: "Snapshot unphased answer" },
+        { phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      ]),
+    ),
+  ).toEqual({ text: "Snapshot unphased answer", trailingNoReply: true });
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([
+        { text: "Snapshot unphased answer" },
+        { text: `\`${GROUP_NO_REPLY_MARKER}\`` },
+      ]),
+    ),
+  ).toEqual({ text: "Snapshot unphased answer", trailingNoReply: true });
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([
+        { phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+        { phase: "final_answer", text: "Snapshot recovered answer" },
+      ]),
+    ),
+  ).toEqual({ text: "Snapshot recovered answer" });
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([
+        { phase: "commentary", text: "Inspecting @Beta..." },
+        { phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      ]),
+    ),
+  ).toEqual({ text: GROUP_NO_REPLY_MARKER });
+  expect(
+    groupSnapshotTurnFinal(
+      makeSnapshotTurn([{ phase: "final_answer", text: GROUP_NO_REPLY_MARKER }]),
+    ),
+  ).toEqual({ text: GROUP_NO_REPLY_MARKER });
+
+  const recoveredFromSnapshot = await readExternalGroupFinalResult({
+    turn: {
+      id: "turn-snap-trailing-nr",
+      status: "completed",
+      items: [{ type: "userMessage", content: [{ type: "text", text: "wake" }] }],
+    },
+    steered: false,
+    nativeTurnRef,
+    readSnapshot: async () => ({
+      ok: true,
+      value: {
+        nativeSessionRef: {
+          harnessId: harnessIdSchema.parse("pi"),
+          nativeSessionId: "sess-trailing-nr",
+          formatVersion: 1,
+        },
+        turns: [
+          makeSnapshotTurn([
+            { text: "Snapshot substantive reply" },
+            { phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+          ]),
+        ],
+      },
+    }),
+  });
+  expect(recoveredFromSnapshot).toEqual({
+    text: "Snapshot substantive reply",
+    trailingNoReply: true,
+  });
+
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-trailing-nr-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-trailing-nr-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [a] = room.members;
+
+    // Without CLI post: substantive prior reply is published even if trailing item is [[NO_REPLY]].
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} investigate issue`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[0]!.turnId, () =>
+      groupTurnFinal([
+        { type: "agentMessage", text: "All 3 root causes found." },
+        { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      ]),
+    );
+    await vi.waitFor(async () => {
+      const messages = (await host.read({ roomId: room.roomId })).messages;
+      expect(messages.some((m) => m.content === "All 3 root causes found.")).toBe(true);
+    });
+
+    // With CLI post: trailing [[NO_REPLY]] suppresses pre-CLI intermediate prose from republishing.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} post via cli then silence`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    await host.postFromCli(
+      { roomId: room.roomId, content: "Official CLI progress update" },
+      [],
+      a!.threadId,
+    );
+    activeTurns.delete(a!.threadId);
+    host.turnCompleted(a!.threadId, delivered[1]!.turnId, () =>
+      groupTurnFinal([
+        { type: "agentMessage", text: "Let me check files first." },
+        { type: "agentMessage", phase: "final_answer", text: GROUP_NO_REPLY_MARKER },
+      ]),
+    );
+    await host.update({ roomId: room.roomId, pinned: false });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const messagesAfterCli = (await host.read({ roomId: room.roomId })).messages;
+    expect(messagesAfterCli.some((m) => m.content === "Official CLI progress update")).toBe(true);
+    expect(messagesAfterCli.some((m) => m.content === "Let me check files first.")).toBe(false);
   } finally {
     host.close();
   }

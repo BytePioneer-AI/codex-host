@@ -192,6 +192,7 @@
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
   font: inherit;
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
 }
 
 .markdown :global(.katex-display) {
@@ -409,6 +410,7 @@
   display: inline;
   font: inherit;
   font-family: var(--ds-font-family-code);
+  font-variant-ligatures: none;
   font-size: 1em !important;
   border-radius: var(--dsw-radius-xs);
   padding: 0 3px;

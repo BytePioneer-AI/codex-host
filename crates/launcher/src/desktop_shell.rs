@@ -52,6 +52,12 @@ fn shell_environment(data: &Path) -> Result<Vec<(OsString, OsString)>, Box<dyn E
         ),
         (DATA_DIRECTORY_ENV.into(), data.as_os_str().to_owned()),
     ];
+    if let Some(dev_web_ui) = crate::web_service::dev_web_ui_from_env() {
+        environment.push((
+            crate::web_service::DEV_WEB_UI_ENV.into(),
+            dev_web_ui.into_os_string(),
+        ));
+    }
     if let Some(path) = codexhost_platform::user_shell_path() {
         environment.push(("PATH".into(), path));
     }

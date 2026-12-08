@@ -199,26 +199,45 @@ describe("DeepSeek executable helpers", () => {
     expect(spawnSync).not.toHaveBeenCalled();
     entries.delete(String.raw`C:\npm\dsh.CMD`);
 
-    // Absent PATH dsh discovers desktop shim via absolute SystemRoot reg.exe.
+    // Absent PATH dsh discovers desktop shim via UTF-8 hidden System32 chcp + reg.exe query.
     expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
       command: desktopShim,
       arguments: [],
       kind: "dsh",
     });
     expect(spawnSync).toHaveBeenCalledWith(
-      String.raw`C:\Windows\System32\reg.exe`,
+      String.raw`C:\Windows\System32\cmd.exe`,
       [
-        "query",
-        String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e`,
-        "/v",
-        "InstallLocation",
+        "/d",
+        "/v:off",
+        "/s",
+        "/c",
+        String.raw`""C:\Windows\System32\chcp.com" 65001>nul && "C:\Windows\System32\reg.exe" query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e" /v InstallLocation"`,
       ],
       expect.objectContaining({
         encoding: "utf8",
         windowsHide: true,
+        windowsVerbatimArguments: true,
         timeout: expect.any(Number),
       }),
     );
+
+    // Unicode (Chinese) InstallLocation paths are preserved and resolved.
+    const unicodeShim = String.raw`D:\测试目录\深寻 Harness\resources\runtime\cli\bin\dsh.cmd`;
+    entries.set(unicodeShim, "file");
+    vi.mocked(spawnSync).mockReturnValueOnce({
+      status: 0,
+      signal: null,
+      stdout:
+        "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+        "    InstallLocation    REG_SZ    D:\\测试目录\\深寻 Harness\r\n\r\n",
+    } as ReturnType<typeof spawnSync>);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: unicodeShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    entries.delete(unicodeShim);
 
     // Stale registry entry falls back to default LocalAppData desktop install, then offline npx.
     entries.delete(desktopShim);

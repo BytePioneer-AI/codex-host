@@ -34,13 +34,19 @@ function environmentValue(environment: NodeJS.ProcessEnv, name: string): string 
   return Object.entries(environment).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
 }
 
+function quoteWindowsCmdArgument(value: string): string {
+  return `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
+}
+
 function resolveWindowsSystem32Executable(
   environment: NodeJS.ProcessEnv,
   executable: string,
 ): string | undefined {
   const systemRoot =
     environmentValue(environment, "SystemRoot") ?? environmentValue(environment, "windir");
-  if (!systemRoot || !/^[A-Za-z]:[\\/]/u.test(systemRoot)) return undefined;
+  if (!systemRoot || !/^[A-Za-z]:[\\/]/u.test(systemRoot) || /[\r\n\0]/u.test(systemRoot)) {
+    return undefined;
+  }
   return path.win32.join(systemRoot, "System32", executable);
 }
 
@@ -58,18 +64,21 @@ function parseWindowsRegistryStringValue(stdout: string, valueName: string): str
 }
 
 function readWindowsDesktopInstallLocation(environment: NodeJS.ProcessEnv): string | undefined {
+  const cmdPath = resolveWindowsSystem32Executable(environment, "cmd.exe");
+  const chcpPath = resolveWindowsSystem32Executable(environment, "chcp.com");
   const regPath = resolveWindowsSystem32Executable(environment, "reg.exe");
-  if (!regPath) return undefined;
-  const result = spawnSync(
-    regPath,
-    ["query", WINDOWS_DESKTOP_UNINSTALL_KEY, "/v", "InstallLocation"],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      timeout: WINDOWS_REGISTRY_QUERY_TIMEOUT_MS,
-    },
-  );
+  if (!cmdPath || !chcpPath || !regPath) return undefined;
+  // Switch the hidden child console to UTF-8 (CP 65001) before running reg.exe
+  // so non-ASCII install paths (e.g. Chinese user directories) decode reliably
+  // regardless of the system OEM codepage.
+  const commandLine = `${quoteWindowsCmdArgument(chcpPath)} 65001>nul && ${quoteWindowsCmdArgument(regPath)} query ${quoteWindowsCmdArgument(WINDOWS_DESKTOP_UNINSTALL_KEY)} /v InstallLocation`;
+  const result = spawnSync(cmdPath, ["/d", "/v:off", "/s", "/c", `"${commandLine}"`], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    timeout: WINDOWS_REGISTRY_QUERY_TIMEOUT_MS,
+  });
   if (
     !result ||
     result.error ||
@@ -246,8 +255,7 @@ export function deepSeekProcessInvocation(
   if (platform !== "win32" || ![".cmd", ".bat"].includes(extension)) {
     return { command, arguments: arguments_, windowsVerbatimArguments: false };
   }
-  const quote = (value: string): string => `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
-  const commandLine = [command, ...arguments_].map(quote).join(" ");
+  const commandLine = [command, ...arguments_].map(quoteWindowsCmdArgument).join(" ");
   return {
     command: environmentValue(environment, "ComSpec") ?? "cmd.exe",
     arguments: ["/d", "/v:off", "/s", "/c", `"${commandLine}"`],

@@ -30,31 +30,54 @@
   scrollbar-width: none;
   transform-origin: top right;
   opacity: 0;
-  transform: translate3d(26px, 0, 0) scale(0.98);
+  transform: translate3d(calc(100% + var(--csp-right, 14px) + 8px), 0, 0);
   visibility: hidden;
   pointer-events: none;
   transition:
-    transform 210ms cubic-bezier(0.4, 0, 1, 1),
-    opacity 170ms ease,
-    visibility 0s linear 210ms;
+    transform 230ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 180ms ease,
+    visibility 0s linear 230ms;
   will-change: transform, opacity;
 }
 
 .island[data-open="true"] {
   opacity: 1;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: translate3d(0, 0, 0);
   visibility: visible;
   pointer-events: auto;
   transition:
-    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.island[data-mode="overlay"] {
+  z-index: 26;
+  transform: translate3d(0, -6px, 0) scale(0.975);
+  transition:
+    transform 170ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 150ms ease,
+    visibility 0s linear 170ms;
+}
+
+.island[data-mode="overlay"][data-open="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
 }
 
 @starting-style {
   .island[data-open="true"] {
     opacity: 0;
-    transform: translate3d(26px, 0, 0) scale(0.98);
+    transform: translate3d(calc(100% + var(--csp-right, 14px) + 8px), 0, 0);
+  }
+
+  .island[data-mode="overlay"][data-open="true"] {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.975);
   }
 }
 

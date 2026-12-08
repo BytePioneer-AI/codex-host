@@ -7,6 +7,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { INITIAL_GIT_SESSION_STATE, type GitSessionState } from "../src/client/git/git-store.ts";
 import {
+  SUMMARY_ISLAND_SHIFT_RESERVE,
   SUMMARY_ISLAND_STORAGE_KEY,
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
@@ -15,6 +16,7 @@ import {
   deriveSessionActiveSubsessions,
   extractMemoryBriefSummary,
   readSummaryIslandOpenPreference,
+  resolveSummaryIslandState,
   selectActiveSubsessionsForIsland,
   writeSummaryIslandOpenPreference,
   type SummaryIslandStorageLike,
@@ -304,33 +306,105 @@ describe("summary island preference persistence", () => {
   });
 });
 
-describe("computeSummaryIslandLayout", () => {
-  it("stays available at any positive viewport width and adapts across narrow, tight-gutter, laptop, and wide desktop widths", () => {
-    expect(computeSummaryIslandLayout(0).visible).toBe(false);
+describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
+  it("classifies Codex 3-tier modes (overlay / shift / gutter) cleanly across viewport widths", () => {
+    expect(computeSummaryIslandLayout(0)).toMatchObject({
+      visible: false,
+      mode: "overlay",
+      shiftReserve: 0,
+    });
 
-    // Narrow / mobile viewport -> clamped floating card without horizontal overflow
+    // Narrow / mobile viewport -> overlay Popover clamped without horizontal overflow
     expect(computeSummaryIslandLayout(390)).toEqual({
       visible: true,
-      width: 268,
+      mode: "overlay",
+      width: 292,
       right: 10,
+      shiftReserve: 0,
       compact: false,
     });
 
-    // Widened chat column or medium laptop window -> falls back to top-right floating popover width
+    // Ultra-narrow viewport -> clamps width smoothly below compact threshold
+    expect(computeSummaryIslandLayout(240)).toEqual({
+      visible: true,
+      mode: "overlay",
+      width: 220,
+      right: 10,
+      shiftReserve: 0,
+      compact: true,
+    });
+
+    // User-widened chat column (tight gutter = 130px < 192px) -> overlay Popover
     expect(computeSummaryIslandLayout(1160, 900)).toEqual({
       visible: true,
-      width: 268,
+      mode: "overlay",
+      width: 292,
       right: 14,
+      shiftReserve: 0,
       compact: false,
     });
 
-    // 1440px laptop with ~280px left sidebar -> 1160px main column, ~742px chat column -> compact non-overlapping island
+    // 1440px laptop with ~280px left sidebar -> 1160px main, 742px chat (gutter 209px) -> shift mode
     const laptop = computeSummaryIslandLayout(1160, 742);
-    expect(laptop).toEqual({ visible: true, width: 195, right: 8, compact: true });
-    expect(laptop.width + laptop.right).toBeLessThan((1160 - 742) / 2);
+    expect(laptop).toEqual({
+      visible: true,
+      mode: "shift",
+      width: 292,
+      right: 14,
+      shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
+      compact: false,
+    });
 
-    // Wide desktop monitor -> full 292px Codex Desktop width
+    // Wide desktop monitor (gutter = 360px >= 340px) -> gutter mode with zero shift
     const desktop = computeSummaryIslandLayout(1640, 920);
-    expect(desktop).toEqual({ visible: true, width: 292, right: 14, compact: false });
+    expect(desktop).toEqual({
+      visible: true,
+      mode: "gutter",
+      width: 292,
+      right: 14,
+      shiftReserve: 0,
+      compact: false,
+    });
+  });
+
+  it("decouples narrow overlay popover state from persisted wide-screen pinned preference", () => {
+    const overlay = computeSummaryIslandLayout(1160, 900);
+    const shift = computeSummaryIslandLayout(1160, 742);
+    const gutter = computeSummaryIslandLayout(1640, 920);
+
+    // Narrow overlay stays closed by default even when wide-screen pinned preference is open
+    expect(resolveSummaryIslandState(overlay, true, false, false)).toEqual({
+      open: false,
+      activeShiftReserve: 0,
+      isOverlay: true,
+    });
+    // Explicitly opened overlay popover opens without shifting chat
+    expect(resolveSummaryIslandState(overlay, false, true, false)).toEqual({
+      open: true,
+      activeShiftReserve: 0,
+      isOverlay: true,
+    });
+    // Shift mode applies right-edge reserve only while open and unsuppressed
+    expect(resolveSummaryIslandState(shift, true, false, false)).toEqual({
+      open: true,
+      activeShiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
+      isOverlay: false,
+    });
+    expect(resolveSummaryIslandState(shift, false, true, false)).toEqual({
+      open: false,
+      activeShiftReserve: 0,
+      isOverlay: false,
+    });
+    expect(resolveSummaryIslandState(shift, true, false, true)).toEqual({
+      open: false,
+      activeShiftReserve: 0,
+      isOverlay: false,
+    });
+    // Gutter mode opens pinned island with zero chat shift
+    expect(resolveSummaryIslandState(gutter, true, false, false)).toEqual({
+      open: true,
+      activeShiftReserve: 0,
+      isOverlay: false,
+    });
   });
 });

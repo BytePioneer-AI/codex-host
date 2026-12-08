@@ -1,8 +1,8 @@
 /**
  * 1-on-1 Conversation integration for the shared Floating Summary Island:
  * - `SessionFloatingSummaryIsland` (`conversation.overlay` slot): observes the conversation
- *   column width (`>= 1040px`) and renders Changes + active Subsessions when the right sidebar
- *   is collapsed.
+ *   column geometry (`gutter` / `shift` / `overlay`), shifts the centered column in `shift` mode,
+ *   and renders Changes + active Subsessions when the right sidebar is collapsed.
  * - `SessionSummaryIslandToggle` (`conversation.session.header.utilities` slot): renders the
  *   28px round ghost toggle button immediately left of the right-sidebar expand button.
  */
@@ -34,6 +34,7 @@ import {
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
   deriveSessionActiveSubsessions,
+  resolveSummaryIslandState,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
 } from "./model.ts";
@@ -41,8 +42,10 @@ import { useGitSummaryStatus } from "./useGitSummaryStatus.ts";
 
 const HIDDEN_LAYOUT: SummaryIslandLayout = Object.freeze({
   visible: false,
+  mode: "overlay",
   width: 0,
   right: 14,
+  shiftReserve: 0,
   compact: false,
 });
 
@@ -50,8 +53,10 @@ function sameLayout(a: SummaryIslandLayout | undefined, b: SummaryIslandLayout):
   return (
     a !== undefined &&
     a.visible === b.visible &&
+    a.mode === b.mode &&
     a.width === b.width &&
     a.right === b.right &&
+    a.shiftReserve === b.shiftReserve &&
     a.compact === b.compact
   );
 }
@@ -65,25 +70,53 @@ function readChatContentWidthPx(host: HTMLElement): number | undefined {
 
 export interface SessionSummaryIslandController {
   readonly paneLayout: HostObservable<Readonly<Record<string, SummaryIslandLayout>>>;
+  readonly overlayOpen: HostObservable<Readonly<Record<string, boolean>>>;
   setPaneLayout(sessionId: SessionId, layout: SummaryIslandLayout): void;
   clearPaneLayout(sessionId: SessionId): void;
+  setOverlayOpen(sessionId: SessionId, open: boolean): void;
+  toggleOverlayOpen(sessionId: SessionId): void;
 }
 
 export function createSessionSummaryIslandController(): SessionSummaryIslandController {
-  const store = createSnapshotStore<Readonly<Record<string, SummaryIslandLayout>>>({});
-  return {
-    paneLayout: store,
-    setPaneLayout(sessionId, layout) {
-      const current = store.getSnapshot();
-      if (sameLayout(current[sessionId], layout)) return;
-      store.set({ ...current, [sessionId]: layout });
-    },
-    clearPaneLayout(sessionId) {
-      const current = store.getSnapshot();
-      if (!(sessionId in current)) return;
+  const layoutStore = createSnapshotStore<Readonly<Record<string, SummaryIslandLayout>>>({});
+  const overlayStore = createSnapshotStore<Readonly<Record<string, boolean>>>({});
+  const setOverlayOpen = (sessionId: SessionId, open: boolean): void => {
+    const current = overlayStore.getSnapshot();
+    const prev = current[sessionId] === true;
+    if (prev === open) return;
+    if (!open) {
       const next = { ...current };
       delete next[sessionId];
-      store.set(next);
+      overlayStore.set(next);
+      return;
+    }
+    overlayStore.set({ ...current, [sessionId]: true });
+  };
+  return {
+    paneLayout: layoutStore,
+    overlayOpen: overlayStore,
+    setPaneLayout(sessionId, layout) {
+      const current = layoutStore.getSnapshot();
+      if (!sameLayout(current[sessionId], layout)) {
+        layoutStore.set({ ...current, [sessionId]: layout });
+      }
+      if (layout.mode !== "overlay") {
+        setOverlayOpen(sessionId, false);
+      }
+    },
+    clearPaneLayout(sessionId) {
+      const current = layoutStore.getSnapshot();
+      if (sessionId in current) {
+        const next = { ...current };
+        delete next[sessionId];
+        layoutStore.set(next);
+      }
+      setOverlayOpen(sessionId, false);
+    },
+    setOverlayOpen,
+    toggleOverlayOpen(sessionId) {
+      const prev = overlayStore.getSnapshot()[sessionId] === true;
+      setOverlayOpen(sessionId, !prev);
     },
   };
 }
@@ -130,24 +163,35 @@ export function SessionSummaryIslandToggle({
     useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
     useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
   );
-  const isWide = useSyncExternalStore(
+  const paneLayout = useSyncExternalStore(
     useCallback((listener) => controller.paneLayout.subscribe(listener), [controller]),
     useCallback(
-      () => controller.paneLayout.getSnapshot()[sessionId]?.visible === true,
+      () => controller.paneLayout.getSnapshot()[sessionId] ?? HIDDEN_LAYOUT,
       [controller, sessionId],
     ),
     useCallback(
-      () => controller.paneLayout.getSnapshot()[sessionId]?.visible === true,
+      () => controller.paneLayout.getSnapshot()[sessionId] ?? HIDDEN_LAYOUT,
       [controller, sessionId],
     ),
   );
-  const islandOpen = useSyncExternalStore(
+  const overlayOpen = useSyncExternalStore(
+    useCallback((listener) => controller.overlayOpen.subscribe(listener), [controller]),
+    useCallback(
+      () => controller.overlayOpen.getSnapshot()[sessionId] === true,
+      [controller, sessionId],
+    ),
+    useCallback(
+      () => controller.overlayOpen.getSnapshot()[sessionId] === true,
+      [controller, sessionId],
+    ),
+  );
+  const pinnedOpen = useSyncExternalStore(
     summaryIslandPreferenceStore.subscribe,
     summaryIslandPreferenceStore.getSnapshot,
     summaryIslandPreferenceStore.getSnapshot,
   );
 
-  const eligible = !sessionBlank && isWide && !isRightExpanded;
+  const eligible = !sessionBlank && paneLayout.visible && !isRightExpanded;
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
@@ -179,13 +223,23 @@ export function SessionSummaryIslandToggle({
     summary?.cwd,
   ]);
 
+  const handleToggle = useCallback(() => {
+    if (paneLayout.mode === "overlay") {
+      controller.toggleOverlayOpen(sessionId);
+      return;
+    }
+    summaryIslandPreferenceStore.toggle();
+  }, [controller, paneLayout.mode, sessionId]);
+
   if (!eligible || sections.length === 0) return null;
+
+  const islandState = resolveSummaryIslandState(paneLayout, pinnedOpen, overlayOpen, false);
 
   return (
     <SummaryIslandToggleButton
-      open={islandOpen}
-      label={t(islandOpen ? "summaryIsland.toggleClose" : "summaryIsland.toggleOpen")}
-      onToggle={summaryIslandPreferenceStore.toggle}
+      open={islandState.open}
+      label={t(islandState.open ? "summaryIsland.toggleClose" : "summaryIsland.toggleOpen")}
+      onToggle={handleToggle}
       surface="session"
     />
   );
@@ -280,14 +334,37 @@ export function SessionFloatingSummaryIsland({
       [controller, sessionId],
     ),
   );
-  const isWide = paneLayout.visible;
-  const islandOpen = useSyncExternalStore(
+  const overlayOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        sessionId === undefined ? noopUnsubscribe : controller.overlayOpen.subscribe(listener),
+      [controller, sessionId],
+    ),
+    useCallback(
+      () =>
+        sessionId === undefined ? false : controller.overlayOpen.getSnapshot()[sessionId] === true,
+      [controller, sessionId],
+    ),
+    useCallback(
+      () =>
+        sessionId === undefined ? false : controller.overlayOpen.getSnapshot()[sessionId] === true,
+      [controller, sessionId],
+    ),
+  );
+  const pinnedOpen = useSyncExternalStore(
     summaryIslandPreferenceStore.subscribe,
     summaryIslandPreferenceStore.getSnapshot,
     summaryIslandPreferenceStore.getSnapshot,
   );
 
-  const eligible = sessionId !== undefined && phase === "active" && isWide && !isRightExpanded;
+  useEffect(() => {
+    if (sessionId !== undefined && isRightExpanded) {
+      controller.setOverlayOpen(sessionId, false);
+    }
+  }, [controller, isRightExpanded, sessionId]);
+
+  const eligible =
+    sessionId !== undefined && phase === "active" && paneLayout.visible && !isRightExpanded;
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
@@ -296,7 +373,7 @@ export function SessionFloatingSummaryIsland({
   });
 
   const sections = useMemo(() => {
-    if (!eligible || !islandOpen || sessionId === undefined) return [];
+    if (!eligible || sessionId === undefined) return [];
     const activeSubsessions = deriveSessionActiveSubsessions(
       sessionId,
       sessionList,
@@ -310,7 +387,6 @@ export function SessionFloatingSummaryIsland({
     });
   }, [
     eligible,
-    islandOpen,
     sessionId,
     sessionList,
     sessionStatuses,
@@ -319,6 +395,35 @@ export function SessionFloatingSummaryIsland({
     changeCount,
     summary?.cwd,
   ]);
+
+  const islandState = resolveSummaryIslandState(
+    paneLayout,
+    pinnedOpen,
+    overlayOpen,
+    !eligible || sections.length === 0,
+  );
+
+  useEffect(() => {
+    const probe = probeRef.current;
+    const host =
+      probe?.closest<HTMLElement>("[data-cx-region='conversation']") ?? probe?.parentElement;
+    const contentEl = host?.querySelector<HTMLElement>("[data-conversation-content]") ?? null;
+    if (contentEl === null) return;
+    const reserve = islandState.activeShiftReserve;
+    if (reserve > 0) {
+      contentEl.style.setProperty("--dsh-summary-island-reserve", `${reserve}px`);
+    } else {
+      contentEl.style.removeProperty("--dsh-summary-island-reserve");
+    }
+    return () => {
+      contentEl.style.removeProperty("--dsh-summary-island-reserve");
+    };
+  }, [islandState.activeShiftReserve, sessionId]);
+
+  const handleCloseOverlay = useCallback(() => {
+    if (sessionId === undefined) return;
+    controller.setOverlayOpen(sessionId, false);
+  }, [controller, sessionId]);
 
   const labels = useMemo<FloatingSummaryIslandLabels>(
     () => ({
@@ -347,12 +452,14 @@ export function SessionFloatingSummaryIsland({
       <span ref={probeRef} hidden />
       {eligible && sections.length > 0 && (
         <FloatingSummaryIsland
-          open={islandOpen}
+          open={islandState.open}
+          mode={paneLayout.mode}
           sections={sections}
           labels={labels}
           layout={paneLayout}
           onOpenSubsession={openSession}
           onOpenChanges={handleOpenChanges}
+          onRequestClose={handleCloseOverlay}
           surface="session"
         />
       )}

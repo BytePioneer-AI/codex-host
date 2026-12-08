@@ -38,6 +38,7 @@ import {
   buildSummaryIslandSections,
   computeSummaryIslandLayout,
   deriveGitChangesSummary,
+  resolveSummaryIslandState,
   summaryIslandPreferenceStore,
   type SummaryIslandLayout,
 } from "../summary-island/model.ts";
@@ -313,10 +314,13 @@ export function GroupChatPage({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [islandLayout, setIslandLayout] = useState<SummaryIslandLayout>({
     visible: false,
+    mode: "overlay",
     width: 0,
     right: 14,
+    shiftReserve: 0,
     compact: false,
   });
+  const [summaryIslandOverlayOpen, setSummaryIslandOverlayOpen] = useState(false);
   const [memoryPreviewByRoom, setMemoryPreviewByRoom] = useState<
     Readonly<Record<string, { readonly version: number; readonly content: string }>>
   >({});
@@ -580,7 +584,26 @@ export function GroupChatPage({
   );
   useEffect(() => {
     setFallbackMemoryOpen(false);
+    setSummaryIslandOverlayOpen(false);
   }, [activeRoomId]);
+
+  useEffect(() => {
+    if (islandLayout.mode !== "overlay" || isWorkspaceSidebarExpanded) {
+      setSummaryIslandOverlayOpen(false);
+    }
+  }, [islandLayout.mode, isWorkspaceSidebarExpanded]);
+
+  const handleToggleSummaryIsland = useCallback(() => {
+    if (islandLayout.mode === "overlay") {
+      setSummaryIslandOverlayOpen((prev) => !prev);
+      return;
+    }
+    summaryIslandPreferenceStore.toggle();
+  }, [islandLayout.mode]);
+
+  const handleCloseSummaryIslandOverlay = useCallback(() => {
+    setSummaryIslandOverlayOpen(false);
+  }, []);
 
   useEffect(() => {
     if (pageMainEl === null) return;
@@ -597,8 +620,10 @@ export function GroupChatPage({
       );
       setIslandLayout((prev) =>
         prev.visible === next.visible &&
+        prev.mode === next.mode &&
         prev.width === next.width &&
         prev.right === next.right &&
+        prev.shiftReserve === next.shiftReserve &&
         prev.compact === next.compact
           ? prev
           : next,
@@ -1105,7 +1130,21 @@ export function GroupChatPage({
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
   const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
-  const showSummaryIsland = showSummaryIslandToggle && summaryIslandOpen;
+  const summaryIslandState = resolveSummaryIslandState(
+    islandLayout,
+    summaryIslandOpen,
+    summaryIslandOverlayOpen,
+    !showSummaryIslandToggle,
+  );
+  const pageBodyStyle = useMemo<CSSProperties | undefined>(
+    () =>
+      summaryIslandState.activeShiftReserve > 0
+        ? ({
+            "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
+          } as CSSProperties)
+        : undefined,
+    [summaryIslandState.activeShiftReserve],
+  );
 
   return (
     <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
@@ -1128,8 +1167,8 @@ export function GroupChatPage({
             sharedMemoryActive={effectiveSharedMemoryActive}
             onOpenSharedMemory={handleOpenSharedMemory}
             showSummaryIslandToggle={showSummaryIslandToggle}
-            summaryIslandOpen={summaryIslandOpen}
-            onToggleSummaryIsland={summaryIslandPreferenceStore.toggle}
+            summaryIslandOpen={summaryIslandState.open}
+            onToggleSummaryIsland={handleToggleSummaryIsland}
             t={t}
           />
 
@@ -1187,7 +1226,7 @@ export function GroupChatPage({
             </div>
           )}
 
-          <div ref={bodyRef} className={css.pageBody}>
+          <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
             <GroupWidthControls containerRef={bodyRef} />
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
@@ -1261,13 +1300,15 @@ export function GroupChatPage({
 
           {showSummaryIslandToggle && (
             <FloatingSummaryIsland
-              open={showSummaryIsland}
+              open={summaryIslandState.open}
+              mode={islandLayout.mode}
               sections={summaryIslandSections}
               labels={summaryIslandLabels}
               layout={islandLayout}
               onOpenMemory={sharedMemorySupported ? handleOpenSharedMemory : undefined}
               onOpenSubsession={handleJumpThread}
               onOpenChanges={handleOpenWorkspaceGit ?? handleOpenWorkspaceFiles}
+              onRequestClose={handleCloseSummaryIslandOverlay}
               surface="group"
             />
           )}

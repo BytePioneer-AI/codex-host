@@ -139,11 +139,9 @@ import {
   hostScopeIncludesUngroupedLocal,
   isHostScopeFiltered,
   isRemoteFallbackWorkspace,
-  loadHostScopeFilter,
   pruneUnavailableHostScopeFilter,
   reconcileHostScopeFilter,
   resetHostScopeFilter,
-  saveHostScopeFilter,
   setHostSelectedWorkspaceIds,
   type ApplyHostScopeWorkspaceSelectionDetail,
   type HostScopeFilterState,
@@ -2440,6 +2438,7 @@ function WorkspaceBrowserContent({
   moveSessionToSection,
   moveSessionToProject,
   setScopedSessionIds,
+  setHostScopeFilter,
   searchSessions,
   searchResultLimit,
   useDirectoryFlow,
@@ -2450,6 +2449,7 @@ function WorkspaceBrowserContent({
   useMovingSectionSessions,
   useGroupRooms,
   useGroupListStatus,
+  useHostScopeFilter,
   requestSearch,
   requestAddWorkspace,
   closeAddWorkspace,
@@ -2824,9 +2824,7 @@ function WorkspaceBrowserContent({
   const wsPickerOpen = shortcutState.addRequested;
   const wsPlusRef = useRef<HTMLButtonElement>(null);
   const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
-  const [hostScopeFilter, setHostScopeFilter] = useState<HostScopeFilterState>(() =>
-    loadHostScopeFilter(),
-  );
+  const hostScopeFilter = useHostScopeFilter((state) => state);
   // Protect newly-added remote host presets until their workspaces arrive in `orderedWorkspaces`.
   const pendingPresetHostKeysRef = useRef<Set<string> | null>(null);
   if (pendingPresetHostKeysRef.current === null) {
@@ -2838,10 +2836,12 @@ function WorkspaceBrowserContent({
     }
     pendingPresetHostKeysRef.current = initialPending;
   }
-  const updateHostScopeFilter = useCallback((next: HostScopeFilterState): void => {
-    setHostScopeFilter(next);
-    saveHostScopeFilter(next);
-  }, []);
+  const updateHostScopeFilter = useCallback(
+    (next: HostScopeFilterState): void => {
+      setHostScopeFilter(next);
+    },
+    [setHostScopeFilter],
+  );
   useEffect(() => {
     const onApplySelection = (event: Event): void => {
       const detail = (event as CustomEvent<ApplyHostScopeWorkspaceSelectionDetail | undefined>)
@@ -2856,17 +2856,13 @@ function WorkspaceBrowserContent({
       }
       const workspaceIds = detail.workspaceIds.filter((id): id is string => typeof id === "string");
       pendingPresetHostKeysRef.current?.add(detail.hostId);
-      setHostScopeFilter((prev) => {
-        const next = setHostSelectedWorkspaceIds(prev, detail.hostId, workspaceIds);
-        saveHostScopeFilter(next);
-        return next;
-      });
+      setHostScopeFilter((prev) => setHostSelectedWorkspaceIds(prev, detail.hostId, workspaceIds));
     };
     window.addEventListener(APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT, onApplySelection);
     return () => {
       window.removeEventListener(APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT, onApplySelection);
     };
-  }, []);
+  }, [setHostScopeFilter]);
   useEffect(() => {
     if (workspacePhase !== "ready" || workspaceStreamState !== "idle") return;
     // Wait briefly for multi-workspace follow bursts (`upsert` per remote project)

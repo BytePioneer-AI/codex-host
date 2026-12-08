@@ -578,6 +578,7 @@ describe("Renderer fixed Model request client", () => {
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
       "checkUpdate",
+      "codexInstallation",
       "credentialImports",
       "disableHostExtension",
       "enableHostExtension",
@@ -595,6 +596,7 @@ describe("Renderer fixed Model request client", () => {
       "hasDesktopThread",
       "importHarnessSession",
       "inspectCodexAccountUsage",
+      "inspectCodexStatus",
       "inspectHarness",
       "inspectHarnessAccount",
       "inspectHarnessCommands",

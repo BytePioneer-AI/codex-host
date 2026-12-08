@@ -609,15 +609,27 @@ export function GroupChatPage({
     if (pageMainEl === null) return;
     const pageRoot = pageMainEl.closest<HTMLElement>("[data-group-chat-page]");
     const measure = (): void => {
-      const styleHost = pageRoot ?? pageMainEl;
-      const rawChatWidth = getComputedStyle(styleHost)
-        .getPropertyValue("--dsh-chat-content-width")
-        .trim();
-      const parsedChatWidth = Number.parseFloat(rawChatWidth);
-      const next = computeSummaryIslandLayout(
-        pageMainEl.clientWidth,
-        Number.isFinite(parsedChatWidth) && parsedChatWidth > 0 ? parsedChatWidth : undefined,
-      );
+      const userWidthRaw = pageMainEl.style.getPropertyValue("--dsh-chat-user-width").trim();
+      const parsedUserWidth = Number.parseFloat(userWidthRaw);
+      let chatWidth: number | undefined;
+      if (Number.isFinite(parsedUserWidth) && parsedUserWidth > 0) {
+        chatWidth = parsedUserWidth;
+      } else if (pageRoot !== null) {
+        const rootColumnRaw = pageRoot.style
+          .getPropertyValue("--dsh-conversation-column-width")
+          .trim();
+        const rootColumn = Number.parseFloat(rootColumnRaw);
+        if (Number.isFinite(rootColumn) && rootColumn > 0) {
+          const rawChatWidth = getComputedStyle(pageRoot)
+            .getPropertyValue("--dsh-chat-content-width")
+            .trim();
+          const parsedChatWidth = Number.parseFloat(rawChatWidth);
+          if (Number.isFinite(parsedChatWidth) && parsedChatWidth > 0) {
+            chatWidth = parsedChatWidth;
+          }
+        }
+      }
+      const next = computeSummaryIslandLayout(pageMainEl.clientWidth, chatWidth);
       setIslandLayout((prev) =>
         prev.visible === next.visible &&
         prev.mode === next.mode &&
@@ -631,9 +643,12 @@ export function GroupChatPage({
     };
     measure();
     let mutationObserver: MutationObserver | undefined;
-    if (pageRoot !== null && typeof MutationObserver !== "undefined") {
+    if (typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver(measure);
-      mutationObserver.observe(pageRoot, { attributes: true, attributeFilter: ["style"] });
+      mutationObserver.observe(pageMainEl, { attributes: true, attributeFilter: ["style"] });
+      if (pageRoot !== null) {
+        mutationObserver.observe(pageRoot, { attributes: true, attributeFilter: ["style"] });
+      }
     }
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);

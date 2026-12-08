@@ -24,11 +24,19 @@ export const SUMMARY_ISLAND_RIGHT_INSET = 14;
  */
 export const SUMMARY_ISLAND_SHIFT_RESERVE = 308;
 
-/** Minimum single-side gutter (px) required for `shift` mode without squeezing messages or composer. */
-export const SUMMARY_ISLAND_OVERLAY_THRESHOLD = 192;
+/**
+ * Minimum main-pane width (px) to activate `shift` mode (smoothly shifting the centered chat
+ * column left by `SUMMARY_ISLAND_SHIFT_RESERVE / 2` so the 292px island never covers text).
+ * Aligned with Codex Desktop's `736 + 2 * 180 = 1096px` shift cutoff while giving a small
+ * margin for slightly wider left sidebars (`1020 - 308 = 712px` still comfortably fits chat).
+ */
+export const SUMMARY_ISLAND_SHIFT_MIN_HOST_WIDTH = 1020;
 
-/** Minimum single-side gutter (px) where the 292px island fits in the right gutter without shifting chat. */
-export const SUMMARY_ISLAND_GUTTER_THRESHOLD = 340;
+/**
+ * Minimum single-side gutter (px) where the 292px island fits quietly in the right gutter
+ * with generous breathing room and zero chat shift (matches Codex Desktop's `300 + 8 + 92 = 400px`).
+ */
+export const SUMMARY_ISLAND_GUTTER_THRESHOLD = 400;
 
 /** Island width threshold (px) below which compact horizontal padding and typography activate. */
 export const SUMMARY_ISLAND_COMPACT_THRESHOLD = 240;
@@ -92,7 +100,7 @@ export function computeSummaryIslandLayout(
     };
   }
 
-  if (rightGutter >= SUMMARY_ISLAND_OVERLAY_THRESHOLD) {
+  if (hostWidth >= SUMMARY_ISLAND_SHIFT_MIN_HOST_WIDTH) {
     return {
       visible: true,
       mode: "shift",

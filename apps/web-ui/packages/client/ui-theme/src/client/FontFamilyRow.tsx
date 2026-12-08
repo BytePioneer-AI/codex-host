@@ -131,6 +131,7 @@ export function FontFamilyRow({
                 return;
               }
               if (event.key === "Escape") {
+                if (compositionRef.current?.guards(event.nativeEvent) === true) return;
                 event.preventDefault();
                 skipNextBlurRef.current = true;
                 setDraft(persisted);

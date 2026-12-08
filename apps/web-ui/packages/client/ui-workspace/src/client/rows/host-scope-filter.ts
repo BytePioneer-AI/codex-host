@@ -341,15 +341,14 @@ export function filterSessionsByHostScope<T extends SessionFilterInput>(
 }
 
 /**
- * Hide custom Thread sections that have no visible rows under the active host
- * & workspace scope. Sections normally stay rendered while empty so they keep
- * accepting drag-in drops, but that exemption must not apply once the scope is
- * actually narrowed: pointing at a remote host, or trimming a host's workspace
- * subset (`mode: "selected"`). Un-narrowed scopes — `all` without any per-host
- * subset, and `local` without a local subset — keep every section rendered so
- * freshly created sections stay manageable. Sections that contain visible
- * Workspaces (via `workspaceIds`) stay rendered too, matching how the sidebar
- * keeps their Workspace rows under the section.
+ * Hide custom Thread sections that have no visible rows under a narrowed host
+ * & workspace scope. Truly empty sections (no assigned Threads or Workspaces)
+ * stay visible whenever the local host is in scope (`"all"` or `"local"`),
+ * even when a per-host workspace subset is active, so freshly created sections
+ * stay manageable; pure remote-host tabs keep empty sections hidden. Non-empty
+ * sections whose members are all outside the narrowed scope stay hidden.
+ * Sections that contain visible Workspaces (via `workspaceIds`) stay rendered
+ * too, matching how the sidebar keeps their Workspace rows under the section.
  */
 export function filterThreadSectionsByHostScope<
   T extends {
@@ -372,20 +371,23 @@ export function filterThreadSectionsByHostScope<
 ): T[] {
   const effective = reconcileHostScopeFilter(state, workspaces);
   if (visibleSessionIds === null) return [...sections];
-  const narrowed =
-    effective.selectedHost !== "all" && effective.selectedHost !== "local"
-      ? true
-      : effective.selectedHost === "local"
-        ? effective.perHost["local"]?.mode === "selected"
-        : deriveAvailableHosts(workspaces).some(
-            (host) => effective.perHost[host.key]?.mode === "selected",
-          );
+  const includesLocalHost = effective.selectedHost === "all" || effective.selectedHost === "local";
+  const narrowed = !includesLocalHost
+    ? true
+    : effective.selectedHost === "local"
+      ? effective.perHost["local"]?.mode === "selected"
+      : deriveAvailableHosts(workspaces).some(
+          (host) => effective.perHost[host.key]?.mode === "selected",
+        );
   if (!narrowed) return [...sections];
   const pinned = options?.pinnedSessionIds;
   const archived = options?.archivedSessionIds;
   const archivedFilter = options?.archivedFilter;
   const visibleWorkspaces = options?.visibleWorkspaceIds;
   return sections.filter((section) => {
+    const isEmptySection =
+      section.threadIds.length === 0 && (section.workspaceIds?.length ?? 0) === 0;
+    if (isEmptySection) return includesLocalHost;
     if (
       visibleWorkspaces !== undefined &&
       (section.workspaceIds ?? []).some((id) => visibleWorkspaces.has(id))
@@ -403,6 +405,33 @@ export function filterThreadSectionsByHostScope<
       return true;
     });
   });
+}
+
+/**
+ * Reason a freshly created empty section is hidden from the sidebar, or `null`
+ * when it is immediately visible in the current view.
+ */
+export type EmptySectionHiddenReason = "remoteHost" | "archivedOnly" | "remoteHostAndArchivedOnly";
+
+/**
+ * Determine whether a newly created empty custom section is hidden by the
+ * current host scope and archived filter.
+ */
+export function emptySectionHiddenReason(
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  archivedFilter: "default" | "show" | "only",
+): EmptySectionHiddenReason | null {
+  const effective = reconcileHostScopeFilter(state, workspaces);
+  const remoteHostHidden =
+    hasRemoteWorkspaces(workspaces) &&
+    effective.selectedHost !== "all" &&
+    effective.selectedHost !== "local";
+  const archivedOnlyHidden = archivedFilter === "only";
+  if (remoteHostHidden && archivedOnlyHidden) return "remoteHostAndArchivedOnly";
+  if (remoteHostHidden) return "remoteHost";
+  if (archivedOnlyHidden) return "archivedOnly";
+  return null;
 }
 
 /** Count how many of a host's current workspaces are selected under a subset scope. */

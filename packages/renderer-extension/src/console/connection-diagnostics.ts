@@ -4,8 +4,14 @@ import {
   type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 import type { RendererAgentAvailability } from "../agent-selection-state.js";
+import {
+  checkingCodexSnapshot,
+  codexSnapshotFromStatus,
+  inspectCodexConnection,
+} from "../codex-connection-status.js";
 import type { RendererModelClient } from "../renderer-model-client.js";
 import type {
+  RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
   RendererConnectionSnapshot,
 } from "../settings/pages.js";
@@ -13,9 +19,14 @@ import type {
 /** The console consumes the local Host directory, never a compiled Harness list. */
 export function createConsoleConnectionDiagnostics(
   client: RendererModelClient,
+  subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void,
 ): RendererConnectionDiagnostics {
   let plugins: readonly HarnessPluginDescriptor[] = [];
   let directoryError: string | undefined;
+  let codex: RendererConnectionCodexSnapshot | undefined = client.inspectCodexStatus
+    ? checkingCodexSnapshot(null)
+    : undefined;
+  let codexPending: Promise<void> | null = null;
   const availability = new Map<string, RendererAgentAvailability>();
   const errors = new Map<string, CodexhostError | null>();
   const webUi = new Map<string, boolean>();
@@ -25,6 +36,81 @@ export function createConsoleConnectionDiagnostics(
   const publish = (): void => {
     for (const listener of [...listeners]) listener();
   };
+  const inspectCodex = (refresh: boolean): Promise<void> => {
+    if (!client.inspectCodexStatus) return Promise.resolve();
+    if (codexPending && !refresh) return codexPending;
+    if (refresh || !codex) {
+      codex = checkingCodexSnapshot(codex);
+      publish();
+    }
+    const promise = inspectCodexConnection(client, refresh)
+      .then((snapshot) => {
+        if (snapshot) codex = snapshot;
+      })
+      .finally(() => {
+        if (codexPending === promise) codexPending = null;
+        publish();
+      });
+    codexPending = promise;
+    return promise;
+  };
+  const inspectOne = async (
+    id: HarnessPluginDescriptor["id"],
+    refresh: boolean,
+    credentialAccess?: "retry",
+  ): Promise<void> => {
+    try {
+      const inspection = await client.inspectHarness({
+        harnessId: id,
+        refresh,
+        purpose: "availability",
+        ...(credentialAccess ? { credentialAccess } : {}),
+      });
+      availability.set(id, inspection.status);
+      webUi.set(id, inspection.status === "ready" && inspection.webUi?.open === true);
+      const error = inspection.status === "ready" ? null : inspection.error;
+      errors.set(
+        id,
+        error
+          ? {
+              code: error.code,
+              message: error.message,
+              retryable: error.retryable,
+              ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
+              ...(error.stage ? { stage: error.stage } : {}),
+              ...(error.durationMs !== undefined ? { durationMs: error.durationMs } : {}),
+              ...(error.stderrTail ? { stderrTail: error.stderrTail } : {}),
+            }
+          : null,
+      );
+    } catch (error) {
+      availability.set(id, "error");
+      webUi.set(id, false);
+      errors.set(id, {
+        code: "internalError",
+        message: error instanceof Error ? error.message : String(error),
+        retryable: true,
+        stage: "request",
+      });
+    }
+    publish();
+  };
+  const invalidated = new Set<HarnessPluginDescriptor["id"]>();
+  let unsubscribeInspection: (() => void) | undefined;
+  const drainInvalidations = (): void => {
+    if (pending || invalidated.size === 0) return;
+    const ids = [...invalidated];
+    invalidated.clear();
+    const promise = Promise.resolve()
+      .then(async () => {
+        await Promise.all(ids.map((id) => inspectOne(id, false)));
+      })
+      .finally(() => {
+        pending = null;
+        drainInvalidations();
+      });
+    pending = { promise, refresh: false };
+  };
   const inspectAll = (refresh: boolean, credentialAccess?: "retry"): Promise<void> => {
     if (pending) {
       if (!refresh || (pending.refresh && (!credentialAccess || pending.credentialAccess)))
@@ -33,6 +119,7 @@ export function createConsoleConnectionDiagnostics(
     }
     const promise = Promise.resolve()
       .then(async () => {
+        const codexTask = inspectCodex(refresh);
         try {
           if (!client.listHarnessPlugins)
             throw new Error("This Host does not support Harness plugin discovery");
@@ -42,52 +129,19 @@ export function createConsoleConnectionDiagnostics(
           directoryError = undefined;
         } catch (error) {
           directoryError = error instanceof Error ? error.message : String(error);
+          await codexTask;
           return;
         }
         for (const { id } of plugins) availability.set(id, "checking");
         publish();
-        await Promise.all(
-          plugins.map(async ({ id }) => {
-            try {
-              const inspection = await client.inspectHarness({
-                harnessId: id,
-                refresh,
-                purpose: "availability",
-                ...(credentialAccess ? { credentialAccess } : {}),
-              });
-              availability.set(id, inspection.status);
-              webUi.set(id, inspection.status === "ready" && inspection.webUi?.open === true);
-              const error = inspection.status === "ready" ? null : inspection.error;
-              errors.set(
-                id,
-                error
-                  ? {
-                      code: error.code,
-                      message: error.message,
-                      retryable: error.retryable,
-                      ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
-                      ...(error.stage ? { stage: error.stage } : {}),
-                      ...(error.durationMs !== undefined ? { durationMs: error.durationMs } : {}),
-                      ...(error.stderrTail ? { stderrTail: error.stderrTail } : {}),
-                    }
-                  : null,
-              );
-            } catch (error) {
-              availability.set(id, "error");
-              webUi.set(id, false);
-              errors.set(id, {
-                code: "internalError",
-                message: error instanceof Error ? error.message : String(error),
-                retryable: true,
-                stage: "request",
-              });
-            }
-            publish();
-          }),
-        );
+        await Promise.all([
+          codexTask,
+          ...plugins.map(({ id }) => inspectOne(id, refresh, credentialAccess)),
+        ]);
       })
       .finally(() => {
         pending = null;
+        drainInvalidations();
         publish();
       });
     pending = { promise, refresh, ...(credentialAccess ? { credentialAccess } : {}) };
@@ -95,6 +149,7 @@ export function createConsoleConnectionDiagnostics(
   };
   let started = false;
   const installation = client.installation?.bind(client);
+  const codexInstallation = client.codexInstallation?.bind(client);
   return {
     ...(installation
       ? {
@@ -114,6 +169,33 @@ export function createConsoleConnectionDiagnostics(
           },
         }
       : {}),
+    ...(codexInstallation
+      ? {
+          codexInstallation: async (
+            hostId: string,
+            action: "check" | "install" | "update",
+            confirmedVersion?: string,
+          ) => {
+            if (hostId !== "local")
+              throw new Error("Web console installation only supports the local Host");
+            const state = await codexInstallation({
+              action,
+              ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
+            });
+            codex = codexSnapshotFromStatus(state.status);
+            publish();
+            return state;
+          },
+        }
+      : {}),
+    ...(client.inspectCodexStatus
+      ? {
+          refreshCodex: async (hostId: string) => {
+            if (hostId !== "local") return;
+            await inspectCodex(true);
+          },
+        }
+      : {}),
     snapshot(): RendererConnectionSnapshot {
       if (!started) {
         started = true;
@@ -126,6 +208,7 @@ export function createConsoleConnectionDiagnostics(
             hostId: "local",
             active: true,
             ...(directoryError ? { directoryError } : {}),
+            ...(codex ? { codex } : {}),
             agents: plugins.map((plugin) => ({
               agent: plugin.id,
               plugin,
@@ -152,7 +235,19 @@ export function createConsoleConnectionDiagnostics(
     },
     subscribe(listener) {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      unsubscribeInspection ??= subscribeInspectionChanged?.((harnessId) => {
+        for (const { id } of plugins) {
+          if (harnessId === undefined || id === harnessId) invalidated.add(id);
+        }
+        drainInvalidations();
+      });
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0) return;
+        unsubscribeInspection?.();
+        unsubscribeInspection = undefined;
+        invalidated.clear();
+      };
     },
   };
 }

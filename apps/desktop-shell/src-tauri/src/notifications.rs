@@ -17,6 +17,7 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_BODY_CHARS: usize = 500;
 const MAX_TAG_CHARS: usize = 512;
 const MAX_SESSION_ID_CHARS: usize = 512;
+const MAX_ROOM_ID_CHARS: usize = 512;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(5);
 const RATE_LIMIT_MAX_SENDS: usize = 10;
 
@@ -49,6 +50,8 @@ pub(crate) struct NotificationSendPayload {
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
     #[allow(dead_code)]
     pub kind: Option<String>,
 }
@@ -58,6 +61,8 @@ pub(crate) struct NotificationSendPayload {
 pub(crate) struct NotificationClickPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -204,6 +209,7 @@ pub(crate) struct SanitizedNotification {
     pub body: String,
     pub tag: Option<String>,
     pub session_id: Option<String>,
+    pub room_id: Option<String>,
 }
 
 pub(crate) fn sanitize_payload(payload: &NotificationSendPayload) -> Option<SanitizedNotification> {
@@ -222,11 +228,17 @@ pub(crate) fn sanitize_payload(payload: &NotificationSendPayload) -> Option<Sani
         .as_deref()
         .map(|value| truncate_chars(value, MAX_SESSION_ID_CHARS))
         .filter(|value| !value.is_empty());
+    let room_id = payload
+        .room_id
+        .as_deref()
+        .map(|value| truncate_chars(value, MAX_ROOM_ID_CHARS))
+        .filter(|value| !value.is_empty());
     Some(SanitizedNotification {
         title,
         body,
         tag,
         session_id,
+        room_id,
     })
 }
 
@@ -257,7 +269,7 @@ mod macos_native {
     const PERMISSION_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
-    type ClickCallback = extern "C" fn(session_id: *const c_char);
+    type ClickCallback = extern "C" fn(session_id: *const c_char, room_id: *const c_char);
     type PermissionCallback = extern "C" fn(ctx: *mut c_void, permission: i32);
     type RequestPermissionCallback =
         extern "C" fn(ctx: *mut c_void, permission: i32, error: *const c_char);
@@ -278,6 +290,7 @@ mod macos_native {
             body: *const c_char,
             tag: *const c_char,
             session_id: *const c_char,
+            room_id: *const c_char,
             ctx: *mut c_void,
             callback: ShowCallback,
         );
@@ -305,12 +318,13 @@ mod macos_native {
         (!value.is_empty()).then_some(value)
     }
 
-    extern "C" fn on_notification_click(session_id: *const c_char) {
+    extern "C" fn on_notification_click(session_id: *const c_char, room_id: *const c_char) {
         let Some(app) = CLICK_APP.get() else {
             return;
         };
         let session_id = unsafe { optional_c_str(session_id) };
-        dispatch_notification_click(app, session_id.as_deref());
+        let room_id = unsafe { optional_c_str(room_id) };
+        dispatch_notification_click(app, session_id.as_deref(), room_id.as_deref());
     }
 
     extern "C" fn on_permission_result(ctx: *mut c_void, permission: i32) {
@@ -391,6 +405,7 @@ mod macos_native {
         let body = to_cstring_sanitized(&sanitized.body);
         let tag = sanitized.tag.as_deref().map(to_cstring_sanitized);
         let session_id = sanitized.session_id.as_deref().map(to_cstring_sanitized);
+        let room_id = sanitized.room_id.as_deref().map(to_cstring_sanitized);
 
         let (tx, rx) = mpsc::sync_channel(1);
         let ctx = Box::into_raw(Box::new(tx)).cast::<c_void>();
@@ -401,6 +416,9 @@ mod macos_native {
                 tag.as_ref()
                     .map_or(std::ptr::null(), |value| value.as_ptr()),
                 session_id
+                    .as_ref()
+                    .map_or(std::ptr::null(), |value| value.as_ptr()),
+                room_id
                     .as_ref()
                     .map_or(std::ptr::null(), |value| value.as_ptr()),
                 ctx,
@@ -466,6 +484,9 @@ pub(crate) fn show_native(
         if let Some(session_id) = &sanitized.session_id {
             builder = builder.extra("sessionId", session_id.clone());
         }
+        if let Some(room_id) = &sanitized.room_id {
+            builder = builder.extra("roomId", room_id.clone());
+        }
         builder.show().map_err(|error| error.to_string())
     }
 }
@@ -483,9 +504,19 @@ pub(crate) fn sanitize_click_session_id(raw: Option<&str>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn dispatch_notification_click(app: &AppHandle, raw_session_id: Option<&str>) {
+pub(crate) fn sanitize_click_room_id(raw: Option<&str>) -> Option<String> {
+    raw.map(|value| truncate_chars(value, MAX_ROOM_ID_CHARS))
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn dispatch_notification_click(
+    app: &AppHandle,
+    raw_session_id: Option<&str>,
+    raw_room_id: Option<&str>,
+) {
     let payload = NotificationClickPayload {
         session_id: sanitize_click_session_id(raw_session_id),
+        room_id: sanitize_click_room_id(raw_room_id),
     };
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -509,7 +540,11 @@ pub(crate) fn install_action_handler(app: &AppHandle) {
                 .notification()
                 .and_then(|notification| notification.extra().get("sessionId"))
                 .and_then(|value| value.as_str());
-            dispatch_notification_click(&click_app, session_id);
+            let room_id = performed
+                .notification()
+                .and_then(|notification| notification.extra().get("roomId"))
+                .and_then(|value| value.as_str());
+            dispatch_notification_click(&click_app, session_id, room_id);
         }) {
             eprintln!("CodexHost: could not register desktop notification click handler: {error}");
         }
@@ -606,6 +641,7 @@ mod tests {
             body: long_body,
             tag: Some("  thread-1  ".into()),
             session_id: Some("  session-1  ".into()),
+            room_id: Some("  room-1  ".into()),
             kind: Some("turn".into()),
         })
         .expect("non-empty payload");
@@ -613,6 +649,18 @@ mod tests {
         assert_eq!(sanitized.body.chars().count(), MAX_BODY_CHARS);
         assert_eq!(sanitized.tag.as_deref(), Some("thread-1"));
         assert_eq!(sanitized.session_id.as_deref(), Some("session-1"));
+        assert_eq!(sanitized.room_id.as_deref(), Some("room-1"));
+
+        let empty_room = sanitize_payload(&NotificationSendPayload {
+            title: "Done".into(),
+            body: "Replied".into(),
+            tag: None,
+            session_id: Some("session-1".into()),
+            room_id: Some("   ".into()),
+            kind: Some("turn".into()),
+        })
+        .expect("non-empty payload");
+        assert_eq!(empty_room.room_id, None);
 
         assert!(
             sanitize_payload(&NotificationSendPayload {
@@ -620,6 +668,7 @@ mod tests {
                 body: "\n\t".into(),
                 tag: None,
                 session_id: None,
+                room_id: None,
                 kind: None,
             })
             .is_none()
@@ -647,17 +696,35 @@ mod tests {
         assert_eq!(
             click_dispatch_script(&NotificationClickPayload {
                 session_id: Some("web-remote:abc\"def".into()),
+                room_id: None,
             }),
             r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"web-remote:abc\"def"});"#
         );
         assert_eq!(
-            click_dispatch_script(&NotificationClickPayload { session_id: None }),
+            click_dispatch_script(&NotificationClickPayload {
+                session_id: Some("session-1".into()),
+                room_id: Some("remote:room\"1".into()),
+            }),
+            r#"window.__codexhostDispatchNotificationClick?.({"sessionId":"session-1","roomId":"remote:room\"1"});"#
+        );
+        assert_eq!(
+            click_dispatch_script(&NotificationClickPayload {
+                session_id: None,
+                room_id: Some("room-9".into()),
+            }),
+            r#"window.__codexhostDispatchNotificationClick?.({"roomId":"room-9"});"#
+        );
+        assert_eq!(
+            click_dispatch_script(&NotificationClickPayload {
+                session_id: None,
+                room_id: None,
+            }),
             r#"window.__codexhostDispatchNotificationClick?.({});"#
         );
     }
 
     #[test]
-    fn sanitizes_click_session_ids() {
+    fn sanitizes_click_session_and_room_ids() {
         assert_eq!(
             sanitize_click_session_id(Some("  thread-42  ")),
             Some("thread-42".into())
@@ -671,6 +738,21 @@ mod tests {
                 .chars()
                 .count(),
             MAX_SESSION_ID_CHARS
+        );
+
+        assert_eq!(
+            sanitize_click_room_id(Some("  room-42  ")),
+            Some("room-42".into())
+        );
+        assert_eq!(sanitize_click_room_id(Some("   ")), None);
+        assert_eq!(sanitize_click_room_id(None), None);
+        let long_room = "r".repeat(MAX_ROOM_ID_CHARS + 20);
+        assert_eq!(
+            sanitize_click_room_id(Some(&long_room))
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_ROOM_ID_CHARS
         );
     }
 

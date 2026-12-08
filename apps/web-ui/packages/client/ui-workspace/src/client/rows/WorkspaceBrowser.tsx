@@ -111,6 +111,7 @@ import { ProjectRowItem, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
 import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
+import { useRelativeTimeNow } from "./relative-time-clock.ts";
 import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
@@ -138,11 +139,9 @@ import {
   hostScopeIncludesUngroupedLocal,
   isHostScopeFiltered,
   isRemoteFallbackWorkspace,
-  loadHostScopeFilter,
   pruneUnavailableHostScopeFilter,
   reconcileHostScopeFilter,
   resetHostScopeFilter,
-  saveHostScopeFilter,
   setHostSelectedWorkspaceIds,
   type ApplyHostScopeWorkspaceSelectionDetail,
   type HostScopeFilterState,
@@ -815,7 +814,7 @@ function SessionTree({
     groupRooms.length,
     forestRoots,
   ]);
-  const now = Date.now();
+  const now = useRelativeTimeNow();
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
       group.sessions,
@@ -975,7 +974,7 @@ function SessionTree({
     rowKeys.push(`section:${PINNED_SECTION_KEY}`);
     if (pinnedSectionExpanded) {
       for (const room of pinnedGroupRooms) rowKeys.push(`pinned-group:${room.roomId}`);
-      for (const node of threadView.rows(pinnedRows)) rowKeys.push(`session:${node.id}`);
+      for (const key of threadView.rowKeys(pinnedRows, (id) => `session:${id}`)) rowKeys.push(key);
     }
   }
   if (showGroupsSection) {
@@ -1024,7 +1023,7 @@ function SessionTree({
     const childRows = group.expanded ? children.map((child) => renderGroup(child, depth + 1)) : [];
     // A folded project hides its Threads and, in the tree view, its nested Workspaces.
     const foldedActivity = group.expanded ? undefined : nestedActivity(group);
-    const sessions = visible === null ? [] : threadView.rows(visible.rows);
+    const hasSessions = visible !== null && visible.rows.length > 0;
     // A tree shown through a descendant also renders in its root's group; keep its keys unique.
     const linked = linkedRoots.get(group.key);
     const linkedRows = new Set<string>(
@@ -1044,13 +1043,13 @@ function SessionTree({
       for (const entry of recentWindow.entries) {
         if (entry.kind === "group") {
           rowKeys.push(`recent-group:${entry.room.roomId}`);
-          for (const node of threadView.rows(entry.members)) rowKeys.push(rowKeyOf(node.id));
+          for (const key of threadView.rowKeys(entry.members, rowKeyOf)) rowKeys.push(key);
         } else {
-          for (const node of threadView.rows([entry.node])) rowKeys.push(rowKeyOf(node.id));
+          for (const key of threadView.rowKeys([entry.node], rowKeyOf)) rowKeys.push(key);
         }
       }
-    } else {
-      for (const node of sessions) rowKeys.push(rowKeyOf(node.id));
+    } else if (visible !== null) {
+      for (const key of threadView.rowKeys(visible.rows, rowKeyOf)) rowKeys.push(key);
     }
     const matchesArchiveFilter = (id: string): boolean => {
       if (rowState.archivedFilter === "show") return true;
@@ -1378,7 +1377,7 @@ function SessionTree({
           />
         )}
         {childRows.length > 0 && <div role="group">{childRows}</div>}
-        {(sessions.length > 0 ||
+        {(hasSessions ||
           (recentWindow !== null && recentWindow.entries.length > 0) ||
           canExpand) && (
           <div
@@ -1432,17 +1431,21 @@ function SessionTree({
                       })}
                     </div>
                     {entry.members.length > 0 && (
-                      <ThreadTreeRows roots={entry.members}>{renderSessionNode}</ThreadTreeRows>
+                      <ThreadTreeRows roots={entry.members} rowKeyOf={rowKeyOf}>
+                        {renderSessionNode}
+                      </ThreadTreeRows>
                     )}
                   </Fragment>
                 ) : (
-                  <ThreadTreeRows key={entry.node.id} roots={[entry.node]}>
+                  <ThreadTreeRows key={entry.node.id} roots={[entry.node]} rowKeyOf={rowKeyOf}>
                     {renderSessionNode}
                   </ThreadTreeRows>
                 ),
               )
             ) : (
-              <ThreadTreeRows roots={visible?.rows ?? []}>{renderSessionNode}</ThreadTreeRows>
+              <ThreadTreeRows roots={visible?.rows ?? []} rowKeyOf={rowKeyOf}>
+                {renderSessionNode}
+              </ThreadTreeRows>
             )}
             {canExpand && (
               <SessionListExpansion
@@ -1483,7 +1486,7 @@ function SessionTree({
   // A native section shows its own Threads, then its Workspaces, before any later section.
   const sectionGroupRows = new Map<string, ReactNode[]>();
   for (const section of nativeLayout) {
-    rowKeys.push(...nativeSectionRowKeys([section], threadView.rows));
+    rowKeys.push(...nativeSectionRowKeys([section], threadView.rowKeys));
     if (section.expanded)
       sectionGroupRows.set(
         section.key,
@@ -1600,6 +1603,7 @@ function SessionTree({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={current}
+          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -1634,6 +1638,7 @@ function SessionTree({
           manageThreadSection={manageThreadSection}
           sectionDrag={sectionRowDrag}
           currentId={current}
+          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -1757,11 +1762,11 @@ function nativeSectionLayout(
 
 function nativeSectionRowKeys(
   sections: ReturnType<typeof nativeSectionLayout>,
-  visibleRows: (roots: readonly SessionNode[]) => SessionNode[],
+  visibleRowKeys: (roots: readonly SessionNode[], keyOf?: (id: string) => string) => string[],
 ): string[] {
   return sections.flatMap(({ key, rows, expanded }) => [
     `section:${key}`,
-    ...(expanded ? visibleRows(rows).map((row) => `session:${row.id}`) : []),
+    ...(expanded ? visibleRowKeys(rows, (id) => `session:${id}`) : []),
   ]);
 }
 
@@ -1981,7 +1986,7 @@ function FlatList({
     const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over, false);
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder);
   };
-  const now = Date.now();
+  const now = useRelativeTimeNow();
   return (
     <div
       className={clsx(css.treeBody, css.wide)}
@@ -2010,7 +2015,7 @@ function FlatList({
           ...(pinnedSectionExpanded
             ? [
                 ...pinnedGroupRooms.map((room) => `pinned-group:${room.roomId}`),
-                ...threadView.rows(pinnedRows).map((row) => `session:${row.id}`),
+                ...threadView.rowKeys(pinnedRows, (id) => `session:${id}`),
               ]
             : []),
           ...(showGroupsSection
@@ -2021,7 +2026,7 @@ function FlatList({
                   : []),
               ]
             : []),
-          ...nativeSectionRowKeys(nativeLayout, threadView.rows),
+          ...nativeSectionRowKeys(nativeLayout, threadView.rowKeys),
           ...(rows.length === 0 &&
           pinnedRows.length === 0 &&
           pinnedGroupRooms.length === 0 &&
@@ -2029,7 +2034,7 @@ function FlatList({
           nativeSections.length === 0
             ? [hostScopeFiltered ? "empty:host-scope" : "empty"]
             : []),
-          ...threadView.rows(visible.rows).map((row) => `recent:${row.id}`),
+          ...threadView.rowKeys(visible.rows, (id) => `recent:${id}`),
           ...(hasOverflow || list.hasMore ? ["overflow:flat"] : []),
         ]}
         ready={list.phase === "ready" && workspaceReady && drag === null && !sectionDrag.active}
@@ -2054,6 +2059,7 @@ function FlatList({
           }
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
+          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2084,6 +2090,7 @@ function FlatList({
           manageThreadSection={manageThreadSection}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
+          now={now}
           showHost={!singleRemoteHostScoped}
           onOpen={open}
           onRenameRequest={onSessionRenameRequest}
@@ -2177,7 +2184,7 @@ function FlatList({
                 : undefined
             }
           >
-            <ThreadTreeRows roots={visible.rows}>
+            <ThreadTreeRows roots={visible.rows} rowKeyOf={(id) => `recent:${id}`}>
               {(node) => {
                 const active = drag !== null;
                 const normalizeHalf = (half: "before" | "after"): "before" | "after" =>
@@ -2431,6 +2438,7 @@ function WorkspaceBrowserContent({
   moveSessionToSection,
   moveSessionToProject,
   setScopedSessionIds,
+  setHostScopeFilter,
   searchSessions,
   searchResultLimit,
   useDirectoryFlow,
@@ -2441,6 +2449,7 @@ function WorkspaceBrowserContent({
   useMovingSectionSessions,
   useGroupRooms,
   useGroupListStatus,
+  useHostScopeFilter,
   requestSearch,
   requestAddWorkspace,
   closeAddWorkspace,
@@ -2815,9 +2824,7 @@ function WorkspaceBrowserContent({
   const wsPickerOpen = shortcutState.addRequested;
   const wsPlusRef = useRef<HTMLButtonElement>(null);
   const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
-  const [hostScopeFilter, setHostScopeFilter] = useState<HostScopeFilterState>(() =>
-    loadHostScopeFilter(),
-  );
+  const hostScopeFilter = useHostScopeFilter((state) => state);
   // Protect newly-added remote host presets until their workspaces arrive in `orderedWorkspaces`.
   const pendingPresetHostKeysRef = useRef<Set<string> | null>(null);
   if (pendingPresetHostKeysRef.current === null) {
@@ -2829,10 +2836,12 @@ function WorkspaceBrowserContent({
     }
     pendingPresetHostKeysRef.current = initialPending;
   }
-  const updateHostScopeFilter = useCallback((next: HostScopeFilterState): void => {
-    setHostScopeFilter(next);
-    saveHostScopeFilter(next);
-  }, []);
+  const updateHostScopeFilter = useCallback(
+    (next: HostScopeFilterState): void => {
+      setHostScopeFilter(next);
+    },
+    [setHostScopeFilter],
+  );
   useEffect(() => {
     const onApplySelection = (event: Event): void => {
       const detail = (event as CustomEvent<ApplyHostScopeWorkspaceSelectionDetail | undefined>)
@@ -2847,17 +2856,13 @@ function WorkspaceBrowserContent({
       }
       const workspaceIds = detail.workspaceIds.filter((id): id is string => typeof id === "string");
       pendingPresetHostKeysRef.current?.add(detail.hostId);
-      setHostScopeFilter((prev) => {
-        const next = setHostSelectedWorkspaceIds(prev, detail.hostId, workspaceIds);
-        saveHostScopeFilter(next);
-        return next;
-      });
+      setHostScopeFilter((prev) => setHostSelectedWorkspaceIds(prev, detail.hostId, workspaceIds));
     };
     window.addEventListener(APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT, onApplySelection);
     return () => {
       window.removeEventListener(APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT, onApplySelection);
     };
-  }, []);
+  }, [setHostScopeFilter]);
   useEffect(() => {
     if (workspacePhase !== "ready" || workspaceStreamState !== "idle") return;
     // Wait briefly for multi-workspace follow bursts (`upsert` per remote project)

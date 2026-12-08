@@ -6,6 +6,10 @@ import {
 } from "@codexhost/harness-plugin-files";
 import type { ExternalHarnessId, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
+  CODEX_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_START_METHOD,
+  CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_STATUS_METHOD,
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
   WEB_OPEN_METHOD,
@@ -70,6 +74,11 @@ import type { HarnessDisplaySettingsStore } from "./harness-display-settings.js"
 import { handleHarnessInstallation, HarnessInstallationError } from "./harness-installation.js";
 import { HarnessInstallationTasks } from "./harness-installation-tasks.js";
 import {
+  CodexEngineError,
+  CodexInstallationTasks,
+  type CodexEngineController,
+} from "./codex-engine.js";
+import {
   handleModelPriceOverridesRequest,
   isModelPriceOverridesMethod,
   ModelPriceOverridesError,
@@ -99,6 +108,7 @@ export interface DesktopControlRequestHost {
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
+  readonly codexEngine?: CodexEngineController;
   pluginDescriptors(): readonly HarnessPluginDescriptor[];
   listLoadedSessions(): LoadedSession[];
   applyHarnessPreferences(snapshot: HarnessPreferenceSnapshot): void;
@@ -111,6 +121,7 @@ export interface DesktopControlRequestHost {
   readonly productTelemetry: HostProductTelemetry | undefined;
   roles: RoleStore;
   roleCatalog?: RoleCatalogService;
+  notifyRolesChanged?: () => void;
   handleGroupRequest(request: JsonRpcRequest): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
@@ -129,6 +140,7 @@ export interface DesktopControlRequestHost {
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
   readonly #installationTasks = new HarnessInstallationTasks();
+  readonly #codexInstallationTasks = new CodexInstallationTasks();
 
   constructor(host: DesktopControlRequestHost) {
     this.#host = host;
@@ -143,7 +155,12 @@ export class DesktopControlRequests {
     if (isRoleMethod(request.method)) {
       this.#host.dispatchReply(request, async () => {
         await this.#host.writeJson(
-          await handleRoleRequest(request, this.#host.roles, this.#host.roleCatalog),
+          await handleRoleRequest(
+            request,
+            this.#host.roles,
+            this.#host.roleCatalog,
+            this.#host.notifyRolesChanged,
+          ),
         );
       });
       return true;
@@ -453,6 +470,67 @@ export class DesktopControlRequests {
     }
     if (request.method === "codexhost/harness/inspect") {
       this.#host.dispatchReply(request, () => this.#host.inspectHarness(request));
+      return true;
+    }
+    if (request.method === CODEX_STATUS_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        if (!this.#host.codexEngine) {
+          await this.#host.writeJson(
+            rpcError(request, -32078, "Codex status is unavailable on this Host"),
+          );
+          return;
+        }
+        try {
+          const result = await this.#host.codexEngine.status(request.params);
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof CodexEngineError ? error.code : -32077,
+              error instanceof CodexEngineError ? error.message : "Codex status check failed",
+            ),
+          );
+        }
+      });
+      return true;
+    }
+    if (
+      request.method === CODEX_INSTALLATION_METHOD ||
+      request.method === CODEX_INSTALLATION_START_METHOD ||
+      request.method === CODEX_INSTALLATION_STATUS_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        if (!this.#host.codexEngine) {
+          await this.#host.writeJson(
+            rpcError(request, -32078, "Codex version management is unavailable on this Host"),
+          );
+          return;
+        }
+        try {
+          const result =
+            request.method === CODEX_INSTALLATION_START_METHOD
+              ? this.#codexInstallationTasks.start(request.params, this.#host.codexEngine)
+              : request.method === CODEX_INSTALLATION_STATUS_METHOD
+                ? this.#codexInstallationTasks.status(request.params)
+                : await this.#host.codexEngine.installation(request.params);
+          await this.#host.writeJson(
+            rpcEnvelope(request, { result: jsonValueSchema.parse(result) }),
+          );
+        } catch (error) {
+          await this.#host.writeJson(
+            rpcError(
+              request,
+              error instanceof CodexEngineError ? error.code : -32077,
+              error instanceof CodexEngineError
+                ? error.message
+                : "Codex installation management failed",
+            ),
+          );
+        }
+      });
       return true;
     }
     if (

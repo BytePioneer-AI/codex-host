@@ -2401,12 +2401,13 @@
 
 .syncLegendSwatch[data-kind="planned-address"] {
   border-top-style: dashed;
-  border-top-color: #2563eb;
+  border-top-color: color-mix(in srgb, var(--dsw-alias-label-primary) 82%, transparent);
 }
 
 .syncLegendSwatch[data-kind="planned-ssh"] {
-  border-top-style: dashed;
-  border-top-color: #7c3aed;
+  border-top-style: dotted;
+  border-top-width: 2px;
+  border-top-color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
 }
 
 .syncLegendSwatch[data-kind="result-added"] {
@@ -2421,14 +2422,6 @@
 .syncLegendSwatch[data-kind="result-failed"] {
   border-top-style: dashed;
   border-top-color: #ef4444;
-}
-
-:global(body[data-ds-dark-theme]) .syncLegendSwatch[data-kind="planned-address"] {
-  border-top-color: #60a5fa;
-}
-
-:global(body[data-ds-dark-theme]) .syncLegendSwatch[data-kind="planned-ssh"] {
-  border-top-color: #a78bfa;
 }
 
 :global(body[data-ds-dark-theme]) .syncLegendSwatch[data-kind="result-added"] {
@@ -2476,7 +2469,7 @@
 }
 
 .syncTopologyStatus[data-focused="true"] {
-  color: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-primary);
   font-weight: 500;
 }
 
@@ -2498,19 +2491,19 @@
 }
 
 .syncEdgeGroup[data-kind="planned-address"] {
-  --sync-edge-stroke: #2563eb;
-  --sync-edge-chevron: #2563eb;
-  --sync-edge-pulse: #3b82f6;
+  --sync-edge-stroke: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  --sync-edge-chevron: color-mix(in srgb, var(--dsw-alias-label-primary) 88%, transparent);
+  --sync-edge-pulse: var(--dsw-alias-label-primary);
   --sync-edge-width: 1.75;
-  --sync-edge-dash: 5 3.5;
+  --sync-edge-dash: 5.5 3.5;
 }
 
 .syncEdgeGroup[data-kind="planned-ssh"] {
-  --sync-edge-stroke: #7c3aed;
-  --sync-edge-chevron: #7c3aed;
-  --sync-edge-pulse: #8b5cf6;
-  --sync-edge-width: 1.8;
-  --sync-edge-dash: 4 3;
+  --sync-edge-stroke: color-mix(in srgb, var(--dsw-alias-label-primary) 72%, transparent);
+  --sync-edge-chevron: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, transparent);
+  --sync-edge-pulse: var(--dsw-alias-label-primary);
+  --sync-edge-width: 1.75;
+  --sync-edge-dash: 2.2 3.4;
 }
 
 .syncEdgeGroup[data-kind="planned-ssh-warn"] {
@@ -2548,18 +2541,6 @@
   --sync-edge-chevron: #ef4444;
   --sync-edge-width: 1.8;
   --sync-edge-dash: 4 3;
-}
-
-:global(body[data-ds-dark-theme]) .syncEdgeGroup[data-kind="planned-address"] {
-  --sync-edge-stroke: #60a5fa;
-  --sync-edge-chevron: #60a5fa;
-  --sync-edge-pulse: #93c5fd;
-}
-
-:global(body[data-ds-dark-theme]) .syncEdgeGroup[data-kind="planned-ssh"] {
-  --sync-edge-stroke: #a78bfa;
-  --sync-edge-chevron: #a78bfa;
-  --sync-edge-pulse: #c4b5fd;
 }
 
 :global(body[data-ds-dark-theme]) .syncEdgeGroup[data-kind="planned-ssh-warn"] {
@@ -2653,16 +2634,16 @@
 }
 
 .syncPillNode[data-source="true"] {
-  border-color: var(--dsw-alias-state-business-primary);
+  border-color: var(--dsw-alias-label-primary);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent),
     0 3px 10px rgba(15, 23, 42, 0.1);
   z-index: 5;
 }
 
 :global(body[data-ds-dark-theme]) .syncPillNode[data-source="true"] {
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent),
     0 3px 12px rgba(0, 0, 0, 0.45);
 }
 
@@ -2834,8 +2815,8 @@
 }
 
 .syncLinksCount[data-active="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
+  color: var(--dsw-alias-label-primary);
 }
 
 .syncBulkSelectBtn,
@@ -2848,17 +2829,13 @@
 }
 
 .syncBulkSelectBtn[data-active="true"] {
-  border-color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 42%,
-    var(--dsw-alias-border-l2)
-  );
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 28%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
 }
 
 .syncBulkSelectBtn[data-active="true"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 
 .syncFilterPill {
@@ -2869,8 +2846,8 @@
   padding: 2px 8px;
   border: 0;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+  color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 11px;
   line-height: 16px;
@@ -2880,7 +2857,7 @@
 }
 
 .syncFilterPill:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 17%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
 }
 
 .syncFilterPillText {
@@ -2959,7 +2936,7 @@
 }
 
 .syncLinkRow[data-selected="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent);
 }
 
 .syncLinkRow[data-hovered="true"] {
@@ -2967,7 +2944,7 @@
 }
 
 .syncLinkRow[data-selected="true"][data-hovered="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7.5%, transparent);
 }
 
 .syncLinkRow[data-disabled="true"] .syncLinkEndpoint,
@@ -3070,6 +3047,10 @@
   max-width: 268px;
 }
 
+.syncLinkTargetHint {
+  display: none;
+}
+
 .syncLinkChannelSelect {
   width: 224px;
   max-width: 100%;
@@ -3129,8 +3110,8 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  background: color-mix(in srgb, #7c3aed 10%, transparent);
-  color: #6d28d9;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5.5%, transparent);
+  color: var(--dsw-alias-label-secondary);
   font-size: 11.5px;
   line-height: 1;
   font-weight: 500;
@@ -3138,8 +3119,8 @@
 }
 
 :global(body[data-ds-dark-theme]) .syncLinkSshPill {
-  background: color-mix(in srgb, #a78bfa 16%, transparent);
-  color: #c4b5fd;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8.5%, transparent);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .syncLinkWarnText {
@@ -3162,20 +3143,23 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 0;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent);
-  color: var(--dsw-alias-state-business-primary);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 11px;
   line-height: 1;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .syncEnableRelayBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, var(--dsw-alias-border-l2));
 }
 
 .syncEnableRelayBtn:disabled {
@@ -3265,11 +3249,25 @@
   }
 
   .syncLinkChannel {
+    flex-direction: column;
+    align-items: flex-start;
     justify-content: flex-start;
+    gap: 4px;
     max-width: none;
     width: 100%;
     padding-left: 23px;
     box-sizing: border-box;
+  }
+
+  .syncLinkTargetHint {
+    display: block;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--dsw-alias-label-tertiary);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .syncLinkChannelSelect {

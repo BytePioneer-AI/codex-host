@@ -52,9 +52,7 @@
 
 - **本地配置持久化**：保存在当前 `web-server` 数据目录（`--data` / `CODEXHOST_WEB_DATA`）下的 `remote-peers-v1.json`（POSIX 权限 `0600`）；读取时做 Schema 校验，文件损坏时记录告警并回退为空列表，不阻塞服务启动。Access Token 永远不会通过任何 list/summary RPC 返回给前端。
 - **重复 Peer**：`add` 和 `update` 不会覆盖其他记录。规范化 `origin` 或已知 `nodeId` 与另一条 Peer 记录相同时，返回 `remote/duplicate-peer`，不修改已保存的配置。
-- **权限分级**：
-  - `add`、`update`、`remove`、`test`、`syncMesh`、`syncLinks`、`enableRelay` 涉及修改 Peer 拓扑、触发服务端出站探测、远程开启中转或推送互配凭据，仅允许本机已认证会话（`ctx.auth.local === true`）调用。
-  - `list`、`reconnect`、`listDirs`、`createDir`、`createWorkspace`、`renameWorkspace`、`deleteWorkspace` 对所有已认证会话（含移动端与远程 Web）开放。
+- **权限分级**：所有 `codexhost/remote-peers/*` RPC 均要求已认证会话（`ctx.auth` 存在，未认证返回 `auth/required`），本机与已登录的手机/远程 Web 会话均可管理远端主机、发起配对互通与远程开启中转。
 - **双向与多机网格互配**：
   - `add` 支持可选 `pairBack`、`meshPeerIds` 与 `selfOrigin`，在主添加完成后由当前 Hub 作为介绍人并发向目标节点与所选已有节点调用 `POST /api/peer/v1/peers`（按 `public > relay > tailscale-funnel > tailscale-https > lan` 优先级解析本机可共享地址并校验自定义 `selfOrigin` 属于本机已公布地址），互配部分跳过或失败不回滚主添加，结果以凭据脱敏后的逐项 `pairing` 报告返回。
   - `syncLinks` 按显式定向连线列表 `links`（每批最多 256 条，每项指定 `targetPeerId`、`introducedHost` 及可选单线 `mode`（`address` / `ssh`）与 `origin`）精准建立指定连接，使用独立 RPC 方法以确保旧版 Hub 安全拒绝而不回退为全网同步；`syncMesh` 继续保持对既有 `peerIds` / `includeSelf` / `includeMesh` / `peerModes` / `peerOrigins` 参数的向后兼容。每条连线在 `address` 模式下均严格校验命中目标主机的 `manifest.shareOrigins`（引入本机时命中本机已公布地址，引入非 SSH 主机时还包含其已配置 `origin`）白名单，拒绝未授权地址且不回显输入；SSH 节点可通过现有隧道接收配对推送以连向本机与其他主机，被介绍给其他主机时可按连线选择 `address`（仅用其 `manifest.shareOrigins`，未公布地址时返回 `skipped`）或 `ssh`（Hub 经 `ssh -G` 解析具体目标并编排目标主机本地生成专用密钥与公钥授权，绝不复制本机个人私钥）。配套的 `enableRelay` RPC 支持经现有认证连接调用远端 `codexhost/relaySet` 开启官方中转并轮询刷新 `manifest.shareOrigins`。`list` 摘要包含可选 `shareOrigins`、`supportsPeerPairing`、`supportsSshPeerPairing`、`pairedBack` 与 `linkedPeerIds`（基于对方 `manifest.peerNodes` 与本机已配置远端主机求交得到的跨机出边，不暴露第三方节点信息），`test` 摘要包含 `supportsPeerPairing` 与 `pairedBack`。
@@ -73,7 +71,7 @@
   - 默认支持 `auto` / `key`（复用 `~/.ssh/config`、`ssh-agent` 或指定私钥）与 `password`（密码登录），并统一经由本机 `SshAskpassBroker` + 原生 `codexhost internal ssh-askpass`（仅接受本机回环一次性 Token 请求）配合 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` 处理交互式认证。
   - 若需要密码、私钥口令、2FA 验证码或首次连接主机指纹确认，后端经实时事件流下发 `codexhost/remote-peers/ssh/authPrompt`，前端全局浮层弹窗承接并通过 `codexhost/remote-peers/ssh/respondAuth` 一次性回传；单次连接中交互确认的新密码仅在内存中以可清零 `Buffer` 供本次握手后续步骤复用并在 `finally` 立即清零，绝不写入配置文件、命令行参数或日志。
   - 密码登录支持可选「连接成功后自动配置专用免密密钥」（`installAuthorizedKey`）：本地自动生成 `0600` 权限的专用 `ed25519` 密钥对并安全写入远端 `~/.ssh/authorized_keys`，后续重连自动切换为免密公钥模式；移除该 SSH 主机时自动停止托管隧道进程并清理其专用密钥对。
-- **权限边界**：`listConfigHosts`、`testSsh`、`addSsh`、`installSsh` 与 `respondAuth` 均仅限本机已认证会话（`ctx.auth.local === true`）调用；`respondAuth` 同时校验 `promptId` 与 `sessionId` 归属。
+- **权限边界**：`listConfigHosts`、`testSsh`、`addSsh`、`installSsh` 与 `respondAuth` 均要求已认证会话（含本机与已登录的手机/远程 Web）；`respondAuth` 同时校验 `promptId` 与 `sessionId` 归属。
 
 ## Web 界面入口
 

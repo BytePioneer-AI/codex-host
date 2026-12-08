@@ -8,17 +8,51 @@ import {
   delegationChinese,
   type DelegationMessages,
 } from "./delegation-messages.js";
-import {
-  desktopExtensionsEnglish,
-  desktopExtensionsChinese,
-  type DesktopExtensionsMessages,
-} from "./desktop-extensions-messages.js";
 import type { DefaultRendererSettingsPageId } from "./pages.js";
 import {
   harnessVersionEnglish,
   harnessVersionChinese,
   type HarnessVersionMessages,
 } from "./harness-version-messages.js";
+
+export interface DesktopExtensionsMessages {
+  readonly copyDirectoryPath: string;
+  readonly copiedDirectoryPath: string;
+  readonly copyPathFailed: string;
+  readonly retry: string;
+  readonly pageBack: string;
+  readonly pageReload: string;
+  readonly pageLoading: string;
+  readonly pageLoadFailedTitle: string;
+  readonly pageLoadFailed: string;
+  readonly pageNoBackend: string;
+}
+
+const desktopExtensionsEnglish: DesktopExtensionsMessages = Object.freeze({
+  copyDirectoryPath: "Copy plugins folder path",
+  copiedDirectoryPath: "Copied plugins folder path ($CODEXHOST_DATA_DIR/host-extensions/).",
+  copyPathFailed: "Could not copy plugins folder path.",
+  retry: "Retry",
+  pageBack: "Back to Plugins",
+  pageReload: "Reload page",
+  pageLoading: "Loading plugin page…",
+  pageLoadFailedTitle: "Could not load plugin page",
+  pageLoadFailed: "Failed to load plugin page: {message}",
+  pageNoBackend: "Plugin “{id}” does not declare a backend.",
+});
+
+const desktopExtensionsChinese: DesktopExtensionsMessages = Object.freeze({
+  copyDirectoryPath: "复制扩展目录路径",
+  copiedDirectoryPath: "已复制扩展目录路径（$CODEXHOST_DATA_DIR/host-extensions/）。",
+  copyPathFailed: "无法复制扩展目录路径。",
+  retry: "重试",
+  pageBack: "返回插件列表",
+  pageReload: "重新加载页面",
+  pageLoading: "正在加载插件页面…",
+  pageLoadFailedTitle: "无法加载插件页面",
+  pageLoadFailed: "加载插件页面失败：{message}",
+  pageNoBackend: "插件“{id}”未声明 Node.js 后台。",
+});
 
 export const RENDERER_SETTINGS_LOCALES = ["en", "zh-CN"] as const;
 export type RendererSettingsLocale = (typeof RENDERER_SETTINGS_LOCALES)[number];
@@ -37,7 +71,164 @@ export interface RendererSettingsLanguageControl {
   setSelection(selection: RendererSettingsWritableLanguageSelection): Promise<void>;
 }
 
+export interface CodexEngineMessages {
+  readonly statusReady: string;
+  readonly statusNotInstalled: string;
+  readonly statusOutdated: string;
+  readonly statusOutdatedShort: string;
+  readonly statusAuthRequired: string;
+  readonly statusError: string;
+  readonly sourceLabel: string;
+  readonly executableLabel: string;
+  readonly currentVersionLabel: string;
+  readonly latestVersionLabel: string;
+  readonly minimumVersionLabel: string;
+  readonly sourceDesktop: string;
+  readonly sourceCliNpm: string;
+  readonly sourceCliHomebrew: string;
+  readonly sourceCliOther: string;
+  readonly sourceNone: string;
+  readonly recheck: string;
+  readonly rechecking: string;
+  readonly installAction: string;
+  readonly installing: string;
+  readonly updateAction: string;
+  readonly updating: string;
+  readonly upToDate: string;
+  readonly updated: string;
+  readonly desktopManagedNote: string;
+  readonly homebrewManualNote: string;
+  readonly otherManualNote: string;
+  readonly outdatedTitle: string;
+  readonly outdatedDescription: string;
+  readonly authRequiredTitle: string;
+  readonly authRequiredDescription: string;
+  readonly activeWorkBlocked: string;
+  readonly npmUnavailable: string;
+  readonly legacyReadOnlyNote: string;
+  readonly manualCommandsTitle: string;
+  readonly copyCommand: string;
+  readonly npmInstallTerminal: string;
+  readonly homebrewInstallTerminal: string;
+  readonly npmUpdateTerminal: string;
+  readonly homebrewUpdateTerminal: string;
+  readonly loginTerminal: string;
+  readonly versionCardTitle: string;
+  readonly desktopVersionCardTitle: string;
+  readonly versionNote: string;
+  readonly notInstalledDescription: string;
+}
+
+const codexEngineEnglish: CodexEngineMessages = Object.freeze({
+  statusReady: "Ready",
+  statusNotInstalled: "Not installed",
+  statusOutdated: "Outdated (< {minimum})",
+  statusOutdatedShort: "Outdated",
+  statusAuthRequired: "Login required",
+  statusError: "Error",
+  sourceLabel: "Source",
+  executableLabel: "Executable",
+  currentVersionLabel: "Current version",
+  latestVersionLabel: "Latest version",
+  minimumVersionLabel: "Minimum required",
+  sourceDesktop: "Codex Desktop bundled",
+  sourceCliNpm: "Codex CLI (npm)",
+  sourceCliHomebrew: "Codex CLI (Homebrew)",
+  sourceCliOther: "Codex CLI",
+  sourceNone: "Not detected",
+  recheck: "Check again",
+  rechecking: "Checking…",
+  installAction: "Install via npm",
+  installing: "Installing…",
+  updateAction: "Update",
+  updating: "Updating…",
+  upToDate: "Up to date",
+  updated: "Codex CLI updated and reloaded.",
+  desktopManagedNote: "Updated with Codex Desktop. Automatic npm updates are disabled.",
+  homebrewManualNote:
+    "Installed via Homebrew. Upgrade manually with Homebrew instead of overwriting with npm.",
+  otherManualNote:
+    "Automatic npm update is unavailable for this installation. Upgrade manually using its original installer.",
+  outdatedTitle: "Codex CLI version is too old",
+  outdatedDescription: "Detected {version}, but CodexHost requires Codex CLI {minimum} or newer.",
+  authRequiredTitle: "Codex login required",
+  authRequiredDescription:
+    "Run codex login in a terminal or sign in via Codex Desktop, then click Check again.",
+  activeWorkBlocked:
+    "An official Codex task is currently running. Wait for it to finish before installing or updating.",
+  npmUnavailable:
+    "npm was not detected on this Host. Install Node.js/npm first or use a manual command below.",
+  legacyReadOnlyNote:
+    "This remote Host uses an older protocol version and only supports read-only Codex status inspection.",
+  manualCommandsTitle: "Manual commands",
+  copyCommand: "Copy command",
+  npmInstallTerminal: "npm (recommended)",
+  homebrewInstallTerminal: "Homebrew (macOS)",
+  npmUpdateTerminal: "npm upgrade",
+  homebrewUpdateTerminal: "Homebrew upgrade",
+  loginTerminal: "Terminal login",
+  versionCardTitle: "Codex CLI version",
+  desktopVersionCardTitle: "Codex version",
+  versionNote:
+    "Checks the latest @openai/codex release on npm. Updates reload an idle official backend without restarting CodexHost.",
+  notInstalledDescription:
+    "Codex was not detected on this Host. Install @openai/codex CLI to use Codex without Codex Desktop.",
+});
+
+const codexEngineChinese: CodexEngineMessages = Object.freeze({
+  statusReady: "正常",
+  statusNotInstalled: "未安装",
+  statusOutdated: "版本过低 (< {minimum})",
+  statusOutdatedShort: "版本过低",
+  statusAuthRequired: "需要登录",
+  statusError: "异常",
+  sourceLabel: "来源",
+  executableLabel: "可执行文件",
+  currentVersionLabel: "当前版本",
+  latestVersionLabel: "最新版本",
+  minimumVersionLabel: "最低支持版本",
+  sourceDesktop: "Codex Desktop 内置",
+  sourceCliNpm: "Codex CLI (npm)",
+  sourceCliHomebrew: "Codex CLI (Homebrew)",
+  sourceCliOther: "Codex CLI",
+  sourceNone: "未检测到",
+  recheck: "重新检测",
+  rechecking: "正在检测…",
+  installAction: "一键安装",
+  installing: "正在安装…",
+  updateAction: "更新",
+  updating: "正在更新…",
+  upToDate: "已是最新",
+  updated: "Codex CLI 已更新并生效。",
+  desktopManagedNote: "随 Codex Desktop 更新，已禁用 npm 自动更新。",
+  homebrewManualNote: "当前通过 Homebrew 安装，请使用 Homebrew 手动升级，避免被 npm 覆盖。",
+  otherManualNote: "当前安装渠道不支持自动 npm 更新，请使用原安装方式手动升级。",
+  outdatedTitle: "Codex CLI 版本过低",
+  outdatedDescription: "检测到版本 {version}，CodexHost 需要 {minimum} 或更高版本。",
+  authRequiredTitle: "需要登录 Codex",
+  authRequiredDescription:
+    "请在终端运行 codex login 或通过 Codex Desktop 登录，然后点击「重新检测」。",
+  activeWorkBlocked:
+    "当前有官方 Codex 任务正在运行，为避免中断任务已拒绝更新，请等待任务完成后重试。",
+  npmUnavailable: "当前 Host 未检测到 npm，请先安装 Node.js/npm 或使用下方手动命令安装。",
+  legacyReadOnlyNote: "当前远程 Host 协议版本较旧，仅支持只读查看 Codex 状态。",
+  manualCommandsTitle: "手动命令",
+  copyCommand: "复制命令",
+  npmInstallTerminal: "npm（推荐）",
+  homebrewInstallTerminal: "Homebrew（macOS）",
+  npmUpdateTerminal: "npm 升级",
+  homebrewUpdateTerminal: "Homebrew 升级",
+  loginTerminal: "终端登录",
+  versionCardTitle: "Codex CLI 版本",
+  desktopVersionCardTitle: "Codex 版本",
+  versionNote:
+    "检查 npm 上的最新 @openai/codex 版本。更新完成后会在空闲时安全重载官方引擎，无需重启 CodexHost。",
+  notInstalledDescription:
+    "当前 Host 未检测到 Codex。无需安装 Codex Desktop，通过 npm 安装 @openai/codex CLI 即可使用。",
+});
+
 export interface RendererSettingsMessages {
+  readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
@@ -363,6 +554,7 @@ export interface RendererSettingsMessages {
 }
 
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
+  codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
@@ -757,6 +949,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 });
 
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
+  codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,

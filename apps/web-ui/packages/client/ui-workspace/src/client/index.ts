@@ -70,6 +70,13 @@ import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
 import {
+  emptySectionHiddenReason,
+  loadHostScopeFilter,
+  saveHostScopeFilter,
+  selectHostScope,
+  type HostScopeFilterState,
+} from "./rows/host-scope-filter.ts";
+import {
   ArchiveSessionMenuItem,
   ArchiveSessionRowButton,
   SessionArchiveConfirmDialog,
@@ -342,6 +349,12 @@ export function apply(ctx: Context): void {
   );
   const threadSectionMove = createSnapshotStore<ThreadSectionMoveRequest | null>(null);
   const scopedSessionIdsStore = createSnapshotStore<ReadonlySet<SessionId> | null>(null);
+  const hostScopeFilterStore = createSnapshotStore<HostScopeFilterState>(loadHostScopeFilter());
+  const setHostScopeFilter: WorkspaceBrowserInjected["setHostScopeFilter"] = (next) => {
+    const resolved = typeof next === "function" ? next(hostScopeFilterStore.getSnapshot()) : next;
+    hostScopeFilterStore.set(resolved);
+    saveHostScopeFilter(resolved);
+  };
   const archivedFilterSource = derive(
     viewInstance,
     (snapshot) => snapshot.archivedFilter ?? "default",
@@ -441,7 +454,18 @@ export function apply(ctx: Context): void {
     dismiss: () => threadSectionManage.set(null),
     createSection: async (name) => {
       if (!workspaces.createThreadSection) throw new Error("Section management is unavailable");
-      return workspaces.createThreadSection(name);
+      const result = await workspaces.createThreadSection(name);
+      if (result.status !== "unknown" && !result.syncPending) {
+        const reason = emptySectionHiddenReason(
+          hostScopeFilterStore.getSnapshot(),
+          workspaces.list.getSnapshot().items,
+          viewInstance.getSnapshot().archivedFilter ?? "default",
+        );
+        if (reason !== null) {
+          notify({ kind: "sectionCreatedHidden", name, reason });
+        }
+      }
+      return result;
     },
     updateSection: async (sectionId, name) => {
       if (!workspaces.updateThreadSection) throw new Error("Section management is unavailable");
@@ -650,6 +674,14 @@ export function apply(ctx: Context): void {
     showArchived: () => {
       viewInstance.actions.setArchivedFilter("show");
     },
+    revealCreatedSection: (reason) => {
+      if (reason === "remoteHost" || reason === "remoteHostAndArchivedOnly") {
+        setHostScopeFilter((prev) => selectHostScope(prev, "all"));
+      }
+      if (reason === "archivedOnly" || reason === "remoteHostAndArchivedOnly") {
+        viewInstance.actions.setArchivedFilter("default");
+      }
+    },
   });
   const browserInjected = (): WorkspaceBrowserInjected => ({
     // Explicit group actions keep their target; unscoped New Session inherits
@@ -708,6 +740,7 @@ export function apply(ctx: Context): void {
     setScopedSessionIds: (ids) => {
       scopedSessionIdsStore.set(ids);
     },
+    setHostScopeFilter,
     requestSearch: shortcutControls.search,
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
@@ -725,6 +758,7 @@ export function apply(ctx: Context): void {
       movingSectionSessions: sectionMoveCoordinator.movingSessionIds,
       groupRooms: uiWorkspace.groupRooms,
       groupListStatus: uiWorkspace.groupListStatus,
+      hostScopeFilter: hostScopeFilterStore,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

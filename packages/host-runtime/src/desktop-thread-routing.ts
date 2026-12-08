@@ -124,6 +124,9 @@ export interface DesktopThreadRoutingHost {
   inspectThreadCommands(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<void>;
   executeThreadCommand(request: JsonRpcRequest): Promise<void>;
   sendQueuedExternalTurnNow(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
+  hasExternalQueuedItems(threadId: string): boolean;
+  /** Lists a Thread's follow-up queue without opening its Harness Session. */
+  listUnloadedExternalQueue(request: JsonRpcRequest, threadId: string): Promise<void>;
   handleExternalQueueRequest(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   listSectionThreads(
     request: JsonRpcRequest,
@@ -322,6 +325,24 @@ export class DesktopThreadRouting {
         resolution.thread.id,
       );
       return true;
+    }
+    if (request.method === "thread/queue/list") {
+      // An unloaded Thread with an empty queue needs only persisted ownership. The request
+      // stays in the per-Thread Desktop queue, so it cannot pass an earlier write.
+      const threadId = routingParams(request).threadId;
+      if (typeof threadId === "string") {
+        const location = await this.#host.locateExternalThread(threadId);
+        if (await this.#host.writeResolutionError(request, location)) return true;
+        if (location.kind === "official") return false;
+        if (
+          location.kind === "external" &&
+          !location.thread &&
+          !this.#host.hasExternalQueuedItems(threadId)
+        ) {
+          await this.#host.listUnloadedExternalQueue(request, threadId);
+          return true;
+        }
+      }
     }
     if (request.method.startsWith("thread/queue/")) {
       const params = routingParams(request);

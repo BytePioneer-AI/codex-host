@@ -12,6 +12,8 @@ import {
 } from "@codexhost/desktop-control";
 import { decodeExternalTransportSelection } from "@codexhost/protocol-core";
 import {
+  GROUP_ROOMS_CAPABILITY,
+  GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   THREAD_STEER_STRICT_TARGET_PARAM,
   clientChannelEventSchema,
   clientThreadSnapshotSchema,
@@ -1139,7 +1141,7 @@ describe("public authenticated owner channel", () => {
       expect.arrayContaining([expect.objectContaining({ type: "userMessage", clientId: "same" })]),
     );
   });
-  it("negotiates section invalidations without leaving cursor gaps in legacy streams", async () => {
+  it("negotiates section and group invalidations without leaving cursor gaps in legacy streams", async () => {
     const { fixture, server, events } = await setup();
     const hub = fixture.host.clientEvents;
     const controller = new AbortController();
@@ -1174,6 +1176,15 @@ describe("public authenticated owner channel", () => {
     assert.ok(hello?.type === "hello");
     hub.sectionsChanged();
     const sectionCursor = hub.cursor;
+    hub.groupsChanged("room-1");
+    const groupsCursor = hub.cursor;
+    hub.groupTurnNotification({
+      threadId: "a",
+      turnId: "turn-1",
+      roomId: "room-1",
+      silent: false,
+    });
+    const groupNotificationCursor = hub.cursor;
     hub.changed("a", "thread/name/updated");
     const changed = {
       type: "changed",
@@ -1181,7 +1192,90 @@ describe("public authenticated owner channel", () => {
       threadId: "a",
       method: "thread/name/updated",
     };
-    const reset = { type: "hello", version: 1, cursor: sectionCursor, reset: true };
+    const sectionReset = { type: "hello", version: 1, cursor: sectionCursor, reset: true };
+    const groupsReset = { type: "hello", version: 1, cursor: groupsCursor, reset: true };
+    const groupNotificationReset = {
+      type: "hello",
+      version: 1,
+      cursor: groupNotificationCursor,
+      reset: true,
+    };
+    expect((await live.next()).value).toEqual(sectionReset);
+    expect((await live.next()).value).toEqual(groupsReset);
+    expect((await live.next()).value).toEqual(groupNotificationReset);
+    expect((await live.next()).value).toEqual(changed);
+
+    const replay = legacyEvents(hello.cursor);
+    expect((await replay.next()).value).toEqual({
+      type: "hello",
+      version: 1,
+      cursor: changed.cursor,
+      reset: false,
+    });
+    expect((await replay.next()).value).toEqual(sectionReset);
+    expect((await replay.next()).value).toEqual(groupsReset);
+    expect((await replay.next()).value).toEqual(groupNotificationReset);
+    expect((await replay.next()).value).toEqual(changed);
+    await vi.waitFor(() =>
+      expect(events.slice(-4)).toEqual([
+        { type: "sections-changed", cursor: sectionCursor },
+        { type: "groups-changed", cursor: groupsCursor, roomId: "room-1" },
+        {
+          type: "group-turn-notification",
+          cursor: groupNotificationCursor,
+          threadId: "a",
+          turnId: "turn-1",
+          roomId: "room-1",
+          silent: false,
+        },
+        changed,
+      ]),
+    );
+  });
+
+  it("negotiates role invalidations without leaving cursor gaps in legacy streams", async () => {
+    const { fixture, server, events } = await setup();
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* legacyEvents(after?: ClientChannelCursor) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      if (after) {
+        url.searchParams.set("epoch", after.epoch);
+        url.searchParams.set("after", String(after.sequence));
+      }
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const live = legacyEvents();
+    const hello = (await live.next()).value;
+    assert.ok(hello?.type === "hello");
+    hub.rolesChanged();
+    const roleCursor = hub.cursor;
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+    const reset = { type: "hello", version: 1, cursor: roleCursor, reset: true };
     expect((await live.next()).value).toEqual(reset);
     expect((await live.next()).value).toEqual(changed);
 
@@ -1195,11 +1289,99 @@ describe("public authenticated owner channel", () => {
     expect((await replay.next()).value).toEqual(reset);
     expect((await replay.next()).value).toEqual(changed);
     await vi.waitFor(() =>
-      expect(events.slice(-2)).toEqual([
-        { type: "sections-changed", cursor: sectionCursor },
-        changed,
-      ]),
+      expect(events.slice(-2)).toEqual([{ type: "roles-changed", cursor: roleCursor }, changed]),
     );
+  });
+
+  it("delivers groups-changed but folds group-turn-notification for v0.37.0 clients without groupTurnNotificationsV1", async () => {
+    const { fixture, server } = await setup();
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* streamEvents(capabilities: readonly string[], after?: ClientChannelCursor) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      for (const capability of capabilities) url.searchParams.set(capability, "1");
+      if (after) {
+        url.searchParams.set("epoch", after.epoch);
+        url.searchParams.set("after", String(after.sequence));
+      }
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const v037 = streamEvents([GROUP_ROOMS_CAPABILITY]);
+    const capable = streamEvents([GROUP_ROOMS_CAPABILITY, GROUP_TURN_NOTIFICATIONS_CAPABILITY]);
+    const v037Hello = (await v037.next()).value;
+    const capableHello = (await capable.next()).value;
+    assert.ok(v037Hello?.type === "hello");
+    assert.ok(capableHello?.type === "hello");
+
+    hub.groupsChanged("room-1");
+    const groupsCursor = hub.cursor;
+    hub.groupTurnNotification({
+      threadId: "a",
+      turnId: "turn-1",
+      roomId: "room-1",
+      silent: false,
+    });
+    const groupNotificationCursor = hub.cursor;
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+
+    const groupsEvent = { type: "groups-changed", cursor: groupsCursor, roomId: "room-1" };
+    const groupNotificationEvent = {
+      type: "group-turn-notification",
+      cursor: groupNotificationCursor,
+      threadId: "a",
+      turnId: "turn-1",
+      roomId: "room-1",
+      silent: false,
+    };
+    const foldedNotification = {
+      type: "hello",
+      version: 1,
+      cursor: groupNotificationCursor,
+      reset: true,
+    };
+
+    expect((await v037.next()).value).toEqual(groupsEvent);
+    expect((await v037.next()).value).toEqual(foldedNotification);
+    expect((await v037.next()).value).toEqual(changed);
+
+    expect((await capable.next()).value).toEqual(groupsEvent);
+    expect((await capable.next()).value).toEqual(groupNotificationEvent);
+    expect((await capable.next()).value).toEqual(changed);
+
+    const v037Replay = streamEvents([GROUP_ROOMS_CAPABILITY], v037Hello.cursor);
+    expect((await v037Replay.next()).value).toEqual({
+      type: "hello",
+      version: 1,
+      cursor: changed.cursor,
+      reset: false,
+    });
+    expect((await v037Replay.next()).value).toEqual(groupsEvent);
+    expect((await v037Replay.next()).value).toEqual(foldedNotification);
+    expect((await v037Replay.next()).value).toEqual(changed);
   });
 
   it("rediscovers a restarted owner and emits a new epoch/reset without replaying writes", async () => {
@@ -1502,5 +1684,52 @@ describe("bounded invalidation recovery", () => {
     expect(await receipts.run("id", { text: "one", mode: "same" }, submit)).toHaveProperty("error");
     await receipts.run("id", { mode: "same", text: "one" }, submit);
     expect(submit).toHaveBeenCalledOnce();
+  });
+  it("suppresses resolved group turn/completed changed events without attaching groupRoomId and forwards failed on group-turn-notification", () => {
+    const hub = new ClientChannelEvents(16);
+    const events: ClientChannelEvent[] = [];
+    hub.subscribe((event) => events.push(event));
+    hub.setTurnNotificationClassifier((_threadId, turnId) => {
+      if (turnId === "turn-pending") return { kind: "pending" };
+      if (turnId === "turn-resolved-visible") {
+        return { kind: "resolved", roomId: "room-1", silent: false };
+      }
+      if (turnId === "turn-resolved-silent") {
+        return { kind: "resolved", roomId: "room-1", silent: true };
+      }
+      return { kind: "none" };
+    });
+
+    hub.changed("t1", "turn/completed", "turn-pending");
+    hub.changed("t1", "turn/completed", "turn-resolved-visible");
+    hub.changed("t1", "turn/completed", "turn-resolved-silent");
+    hub.changed("t1", "turn/completed", "turn-direct");
+    hub.groupTurnNotification({
+      threadId: "t1",
+      turnId: "turn-resolved-visible",
+      roomId: "room-1",
+      silent: false,
+      failed: true,
+    });
+
+    const changed = events.filter((event) => event.type === "changed");
+    expect(changed[0]).toMatchObject({ groupNotificationPending: true });
+    expect(changed[1]).toMatchObject({ groupNotificationSuppressed: true });
+    expect(changed[1]).not.toHaveProperty("groupRoomId");
+    expect(changed[2]).toMatchObject({ groupNotificationSuppressed: true });
+    expect(changed[2]).not.toHaveProperty("groupRoomId");
+    expect(changed[3]).not.toHaveProperty("groupNotificationPending");
+    expect(changed[3]).not.toHaveProperty("groupNotificationSuppressed");
+    expect(changed[3]).not.toHaveProperty("groupRoomId");
+
+    const groupEvent = events.find((event) => event.type === "group-turn-notification");
+    expect(groupEvent).toMatchObject({
+      type: "group-turn-notification",
+      threadId: "t1",
+      turnId: "turn-resolved-visible",
+      roomId: "room-1",
+      silent: false,
+      failed: true,
+    });
   });
 });

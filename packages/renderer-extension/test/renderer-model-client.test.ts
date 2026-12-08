@@ -180,16 +180,20 @@ describe("Renderer fixed Model request client", () => {
       replaced: false,
     };
     const uninstallResult = { id, removed: true };
+    const likeResult = { id, likes: 7, myLikes: 1, maxLikes: 5 };
     const sendRequest = vi
       .fn()
       .mockResolvedValueOnce(catalog)
       .mockResolvedValueOnce(installResult)
-      .mockResolvedValueOnce(uninstallResult);
+      .mockResolvedValueOnce(uninstallResult)
+      .mockResolvedValueOnce(likeResult)
+      .mockResolvedValueOnce(likeResult);
     const client = createRendererModelClient([{ sendRequest }]);
     if (
       !client?.listHostExtensionCatalog ||
       !client.installHostExtension ||
-      !client.uninstallHostExtension
+      !client.uninstallHostExtension ||
+      !client.likeHostExtension
     ) {
       throw new Error("Missing marketplace extension client methods");
     }
@@ -197,10 +201,15 @@ describe("Renderer fixed Model request client", () => {
     const install = { source: { type: "catalog" as const, id } };
     await expect(client.installHostExtension(install)).resolves.toEqual(installResult);
     await expect(client.uninstallHostExtension({ id })).resolves.toEqual(uninstallResult);
+    await expect(client.likeHostExtension({ id })).resolves.toEqual(likeResult);
+    await expect(client.likeHostExtension(id)).resolves.toEqual(likeResult);
+    await expect(client.likeHostExtension("Invalid_ID")).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       [HOST_EXTENSIONS_RPC.catalog, { forceRefresh: true }],
       [HOST_EXTENSIONS_RPC.install, install],
       [HOST_EXTENSIONS_RPC.uninstall, { id }],
+      [HOST_EXTENSIONS_RPC.like, { id }],
+      [HOST_EXTENSIONS_RPC.like, { id }],
     ]);
   });
 
@@ -595,6 +604,7 @@ describe("Renderer fixed Model request client", () => {
       "installHostExtension",
       "installation",
       "invokeHostExtensionBackend",
+      "likeHostExtension",
       "listCodexAccounts",
       "listHarnessAccountSources",
       "listHarnessAccounts",
@@ -638,8 +648,10 @@ describe("Renderer fixed Model request client", () => {
       "subscribeCodexAccounts",
       "subscribeGroupsChanged",
       "subscribeHarnessDisplaySettings",
+      "subscribeHarnessInspectionChanged",
       "subscribeHarnessPreferences",
       "subscribeHostExtensionsChanged",
+      "subscribeRolesChanged",
       "subscribeSkillsChanged",
       "subscribeThreadUsage",
       "uninstallHostExtension",
@@ -942,6 +954,43 @@ describe("Renderer fixed Model request client", () => {
     unsubscribe?.();
   });
 
+  it("coalesces concurrent Thread Usage notifications per Thread into one in-flight inspect plus one trailing follow-up", async () => {
+    let notify: ((notification: unknown) => void) | undefined;
+    const addNotificationCallback = vi.fn(
+      (_methods: string | readonly string[], callback: (notification: unknown) => void) => {
+        notify = callback;
+        return vi.fn();
+      },
+    );
+    const resolvers: Array<(value: unknown) => void> = [];
+    const sendRequest = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const client = createRendererModelClient([{ addNotificationCallback, sendRequest }]);
+    const onUsage = vi.fn();
+    const unsubscribe = client?.subscribeThreadUsage?.(onUsage);
+
+    for (let i = 0; i < 6; i += 1) {
+      notify?.({
+        method: i % 2 === 0 ? THREAD_USAGE_UPDATED_METHOD : THREAD_TOKEN_USAGE_UPDATED_METHOD,
+        params: { threadId: "thread-1" },
+      });
+    }
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    resolvers.shift()?.({ threadId: "thread-1", usage: { totalCostUsd: 0.01 } });
+    await vi.waitFor(() => expect(sendRequest).toHaveBeenCalledTimes(2));
+    expect(onUsage).toHaveBeenCalledTimes(1);
+
+    resolvers.shift()?.({ threadId: "thread-1", usage: { totalCostUsd: 0.02 } });
+    await vi.waitFor(() => expect(onUsage).toHaveBeenCalledTimes(2));
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+    unsubscribe?.();
+  });
+
   it("defers Usage notification registration until a request manager is available", () => {
     const relay = createThreadUsageSubscriptionRelay();
     const listener = vi.fn();
@@ -1152,6 +1201,30 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenCalledOnce();
   });
 
+  it("drops awaitHistoryCapabilities only when a Host rejects it as invalid params", async () => {
+    const threadId = hostThreadIdSchema.parse("thread-1");
+    const invalid = Object.assign(new Error("Invalid params"), { code: -32602 });
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(invalid)
+      .mockResolvedValueOnce({ owner: "codex", locked: true })
+      .mockRejectedValueOnce(new Error("Host connection lost"));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Model client was not created");
+
+    await expect(
+      client.inspectThread({ threadId, awaitHistoryCapabilities: true }),
+    ).resolves.toEqual({ owner: "codex", locked: true });
+    await expect(
+      client.inspectThread({ threadId, awaitHistoryCapabilities: true }),
+    ).rejects.toThrow("Host connection lost");
+    expect(sendRequest.mock.calls.map(([, params]) => params)).toEqual([
+      { threadId, awaitHistoryCapabilities: true },
+      { threadId },
+      { threadId, awaitHistoryCapabilities: true },
+    ]);
+  });
+
   it("validates and sends Thread handoff requests through THREAD_HANDOFF_METHOD", async () => {
     const handoff = {
       sourceThreadId: hostThreadIdSchema.parse("thread-src"),
@@ -1227,6 +1300,14 @@ describe("Renderer fixed Model request client", () => {
     const sendRequest = vi
       .fn()
       .mockResolvedValueOnce({ rooms: [] })
+      .mockResolvedValueOnce({ roomId: "11111111-1111-4111-8111-111111111111", members: [] })
+      .mockResolvedValueOnce({
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "22222222-2222-4222-8222-222222222222",
+        threadId: "thread-1",
+        configuration: { effectivePermissionModeId: ":workspace" },
+      })
+      .mockResolvedValueOnce({ parents: { "t-2": "t-1" } })
       .mockResolvedValueOnce({ thread: { id: "thread-role-1" } });
     let capturedHandler: ((notification: unknown) => void) | undefined;
     const addNotificationCallback = vi.fn(
@@ -1243,6 +1324,23 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.sendDesktopSurfaceRequest?.("codexhost/groups/list", {})).resolves.toEqual({
       rooms: [],
     });
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/member/config/inspect", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+      }),
+    ).resolves.toBeDefined();
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/member/config/update", {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        memberId: "22222222-2222-4222-8222-222222222222",
+        permissionModeId: ":workspace",
+      }),
+    ).resolves.toBeDefined();
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/thread/tree/read", {}),
+    ).resolves.toEqual({
+      parents: { "t-2": "t-1" },
+    });
     await expect(client.sendDesktopSurfaceRequest?.("arbitrary/evil/method", {})).rejects.toThrow(
       /Unsupported Desktop surface method/u,
     );
@@ -1252,6 +1350,19 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.startRoleThread?.({ roleSlug: "INVALID SLUG" })).rejects.toThrow();
     expect(sendRequest.mock.calls).toEqual([
       ["codexhost/groups/list", {}],
+      [
+        "codexhost/groups/member/config/inspect",
+        { roomId: "11111111-1111-4111-8111-111111111111" },
+      ],
+      [
+        "codexhost/groups/member/config/update",
+        {
+          roomId: "11111111-1111-4111-8111-111111111111",
+          memberId: "22222222-2222-4222-8222-222222222222",
+          permissionModeId: ":workspace",
+        },
+      ],
+      ["codexhost/thread/tree/read", {}],
       ["thread/start", { roleSlug: "reviewer", cwd: "/repo/a" }],
     ]);
 

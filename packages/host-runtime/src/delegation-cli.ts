@@ -18,6 +18,7 @@ import { assertDelegationTextCommand, textDelegationOutput } from "./delegation-
 import { resolveRuntimeConnection, usesExternalClient } from "./delegation-runtime-connection.js";
 import { runClientCommand } from "./external-client-cli.js";
 import { runGroupCli } from "./group-cli.js";
+import { runRoleCli } from "./role-cli.js";
 import { originClientName } from "./external-client-origin.js";
 import { isRemoteHostId, isRemotePeerHostId } from "./remote-peer-delegation.js";
 
@@ -278,6 +279,15 @@ export async function runDelegationCli(input: {
     if (help !== undefined) {
       output.write(help);
       return 0;
+    }
+    if (group === "role") {
+      const result = await runRoleCli({
+        command,
+        arguments: rest,
+        environment,
+      });
+      output.write(result.output);
+      return result.exitCode;
     }
     if (group === "group") {
       output.write(

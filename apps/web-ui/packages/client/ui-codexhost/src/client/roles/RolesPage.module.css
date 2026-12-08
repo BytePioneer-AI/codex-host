@@ -106,23 +106,85 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: none;
+}
+
+.promptCopyButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 0.5px solid rgb(15 23 42 / 12%);
+  background: rgb(255 255 255 / 74%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 5%),
+    inset 0 1px 0 rgb(255 255 255 / 88%);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease;
+}
+
+.promptCopyButton:hover {
+  background: rgb(255 255 255 / 96%);
+  border-color: rgb(15 23 42 / 20%);
+  color: var(--dsw-alias-label-primary);
+}
+
+.promptCopyButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+:global(body[data-ds-dark-theme]) .promptCopyButton {
+  border-color: rgb(255 255 255 / 14%);
+  background: rgb(26 30 42 / 72%);
+  box-shadow:
+    0 1px 4px rgb(0 0 0 / 32%),
+    inset 0 1px 0 rgb(255 255 255 / 10%);
+  color: rgb(214 220 232);
+}
+
+:global(body[data-ds-dark-theme]) .promptCopyButton:hover {
+  background: rgb(40 45 60 / 88%);
+  border-color: rgb(255 255 255 / 24%);
+  color: #ffffff;
+}
+
 /* Elevated glossy primary pill CTA with subtle hover sheen */
 .newButton {
   position: relative;
   overflow: hidden;
   flex: none;
   height: 36px;
-  padding: 0 16px;
+  padding: 0 15px;
   border-radius: 999px;
+  corner-shape: round;
   border: 0.5px solid rgb(15 23 42 / 18%);
   background: linear-gradient(180deg, #272b37 0%, #111319 100%);
   color: #ffffff;
   font-weight: 600;
   letter-spacing: -0.01em;
   box-shadow:
-    0 4px 14px -4px rgb(15 23 42 / 38%),
-    0 1px 2px rgb(15 23 42 / 16%),
-    inset 0 1px 0 rgb(255 255 255 / 26%);
+    0 1px 3px rgb(15 23 42 / 18%),
+    inset 0 1px 0 rgb(255 255 255 / 22%);
   transition:
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 200ms ease,
@@ -143,9 +205,8 @@
   transform: translateY(-1px);
   background: linear-gradient(180deg, #2f3443 0%, #151822 100%);
   box-shadow:
-    0 8px 22px -6px rgb(15 23 42 / 44%),
-    0 2px 4px rgb(15 23 42 / 18%),
-    inset 0 1px 0 rgb(255 255 255 / 32%);
+    0 3px 8px -2px rgb(15 23 42 / 26%),
+    inset 0 1px 0 rgb(255 255 255 / 28%);
 }
 
 .newButton:hover:not(:disabled)::after {
@@ -153,12 +214,11 @@
 }
 
 :global(body[data-ds-dark-theme]) .newButton {
-  border-color: rgb(255 255 255 / 28%);
-  background: linear-gradient(180deg, #ffffff 0%, #e4e9f4 100%);
+  border-color: rgb(255 255 255 / 24%);
+  background: linear-gradient(180deg, #ffffff 0%, #eaedf4 100%);
   color: #0e1118;
   box-shadow:
-    0 4px 18px -4px rgb(120 170 255 / 32%),
-    0 2px 6px rgb(0 0 0 / 45%),
+    0 1px 3px rgb(0 0 0 / 32%),
     inset 0 1px 0 #ffffff;
 }
 
@@ -167,10 +227,9 @@
 }
 
 :global(body[data-ds-dark-theme]) .newButton:hover:not(:disabled) {
-  background: linear-gradient(180deg, #ffffff 0%, #f0f4fc 100%);
+  background: linear-gradient(180deg, #ffffff 0%, #f3f5fa 100%);
   box-shadow:
-    0 8px 26px -6px rgb(138 188 255 / 48%),
-    0 3px 8px rgb(0 0 0 / 52%),
+    0 3px 8px -2px rgb(0 0 0 / 40%),
     inset 0 1px 0 #ffffff;
 }
 
@@ -185,6 +244,17 @@
   .header {
     align-items: flex-start;
     padding-top: calc(58px + var(--dsh-frame-top-clearance, 0px));
+  }
+
+  .headerActions {
+    max-width: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .promptCopyButton,
+  .newButton {
+    min-height: 44px;
   }
 }
 

@@ -19,6 +19,7 @@ import {
   HOST_SCOPE_FILTER_STORAGE_KEY,
   countSelectedWorkspacesForHost,
   deriveAvailableHosts,
+  emptySectionHiddenReason,
   ensureWorkspaceVisibleInHostScope,
   filterSessionsByHostScope,
   filterThreadSectionsByHostScope,
@@ -1074,10 +1075,11 @@ describe("filterThreadSectionsByHostScope", () => {
     );
   });
 
-  it("keeps sections that contain a workspace visible under the narrowed scope", () => {
-    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
+  it("keeps truly empty sections and visible-workspace sections under a local subset while hiding non-empty filtered sections", () => {
+    const localWorkspaces = [makeWorkspace({ id: "ws-l1" }), makeWorkspace({ id: "ws-l2" })];
     const withWorkspaces = [
-      { id: "sec-ws", threadIds: [] as SessionId[], workspaceIds: ["ws-l1"] },
+      { id: "sec-ws-visible", threadIds: [] as SessionId[], workspaceIds: ["ws-l1"] },
+      { id: "sec-ws-hidden", threadIds: [] as SessionId[], workspaceIds: ["ws-l2"] },
       { id: "sec-empty", threadIds: [] as SessionId[], workspaceIds: [] },
     ];
     const localSelected: HostScopeFilterState = {
@@ -1093,41 +1095,79 @@ describe("filterThreadSectionsByHostScope", () => {
     );
     assert.deepEqual(
       result.map((s) => s.id),
-      ["sec-ws"],
+      ["sec-ws-visible", "sec-empty"],
     );
   });
 
-  it("keeps empty sections under an un-narrowed local scope but hides them under a subset", () => {
+  it("keeps truly empty sections under local + subset while hiding non-empty sections whose members are filtered out", () => {
     const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
-    const result = filterThreadSectionsByHostScope(
-      sections,
+    const mixedSections = [...sections, { id: "sec-new-empty", threadIds: [] as SessionId[] }];
+    const unnarrowed = filterThreadSectionsByHostScope(
+      mixedSections,
       { selectedHost: "local", perHost: {} },
       localWorkspaces,
       new Set<SessionId>([]),
     );
     assert.deepEqual(
-      result.map((s) => s.id),
-      ["sec-local-1", "sec-local-2"],
+      unnarrowed.map((s) => s.id),
+      ["sec-local-1", "sec-local-2", "sec-new-empty"],
     );
     const narrowed = filterThreadSectionsByHostScope(
-      sections,
+      mixedSections,
       { selectedHost: "local", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
       localWorkspaces,
       new Set<SessionId>([]),
     );
     assert.deepEqual(
       narrowed.map((s) => s.id),
-      [],
+      ["sec-new-empty"],
     );
   });
 
-  it("hides empty sections under all + a local workspace subset", () => {
-    const localWorkspaces = [makeWorkspace({ id: "ws-l1" })];
-    const result = filterThreadSectionsByHostScope(
-      sections,
-      { selectedHost: "all", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
-      localWorkspaces,
+  it("keeps truly empty sections under all + remote or local workspace subset while hiding non-empty filtered sections", () => {
+    const mixedWorkspaces = [makeWorkspace({ id: "ws-l1" }), ...remoteWorkspaces];
+    const mixedSections = [
+      ...sections,
+      { id: "sec-new-empty", threadIds: [] as SessionId[] },
+      { id: "sec-new-empty-ws", threadIds: [] as SessionId[], workspaceIds: [] },
+    ];
+    const remoteSubset = filterThreadSectionsByHostScope(
+      mixedSections,
+      {
+        selectedHost: "all",
+        perHost: { "remote-a": { mode: "selected", workspaceIds: ["ws-r1"] } },
+      },
+      mixedWorkspaces,
       new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      remoteSubset.map((s) => s.id),
+      ["sec-new-empty", "sec-new-empty-ws"],
+    );
+
+    const localSubset = filterThreadSectionsByHostScope(
+      mixedSections,
+      { selectedHost: "all", perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } } },
+      mixedWorkspaces,
+      new Set<SessionId>([]),
+    );
+    assert.deepEqual(
+      localSubset.map((s) => s.id),
+      ["sec-new-empty", "sec-new-empty-ws"],
+    );
+  });
+
+  it("hides truly empty sections on a pure remote host tab", () => {
+    const mixedSections = [
+      ...sections,
+      { id: "sec-new-empty", threadIds: [] as SessionId[] },
+      { id: "sec-new-empty-ws", threadIds: [] as SessionId[], workspaceIds: [] },
+    ];
+    const result = filterThreadSectionsByHostScope(
+      mixedSections,
+      remoteScope,
+      remoteWorkspaces,
+      new Set<SessionId>(["r1" as SessionId]),
     );
     assert.deepEqual(
       result.map((s) => s.id),
@@ -1150,6 +1190,71 @@ describe("filterThreadSectionsByHostScope", () => {
     assert.deepEqual(
       result.map((s) => s.id),
       ["sec-local-2"],
+    );
+  });
+});
+
+describe("emptySectionHiddenReason", () => {
+  const mixedWorkspaces = [
+    makeWorkspace({ id: "ws-l1" }),
+    makeWorkspace({
+      id: "ws-r1",
+      remote: { hostId: "remote-a", displayName: "A", state: "connected" },
+    }),
+  ];
+
+  it("returns null for all/local scopes even with workspace subsets when archivedFilter is not only", () => {
+    assert.equal(
+      emptySectionHiddenReason(
+        {
+          selectedHost: "all",
+          perHost: { "remote-a": { mode: "selected", workspaceIds: ["ws-r1"] } },
+        },
+        mixedWorkspaces,
+        "default",
+      ),
+      null,
+    );
+    assert.equal(
+      emptySectionHiddenReason(
+        {
+          selectedHost: "local",
+          perHost: { local: { mode: "selected", workspaceIds: ["ws-l1"] } },
+        },
+        mixedWorkspaces,
+        "show",
+      ),
+      null,
+    );
+  });
+
+  it("reports remoteHost, archivedOnly, and remoteHostAndArchivedOnly accurately", () => {
+    assert.equal(
+      emptySectionHiddenReason(
+        { selectedHost: "remote-a", perHost: {} },
+        mixedWorkspaces,
+        "default",
+      ),
+      "remoteHost",
+    );
+    assert.equal(
+      emptySectionHiddenReason(DEFAULT_HOST_SCOPE_FILTER_STATE, mixedWorkspaces, "only"),
+      "archivedOnly",
+    );
+    assert.equal(
+      emptySectionHiddenReason({ selectedHost: "remote-a", perHost: {} }, mixedWorkspaces, "only"),
+      "remoteHostAndArchivedOnly",
+    );
+  });
+
+  it("returns null when a stale remote selectedHost falls back to all", () => {
+    assert.equal(
+      emptySectionHiddenReason(
+        { selectedHost: "remote-gone", perHost: {} },
+        [makeWorkspace({ id: "ws-l1" })],
+        "default",
+      ),
+      null,
     );
   });
 });

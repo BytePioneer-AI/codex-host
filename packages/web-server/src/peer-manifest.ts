@@ -54,6 +54,7 @@ function mapFsError(error: unknown, fallback: string): PeerEndpointError {
 
 export interface PeerEndpointOptions {
   attachments?: boolean;
+  groupAttachments?: boolean;
   workspaceFiles?: boolean;
   officePreview?: boolean;
   delegation?: boolean;
@@ -82,6 +83,7 @@ export async function peerEndpoint(
     if (!epoch) throw new PeerEndpointError(503, "Host realtime channel is not ready");
     const capabilities: c.RemotePeerCapabilities = {
       ...(options?.attachments ? { attachments: 1 } : {}),
+      ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),

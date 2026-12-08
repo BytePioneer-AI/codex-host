@@ -27,6 +27,7 @@ import {
   publishRemoteControlAppServerDescriptor,
 } from "./remote-control-app-server.js";
 import { createRemoteAppServerWebSocketListener } from "./remote-app-server.js";
+import { HarnessAvailabilityCache } from "./availability-cache.js";
 
 /** Rust owns the process tree. This owner outlives every Web/Desktop connection. */
 export async function runSharedHostService(
@@ -162,6 +163,9 @@ export async function runSharedHostService(
           productTelemetry.recordSurface("ssh-remote");
         }
         productTelemetry.start();
+        const availabilityCache = new HarnessAvailabilityCache(
+          path.join(env.CODEXHOST_DATA_DIR, "cache", "harness-availability-v1.json"),
+        );
         const host = new AppServerHost({
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
@@ -174,11 +178,13 @@ export async function runSharedHostService(
           mappingStore: store,
           closeMappingStoreOnExit: false,
           officialRuntimeScope: official.officialRuntimeScope,
+          codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
           modelPrices: prices,
           usageStatistics,
           releaseAnnouncement,
           productTelemetry,
+          availabilityCache,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
@@ -215,6 +221,7 @@ export async function runSharedHostService(
           prices,
           releaseAnnouncement,
           productTelemetry,
+          availabilityCache,
           ...(updateCoordinator ? { updateCoordinator } : {}),
           delegation: () => delegation,
           register: (api: DelegationControlRegistration) => registry.register(api),
@@ -277,6 +284,7 @@ export async function runSharedHostService(
           await ready("ready\n");
           return await running;
         } finally {
+          await availabilityCache.flush();
           productTelemetry.close();
           updateCoordinator?.dispose?.();
           supervisor.close();

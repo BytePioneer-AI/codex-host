@@ -9,6 +9,7 @@ import {
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -16,9 +17,12 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  harnessInspectionSchema,
+  type HarnessPermissionMode,
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
@@ -30,6 +34,8 @@ import {
   type GroupsGetResult,
   type GroupsInspectCwdParams,
   type GroupsInspectCwdResult,
+  type GroupsInspectMemberConfigParams,
+  type GroupsInspectMemberConfigResult,
   type GroupsListParams,
   type GroupsListResult,
   type GroupsPostMessageParams,
@@ -44,6 +50,8 @@ import {
   type GroupsRemoveMemberResult,
   type GroupsStopParams,
   type GroupsStopResult,
+  type GroupsUpdateMemberConfigParams,
+  type GroupsUpdateMemberConfigResult,
   type GroupsUpdateMemberParams,
   type GroupsUpdateMemberResult,
   type GroupsUpdateMemoryParams,
@@ -52,7 +60,6 @@ import {
   type GroupsUpdateResult,
 } from "@codexhost/shared-contracts";
 
-const METHOD_PREFIX = "codexhost/groups/";
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
 
 export type GroupRpcTransport = <TResult>(
@@ -102,7 +109,7 @@ async function groupCall<TResult>(
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
-  const subpath = method.startsWith(METHOD_PREFIX) ? method.slice(METHOD_PREFIX.length) : method;
+  const subpath = method.replace(/^codexhost\//u, "");
   const timeoutMs = options?.timeoutMs;
   const controller =
     timeoutMs !== undefined && typeof AbortController === "function"
@@ -117,7 +124,7 @@ async function groupCall<TResult>(
           controller.abort();
         }, timeoutMs);
   try {
-    const response = await fetch(`api/codexhost/groups/${subpath}`, {
+    const response = await fetch(`api/codexhost/${subpath}`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
@@ -221,8 +228,31 @@ async function prepareImageForUpload(
   }
 }
 
-export function groupAttachmentImageUrl(attachmentId: string): string {
-  return `api/codexhost/groups/image?id=${encodeURIComponent(attachmentId)}`;
+export function isDirectGroupAttachmentId(attachmentId: string): boolean {
+  return attachmentId.startsWith("web-file:") || attachmentId.startsWith("web-image:");
+}
+
+export function canUploadGroupAttachments(room: {
+  readonly remote?: { readonly attachments?: boolean } | undefined;
+}): boolean {
+  if (!isGroupAttachmentsEnabled()) return false;
+  return room.remote === undefined || room.remote.attachments === true;
+}
+
+export function groupAttachmentImageUrl(attachmentId: string, roomId?: string): string {
+  const params = new URLSearchParams({ id: attachmentId });
+  if (roomId !== undefined) params.set("roomId", roomId);
+  return `api/codexhost/groups/image?${params.toString()}`;
+}
+
+export function groupAttachmentDownloadUrl(
+  attachmentId: string,
+  options?: { readonly roomId?: string; readonly name?: string },
+): string {
+  const params = new URLSearchParams({ id: attachmentId });
+  if (options?.roomId !== undefined) params.set("roomId", options.roomId);
+  if (options?.name !== undefined) params.set("name", options.name);
+  return `api/codexhost/groups/download?${params.toString()}`;
 }
 
 export function formatAttachmentBytes(bytes: number): string {
@@ -309,7 +339,39 @@ export const groupsApi = {
   updateMemory(params: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {
     return groupCall<GroupsUpdateMemoryResult>(GROUPS_UPDATE_MEMORY_METHOD, params);
   },
+  async inspectPermissions(
+    harnessId: string,
+    cwd: string,
+    refresh: boolean,
+  ): Promise<readonly HarnessPermissionMode[] | undefined> {
+    const inspection = harnessInspectionSchema.parse(
+      await groupCall(
+        "codexhost/harness/inspect",
+        { harnessId, ...(cwd ? { cwd } : {}), ...(refresh ? { refresh: true } : {}) },
+        READ_CALL_OPTIONS,
+      ),
+    );
+    return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
+  },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);
+  },
+  inspectMemberConfig(
+    params: GroupsInspectMemberConfigParams,
+  ): Promise<GroupsInspectMemberConfigResult> {
+    return groupCall<GroupsInspectMemberConfigResult>(
+      GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
+  },
+  updateMemberConfig(
+    params: GroupsUpdateMemberConfigParams,
+  ): Promise<GroupsUpdateMemberConfigResult> {
+    return groupCall<GroupsUpdateMemberConfigResult>(
+      GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
   },
 };

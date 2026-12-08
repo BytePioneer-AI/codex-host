@@ -75,6 +75,48 @@ describe("console connection diagnostics", () => {
     });
   });
 
+  it("re-reads only the invalidated Harness after an in-flight cached response", async () => {
+    let receive: ((harnessId?: string) => void) | undefined;
+    const initial = Promise.withResolvers<unknown>();
+    const unsubscribe = vi.fn();
+    const inspectHarness = vi
+      .fn(async () => ({ status: "ready" }))
+      .mockImplementationOnce(() => initial.promise as Promise<{ status: string }>);
+    const diagnostics = createConsoleConnectionDiagnostics(
+      client({ inspectHarness: inspectHarness as never }),
+      (listener) => {
+        receive = listener;
+        return unsubscribe;
+      },
+    );
+    const seen: unknown[] = [];
+    const stop = diagnostics.subscribe(() => {
+      seen.push(
+        diagnostics.snapshot().hosts[0]?.agents.find((item) => item.agent === "pi")?.availability,
+      );
+    });
+    try {
+      diagnostics.snapshot();
+      await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(3));
+      receive?.("pi");
+      initial.resolve({
+        status: "notInstalled",
+        error: { code: "notInstalled", message: "CLI missing", retryable: false },
+      });
+      await vi.waitFor(() => expect(seen.at(-1)).toBe("ready"));
+      expect(seen).toContain("notInstalled");
+      expect(inspectHarness).toHaveBeenCalledTimes(4);
+      expect(inspectHarness).toHaveBeenLastCalledWith({
+        harnessId: "pi",
+        purpose: "availability",
+        refresh: false,
+      });
+    } finally {
+      stop();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it.each([1, 3])(
     "queues one manual refresh for %s clicks during a background check",
     async (clicks) => {

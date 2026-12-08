@@ -21,8 +21,20 @@ import sidebarCss from "../groups/GroupSidebar.module.css";
 import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "../groups/locales.ts";
 import { RolesPage } from "../roles/RolesPage.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../roles/locales.ts";
+import { en as importEn, zh as importZh, type ImportLocaleKey } from "../locales.ts";
+import { WebExtensionsSection, type ContentLocalePreference } from "../WebExtensionsSection.tsx";
+import {
+  DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
+  WEB_CONTENT_LOCALE_STORAGE_KEY,
+  readStoredContentLocalePreference,
+  writeStoredContentLocalePreference,
+} from "../extensions-host-adapter.ts";
+import { toExtensionLocale } from "../web-extensions-helpers.ts";
 import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } from "./stores.ts";
 import type {
+  DesktopExtensionsSurfaceAdapter,
+  DesktopSettingsSurfaceHandle,
+  DesktopSettingsSurfaceKind,
   DesktopSurfaceHandle,
   DesktopSurfaceKind,
   DesktopSurfacesAdapter,
@@ -49,7 +61,9 @@ function createTranslator<K extends string>(
   };
 }
 
-function useAdapterLocale(adapter: DesktopSurfacesAdapter): string {
+function useAdapterLocale(
+  adapter: Pick<DesktopSurfacesAdapter, "locale" | "subscribeLocale">,
+): string {
   const [locale, setLocale] = useState(adapter.locale);
   useEffect(() => adapter.subscribeLocale(setLocale), [adapter]);
   return locale;
@@ -98,10 +112,6 @@ function DesktopGroupsSidebarApp({
     (fn) => stores.groupStore.store.subscribe(fn),
     () => stores.groupStore.store.getSnapshot(),
   );
-
-  useEffect(() => {
-    void stores.groupStore.loadRooms();
-  }, [stores]);
 
   const orderedRooms = useMemo(() => {
     const pinned = state.rooms.filter((r) => r.pinned);
@@ -348,6 +358,68 @@ function DesktopRolesApp({
   );
 }
 
+function DesktopExtensionsSettingsApp({
+  adapter,
+}: {
+  readonly adapter: DesktopExtensionsSurfaceAdapter;
+}): ReactNode {
+  const locale = useAdapterLocale(adapter);
+  const t = useMemo(
+    () =>
+      createTranslator<ImportLocaleKey>(
+        importEn,
+        importZh,
+        locale,
+      ) as TranslateNS<"codexhostImport">,
+    [locale],
+  );
+  const localeSource = useMemo(
+    () => ({
+      get: () => adapter.locale,
+      subscribe: (listener: () => void) => adapter.subscribeLocale(() => listener()),
+    }),
+    [adapter],
+  );
+  const colorSchemeSource = useMemo(
+    () => ({
+      get: () => adapter.colorScheme,
+      subscribe: (listener: () => void) => adapter.subscribeColorScheme(() => listener()),
+    }),
+    [adapter],
+  );
+
+  const storageKey =
+    adapter.extensions.contentLocaleStorageKey ?? DESKTOP_CONTENT_LOCALE_STORAGE_KEY;
+  const fallbackKeys = adapter.extensions.fallbackContentLocaleStorageKeys ?? [
+    WEB_CONTENT_LOCALE_STORAGE_KEY,
+  ];
+  const systemLocale = toExtensionLocale(locale);
+  const [contentLocalePref, setContentLocalePref] = useState<ContentLocalePreference>(() =>
+    readStoredContentLocalePreference(storageKey, fallbackKeys),
+  );
+  const contentLocale = contentLocalePref === "system" ? systemLocale : contentLocalePref;
+  const selectContentLocale = (next: ContentLocalePreference) => {
+    setContentLocalePref(next);
+    writeStoredContentLocalePreference(storageKey, next);
+    const resolved = next === "system" ? systemLocale : next;
+    adapter.extensions.onContentLocaleChange?.(resolved, next);
+  };
+
+  return (
+    <div className={css.settingsSurface} data-desktop-settings-surface="extensions">
+      <WebExtensionsSection
+        t={t}
+        adapter={adapter.extensions}
+        locale={localeSource}
+        colorScheme={colorSchemeSource}
+        contentLocale={contentLocale}
+        contentLocalePref={contentLocalePref}
+        selectContentLocale={selectContentLocale}
+      />
+    </div>
+  );
+}
+
 let cachedSheet: CSSStyleSheet | undefined;
 function installShadowStyles(shadowRoot: ShadowRoot, transparentHost = false): void {
   const cssText = typeof __DESKTOP_SURFACES_CSS__ === "string" ? __DESKTOP_SURFACES_CSS__ : "";
@@ -412,7 +484,10 @@ function acquireSharedStores(
   };
 }
 
-function attachSchemeSync(shadowRoot: ShadowRoot, adapter: DesktopSurfacesAdapter): () => void {
+function attachSchemeSync(
+  shadowRoot: ShadowRoot,
+  adapter: Pick<DesktopSurfacesAdapter, "colorScheme" | "subscribeColorScheme">,
+): () => void {
   const hostEl = shadowRoot.host as HTMLElement;
   const applyScheme = (scheme: "light" | "dark"): void => {
     hostEl.style.colorScheme = scheme;
@@ -538,6 +613,50 @@ const runtime: DesktopSurfacesRuntime = {
         shadowRoot.replaceChildren();
         portalHostEl.remove();
         activeListeners.clear();
+      },
+    };
+  },
+
+  mountSettingsSurface(
+    kind: DesktopSettingsSurfaceKind,
+    shadowRoot: ShadowRoot,
+    adapter: DesktopExtensionsSurfaceAdapter,
+  ): DesktopSettingsSurfaceHandle {
+    if (kind !== "extensions") {
+      throw new Error(`Unsupported desktop settings surface: ${String(kind)}`);
+    }
+    const doc = shadowRoot.ownerDocument;
+    shadowRoot.replaceChildren();
+    installShadowStyles(shadowRoot, true);
+    const unsubScheme = attachSchemeSync(shadowRoot, adapter);
+
+    const mountNode = doc.createElement("div");
+    mountNode.style.width = "100%";
+    mountNode.style.minWidth = "0";
+    const portalNode = doc.createElement("div");
+    portalNode.className = css.portalHost;
+    shadowRoot.append(mountNode, portalNode);
+
+    const root = createRoot(mountNode);
+    root.render(
+      <PortalContainerProvider container={portalNode}>
+        <DesktopExtensionsSettingsApp adapter={adapter} />
+      </PortalContainerProvider>,
+    );
+
+    const OVERLAY_SELECTOR =
+      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
+
+    return {
+      hasOpenOverlay(): boolean {
+        return Boolean(
+          portalNode.querySelector(OVERLAY_SELECTOR) || shadowRoot.querySelector(OVERLAY_SELECTOR),
+        );
+      },
+      unmount(): void {
+        unsubScheme();
+        root.unmount();
+        shadowRoot.replaceChildren();
       },
     };
   },

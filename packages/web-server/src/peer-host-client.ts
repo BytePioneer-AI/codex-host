@@ -31,6 +31,7 @@ import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
+export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
@@ -843,6 +844,8 @@ export class PeerHostClient {
         const query = new URLSearchParams({
           [c.THREAD_SECTION_CAPABILITY]: "1",
           [c.GROUP_ROOMS_CAPABILITY]: "1",
+          [c.AGENT_ROLES_CAPABILITY]: "1",
+          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
         });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);
@@ -947,7 +950,7 @@ export class PeerHostClient {
       this.changed(this.hostId);
       if (this.state === "auth-error" && this.stopOnAuthError) return;
       await sleep(delay, undefined, { signal: this.life.signal }).catch(() => {});
-      delay = Math.min(delay * 2, 30000);
+      delay = Math.min(delay * 2, DEFAULT_MAX_RECONNECT_DELAY_MS);
     }
   }
 

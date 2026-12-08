@@ -647,6 +647,7 @@ if (userArguments.length === 0) {
   userArguments[0] === "project" ||
   userArguments[0] === "delegate" ||
   userArguments[0] === "thread" ||
+  userArguments[0] === "role" ||
   userArguments[0] === "client" ||
   userArguments[0] === "events"
 ) {
@@ -679,6 +680,7 @@ if (userArguments.length === 0) {
       "  codexhost harness inspect ...",
       "  codexhost delegate start ...",
       "  codexhost thread send|cancel|read|wait|watch|watches|list|file ...",
+      "  codexhost role list|check ...",
       "  codexhost client add|list|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
       "",
@@ -782,6 +784,7 @@ if (consoleArguments !== null) {
   // installed Harness and the broker exits when idle.
   const nativeBrokerHarnessIds = [
     "claude-code",
+    "antigravity",
     "codebuddy",
     "workbuddy",
     "workbuddy-cn",

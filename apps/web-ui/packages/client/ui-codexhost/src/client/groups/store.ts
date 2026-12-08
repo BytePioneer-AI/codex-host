@@ -3,6 +3,7 @@
  * and lightweight `returnToGroupRoomId` navigation memory.
  */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
@@ -26,6 +27,7 @@ import type {
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
+import { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 import {
   createLatestLeaderQueue,
@@ -322,6 +324,7 @@ export class GroupStore {
     });
   readonly memberPrefixes: SnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>> =
     createSnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>>(new Map());
+  readonly composerDrafts: GroupComposerDraftStore = new GroupComposerDraftStore();
 
   private listInflight: Promise<readonly GroupRoom[]> | undefined;
   private listStale = false;
@@ -353,6 +356,8 @@ export class GroupStore {
   private followingTailByRoom = new Map<string, boolean>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
   private suppressedMemberThreads = new Map<string, number>();
+  /** Latest known SessionListState used to hide recursive delegated descendants of hidden members. */
+  private latestSessionList: SessionListState | undefined;
 
   private readonly unsubDerivedStores: () => void;
 
@@ -374,6 +379,7 @@ export class GroupStore {
     }
     this.pendingChangedAll = false;
     this.pendingChangedRoomIds.clear();
+    this.composerDrafts.dispose();
   }
 
   getScrollState(roomId: string): GroupScrollState | undefined {
@@ -1072,6 +1078,13 @@ export class GroupStore {
     });
   }
 
+  /** Sync latest SessionListState so sidebar hidden-thread sets include recursive delegated descendants. */
+  reconcileSessionList(sessionList: SessionListState): void {
+    if (this.latestSessionList === sessionList) return;
+    this.latestSessionList = sessionList;
+    this.syncSidebarRooms(this.store.getSnapshot().rooms);
+  }
+
   /** Called when the user navigates to another native session. */
   reconcileActiveSession(sessionId: string | undefined): void {
     if (sessionId !== undefined && !this.callbacks.isGroupPanelActive()) {
@@ -1322,7 +1335,7 @@ export class GroupStore {
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
     const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
     this.syncMemberPrefixes(rooms, visible);
-    const next = visible ? deriveSidebarGroupRooms(rooms) : [];
+    const next = visible ? deriveSidebarGroupRooms(rooms, this.latestSessionList) : [];
     const prev = this.sidebarRooms.getSnapshot();
     if (sameJsonValue(prev, next)) return;
     this.sidebarRooms.set(next);
@@ -1377,8 +1390,11 @@ export class GroupStore {
     }, GROUPS_CHANGED_COALESCE_MS);
   }
 
-  private isViewingRoom(roomId: string): boolean {
-    return this.store.getSnapshot().activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  isViewingRoom(roomId: string, rooms?: readonly GroupRoom[]): boolean {
+    const state = this.store.getSnapshot();
+    const targetRooms = rooms ?? state.rooms;
+    const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
+    return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
   }
 
   private markRoomRead(roomId: string, seq: number): void {
@@ -1459,7 +1475,10 @@ export class GroupStore {
     let nextLastRead: Record<string, number> | null = null;
     for (const room of sorted) {
       const recorded = prevLastRead[room.roomId];
-      if (recorded === undefined || (this.isViewingRoom(room.roomId) && recorded < room.lastSeq)) {
+      if (
+        recorded === undefined ||
+        (this.isViewingRoom(room.roomId, sorted) && recorded < room.lastSeq)
+      ) {
         nextLastRead ??= { ...prevLastRead };
         nextLastRead[room.roomId] = room.lastSeq;
       }
@@ -1561,6 +1580,7 @@ export class GroupStore {
     this.scrollStateByRoom.delete(roomId);
     this.followingTailByRoom.delete(roomId);
     this.messageWindowGen.delete(roomId);
+    this.composerDrafts.clearRoom(roomId);
     this.syncSidebarRooms(next);
     this.syncSidebarMeta();
   }

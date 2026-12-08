@@ -4,7 +4,7 @@
  * - State 2 (top): already-posted messages waiting for remaining busy members to become idle,
  *   dynamically shrinking as members drain, with per-member cancel chips and cancel-all action.
  * - State 1 (bottom): unsent all-busy messages held locally until any target is idle, with inline
- *   editing, drag/button reordering, send-now override, and removal.
+ *   editing, drag/button reordering, retry on send failure, and removal.
  */
 import {
   memo,
@@ -32,7 +32,7 @@ import {
   IconCloseOutlineRegular,
   IconEditOutlineRegular,
   IconQueueOutlineRegular,
-  IconSendOutlineRegular,
+  IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Tooltip,
@@ -69,7 +69,7 @@ export interface GroupQueueDockProps {
   readonly onRemove: (itemId: string) => void;
   readonly onMove: (itemId: string, direction: "up" | "down") => void;
   readonly onReorder: (orderedIds: readonly string[]) => void;
-  readonly onSendNow: (itemId: string) => void;
+  readonly onRetry: (itemId: string) => void;
   readonly onJumpThread?: ((threadId: string) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -184,7 +184,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   onRemove,
   onMove,
   onReorder,
-  onSendNow,
+  onRetry,
   onJumpThread,
   t,
 }: GroupQueueDockProps): ReactNode {
@@ -775,23 +775,25 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             </>
                           )}
 
-                          <Tooltip
-                            portal
-                            label={t("queue.sendNowTooltip")}
-                            side="top"
-                            delayMs={350}
-                          >
-                            <button
-                              type="button"
-                              className={clsx(css.action, css.actionSendNow)}
-                              aria-label={t("queue.sendNow")}
-                              disabled={busyDisabled}
-                              data-group-queue-send-now={item.id}
-                              onClick={() => onSendNow(item.id)}
+                          {item.error !== undefined && (
+                            <Tooltip
+                              portal
+                              label={t("queue.retryTooltip")}
+                              side="top"
+                              delayMs={350}
                             >
-                              <IconSendOutlineRegular size={14} />
-                            </button>
-                          </Tooltip>
+                              <button
+                                type="button"
+                                className={clsx(css.action, css.actionRetry)}
+                                aria-label={t("queue.retry")}
+                                disabled={busyDisabled}
+                                data-group-queue-retry={item.id}
+                                onClick={() => onRetry(item.id)}
+                              >
+                                <IconRefreshOutlineRegular size={14} />
+                              </button>
+                            </Tooltip>
+                          )}
 
                           <Tooltip portal label={t("queue.remove")} side="top" delayMs={350}>
                             <button

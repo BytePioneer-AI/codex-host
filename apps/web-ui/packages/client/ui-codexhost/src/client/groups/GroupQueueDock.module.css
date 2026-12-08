@@ -469,11 +469,11 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.actionSendNow {
+.actionRetry {
   color: var(--dsw-alias-state-business-primary);
 }
 
-.actionSendNow:hover:not(:disabled) {
+.actionRetry:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
   color: var(--dsw-alias-state-business-primary);
 }

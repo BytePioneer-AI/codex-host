@@ -1198,7 +1198,7 @@ export function GroupChatPage({
     [groupStore],
   );
 
-  const handleSendQueuedNow = useCallback(
+  const handleRetryQueuedItem = useCallback(
     (itemId: string): void => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId !== undefined) {
@@ -1721,7 +1721,7 @@ export function GroupChatPage({
                   onRemove={handleRemoveQueueItem}
                   onMove={handleMoveQueueItem}
                   onReorder={handleReorderQueue}
-                  onSendNow={handleSendQueuedNow}
+                  onRetry={handleRetryQueuedItem}
                   onJumpThread={handleJumpThread}
                   t={t}
                 />

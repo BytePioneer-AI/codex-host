@@ -175,7 +175,18 @@ export function parseQoderModelCatalog(rawModels?: unknown[]): HarnessModelCatal
             : typeof raw.name === "string" && raw.name.trim().length > 0
               ? raw.name.trim()
               : value;
-        const label = labelCandidate.slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH);
+        let rateSuffix = "";
+        if (raw.isFree === true) {
+          rateSuffix = " · Free";
+        } else if (
+          typeof raw.priceFactor === "number" &&
+          Number.isFinite(raw.priceFactor) &&
+          raw.priceFactor >= 0
+        ) {
+          rateSuffix = ` · ${raw.priceFactor}x`;
+        }
+        const label =
+          labelCandidate.slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH - rateSuffix.length) + rateSuffix;
 
         const { supportedEffortIds, defaultEffortId } = extractModelEfforts(raw);
         for (const effortId of supportedEffortIds) {

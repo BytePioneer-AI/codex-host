@@ -488,6 +488,9 @@ export class AntigravitySession implements HarnessSession {
   get initialState(): HarnessSessionState {
     return { ...this.#state };
   }
+  modelCatalog(): HarnessModelCatalog | undefined {
+    return this.#catalog;
+  }
   get initialUsage(): HostUsage | null {
     return this.#usage?.currentUsage() ?? null;
   }

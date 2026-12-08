@@ -835,4 +835,72 @@ describe("installRendererHandoffControl", () => {
       control.dispose();
     }
   });
+
+  it("does not expose other models' thinking options when handoff target model omits supportedThinkingOptionIds", async () => {
+    createConversationDom("source-no-thinking", { withTurns: true });
+    const highThinking = harnessThinkingOptionIdSchema.parse("high");
+    const fixedModel = harnessModelRefSchema.parse({ id: "orchestrator-neon" });
+    const tunableModel = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const client = createMockClient({
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: {
+          models: [
+            { ref: fixedModel, label: "Orchestrator (Neon)" },
+            {
+              ref: tunableModel,
+              label: "Gemini 3.1 Pro",
+              supportedThinkingOptionIds: [highThinking],
+            },
+          ],
+          defaultModel: fixedModel,
+          thinkingOptions: [{ id: highThinking, label: "High" }],
+          defaultThinkingOptionId: highThinking,
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      })),
+    });
+
+    const control = installRendererHandoffControl({
+      getClient: () => client,
+      getLocale: () => "en-US",
+      openThread: vi.fn(async () => undefined),
+    });
+    await flush();
+
+    document.querySelector<HTMLButtonElement>("[data-codexhost-handoff-trigger]")?.click();
+    await flush();
+
+    const popover = document.querySelector<HTMLElement>(`[${HANDOFF_POPOVER_ATTRIBUTE}]`);
+    popover?.querySelector<HTMLButtonElement>('button[data-harness-id="claude-code"]')?.click();
+    await flush();
+
+    // Default model (orchestrator-neon) has no thinking options.
+    expect(popover?.querySelector("[data-codexhost-handoff-thinking-select]")).toBeNull();
+
+    // Switching to tunable model shows its thinking options; switching back hides them.
+    const modelSelect = popover?.querySelector<HTMLSelectElement>(
+      "[data-codexhost-handoff-model-select]",
+    );
+    expect(modelSelect).not.toBeNull();
+    if (modelSelect) {
+      modelSelect.value = "gemini-3.1-pro";
+      modelSelect.dispatchEvent(new Event("change"));
+      expect(popover?.querySelector("[data-codexhost-handoff-thinking-select]")).not.toBeNull();
+
+      modelSelect.value = "orchestrator-neon";
+      modelSelect.dispatchEvent(new Event("change"));
+      expect(popover?.querySelector("[data-codexhost-handoff-thinking-select]")).toBeNull();
+    }
+
+    control.dispose();
+  });
 });

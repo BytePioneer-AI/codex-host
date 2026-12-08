@@ -401,6 +401,77 @@ describe("Antigravity ACP Session", () => {
     });
     expect(session.initialState.effectiveModel).toEqual(model("gpt-oss-120b-medium"));
     expect(session.initialState.availableThinkingOptions).toEqual([]);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gpt-oss-120b-medium"),
+      thinkingOptions: [],
+      thinkingOptionsScope: "activeModel",
+    });
+  });
+  it("exposes live ACP modelCatalog() on AntigravitySession across open, model.select, and config.update", async () => {
+    const { adapter, transports } = fixture();
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    expect(session.modelCatalog()).toBeUndefined();
+    const transport = await start(session, transports);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini"),
+      thinkingOptionsScope: "activeModel",
+    });
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "high"]);
+
+    // model.select updates #catalog synchronously via #setConfig
+    transport.setConfigOption.mockImplementationOnce(async (_id, value) => [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue: value,
+        options: [
+          { value: "gemini", name: "Gemini" },
+          { value: "claude", name: "Claude" },
+        ],
+      },
+    ]);
+    await session.execute({ type: "model.select", model: model("claude") });
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("claude"),
+      thinkingOptions: [],
+      thinkingOptionsScope: "activeModel",
+    });
+
+    // config.update also refreshes #catalog
+    transport.config = [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        currentValue: "gemini",
+        options: [
+          { value: "gemini", name: "Gemini" },
+          { value: "claude", name: "Claude" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thought Level",
+        currentValue: "low",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ];
+    transport.eventHandler?.({ type: "config.update", configOptions: transport.config });
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini"),
+      thinkingOptionsScope: "activeModel",
+    });
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "high"]);
   });
   it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
     const groupedConfig = (): AntigravityAcpConfigOption[] => [

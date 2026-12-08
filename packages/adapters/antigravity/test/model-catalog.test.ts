@@ -99,6 +99,7 @@ describe("Antigravity model catalog", () => {
     });
     expect(catalog.models[0]).not.toHaveProperty("supportedThinkingOptionIds");
     expect(catalog.thinkingOptions).toEqual([]);
+    expect(catalog.thinkingOptionsScope).toBeUndefined();
   });
   it("uses model and thought_level config directories as authoritative", () => {
     const catalog = parseAntigravityAcpModelCatalog([{ modelId: "stale", name: "Stale" }], options);
@@ -112,6 +113,7 @@ describe("Antigravity model catalog", () => {
       "xhigh",
     ]);
     expect(catalog.models[1]).not.toHaveProperty("supportedThinkingOptionIds");
+    expect(catalog.thinkingOptionsScope).toBe("activeModel");
     expect(readAcpEffectiveModelState(options, catalog)).toEqual({
       effectiveModel: { id: "gemini-4-carbon" },
       resolvedModelLabel: "Gemini 4",
@@ -197,6 +199,7 @@ describe("Antigravity model catalog", () => {
     expect(updatedCatalog.models[0]).not.toHaveProperty("supportedThinkingOptionIds");
     expect(updatedCatalog.thinkingOptions).toEqual([]);
     expect(updatedCatalog.defaultThinkingOptionId).toBeUndefined();
+    expect(updatedCatalog.thinkingOptionsScope).toBe("activeModel");
   });
   it("resolves colon-delimited, grouped, and baked-in ACP model choices safely", () => {
     const groupedOptions = [

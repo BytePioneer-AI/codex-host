@@ -121,6 +121,7 @@ export const harnessModelSchema = z
     resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
     /** Optional opaque selection for this same Model with priority processing enabled. */
     fastModel: harnessModelRefSchema.optional(),
+    /** Ordered by preference for fallback selection when no catalog default is applicable. */
     supportedThinkingOptionIds: z.array(harnessThinkingOptionIdSchema).optional(),
   })
   .strict()

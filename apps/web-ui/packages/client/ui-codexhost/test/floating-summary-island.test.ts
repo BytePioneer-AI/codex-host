@@ -336,7 +336,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: true,
     });
 
-    // Narrow desktop / split pane (< 1020px) -> overlay Popover
+    // Narrow desktop / split pane -> overlay Popover (never squeezes chat column)
     expect(computeSummaryIslandLayout(960)).toEqual({
       visible: true,
       mode: "overlay",
@@ -346,8 +346,18 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: false,
     });
 
-    // 1440px laptop with ~280px left sidebar -> 1160px main (even with widened 900px chat) -> shift mode
+    // Widened 900px chat inside 1160px pane (only 260px slack < 376px) -> overlay Popover to prevent text reflow
     expect(computeSummaryIslandLayout(1160, 900)).toEqual({
+      visible: true,
+      mode: "overlay",
+      width: 300,
+      right: 14,
+      shiftReserve: 0,
+      compact: false,
+    });
+
+    // 1440px laptop with ~280px left sidebar -> 1160px main, 742px chat (418px slack >= 376px) -> zero-squeeze shift mode
+    expect(computeSummaryIslandLayout(1160, 742)).toEqual({
       visible: true,
       mode: "shift",
       width: 300,

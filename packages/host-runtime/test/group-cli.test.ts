@@ -999,6 +999,155 @@ it("supports workbench CLI commands: dispatch (--fresh --wait), status, wait, ex
     expect(blankDispatchWait.code).not.toBe(0);
     expect(blankDispatchWait.error).toContain("--dispatch must not be blank");
 
+    // --until message cannot be combined with dispatch-scoped wait or dispatch --wait.
+    await expect(
+      runGroupCli({
+        command: "wait",
+        arguments: [room.roomId, "--dispatch", "D-1", "--until", "message"],
+        stdin: undefined,
+        callerThreadId: undefined,
+        request: async () => {
+          throw new Error("should not reach host");
+        },
+      }),
+    ).rejects.toThrow(/--until message cannot be combined/u);
+    await expect(
+      runGroupCli({
+        command: "wait",
+        arguments: [room.roomId, "--all", "--until", "message"],
+        stdin: undefined,
+        callerThreadId: undefined,
+        request: async () => {
+          throw new Error("should not reach host");
+        },
+      }),
+    ).rejects.toThrow(/--until message cannot be combined/u);
+    await expect(
+      runGroupCli({
+        command: "dispatch",
+        arguments: [
+          room.roomId,
+          "--to",
+          "@dev",
+          "--message",
+          "test",
+          "--wait",
+          "--until",
+          "message",
+        ],
+        stdin: undefined,
+        callerThreadId: undefined,
+        request: async () => {
+          throw new Error("should not reach host");
+        },
+      }),
+    ).rejects.toThrow(/--until message is not supported with group dispatch --wait/u);
+
+    // Multi-slice group wait preserves the initial afterSeq baseline across slices (does not advance to slice lastSeq).
+    const afterSeqSlices: Array<Record<string, unknown>> = [];
+    const slicedMessageOut = await runGroupCli({
+      command: "wait",
+      arguments: [room.roomId, "--until", "message", "--timeout-ms", "400000", "--format", "json"],
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async (_method, params) => {
+        afterSeqSlices.push(params as Record<string, unknown>);
+        if (afterSeqSlices.length === 1) {
+          return {
+            roomId: room.roomId,
+            matched: false,
+            timedOut: true,
+            reason: "timeout",
+            lastSeq: 12,
+            afterSeq: 10,
+          };
+        }
+        return {
+          roomId: room.roomId,
+          matched: true,
+          timedOut: false,
+          reason: "message",
+          lastSeq: 13,
+          afterSeq: 10,
+        };
+      },
+    });
+    expect(afterSeqSlices).toHaveLength(2);
+    expect(afterSeqSlices[0]?.afterSeq).toBeUndefined();
+    expect(afterSeqSlices[1]?.afterSeq).toBe(10);
+    expect(JSON.parse(slicedMessageOut)).toMatchObject({ matched: true, reason: "message" });
+
+    // Multi-slice group wait --all preserves dispatches completed in earlier slices and only retries pending IDs.
+    const allSlices: Array<Record<string, unknown>> = [];
+    const nowIso = new Date().toISOString();
+    const slicedAllOut = await runGroupCli({
+      command: "wait",
+      arguments: [room.roomId, "--all", "--timeout-ms", "400000", "--format", "json"],
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async (_method, params) => {
+        allSlices.push(params as Record<string, unknown>);
+        if (allSlices.length === 1) {
+          return {
+            roomId: room.roomId,
+            matched: false,
+            timedOut: true,
+            reason: "timeout",
+            lastSeq: 20,
+            completedDispatches: [
+              {
+                dispatchId: "D-1",
+                dispatchSeq: 18,
+                targetMemberId: dev.memberId,
+                targetHandle: "dev",
+                targetDisplayName: "Dev",
+                status: "completed",
+                createdAt: nowIso,
+                completedAt: nowIso,
+              },
+              {
+                dispatchId: "D-2",
+                dispatchSeq: 19,
+                targetMemberId: dev.memberId,
+                targetHandle: "dev",
+                targetDisplayName: "Dev",
+                status: "running",
+                createdAt: nowIso,
+              },
+            ],
+          };
+        }
+        return {
+          roomId: room.roomId,
+          matched: true,
+          timedOut: false,
+          reason: "completed",
+          lastSeq: 21,
+          completedDispatches: [
+            {
+              dispatchId: "D-2",
+              dispatchSeq: 19,
+              targetMemberId: dev.memberId,
+              targetHandle: "dev",
+              targetDisplayName: "Dev",
+              status: "completed",
+              createdAt: nowIso,
+              completedAt: nowIso,
+            },
+          ],
+        };
+      },
+    });
+    expect(allSlices).toHaveLength(2);
+    expect(allSlices[0]).toMatchObject({ all: true });
+    expect(allSlices[1]).toMatchObject({ dispatchIds: ["D-2"] });
+    expect(allSlices[1]).not.toHaveProperty("all");
+    expect(
+      JSON.parse(slicedAllOut).completedDispatches.map(
+        (rec: { dispatchId: string }) => rec.dispatchId,
+      ),
+    ).toEqual(["D-1", "D-2"]);
+
     // Single failed dispatch without latestMessage still renders its error detail in text format.
     const failedTextOut = await runGroupCli({
       command: "wait",

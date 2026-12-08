@@ -67,6 +67,7 @@ export interface GroupLiveStackProps {
   readonly roomId: string;
   readonly room?: GroupRoom | undefined;
   readonly messages?: readonly GroupMessage[] | undefined;
+  readonly focusedMemberId?: string | null | undefined;
   readonly collapseBackgroundWorkers?: boolean | undefined;
   readonly liveObserver?: GroupLiveObserver | undefined;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -113,6 +114,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   roomId,
   room,
   messages,
+  focusedMemberId = null,
   collapseBackgroundWorkers = false,
   liveObserver,
   liveEntries: fallbackEntries,
@@ -149,12 +151,19 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     [liveObserver],
   );
   const observedSnapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const liveEntries =
+  const rawLiveEntries =
     liveObserver !== undefined
       ? observedSnapshot.roomId === roomId
         ? observedSnapshot.entries
         : []
       : (fallbackEntries ?? []);
+  const liveEntries = useMemo(
+    () =>
+      focusedMemberId != null
+        ? rawLiveEntries.filter((entry) => entry.member.memberId === focusedMemberId)
+        : rawLiveEntries,
+    [focusedMemberId, rawLiveEntries],
+  );
 
   const liveStackRef = useRef<HTMLDivElement>(null);
   const [tickerExpanded, setTickerExpanded] = useState(false);

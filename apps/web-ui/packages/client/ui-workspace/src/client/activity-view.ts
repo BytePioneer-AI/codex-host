@@ -12,6 +12,7 @@ import type { SidebarGroupRoomItem } from "./contract/slots.ts";
 import { collectHiddenGroupMemberIds } from "./rows/sidebar-window.ts";
 import {
   deriveThreadForest,
+  sessionActivity,
   type SessionNode,
   type SessionRowState,
   type SessionStatuses,
@@ -116,7 +117,12 @@ function groupRoomActivityState(
     const summary = list.byId[threadId];
     if (status?.pendingInteraction !== undefined) {
       memberPending = true;
-    } else if (status?.running ?? summary?.running ?? false) {
+    } else if (summary !== undefined) {
+      const activity = sessionActivity(summary, list, statuses);
+      if (activity.running || activity.runningSubagentCount > 0) {
+        memberRunning = true;
+      }
+    } else if (status?.running === true) {
       memberRunning = true;
     }
   }
@@ -143,8 +149,11 @@ function groupRoomActivityState(
       const status = statuses.get(summary.id);
       if (status?.pendingInteraction !== undefined) {
         memberPending = true;
-      } else if (status?.running ?? summary.running ?? false) {
-        memberRunning = true;
+      } else {
+        const activity = sessionActivity(summary, list, statuses);
+        if (activity.running || activity.runningSubagentCount > 0) {
+          memberRunning = true;
+        }
       }
     }
   }

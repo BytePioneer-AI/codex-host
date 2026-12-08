@@ -35,6 +35,7 @@ import {
   groupUtf8ByteLength,
   hostThreadIdSchema,
   type GroupCliListEntry,
+  type GroupDispatchRecord,
   type GroupMessage,
   type GroupWaitUntil,
   type GroupsDispatchResult,
@@ -50,6 +51,7 @@ import {
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import { isTerminalDispatchStatus } from "./group-dispatch-queue.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
@@ -436,24 +438,111 @@ async function waitGroupInSlices(
 ): Promise<GroupsWaitResult> {
   const deadline = Date.now() + totalTimeoutMs;
   let nextBody = body;
+  let cursorAfterSeq = typeof body.afterSeq === "number" ? body.afterSeq : undefined;
+  const settledDispatches = new Map<string, GroupDispatchRecord>();
+  const trackedOrder: string[] = [];
+
+  const recordOrder = (id: string) => {
+    if (!trackedOrder.includes(id)) trackedOrder.push(id);
+  };
+
+  const mergeBatchResult = (result: GroupsWaitResult): GroupsWaitResult => {
+    if (settledDispatches.size === 0) return result;
+    const mergedById = new Map<string, GroupDispatchRecord>(settledDispatches);
+    for (const rec of result.completedDispatches ?? []) {
+      recordOrder(rec.dispatchId);
+      mergedById.set(rec.dispatchId, rec);
+    }
+    const merged: GroupDispatchRecord[] = [];
+    for (const id of trackedOrder) {
+      const rec = mergedById.get(id);
+      if (rec) merged.push(rec);
+    }
+    if (result.timedOut || result.reason === "blocked" || result.reason === "room_deleted") {
+      return {
+        ...result,
+        completedDispatches: merged,
+      };
+    }
+    const anyCompleted = merged.some((rec) => rec.status === "completed");
+    const latestReply = [...merged].reverse().find((rec) => rec.reply !== undefined)?.reply;
+    if (anyCompleted) {
+      return {
+        ...result,
+        matched: true,
+        reason: "completed",
+        ...(latestReply ? { latestMessage: latestReply } : {}),
+        completedDispatches: merged,
+      };
+    }
+    return {
+      ...result,
+      ...(latestReply ? { latestMessage: latestReply } : {}),
+      completedDispatches: merged,
+    };
+  };
+
   while (true) {
     const remaining = Math.max(1, deadline - Date.now());
     const sliceTimeoutMs = Math.min(remaining, GROUP_WAIT_SLICE_MAX_MS);
     const result = groupsWaitResultSchema.parse(
-      await request(GROUP_CLI_WAIT, { ...nextBody, timeoutMs: sliceTimeoutMs }),
+      await request(GROUP_CLI_WAIT, {
+        ...nextBody,
+        ...(cursorAfterSeq !== undefined ? { afterSeq: cursorAfterSeq } : {}),
+        timeoutMs: sliceTimeoutMs,
+      }),
     );
-    if (!result.timedOut || Date.now() >= deadline) return result;
+    if (cursorAfterSeq === undefined && result.afterSeq !== undefined) {
+      cursorAfterSeq = result.afterSeq;
+    }
+    if (!result.timedOut) return mergeBatchResult(result);
     if (
-      nextBody.all === true &&
+      (nextBody.all === true || Array.isArray(nextBody.dispatchIds)) &&
       result.completedDispatches !== undefined &&
       result.completedDispatches.length > 0
     ) {
+      const pendingIds: string[] = [];
+      for (const rec of result.completedDispatches) {
+        recordOrder(rec.dispatchId);
+        if (isTerminalDispatchStatus(rec.status)) {
+          settledDispatches.set(rec.dispatchId, rec);
+        } else {
+          pendingIds.push(rec.dispatchId);
+        }
+      }
+      if (pendingIds.length === 0) {
+        const merged: GroupDispatchRecord[] = [];
+        for (const id of trackedOrder) {
+          const rec = settledDispatches.get(id);
+          if (rec) merged.push(rec);
+        }
+        const anyCompleted = merged.some((rec) => rec.status === "completed");
+        const latestReply = [...merged].reverse().find((rec) => rec.reply !== undefined)?.reply;
+        const reason = anyCompleted
+          ? "completed"
+          : merged.some((rec) => rec.status === "failed")
+            ? "failed"
+            : merged.some((rec) => rec.status === "removed")
+              ? "member_removed"
+              : merged.some((rec) => rec.status === "rebound")
+                ? "member_rebound"
+                : "room_stopped";
+        return {
+          ...result,
+          matched: anyCompleted,
+          timedOut: false,
+          reason,
+          ...(latestReply ? { latestMessage: latestReply } : {}),
+          completedDispatches: merged,
+        };
+      }
       const { all: _ignored, ...rest } = nextBody;
       nextBody = {
         ...rest,
-        dispatchIds: result.completedDispatches.map((rec) => rec.dispatchId),
+        dispatchIds: pendingIds,
       };
     }
+    if (Date.now() >= deadline) return mergeBatchResult(result);
   }
 }
 
@@ -624,6 +713,11 @@ export async function runGroupCli(input: {
     if (!shouldWait && (waitUntil !== undefined || timeoutMs !== undefined)) {
       throw invalid("--until and --timeout-ms require --wait");
     }
+    if (shouldWait && waitUntil?.includes("message")) {
+      throw invalid(
+        "--until message is not supported with group dispatch --wait (use idle or blocked)",
+      );
+    }
     const dispatched = groupsDispatchResultSchema.parse(
       await input.request(GROUP_CLI_DISPATCH, {
         roomId: roomId.data,
@@ -712,6 +806,11 @@ export async function runGroupCli(input: {
       throw invalid("Cannot combine --dispatch with --member");
     }
     const until = parseUntilOptions(repeated.get("--until"));
+    if ((dispatchId !== undefined || waitAll) && until?.includes("message")) {
+      throw invalid(
+        "--until message cannot be combined with --dispatch or --all (use idle or blocked)",
+      );
+    }
     const rawAfterSeq = options.get("--after-seq");
     let afterSeq: number | undefined;
     if (rawAfterSeq !== undefined) {

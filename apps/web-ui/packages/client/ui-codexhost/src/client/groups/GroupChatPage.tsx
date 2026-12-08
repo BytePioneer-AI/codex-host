@@ -1046,6 +1046,7 @@ export function GroupChatPage({
                 room={room}
                 messages={displayedMessages}
                 allMessages={messages}
+                focusedMemberId={focusedMember?.memberId ?? null}
                 collapseInternalDelegations={isWorkbench && focusedMember === undefined}
                 hasMore={hasMore}
                 loadingOlder={loadingOlder}

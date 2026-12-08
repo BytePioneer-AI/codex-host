@@ -77,6 +77,7 @@ export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
   readonly allMessages?: readonly GroupMessage[] | undefined;
+  readonly focusedMemberId?: string | null | undefined;
   readonly collapseInternalDelegations?: boolean | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
@@ -196,6 +197,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   room,
   messages,
   allMessages,
+  focusedMemberId = null,
   collapseInternalDelegations = false,
   hasMore,
   loadingOlder,
@@ -1651,6 +1653,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               roomId={room.roomId}
               room={room}
               messages={fullMessages}
+              focusedMemberId={focusedMemberId}
               collapseBackgroundWorkers={collapseInternalDelegations}
               liveObserver={liveObserver}
               liveEntries={liveEntries}

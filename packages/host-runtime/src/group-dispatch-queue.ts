@@ -21,7 +21,7 @@ export interface QueuedMemberDispatch {
   readonly relayGeneration: number;
 }
 
-const MAX_RECORDS_PER_ROOM = 100;
+const MAX_TERMINAL_RECORDS_PER_ROOM = 100;
 const TERMINAL_DISPATCH_STATUSES = new Set<GroupDispatchStatus>([
   "completed",
   "failed",
@@ -37,6 +37,13 @@ export function isTerminalDispatchStatus(status: GroupDispatchStatus): boolean {
 const memberQueueKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
 const dispatchWaiterKey = (roomId: string, dispatchId: string) => `${roomId}:d:${dispatchId}`;
 const roomAllWaiterKey = (roomId: string) => `${roomId}:all`;
+const requesterDispatchWaiterKey = (
+  roomId: string,
+  requesterMemberId: string,
+  dispatchId: string,
+) => `${roomId}:r:${requesterMemberId}:d:${dispatchId}`;
+const requesterRoomAllWaiterKey = (roomId: string, requesterMemberId: string) =>
+  `${roomId}:r:${requesterMemberId}:all`;
 
 /**
  * In-memory coordinator for per-member FIFO background dispatch queues, dispatch lifecycle
@@ -46,11 +53,13 @@ export class GroupDispatchTracker {
   readonly #records = new Map<string, Map<string, GroupDispatchRecord>>();
   readonly #queues = new Map<string, QueuedMemberDispatch[]>();
   readonly #activeWaiters = new Map<string, number>();
+  readonly #requesterWaiters = new Map<string, number>();
 
   clear(): void {
     this.#records.clear();
     this.#queues.clear();
     this.#activeWaiters.clear();
+    this.#requesterWaiters.clear();
   }
 
   record(roomId: string, entry: GroupDispatchRecord): GroupDispatchRecord {
@@ -246,14 +255,28 @@ export class GroupDispatchTracker {
     }
   }
 
-  registerWaiter(roomId: string, dispatchId?: string): () => void {
+  registerWaiter(roomId: string, dispatchId?: string, requesterMemberId?: string): () => void {
     const key =
       dispatchId !== undefined ? dispatchWaiterKey(roomId, dispatchId) : roomAllWaiterKey(roomId);
     this.#activeWaiters.set(key, (this.#activeWaiters.get(key) ?? 0) + 1);
+    const requesterKey =
+      requesterMemberId !== undefined
+        ? dispatchId !== undefined
+          ? requesterDispatchWaiterKey(roomId, requesterMemberId, dispatchId)
+          : requesterRoomAllWaiterKey(roomId, requesterMemberId)
+        : undefined;
+    if (requesterKey !== undefined) {
+      this.#requesterWaiters.set(requesterKey, (this.#requesterWaiters.get(requesterKey) ?? 0) + 1);
+    }
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      if (requesterKey !== undefined) {
+        const currentReq = this.#requesterWaiters.get(requesterKey) ?? 0;
+        if (currentReq <= 1) this.#requesterWaiters.delete(requesterKey);
+        else this.#requesterWaiters.set(requesterKey, currentReq - 1);
+      }
       const current = this.#activeWaiters.get(key) ?? 0;
       if (current <= 1) {
         this.#activeWaiters.delete(key);
@@ -272,9 +295,22 @@ export class GroupDispatchTracker {
     );
   }
 
+  hasActiveRequesterWaiter(roomId: string, dispatchId: string, requesterMemberId: string): boolean {
+    return (
+      (this.#requesterWaiters.get(
+        requesterDispatchWaiterKey(roomId, requesterMemberId, dispatchId),
+      ) ?? 0) > 0 ||
+      (this.#requesterWaiters.get(requesterRoomAllWaiterKey(roomId, requesterMemberId)) ?? 0) > 0
+    );
+  }
+
   #prune(roomId: string, map: Map<string, GroupDispatchRecord>): void {
-    if (map.size <= MAX_RECORDS_PER_ROOM) return;
-    let excess = map.size - MAX_RECORDS_PER_ROOM;
+    let terminalCount = 0;
+    for (const record of map.values()) {
+      if (isTerminalDispatchStatus(record.status)) terminalCount += 1;
+    }
+    if (terminalCount <= MAX_TERMINAL_RECORDS_PER_ROOM) return;
+    let excess = terminalCount - MAX_TERMINAL_RECORDS_PER_ROOM;
     for (const [id, record] of map) {
       if (excess <= 0) break;
       if (!isTerminalDispatchStatus(record.status)) continue;

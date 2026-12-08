@@ -538,6 +538,13 @@ export const groupsDispatchParamsSchema = z
         message: "Dispatch content or at least one attachment is required",
       });
     }
+    if (value.waitUntil?.includes("message")) {
+      context.addIssue({
+        code: "custom",
+        path: ["waitUntil"],
+        message: "Dispatch wait supports only idle or blocked (not message)",
+      });
+    }
   });
 export const groupMemberStatusSnapshotSchema = z.object({
   memberId: groupMemberIdSchema,
@@ -647,6 +654,17 @@ export const groupsWaitParamsSchema = z
         message: "Cannot combine dispatchId and dispatchIds",
       });
     }
+    if (
+      (value.dispatchId !== undefined || value.dispatchIds !== undefined || value.all === true) &&
+      value.until?.includes("message")
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["until"],
+        message:
+          "Cannot combine until=message with dispatchId, dispatchIds, or all; use idle or blocked",
+      });
+    }
   });
 export const groupsWaitResultSchema = z.object({
   roomId: groupRoomIdSchema,
@@ -665,6 +683,7 @@ export const groupsWaitResultSchema = z.object({
     "room_stopped",
   ]),
   lastSeq: nonnegativeInteger,
+  afterSeq: nonnegativeInteger.optional(),
   dispatchId: nonblankString.max(64).optional(),
   member: groupMemberStatusSnapshotSchema.optional(),
   latestMessage: groupMessageSchema.optional(),

@@ -28,6 +28,7 @@ export interface FloatingSummaryIslandLabels {
 }
 
 export interface FloatingSummaryIslandProps {
+  readonly open?: boolean | undefined;
   readonly sections: readonly SummaryIslandSection[];
   readonly labels: FloatingSummaryIslandLabels;
   readonly layout?: Pick<SummaryIslandLayout, "width" | "right" | "compact"> | undefined;
@@ -112,10 +113,12 @@ function MemorySection({
   section,
   labels,
   onOpenMemory,
+  interactive,
 }: {
   readonly section: SummaryIslandMemorySectionData;
   readonly labels: FloatingSummaryIslandLabels;
   readonly onOpenMemory?: (() => void) | undefined;
+  readonly interactive: boolean;
 }): ReactNode {
   const displaySummary = section.hasContent ? section.summary : labels.memoryEmpty;
   return (
@@ -129,6 +132,7 @@ function MemorySection({
           type="button"
           className={clsx(css.itemBtn, section.hasContent && css.itemBtnMultiline)}
           disabled={onOpenMemory === undefined}
+          tabIndex={interactive ? undefined : -1}
           data-summary-island-action="memory"
           onClick={onOpenMemory}
         >
@@ -154,10 +158,12 @@ function SubsessionsSection({
   section,
   labels,
   onOpenSubsession,
+  interactive,
 }: {
   readonly section: SummaryIslandSubsessionsSectionData;
   readonly labels: FloatingSummaryIslandLabels;
   readonly onOpenSubsession?: ((threadId: SessionId) => void) | undefined;
+  readonly interactive: boolean;
 }): ReactNode {
   return (
     <section className={css.section} data-summary-island-section="subsessions">
@@ -174,6 +180,7 @@ function SubsessionsSection({
               type="button"
               className={css.itemBtn}
               disabled={onOpenSubsession === undefined}
+              tabIndex={interactive ? undefined : -1}
               data-summary-island-action="subsession"
               data-summary-island-subsession-id={item.threadId}
               onClick={() => onOpenSubsession?.(item.threadId)}
@@ -202,10 +209,12 @@ function ChangesSection({
   section,
   labels,
   onOpenChanges,
+  interactive,
 }: {
   readonly section: SummaryIslandChangesSectionData;
   readonly labels: FloatingSummaryIslandLabels;
   readonly onOpenChanges?: (() => void) | undefined;
+  readonly interactive: boolean;
 }): ReactNode {
   return (
     <section className={css.section} data-summary-island-section="changes">
@@ -217,6 +226,7 @@ function ChangesSection({
           type="button"
           className={css.itemBtn}
           disabled={onOpenChanges === undefined}
+          tabIndex={interactive ? undefined : -1}
           data-summary-island-action="changes"
           onClick={onOpenChanges}
         >
@@ -238,6 +248,7 @@ function ChangesSection({
 }
 
 export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
+  open = true,
   sections,
   labels,
   layout,
@@ -261,6 +272,8 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
       className={clsx(css.island, layout?.compact && css.islandCompact)}
       style={style}
       aria-label={labels.regionLabel}
+      aria-hidden={!open || undefined}
+      data-open={open ? "true" : "false"}
       data-floating-summary-island={surface}
     >
       <div className={css.sectionList}>
@@ -273,6 +286,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   section={section}
                   labels={labels}
                   onOpenMemory={onOpenMemory}
+                  interactive={open}
                 />
               );
             case "subsessions":
@@ -282,6 +296,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   section={section}
                   labels={labels}
                   onOpenSubsession={onOpenSubsession}
+                  interactive={open}
                 />
               );
             case "changes":
@@ -291,6 +306,7 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
                   section={section}
                   labels={labels}
                   onOpenChanges={onOpenChanges}
+                  interactive={open}
                 />
               );
           }

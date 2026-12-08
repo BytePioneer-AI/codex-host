@@ -345,8 +345,9 @@ export function SessionFloatingSummaryIsland({
   return (
     <>
       <span ref={probeRef} hidden />
-      {eligible && islandOpen && sections.length > 0 && (
+      {eligible && sections.length > 0 && (
         <FloatingSummaryIsland
+          open={islandOpen}
           sections={sections}
           labels={labels}
           layout={paneLayout}

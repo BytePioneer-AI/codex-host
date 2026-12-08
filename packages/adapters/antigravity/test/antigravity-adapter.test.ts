@@ -3724,6 +3724,65 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it("steps past a closed whitespace planner reply instead of merging later replies", async () => {
+    const { session, outputs, transport, db } = await setup();
+    try {
+      db.prepare("DELETE FROM steps WHERE idx = 1").run();
+      const handler = required(transport.handler);
+      // A whitespace-only planner response before a tool. The live path still opens an
+      // agentMessage Item for it, and the tool boundary completes that Item.
+      nativeToolCall(db, 2, " ", "tool-1", "run_command", { command: "ls" }, "prompt");
+      handler.onEvent({ type: "agent.text", text: " " });
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "tool-1",
+        name: "run_command",
+        kind: "execute",
+        args: { command: "ls" },
+        status: "pending",
+      });
+      handler.onEvent({
+        type: "tool.update",
+        toolCallId: "tool-1",
+        status: "completed",
+        rawOutput: "ok",
+      });
+      // Neither reply is separated by a tool, steer, or reasoning boundary, so only the
+      // boundary cursors can keep FIRST and SECOND apart.
+      answerStep(db, 4, "FIRST", "prompt");
+      handler.onEvent({ type: "agent.text", text: "FIRST" });
+      answerStep(db, 6, "SECOND", "prompt");
+      handler.onEvent({ type: "agent.text", text: "SECOND" });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+
+      const replies = events(outputs)
+        .filter(
+          (event) => event.type === "item.completed" && event.snapshot.item.type === "agentMessage",
+        )
+        .map((event) => (event.type === "item.completed" ? event.snapshot.item.text : ""));
+      expect(replies).toEqual([" ", "FIRST", "SECOND"]);
+      expectOneTerminalPerItem(outputs);
+
+      const live = await session.readSnapshot();
+      assert(live.ok);
+      const liveReplies = live.value.turns.flatMap(({ items }) =>
+        items.flatMap(({ item }) =>
+          item.type === "agentMessage"
+            ? [{ text: item.text, ...(item.phase ? { phase: item.phase } : {}) }]
+            : [],
+        ),
+      );
+      expect(liveReplies).toEqual([
+        { text: " " },
+        { text: "FIRST", phase: "final_answer" },
+        { text: "SECOND", phase: "final_answer" },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
   it("does not promote a transition sentence before a native tool call", async () => {
     const { home, adapter, session, outputs, transport, db } = await setup();
     try {

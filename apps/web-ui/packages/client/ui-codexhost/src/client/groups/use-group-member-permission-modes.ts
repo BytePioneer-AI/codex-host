@@ -5,15 +5,20 @@ import { groupsApi } from "./api.ts";
 type PermissionModes = readonly HarnessPermissionMode[] | null;
 type ModesByHarness = ReadonlyMap<string, PermissionModes>;
 
-export function useGroupMemberPermissionModes(cwd: string, harnessIds: readonly string[]) {
+export function useGroupMemberPermissionModes(
+  cwd: string,
+  harnessIds: readonly string[],
+  hostId?: string,
+) {
   const rosterKey = JSON.stringify([...new Set(harnessIds)].sort());
   const workspace = useMemo(
     () => ({
       cwd,
+      hostId,
       requests: new Map<string, Promise<PermissionModes>>(),
       failed: new Set<string>(),
     }),
-    [cwd],
+    [cwd, hostId],
   );
   const [snapshot, setSnapshot] = useState<{
     workspace: typeof workspace;
@@ -28,7 +33,7 @@ export function useGroupMemberPermissionModes(cwd: string, harnessIds: readonly 
       let request = workspace.requests.get(id);
       if (!request) {
         request = groupsApi
-          .inspectPermissions(id, workspace.cwd, workspace.failed.has(id))
+          .inspectPermissions(id, workspace.cwd, workspace.failed.has(id), workspace.hostId)
           .catch(() => undefined)
           .then((modes) => {
             if (modes !== undefined) {

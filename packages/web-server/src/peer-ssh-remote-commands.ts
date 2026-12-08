@@ -10,6 +10,7 @@ export const SSH_MISSING_MARKER = "__CODEXHOST_SSH_MISSING__";
 export const SSH_NPM_MISSING_MARKER = "__CODEXHOST_SSH_NPM_MISSING__";
 export const SSH_NODE_UNSUPPORTED_MARKER = "__CODEXHOST_SSH_NODE_UNSUPPORTED__=";
 export const SSH_INSTALL_VERSION_MARKER = "__CODEXHOST_SSH_INSTALLED_VERSION__=";
+export const SSH_UPGRADE_RESTARTED_MARKER = "__CODEXHOST_SSH_UPGRADE_RESTARTED__";
 
 export function posixShellQuote(value: string): string {
   return `'${value.replace(/'/gu, `'\\''`)}'`;
@@ -358,4 +359,67 @@ export function buildRemoteInstallCommand(version?: string): string {
   ].join("\n");
 
   return wrapPosixSh(script, [pkgSpec]);
+}
+
+/**
+ * Upgrade `@codexhost/cli` globally on an SSH-managed remote host and restart its
+ * background Web + Host services via the newly installed binary (`codexhost web --background`).
+ */
+export function buildRemoteUpgradeCommand(version?: string, remoteDataDir?: string): string {
+  const pkgSpec =
+    version && version !== "latest" ? `@codexhost/cli@${version}` : "@codexhost/cli@latest";
+  const script = [
+    REMOTE_NODE_HELPERS,
+    "if ! _ch_select_node 1; then",
+    '  if [ "$_ch_has_compat_node" != "1" ] && [ -n "$_ch_max_seen_ver" ]; then',
+    `    printf "${SSH_NODE_UNSUPPORTED_MARKER}%s\\n" "$_ch_max_seen_ver"`,
+    "    exit 1",
+    "  fi",
+    `  printf "${SSH_NPM_MISSING_MARKER}\\n"`,
+    "  exit 127",
+    "fi",
+    '_ch_ndir=$(dirname "$_ch_node")',
+    'PATH="$_ch_ndir:$PATH" "$_ch_npm" install -g --include=optional "$1" || exit $?',
+    '_ch_bin=""',
+    '_ch_prefix=$(PATH="$_ch_ndir:$PATH" "$_ch_npm" prefix -g 2>/dev/null || true)',
+    'if [ -n "$_ch_prefix" ] && [ -x "$_ch_prefix/bin/codexhost" ]; then',
+    '  _ch_bin="$_ch_prefix/bin/codexhost"',
+    'elif [ -x "$_ch_ndir/codexhost" ]; then',
+    '  _ch_bin="$_ch_ndir/codexhost"',
+    "else",
+    "  _ch_bin=$(command -v codexhost 2>/dev/null || true)",
+    "fi",
+    'if [ -z "$_ch_bin" ]; then',
+    "  exit 1",
+    "fi",
+    '_ch_data="${2:-}"',
+    'if [ -n "$_ch_data" ]; then',
+    '  case "$_ch_data" in',
+    "    /*) ;;",
+    '    *) mkdir -p -- "$_ch_data" && _ch_data=$(CDPATH= cd -- "$_ch_data" && pwd) || exit $? ;;',
+    "  esac",
+    "fi",
+    'if _ch_is_node_script "$_ch_bin"; then',
+    '  _ch_ver_out=$("$_ch_node" "$_ch_bin" --version) || exit $?',
+    '  if [ -n "$_ch_data" ]; then',
+    '    "$_ch_node" "$_ch_bin" web --background --data "$_ch_data" || exit $?',
+    "  else",
+    '    "$_ch_node" "$_ch_bin" web --background || exit $?',
+    "  fi",
+    "else",
+    '  _ch_ver_out=$("$_ch_bin" --version) || exit $?',
+    '  if [ -n "$_ch_data" ]; then',
+    '    "$_ch_bin" web --background --data "$_ch_data" || exit $?',
+    "  else",
+    '    "$_ch_bin" web --background || exit $?',
+    "  fi",
+    "fi",
+    '_ch_ver_line=$(printf "%s\\n" "$_ch_ver_out" | head -n 1)',
+    `printf "${SSH_INSTALL_VERSION_MARKER}%s\\n" "$_ch_ver_line"`,
+    `printf "${SSH_UPGRADE_RESTARTED_MARKER}\\n"`,
+  ].join("\n");
+
+  return remoteDataDir
+    ? wrapPosixSh(script, [pkgSpec, remoteDataDir])
+    : wrapPosixSh(script, [pkgSpec]);
 }

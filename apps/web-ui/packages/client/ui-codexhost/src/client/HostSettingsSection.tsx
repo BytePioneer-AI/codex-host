@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./HostSettingsSection.module.css";
+import { sharedCliInstallationCache, type CliInstallationCache } from "./cli-installation-cache.ts";
 import { subscribeHostExtensionEvents } from "./host-extensions-events";
 
 export interface WebReleaseAnnouncementControl {
@@ -21,6 +22,7 @@ export interface WebSettingsPages {
       locale: string;
       colorScheme: "light" | "dark";
       subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+      installationCache?: CliInstallationCache;
     },
   ): () => void;
   focusConnectionsAgent?(agentKey: string): void;
@@ -140,6 +142,8 @@ function getBridgeSheet(): CSSStyleSheet {
   return sharedBridgeSheet;
 }
 
+export const LOAD_PAGES_TIMEOUT_MS = 15_000;
+
 let loading: Promise<WebSettingsPages> | undefined;
 
 function registeredPages(): WebSettingsPages | undefined {
@@ -147,16 +151,46 @@ function registeredPages(): WebSettingsPages | undefined {
 }
 
 function loadPages(): Promise<WebSettingsPages> {
+  const existing = registeredPages();
+  if (existing) return Promise.resolve(existing);
   loading ??= new Promise<WebSettingsPages>((resolve, reject) => {
-    const script = document.createElement("script");
+    const script = document.createElement("script") as HTMLScriptElement & {
+      fetchPriority?: "high" | "low" | "auto";
+    };
     script.src = "codexhost-settings.js";
+    // Dynamically inserted scripts default to Low priority and can be starved by background High-priority RPCs.
+    script.fetchPriority = "high";
+    script.setAttribute?.("fetchpriority", "high");
+    let settled = false;
+    const finish = (action: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+      action();
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        script.remove();
+        reject(new Error("codexhost-settings.js timed out while loading"));
+      });
+    }, LOAD_PAGES_TIMEOUT_MS);
     script.onload = () => {
-      const pages = registeredPages();
-      if (pages) resolve(pages);
-      else reject(new Error("codexhost-settings.js did not register its pages"));
+      finish(() => {
+        const pages = registeredPages();
+        if (pages) resolve(pages);
+        else {
+          script.remove();
+          reject(new Error("codexhost-settings.js did not register its pages"));
+        }
+      });
     };
     script.onerror = () => {
-      reject(new Error("codexhost-settings.js could not be loaded"));
+      finish(() => {
+        script.remove();
+        reject(new Error("codexhost-settings.js could not be loaded"));
+      });
     };
     document.head.append(script);
   }).catch((error: unknown) => {
@@ -174,6 +208,55 @@ export function preloadHostSettings(): void {
   void loadPages().catch(() => undefined);
 }
 
+export function scheduleHostSettingsMount(options: {
+  readonly load: () => Promise<WebSettingsPages>;
+  readonly getHost: () => HTMLElement | null;
+  readonly mount: (pages: WebSettingsPages, container: HTMLElement) => (() => void) | undefined;
+  readonly onMounted: () => void;
+  readonly onError: (message: string) => void;
+  readonly scheduleFrame?: (callback: () => void) => number;
+  readonly cancelFrame?: (id: number) => void;
+}): () => void {
+  let disposed = false;
+  let frame = 0;
+  let unmount: (() => void) | undefined;
+  const scheduleFrame = options.scheduleFrame ?? ((callback) => requestAnimationFrame(callback));
+  const cancelFrame = options.cancelFrame ?? ((id) => cancelAnimationFrame(id));
+  const reportError = (cause: unknown): void => {
+    if (disposed) return;
+    options.onError(cause instanceof Error ? cause.message : String(cause));
+  };
+
+  options
+    .load()
+    .then((pages) => {
+      if (disposed || !options.getHost()) return;
+      // Let the browser paint the active sidebar tab highlight before running synchronous page mount.
+      frame = scheduleFrame(() => {
+        frame = 0;
+        const container = options.getHost();
+        if (disposed || !container) return;
+        try {
+          unmount = options.mount(pages, container);
+          options.onMounted();
+        } catch (cause: unknown) {
+          reportError(cause);
+        }
+      });
+    })
+    .catch(reportError);
+
+  return () => {
+    disposed = true;
+    if (frame !== 0) cancelFrame(frame);
+    try {
+      unmount?.();
+    } catch {
+      // Cleanup failures must not block unmounting or tab switches.
+    }
+  };
+}
+
 export function HostSettingsSection({
   t,
   pageId,
@@ -187,50 +270,43 @@ export function HostSettingsSection({
   const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
   const activeScheme = useSyncExternalStore(colorScheme.subscribe, colorScheme.get);
   useEffect(() => {
-    let disposed = false;
-    let frame = 0;
-    let unmount: (() => void) | undefined;
     setError("");
-    loadPages()
-      .then((pages) => {
-        if (disposed || !host.current) return;
-        // Let the browser paint the active sidebar tab highlight before running synchronous page mount.
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          if (disposed || !host.current) return;
-          unmount = pages.mount(pageId, host.current, {
-            locale: activeLocale,
-            colorScheme: activeScheme,
-            subscribeInspectionChanged: (listener) =>
-              subscribeHostExtensionEvents({
-                document,
-                onHarnessInspectionChanged: listener,
-                onReconnect: () => listener(),
-              }),
-          });
-          if (host.current.shadowRoot) {
-            const extraSheets: CSSStyleSheet[] = [getBridgeSheet()];
-            if (shadowCss) {
-              const extraSheet = new CSSStyleSheet();
-              extraSheet.replaceSync(shadowCss);
-              extraSheets.push(extraSheet);
-            }
-            host.current.shadowRoot.adoptedStyleSheets = [
-              ...host.current.shadowRoot.adoptedStyleSheets,
-              ...extraSheets,
-            ];
-          }
-          setWaitingForPages(false);
+    setWaitingForPages(registeredPages() === undefined);
+    return scheduleHostSettingsMount({
+      load: loadPages,
+      getHost: () => host.current,
+      mount: (pages, container) => {
+        const unmount = pages.mount(pageId, container, {
+          locale: activeLocale,
+          colorScheme: activeScheme,
+          installationCache: sharedCliInstallationCache,
+          subscribeInspectionChanged: (listener) =>
+            subscribeHostExtensionEvents({
+              document,
+              onHarnessInspectionChanged: listener,
+              onReconnect: () => listener(),
+            }),
         });
-      })
-      .catch((cause: unknown) => {
-        if (!disposed) setError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => {
-      disposed = true;
-      if (frame !== 0) cancelAnimationFrame(frame);
-      unmount?.();
-    };
+        if (container.shadowRoot) {
+          const extraSheets: CSSStyleSheet[] = [getBridgeSheet()];
+          if (shadowCss) {
+            const extraSheet = new CSSStyleSheet();
+            extraSheet.replaceSync(shadowCss);
+            extraSheets.push(extraSheet);
+          }
+          container.shadowRoot.adoptedStyleSheets = [
+            ...container.shadowRoot.adoptedStyleSheets,
+            ...extraSheets,
+          ];
+        }
+        return unmount;
+      },
+      onMounted: () => setWaitingForPages(false),
+      onError: (message) => {
+        setWaitingForPages(false);
+        setError(message);
+      },
+    });
   }, [pageId, activeLocale, activeScheme, shadowCss]);
   return (
     <>

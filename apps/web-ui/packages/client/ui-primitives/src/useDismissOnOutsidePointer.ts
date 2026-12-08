@@ -13,6 +13,13 @@ import type { RefObject } from "react";
  * @param portal - surface portaled outside the root (a `document.body` dialog)
  * that also counts as inside; omit when the root contains the whole popover.
  */
+function eventTargetsNode(event: Event, node: Node | null | undefined): boolean {
+  if (node == null) return false;
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  if (path.includes(node)) return true;
+  return event.target instanceof Node && node.contains(event.target);
+}
+
 export function useDismissOnOutsidePointer(
   root: RefObject<HTMLElement | null>,
   open: boolean,
@@ -22,11 +29,7 @@ export function useDismissOnOutsidePointer(
   useEffect(() => {
     if (!open) return;
     const closeOutside = (event: PointerEvent): void => {
-      if (
-        event.target instanceof Node &&
-        root.current?.contains(event.target) !== true &&
-        portal?.current?.contains(event.target) !== true
-      ) {
+      if (!eventTargetsNode(event, root.current) && !eventTargetsNode(event, portal?.current)) {
         setOpen(false);
       }
     };

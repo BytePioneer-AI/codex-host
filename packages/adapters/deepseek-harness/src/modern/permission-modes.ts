@@ -26,6 +26,7 @@ const SERVICE_UNAVAILABLE = "gateway/service-unavailable";
 const CUSTOM_PERMISSION_MODE_ID = "custom";
 /** DSH reserves `auto` for a preset that a live integration may add after a catalog read. */
 const AUTO_PERMISSION_MODE_ID = "auto";
+const DANGER_FULL_ACCESS_PERMISSION_MODE_ID = "danger-full-access";
 const MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 const MAX_CATALOG_DEPTH = 64;
 const MAX_CATALOG_NODES = 200_000;
@@ -248,6 +249,7 @@ function presetOptions(value: unknown, area: string): HarnessPermissionMode[] {
     return {
       id: id.data,
       label,
+      ...(id.data === DANGER_FULL_ACCESS_PERMISSION_MODE_ID ? { dangerous: true } : {}),
       ...(presentation
         ? { localizations: { en: { label: presentation.en }, "zh-CN": { label: presentation.zh } } }
         : {}),

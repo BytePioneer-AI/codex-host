@@ -19,7 +19,8 @@ import {
   type RemotePeerSyncLinkMode,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { ApiError, accessTokenApi, remotePeersApi } from "./api.ts";
+import { ApiError } from "./api.ts";
+import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import {
   BidirectionalIcon,
   CheckMarkIcon,
@@ -148,6 +149,7 @@ export interface SelfShareOriginsState {
 }
 
 export function useShareableSelfOrigins(): SelfShareOriginsState {
+  const { accessToken } = useConnectDevicesAdapter();
   const [state, setState] = useState<SelfShareOriginsState>({
     status: "loading",
     origins: [],
@@ -155,7 +157,7 @@ export function useShareableSelfOrigins(): SelfShareOriginsState {
 
   useEffect(() => {
     let cancelled = false;
-    void accessTokenApi.get().then(
+    void accessToken.get().then(
       (data) => {
         if (cancelled) return;
         setState({
@@ -171,7 +173,7 @@ export function useShareableSelfOrigins(): SelfShareOriginsState {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [accessToken]);
 
   return state;
 }
@@ -529,6 +531,7 @@ export function SyncMeshModal({
   onOpenShareTab: () => void;
   t: Translate;
 }): ReactNode {
+  const { remotePeers: peersApi } = useConnectDevicesAdapter();
   const [peerOverrides, setPeerOverrides] = useState<
     ReadonlyMap<string, { peer: RemotePeerSummaryWithSsh; replaced: RemotePeerSummaryWithSsh }>
   >(() => new Map());
@@ -898,7 +901,7 @@ export function SyncMeshModal({
       return next;
     });
     try {
-      const result = await remotePeersApi.enableRelay({ peerId: peer.peerId });
+      const result = await peersApi.enableRelay({ peerId: peer.peerId });
       if (!result.ok) {
         setRelayErrors((current) =>
           new Map(current).set(peer.peerId, {
@@ -960,18 +963,14 @@ export function SyncMeshModal({
         mode: link.mode,
         ...(link.mode === "address" && link.origin !== undefined ? { origin: link.origin } : {}),
       }));
-      const result = await submitSyncLinksInBatches(
-        links,
-        (batch) => remotePeersApi.syncLinks(batch),
-        {
-          onBatchComplete: (accumulated, completedBatch) => {
-            progress.report = accumulated;
-            for (const link of completedBatch) {
-              completedKeys.add(topologyEdgeKey(link.targetPeerId, link.introducedHost));
-            }
-          },
+      const result = await submitSyncLinksInBatches(links, (batch) => peersApi.syncLinks(batch), {
+        onBatchComplete: (accumulated, completedBatch) => {
+          progress.report = accumulated;
+          for (const link of completedBatch) {
+            completedKeys.add(topologyEdgeKey(link.targetPeerId, link.introducedHost));
+          }
         },
-      );
+      });
       setReport(result);
       setDetailsExpanded(summarizePairingReport(result).tone === "error");
       setSelectedLinkKeys(new Set());

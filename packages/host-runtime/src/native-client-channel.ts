@@ -61,6 +61,10 @@ export interface NativeClientChannelDependencies {
   desktopConnected?(): boolean;
   readThreadHandoff?(threadId: string): Promise<ThreadHandoffMetadata | null>;
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
+  recoverZeroTurnHandoffArchive?(
+    threadId: string,
+    error: { code: number; message: string },
+  ): Promise<boolean>;
   runThreadOperation?<T>(
     threadId: string,
     operation: () => Promise<T>,
@@ -856,6 +860,20 @@ export class NativeClientChannel {
         : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
+    if (
+      method === "thread/archive" &&
+      threadId &&
+      "error" in reply &&
+      this.#host.recoverZeroTurnHandoffArchive
+    ) {
+      const recovered = await this.#host.recoverZeroTurnHandoffArchive(threadId, reply.error);
+      if (generation !== this.#generationToken) return stale();
+      if (recovered) {
+        this.#forgetThread(threadId);
+        this.#host.events.changed(threadId, "thread/deleted");
+        return { result: { deleted: true } };
+      }
+    }
     if (approveForMe && "result" in reply) {
       const applied = resultObject(reply);
       if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied)) {
@@ -1382,6 +1400,10 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.delete(pending.requestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
     return true;
+  }
+
+  observeStartedThread(result: JsonObject): void {
+    this.observeResponse("thread/start", {}, { result });
   }
 
   observeThreadUnsubscribed(threadId: string): void {

@@ -1,6 +1,7 @@
 # Application icons
 
-`codexhost.png` is a 1024px render of the coastal wave badge application icon in
+`codexhost.png` is a 1024px render of the Satin Platinum application icon
+(rounded silver-white squircle with the deep-blue/emerald otter) in
 `packages/renderer-extension/src/assets/codexhost-app-icon.svg`, with rounded
 transparent outer corners.
 

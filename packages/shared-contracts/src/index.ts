@@ -120,6 +120,7 @@ export type {
 } from "./harness-plugins.js";
 export * from "./harness-launch-settings.js";
 export * from "./harness-installation.js";
+export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
   codexAccountUsageParamsSchema,
@@ -222,6 +223,7 @@ export {
   harnessModelRefIdSchema,
   harnessModelRefSchema,
   harnessModelServiceTierSchema,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   harnessModelRefKey,
   harnessModelRefFromKey,
@@ -615,6 +617,29 @@ export {
   remotePeerSshInstallResultSchema,
   remotePeerSshAuthPromptSchema,
   remotePeerSshRespondAuthParamsSchema,
+  remotePeerUpgradePhaseSchema,
+  remotePeerUpgradePathSchema,
+  remotePeerUpgradeNpmProgressSchema,
+  remotePeerUpgradeStateSchema,
+  remotePeerSelfUpdateRequestSchema,
+  remotePeerSelfUpdateResponseSchema,
+  remotePeerSelfUpdateStatusResponseSchema,
+  remotePeerUpgradeParamsSchema,
+  remotePeerUpgradeResultSchema,
+  parseStrictSemver,
+  compareParsedSemver,
+  formatRemotePeerVersion,
+  isRemotePeerVersionOutdated,
+  isRemotePeerUpgradeActivePhase,
+  type ParsedStrictSemver,
+  type RemotePeerUpgradePhase,
+  type RemotePeerUpgradePath,
+  type RemotePeerUpgradeState,
+  type RemotePeerSelfUpdateRequest,
+  type RemotePeerSelfUpdateResponse,
+  type RemotePeerSelfUpdateStatusResponse,
+  type RemotePeerUpgradeParams,
+  type RemotePeerUpgradeResult,
   type RemotePeerCapabilities,
   type RemotePeerColor,
   type RemotePeerTransportKind,

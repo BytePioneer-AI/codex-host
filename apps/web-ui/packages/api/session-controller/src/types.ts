@@ -158,6 +158,8 @@ export interface ModelCatalogModel {
 export interface ModelProviderGroup {
   readonly id: string;
   readonly name: string;
+  readonly defaultModelId?: string;
+  readonly defaultModelLabel?: string;
   readonly models: readonly ModelCatalogModel[];
 }
 

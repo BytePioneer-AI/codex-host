@@ -2058,7 +2058,10 @@ export class ChSessions {
     this.workspaces.setReferenceArchives([...ids].sort());
   }
 
-  private async setArchived(sessionId: string, archived: boolean): Promise<void> {
+  private async setArchived(
+    sessionId: string,
+    archived: boolean,
+  ): Promise<"archived" | "deleted" | "superseded"> {
     const id = this.id(sessionId);
     const operation = Symbol();
     this.archiveOperations.set(id, operation);
@@ -2074,9 +2077,14 @@ export class ChSessions {
         this.threads.setHarness(id, harnessId);
       }
       const owner = await this.readOwnership(id);
-      if (this.archiveOperations.get(id) !== operation) return;
+      if (this.archiveOperations.get(id) !== operation) {
+        return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
+      }
+      let reply: unknown;
       try {
-        await this.host.request(archived ? "thread/archive" : "thread/unarchive", { threadId: id });
+        reply = await this.host.request(archived ? "thread/archive" : "thread/unarchive", {
+          threadId: id,
+        });
       } catch (error) {
         if (
           !archived ||
@@ -2102,12 +2110,26 @@ export class ChSessions {
         )
           throw error;
         this.updateArchive(id, true);
-        return;
+        return "archived";
+      }
+      if (
+        archived &&
+        typeof reply === "object" &&
+        reply !== null &&
+        "deleted" in reply &&
+        (reply as { deleted?: unknown }).deleted === true
+      ) {
+        this.forgetDeleted(id);
+        return "deleted";
       }
       // A failed read cannot reject an acknowledged mutation. Newer operations
       // and realtime notifications, however, supersede this completion.
       await this.refreshing?.catch(() => undefined);
-      if (this.archiveOperations.get(id) === operation) this.updateArchive(id, archived);
+      if (this.archiveOperations.get(id) === operation) {
+        this.updateArchive(id, archived);
+        return "archived";
+      }
+      return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
     } finally {
       if (this.archiveOperations.get(id) === operation) this.archiveOperations.delete(id);
     }
@@ -3026,8 +3048,11 @@ export class ChSessions {
         this.archiveOperations.delete(id);
         try {
           if (scope === "single") {
-            await this.setArchived(id, archived);
-            if (this.workspaces.localArchivedSessionIds().includes(id) !== archived)
+            const outcome = await this.setArchived(id, archived);
+            if (
+              outcome !== "deleted" &&
+              this.workspaces.localArchivedSessionIds().includes(id) !== archived
+            )
               throw new RpcError(
                 "session/archive-unconfirmed",
                 "The requested archive state was not confirmed.",
@@ -3037,7 +3062,9 @@ export class ChSessions {
               id,
               archived,
               new Set(this.workspaces.localArchivedSessionIds()),
-              (member) => this.setArchived(member, archived),
+              async (member) => {
+                await this.setArchived(member, archived);
+              },
             );
           }
         } finally {

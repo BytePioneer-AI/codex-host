@@ -4,6 +4,33 @@ import path from "node:path";
 import { build } from "esbuild";
 import { harnessPluginManifestSchema } from "@codexhost/shared-contracts";
 
+// Qoder SDK 1.0.58 starts background CLI processes without windowsHide.
+const hideQoderSdkConsole = {
+  name: "hide-qoder-sdk-console",
+  setup(buildContext) {
+    buildContext.onResolve({ filter: /^(node:)?child_process$/ }, ({ importer }) => {
+      if (
+        !/\/node_modules\/@(?:qoder-ai\/qoder|qodercn-ai\/qodercn)-agent-sdk\//u.test(
+          importer.replaceAll("\\", "/"),
+        )
+      )
+        return;
+      return { path: "child_process", namespace: "qoder-sdk" };
+    });
+    buildContext.onLoad({ filter: /^child_process$/, namespace: "qoder-sdk" }, () => ({
+      contents: `
+        export * from "node:child_process";
+        import { spawn as spawnProcess } from "node:child_process";
+        export function spawn(command, args, options) {
+          return Array.isArray(args)
+            ? spawnProcess(command, args, { ...options, windowsHide: true })
+            : spawnProcess(command, { ...args, windowsHide: true });
+        }
+      `,
+    }));
+  },
+};
+
 async function resource(root, relative) {
   const resolved = await realpath(path.join(root, relative));
   const fromRoot = path.relative(root, resolved);
@@ -40,6 +67,7 @@ export async function buildHarnessPlugin({ pluginRoot, outputRoot, allowedRuntim
     sourcemap: false,
     metafile: true,
     treeShaking: true,
+    plugins: [hideQoderSdkConsole],
     charset: "utf8",
     // Preserve license notices in adapted plugin code as well as third-party dependencies.
     legalComments: "inline",

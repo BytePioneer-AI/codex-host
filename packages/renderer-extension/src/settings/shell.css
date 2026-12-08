@@ -475,375 +475,6 @@
   line-height: 18px;
 }
 
-.settings-session-import-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-}
-
-.settings-session-import-header .settings-section-label {
-  min-width: 0;
-}
-
-.settings-session-import-harness {
-  display: flex;
-  /* The label lines up with the options whether or not the scroll indicator is shown. */
-  align-items: flex-start;
-  min-width: 0;
-  gap: 12px;
-  margin: -12px 0 10px;
-  color: var(--settings-muted);
-  font-size: 13px;
-}
-
-.settings-session-import-harness > span {
-  flex: none;
-  line-height: 32px;
-}
-
-.settings-session-import-harness__scroller {
-  min-width: 0;
-  flex: 1;
-}
-
-.settings-session-import-harness__options {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  /* Replaced by the hairline below: a native overlay scrollbar covers the options. */
-  scrollbar-width: none;
-}
-
-.settings-session-import-harness__options::-webkit-scrollbar {
-  display: none;
-}
-
-/*
- * Always occupies 6px so the page does not shift; drawn only while the options overflow. The box
- * is taller than the 2px line it draws so the line can be grabbed with a mouse.
- */
-.settings-session-import-harness__indicator {
-  position: relative;
-  height: 12px;
-  margin-bottom: -6px;
-  cursor: grab;
-  touch-action: none;
-  visibility: hidden;
-}
-
-.settings-session-import-harness__indicator[data-overflowing="true"] {
-  visibility: visible;
-}
-
-.settings-session-import-harness__indicator[data-dragging="true"] {
-  cursor: grabbing;
-}
-
-.settings-session-import-harness__indicator::before,
-.settings-session-import-harness__indicator > span {
-  position: absolute;
-  top: 4px;
-  height: 2px;
-  border-radius: 1px;
-}
-
-.settings-session-import-harness__indicator::before {
-  right: 0;
-  left: 0;
-  background: var(--settings-divider);
-  content: "";
-}
-
-.settings-session-import-harness__indicator > span {
-  /* Quieter than text: a hint that there is more, not a control competing with the options. */
-  background: light-dark(rgb(13 13 13 / 24%), rgb(255 255 255 / 26%));
-}
-
-/* The thumb takes the press across the whole grab area, not only on its 2px line. */
-.settings-session-import-harness__indicator > span::before {
-  position: absolute;
-  inset: -4px 0 -6px;
-  content: "";
-}
-
-.settings-session-import-harness__indicator:hover > span,
-.settings-session-import-harness__indicator[data-dragging="true"] > span {
-  background: light-dark(rgb(13 13 13 / 42%), rgb(255 255 255 / 46%));
-}
-
-.settings-session-import-harness__option {
-  min-height: 32px;
-  flex: none;
-  padding: 6px 10px;
-  color: var(--settings-muted);
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-  background: rgb(255 255 255 / 4%);
-  border: 1px solid var(--settings-border);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.settings-session-import-harness__option[aria-pressed="true"] {
-  color: var(--settings-text);
-  background: var(--settings-active);
-  border-color: rgb(51 156 255 / 50%);
-}
-
-.settings-session-import-harness__option:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-
-.settings-session-import-harness__option:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
-}
-
-.settings-session-import-harness + .settings-page-description {
-  margin-top: 0;
-  margin-bottom: 4px;
-}
-
-.settings-session-import-availability-note {
-  margin-top: 0;
-}
-
-.settings-session-import-host {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 12px;
-  margin: -12px 0 12px;
-  color: var(--settings-muted);
-  font-size: 13px;
-}
-
-.settings-session-import-host > span,
-.settings-session-import-host + .settings-session-import-harness > span {
-  flex: none;
-  min-width: 60px;
-}
-
-.settings-session-import-host > .settings-connection-host-tabs {
-  flex: 1;
-}
-
-.settings-session-import-host .settings-connection-host-tab {
-  height: 34px;
-  padding: 0 12px;
-  font-size: 13px;
-}
-
-.settings-session-import-host .settings-connection-host-tab:disabled {
-  opacity: 0.38;
-  cursor: not-allowed;
-}
-
-.settings-session-import-host + .settings-session-import-harness {
-  margin-top: 0;
-}
-
-.settings-session-import-search,
-.settings-session-import-pagination {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin: 16px 0;
-}
-
-.settings-session-import-search input {
-  flex: 1;
-  min-width: 160px;
-}
-
-.settings-session-import-search input {
-  min-height: 36px;
-  padding: 6px 10px;
-  color: var(--settings-text);
-  background: var(--settings-bg);
-  border: 1px solid var(--settings-border);
-  border-radius: 6px;
-}
-
-.settings-session-import-pagination select {
-  min-height: 30px;
-  height: 30px;
-  padding: 4px 28px 4px 10px;
-  font-size: 12px;
-  line-height: 18px;
-  background-position: right 8px center;
-  border-radius: 7px;
-}
-
-.settings-session-import-search input:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
-}
-
-.settings-session-import-pagination {
-  color: var(--settings-muted);
-  font-size: 12px;
-}
-
-.settings-session-import-pagination label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings-session-import-pagination > span {
-  flex: 1;
-  min-width: 130px;
-}
-
-.settings-session-import-pagination__navigation {
-  display: flex;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.settings-session-import-content,
-.settings-session-import-list {
-  display: grid;
-  gap: 10px;
-}
-
-.settings-session-import-status {
-  display: flex;
-  align-items: center;
-  min-height: 64px;
-  gap: 12px;
-  padding: 16px;
-  color: var(--settings-muted);
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
-}
-
-.settings-session-import-status.is-error {
-  color: #ef4444;
-}
-
-.settings-session-import-recovery {
-  display: grid;
-  justify-items: start;
-  gap: 14px;
-  padding: 16px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
-}
-
-.settings-session-import-recovery:focus-visible {
-  outline: 2px solid var(--settings-focus);
-  outline-offset: 2px;
-}
-
-.settings-session-import-recovery__copy {
-  display: grid;
-  gap: 4px;
-}
-
-.settings-session-import-recovery__copy strong {
-  color: var(--settings-text);
-  font-size: 14px;
-}
-
-.settings-session-import-recovery__copy p {
-  margin: 0;
-  color: var(--settings-muted);
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.settings-session-import-recovery__path {
-  display: flex;
-  align-items: stretch;
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--settings-border);
-  border-radius: 6px;
-}
-
-.settings-session-import-recovery__path code {
-  min-width: 0;
-  flex: 1;
-  padding: 8px 10px;
-  overflow-x: auto;
-  color: var(--settings-text);
-  font-size: 12px;
-  line-height: 20px;
-  white-space: nowrap;
-}
-
-.settings-session-import-recovery__path .settings-command-button {
-  min-height: 0;
-  flex: none;
-  border-width: 0 0 0 1px;
-  border-radius: 0;
-}
-
-.settings-session-import-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 20px;
-  min-width: 0;
-  padding: 16px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
-}
-
-.settings-session-import-row__copy {
-  display: grid;
-  min-width: 0;
-  gap: 4px;
-}
-
-.settings-session-import-row__copy strong {
-  overflow: hidden;
-  color: var(--settings-text);
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-session-import-row__copy span,
-.settings-session-import-row__cwd {
-  overflow: hidden;
-  color: var(--settings-muted);
-  font-size: 12px;
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-session-import-row__cwd {
-  display: block;
-  min-width: 0;
-  background: transparent;
-}
-
-.settings-session-import-row__action {
-  display: flex;
-  align-items: flex-end;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.settings-session-import-running {
-  color: var(--settings-muted);
-  font-size: 12px;
-}
-
 .settings-connection-page-header {
   display: flex;
   align-items: flex-start;
@@ -1418,6 +1049,74 @@
   flex-wrap: wrap;
   gap: 8px 16px;
   color: var(--settings-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-codex-meta {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 13px;
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-divider);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.settings-codex-meta__row {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.settings-codex-meta dt {
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.settings-codex-meta dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--settings-text);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-codex-meta dd code {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-variant-ligatures: none;
+  word-break: break-all;
+}
+
+@container settings-connections (max-width: 520px) {
+  .settings-connection-table-header,
+  .settings-connection-row {
+    grid-template-columns: minmax(96px, 1fr) auto auto;
+    gap: 6px;
+  }
+
+  .settings-connection-row__action {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .settings-connection-view-error {
+    padding: 2px 5px;
+  }
+}
+
+@container settings-connections (max-width: 440px) {
+  .settings-codex-meta__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .settings-harness-version p {
@@ -2614,14 +2313,6 @@
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .settings-session-import-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .settings-session-import-row__action {
-    align-items: flex-start;
   }
 
   .settings-sidebar {

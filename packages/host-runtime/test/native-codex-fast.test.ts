@@ -91,6 +91,85 @@ it("advertises Fast and Ultrafast only from the official service tiers", async (
   expect(models.slice(1).every((model) => model.fastModel === undefined)).toBe(true);
 });
 
+it.each([
+  {
+    name: "prefers config/read model present in model/list over model/list isDefault",
+    configReply: { result: { config: { model: "o3" }, origins: {} } },
+    expectedDefault: { id: "o3" },
+    expectedModelIds: ["gpt-5.4", "o3"],
+  },
+  {
+    name: "surfaces custom config/read model absent from model/list as defaultModel",
+    configReply: { result: { config: { model: "custom-proxy-model" }, origins: {} } },
+    expectedDefault: { id: "custom-proxy-model" },
+    expectedModelIds: ["custom-proxy-model", "gpt-5.4", "o3"],
+  },
+  {
+    name: "falls back to model/list isDefault when config/read model is null",
+    configReply: { result: { config: { model: null }, origins: {} } },
+    expectedDefault: { id: "gpt-5.4" },
+    expectedModelIds: ["gpt-5.4", "o3"],
+  },
+  {
+    name: "falls back to model/list isDefault when config/read returns an RPC error",
+    configReply: { error: { code: -32601, message: "Method not found" } },
+    expectedDefault: { id: "gpt-5.4" },
+    expectedModelIds: ["gpt-5.4", "o3"],
+  },
+])("$name", async ({ configReply, expectedDefault, expectedModelIds }) => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  await fixture.ready;
+  let configReadParams: JsonObject | undefined;
+  let buffer = "";
+  fixture.official.stdin.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let end: number;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      const request = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      if (request.method === "model/list") {
+        fixture.official.stdout.write(
+          `${JSON.stringify({
+            id: request.id,
+            result: {
+              data: [
+                { model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true },
+                { model: "o3", displayName: "o3", isDefault: false },
+              ],
+            },
+          })}\n`,
+        );
+      } else if (request.method === "config/read") {
+        configReadParams = request.params as JsonObject;
+        fixture.official.stdout.write(`${JSON.stringify({ id: request.id, ...configReply })}\n`);
+      } else {
+        fixture.official.stdout.write(
+          `${JSON.stringify({ id: request.id, result: { data: [] } })}\n`,
+        );
+      }
+    }
+  });
+  const reply = await fixture.host.handleClientRequest("codexhost/harness/inspect", {
+    harnessId: "codex",
+    cwd: "/workspace/demo",
+  });
+  expect(configReadParams).toEqual({ includeLayers: false, cwd: "/workspace/demo" });
+  expect(reply).toMatchObject({
+    result: {
+      status: "ready",
+      catalog: {
+        defaultModel: expectedDefault,
+      },
+    },
+  });
+  if (!("result" in reply)) throw new Error("Missing inspection");
+  const ids = (
+    reply.result as { catalog: { models: Array<{ ref: { id: string } }> } }
+  ).catalog.models.map((m) => m.ref.id);
+  expect(ids).toEqual(expectedModelIds);
+});
+
 it("changes the native speed tier only after matching confirmation, preserving Thinking", async () => {
   const fixture = createFixture();
   cleanup.push(() => stopFixture(fixture));

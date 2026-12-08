@@ -4,8 +4,15 @@ import {
   type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 import type { RendererAgentAvailability } from "../agent-selection-state.js";
+import {
+  checkingCodexSnapshot,
+  codexSnapshotFromStatus,
+  inspectCodexConnection,
+} from "../codex-connection-status.js";
 import type { RendererModelClient } from "../renderer-model-client.js";
+import type { CliInstallationCache } from "../settings/cli-installation-cache.js";
 import type {
+  RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
   RendererConnectionSnapshot,
 } from "../settings/pages.js";
@@ -14,9 +21,14 @@ import type {
 export function createConsoleConnectionDiagnostics(
   client: RendererModelClient,
   subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void,
+  getInstallationCache?: () => CliInstallationCache | undefined,
 ): RendererConnectionDiagnostics {
   let plugins: readonly HarnessPluginDescriptor[] = [];
   let directoryError: string | undefined;
+  let codex: RendererConnectionCodexSnapshot | undefined = client.inspectCodexStatus
+    ? checkingCodexSnapshot(null)
+    : undefined;
+  let codexPending: Promise<void> | null = null;
   const availability = new Map<string, RendererAgentAvailability>();
   const errors = new Map<string, CodexhostError | null>();
   const webUi = new Map<string, boolean>();
@@ -25,6 +37,24 @@ export function createConsoleConnectionDiagnostics(
     null;
   const publish = (): void => {
     for (const listener of [...listeners]) listener();
+  };
+  const inspectCodex = (refresh: boolean): Promise<void> => {
+    if (!client.inspectCodexStatus) return Promise.resolve();
+    if (codexPending && !refresh) return codexPending;
+    if (refresh || !codex) {
+      codex = checkingCodexSnapshot(codex);
+      publish();
+    }
+    const promise = inspectCodexConnection(client, refresh)
+      .then((snapshot) => {
+        if (snapshot) codex = snapshot;
+      })
+      .finally(() => {
+        if (codexPending === promise) codexPending = null;
+        publish();
+      });
+    codexPending = promise;
+    return promise;
   };
   const inspectOne = async (
     id: HarnessPluginDescriptor["id"],
@@ -91,6 +121,7 @@ export function createConsoleConnectionDiagnostics(
     }
     const promise = Promise.resolve()
       .then(async () => {
+        const codexTask = inspectCodex(refresh);
         try {
           if (!client.listHarnessPlugins)
             throw new Error("This Host does not support Harness plugin discovery");
@@ -100,11 +131,15 @@ export function createConsoleConnectionDiagnostics(
           directoryError = undefined;
         } catch (error) {
           directoryError = error instanceof Error ? error.message : String(error);
+          await codexTask;
           return;
         }
         for (const { id } of plugins) availability.set(id, "checking");
         publish();
-        await Promise.all(plugins.map(({ id }) => inspectOne(id, refresh, credentialAccess)));
+        await Promise.all([
+          codexTask,
+          ...plugins.map(({ id }) => inspectOne(id, refresh, credentialAccess)),
+        ]);
       })
       .finally(() => {
         pending = null;
@@ -116,7 +151,11 @@ export function createConsoleConnectionDiagnostics(
   };
   let started = false;
   const installation = client.installation?.bind(client);
+  const codexInstallation = client.codexInstallation?.bind(client);
   return {
+    get installationCache() {
+      return getInstallationCache?.();
+    },
     ...(installation
       ? {
           installation: async (
@@ -135,6 +174,33 @@ export function createConsoleConnectionDiagnostics(
           },
         }
       : {}),
+    ...(codexInstallation
+      ? {
+          codexInstallation: async (
+            hostId: string,
+            action: "check" | "install" | "update",
+            confirmedVersion?: string,
+          ) => {
+            if (hostId !== "local")
+              throw new Error("Web console installation only supports the local Host");
+            const state = await codexInstallation({
+              action,
+              ...(confirmedVersion === undefined ? {} : { confirmedVersion }),
+            });
+            codex = codexSnapshotFromStatus(state.status);
+            publish();
+            return state;
+          },
+        }
+      : {}),
+    ...(client.inspectCodexStatus
+      ? {
+          refreshCodex: async (hostId: string) => {
+            if (hostId !== "local") return;
+            await inspectCodex(true);
+          },
+        }
+      : {}),
     snapshot(): RendererConnectionSnapshot {
       if (!started) {
         started = true;
@@ -147,6 +213,7 @@ export function createConsoleConnectionDiagnostics(
             hostId: "local",
             active: true,
             ...(directoryError ? { directoryError } : {}),
+            ...(codex ? { codex } : {}),
             agents: plugins.map((plugin) => ({
               agent: plugin.id,
               plugin,

@@ -19,6 +19,8 @@ import { servePeerAttachments } from "./peer-attachments-http.ts";
 import { matchesImageETag } from "./peer-image-http.ts";
 import { peerPairingEnabled, servePeerPairing } from "./peer-pairing-http.ts";
 import { collectPeerShareOrigins, resolvePeerSelfOrigin } from "./peer-pairing.ts";
+import { createPeerUpdateController } from "./peer-update-http.ts";
+import { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { servePeerDelegation } from "./peer-delegation-http.ts";
 import { startPeerDelegationBridge } from "./peer-delegation-bridge.ts";
 import { attachPeerWatchNudge } from "./peer-watch-nudge.ts";
@@ -70,7 +72,9 @@ import { tailscaleServeState, tailscaleState } from "./tailscale-serve.ts";
 import {
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  REMOTE_PEERS_CHANGED_EVENT,
   REMOTE_PEER_FILE_PROXY_PATH,
+  updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { isLocalConnection, RequestTrust } from "./request-trust.ts";
@@ -575,6 +579,22 @@ async function resolvePeerEpoch(): Promise<string | undefined> {
 const peerAttachments = new RemotePeerAttachments();
 const localPeerNodeId = loadOrCreatePeerNodeId(data);
 const allowLoopbackPeers = process.env.CODEXHOST_ALLOW_LOOPBACK_PEERS === "1";
+const peerUpdateController = createPeerUpdateController({
+  chHost,
+  currentVersion: SERVER_VERSION,
+});
+const peerLatestRelease = new PeerLatestReleaseCache({
+  checkLocalUpdate: async () => {
+    const realtime = chHost.realtime;
+    if (!realtime) return null;
+    const raw = await realtime.request("codexhost/update/check", {}, 10_000);
+    if (raw === null || raw === undefined) return null;
+    return updateCheckResultSchema.parse(raw);
+  },
+  onUpdated: () => {
+    events.emit(REMOTE_PEERS_CHANGED_EVENT);
+  },
+});
 const peerManager = new PeerHostManager(
   new PeerHostStore(data),
   async () => [
@@ -585,6 +605,8 @@ const peerManager = new PeerHostManager(
   {
     allowLoopback: allowLoopbackPeers,
     localNodeId: localPeerNodeId,
+    localVersion: SERVER_VERSION,
+    latestRelease: peerLatestRelease,
     launcherPath: launcher,
     projector: (threadId) => peerAttachments.projector(threadId),
     onPeerRealtime: (hostId, realtime) => {
@@ -665,7 +687,9 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-const roles = new WebRoles(chHost, events);
+const roles = new WebRoles(chHost, events, {
+  peer: (hostId) => peerManager.groupPeer(hostId),
+});
 roles.register(rpc);
 new WebGit(
   {
@@ -936,6 +960,10 @@ const server = createWebServer((request, response) => {
         await servePeerPairing(request, response, peerManager, peerRoute, requestAuth.credential);
         return;
       }
+      if (peerRoute === "update") {
+        await peerUpdateController.serve(request, response);
+        return;
+      }
       const sendPeerJson = async (status: number, value: unknown): Promise<void> => {
         const contentType = "application/json; charset=utf-8";
         const compressed = await compressResponse(
@@ -1033,6 +1061,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
+            selfUpdate: Boolean(chHost.realtime),
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),
             getShareOrigins: async () =>

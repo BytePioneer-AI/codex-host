@@ -239,6 +239,10 @@ export class ClientChannelHost {
     this.#native?.observeMessage(value);
   }
 
+  observeNativeThreadStarted(result: JsonObject): void {
+    this.#native?.observeStartedThread(result);
+  }
+
   observeNativeThreadUnsubscribed(threadId: string): void {
     this.#native?.observeThreadUnsubscribed(threadId);
   }

@@ -24,6 +24,7 @@ import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../roles/loca
 import { en as importEn, zh as importZh, type ImportLocaleKey } from "../locales.ts";
 import { ConnectDevicesSection } from "../ConnectDevicesSection.tsx";
 import { createDesktopConnectDevicesHostAdapter } from "../connect-devices-host-adapter.ts";
+import { ImportPage } from "../ImportPage.tsx";
 import { WebExtensionsSection, type ContentLocalePreference } from "../WebExtensionsSection.tsx";
 import {
   DESKTOP_CONTENT_LOCALE_STORAGE_KEY,
@@ -36,6 +37,7 @@ import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } 
 import type {
   DesktopExtensionsSurfaceAdapter,
   DesktopMobileWebSurfaceAdapter,
+  DesktopSessionImportSurfaceAdapter,
   DesktopSettingsSurfaceAdapterMap,
   DesktopSettingsSurfaceHandle,
   DesktopSettingsSurfaceKind,
@@ -451,6 +453,29 @@ function DesktopMobileWebSettingsApp({
   );
 }
 
+function DesktopSessionImportSettingsApp({
+  adapter,
+}: {
+  readonly adapter: DesktopSessionImportSurfaceAdapter;
+}): ReactNode {
+  const locale = useAdapterLocale(adapter);
+  const t = useMemo(
+    () =>
+      createTranslator<ImportLocaleKey>(
+        importEn,
+        importZh,
+        locale,
+      ) as TranslateNS<"codexhostImport">,
+    [locale],
+  );
+
+  return (
+    <div className={css.settingsSurface} data-desktop-settings-surface="session-import">
+      <ImportPage adapter={adapter.sessionImport} t={t} />
+    </div>
+  );
+}
+
 let cachedSheet: CSSStyleSheet | undefined;
 function installShadowStyles(shadowRoot: ShadowRoot, transparentHost = false): void {
   const cssText = typeof __DESKTOP_SURFACES_CSS__ === "string" ? __DESKTOP_SURFACES_CSS__ : "";
@@ -653,7 +678,7 @@ const runtime: DesktopSurfacesRuntime = {
     shadowRoot: ShadowRoot,
     adapter: DesktopSettingsSurfaceAdapterMap[K],
   ): DesktopSettingsSurfaceHandle {
-    if (kind !== "extensions" && kind !== "mobile-web") {
+    if (kind !== "extensions" && kind !== "mobile-web" && kind !== "session-import") {
       throw new Error(`Unsupported desktop settings surface: ${String(kind)}`);
     }
     const doc = shadowRoot.ownerDocument;
@@ -673,8 +698,12 @@ const runtime: DesktopSurfacesRuntime = {
       <PortalContainerProvider container={portalNode}>
         {kind === "extensions" ? (
           <DesktopExtensionsSettingsApp adapter={adapter as DesktopExtensionsSurfaceAdapter} />
-        ) : (
+        ) : kind === "mobile-web" ? (
           <DesktopMobileWebSettingsApp adapter={adapter as DesktopMobileWebSurfaceAdapter} />
+        ) : (
+          <DesktopSessionImportSettingsApp
+            adapter={adapter as DesktopSessionImportSurfaceAdapter}
+          />
         )}
       </PortalContainerProvider>,
     );

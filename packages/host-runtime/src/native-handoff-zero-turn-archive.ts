@@ -1,7 +1,5 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 
-const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -38,6 +36,21 @@ function isZeroTurnUnmaterializedThreadObject(threadId: string, thread: unknown)
   return true;
 }
 
+async function confirmZeroTurnMetadata(
+  threadId: string,
+  requestOfficial: (method: string, params: JsonObject) => Promise<JsonObject>,
+): Promise<boolean> {
+  let metadataRead: JsonObject;
+  try {
+    metadataRead = await requestOfficial("thread/read", { threadId, includeTurns: false });
+  } catch {
+    return false;
+  }
+  if (isRecord(metadataRead.error)) return false;
+  const thread = isRecord(metadataRead.result) ? metadataRead.result.thread : undefined;
+  return isZeroTurnUnmaterializedThreadObject(threadId, thread);
+}
+
 async function isConfirmedZeroTurnUnmaterializedThread(
   threadId: string,
   requestOfficial: (method: string, params: JsonObject) => Promise<JsonObject>,
@@ -56,7 +69,7 @@ async function isConfirmedZeroTurnUnmaterializedThread(
 
   if (isRecord(turnsReply.error)) {
     if (isNotMaterializedError(threadId, turnsReply.error)) {
-      return true;
+      return confirmZeroTurnMetadata(threadId, requestOfficial);
     }
     if (turnsReply.error.code !== -32601) {
       return false;
@@ -69,21 +82,7 @@ async function isConfirmedZeroTurnUnmaterializedThread(
     }
     if (isRecord(readWithTurns.error)) {
       if (isNotMaterializedError(threadId, readWithTurns.error)) {
-        return true;
-      }
-      if (
-        readWithTurns.error.code === -32601 &&
-        readWithTurns.error.message === LIST_TURNS_UNSUPPORTED_ERROR
-      ) {
-        let metadataRead: JsonObject;
-        try {
-          metadataRead = await requestOfficial("thread/read", { threadId, includeTurns: false });
-        } catch {
-          return false;
-        }
-        if (isRecord(metadataRead.error)) return false;
-        const thread = isRecord(metadataRead.result) ? metadataRead.result.thread : undefined;
-        return isZeroTurnUnmaterializedThreadObject(threadId, thread);
+        return confirmZeroTurnMetadata(threadId, requestOfficial);
       }
       return false;
     }
@@ -105,15 +104,7 @@ async function isConfirmedZeroTurnUnmaterializedThread(
     return false;
   }
 
-  let metadataRead: JsonObject;
-  try {
-    metadataRead = await requestOfficial("thread/read", { threadId, includeTurns: false });
-  } catch {
-    return false;
-  }
-  if (isRecord(metadataRead.error)) return false;
-  const thread = isRecord(metadataRead.result) ? metadataRead.result.thread : undefined;
-  return isZeroTurnUnmaterializedThreadObject(threadId, thread);
+  return confirmZeroTurnMetadata(threadId, requestOfficial);
 }
 
 export interface RecoverZeroTurnOfficialHandoffArchiveInput {

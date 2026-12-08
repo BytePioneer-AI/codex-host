@@ -5475,11 +5475,10 @@ export class AppServerHost {
         forgetDeletedThread: (id) => this.#forgetDeletedThread(id),
         notifyDeleted: async (id) => {
           if (origin !== "desktop") return;
-          if (sawOfficialDeleted) {
-            this.clientEvents.changed(id, "thread/deleted");
-          } else {
+          if (!sawOfficialDeleted) {
             await this.#writer.json({ method: "thread/deleted", params: { threadId: id } });
           }
+          this.clientEvents.changed(id, "thread/deleted");
         },
       });
     } finally {

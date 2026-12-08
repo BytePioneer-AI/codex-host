@@ -261,6 +261,14 @@ describe("0-turn unmaterialized official Codex handoff archive recovery", () => 
     attachFakeOfficialArchiveServer(fixture.official, state);
     await fixture.ready;
 
+    const clientEvents: Array<{ threadId: string; method: string }> = [];
+    const unsubscribeEvents = fixture.host.clientEvents.subscribe((event) => {
+      if (event.type === "changed") {
+        clientEvents.push({ threadId: event.threadId, method: event.method });
+      }
+    });
+    cleanups.push(async () => unsubscribeEvents());
+
     writeRequest(fixture.desktopInput, {
       id: 1,
       method: THREAD_HANDOFF_METHOD,
@@ -287,6 +295,9 @@ describe("0-turn unmaterialized official Codex handoff archive recovery", () => 
       (m) =>
         m.method === "thread/deleted" &&
         (m.params as JsonObject | undefined)?.threadId === threadId,
+    );
+    expect(clientEvents.some((e) => e.threadId === threadId && e.method === "thread/deleted")).toBe(
+      true,
     );
     expect(
       state.calls.some((c) => c.method === "thread/delete" && c.params.threadId === threadId),
@@ -477,7 +488,7 @@ describe("0-turn unmaterialized official Codex handoff archive recovery", () => 
     });
     state.turnsListUnsupported = false;
 
-    // 5. Handoff thread with an active turn in progress.
+    // 5. Handoff thread with an active turn in progress (both empty turns and not-materialized error).
     const activeTurnId = "handoff-active-turn";
     state.threads.set(activeTurnId, {
       id: activeTurnId,
@@ -492,6 +503,30 @@ describe("0-turn unmaterialized official Codex handoff archive recovery", () => 
       await fixture.host.handleClientRequest("thread/archive", { threadId: activeTurnId }),
     ).toEqual({
       error: { code: -32600, message: `no rollout found for thread id ${activeTurnId}` },
+    });
+    state.unmaterializedTurnsErrorIds.add(activeTurnId);
+    expect(
+      await fixture.host.handleClientRequest("thread/archive", { threadId: activeTurnId }),
+    ).toEqual({
+      error: { code: -32600, message: `no rollout found for thread id ${activeTurnId}` },
+    });
+
+    // 6. Handoff thread whose rollout path is already under archived_sessions/ even if not in thread/list page.
+    const archivedPathId = "handoff-archived-path-only";
+    state.threads.set(archivedPathId, {
+      id: archivedPathId,
+      cwd: "/workspace",
+      modelProvider: "openai",
+      status: { type: "notLoaded" },
+      path: `/codex/archived_sessions/rollout-${archivedPathId}.jsonl`,
+    });
+    state.archiveNoRolloutIds.add(archivedPathId);
+    state.unmaterializedTurnsErrorIds.add(archivedPathId);
+    await seedHandoffMetadata(fixture, archivedPathId);
+    expect(
+      await fixture.host.handleClientRequest("thread/archive", { threadId: archivedPathId }),
+    ).toEqual({
+      error: { code: -32600, message: `no rollout found for thread id ${archivedPathId}` },
     });
 
     // None of the guarded cases should ever invoke delete or unsubscribe.

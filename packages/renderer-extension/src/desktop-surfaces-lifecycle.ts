@@ -124,7 +124,7 @@ interface DesktopSurfacesRuntime {
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
   mountSettingsSurface?(
-    kind: "extensions",
+    kind: "extensions" | "session-import",
     shadowRoot: ShadowRoot,
     adapter: unknown,
   ): DesktopSettingsSurfaceHandle;

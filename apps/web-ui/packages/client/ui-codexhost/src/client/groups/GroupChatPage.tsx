@@ -1259,8 +1259,9 @@ export function GroupChatPage({
             />
           </div>
 
-          {showSummaryIsland && (
+          {showSummaryIslandToggle && (
             <FloatingSummaryIsland
+              open={showSummaryIsland}
               sections={summaryIslandSections}
               labels={summaryIslandLabels}
               layout={islandLayout}

@@ -2,21 +2,23 @@
  * top-right toggle button (never shifts or compresses the centered conversation). */
 
 .island {
-  --csp-bg: var(--dsw-alias-bg-base);
-  --csp-ring: color-mix(in srgb, var(--dsw-static-neutral-1000) 8%, transparent);
-  --csp-shadow: 0 4px 20px rgb(0 0 0 / 7%), 0 1px 3px rgb(0 0 0 / 4%);
+  --csp-bg: #ffffff;
+  --csp-ring: rgb(15 23 42 / 6.5%);
+  --csp-shadow:
+    0 1px 2px rgb(15 23 42 / 3.5%), 0 8px 24px -4px rgb(15 23 42 / 7%),
+    0 18px 40px -10px rgb(15 23 42 / 5.5%);
 
   position: absolute;
-  top: 46px;
-  right: var(--csp-right, 14px);
+  top: 50px;
+  right: var(--csp-right, 16px);
   z-index: 20;
   width: var(--csp-width, 292px);
-  max-height: calc(100% - 64px);
+  max-height: calc(100% - 68px);
   display: flex;
   flex-direction: column;
-  padding: 10px 0;
+  padding: 14px 0;
   border: 0;
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--csp-bg);
   box-shadow:
     0 0 0 0.5px var(--csp-ring),
@@ -26,12 +28,39 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  animation: cspIslandIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top right;
+  opacity: 0;
+  transform: translate3d(26px, 0, 0) scale(0.98);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 210ms cubic-bezier(0.4, 0, 1, 1),
+    opacity 170ms ease,
+    visibility 0s linear 210ms;
+  will-change: transform, opacity;
+}
+
+.island[data-open="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+@starting-style {
+  .island[data-open="true"] {
+    opacity: 0;
+    transform: translate3d(26px, 0, 0) scale(0.98);
+  }
 }
 
 .islandCompact {
-  padding: 8px 0;
-  border-radius: 14px;
+  padding: 10px 0;
+  border-radius: 16px;
 }
 
 .island::-webkit-scrollbar {
@@ -40,35 +69,25 @@
 
 :global(body[data-ds-dark-theme]) .island {
   --csp-bg: var(--dsw-alias-bg-layer-1);
-  --csp-ring: rgb(255 255 255 / 0.085);
-  --csp-shadow: 0 6px 22px rgb(0 0 0 / 26%);
-}
-
-@keyframes cspIslandIn {
-  from {
-    opacity: 0;
-    transform: translateY(-3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  --csp-ring: rgb(255 255 255 / 9%);
+  --csp-shadow: 0 2px 6px rgb(0 0 0 / 28%), 0 12px 32px -4px rgb(0 0 0 / 42%);
 }
 
 .sectionList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .section {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
 .sectionHeader {
-  height: 28px;
+  height: 26px;
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -81,7 +100,7 @@
   font-size: 13px;
   line-height: 18px;
   font-weight: 400;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -100,6 +119,7 @@
 .itemList {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   padding: 0 20px;
   min-width: 0;
 }
@@ -108,37 +128,48 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  min-height: 28px;
-  padding: 4px 0;
+  min-height: 32px;
+  padding: 5px 0;
   border: 0;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 86%, transparent);
   font-family: inherit;
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
   isolation: isolate;
+  transition:
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .itemBtnMultiline {
   align-items: flex-start;
-  padding: 4px 0 5px;
+  padding: 5px 0 6px;
 }
 
 .itemBtn::before {
   content: "";
   position: absolute;
-  inset: 0 -8px;
+  inset: 0 -10px;
   z-index: -1;
-  border-radius: 6px;
+  border-radius: 9px;
   background: transparent;
-  transition: background-color 110ms ease;
+  transition: background-color 140ms ease;
+}
+
+.itemBtn:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
 }
 
 .itemBtn:hover:not(:disabled)::before {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.itemBtn:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .itemBtn:disabled {
@@ -161,6 +192,11 @@
   width: 16px;
   height: 16px;
   color: var(--dsw-alias-label-secondary);
+  transition: color 140ms ease;
+}
+
+.itemBtn:hover:not(:disabled) .itemIcon {
+  color: var(--dsw-alias-label-primary);
 }
 
 .itemIconTop {
@@ -173,7 +209,7 @@
   font-size: 13.5px;
   line-height: 20px;
   font-weight: 400;
-  color: var(--dsw-alias-label-primary);
+  color: inherit;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -187,9 +223,9 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   font-size: 13px;
-  line-height: 19px;
+  line-height: 19.5px;
   font-weight: 400;
-  color: var(--dsw-alias-label-primary);
+  color: inherit;
   word-break: break-word;
 }
 
@@ -208,7 +244,7 @@
 }
 
 .overflowRow {
-  padding: 2px 0 2px 24px;
+  padding: 2px 0 2px 26px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 400;
@@ -219,12 +255,12 @@
 /* Compact gutter refinement (e.g. 1440px laptop with left sidebar open):
  * preserves zero overlap against centered chat bubbles while keeping single-line rows legible. */
 .islandCompact .sectionList {
-  gap: 6px;
+  gap: 8px;
 }
 
 .islandCompact .sectionHeader {
   height: 24px;
-  padding: 0 11px;
+  padding: 0 12px;
 }
 
 .islandCompact .sectionTitle {
@@ -238,13 +274,13 @@
 }
 
 .islandCompact .itemList {
-  padding: 0 11px;
+  padding: 0 12px;
 }
 
 .islandCompact .itemBtn {
-  gap: 5px;
-  min-height: 26px;
-  padding: 3px 0;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 0;
 }
 
 .islandCompact .itemIcon {
@@ -294,8 +330,9 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    color 140ms ease;
+    background-color 180ms ease,
+    color 180ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toggleBtn:hover {
@@ -303,8 +340,12 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.toggleBtn:active {
+  transform: scale(0.92);
+}
+
 .toggleBtnActive {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7.5%, transparent);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -317,16 +358,18 @@
   outline-offset: 1px;
 }
 
-:global([data-phone]) .island,
-:global([data-phone]) .toggleBtn {
-  display: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .island,
+  .island[data-open="true"],
+  .itemBtn,
   .itemBtn::before,
+  .itemIcon,
   .toggleBtn {
     transition: none;
     animation: none;
+  }
+
+  .island {
+    transform: none;
   }
 }

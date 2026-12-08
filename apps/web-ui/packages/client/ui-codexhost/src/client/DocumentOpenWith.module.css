@@ -7,7 +7,7 @@
   height: 24px;
   margin-inline: 2px;
   overflow: hidden;
-  border: 1px solid var(--dsw-alias-separator);
+  border: 1px solid var(--dsw-alias-border-l3);
   border-radius: 9px;
 }
 
@@ -36,7 +36,7 @@
 
 .chevron {
   width: 18px;
-  border-inline-start: 1px solid var(--dsw-alias-separator);
+  border-inline-start: 1px solid var(--dsw-alias-border-l3);
 }
 
 .chevron svg {

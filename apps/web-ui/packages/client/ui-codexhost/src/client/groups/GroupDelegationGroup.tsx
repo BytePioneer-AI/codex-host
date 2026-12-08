@@ -70,12 +70,15 @@ export function buildWorkbenchTimelineItems(
   }
   const items: WorkbenchTimelineItem[] = [];
   let buffer: GroupMessage[] = [];
-  const flush = () => {
+  const flush = (isTrailingCluster: boolean) => {
     if (buffer.length === 0) return;
     const first = buffer[0]!;
+    const last = buffer[buffer.length - 1]!;
+    // Non-trailing clusters are bounded by a following public message, so `last.messageId`
+    // stays stable even when earlier contiguous internal history is prepended.
     items.push({
       type: "delegation",
-      key: `delegation:${first.messageId}`,
+      key: isTrailingCluster ? "delegation:trailing" : `delegation:end:${last.messageId}`,
       anchorSeq: first.seq,
       messages: buffer,
     });
@@ -85,11 +88,11 @@ export function buildWorkbenchTimelineItems(
     if (msg.channel === "internal") {
       buffer.push(msg);
     } else {
-      flush();
+      flush(false);
       items.push({ type: "message", message: msg });
     }
   }
-  flush();
+  flush(true);
   return items;
 }
 
@@ -180,6 +183,8 @@ export interface GroupDelegationGroupProps {
   readonly room: GroupRoom;
   readonly anchorSeq: number;
   readonly isTrailing?: boolean | undefined;
+  readonly expanded?: boolean | undefined;
+  readonly onToggleExpanded?: (() => void) | undefined;
   readonly clusterMessages: readonly GroupMessage[];
   readonly allMessages: readonly GroupMessage[];
   readonly liveObserver?: GroupLiveObserver | undefined;
@@ -220,6 +225,8 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
   room,
   anchorSeq,
   isTrailing = false,
+  expanded: controlledExpanded,
+  onToggleExpanded,
   clusterMessages,
   allMessages,
   liveObserver,
@@ -241,7 +248,12 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
   onOpenContextMenu,
   t,
 }: GroupDelegationGroupProps): ReactNode {
-  const [expanded, setExpanded] = useState(false);
+  const [uncontrolledExpanded, setUncontrolledExpanded] = useState(false);
+  const expanded = controlledExpanded ?? uncontrolledExpanded;
+  const toggleExpanded = useCallback(() => {
+    if (onToggleExpanded) onToggleExpanded();
+    else setUncontrolledExpanded((prev) => !prev);
+  }, [onToggleExpanded]);
 
   // Only subscribe to liveObserver when this cluster still has an unfinished dispatch,
   // keeping settled historical delegation bars completely free of live re-renders.
@@ -303,11 +315,29 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
 
     const liveAssignments = deriveLiveDelegationAssignments(room, allMessages, liveMemberIds);
 
+    const clusterDispatchIds = new Set<string>();
+    for (const msg of clusterMessages) {
+      if (msg.channel === "internal" && msg.kind === "dispatch" && msg.dispatchId) {
+        clusterDispatchIds.add(msg.dispatchId);
+      }
+    }
+
     const seenDispatchIds = new Set<string>();
     const out: DelegationTaskEntry[] = [];
 
     for (const msg of clusterMessages) {
       const dispatchId = msg.dispatchId;
+      // When a dispatch and its later report are separated into distinct clusters by an
+      // intervening public message, own the dispatchId strictly in the cluster that carries
+      // the dispatch message (preserving report-only cards when the dispatch is not loaded).
+      if (
+        msg.kind === "report" &&
+        dispatchId !== undefined &&
+        dispatchById.has(dispatchId) &&
+        !clusterDispatchIds.has(dispatchId)
+      ) {
+        continue;
+      }
       if (dispatchId) {
         if (seenDispatchIds.has(dispatchId)) continue;
         seenDispatchIds.add(dispatchId);
@@ -447,7 +477,7 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
         className={css.delegationTrigger}
         aria-expanded={expanded}
         data-workbench-delegation-toggle=""
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={toggleExpanded}
       >
         <span className={css.delegationIconWrap} aria-hidden="true">
           {hasBlocked ? (
@@ -491,7 +521,7 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
                     ? t("workbench.delegationStatusQueued")
                     : entry.status === "blocked"
                       ? t("workbench.delegationStatusBlocked")
-                      : t("workbench.delegationStatusPending");
+                      : t("workbench.delegationStatusEnded");
 
             return (
               <div
@@ -592,9 +622,13 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
                   </div>
                 ) : (
                   <div className={css.delegationPendingNote}>
-                    {entry.status === "queued"
-                      ? t("workbench.delegationQueuedHint")
-                      : t("workbench.delegationWaitingReply")}
+                    {entry.status === "running"
+                      ? t("workbench.delegationWaitingReply")
+                      : entry.status === "queued"
+                        ? t("workbench.delegationQueuedHint")
+                        : entry.status === "blocked"
+                          ? t("workbench.delegationBlockedHint")
+                          : t("workbench.delegationEndedNoReport")}
                   </div>
                 )}
               </div>

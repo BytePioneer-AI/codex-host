@@ -768,13 +768,15 @@ function GroupEditorModalContent({
       };
     });
 
+  const effectiveLeaderModeEnabled = roomMode === "workbench" || leaderModeEnabled;
+
   const effectiveLeaderKey = useMemo(() => {
-    if (mode !== "create" || !leaderModeEnabled || selected.length === 0) return null;
+    if (mode !== "create" || !effectiveLeaderModeEnabled || selected.length === 0) return null;
     if (leaderDraftKey !== null && selected.some((item) => item.key === leaderDraftKey)) {
       return leaderDraftKey;
     }
     return selected[0]!.key;
-  }, [mode, leaderModeEnabled, leaderDraftKey, selected]);
+  }, [mode, effectiveLeaderModeEnabled, leaderDraftKey, selected]);
 
   const effectiveLeaderDraft = useMemo(
     () =>
@@ -1075,13 +1077,18 @@ function GroupEditorModalContent({
           </div>
 
           <div
-            className={clsx(css.leaderModeBar, leaderModeEnabled && css.leaderModeBarActive)}
+            className={clsx(
+              css.leaderModeBar,
+              effectiveLeaderModeEnabled && css.leaderModeBarActive,
+            )}
             data-group-leader-bar=""
           >
             <div className={css.leaderModeCopy}>
               <div className={css.leaderModeTitleRow}>
                 <span className={css.leaderModeTitle}>{t("editor.leaderMode")}</span>
-                <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
+                {roomMode !== "workbench" && (
+                  <span className={css.optionalTag}>{t("editor.nameOptional")}</span>
+                )}
               </div>
               <span className={css.leaderModeDesc}>
                 {t(
@@ -1092,7 +1099,7 @@ function GroupEditorModalContent({
               </span>
             </div>
             <div className={css.leaderModeControls}>
-              {leaderModeEnabled && (
+              {effectiveLeaderModeEnabled && (
                 <span
                   className={clsx(
                     css.leaderModeStatus,
@@ -1111,10 +1118,11 @@ function GroupEditorModalContent({
               )}
               <span data-group-leader-toggle="">
                 <Switch
-                  checked={leaderModeEnabled}
+                  checked={effectiveLeaderModeEnabled}
                   label={t("editor.leaderMode")}
-                  disabled={submitting}
+                  disabled={submitting || roomMode === "workbench"}
                   onChange={(checked) => {
+                    if (roomMode === "workbench") return;
                     setLeaderModeEnabled(checked);
                     if (!checked) setLeaderDraftKey(null);
                   }}
@@ -1428,14 +1436,16 @@ function GroupEditorModalContent({
           ) : (
             <div
               className={css.rosterList}
-              role={mode === "create" && leaderModeEnabled ? "radiogroup" : undefined}
+              role={mode === "create" && effectiveLeaderModeEnabled ? "radiogroup" : undefined}
               aria-label={
-                mode === "create" && leaderModeEnabled ? t("editor.leaderMode") : undefined
+                mode === "create" && effectiveLeaderModeEnabled ? t("editor.leaderMode") : undefined
               }
             >
               {selected.map((item) => {
                 const isLeader =
-                  mode === "create" && leaderModeEnabled && effectiveLeaderKey === item.key;
+                  mode === "create" &&
+                  effectiveLeaderModeEnabled &&
+                  effectiveLeaderKey === item.key;
                 const accent = resolveAccentHex(item.roleAccent);
                 const harnessGroup =
                   item.kind === "harness" && item.harnessId
@@ -1540,7 +1550,7 @@ function GroupEditorModalContent({
                         />
                       )}
 
-                      {mode === "create" && leaderModeEnabled && (
+                      {mode === "create" && effectiveLeaderModeEnabled && (
                         <label
                           className={clsx(css.leaderPickBtn, isLeader && css.leaderPickBtnActive)}
                           data-group-leader-pick={item.key}

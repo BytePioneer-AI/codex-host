@@ -3,12 +3,14 @@ import path from "node:path";
 import type { MappingStore } from "@codexhost/mapping-store";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_MAX_ACTIVE_DISPATCHES_PER_ROOM,
   GROUP_MEMORY_MAX_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
   GROUP_TASK_SUMMARY_MAX_LENGTH,
   GROUP_WAIT_DEFAULT_TIMEOUT_MS,
   GROUP_WAIT_MAX_TIMEOUT_MS,
   encodeGroupMaxAgentHops,
+  formatRoleModel,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
   isGroupNoReply,
@@ -144,6 +146,8 @@ interface Wake {
   relayGeneration: number;
   triggerSeq?: number | undefined;
   dispatch?: DispatchWakeDirective | undefined;
+  /** Non-dispatch wake (e.g. background report callback) preserved when merged with a dispatch wake. */
+  deferredFollowUp?: Wake | undefined;
 }
 type FinalText = () => string | undefined | Promise<string | undefined>;
 export interface GroupTurnCompletionDetails {
@@ -177,11 +181,17 @@ interface StickyReplyTarget {
   readonly bindingGeneration: number;
   readonly stopGeneration: number;
 }
+interface PreparedMemberReset {
+  readonly previousThreadId: HostThreadId;
+  readonly newThreadId: HostThreadId;
+  readonly commitMemoryState: () => void;
+}
 interface PublishOptions {
   readonly viaCli?: boolean;
   readonly stickyReply?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
-  readonly onAppended?: () => void;
+  readonly onAppended?: (message: GroupMessage) => void;
+  readonly onSaved?: () => void;
   readonly messageKind?: "message" | "dispatch" | "report";
   readonly channel?: GroupMessageChannel;
   readonly dispatchId?: string;
@@ -190,6 +200,7 @@ interface PublishOptions {
 const MAX_RELAY_BUDGET_ENTRIES = 512;
 const MAX_ROUTING_DECISIONS_PER_ROOM = 100;
 const WAIT_FALLBACK_POLL_MS = 300;
+const PROMOTION_RETRY_DELAYS_MS = [100, 250, 500] as const;
 const MAX_STICKY_REPLIES = 2048;
 const MAX_STICKY_DEDUPE_ENTRIES = 512;
 const MAX_DETACHED_STICKY_THREADS = 2048;
@@ -367,6 +378,8 @@ export class GroupRoomHost {
   readonly #flightStartedWallMs = new Map<string, number>();
   readonly #dispatches = new GroupDispatchTracker();
   readonly #promotingQueues = new Set<string>();
+  readonly #promotionRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #promotionRetryCounts = new Map<string, number>();
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
   #nextCompactionToken = 0;
@@ -406,6 +419,9 @@ export class GroupRoomHost {
     this.#flightStartedWallMs.clear();
     this.#dispatches.clear();
     this.#promotingQueues.clear();
+    for (const timer of this.#promotionRetryTimers.values()) clearTimeout(timer);
+    this.#promotionRetryTimers.clear();
+    this.#promotionRetryCounts.clear();
     for (const listeners of this.#waiters.values()) {
       for (const notify of listeners) notify();
     }
@@ -754,7 +770,16 @@ export class GroupRoomHost {
             stoppedDispatch = true;
           }
         } else {
-          wakes.set(key, { ...wake, relayGeneration: next });
+          const retainedFollowUp =
+            wake.deferredFollowUp !== undefined && wake.deferredFollowUp.hop === 0
+              ? { ...wake.deferredFollowUp, relayGeneration: next }
+              : undefined;
+          const { deferredFollowUp: _droppedFollowUp, ...baseWake } = wake;
+          wakes.set(key, {
+            ...baseWake,
+            relayGeneration: next,
+            ...(retainedFollowUp !== undefined ? { deferredFollowUp: retainedFollowUp } : {}),
+          });
         }
       }
       if (!wakes.size) this.#pending.delete(threadId);
@@ -1154,7 +1179,45 @@ export class GroupRoomHost {
     }
     const room = await this.options.store.getGroupRoom(params.roomId);
     if (!room) throw new DelegationControlError("THREAD_NOT_FOUND", "Group room not found");
-    return updateGroupMemberConfig(room, params, this.options.memberConfig);
+    const result = await updateGroupMemberConfig(room, params, this.options.memberConfig);
+    await this.#lock(params.roomId, async () => {
+      const current = await this.options.store.getGroupRoom(params.roomId);
+      const member = current?.members.find(
+        (m) => m.memberId === params.memberId && m.status !== "removed",
+      );
+      if (!current || !member) return;
+      let changed = false;
+      if (result.configuration.effectiveModel !== undefined) {
+        const nextModel = formatRoleModel(result.configuration.effectiveModel);
+        if (member.model !== nextModel) {
+          member.model = nextModel;
+          changed = true;
+        }
+      }
+      if (
+        params.thinkingOptionId !== undefined ||
+        result.configuration.effectiveThinkingOptionId !== undefined
+      ) {
+        const nextThinking = result.configuration.effectiveThinkingOptionId;
+        if (nextThinking !== undefined && member.thinkingOptionId !== nextThinking) {
+          member.thinkingOptionId = nextThinking;
+          changed = true;
+        } else if (nextThinking === undefined && member.thinkingOptionId !== undefined) {
+          delete member.thinkingOptionId;
+          changed = true;
+        }
+      }
+      if (result.configuration.effectivePermissionModeId !== undefined) {
+        if (member.permissionModeId !== result.configuration.effectivePermissionModeId) {
+          member.permissionModeId = result.configuration.effectivePermissionModeId;
+          changed = true;
+        }
+      }
+      if (changed) {
+        await this.#save(current);
+      }
+    }).catch((error) => this.options.diagnose(error));
+    return result;
   }
 
   async create(input: GroupsCreateParams) {
@@ -1294,6 +1357,7 @@ export class GroupRoomHost {
             delete room.leaderMemberId;
             room.rosterVersion++;
             room.leaderClearedRosterVersion = room.rosterVersion;
+            room.leaderChangedRosterVersion = room.rosterVersion;
           }
         } else {
           const leaderCandidate = room.members.find(
@@ -1309,6 +1373,7 @@ export class GroupRoomHost {
             room.leaderMemberId = patch.leaderMemberId;
             delete room.leaderClearedRosterVersion;
             room.rosterVersion++;
+            room.leaderChangedRosterVersion = room.rosterVersion;
           } else {
             delete room.leaderClearedRosterVersion;
           }
@@ -1399,6 +1464,7 @@ export class GroupRoomHost {
       for (const memberId of this.#dispatches.markRoomStopped(roomId, now())) {
         clearedMemberIds.add(memberId);
       }
+      this.#clearPromotionRetriesForRoom(roomId);
       const activeTargets: Array<{
         readonly memberId: string;
         readonly threadId: string;
@@ -1465,6 +1531,7 @@ export class GroupRoomHost {
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#dispatches.deleteRoom(roomId);
+      this.#clearPromotionRetriesForRoom(roomId);
       this.#relayGenerations.delete(roomId);
       this.#stopGenerations.delete(roomId);
       this.#roomCurrentEpochs.delete(roomId);
@@ -1484,18 +1551,23 @@ export class GroupRoomHost {
       const room = await this.#room(roomId);
       const { member, start } = await planGroupMember(room, input, this.options);
       room.members.push(member);
+      let assignedLeader = false;
       if (
         resolveGroupRoomMode(room) === "workbench" &&
         room.leaderMemberId === undefined &&
         member.status === "active"
       ) {
         room.leaderMemberId = member.memberId;
+        assignedLeader = true;
         if (room.unmentionedPolicy === "none" && room.unmentionedMemberId === undefined) {
           room.unmentionedMemberId = member.memberId;
           room.leaderSyncedDefaultMember = true;
         }
       }
       room.rosterVersion++;
+      if (assignedLeader) {
+        room.leaderChangedRosterVersion = room.rosterVersion;
+      }
       validateGroupRoster(room);
       if (start) {
         const started = await start();
@@ -1548,6 +1620,7 @@ export class GroupRoomHost {
       if (rosterChanged) room.rosterVersion++;
       if (clearedLeader) {
         room.leaderClearedRosterVersion = room.rosterVersion;
+        room.leaderChangedRosterVersion = room.rosterVersion;
       }
       validateGroupRoster(room);
       const saved = await this.#save(room);
@@ -2003,11 +2076,11 @@ export class GroupRoomHost {
     });
   }
 
-  async #resetMemberLocked(
+  async #prepareResetMemberLocked(
     room: GroupRoom,
     member: GroupMember,
     options?: { readonly preserveDispatchQueue?: boolean },
-  ): Promise<{ readonly previousThreadId: HostThreadId }> {
+  ): Promise<PreparedMemberReset> {
     if (member.status === "removed") {
       throw invalid("Cannot reset a removed group member");
     }
@@ -2018,9 +2091,19 @@ export class GroupRoomHost {
       );
     }
     const previousThreadId = member.threadId;
-    const created = await createResetGroupMemberThread(room, member, this.options);
+    const memberThreads: GroupMemberThreads = this.options.memberConfig
+      ? {
+          ...this.options,
+          inspectMemberThread: (target) => this.options.memberConfig!.inspectThread(target),
+        }
+      : this.options;
+    const created = await createResetGroupMemberThread(room, member, memberThreads);
     member.threadId = created.threadId;
     if (created.roleSnapshot) member.roleSnapshot = created.roleSnapshot;
+    if (created.model !== undefined) member.model = created.model;
+    if (created.thinkingOptionId !== undefined) member.thinkingOptionId = created.thinkingOptionId;
+    else if (created.model !== undefined) delete member.thinkingOptionId;
+    if (created.permissionModeId !== undefined) member.permissionModeId = created.permissionModeId;
     member.lastRosterVersion = 0;
     member.lastMemoryVersion = 0;
     member.lastDeliveredSeq = room.lastSeq;
@@ -2029,29 +2112,32 @@ export class GroupRoomHost {
     delete member.currentTaskAt;
     room.rosterVersion++;
     validateGroupRoster(room);
-    this.#bumpMemberBindingGeneration(room.roomId, member.memberId);
-    this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
-    this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
-    this.#excludeUnresolvedCompaction(room.roomId, previousThreadId);
-    this.#excludeUnresolvedCompaction(room.roomId, member.threadId);
-    this.#clearPending(
-      room.roomId,
-      (wake, wakeThreadId) =>
-        wakeThreadId === previousThreadId || wake.memberId === member.memberId,
-      options?.preserveDispatchQueue === true ? "rebound" : null,
-    );
-    if (options?.preserveDispatchQueue !== true) {
-      this.#dispatches.markMemberTerminated(room.roomId, member.memberId, "rebound", now());
-      this.#notifyWaiters(room.roomId);
-    }
-    this.#recordDecision(room.roomId, {
-      memberId: member.memberId,
-      displayName: member.displayName,
-      action: "reset",
-      reasonCode: "context_reset",
-      detail: `${previousThreadId} -> ${member.threadId}`,
-    });
-    return { previousThreadId };
+    const newThreadId = created.threadId;
+    const commitMemoryState = () => {
+      this.#bumpMemberBindingGeneration(room.roomId, member.memberId);
+      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
+      this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, newThreadId));
+      this.#excludeUnresolvedCompaction(room.roomId, previousThreadId);
+      this.#excludeUnresolvedCompaction(room.roomId, newThreadId);
+      this.#clearPending(
+        room.roomId,
+        (wake, wakeThreadId) =>
+          wakeThreadId === previousThreadId || wake.memberId === member.memberId,
+        options?.preserveDispatchQueue === true ? "rebound" : null,
+      );
+      if (options?.preserveDispatchQueue !== true) {
+        this.#dispatches.markMemberTerminated(room.roomId, member.memberId, "rebound", now());
+        this.#notifyWaiters(room.roomId);
+      }
+      this.#recordDecision(room.roomId, {
+        memberId: member.memberId,
+        displayName: member.displayName,
+        action: "reset",
+        reasonCode: "context_reset",
+        detail: `${previousThreadId} -> ${newThreadId}`,
+      });
+    };
+    return { previousThreadId, newThreadId, commitMemoryState };
   }
 
   resetMember(input: GroupsResetMemberParams): Promise<GroupsResetMemberResult> {
@@ -2077,16 +2163,35 @@ export class GroupRoomHost {
           "In leader mode, only the room leader can reset another member's context",
         );
       }
-      const { previousThreadId } = await this.#resetMemberLocked(room, target);
-      await this.#append(room, {
-        senderType: "system",
-        kind: "system",
-        content: `${target.displayName} context reset (fresh session started).`,
-        mentionedMemberIds: [],
-        hopCount: 0,
-      });
-      const saved = await this.#save(room);
-      return { room: saved, member: target, previousThreadId };
+      const prepared = await this.#prepareResetMemberLocked(room, target);
+      try {
+        await this.#append(room, {
+          senderType: "system",
+          kind: "system",
+          content: `${target.displayName} context reset (fresh session started).`,
+          mentionedMemberIds: [],
+          targetMemberIds: [target.memberId],
+          hopCount: 0,
+        });
+        const saved = await this.#save(room);
+        prepared.commitMemoryState();
+        return { room: saved, member: target, previousThreadId: prepared.previousThreadId };
+      } catch (error) {
+        this.options.diagnose(
+          new Error(
+            `Reset persistence failed for member ${target.memberId}; created replacement Thread ${prepared.newThreadId} was not bound`,
+            { cause: error },
+          ),
+        );
+        const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+        const detail = nonBlankErrorMessage(error, "Failed to persist member context reset");
+        const existingDetails = error instanceof DelegationControlError ? error.details : undefined;
+        throw new DelegationControlError(
+          code,
+          `${detail} (new Thread ${prepared.newThreadId} was created but not bound; previous binding preserved)`,
+          { ...existingDetails, orphanedThreadId: prepared.newThreadId },
+        );
+      }
     });
   }
 
@@ -2103,7 +2208,9 @@ export class GroupRoomHost {
         input.memberId !== undefined || input.memberHandle !== undefined
           ? [this.#resolveSelectorMember(room, input)]
           : nonRemoved;
-      const activeDispatches = this.#dispatches.listActiveAndRecent(room.roomId);
+      const activeDispatches = this.#dispatches
+        .listActiveAndRecent(room.roomId)
+        .map(({ reply: _omitReply, ...summary }) => summary);
       return {
         roomId: room.roomId,
         title: room.title,
@@ -2181,17 +2288,30 @@ export class GroupRoomHost {
           throw invalid(`Unknown group dispatch: ${input.dispatchId}`);
         }
         targetDispatchIds = [record.dispatchId];
-      } else if (input.dispatchIds !== undefined && input.dispatchIds.length > 0) {
+      } else if (input.dispatchIds !== undefined) {
+        if (input.dispatchIds.length === 0) {
+          throw invalid("dispatchIds must not be empty");
+        }
         const ids = new Set<string>();
+        const missing: string[] = [];
         for (const id of input.dispatchIds) {
           if (this.#dispatches.get(room.roomId, id)) ids.add(id);
+          else if (!missing.includes(id)) missing.push(id);
+        }
+        if (missing.length > 0) {
+          throw invalid(`Unknown group dispatch: ${missing.join(", ")}`);
         }
         targetDispatchIds = [...ids];
       } else if (input.all === true) {
         const ids = new Set<string>();
         if (callerFlight && callerFlight.wake.roomId === room.roomId) {
           for (const id of callerFlight.cliDispatchedIds) {
-            if (!callerFlight.consumedDispatchIds.has(id)) ids.add(id);
+            if (
+              !callerFlight.consumedDispatchIds.has(id) &&
+              this.#dispatches.get(room.roomId, id)
+            ) {
+              ids.add(id);
+            }
           }
         }
         for (const rec of this.#dispatches.list(room.roomId)) {
@@ -2206,12 +2326,22 @@ export class GroupRoomHost {
         }
         targetDispatchIds = [...ids];
       }
+      const releases =
+        internal?.waiterAlreadyRegistered === true ||
+        targetDispatchIds === undefined ||
+        targetDispatchIds.length === 0
+          ? []
+          : targetDispatchIds.map((id) => this.#dispatches.registerWaiter(room.roomId, id));
+      const releaseWaiter = () => {
+        for (const release of releases) release();
+      };
       return {
         room,
         callerMemberId: caller?.memberId,
         callerThreadId: caller?.threadId,
         targetMemberId: target?.memberId,
         targetDispatchIds,
+        releaseWaiter,
         bindingGeneration: target
           ? (internal?.expectedBindingGeneration ??
             this.#memberBindingGeneration(room.roomId, target.memberId))
@@ -2221,14 +2351,7 @@ export class GroupRoomHost {
       };
     });
 
-    const releaseWaiter =
-      internal?.waiterAlreadyRegistered === true
-        ? () => {}
-        : input.dispatchId !== undefined
-          ? this.#dispatches.registerWaiter(input.roomId, input.dispatchId)
-          : input.all === true || (input.dispatchIds !== undefined && input.dispatchIds.length > 0)
-            ? this.#dispatches.registerWaiter(input.roomId)
-            : () => {};
+    const releaseWaiter = initial.releaseWaiter;
 
     const markDispatchesConsumed = (ids: readonly string[]) => {
       if (!initial.callerThreadId || ids.length === 0) return;
@@ -2524,6 +2647,43 @@ export class GroupRoomHost {
               ...(latestMessage ? { latestMessage } : {}),
             };
           }
+        } else {
+          const nonRemoved = room.members.filter((m) => m.status !== "removed");
+          if (until.includes("blocked")) {
+            for (const member of nonRemoved) {
+              const snap = this.#toMemberStatusSnapshot(room, member);
+              if (snap.runtimeState === "blocked") {
+                return {
+                  roomId: room.roomId,
+                  matched: true,
+                  timedOut: false,
+                  reason: "blocked",
+                  lastSeq: room.lastSeq,
+                  member: snap,
+                };
+              }
+            }
+          }
+          if (
+            until.includes("idle") &&
+            nonRemoved.every((member) => this.#memberRuntimeState(room.roomId, member) === "idle")
+          ) {
+            let latestMessage: GroupMessage | undefined;
+            if (room.lastSeq > initial.afterSeq) {
+              const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+                fromSeq: initial.afterSeq + 1,
+              });
+              latestMessage = [...messages].reverse().find((msg) => msg.senderType !== "system");
+            }
+            return {
+              roomId: room.roomId,
+              matched: true,
+              timedOut: false,
+              reason: "idle",
+              lastSeq: room.lastSeq,
+              ...(latestMessage ? { latestMessage } : {}),
+            };
+          }
         }
         return null;
       };
@@ -2535,23 +2695,20 @@ export class GroupRoomHost {
         let finished = false;
         let checking = false;
         let recheck = false;
-        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
-        let pollTimer: ReturnType<typeof setInterval> | undefined;
-        let unsubscribe = () => {};
 
         const finish = (outcome: GroupsWaitResult) => {
           if (finished) return;
           finished = true;
-          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
-          if (pollTimer !== undefined) clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          clearInterval(pollTimer);
           unsubscribe();
           resolve(outcome);
         };
         const fail = (error: unknown) => {
           if (finished) return;
           finished = true;
-          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
-          if (pollTimer !== undefined) clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          clearInterval(pollTimer);
           unsubscribe();
           reject(error);
         };
@@ -2609,10 +2766,10 @@ export class GroupRoomHost {
             .catch(fail);
         };
 
-        unsubscribe = this.#subscribeWaiter(input.roomId, runCheck);
-        pollTimer = setInterval(runCheck, WAIT_FALLBACK_POLL_MS);
+        const unsubscribe = this.#subscribeWaiter(input.roomId, runCheck);
+        const pollTimer = setInterval(runCheck, WAIT_FALLBACK_POLL_MS);
         pollTimer.unref?.();
-        timeoutTimer = setTimeout(runCheck, Math.max(1, deadline - Date.now()));
+        const timeoutTimer = setTimeout(runCheck, Math.max(1, deadline - Date.now()));
         timeoutTimer.unref?.();
         runCheck();
       });
@@ -2660,7 +2817,15 @@ export class GroupRoomHost {
         const senderFlight = sender ? this.#flights.get(sender.threadId) : undefined;
         const activeTurn = sender ? this.options.activeTurn(sender.threadId) : undefined;
         const matchingFlight =
-          senderFlight?.turnId && activeTurn === senderFlight.turnId ? senderFlight : senderFlight;
+          sender &&
+          senderFlight &&
+          senderFlight.wake.roomId === room.roomId &&
+          senderFlight.wake.memberId === sender.memberId &&
+          (senderFlight.turnId === undefined ||
+            activeTurn === undefined ||
+            activeTurn === senderFlight.turnId)
+            ? senderFlight
+            : undefined;
         const wake = matchingFlight?.wake;
         const hop = sender ? (wake?.hop ?? 0) : 0;
         const epoch = sender ? (wake?.epoch ?? room.humanEpoch) : room.humanEpoch + 1;
@@ -2677,6 +2842,14 @@ export class GroupRoomHost {
             !room.relayPaused &&
             this.#relayValid(room.roomId, relayGeneration));
         const canDispatch = relayAllowed && !hopLimitHit;
+        if (
+          canDispatch &&
+          this.#dispatches.activeCount(room.roomId) >= GROUP_MAX_ACTIVE_DISPATCHES_PER_ROOM
+        ) {
+          throw invalid(
+            `Room has reached the maximum of ${GROUP_MAX_ACTIVE_DISPATCHES_PER_ROOM} active dispatches`,
+          );
+        }
         const memberKey = roomMemberKey(room.roomId, target.memberId);
         const targetBusy =
           this.#flights.has(target.threadId) ||
@@ -2686,12 +2859,13 @@ export class GroupRoomHost {
 
         let resetApplied = false;
         let previousThreadId: HostThreadId | undefined;
+        let pendingReset: PreparedMemberReset | undefined;
         if (canDispatch && !targetBusy && effectiveFreshContext) {
-          const reset = await this.#resetMemberLocked(room, target, {
+          pendingReset = await this.#prepareResetMemberLocked(room, target, {
             preserveDispatchQueue: true,
           });
           resetApplied = true;
-          previousThreadId = reset.previousThreadId;
+          previousThreadId = pendingReset.previousThreadId;
         }
         if (canDispatch && !targetBusy && taskSummary !== undefined) {
           target.currentTask = taskSummary;
@@ -2705,34 +2879,49 @@ export class GroupRoomHost {
           releasePreWaiter = this.#dispatches.registerWaiter(room.roomId, dispatchId);
         }
         const createdAt = now();
-        const message = await this.#append(room, {
-          senderType: sender ? "agent" : "user",
-          ...(internal ? { channel: "internal" as const } : {}),
-          kind: "dispatch",
-          dispatchId,
-          content: input.content,
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-          mentionedMemberIds: [target.memberId],
-          targetMemberIds: [target.memberId],
-          ...(effectiveFreshContext ? { freshContext: true } : {}),
-          ...(taskSummary !== undefined ? { taskSummary } : {}),
-          hopCount: hop,
-          ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
-          ...(sender
-            ? {
-                senderMemberId: sender.memberId,
-                senderHandle: sender.handle,
-                senderName: sender.displayName,
-                senderThreadId: sender.threadId,
-                ...(activeTurn ? { sourceTurnId: activeTurn } : {}),
-              }
-            : {}),
-        });
-        if (!sender) {
-          room.humanEpoch = epoch;
-          room.relayPaused = false;
+        let message: GroupMessage;
+        let saved: GroupRoom;
+        try {
+          message = await this.#append(room, {
+            senderType: sender ? "agent" : "user",
+            ...(internal ? { channel: "internal" as const } : {}),
+            kind: "dispatch",
+            dispatchId,
+            content: input.content,
+            ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+            mentionedMemberIds: [target.memberId],
+            targetMemberIds: [target.memberId],
+            ...(effectiveFreshContext ? { freshContext: true } : {}),
+            ...(taskSummary !== undefined ? { taskSummary } : {}),
+            hopCount: hop,
+            ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
+            ...(sender
+              ? {
+                  senderMemberId: sender.memberId,
+                  senderHandle: sender.handle,
+                  senderName: sender.displayName,
+                  senderThreadId: sender.threadId,
+                  ...(activeTurn ? { sourceTurnId: activeTurn } : {}),
+                }
+              : {}),
+          });
+          if (!sender) {
+            room.humanEpoch = epoch;
+            room.relayPaused = false;
+          }
+          saved = await this.#save(room);
+          pendingReset?.commitMemoryState();
+        } catch (error) {
+          if (pendingReset) {
+            this.options.diagnose(
+              new Error(
+                `Dispatch persistence failed after creating reset Thread ${pendingReset.newThreadId}`,
+                { cause: error },
+              ),
+            );
+          }
+          throw error;
         }
-        const saved = await this.#save(room);
         const updatedMember = saved.members.find((m) => m.memberId === target.memberId) ?? target;
         const bindingGeneration = this.#memberBindingGeneration(saved.roomId, target.memberId);
 
@@ -2920,16 +3109,38 @@ export class GroupRoomHost {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
       if (input.notice) return this.#publishNotice(room, input);
+      let pendingReset: PreparedMemberReset | undefined;
       if (input.freshContext === true) {
         const targetIds = input.targetMemberIds ?? [];
         if (targetIds.length === 1) {
           const target = room.members.find(
             (m) => m.memberId === targetIds[0] && m.status === "active",
           );
-          if (target) await this.#resetMemberLocked(room, target);
+          if (target) {
+            pendingReset = await this.#prepareResetMemberLocked(room, target);
+          }
         }
       }
-      return this.#publish(room, input);
+      try {
+        return await this.#publish(
+          room,
+          input,
+          undefined,
+          undefined,
+          undefined,
+          pendingReset ? { onSaved: pendingReset.commitMemoryState } : undefined,
+        );
+      } catch (error) {
+        if (pendingReset) {
+          this.options.diagnose(
+            new Error(
+              `Post persistence failed after creating reset Thread ${pendingReset.newThreadId}`,
+              { cause: error },
+            ),
+          );
+        }
+        throw error;
+      }
     });
   }
 
@@ -3200,7 +3411,7 @@ export class GroupRoomHost {
           }
         : {}),
     });
-    publishOptions?.onAppended?.();
+    publishOptions?.onAppended?.(message);
     if (publishOptions?.viaCli && sender) {
       if (sameFlightRoomAndMember) {
         matchingFlight.cliAppended = true;
@@ -3239,6 +3450,7 @@ export class GroupRoomHost {
       });
     }
     let saved = await this.#save(room);
+    publishOptions?.onSaved?.();
     if (breaker) {
       this.#interruptRelays(room.roomId);
     }
@@ -3452,6 +3664,24 @@ export class GroupRoomHost {
     this.threadIdle(threadId);
   }
 
+  #mergeNonDispatchWake(existing: Wake, incoming: Wake): Wake {
+    const preferIncoming = this.#preferWake(incoming, existing);
+    const winner = preferIncoming ? incoming : existing;
+    const mergedTriggerSeq =
+      winner.triggerSeq === undefined
+        ? undefined
+        : existing.triggerSeq === undefined
+          ? incoming.triggerSeq
+          : incoming.triggerSeq === undefined
+            ? existing.triggerSeq
+            : Math.max(existing.triggerSeq, incoming.triggerSeq);
+    const { dispatch: _omitDispatch, deferredFollowUp: _omitFollowUp, ...cleanWinner } = winner;
+    return {
+      ...cleanWinner,
+      ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
+    };
+  }
+
   #keepWake(threadId: string, wake: Wake) {
     if (this.#closed) return;
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
@@ -3469,18 +3699,28 @@ export class GroupRoomHost {
       ) {
         this.#requeueOrSettleDisplacedDispatch(displaced);
       }
-      const mergedTriggerSeq =
-        winner.triggerSeq === undefined
-          ? undefined
-          : old.triggerSeq === undefined
-            ? wake.triggerSeq
-            : wake.triggerSeq === undefined
-              ? old.triggerSeq
-              : Math.max(old.triggerSeq, wake.triggerSeq);
-      wakes.set(key, {
-        ...winner,
-        ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
-      });
+      if (winner.dispatch !== undefined) {
+        let deferredFollowUp = winner.deferredFollowUp;
+        if (displaced.dispatch === undefined) {
+          deferredFollowUp = deferredFollowUp
+            ? this.#mergeNonDispatchWake(deferredFollowUp, displaced)
+            : this.#mergeNonDispatchWake(displaced, displaced);
+        } else if (displaced.deferredFollowUp !== undefined) {
+          deferredFollowUp = deferredFollowUp
+            ? this.#mergeNonDispatchWake(deferredFollowUp, displaced.deferredFollowUp)
+            : displaced.deferredFollowUp;
+        }
+        wakes.set(key, {
+          ...winner,
+          ...(deferredFollowUp !== undefined ? { deferredFollowUp } : {}),
+        });
+      } else {
+        let merged = this.#mergeNonDispatchWake(old, wake);
+        if (displaced.deferredFollowUp !== undefined) {
+          merged = this.#mergeNonDispatchWake(merged, displaced.deferredFollowUp);
+        }
+        wakes.set(key, merged);
+      }
     }
     this.#pending.set(threadId, wakes);
   }
@@ -3533,10 +3773,37 @@ export class GroupRoomHost {
     }
   }
 
+  #clearPromotionRetry(roomId: string, memberId: string): void {
+    const key = roomMemberKey(roomId, memberId);
+    const timer = this.#promotionRetryTimers.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#promotionRetryTimers.delete(key);
+    }
+    this.#promotionRetryCounts.delete(key);
+  }
+
+  #clearPromotionRetriesForRoom(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const [key, timer] of [...this.#promotionRetryTimers.entries()]) {
+      if (!key.startsWith(prefix)) continue;
+      clearTimeout(timer);
+      this.#promotionRetryTimers.delete(key);
+    }
+    for (const key of [...this.#promotionRetryCounts.keys()]) {
+      if (key.startsWith(prefix)) this.#promotionRetryCounts.delete(key);
+    }
+  }
+
   #scheduleQueuedDispatchPromotion(roomId: string, memberId: string): void {
     if (this.#closed || this.#dispatches.queuedCount(roomId, memberId) === 0) return;
     const key = roomMemberKey(roomId, memberId);
     if (this.#promotingQueues.has(key)) return;
+    const existingTimer = this.#promotionRetryTimers.get(key);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.#promotionRetryTimers.delete(key);
+    }
     this.#promotingQueues.add(key);
     void this.#promoteNextQueuedDispatch(roomId, memberId)
       .catch(this.options.diagnose)
@@ -3547,11 +3814,56 @@ export class GroupRoomHost {
 
   async #promoteNextQueuedDispatch(roomId: string, memberId: string): Promise<void> {
     if (this.#closed) return;
+    const key = roomMemberKey(roomId, memberId);
     await this.#lock(roomId, async () => {
       while (!this.#closed && !this.#stoppingRooms.has(roomId)) {
         const peeked = this.#dispatches.peek(roomId, memberId);
-        if (!peeked) return;
-        const room = await this.options.store.getGroupRoom(roomId);
+        if (!peeked) {
+          this.#clearPromotionRetry(roomId, memberId);
+          return;
+        }
+        let room: GroupRoom | null;
+        try {
+          room = await this.options.store.getGroupRoom(roomId);
+        } catch (error) {
+          this.options.diagnose(error);
+          const attempt = (this.#promotionRetryCounts.get(key) ?? 0) + 1;
+          const retryDelayMs = PROMOTION_RETRY_DELAYS_MS[attempt - 1];
+          if (
+            retryDelayMs !== undefined &&
+            !this.#closed &&
+            !this.#stoppingRooms.has(roomId) &&
+            this.#dispatches.queuedCount(roomId, memberId) > 0
+          ) {
+            this.#promotionRetryCounts.set(key, attempt);
+            const timer = setTimeout(() => {
+              this.#promotionRetryTimers.delete(key);
+              this.#scheduleQueuedDispatchPromotion(roomId, memberId);
+            }, retryDelayMs);
+            timer.unref?.();
+            this.#promotionRetryTimers.set(key, timer);
+            return;
+          }
+          this.#clearPromotionRetry(roomId, memberId);
+          const detail = nonBlankErrorMessage(
+            error,
+            "Failed to read group room for queued dispatch",
+          );
+          for (
+            let failedItem = this.#dispatches.dequeue(roomId, memberId);
+            failedItem !== undefined;
+            failedItem = this.#dispatches.dequeue(roomId, memberId)
+          ) {
+            this.#dispatches.update(roomId, failedItem.dispatch.dispatchId, {
+              status: "failed",
+              completedAt: now(),
+              error: detail,
+            });
+          }
+          this.#notifyWaiters(roomId);
+          return;
+        }
+        this.#clearPromotionRetry(roomId, memberId);
         if (!room) {
           this.#dispatches.deleteRoom(roomId);
           this.#notifyWaiters(roomId);
@@ -3600,15 +3912,19 @@ export class GroupRoomHost {
           this.#notifyWaiters(roomId);
           continue;
         }
+        let pendingReset: PreparedMemberReset | undefined;
         try {
           if (next.dispatch.freshContext) {
-            await this.#resetMemberLocked(room, member, { preserveDispatchQueue: true });
+            pendingReset = await this.#prepareResetMemberLocked(room, member, {
+              preserveDispatchQueue: true,
+            });
           }
           if (next.dispatch.taskSummary !== undefined) {
             member.currentTask = next.dispatch.taskSummary;
             member.currentTaskAt = now();
           }
           const saved = await this.#save(room);
+          pendingReset?.commitMemoryState();
           const updatedMember = saved.members.find((m) => m.memberId === memberId) ?? member;
           this.#dispatches.update(roomId, next.dispatch.dispatchId, {
             status: "running",
@@ -3634,6 +3950,14 @@ export class GroupRoomHost {
           this.#notifyWaiters(roomId);
           return;
         } catch (error) {
+          if (pendingReset) {
+            this.options.diagnose(
+              new Error(
+                `Queued dispatch persistence failed after creating reset Thread ${pendingReset.newThreadId}`,
+                { cause: error },
+              ),
+            );
+          }
           const detail = nonBlankErrorMessage(error, "Failed to start queued dispatch");
           this.#dispatches.update(roomId, next.dispatch.dispatchId, {
             status: "failed",
@@ -3705,6 +4029,13 @@ export class GroupRoomHost {
           if (!target) {
             wakes.delete(key);
             this.#settleDroppedDispatch(wake, "stopped");
+            if (
+              wake.deferredFollowUp !== undefined &&
+              !this.#closed &&
+              !this.#stoppingRooms.has(wake.roomId)
+            ) {
+              this.#keepWake(threadId, wake.deferredFollowUp);
+            }
             return null;
           }
           const { room, member } = target;
@@ -3718,6 +4049,13 @@ export class GroupRoomHost {
             });
             wakes.delete(key);
             this.#settleDroppedDispatch(wake, "stopped");
+            if (
+              wake.deferredFollowUp !== undefined &&
+              !this.#closed &&
+              !this.#stoppingRooms.has(wake.roomId)
+            ) {
+              this.#keepWake(threadId, wake.deferredFollowUp);
+            }
             return null;
           }
           if (
@@ -3758,7 +4096,7 @@ export class GroupRoomHost {
           if (!wake.dispatch) {
             for (const msg of messages) {
               if (msg.senderType === "system") continue;
-              if (msg.channel === "internal" && msg.kind === "dispatch") continue;
+              if (msg.kind === "dispatch" && Boolean(msg.dispatchId)) continue;
               if (
                 msg.senderThreadId === member.threadId ||
                 msg.senderMemberId === member.memberId
@@ -3840,6 +4178,13 @@ export class GroupRoomHost {
             });
             wakes.delete(key);
             this.#settleDroppedDispatch(wake, "stopped");
+            if (
+              wake.deferredFollowUp !== undefined &&
+              !this.#closed &&
+              !this.#stoppingRooms.has(wake.roomId)
+            ) {
+              this.#keepWake(threadId, wake.deferredFollowUp);
+            }
             return null;
           }
           const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
@@ -3856,6 +4201,13 @@ export class GroupRoomHost {
       } catch (error) {
         if (wakes.get(key) === wake) {
           wakes.delete(key);
+          if (
+            wake.deferredFollowUp !== undefined &&
+            !this.#closed &&
+            !this.#stoppingRooms.has(wake.roomId)
+          ) {
+            this.#keepWake(threadId, wake.deferredFollowUp);
+          }
         }
         this.#settleDroppedDispatch(
           wake,
@@ -3874,8 +4226,9 @@ export class GroupRoomHost {
       let claimed = false;
       let droppedInClaim = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
+      const { deferredFollowUp: wakeDeferredFollowUp, ...wakeWithoutDeferred } = wake;
       const flight: Flight = {
-        wake: { ...wake },
+        wake: { ...wakeWithoutDeferred },
         bindingGeneration: prepared.bindingGeneration,
         stopGeneration: claimedStopGeneration,
         previousDeliveredSeq: prepared.member.lastDeliveredSeq,
@@ -3902,6 +4255,9 @@ export class GroupRoomHost {
         }
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
+          if (wakeDeferredFollowUp !== undefined) {
+            this.#keepWake(threadId, wakeDeferredFollowUp);
+          }
           droppedInClaim = true;
           return false;
         }
@@ -3911,6 +4267,9 @@ export class GroupRoomHost {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }
         wakes.delete(key);
+        if (wakeDeferredFollowUp !== undefined) {
+          this.#keepWake(threadId, wakeDeferredFollowUp);
+        }
         claimed = true;
         return true;
       };
@@ -3982,15 +4341,24 @@ export class GroupRoomHost {
               }
               const requeued =
                 wake.hop === 0
-                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
-                  : wake;
+                  ? { ...wakeWithoutDeferred, relayGeneration: this.#relayGeneration(wake.roomId) }
+                  : wakeWithoutDeferred;
               const target = await this.#eligible(threadId, requeued);
               if (target) this.#keepWake(threadId, requeued);
               else this.#settleDroppedDispatch(wake, "stopped");
             });
           return;
         }
-        if (wakes.get(key) === wake) wakes.delete(key);
+        if (wakes.get(key) === wake) {
+          wakes.delete(key);
+          if (
+            wakeDeferredFollowUp !== undefined &&
+            !this.#closed &&
+            !this.#stoppingRooms.has(wake.roomId)
+          ) {
+            this.#keepWake(threadId, wakeDeferredFollowUp);
+          }
+        }
         if (error instanceof GroupWakeSuperseded) {
           this.#settleDroppedDispatch(wake, "stopped");
           return;
@@ -4179,6 +4547,7 @@ export class GroupRoomHost {
     flight.completing = true;
     let notified = false;
     let published = false;
+    let appendedMessage: GroupMessage | undefined;
     void this.#complete(
       threadId,
       turnId,
@@ -4188,12 +4557,36 @@ export class GroupRoomHost {
       () => {
         notified = true;
       },
-      () => {
+      (message) => {
         published = true;
+        if (message !== undefined) appendedMessage = message;
       },
     )
       .catch(async (error: unknown) => {
         this.options.diagnose(error);
+        const dispatch = flight.wake.dispatch;
+        if (
+          dispatch !== undefined &&
+          !this.#dispatches.isTerminal(flight.wake.roomId, dispatch.dispatchId)
+        ) {
+          const durationMs = Math.max(0, Math.round(performance.now() - flight.startedAtMs));
+          if (appendedMessage !== undefined) {
+            this.#dispatches.complete(
+              flight.wake.roomId,
+              dispatch.dispatchId,
+              now(),
+              durationMs,
+              appendedMessage,
+            );
+          } else {
+            this.#dispatches.update(flight.wake.roomId, dispatch.dispatchId, {
+              status: "failed",
+              completedAt: now(),
+              error: nonBlankErrorMessage(error, "Failed to record dispatch reply"),
+            });
+          }
+          this.#notifyWaiters(flight.wake.roomId);
+        }
         if (!notified && !this.#closed) {
           await this.#lock(flight.wake.roomId, async () => {});
           if (notified || this.#closed) return;
@@ -4519,6 +4912,7 @@ export class GroupRoomHost {
         senderType: "system",
         content: formatMemberFailureNotice(displayName, input.rawReason),
         mentionedMemberIds: [],
+        targetMemberIds: [member.memberId],
         hopCount: input.hopCount,
       });
       await this.#save(room);
@@ -4533,7 +4927,7 @@ export class GroupRoomHost {
     finalText: FinalText,
     details: GroupTurnCompletionDetails | undefined,
     markNotified: () => void,
-    markPublished: () => void,
+    markPublished: (message?: GroupMessage) => void,
   ) {
     const { roomId, memberId, hop, dispatch } = flight.wake;
     const durationMs = Math.max(0, Math.round(performance.now() - flight.startedAtMs));
@@ -4620,7 +5014,16 @@ export class GroupRoomHost {
       const sender = room?.members.find(
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
-      if (!room || !sender) return hasCliPost;
+      if (!room || !sender) {
+        if (dispatch !== undefined && !this.#dispatches.isTerminal(roomId, dispatch.dispatchId)) {
+          this.#dispatches.update(roomId, dispatch.dispatchId, {
+            status: !room ? "stopped" : "removed",
+            completedAt: now(),
+          });
+          this.#notifyWaiters(roomId);
+        }
+        return hasCliPost;
+      }
 
       // Internal workbench background dispatch: write a private report back to the Lead /
       // requester instead of polluting the public timeline or broadcasting to peers.
@@ -4646,9 +5049,16 @@ export class GroupRoomHost {
           sourceTurnId: turnId,
           durationMs,
         });
+        markPublished(reportMessage);
+        const hadActiveWaiter = this.#dispatches.hasActiveWaiter(roomId, dispatch.dispatchId);
         this.#dispatches.complete(roomId, dispatch.dispatchId, now(), durationMs, reportMessage);
         const saved = await this.#save(room);
-        if (requester && !this.#dispatches.hasActiveWaiter(roomId, dispatch.dispatchId)) {
+        this.#notifyWaiters(roomId);
+        if (
+          requester &&
+          !hadActiveWaiter &&
+          !this.#dispatches.hasActiveWaiter(roomId, dispatch.dispatchId)
+        ) {
           const requesterFlight = this.#flights.get(requester.threadId);
           if (
             requesterFlight &&

@@ -1766,9 +1766,12 @@ export class AppServerHost {
         maintenanceOperation(() => this.#startGroupTurn(id, context, claimWake, imagePaths)),
       activeTurn: (id) =>
         this.#externalRuntime.get(id)?.activeTurnId ?? this.#liveActiveOfficialTurnId(id),
-      cancelTurn: async (id) => {
+      cancelTurn: async (id, turnId) => {
         await this.#waitForPlugins();
-        const result = await this.#delegationCoordinator.cancel({ threadId: id });
+        const result = await this.#delegationCoordinator.cancel({
+          threadId: id,
+          ...(turnId !== undefined ? { expectedTurnId: turnId } : {}),
+        });
         return result.cancelled;
       },
       isBlocked: (id) =>
@@ -5015,7 +5018,35 @@ export class AppServerHost {
 
   async #cancelOfficialDelegationThread(input: ThreadCancelInput): Promise<ThreadCancelResult> {
     let turnId = this.#liveActiveOfficialTurnId(input.threadId);
-    if (!turnId) {
+    if (input.expectedTurnId !== undefined) {
+      if (turnId !== undefined) {
+        if (turnId !== input.expectedTurnId) {
+          return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
+        }
+      } else {
+        const current = await this.#requestOfficial("thread/read", {
+          threadId: input.threadId,
+          includeTurns: true,
+        });
+        if (isRecord(current.error) || !isRecord(current.result)) {
+          throw new DelegationControlError("THREAD_NOT_FOUND", "Official Thread was not found");
+        }
+        const currentThread = isRecord(current.result.thread) ? current.result.thread : null;
+        const currentTurns =
+          currentThread && Array.isArray(currentThread.turns) ? currentThread.turns : [];
+        const latestTurn = currentTurns.at(-1);
+        if (
+          isRecord(latestTurn) &&
+          typeof latestTurn.id === "string" &&
+          latestTurn.id === input.expectedTurnId &&
+          (latestTurn.status === "inProgress" || latestTurn.status === "running")
+        ) {
+          turnId = latestTurn.id;
+        } else {
+          return { threadId: input.threadId, turnId: null, harnessId: "codex", cancelled: false };
+        }
+      }
+    } else if (!turnId) {
       const current = await this.#requestOfficial("thread/read", {
         threadId: input.threadId,
         includeTurns: true,

@@ -2649,6 +2649,10 @@
 }
 
 @media (pointer: coarse) {
+  .freshContextBtn {
+    min-height: 44px;
+  }
+
   .linkMenu[data-menu-material] [role="menuitem"] {
     min-height: 44px;
   }

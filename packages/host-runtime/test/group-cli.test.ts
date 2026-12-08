@@ -17,7 +17,7 @@ import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
-import { GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
+import { GROUP_CLI_POST, routeGroupCliRequest, runGroupCli } from "../src/group-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import {
@@ -949,11 +949,86 @@ it("supports workbench CLI commands: dispatch (--fresh --wait), status, wait, ex
       latestMessage: { content: "Smoke test done" },
     });
 
-    // Status and explain both work cleanly in text and json formats.
+    // Status and explain both work cleanly in text and json formats, and JSON status omits reply bodies.
     const statusOut = await cli(environment, ["group", "status", room.roomId, "--format", "text"]);
     expect(statusOut.code, statusOut.error).toBe(0);
     expect(statusOut.output).toContain("mode: workbench");
     expect(statusOut.output).toContain("@dev [idle]");
+
+    const statusJsonOut = await cli(environment, [
+      "group",
+      "status",
+      room.roomId,
+      "--format",
+      "json",
+    ]);
+    expect(statusJsonOut.code, statusJsonOut.error).toBe(0);
+    const statusJson = JSON.parse(statusJsonOut.output);
+    expect(statusJson.activeDispatches?.length).toBeGreaterThan(0);
+    for (const rec of statusJson.activeDispatches ?? []) {
+      expect(rec).not.toHaveProperty("reply");
+    }
+    expect(statusJsonOut.output).not.toContain("Smoke test done");
+
+    // Space-separated boolean flag values (--fresh false --wait false) are consumed rather than treated as positionals.
+    const spaceBoolDispatch = await cli(environment, [
+      "group",
+      "dispatch",
+      room.roomId,
+      "--to",
+      "@qa",
+      "--message",
+      "Space boolean test",
+      "--fresh",
+      "false",
+      "--wait",
+      "false",
+      "--format",
+      "json",
+    ]);
+    expect(spaceBoolDispatch.code, spaceBoolDispatch.error).toBe(0);
+    expect(JSON.parse(spaceBoolDispatch.output).resetApplied).toBe(false);
+
+    // Blank --dispatch must be rejected instead of falling back to room-level wait.
+    const blankDispatchWait = await cli(environment, [
+      "group",
+      "wait",
+      room.roomId,
+      "--dispatch=   ",
+    ]);
+    expect(blankDispatchWait.code).not.toBe(0);
+    expect(blankDispatchWait.error).toContain("--dispatch must not be blank");
+
+    // Single failed dispatch without latestMessage still renders its error detail in text format.
+    const failedTextOut = await runGroupCli({
+      command: "wait",
+      arguments: [room.roomId, "--dispatch", "D-99", "--format", "text"],
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async () => ({
+        roomId: room.roomId,
+        matched: false,
+        timedOut: false,
+        reason: "failed",
+        lastSeq: 10,
+        dispatchId: "D-99",
+        completedDispatches: [
+          {
+            dispatchId: "D-99",
+            dispatchSeq: 10,
+            targetMemberId: dev.memberId,
+            targetHandle: "dev",
+            targetDisplayName: "Dev",
+            status: "failed",
+            createdAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            error: "Adapter crashed during execution",
+          },
+        ],
+      }),
+    });
+    expect(failedTextOut).toContain("reason=failed");
+    expect(failedTextOut).toContain("[error] Adapter crashed during execution");
 
     const explainOut = await cli(environment, [
       "group",

@@ -9,6 +9,7 @@ import {
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
+  groupWaitRequestTimeoutMs,
   THREAD_SECTION_CAPABILITY,
   isHostExtensionManagementMethod,
   PEER_DELEGATION_CHANNEL_METHOD,
@@ -213,8 +214,13 @@ export async function serveChClientGateway(
         });
         return;
       }
+      const requestParams = input.params as Record<string, unknown>;
       await reply(200, {
-        result: await channel.request(input.method, input.params as Record<string, unknown>),
+        result: await channel.request(
+          input.method,
+          requestParams,
+          groupWaitRequestTimeoutMs(input.method, requestParams),
+        ),
       });
     } else await reply(404, { error: { code: -32601, message: "Not found" } });
   } catch (error) {

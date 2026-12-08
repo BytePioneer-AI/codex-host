@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
+  formatRoleModel,
   groupRoomSchema,
   hostThreadIdSchema,
   type AgentRole,
@@ -16,6 +17,7 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import { groupRosterFits } from "./group-context-packer.js";
+import type { InspectedGroupMemberThread } from "./group-member-config.js";
 import { roleSnapshot } from "./role-threads.js";
 
 type MemberThread = Pick<GroupMember, "threadId" | "harnessId" | "roleSnapshot">;
@@ -33,6 +35,7 @@ export interface GroupMemberThreads {
   getRole(slug: string): Promise<AgentRole | null>;
   getThread(threadId: HostThreadId): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
+  inspectMemberThread?: ((member: GroupMember) => Promise<InspectedGroupMemberThread>) | undefined;
 }
 
 export type StartedGroupMemberThread = {
@@ -189,6 +192,13 @@ export async function planGroupMember(
     memberId,
     threadId: thread.threadId,
     harnessId: thread.harnessId,
+    ...(input.kind !== "existing" && input.model !== undefined ? { model: input.model } : {}),
+    ...(input.kind !== "existing" && input.thinkingOptionId !== undefined
+      ? { thinkingOptionId: input.thinkingOptionId }
+      : {}),
+    ...(input.kind !== "existing" && input.permissionModeId !== undefined
+      ? { permissionModeId: input.permissionModeId }
+      : {}),
     handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles),
     displayName,
     ...(note === undefined ? {} : { note }),
@@ -208,29 +218,71 @@ export async function planGroupMember(
 
 /**
  * Provision a fresh native Thread for an existing group member seat while preserving
- * its Role instructions/model defaults and existing isolated worktree directory.
+ * its Role instructions, explicit model/thinking/permission settings, and isolated worktree.
  */
 export async function createResetGroupMemberThread(
   room: GroupRoom,
   member: GroupMember,
   threads: GroupMemberThreads,
-): Promise<{ threadId: HostThreadId; roleSnapshot?: GroupMember["roleSnapshot"] }> {
+): Promise<{
+  threadId: HostThreadId;
+  roleSnapshot?: GroupMember["roleSnapshot"];
+  model?: AgentRole["model"];
+  thinkingOptionId?: AgentRole["thinkingOptionId"];
+  permissionModeId?: HarnessPermissionModeId;
+}> {
+  if (member.worktree?.path && !existsSync(member.worktree.path)) {
+    throw new DelegationControlError(
+      "DELEGATION_FAILED",
+      `Cannot reset member @${member.handle}: isolated worktree directory is missing (${member.worktree.path}). Restore the worktree or rebind the member before resetting.`,
+    );
+  }
+  const preferredCwd = member.worktree?.path ?? room.defaultCwd;
   const roleSlug = member.roleSlug ?? member.roleSnapshot?.slug;
   const role = roleSlug ? ((await threads.getRole(roleSlug)) ?? undefined) : undefined;
-  const preferredCwd =
-    member.worktree?.path && existsSync(member.worktree.path)
-      ? member.worktree.path
-      : room.defaultCwd;
   const inheritRoleDefaults = role && role.harnessId === member.harnessId;
+
+  let inspected: InspectedGroupMemberThread | undefined;
+  if (threads.inspectMemberThread) {
+    try {
+      inspected = await threads.inspectMemberThread(member);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `Cannot reset member @${member.handle}: failed to read existing Thread configuration (${detail})`,
+      );
+    }
+    if (inspected.error) {
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `Cannot reset member @${member.handle}: failed to read existing Thread configuration (${inspected.error})`,
+      );
+    }
+  }
+
+  const inspectedModel = inspected?.effectiveModel
+    ? formatRoleModel(inspected.effectiveModel)
+    : undefined;
+  const model = inspectedModel ?? member.model ?? (inheritRoleDefaults ? role.model : undefined);
+  const modelChangedFromStored =
+    inspectedModel !== undefined && member.model !== undefined && inspectedModel !== member.model;
+  const thinkingOptionId =
+    inspected?.effectiveThinkingOptionId ??
+    (modelChangedFromStored ? undefined : member.thinkingOptionId) ??
+    (inheritRoleDefaults && (inspectedModel === undefined || inspectedModel === role.model)
+      ? role.thinkingOptionId
+      : undefined);
+  const permissionModeId = inspected?.effectivePermissionModeId ?? member.permissionModeId;
+
   const { threadId } = await threads.createThread({
     harnessId: member.harnessId,
     cwd: preferredCwd,
     title: member.displayName,
     role,
-    ...(inheritRoleDefaults && role.model ? { model: role.model } : {}),
-    ...(inheritRoleDefaults && role.thinkingOptionId
-      ? { thinkingOptionId: role.thinkingOptionId }
-      : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    ...(permissionModeId !== undefined ? { permissionModeId } : {}),
     ...(member.projectless && room.projectlessWorkspace
       ? { projectlessWorkspace: room.projectlessWorkspace }
       : {}),
@@ -238,5 +290,8 @@ export async function createResetGroupMemberThread(
   return {
     threadId,
     ...(role ? { roleSnapshot: roleSnapshot(role) } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(thinkingOptionId !== undefined ? { thinkingOptionId } : {}),
+    ...(permissionModeId !== undefined ? { permissionModeId } : {}),
   };
 }

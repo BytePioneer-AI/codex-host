@@ -37,47 +37,92 @@ function parseIsoMs(iso: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+function isMemberSystemBarrier(
+  msg: GroupMessage,
+  member: GroupMember | undefined,
+  memberId: string,
+): boolean {
+  if (msg.senderType !== "system") return false;
+  if (msg.targetMemberIds && msg.targetMemberIds.length > 0) {
+    return msg.targetMemberIds.includes(memberId);
+  }
+  const content = msg.content.trim();
+  const isResetNotice = content.includes("context reset (fresh session started)");
+  const isFailureNotice = content.includes("failed to reply");
+  if (isResetNotice || isFailureNotice) {
+    const displayName = member?.displayName.trim();
+    if (!displayName) return false;
+    return content.startsWith(`${displayName} `);
+  }
+  // Room-wide breaker / stop system notices terminate all seats' in-flight rounds;
+  // ordinary user `--notice` system posts do not terminate active/queued work.
+  return (
+    content.includes("Automatic relay reached") ||
+    content.includes("auto-relay") ||
+    content.includes("relay paused") ||
+    content.includes("hop limit") ||
+    content.includes("wake limit")
+  );
+}
+
 function selectActiveBatchForMember(
   member: GroupMember | undefined,
   memberId: string,
   unreportedDispatches: readonly GroupMessage[],
   messages: readonly GroupMessage[],
   leaderMemberId: string | undefined,
+  dispatchSeqById: ReadonlyMap<string, number>,
 ): {
   readonly running: GroupMessage;
   readonly queued: readonly GroupMessage[];
 } | null {
   if (unreportedDispatches.length === 0) return null;
 
-  // Any dispatch predating this member's own latest message (report or public reply) or a newer
-  // direct public message targeting this member belongs to an earlier round.
-  let latestMemberMessageSeq = 0;
+  // Any dispatch predating a completed FIFO dispatch's own dispatchSeq, this member's own latest
+  // public reply, or a newer direct non-dispatch public message targeting this member belongs to
+  // an earlier round. Do NOT cut at a report's own seq, because queued dispatches for this member
+  // were appended before that report arrived.
+  let latestCompletedDispatchSeq = 0;
+  let latestMemberPublicSeq = 0;
   let latestDirectPublicSeq = 0;
   for (const msg of messages) {
-    if (msg.senderMemberId === memberId && msg.seq > latestMemberMessageSeq) {
-      latestMemberMessageSeq = msg.seq;
+    if (msg.senderMemberId === memberId) {
+      if (msg.channel === "internal" && msg.kind === "report") {
+        const completedSeq =
+          (msg.dispatchId ? dispatchSeqById.get(msg.dispatchId) : undefined) ?? msg.replyToSeq;
+        if (completedSeq !== undefined && completedSeq > latestCompletedDispatchSeq) {
+          latestCompletedDispatchSeq = completedSeq;
+        }
+      } else if (msg.channel !== "internal" && msg.seq > latestMemberPublicSeq) {
+        latestMemberPublicSeq = msg.seq;
+      }
     }
     if (
       msg.channel !== "internal" &&
       msg.senderType !== "system" &&
+      !(msg.kind === "dispatch" && Boolean(msg.dispatchId)) &&
       (msg.targetMemberIds?.includes(memberId) || msg.mentionedMemberIds.includes(memberId)) &&
       msg.seq > latestDirectPublicSeq
     ) {
       latestDirectPublicSeq = msg.seq;
     }
   }
-  const latestHardCutoffSeq = Math.max(latestMemberMessageSeq, latestDirectPublicSeq);
+  const latestHardCutoffSeq = Math.max(
+    latestCompletedDispatchSeq,
+    latestMemberPublicSeq,
+    latestDirectPublicSeq,
+  );
   let candidates = unreportedDispatches.filter((msg) => msg.seq > latestHardCutoffSeq);
   if (candidates.length === 0) return null;
 
-  // Cut away dispatches stranded before a later system barrier (context reset, breaker, notice)
-  // or a Lead public summary message that already wrapped up an earlier round.
+  // Cut away dispatches stranded before a later system barrier targeting this member (context
+  // reset, failure, or room-wide breaker) or a Lead public summary message wrapping an earlier round.
   if (candidates.length > 1) {
     const newestCandidateSeq = candidates[candidates.length - 1]!.seq;
     let latestRoundBarrierSeq = 0;
     for (const msg of messages) {
       if (msg.seq >= newestCandidateSeq) break;
-      const isSystemBarrier = msg.senderType === "system";
+      const isSystemBarrier = isMemberSystemBarrier(msg, member, memberId);
       const isLeadPublicWrap =
         leaderMemberId !== undefined &&
         msg.channel !== "internal" &&
@@ -173,9 +218,11 @@ export function deriveLiveDelegationAssignments(
 
   const memberById = new Map(room.members.map((member) => [member.memberId, member]));
   const reportedIds = new Set<string>();
+  const dispatchSeqById = new Map<string, number>();
   for (const msg of messages) {
-    if (msg.channel === "internal" && msg.kind === "report" && msg.dispatchId) {
-      reportedIds.add(msg.dispatchId);
+    if (msg.channel === "internal" && msg.dispatchId) {
+      if (msg.kind === "report") reportedIds.add(msg.dispatchId);
+      else if (msg.kind === "dispatch") dispatchSeqById.set(msg.dispatchId, msg.seq);
     }
   }
 
@@ -198,6 +245,7 @@ export function deriveLiveDelegationAssignments(
       unreported,
       messages,
       room.leaderMemberId,
+      dispatchSeqById,
     );
     if (!batch || !batch.running.dispatchId) continue;
     runningDispatchIdByMember.set(memberId, batch.running.dispatchId);
@@ -296,6 +344,7 @@ export function computeWorkbenchLiveProjection(
     const leadIdx = foregroundEntries.findIndex(
       (entry) =>
         entry.member.memberId === leaderMemberId &&
+        entry.activity.phase !== "needs-you" &&
         !(entry.activity.phase === "streaming" && Boolean(entry.activity.streamingText)),
     );
     if (leadIdx >= 0) {

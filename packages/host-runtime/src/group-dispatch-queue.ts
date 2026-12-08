@@ -60,7 +60,7 @@ export class GroupDispatchTracker {
       this.#records.set(roomId, map);
     }
     map.set(entry.dispatchId, entry);
-    this.#prune(map);
+    this.#prune(roomId, map);
     return entry;
   }
 
@@ -72,6 +72,16 @@ export class GroupDispatchTracker {
     const map = this.#records.get(roomId);
     if (!map || map.size === 0) return [];
     return [...map.values()];
+  }
+
+  activeCount(roomId: string): number {
+    const map = this.#records.get(roomId);
+    if (!map || map.size === 0) return 0;
+    let count = 0;
+    for (const record of map.values()) {
+      if (!isTerminalDispatchStatus(record.status)) count += 1;
+    }
+    return count;
   }
 
   listActiveAndRecent(roomId: string, limit = 30): GroupDispatchRecord[] {
@@ -104,7 +114,7 @@ export class GroupDispatchTracker {
     if (isTerminalDispatchStatus(current.status)) return current;
     const next: GroupDispatchRecord = { ...current, ...patch };
     map.set(dispatchId, next);
-    this.#prune(map);
+    this.#prune(roomId, map);
     return next;
   }
 
@@ -245,8 +255,13 @@ export class GroupDispatchTracker {
       if (released) return;
       released = true;
       const current = this.#activeWaiters.get(key) ?? 0;
-      if (current <= 1) this.#activeWaiters.delete(key);
-      else this.#activeWaiters.set(key, current - 1);
+      if (current <= 1) {
+        this.#activeWaiters.delete(key);
+        const map = this.#records.get(roomId);
+        if (map) this.#prune(roomId, map);
+      } else {
+        this.#activeWaiters.set(key, current - 1);
+      }
     };
   }
 
@@ -257,12 +272,13 @@ export class GroupDispatchTracker {
     );
   }
 
-  #prune(map: Map<string, GroupDispatchRecord>): void {
+  #prune(roomId: string, map: Map<string, GroupDispatchRecord>): void {
     if (map.size <= MAX_RECORDS_PER_ROOM) return;
     let excess = map.size - MAX_RECORDS_PER_ROOM;
     for (const [id, record] of map) {
       if (excess <= 0) break;
       if (!isTerminalDispatchStatus(record.status)) continue;
+      if (this.hasActiveWaiter(roomId, id)) continue;
       map.delete(id);
       excess--;
     }

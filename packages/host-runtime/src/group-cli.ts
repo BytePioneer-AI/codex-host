@@ -345,7 +345,14 @@ function formatWait(result: GroupsWaitResult): string {
     });
     return `${head}\n---\n${sections.join("\n---\n")}`;
   }
-  if (!result.latestMessage) return head;
+  if (!result.latestMessage) {
+    const single =
+      result.completedDispatches?.length === 1 ? result.completedDispatches[0] : undefined;
+    if (single?.error) {
+      return `${head}\n---\n[error] ${single.error}`;
+    }
+    return head;
+  }
   return `${head}\n---\n${formatMessage(result.latestMessage)}`;
 }
 
@@ -688,7 +695,11 @@ export async function runGroupCli(input: {
     );
     const rawMember = options.get("--member");
     const memberTarget = rawMember ? parseMemberSelector(rawMember, "--member") : {};
-    const dispatchId = options.get("--dispatch")?.trim();
+    const rawDispatch = options.get("--dispatch");
+    const dispatchId = rawDispatch !== undefined ? rawDispatch.trim() : undefined;
+    if (rawDispatch !== undefined && !dispatchId) {
+      throw invalid("--dispatch must not be blank");
+    }
     const rawAll = options.get("--all");
     if (rawAll !== undefined && rawAll !== "true" && rawAll !== "false") {
       throw invalid("--all must be true or false");

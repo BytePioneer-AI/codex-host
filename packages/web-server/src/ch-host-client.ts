@@ -46,6 +46,9 @@ import {
   THREAD_ARCHIVE_CONFIRM_METHOD,
   THREAD_HANDOFF_METHOD,
   clientThreadPinsSchema,
+  groupWaitRequestTimeoutMs,
+  harnessInstallationRequestTimeoutMs,
+  hostExtensionRequestTimeoutMs,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
   type ClientChannelResponse,
@@ -260,19 +263,32 @@ export class DesktopChHostClient implements ChHostClient {
     );
   }
 
-  async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
+  async request<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<T> {
     if (!METHODS.has(method))
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
     const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code}; } })()`;
+    const groupWaitTimeout = groupWaitRequestTimeoutMs(method, params);
+    const derivedTimeoutMs =
+      groupWaitTimeout ??
+      harnessInstallationRequestTimeoutMs(method, params) ??
+      hostExtensionRequestTimeoutMs(method);
+    const evaluateTimeoutMs =
+      timeoutMs !== undefined && groupWaitTimeout !== undefined
+        ? Math.max(timeoutMs, groupWaitTimeout)
+        : (timeoutMs ?? derivedTimeoutMs);
     try {
       const reply = await client.evaluate<{
         ok: boolean;
         value?: T;
         error?: string;
         code?: number;
-      }>(expression);
+      }>(expression, evaluateTimeoutMs);
       if (!reply.ok)
         throw new RpcError(
           "host/rejected",

@@ -7050,16 +7050,19 @@ it("supports workbench mode: zero-broadcast delivery, goal updates, seat context
 
   const activeTurns = new Map<string, string>();
   const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
-  const cancelledThreads: string[] = [];
+  const cancelCalls: Array<{ threadId: string; turnId?: string }> = [];
+  const createdThreads: Array<{ threadId: string; cwd: string; permissionModeId?: string }> = [];
   let seq = 0;
 
   const host = new GroupRoomHost({
     store: fixture.mappingStore,
     getRole: async () => null,
     getThread: async () => null,
-    createThread: async ({ harnessId }) => ({
-      threadId: hostThreadIdSchema.parse(`wb-thread-${++seq}-${harnessId}`),
-    }),
+    createThread: async ({ harnessId, cwd, permissionModeId }) => {
+      const threadId = hostThreadIdSchema.parse(`wb-thread-${++seq}-${harnessId}`);
+      createdThreads.push({ threadId, cwd, ...(permissionModeId ? { permissionModeId } : {}) });
+      return { threadId };
+    },
     startTurn: async (threadId, context, claimWake) => {
       if (!claimWake()) return null;
       const turnId = `wb-turn-${++seq}`;
@@ -7068,8 +7071,10 @@ it("supports workbench mode: zero-broadcast delivery, goal updates, seat context
       return turnId;
     },
     activeTurn: (threadId) => activeTurns.get(threadId),
-    cancelTurn: async (threadId) => {
-      cancelledThreads.push(threadId);
+    cancelTurn: async (threadId, turnId) => {
+      cancelCalls.push({ threadId, ...(turnId !== undefined ? { turnId } : {}) });
+      const liveTurn = activeTurns.get(threadId);
+      if (turnId !== undefined && liveTurn !== turnId) return false;
       activeTurns.delete(threadId);
       host.releaseFlights((id) => id === threadId);
       return true;
@@ -7221,10 +7226,41 @@ it("supports workbench mode: zero-broadcast delivery, goal updates, seat context
     expect(internalMsgs.filter((m) => m.kind === "dispatch")).toHaveLength(3);
     expect(internalMsgs.filter((m) => m.kind === "report")).toHaveLength(3);
 
-    // Atomic stop & explicit seat reset & explain continue to work cleanly.
+    // Explicit seat reset preserves cwd and explain records dispatch lifecycle decisions.
     const resetRes = await host.resetMember({ roomId: room.roomId, memberId: beta!.memberId });
     expect(resetRes.previousThreadId).toBe(betaThread1);
     expect(resetRes.member.threadId).not.toBe(betaThread1);
+    expect(createdThreads.find((t) => t.threadId === resetRes.member.threadId)?.cwd).toBe(
+      "/synthetic",
+    );
+
+    // Default atomic stop() cancels all active member turns and passes captured turnIds.
+    const dStopA = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Long work A",
+      freshContext: false,
+    });
+    const dStopB = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "beta",
+      content: "Long work B",
+      freshContext: false,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(6));
+    const stopTurnA = delivered[4]!;
+    const stopTurnB = delivered[5]!;
+    const stopRes = await host.stop({ roomId: room.roomId });
+    expect(new Set(stopRes.cancelledMemberIds)).toEqual(new Set([alpha!.memberId, beta!.memberId]));
+    expect(activeTurns.get(stopTurnA.threadId)).toBeUndefined();
+    expect(activeTurns.get(stopTurnB.threadId)).toBeUndefined();
+    expect(cancelCalls).toEqual(
+      expect.arrayContaining([
+        { threadId: stopTurnA.threadId, turnId: stopTurnA.turnId },
+        { threadId: stopTurnB.threadId, turnId: stopTurnB.turnId },
+      ]),
+    );
+    expect(dStopA.dispatchId).not.toBe(dStopB.dispatchId);
 
     const explained = await host.explain({ roomId: room.roomId });
     expect(explained.mode).toBe("workbench");
@@ -7509,8 +7545,460 @@ it("workbench dispatch queue: skips stale/failing queued items, enforces hop/rel
       [dBetaSecret.dispatchId, "stopped"],
     ]);
 
+    // Explicit wait({ all: true }) when all tracked dispatches are stopped -> matched: false, reason: "room_stopped".
     activeTurns.delete(leadTurn2.threadId);
+    host.releaseFlights((id) => id === leadTurn2.threadId);
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    await host.post({ roomId: room.roomId, content: "Round 3 all-stopped" });
+    await vi.waitFor(() => expect(delivered).toHaveLength(8));
+    const leadTurn3 = delivered[7]!;
+    await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Will be stopped",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(9));
+    const waitAllStoppedPromise = host.waitFromCli(
+      { roomId: room.roomId, all: true, timeoutMs: 2_000 },
+      lead!.threadId,
+    );
+    await host.stop({ roomId: room.roomId, cancelActiveTurns: false });
+    const waitAllStopped = await waitAllStoppedPromise;
+    expect(waitAllStopped).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "room_stopped",
+    });
+    activeTurns.delete(delivered[8]!.threadId);
+    host.releaseFlights((id) => id === delivered[8]!.threadId);
+    activeTurns.delete(leadTurn3.threadId);
+    host.releaseFlights((id) => id === leadTurn3.threadId);
+
+    // Explicit wait({ all: true }) with one completed and one running, then stop() -> returns both.
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    await host.post({ roomId: room.roomId, content: "Round 4 mixed all" });
+    await vi.waitFor(() => expect(delivered).toHaveLength(10));
+    const leadTurn4 = delivered[9]!;
+    const dMixDone = await host.dispatchFromCli(
+      { roomId: room.roomId, memberHandle: "alpha", content: "Mix done", freshContext: false },
+      lead!.threadId,
+    );
+    const dMixStop = await host.dispatchFromCli(
+      { roomId: room.roomId, memberHandle: "beta", content: "Mix stop", freshContext: false },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(12));
+    activeTurns.delete(delivered[10]!.threadId);
+    host.turnCompleted(delivered[10]!.threadId, delivered[10]!.turnId, () => "Mix done reply");
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: room.roomId }, lead!.threadId);
+      expect(st.activeDispatches?.find((d) => d.dispatchId === dMixDone.dispatchId)?.status).toBe(
+        "completed",
+      );
+    });
+    const waitAllMixedPromise = host.waitFromCli(
+      { roomId: room.roomId, all: true, timeoutMs: 2_000 },
+      lead!.threadId,
+    );
+    await host.stop({ roomId: room.roomId, cancelActiveTurns: false });
+    const waitAllMixed = await waitAllMixedPromise;
+    expect(waitAllMixed.matched).toBe(true);
+    expect(waitAllMixed.reason).toBe("completed");
+    expect(waitAllMixed.completedDispatches?.map((r) => [r.dispatchId, r.status])).toEqual([
+      [dMixDone.dispatchId, "completed"],
+      [dMixStop.dispatchId, "stopped"],
+    ]);
+    activeTurns.delete(delivered[11]!.threadId);
+    activeTurns.delete(leadTurn4.threadId);
     expect(dRunning.dispatchId).toMatch(/^D-\d+$/u);
+  } finally {
+    host.close();
+  }
+});
+
+it("workbench edge hardening: preserves waited terminals, rejects unknown dispatchIds, scopes waiter suppression, isolates cross-room flights, retries room reads, settles report errors, and preserves reset settings/worktree isolation", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  let holdStartTurnForThread: string | undefined;
+  let releaseHeldStartTurn: (() => void) | undefined;
+  let heldStartTurnEntered: (() => void) | undefined;
+  const createdConfigs: Array<{
+    threadId: string;
+    cwd: string;
+    model?: string;
+    thinkingOptionId?: string;
+    permissionModeId?: string;
+  }> = [];
+  let seq = 0;
+  let failNextAppendMessage = false;
+  let failNextGetRoomCount = 0;
+
+  const baseStore = fixture.mappingStore;
+  const wrappedStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: async (roomId: string) => {
+      if (failNextGetRoomCount > 0) {
+        failNextGetRoomCount -= 1;
+        throw new Error("transient room read error");
+      }
+      return baseStore.getGroupRoom(roomId);
+    },
+    saveGroupRoom: (room: Parameters<typeof baseStore.saveGroupRoom>[0]) =>
+      baseStore.saveGroupRoom(room),
+    deleteGroupRoom: (roomId: string) => baseStore.deleteGroupRoom(roomId),
+    appendGroupMessage: async (message: Parameters<typeof baseStore.appendGroupMessage>[0]) => {
+      if (failNextAppendMessage) {
+        failNextAppendMessage = false;
+        throw new Error("simulated append failure");
+      }
+      return baseStore.appendGroupMessage(message);
+    },
+    readGroupMessages: (
+      roomId: string,
+      options?: Parameters<typeof baseStore.readGroupMessages>[1],
+    ) => baseStore.readGroupMessages(roomId, options),
+    readGroupMemory: (roomId: string) => baseStore.readGroupMemory(roomId),
+    writeGroupMemory: (roomId: string, content: string) =>
+      baseStore.writeGroupMemory(roomId, content),
+  };
+
+  const host = new GroupRoomHost({
+    store: wrappedStore,
+    getRole: async () => null,
+    getThread: async (id) => ({ threadId: id, harnessId: "pi" }),
+    createThread: async ({ harnessId, cwd, model, thinkingOptionId, permissionModeId }) => {
+      const threadId = hostThreadIdSchema.parse(`wb-hard-thread-${++seq}-${harnessId}`);
+      createdConfigs.push({
+        threadId,
+        cwd,
+        ...(model ? { model } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(permissionModeId ? { permissionModeId } : {}),
+      });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (holdStartTurnForThread === threadId) {
+        holdStartTurnForThread = undefined;
+        await new Promise<void>((resolve) => {
+          releaseHeldStartTurn = resolve;
+          heldStartTurnEntered?.();
+        });
+      }
+      if (!claimWake()) return null;
+      const turnId = `wb-hard-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const validWorktreeDir = fixture.mappingStoreDirectory;
+    const { room } = await host.create({
+      title: "Hardening Workbench",
+      mode: "workbench",
+      defaultCwd: validWorktreeDir,
+      members: [
+        {
+          kind: "harness",
+          harnessId: "pi",
+          handle: "lead",
+          displayName: "Lead",
+        },
+        {
+          kind: "harness",
+          harnessId: "pi",
+          handle: "alpha",
+          displayName: "Alpha",
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          permissionModeId: "read-only",
+        },
+        {
+          kind: "harness",
+          harnessId: "pi",
+          handle: "beta",
+          displayName: "Beta",
+        },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // 1. Reset preserves explicit model, thinkingOptionId, permissionModeId and valid worktree cwd.
+    const savedBeforeWt = (await baseStore.getGroupRoom(room.roomId))!;
+    const alphaRef = savedBeforeWt.members.find((m) => m.memberId === alpha!.memberId)!;
+    alphaRef.worktree = { path: validWorktreeDir, branch: "feat/alpha" };
+    await baseStore.saveGroupRoom(savedBeforeWt);
+
+    const resetOk = await host.resetMember({ roomId: room.roomId, memberId: alpha!.memberId });
+    const resetCfg = createdConfigs.find((c) => c.threadId === resetOk.member.threadId);
+    expect(resetCfg).toMatchObject({
+      cwd: validWorktreeDir,
+      model: "gpt-5.4",
+      thinkingOptionId: "high",
+      permissionModeId: "read-only",
+    });
+
+    // 2. Missing worktree directory must fail reset explicitly (never silently fall back to room.defaultCwd).
+    const withMissingWt = (await baseStore.getGroupRoom(room.roomId))!;
+    withMissingWt.members.find((m) => m.memberId === alpha!.memberId)!.worktree = {
+      path: path.join(validWorktreeDir, "does-not-exist-worktree"),
+      branch: "feat/missing",
+    };
+    await baseStore.saveGroupRoom(withMissingWt);
+    await expect(
+      host.resetMember({ roomId: room.roomId, memberId: alpha!.memberId }),
+    ).rejects.toThrow(/worktree directory is missing/u);
+    // Restore valid worktree for subsequent checks.
+    const restoreWt = (await baseStore.getGroupRoom(room.roomId))!;
+    delete restoreWt.members.find((m) => m.memberId === alpha!.memberId)!.worktree;
+    await baseStore.saveGroupRoom(restoreWt);
+
+    // 3. Failed reset persistence must preserve old binding & queued dispatches (never mark rebound).
+    const dHold = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "beta",
+      content: "Hold beta busy",
+      freshContext: false,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const betaHoldTurn = delivered[0]!;
+    const dQueuedBeforeFailReset = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "beta",
+      content: "Queued behind hold",
+      freshContext: false,
+    });
+    expect(dQueuedBeforeFailReset.queued).toBe(true);
+    // Finish betaHoldTurn only after testing alpha failed reset persistence.
+    failNextAppendMessage = true;
+    await expect(
+      host.resetMember({ roomId: room.roomId, memberId: alpha!.memberId }),
+    ).rejects.toThrow(/previous binding preserved/u);
+    expect(
+      (await baseStore.getGroupRoom(room.roomId))!.members.find(
+        (m) => m.memberId === alpha!.memberId,
+      )!.threadId,
+    ).toBe(resetOk.member.threadId);
+
+    // 4. Transient room read failure during queue promotion retries and still promotes queued dispatch.
+    failNextGetRoomCount = 1;
+    activeTurns.delete(betaHoldTurn.threadId);
+    host.turnCompleted(betaHoldTurn.threadId, betaHoldTurn.turnId, () => "Hold done");
+    await vi.waitFor(() => expect(delivered).toHaveLength(2), { timeout: 2_000 });
+    expect(delivered[1]!.context).toContain("Queued behind hold");
+    const betaQueuedTurn = delivered[1]!;
+
+    // 5. Report append failure settles dispatch as failed so waiters don't hang until timeout.
+    const waitFailPromise = host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dQueuedBeforeFailReset.dispatchId,
+      timeoutMs: 2_000,
+    });
+    failNextAppendMessage = true;
+    activeTurns.delete(betaQueuedTurn.threadId);
+    host.turnCompleted(betaQueuedTurn.threadId, betaQueuedTurn.turnId, () => "Reply fails to save");
+    const waitFailRes = await waitFailPromise;
+    expect(waitFailRes).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "failed",
+    });
+
+    // 6. Explicit dispatchIds rejects unknown IDs instead of returning matched: true.
+    await expect(
+      host.waitFromCli({ roomId: room.roomId, dispatchIds: ["D-999999"], timeoutMs: 200 }),
+    ).rejects.toThrow(/Unknown group dispatch: D-999999/u);
+    await expect(
+      host.waitFromCli({
+        roomId: room.roomId,
+        dispatchIds: [dHold.dispatchId, "D-888888"],
+        timeoutMs: 200,
+      }),
+    ).rejects.toThrow(/Unknown group dispatch: D-888888/u);
+
+    // 7. Room-level wait --until idle matches when all seats are idle.
+    const roomIdleWait = await host.waitFromCli({
+      roomId: room.roomId,
+      until: ["idle"],
+      timeoutMs: 500,
+    });
+    expect(roomIdleWait).toMatchObject({ matched: true, timedOut: false, reason: "idle" });
+
+    // 8. Selective dispatchIds wait suppresses callback ONLY for waited dispatch A, NOT unwaited B.
+    const dSelA = await host.dispatchFromCli(
+      { roomId: room.roomId, memberHandle: "alpha", content: "Select A", freshContext: false },
+      lead!.threadId,
+    );
+    const dSelB = await host.dispatchFromCli(
+      { roomId: room.roomId, memberHandle: "beta", content: "Select B", freshContext: false },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const selATurn = delivered.find((d) => d.context.includes("Select A"))!;
+    const selBTurn = delivered.find((d) => d.context.includes("Select B"))!;
+    const waitOnlyA = host.waitFromCli(
+      { roomId: room.roomId, dispatchIds: [dSelA.dispatchId], timeoutMs: 2_000 },
+      lead!.threadId,
+    );
+    // Complete B while waitOnlyA is active -> Lead MUST receive a report callback wake for B.
+    activeTurns.delete(selBTurn.threadId);
+    host.turnCompleted(selBTurn.threadId, selBTurn.turnId, () => "Report from B");
+    await vi.waitFor(() => expect(delivered).toHaveLength(5));
+    expect(delivered[4]!.threadId).toBe(lead!.threadId);
+    expect(delivered[4]!.context).toContain("Report from B");
+    // Complete Lead's turn and A -> waitOnlyA completes cleanly.
+    activeTurns.delete(delivered[4]!.threadId);
+    host.turnCompleted(delivered[4]!.threadId, delivered[4]!.turnId, () => "[[NO_REPLY]]");
+    activeTurns.delete(selATurn.threadId);
+    host.turnCompleted(selATurn.threadId, selATurn.turnId, () => "Report from A");
+    const waitOnlyARes = await waitOnlyA;
+    expect(waitOnlyARes.matched).toBe(true);
+    expect(waitOnlyARes.completedDispatches?.map((r) => r.dispatchId)).toEqual([dSelA.dispatchId]);
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: room.roomId });
+      expect(st.members.every((m) => m.runtimeState === "idle")).toBe(true);
+    });
+
+    // 9. Cross-room flight isolation: Lead busy in Room A (relayGen=1 after pause/resume) dispatching in Room B (relayGen=0) must NOT fail with relay_invalidated.
+    const { room: roomB } = await host.create({
+      title: "Room B",
+      mode: "workbench",
+      defaultCwd: validWorktreeDir,
+      members: [
+        { kind: "existing", threadId: lead!.threadId, handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "gamma", displayName: "Gamma" },
+      ],
+    });
+    await host.update({ roomId: room.roomId, relayPaused: true });
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    await host.post({ roomId: room.roomId, content: "Wake Lead in Room A" });
+    await vi.waitFor(() => expect(delivered).toHaveLength(6));
+    const leadInRoomATurn = delivered[5]!;
+    const dInRoomB = await host.dispatchFromCli(
+      {
+        roomId: roomB.roomId,
+        memberHandle: "gamma",
+        content: "Task in Room B",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    expect(dInRoomB.awakenedMemberIds).toHaveLength(1);
+    await vi.waitFor(() => expect(delivered).toHaveLength(7));
+    expect(delivered[6]!.context).toContain("Task in Room B");
+    const gammaWait = host.waitFromCli({
+      roomId: roomB.roomId,
+      dispatchId: dInRoomB.dispatchId,
+      timeoutMs: 2_000,
+    });
+    activeTurns.delete(delivered[6]!.threadId);
+    host.turnCompleted(delivered[6]!.threadId, delivered[6]!.turnId, () => "Gamma done");
+    await gammaWait;
+    activeTurns.delete(leadInRoomATurn.threadId);
+    host.turnCompleted(leadInRoomATurn.threadId, leadInRoomATurn.turnId, () => "[[NO_REPLY]]");
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: room.roomId });
+      expect(st.members.every((m) => m.runtimeState === "idle")).toBe(true);
+    });
+
+    // 10. Background report merged into an unclaimed pending dispatch wake is still delivered right after the dispatch turn finishes.
+    const dAlphaBg = await host.dispatchFromCli(
+      { roomId: room.roomId, memberHandle: "alpha", content: "Alpha bg task", freshContext: false },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(8));
+    const alphaBgTurn = delivered[7]!;
+
+    // Hold Lead's next startTurn BEFORE claimWake() so the user dispatch remains unclaimed in #pending.
+    let heldEnteredResolve!: () => void;
+    const heldEntered = new Promise<void>((resolve) => {
+      heldEnteredResolve = resolve;
+    });
+    holdStartTurnForThread = lead!.threadId;
+    heldStartTurnEntered = heldEnteredResolve;
+
+    await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "lead",
+      content: "User dispatch while unclaimed",
+      freshContext: false,
+    });
+    await heldEntered;
+
+    // While Lead's user dispatch is unclaimed in #pending, Alpha completes and merges its report wake into the same key.
+    activeTurns.delete(alphaBgTurn.threadId);
+    host.turnCompleted(alphaBgTurn.threadId, alphaBgTurn.turnId, () => "Alpha merged report");
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: room.roomId });
+      expect(st.activeDispatches?.find((d) => d.dispatchId === dAlphaBg.dispatchId)?.status).toBe(
+        "completed",
+      );
+    });
+
+    // Release Lead's held startTurn -> claims dispatch (onlySeq), runs dispatch turn, then MUST deliver the merged report wake!
+    releaseHeldStartTurn?.();
+    await vi.waitFor(() => expect(delivered).toHaveLength(9));
+    expect(delivered[8]!.threadId).toBe(lead!.threadId);
+    expect(delivered[8]!.context).toContain("User dispatch while unclaimed");
+    expect(delivered[8]!.context).not.toContain("Alpha merged report");
+
+    activeTurns.delete(delivered[8]!.threadId);
+    host.turnCompleted(delivered[8]!.threadId, delivered[8]!.turnId, () => "Lead handled dispatch");
+    await vi.waitFor(() => expect(delivered).toHaveLength(10));
+    expect(delivered[9]!.threadId).toBe(lead!.threadId);
+    expect(delivered[9]!.context).toContain("Alpha merged report");
+    activeTurns.delete(delivered[9]!.threadId);
+    host.turnCompleted(delivered[9]!.threadId, delivered[9]!.turnId, () => "[[NO_REPLY]]");
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: room.roomId });
+      expect(st.members.every((m) => m.runtimeState === "idle")).toBe(true);
+    });
+
+    // 11. Active waiter protects its terminal dispatch record from #prune even when >100 other terminal records arrive.
+    const dLong = await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Long waited task",
+      freshContext: false,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(11));
+    const longTurn = delivered[10]!;
+    const waitLong = host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dLong.dispatchId,
+      timeoutMs: 5_000,
+    });
+    // Pause relay briefly to push 105 immediately-stopped terminal records for beta so room exceeds MAX_RECORDS_PER_ROOM (100).
+    await host.update({ roomId: room.roomId, relayPaused: true });
+    for (let i = 0; i < 105; i += 1) {
+      await host.dispatchFromCli(
+        { roomId: room.roomId, memberHandle: "beta", content: `Noise ${i}`, freshContext: false },
+        lead!.threadId,
+      );
+    }
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    activeTurns.delete(longTurn.threadId);
+    host.turnCompleted(longTurn.threadId, longTurn.turnId, () => "Long task result preserved");
+    const waitLongRes = await waitLong;
+    expect(waitLongRes).toMatchObject({
+      matched: true,
+      timedOut: false,
+      reason: "completed",
+      latestMessage: { content: "Long task result preserved" },
+    });
   } finally {
     host.close();
   }

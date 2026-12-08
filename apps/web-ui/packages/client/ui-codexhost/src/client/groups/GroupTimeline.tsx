@@ -1475,6 +1475,28 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [captureHeadAnchor, flushTailHydrationForUpwardRead, onLoadEarlier]);
 
   const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
+  const [expandedDelegationState, setExpandedDelegationState] = useState<{
+    readonly roomId: string;
+    readonly anchorMessageIds: ReadonlySet<string>;
+  }>(() => ({ roomId: room.roomId, anchorMessageIds: new Set() }));
+  const toggleDelegationExpanded = useCallback(
+    (clusterMessages: readonly GroupMessage[]) => {
+      const targetRoomId = room.roomId;
+      setExpandedDelegationState((prev) => {
+        const current = prev.roomId === targetRoomId ? prev.anchorMessageIds : new Set<string>();
+        const isCurrentlyExpanded = clusterMessages.some((m) => current.has(m.messageId));
+        const next = new Set(current);
+        if (isCurrentlyExpanded) {
+          for (const m of clusterMessages) next.delete(m.messageId);
+        } else {
+          const anchor = clusterMessages[clusterMessages.length - 1];
+          if (anchor) next.add(anchor.messageId);
+        }
+        return { roomId: targetRoomId, anchorMessageIds: next };
+      });
+    },
+    [room.roomId],
+  );
   const timelineItems = useMemo(
     () => buildWorkbenchTimelineItems(visibleMessages, collapseInternalDelegations),
     [visibleMessages, collapseInternalDelegations],
@@ -1515,12 +1537,19 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             {timelineItems.map((item, itemIdx) => {
               if (item.type === "delegation") {
+                const isExpanded =
+                  expandedDelegationState.roomId === room.roomId &&
+                  item.messages.some((m) =>
+                    expandedDelegationState.anchorMessageIds.has(m.messageId),
+                  );
                 return (
                   <GroupDelegationGroup
                     key={item.key}
                     room={room}
                     anchorSeq={item.anchorSeq}
                     isTrailing={itemIdx === timelineItems.length - 1}
+                    expanded={isExpanded}
+                    onToggleExpanded={() => toggleDelegationExpanded(item.messages)}
                     clusterMessages={item.messages}
                     allMessages={fullMessages}
                     liveObserver={liveObserver}

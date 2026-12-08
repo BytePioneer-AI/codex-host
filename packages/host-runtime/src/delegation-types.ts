@@ -285,6 +285,8 @@ export interface ThreadCancelInput {
   callerThreadId?: string;
   hostId?: string;
   threadId: string;
+  /** Internal guard: when set, cancel only if the active Turn still matches this Turn ID. */
+  expectedTurnId?: string;
 }
 
 export interface ThreadCancelResult {

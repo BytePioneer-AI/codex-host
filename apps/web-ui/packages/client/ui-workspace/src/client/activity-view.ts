@@ -3,9 +3,13 @@
  * Reuses the sidebar display-tree derivation so child-thread activity rolls up consistently,
  * and incorporates active, blocked, paused, or unread Group Chat rooms.
  */
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type {
+  SessionListState,
+  SessionSummary,
+} from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SidebarGroupRoomItem } from "./contract/slots.ts";
+import { collectHiddenGroupMemberIds } from "./rows/sidebar-window.ts";
 import {
   deriveThreadForest,
   type SessionNode,
@@ -75,6 +79,25 @@ export function activityPriorityOf(node: SessionNode): ActivityPriority | null {
   return null;
 }
 
+function sessionHostId(summary: SessionSummary): string {
+  return (
+    summary.projectionValues?.threadReference?.hostId ??
+    summary.projectionValues?.remoteHost?.hostId ??
+    "local"
+  );
+}
+
+function delegatedParentIdOf(summary: SessionSummary, list: SessionListState): string | null {
+  if (summary.origin === "subagent") return null;
+  const parentId = summary.projectionValues?.threadTreeParent ?? null;
+  if (typeof parentId !== "string" || parentId.length === 0) return null;
+  const parent = list.byId[parentId as SessionId];
+  if (parent !== undefined && sessionHostId(parent) !== sessionHostId(summary)) {
+    return null;
+  }
+  return parentId;
+}
+
 function groupRoomActivityState(
   room: SidebarGroupRoomItem,
   list: SessionListState,
@@ -87,6 +110,7 @@ function groupRoomActivityState(
 } {
   let memberPending = false;
   let memberRunning = false;
+  const memberThreadIdSet = new Set<string>(room.memberThreadIds ?? []);
   for (const threadId of room.memberThreadIds ?? []) {
     const status = statuses.get(threadId);
     const summary = list.byId[threadId];
@@ -94,6 +118,34 @@ function groupRoomActivityState(
       memberPending = true;
     } else if (status?.running ?? summary?.running ?? false) {
       memberRunning = true;
+    }
+  }
+  if (memberThreadIdSet.size > 0) {
+    const roomHostId = room.remote?.hostId ?? "local";
+    for (const summary of Object.values(list.byId)) {
+      if (summary === undefined || summary.origin === "subagent") continue;
+      if (sessionHostId(summary) !== roomHostId) continue;
+      if (memberThreadIdSet.has(summary.id)) continue;
+      const visited = new Set<string>([summary.id]);
+      let cursor: SessionSummary | undefined = summary;
+      let belongsToRoom = false;
+      while (cursor !== undefined) {
+        const parentId = delegatedParentIdOf(cursor, list);
+        if (parentId === null || visited.has(parentId)) break;
+        visited.add(parentId);
+        if (memberThreadIdSet.has(parentId)) {
+          belongsToRoom = true;
+          break;
+        }
+        cursor = list.byId[parentId as SessionId];
+      }
+      if (!belongsToRoom) continue;
+      const status = statuses.get(summary.id);
+      if (status?.pendingInteraction !== undefined) {
+        memberPending = true;
+      } else if (status?.running ?? summary.running ?? false) {
+        memberRunning = true;
+      }
     }
   }
   const needsAttention = memberPending || room.relayPaused === true;
@@ -150,7 +202,8 @@ export function deriveActivityView(
       ? {}
       : { sectionedSessionIds: rowState.sectionedSessionIds }),
   };
-  const forest = deriveThreadForest(list, activeRowState, statuses);
+  const hiddenMemberIds = collectHiddenGroupMemberIds(groupRooms);
+  const forest = deriveThreadForest(list, activeRowState, statuses, hiddenMemberIds);
 
   const sessionCandidates: {
     readonly node: SessionNode;

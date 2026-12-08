@@ -447,9 +447,14 @@ export function packGroupContextWithImages(
   unreadMessageCount: number;
 } {
   const isFirstWake = member.lastRosterVersion === 0;
-  const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
   const isWorkbench = resolveGroupRoomMode(room) === "workbench";
+  const workbenchLeaderChanged =
+    isWorkbench &&
+    !isFirstWake &&
+    room.leaderChangedRosterVersion !== undefined &&
+    member.lastRosterVersion < room.leaderChangedRosterVersion;
+  const includeRules = isFirstWake || options?.forceRules === true || workbenchLeaderChanged;
   const envelopeOverhead = bytes("<messages>\n") + bytes(suffix);
   const omissionOverhead = bytes(omission(room, Number.MAX_SAFE_INTEGER));
   const basePrefixWithoutActivity = header(room, member, includeRules, rosterChanged);
@@ -521,7 +526,7 @@ export function packGroupContextWithImages(
             msg.senderThreadId !== member.threadId &&
             msg.senderMemberId !== member.memberId &&
             msg.senderType !== "system" &&
-            !(msg.channel === "internal" && msg.kind === "dispatch") &&
+            !(msg.kind === "dispatch" && Boolean(msg.dispatchId)) &&
             (!isWorkbench || isWorkbenchMessageDirectedToMember(msg, member.memberId)),
         );
   const packed: string[] = [];

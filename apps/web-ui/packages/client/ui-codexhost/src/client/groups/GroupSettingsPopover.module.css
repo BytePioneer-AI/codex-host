@@ -523,6 +523,11 @@
     min-height: 44px;
     padding-inline: 12px;
   }
+
+  .cautionTrigger {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

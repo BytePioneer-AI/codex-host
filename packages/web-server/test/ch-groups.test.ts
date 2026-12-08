@@ -30,11 +30,13 @@ import {
   GROUPS_UPDATE_METHOD,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
+  groupWaitRequestTimeoutMs,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { DesktopChHostClient } from "../src/ch-host-client.ts";
+import { serveChClientGateway } from "../src/ch-client-gateway.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS, WebGroups, remoteGroupRoomId } from "../src/groups.ts";
 import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerHostClient } from "../src/peer-host-client.ts";
@@ -1785,4 +1787,79 @@ it("gates workbench RPCs and atomic stop flags on remote peer workbenchMode capa
   assert.equal(modernExplain.ok, true);
 
   groups.close();
+});
+
+it("forwards extended group wait/dispatch timeouts through /api/ch/v1/rpc gateway and shared timeout helper", async () => {
+  assert.equal(groupWaitRequestTimeoutMs(GROUPS_WAIT_METHOD, { timeoutMs: 240_000 }), 255_000);
+  assert.equal(
+    groupWaitRequestTimeoutMs(GROUPS_DISPATCH_METHOD, { wait: true, timeoutMs: 180_000 }),
+    195_000,
+  );
+  assert.equal(
+    groupWaitRequestTimeoutMs(GROUPS_DISPATCH_METHOD, { wait: false, timeoutMs: 180_000 }),
+    undefined,
+  );
+
+  const receivedCalls: Array<{ method: string; timeoutMs?: number }> = [];
+  const server = createServer((req, res) => {
+    void serveChClientGateway(
+      {
+        realtime: {
+          subscribe: () => () => {},
+          snapshot: async () => {
+            throw new Error("unused");
+          },
+          respond: async () => ({ resolved: true }),
+          request: async <T>(
+            method: string,
+            _params: Record<string, unknown>,
+            timeoutMs?: number,
+          ) => {
+            receivedCalls.push({ method, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+            return { ok: true } as T;
+          },
+        },
+      },
+      req,
+      res,
+      { authenticated: true, localOwner: true },
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  try {
+    const baseUrl = `http://127.0.0.1:${address.port}/api/ch/v1/rpc`;
+    const waitRes = await fetch(baseUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: GROUPS_WAIT_METHOD,
+        params: { roomId: ROOM_ID, timeoutMs: 240_000 },
+      }),
+    });
+    assert.equal(waitRes.status, 200);
+    const dispatchRes = await fetch(baseUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: GROUPS_DISPATCH_METHOD,
+        params: {
+          roomId: ROOM_ID,
+          memberId: MEMBER_ID,
+          content: "Go",
+          wait: true,
+          timeoutMs: 180_000,
+        },
+      }),
+    });
+    assert.equal(dispatchRes.status, 200);
+    assert.deepEqual(receivedCalls, [
+      { method: GROUPS_WAIT_METHOD, timeoutMs: 255_000 },
+      { method: GROUPS_DISPATCH_METHOD, timeoutMs: 195_000 },
+    ]);
+  } finally {
+    server.close();
+  }
 });

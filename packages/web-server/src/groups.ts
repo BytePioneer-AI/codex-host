@@ -24,6 +24,7 @@ import {
   GROUPS_WAIT_METHOD,
   GROUP_WAIT_DEFAULT_TIMEOUT_MS,
   GROUP_WAIT_MAX_TIMEOUT_MS,
+  GROUP_WAIT_TRANSPORT_GRACE_MS,
   groupsAddMemberParamsSchema,
   groupsAddMemberResultSchema,
   groupsCreateParamsSchema,
@@ -90,7 +91,6 @@ import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 export { REMOTE_GROUPS_LIST_TIMEOUT_MS };
 
 const REMOTE_GROUP_PREFIX = "remote:";
-const GROUP_WAIT_TRANSPORT_GRACE_MS = 15_000;
 
 function groupWaitTransportTimeoutMs(timeoutMs?: number): number {
   const effective = timeoutMs ?? GROUP_WAIT_DEFAULT_TIMEOUT_MS;

@@ -941,7 +941,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               {t("cancel")}
             </Button>
             <Button
-              variant="solid"
+              variant="primary"
               size="sm"
               disabled={resettingBusy}
               onClick={() => {

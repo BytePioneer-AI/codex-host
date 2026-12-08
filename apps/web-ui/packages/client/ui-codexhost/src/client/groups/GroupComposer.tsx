@@ -447,11 +447,7 @@ export const GroupComposer = memo(function GroupComposer({
     [displayRoom, content],
   );
   const effectiveReply = useMemo(() => {
-    if (
-      activeFocusedMember !== undefined &&
-      derivedReply.source !== "explicit" &&
-      derivedReply.kind !== "all"
-    ) {
+    if (activeFocusedMember !== undefined && derivedReply.source !== "explicit") {
       return {
         kind: "members" as const,
         source: "default" as const,
@@ -814,14 +810,12 @@ export const GroupComposer = memo(function GroupComposer({
 
   const freshContextRef = useRef(freshContext);
   freshContextRef.current = freshContext;
-  const singleFreshTargetRef = useRef(singleFreshTarget);
-  singleFreshTargetRef.current = singleFreshTarget;
   const workbenchFreshSupportedRef = useRef(workbenchFreshSupported);
   workbenchFreshSupportedRef.current = workbenchFreshSupported;
   const activeFocusedMemberRef = useRef(activeFocusedMember);
   activeFocusedMemberRef.current = activeFocusedMember;
-  const derivedReplyRef = useRef(derivedReply);
-  derivedReplyRef.current = derivedReply;
+  const displayRoomRef = useRef(displayRoom);
+  displayRoomRef.current = displayRoom;
 
   const handleSend = useCallback(async (): Promise<void> => {
     if (sendingRef.current) return;
@@ -837,17 +831,29 @@ export const GroupComposer = memo(function GroupComposer({
     if (currentDraft.text.trim().length === 0 && currentReadyAttachments.length === 0) return;
     const currentContent = serializeMentionDraft(currentDraft, roomRef.current.members);
     const currentReplyTarget = replyTargetRef.current;
-    const currentFreshTarget = singleFreshTargetRef.current;
+    // Recompute recipients from the exact content being sent (voice insertText + submit
+    // updates draftRef synchronously before React re-renders derived refs).
+    const currentDerived = deriveGroupComposerReplyTarget({
+      room: displayRoomRef.current,
+      content: currentContent,
+    });
+    const currentFocused = activeFocusedMemberRef.current;
+    const focusedOverrideApplies =
+      currentFocused !== undefined && currentDerived.source !== "explicit";
+    const currentEffective = focusedOverrideApplies
+      ? {
+          kind: "members" as const,
+          source: "default" as const,
+          members: [currentFocused],
+        }
+      : currentDerived;
+    const currentFreshTarget =
+      currentEffective.kind === "members" && currentEffective.members.length === 1
+        ? currentEffective.members[0]!
+        : null;
     const useFresh =
       workbenchFreshSupportedRef.current && freshContextRef.current && currentFreshTarget !== null;
-    const currentFocused = activeFocusedMemberRef.current;
-    const currentDerived = derivedReplyRef.current;
-    const focusedOverrideTargetIds =
-      currentFocused !== undefined &&
-      currentDerived.source !== "explicit" &&
-      currentDerived.kind !== "all"
-        ? [currentFocused.memberId]
-        : undefined;
+    const focusedOverrideTargetIds = focusedOverrideApplies ? [currentFocused.memberId] : undefined;
     const explicitTargetIds = useFresh ? [currentFreshTarget.memberId] : focusedOverrideTargetIds;
     sendingRef.current = true;
     setSending(true);

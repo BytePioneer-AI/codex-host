@@ -684,6 +684,9 @@ export class HarnessDelegationCoordinator {
     if (!thread.running || !turnId) {
       return { threadId: thread.id, turnId: null, harnessId: thread.harnessId, cancelled: false };
     }
+    if (input.expectedTurnId !== undefined && turnId !== input.expectedTurnId) {
+      return { threadId: thread.id, turnId: null, harnessId: thread.harnessId, cancelled: false };
+    }
     const result = await thread.session.execute({ type: "turn.cancel", turnId });
     if (!result.ok) {
       throw new DelegationControlError("DELEGATION_FAILED", result.error.message);

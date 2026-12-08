@@ -697,3 +697,59 @@ it("isolates workbench context with Lead-Worker rules, zero-broadcast filtering,
   expect(workerPacked.context).not.toContain("Queued next task for Alice");
   expect(workerPacked.context).not.toContain("Unrelated chatter for Bob");
 });
+
+it("refreshes workbench role guidance on leader switch without repeating when leader is unchanged, and excludes all dispatched tasks from normal wakes", () => {
+  const alpha = groupMember("alpha", { displayName: "Alpha", lastRosterVersion: 1 });
+  const beta = groupMember("beta", { displayName: "Beta", lastRosterVersion: 1 });
+  const room = groupRoom([alpha, beta], {
+    mode: "workbench",
+    leaderMemberId: beta.memberId,
+    rosterVersion: 2,
+    leaderChangedRosterVersion: 2,
+  });
+  const directUserMsg = groupMessage(room.roomId, 2, "Check status", {
+    targetMemberIds: [beta.memberId],
+  });
+
+  // Beta was previously a Worker (lastRosterVersion=1 < leaderChangedRosterVersion=2) and is now Lead.
+  const newLeadCtx = packGroupContext(room, beta, [directUserMsg]);
+  expect(newLeadCtx).toContain(
+    "Isolated Workbench (Lead-Worker mode): you are the Lead coordinator.",
+  );
+  expect(newLeadCtx).toContain('<member name="Beta" handle="beta" leader="true"/>');
+
+  // Alpha was previously Lead and is now Worker -> must receive Worker guidance naming Beta.
+  const demotedWorkerCtx = packGroupContext(room, alpha, [
+    groupMessage(room.roomId, 3, "Do work", { targetMemberIds: [alpha.memberId] }),
+  ]);
+  expect(demotedWorkerCtx).toContain("Isolated Workbench (Worker mode)");
+  expect(demotedWorkerCtx).toContain("Lead (Beta)");
+
+  // Subsequent roster edit (e.g. note change) without changing leader must NOT resend rules.
+  const noteOnlyRoom = { ...room, rosterVersion: 3 };
+  const syncedBetaCtx = packGroupContext(noteOnlyRoom, { ...beta, lastRosterVersion: 2 }, [
+    directUserMsg,
+  ]);
+  expect(syncedBetaCtx).toContain("<roster>");
+  expect(syncedBetaCtx).not.toContain("Isolated Workbench (Lead-Worker mode)");
+
+  // Normal wake must exclude user-initiated queued dispatches (kind="dispatch" with dispatchId,
+  // no channel="internal"), while still delivering normal targeted posts without dispatchId.
+  const queuedUserDispatch = groupMessage(room.roomId, 4, "Queued user dispatch task", {
+    kind: "dispatch",
+    dispatchId: "D-4",
+    targetMemberIds: [alpha.memberId],
+    mentionedMemberIds: [alpha.memberId],
+  });
+  const normalPost = groupMessage(room.roomId, 5, "Normal direct follow-up", {
+    targetMemberIds: [alpha.memberId],
+    mentionedMemberIds: [alpha.memberId],
+  });
+  const normalWakeCtx = packGroupContext(
+    noteOnlyRoom,
+    { ...alpha, lastRosterVersion: 3, lastDeliveredSeq: 3 },
+    [queuedUserDispatch, normalPost],
+  );
+  expect(normalWakeCtx).toContain("Normal direct follow-up");
+  expect(normalWakeCtx).not.toContain("Queued user dispatch task");
+});

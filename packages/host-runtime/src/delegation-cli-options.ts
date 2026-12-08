@@ -10,10 +10,9 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--note",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
-const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
-  "--interrupt",
-  "--notice",
-  "--clear",
+const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
+/** Boolean flags that default to `true` when bare, and also accept an explicit `true`/`false` value. */
+const BOOLEAN_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   "--fresh",
   "--keep-context",
   "--wait",
@@ -21,6 +20,9 @@ const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
+
+const isExplicitBooleanLiteral = (value: string | undefined): value is "true" | "false" =>
+  value === "true" || value === "false";
 
 export interface DelegationCliArguments {
   positionals: string[];
@@ -37,6 +39,7 @@ export interface DelegationCliArguments {
 export function consumesNextArgument(argument: string, next: string | undefined): boolean {
   if (!argument.startsWith("--") || argument.includes("=")) return false;
   if (BOOLEAN_SWITCH_OPTIONS.has(argument)) return false;
+  if (BOOLEAN_VALUE_OPTIONS.has(argument)) return isExplicitBooleanLiteral(next);
   if (FREE_TEXT_OPTIONS.has(argument)) return true;
   return next !== undefined && !next.startsWith("--");
 }
@@ -92,6 +95,13 @@ export function parseDelegationArguments(
       optionValue = argument.slice(separator + 1);
     } else if (BOOLEAN_SWITCH_OPTIONS.has(name)) {
       optionValue = "true";
+    } else if (BOOLEAN_VALUE_OPTIONS.has(name)) {
+      if (isExplicitBooleanLiteral(arguments_[index + 1])) {
+        optionValue = arguments_[index + 1];
+        index += 1;
+      } else {
+        optionValue = "true";
+      }
     } else if (consumesNextArgument(argument, arguments_[index + 1])) {
       optionValue = arguments_[index + 1];
       index += 1;

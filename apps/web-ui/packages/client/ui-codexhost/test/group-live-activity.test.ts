@@ -1731,4 +1731,114 @@ describe("workbench live delegation projection", () => {
     expect(projection.backgroundWorkerEntries).toEqual([]);
     expect(projection.foregroundEntries).toHaveLength(1);
   });
+
+  it("keeps a needs-you Lead in foregroundEntries even while background workers are active", () => {
+    const lead = makeMember("m-lead", "t-lead", "Lead");
+    const worker = makeMember("m-worker", "t-worker", "Worker");
+    const room = {
+      members: [lead, worker],
+      leaderMemberId: lead.memberId,
+      relayPaused: false,
+    };
+    const messages: GroupMessage[] = [
+      makeDispatchMessage({
+        seq: 2,
+        dispatchId: "D-2",
+        targetMemberId: worker.memberId,
+        taskSummary: "Background task",
+        createdAt: "2026-12-07T00:05:00.000Z",
+      }),
+    ];
+    const liveEntries = [
+      {
+        member: lead,
+        activity: {
+          phase: "needs-you" as const,
+          needsYouKind: "approval" as const,
+          startedAtMs: 1,
+        },
+        inGracePeriod: false,
+      },
+      {
+        member: worker,
+        activity: { phase: "thinking" as const, startedAtMs: 2 },
+        inGracePeriod: false,
+      },
+    ];
+    const projection = computeWorkbenchLiveProjection(room, messages, liveEntries, true);
+    expect(projection.hiddenLeadWaitingEntry).toBeUndefined();
+    expect(projection.foregroundEntries.map((e) => e.member.memberId)).toEqual([lead.memberId]);
+    expect(projection.backgroundWorkerEntries.map((e) => e.member.memberId)).toEqual([
+      worker.memberId,
+    ]);
+  });
+
+  it("retains queued dispatches after an earlier FIFO report arrives and ignores unrelated member system notices", () => {
+    const lead = makeMember("m-lead", "t-lead", "Lead");
+    const alpha: GroupMember = {
+      ...makeMember("m-alpha", "t-alpha", "Alpha"),
+      currentTask: "Task 2",
+      currentTaskAt: "2026-12-07T00:05:02.000Z",
+    };
+    const beta = makeMember("m-beta", "t-beta", "Beta");
+    const room = {
+      members: [lead, alpha, beta],
+      leaderMemberId: lead.memberId,
+      relayPaused: false,
+    };
+    const messages: GroupMessage[] = [
+      makeDispatchMessage({
+        seq: 1,
+        dispatchId: "D-1",
+        targetMemberId: alpha.memberId,
+        taskSummary: "Task 1",
+        createdAt: "2026-12-07T00:05:00.000Z",
+      }),
+      makeDispatchMessage({
+        seq: 2,
+        dispatchId: "D-2",
+        targetMemberId: alpha.memberId,
+        taskSummary: "Task 2",
+        createdAt: "2026-12-07T00:05:01.000Z",
+      }),
+      {
+        roomId: "room-wb",
+        seq: 3,
+        messageId: "msg-sys-beta",
+        senderType: "system",
+        kind: "system",
+        content: "Beta context reset (fresh session started).",
+        mentionedMemberIds: [],
+        targetMemberIds: [beta.memberId],
+        hopCount: 0,
+        createdAt: "2026-12-07T00:05:01.500Z",
+      },
+      makeDispatchMessage({
+        seq: 4,
+        dispatchId: "D-4",
+        targetMemberId: alpha.memberId,
+        taskSummary: "Task 3",
+        createdAt: "2026-12-07T00:05:02.000Z",
+      }),
+      {
+        roomId: "room-wb",
+        seq: 5,
+        messageId: "msg-rep-1",
+        channel: "internal",
+        kind: "report",
+        dispatchId: "D-1",
+        replyToSeq: 1,
+        senderType: "agent",
+        senderMemberId: alpha.memberId,
+        content: "Task 1 finished",
+        mentionedMemberIds: [lead.memberId],
+        targetMemberIds: [lead.memberId],
+        hopCount: 1,
+        createdAt: "2026-12-07T00:05:03.000Z",
+      },
+    ];
+    const assignments = deriveLiveDelegationAssignments(room, messages, new Set([alpha.memberId]));
+    expect(assignments.runningDispatchIdByMember.get(alpha.memberId)).toBe("D-2");
+    expect([...(assignments.queuedDispatchIdsByMember.get(alpha.memberId) ?? [])]).toEqual(["D-4"]);
+  });
 });

@@ -671,7 +671,7 @@ export function GroupChatPage({
             // Capture each target's Turn identity synchronously at click time from liveObserver.
             // Never probe asynchronously via `sessions.using()`, which could resolve after the
             // click-time Turn ended and misidentify a newer Turn on the same Thread.
-            let skippedUnknownTurnCount = 0;
+            const unknownTurnMemberIds: string[] = [];
             const targetsToCancel: Array<{
               readonly memberId: string;
               readonly threadId: string;
@@ -690,7 +690,7 @@ export function GroupChatPage({
                   capturedTurnKey: clickTurn.turnKey,
                 });
               } else if (clickTurn.status === "unknown") {
-                skippedUnknownTurnCount += 1;
+                unknownTurnMemberIds.push(target.member.memberId);
               }
             }
             setStoppingRoomId(roomAtStart);
@@ -799,7 +799,17 @@ export function GroupChatPage({
                   }),
                 );
               }
-              if (serverCancelledSet === null && skippedUnknownTurnCount > 0) {
+              const localCancelTargetIds = new Set(targetsToCancel.map((item) => item.memberId));
+              const uncancelledUnknownMembers = unknownTurnMemberIds.filter(
+                (memberId) => serverCancelledSet?.has(memberId) !== true,
+              );
+              const serverFailedUnhandled =
+                stopOutcome.ok && stopOutcome.result.cancelFailedMemberIds !== undefined
+                  ? stopOutcome.result.cancelFailedMemberIds.filter(
+                      (memberId) => !localCancelTargetIds.has(memberId),
+                    )
+                  : [];
+              if (uncancelledUnknownMembers.length > 0 || serverFailedUnhandled.length > 0) {
                 notices.push(translateRef.current("stopRoom.unknownTurnSkipped"));
               }
               if (notices.length > 0) {

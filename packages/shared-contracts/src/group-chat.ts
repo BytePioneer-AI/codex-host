@@ -32,6 +32,9 @@ export const GROUP_TASK_SUMMARY_MAX_LENGTH = 400;
 export const GROUP_WAIT_DEFAULT_TIMEOUT_MS = 120_000;
 export const GROUP_WAIT_MAX_TIMEOUT_MS = 1_800_000;
 export const GROUP_WAIT_SLICE_MAX_MS = 25_000;
+export const GROUP_WAIT_TRANSPORT_GRACE_MS = 15_000;
+export const GROUP_MAX_ACTIVE_DISPATCHES_PER_ROOM = 200;
+export const GROUP_WAIT_MAX_DISPATCH_IDS = 1_000;
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
 export function groupUtf8ByteLength(text: string): number {
@@ -165,6 +168,9 @@ export const groupMemberSchema = z.object({
   roleSlug: roleSlugSchema.optional(),
   roleSnapshot: threadRoleSnapshotSchema.optional(),
   harnessId: harnessIdSchema,
+  model: roleModelSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
@@ -209,6 +215,7 @@ const groupRoomObjectSchema = z
     unmentionedMemberId: groupMemberIdSchema.optional(),
     leaderMemberId: groupMemberIdSchema.optional(),
     leaderSyncedDefaultMember: z.boolean().optional(),
+    leaderChangedRosterVersion: positiveInteger.optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
     allowAgentMentions: z.boolean().default(true),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
@@ -343,6 +350,27 @@ export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
 export const GROUPS_INSPECT_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/inspect";
 export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/update";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
+
+/** Compute the transport timeout for blocking group wait / dispatch(wait: true) RPC calls. */
+export function groupWaitRequestTimeoutMs(
+  method: string,
+  params: unknown,
+  graceMs = GROUP_WAIT_TRANSPORT_GRACE_MS,
+): number | undefined {
+  if (method !== GROUPS_WAIT_METHOD && method !== GROUPS_DISPATCH_METHOD) {
+    return undefined;
+  }
+  const obj =
+    params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
+  if (method === GROUPS_DISPATCH_METHOD && obj?.wait !== true) {
+    return undefined;
+  }
+  const rawTimeout =
+    typeof obj?.timeoutMs === "number" && Number.isFinite(obj.timeoutMs)
+      ? obj.timeoutMs
+      : GROUP_WAIT_DEFAULT_TIMEOUT_MS;
+  return Math.min(GROUP_WAIT_MAX_TIMEOUT_MS, Math.max(1, rawTimeout)) + graceMs;
+}
 
 const roomIdentity = { roomId: groupRoomIdSchema };
 const memberIdentity = { ...roomIdentity, memberId: groupMemberIdSchema };
@@ -517,6 +545,9 @@ export const groupMemberStatusSnapshotSchema = z.object({
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
   harnessId: harnessIdSchema,
+  model: roleModelSchema.optional(),
+  thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   status: groupMemberStatusSchema,
   runtimeState: groupMemberRuntimeStateSchema,
   isLeader: z.boolean(),
@@ -573,7 +604,7 @@ export const groupsWaitParamsSchema = z
     memberId: groupMemberIdSchema.optional(),
     memberHandle: groupMemberHandleSchema.optional(),
     dispatchId: nonblankString.max(64).optional(),
-    dispatchIds: z.array(nonblankString.max(64)).max(100).optional(),
+    dispatchIds: z.array(nonblankString.max(64)).max(GROUP_WAIT_MAX_DISPATCH_IDS).optional(),
     all: z.boolean().optional(),
     until: z.array(groupWaitUntilSchema).max(3).optional(),
     afterSeq: nonnegativeInteger.optional(),

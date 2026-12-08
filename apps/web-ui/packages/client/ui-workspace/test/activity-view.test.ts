@@ -403,4 +403,84 @@ describe("deriveActivityView", () => {
     expect(projection.runningCount).toBe(2);
     expect(projection.hasAttention).toBe(true);
   });
+
+  it("rolls up delegated descendant activity to Group Rooms and excludes hidden group members from standalone rows and double counts", () => {
+    const list = makeList([
+      makeSession("hidden-member-running", { running: true, updatedAt: 500 }),
+      makeSession("shared-visible-member", { running: true, updatedAt: 480 }),
+      makeSession("idle-member", { updatedAt: 300 }),
+      makeSession("delegated-child-running", {
+        parent: "idle-member",
+        running: true,
+        updatedAt: 520,
+      }),
+      makeSession("idle-member-2", { updatedAt: 200 }),
+      makeSession("delegated-child-pending", {
+        parent: "idle-member-2",
+        updatedAt: 540,
+      }),
+    ]);
+    const statuses = makeStatuses({
+      "hidden-member-running": { running: true },
+      "shared-visible-member": { running: true },
+      "delegated-child-running": { running: true },
+      "delegated-child-pending": { pendingKind: "approval" },
+    });
+    const groupRooms = [
+      {
+        roomId: "room-hidden-only",
+        title: "Hidden Members Room",
+        pinned: false,
+        updatedAt: 500,
+        memberThreadIds: [SessionId("hidden-member-running"), SessionId("shared-visible-member")],
+        hiddenMemberThreadIds: [
+          SessionId("hidden-member-running"),
+          SessionId("shared-visible-member"),
+        ],
+      },
+      {
+        roomId: "room-visible-shared",
+        title: "Visible Shared Room",
+        pinned: false,
+        updatedAt: 480,
+        memberThreadIds: [SessionId("shared-visible-member")],
+        hiddenMemberThreadIds: [],
+      },
+      {
+        roomId: "room-delegated-running",
+        title: "Delegated Running Room",
+        pinned: false,
+        updatedAt: 520,
+        memberThreadIds: [SessionId("idle-member")],
+        hiddenMemberThreadIds: [SessionId("idle-member"), SessionId("delegated-child-running")],
+      },
+      {
+        roomId: "room-delegated-pending",
+        title: "Delegated Pending Room",
+        pinned: false,
+        updatedAt: 540,
+        memberThreadIds: [SessionId("idle-member-2")],
+        hiddenMemberThreadIds: [SessionId("idle-member-2"), SessionId("delegated-child-pending")],
+      },
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, groupRooms);
+    // hidden-member-running is hidden from standalone rows, while shared-visible-member stays visible.
+    expect(projection.rows.map((r) => r.id)).toEqual([SessionId("shared-visible-member")]);
+    // Both delegated-descendant rooms surface with proper priorities (pending > running).
+    expect(
+      projection.items.map((item) =>
+        item.kind === "group" ? `group:${item.room.roomId}` : `session:${item.node.id}`,
+      ),
+    ).toEqual([
+      "group:room-delegated-pending",
+      "group:room-delegated-running",
+      "group:room-hidden-only",
+      "group:room-visible-shared",
+      "session:shared-visible-member",
+    ]);
+    // runningCount: 3 running rooms + 1 visible shared session (hidden-member-running NOT double counted).
+    expect(projection.pendingCount).toBe(1);
+    expect(projection.runningCount).toBe(4);
+  });
 });

@@ -5,6 +5,7 @@ import {
   clientChannelDescriptorSchema,
   clientChannelEventSchema,
   clientThreadSnapshotSchema,
+  groupWaitRequestTimeoutMs,
   harnessInstallationRequestTimeoutMs,
   hostExtensionRequestTimeoutMs,
   AGENT_ROLES_CAPABILITY,
@@ -247,6 +248,7 @@ export class HostClientChannel {
       "/v1/rpc",
       { method, params },
       timeoutMs ??
+        groupWaitRequestTimeoutMs(method, params) ??
         harnessInstallationRequestTimeoutMs(method, params) ??
         hostExtensionRequestTimeoutMs(method) ??
         120_000,

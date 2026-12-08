@@ -346,7 +346,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: false,
     });
 
-    // Widened 900px chat inside 1160px pane (only 260px slack < 376px) -> overlay Popover to prevent text reflow
+    // Widened 900px chat inside 1160px pane (only 260px slack < 308px) -> overlay Popover to prevent text reflow
     expect(computeSummaryIslandLayout(1160, 900)).toEqual({
       visible: true,
       mode: "overlay",
@@ -356,7 +356,27 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: false,
     });
 
-    // 1440px laptop with ~280px left sidebar -> 1160px main, 742px chat (418px slack >= 376px) -> zero-squeeze shift mode
+    // Tight-slack desktop (1180px main, 840px chat -> 340px slack in [308, 376)) -> adaptive zero-squeeze shift
+    expect(computeSummaryIslandLayout(1180, 840)).toEqual({
+      visible: true,
+      mode: "shift",
+      width: 264,
+      right: 14,
+      shiftReserve: 260,
+      compact: false,
+    });
+
+    // Lower boundary of adaptive zero-squeeze shift (308px slack) -> compact 232px island with 228px reserve
+    expect(computeSummaryIslandLayout(1048, 740)).toEqual({
+      visible: true,
+      mode: "shift",
+      width: 232,
+      right: 14,
+      shiftReserve: 228,
+      compact: true,
+    });
+
+    // 1440px laptop with ~280px left sidebar -> 1160px main, 742px chat (418px slack >= 376px) -> full 300px zero-squeeze shift
     expect(computeSummaryIslandLayout(1160, 742)).toEqual({
       visible: true,
       mode: "shift",

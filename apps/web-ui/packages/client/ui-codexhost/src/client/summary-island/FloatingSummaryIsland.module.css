@@ -82,8 +82,8 @@
 }
 
 .islandCompact {
-  padding: 10px 0;
-  border-radius: 16px;
+  padding: 12px 0;
+  border-radius: 20px;
 }
 
 .island::-webkit-scrollbar {

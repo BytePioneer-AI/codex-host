@@ -1438,6 +1438,7 @@ export class RemoteSessions {
           const cachedNames = new Map<string, string>(
             cachedPlugins?.map((plugin) => [plugin.id, plugin.name]),
           );
+          const beforeCounts = this.computeDescendantCounts();
           const beforeById = new Map<string, string | undefined>();
           const updatedEntries: Array<[string, Entry]> = [];
           for (const row of partial.rows) {
@@ -1450,7 +1451,10 @@ export class RemoteSessions {
                 }
               : undefined;
             const previous = this.entries.get(id);
-            beforeById.set(id, previous ? JSON.stringify(this.summary(id, previous)) : undefined);
+            beforeById.set(
+              id,
+              previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+            );
             if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
               this.clearPending(id);
               this.retireView(previous, source);
@@ -1548,6 +1552,7 @@ export class RemoteSessions {
           ...(peerTreeParent !== undefined ? { peerTreeParent } : {}),
         });
       }
+      const beforeCounts = this.computeDescendantCounts();
       const restoredMissingEntries = new Set<string>();
       if (listed.unarchivedIds) {
         for (const threadId of listed.unarchivedIds) {
@@ -1602,7 +1607,6 @@ export class RemoteSessions {
           this.events.emit("api-session/removed", id);
         }
       }
-      const beforeCounts = this.computeDescendantCounts();
       const beforeSummaries = new Map<string, string | undefined>();
       const updatedFound: Array<[string, Entry]> = [];
       for (const [id, entry] of found) {

@@ -26,6 +26,7 @@ export interface RemoteChildrenListCursor {
   readonly parentSessionId: string;
   readonly includeArchived: boolean;
   readonly offset: number;
+  readonly afterId?: string;
 }
 
 export type RemoteListCursor =
@@ -61,12 +62,14 @@ export function encodeRemoteChildrenCursor(input: {
   parentSessionId: string;
   includeArchived: boolean;
   offset: number;
+  afterId?: string;
 }): string {
   return JSON.stringify({
     codexhostRemoteChildrenCursor: 1,
     parentSessionId: input.parentSessionId,
     includeArchived: input.includeArchived,
     offset: input.offset,
+    ...(input.afterId !== undefined ? { afterId: input.afterId } : {}),
   });
 }
 
@@ -121,7 +124,9 @@ export function parseRemoteListCursor(cursor: string): RemoteListCursor | undefi
       typeof record.includeArchived !== "boolean" ||
       typeof record.offset !== "number" ||
       !Number.isSafeInteger(record.offset) ||
-      record.offset < 0
+      record.offset < 0 ||
+      (record.afterId !== undefined &&
+        (typeof record.afterId !== "string" || record.afterId.length === 0))
     ) {
       return undefined;
     }
@@ -130,6 +135,7 @@ export function parseRemoteListCursor(cursor: string): RemoteListCursor | undefi
       parentSessionId: record.parentSessionId,
       includeArchived: record.includeArchived,
       offset: record.offset,
+      ...(typeof record.afterId === "string" ? { afterId: record.afterId } : {}),
     };
   }
   return undefined;

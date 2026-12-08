@@ -408,6 +408,14 @@ export class WebGroups {
         (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX),
       );
       const onlinePeers = (this.remotePeers?.peers() ?? []).filter((peer) => peer.online);
+      const onlineHostIds = new Set(onlinePeers.map((peer) => peer.hostId));
+      for (const roomId of [...this.roomVisibilityCache.keys()]) {
+        if (!roomId.startsWith(REMOTE_GROUP_PREFIX)) continue;
+        const hostId = remoteGroupRoomIdentity(roomId)?.hostId;
+        if (hostId === undefined || !onlineHostIds.has(hostId)) {
+          this.roomVisibilityCache.delete(roomId);
+        }
+      }
       if (onlinePeers.length === 0) return localResult;
       const failedHostIds: string[] = [];
       const remoteBatches = await Promise.all(

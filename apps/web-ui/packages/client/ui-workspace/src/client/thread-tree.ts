@@ -6,6 +6,7 @@ export interface ThreadTreeRow {
   runningSubagentCount?: number;
   pendingInteraction?: string;
   completed: boolean;
+  archived?: boolean;
 }
 
 export interface ThreadTreeInfo<T> {
@@ -14,6 +15,8 @@ export interface ThreadTreeInfo<T> {
   children: ThreadTreeNode<T>[];
   descendantIds: readonly string[];
   descendantCount: number;
+  /** Loaded unarchived descendants only, matching server-reported unarchived totals. */
+  unarchivedDescendantCount?: number;
   /** Descendants only: the row keeps its own activity indicators. */
   activity: { running: number; pendingInteraction: number; completed: number };
   updatedAt: number;
@@ -62,6 +65,7 @@ export function buildThreadTree<T extends ThreadTreeRow>(
         children: [],
         descendantIds: [],
         descendantCount: 0,
+        unarchivedDescendantCount: 0,
         activity: { running: 0, pendingInteraction: 0, completed: 0 },
         updatedAt: row.updatedAt,
       },
@@ -89,8 +93,12 @@ export function buildThreadTree<T extends ThreadTreeRow>(
   }
   for (const node of preorder.reverse()) {
     const ids: string[] = [];
+    let unarchivedCount = 0;
     for (const child of node.tree.children) {
       ids.push(child.id, ...child.tree.descendantIds);
+      unarchivedCount +=
+        Number(child.archived !== true) +
+        (child.tree.unarchivedDescendantCount ?? child.tree.descendantCount);
       node.tree.updatedAt = Math.max(node.tree.updatedAt, child.tree.updatedAt);
       node.tree.activity.running +=
         Number(child.running || (child.runningSubagentCount ?? 0) > 0) +
@@ -101,6 +109,7 @@ export function buildThreadTree<T extends ThreadTreeRow>(
     }
     node.tree.descendantIds = ids;
     node.tree.descendantCount = ids.length;
+    node.tree.unarchivedDescendantCount = unarchivedCount;
   }
   return roots;
 }
@@ -123,35 +132,50 @@ export interface ThreadChildrenMoreInfo {
   readonly retry: boolean;
 }
 
-/** Authoritative descendant count: never smaller than loaded descendants or server-reported total. */
-export function effectiveThreadDescendantCount(node: {
+/** Number of server-reported unarchived descendants not yet loaded in the browser's session list. */
+export function unloadedThreadDescendantCount(node: {
   readonly serverDescendantCount?: number | undefined;
-  readonly tree?: { readonly descendantCount: number } | undefined;
+  readonly tree?:
+    | {
+        readonly descendantCount: number;
+        readonly unarchivedDescendantCount?: number | undefined;
+      }
+    | undefined;
 }): number {
-  const loaded = node.tree?.descendantCount ?? 0;
+  const loadedUnarchived = node.tree?.unarchivedDescendantCount ?? node.tree?.descendantCount ?? 0;
   const server =
     typeof node.serverDescendantCount === "number" &&
     Number.isFinite(node.serverDescendantCount) &&
     node.serverDescendantCount > 0
       ? Math.floor(node.serverDescendantCount)
       : 0;
-  return Math.max(loaded, server);
+  return Math.max(0, server - loadedUnarchived);
 }
 
-/** Number of server-reported descendants not yet loaded in the browser's session list. */
-export function unloadedThreadDescendantCount(node: {
+/** Authoritative descendant count: loaded descendants plus any remaining unloaded unarchived descendants. */
+export function effectiveThreadDescendantCount(node: {
   readonly serverDescendantCount?: number | undefined;
-  readonly tree?: { readonly descendantCount: number } | undefined;
+  readonly tree?:
+    | {
+        readonly descendantCount: number;
+        readonly unarchivedDescendantCount?: number | undefined;
+      }
+    | undefined;
 }): number {
   const loaded = node.tree?.descendantCount ?? 0;
-  return Math.max(0, effectiveThreadDescendantCount(node) - loaded);
+  return loaded + unloadedThreadDescendantCount(node);
 }
 
 /** Derive overflow-button visibility, remaining count, and local-vs-server pagination state. */
 export function threadChildrenMoreInfo(
   node: {
     readonly serverDescendantCount?: number | undefined;
-    readonly tree?: { readonly descendantCount: number } | undefined;
+    readonly tree?:
+      | {
+          readonly descendantCount: number;
+          readonly unarchivedDescendantCount?: number | undefined;
+        }
+      | undefined;
   },
   localHiddenCount: number,
   loadState: ThreadChildrenLoadState = "idle",
@@ -183,7 +207,12 @@ export interface VisibleThreadRowsOptions extends ThreadChildrenWindowOptions {
     | ((node: {
         readonly id: string;
         readonly serverDescendantCount?: number | undefined;
-        readonly tree?: { readonly descendantCount: number } | undefined;
+        readonly tree?:
+          | {
+              readonly descendantCount: number;
+              readonly unarchivedDescendantCount?: number | undefined;
+            }
+          | undefined;
       }) => boolean)
     | undefined;
 }
@@ -337,12 +366,14 @@ export function pruneThreadTree<
     runningSubagentCount?: number;
     pendingInteraction?: string;
     completed?: boolean;
+    archived?: boolean;
     tree?: {
       depth?: number;
       parentId?: string | null;
       children?: readonly T[];
       descendantIds: readonly string[];
       descendantCount?: number;
+      unarchivedDescendantCount?: number;
       activity: { running: number; pendingInteraction: number; completed?: number };
       updatedAt?: number;
     };
@@ -353,10 +384,14 @@ export function pruneThreadTree<
     if (info === undefined || info.children === undefined) return node;
     const children = info.children.map((child) => reindex(child, depth + 1, node.id));
     const descendantIds: string[] = [];
+    let unarchivedDescendantCount = 0;
     const activity = { running: 0, pendingInteraction: 0, completed: 0 };
     let updatedAt = node.updatedAt ?? 0;
     for (const child of children) {
       descendantIds.push(child.id, ...(child.tree?.descendantIds ?? []));
+      unarchivedDescendantCount +=
+        Number(child.archived !== true) +
+        (child.tree?.unarchivedDescendantCount ?? child.tree?.descendantCount ?? 0);
       updatedAt = Math.max(updatedAt, child.tree?.updatedAt ?? child.updatedAt ?? 0);
       activity.running +=
         Number(Boolean(child.running) || (child.runningSubagentCount ?? 0) > 0) +
@@ -376,6 +411,7 @@ export function pruneThreadTree<
         children,
         descendantIds,
         descendantCount: descendantIds.length,
+        unarchivedDescendantCount,
         activity,
         updatedAt,
       },

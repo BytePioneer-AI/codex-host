@@ -262,7 +262,12 @@ export function ThreadTreeViewProvider({
       hasMoreChildren: (node: {
         readonly id: string;
         readonly serverDescendantCount?: number | undefined;
-        readonly tree?: { readonly descendantCount: number } | undefined;
+        readonly tree?:
+          | {
+              readonly descendantCount: number;
+              readonly unarchivedDescendantCount?: number | undefined;
+            }
+          | undefined;
       }) => {
         const state = childrenLoadState(node.id);
         return state === "loading" || (state !== "done" && unloadedThreadDescendantCount(node) > 0);

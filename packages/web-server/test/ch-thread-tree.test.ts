@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { THREAD_TREE_ANCESTOR_LIMIT } from "../src/ch-thread-tree.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -54,6 +54,7 @@ class TreeHost extends FakeChChannel {
 interface TreeProjections {
   values: {
     threadTreeParent?: string | null;
+    threadTreeDescendantCount?: number;
     archiveForkParent?: string | null;
     nativeDiscovery?: boolean;
   };
@@ -560,4 +561,69 @@ it("supplements historical native ancestors via ownership/list without calling t
   );
   assert.equal(host.snapshots, snapshotsBefore);
   assert.equal(host.threads.get(parent.id)?.name, "Renamed native parent");
+});
+
+it("paginates local descendants stably across archived discoveries without skipping live rows and propagates transient read errors", async (t) => {
+  const { host, call, dispatch, add } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent-local");
+  const liveIds: string[] = [];
+  const archivedChildIds = new Set(["native-child-06", "native-child-07"]);
+  for (let i = 1; i <= 8; i++) {
+    const id = `native-child-0${i}`;
+    add(id);
+    host.parents[id] = parent.id;
+    if (archivedChildIds.has(id)) {
+      host.archivedIds.add(id);
+    } else {
+      liveIds.push(id);
+    }
+  }
+  // Head page only returns parent + native-child-08; remaining 7 children are unloaded and
+  // official archived IDs (native-child-06, native-child-07) are omitted from the unarchived head page.
+  host.pageIds = new Set([parent.id, "native-child-08"]);
+  const head = await call<{ items: Summary[] }>("session/list", {});
+  assert.ok(head.items.some((item) => item.sessionId === parent.id));
+
+  const collected = new Set<string>();
+  let cursor: string | null | undefined;
+  let pages = 0;
+  let latestParentCount: number | undefined;
+  do {
+    const page = await call<{ items: Summary[]; nextCursor: string | null }>("session/list", {
+      parentSessionId: parent.id,
+      limit: 2,
+      ...(cursor ? { cursor } : {}),
+    });
+    pages += 1;
+    for (const item of page.items) {
+      if (item.sessionId === parent.id) {
+        latestParentCount = item.projections.values.threadTreeDescendantCount;
+        continue;
+      }
+      assert.equal(archivedChildIds.has(item.sessionId), false);
+      collected.add(item.sessionId);
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== null && pages < 10);
+
+  assert.equal(cursor, null);
+  assert.deepEqual([...collected].sort(), liveIds.sort());
+  assert.equal(latestParentCount, liveIds.length);
+
+  // Transient host disconnect during unloaded descendant read must fail rather than mark done.
+  const extra = add("native-child-00");
+  host.parents[extra.id] = parent.id;
+  const origRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/read" && params.threadId === extra.id) {
+      throw new RpcError("host/disconnected", "Host temporarily unavailable");
+    }
+    return origRequest(method, params);
+  };
+  const failed = await dispatch("session/list", { parentSessionId: parent.id, limit: 20 });
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.error.code, "host/disconnected");
+  }
 });

@@ -525,3 +525,109 @@ it("keeps remote head page bounded with 220 subsessions, reports authoritative t
   assert.equal(collectedDescendants.has(remoteSessionId(hostId, "hidden-group-sub")), false);
   assert.ok(batchCounts.every((n) => n <= REMOTE_CHILDREN_PAGE_SIZE + 1));
 });
+
+it("emits updated parent threadTreeDescendantCount when a remote child is removed on peer refresh", async (t) => {
+  const hostId = "remote-peer:peer-del";
+  const parentThreadId = "parent-del";
+  const childThreadId = "child-del";
+  let includeChild = true;
+
+  const fakePeerSource = {
+    generation: 1,
+    catalog: { list: async () => [], cachedList: () => [] },
+    listThreads: async () => ({
+      rows: [
+        {
+          id: parentThreadId,
+          cwd: "/srv/app",
+          modelProvider: "codex",
+          preview: "Parent",
+          createdAt: 1000,
+          updatedAt: 2000,
+          status: { type: "idle" as const },
+          turns: [],
+        },
+        ...(includeChild
+          ? [
+              {
+                id: childThreadId,
+                cwd: "/srv/app",
+                modelProvider: "codex",
+                preview: "Child",
+                createdAt: 1001,
+                updatedAt: 2001,
+                status: { type: "idle" as const },
+                turns: [],
+              },
+            ]
+          : []),
+      ],
+      harnessIds: new Map<string, string>(
+        includeChild
+          ? [
+              [parentThreadId, "codex"],
+              [childThreadId, "codex"],
+            ]
+          : [[parentThreadId, "codex"]],
+      ),
+      archivedIds: new Set<string>(),
+      pinnedIds: [],
+      parents: includeChild ? { [childThreadId]: parentThreadId } : {},
+      ownershipAvailable: true,
+    }),
+    discard: () => {},
+  } as unknown as PeerThreadSource;
+
+  const events = new EventHub("remote-del-count-test");
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch: "e1",
+            displayName: "Peer Del",
+            projects: [{ id: "p-app", name: "App", path: "/srv/app", threadIds: [] }],
+          },
+        ];
+      }
+      throw new Error(`unexpected op ${op.kind}`);
+    },
+    undefined,
+    { source: (id) => (id === hostId ? fakePeerSource : undefined) },
+  );
+  t.after(() => remote.close());
+  await remote.refresh();
+
+  const parentSessionId = remoteSessionId(hostId, parentThreadId);
+  const emittedParentCounts: number[] = [];
+  events.handler(
+    {},
+    {
+      push(frame: unknown) {
+        const msg = frame as {
+          type?: string;
+          event?: string;
+          args?: Array<{ sessionId?: string; projections?: { values?: Record<string, unknown> } }>;
+        };
+        if (msg.type === "emit" && msg.event === "api-session/added") {
+          const summary = msg.args?.[0];
+          if (summary?.sessionId === parentSessionId) {
+            const count = summary.projections?.values?.threadTreeDescendantCount;
+            if (typeof count === "number") emittedParentCounts.push(count);
+          }
+        }
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+      inbox: undefined as never,
+    },
+  );
+
+  includeChild = false;
+  await remote.refresh();
+  assert.deepEqual(emittedParentCounts, [0]);
+});

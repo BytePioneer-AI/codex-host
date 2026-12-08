@@ -3089,21 +3089,25 @@ function WorkspaceBrowserContent({
     () => new Set<string>(archivedSessionIds),
     [archivedSessionIds],
   );
+  const rawScopedWorkspaces = useMemo(
+    () =>
+      hostScopeFiltered
+        ? filterWorkspacesByHostScope(workspaces, effectiveHostScopeFilter)
+        : workspaces,
+    [hostScopeFiltered, workspaces, effectiveHostScopeFilter],
+  );
   const paginationInScope = useMemo(
     () =>
       localPaginationInScope ||
-      hostScopeHasMoreSessions(
-        effectiveHostScopeFilter,
-        orderedWorkspaces,
-        scopedWorkspaces,
-        list,
-        { archivedSessionIds: archivedSessionSet, archivedFilter },
-      ),
+      hostScopeHasMoreSessions(effectiveHostScopeFilter, workspaces, rawScopedWorkspaces, list, {
+        archivedSessionIds: archivedSessionSet,
+        archivedFilter,
+      }),
     [
       localPaginationInScope,
       effectiveHostScopeFilter,
-      orderedWorkspaces,
-      scopedWorkspaces,
+      workspaces,
+      rawScopedWorkspaces,
       list,
       archivedSessionSet,
       archivedFilter,

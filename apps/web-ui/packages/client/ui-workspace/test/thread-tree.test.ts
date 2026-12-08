@@ -1164,4 +1164,42 @@ it("prefers authoritative serverDescendantCount over truncated loaded counts and
   );
   assert.equal(archivedOnlyForest[0]?.serverDescendantCount, undefined);
   assert.equal(effectiveThreadDescendantCount(archivedOnlyForest[0]!), 0);
+
+  // Under archivedFilter="show", archived loaded descendants must not mask unloaded unarchived ones.
+  const showParent: SessionSummary = {
+    ...row("show-parent", null, 500),
+    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 10 },
+  };
+  const showChildren: SessionSummary[] = [
+    ...Array.from({ length: 8 }, (_, i) => ({
+      ...row(`live-${i}`, "show-parent", 400 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+    ...Array.from({ length: 3 }, (_, i) => ({
+      ...row(`arch-${i}`, "show-parent", 300 - i),
+      projectionValues: { threadTreeParent: "show-parent", threadTreeDescendantCount: 0 },
+    })),
+  ];
+  const showForest = deriveThreadForest(
+    catalog(showParent, ...showChildren),
+    {
+      ...state,
+      archivedSessionIds: [id("arch-0"), id("arch-1"), id("arch-2")],
+      archivedFilter: "show",
+    },
+    new Map(),
+  );
+  const showRoot = showForest[0]!;
+  assert.equal(showRoot.tree?.descendantCount, 11);
+  assert.equal(showRoot.tree?.unarchivedDescendantCount, 8);
+  assert.equal(unloadedThreadDescendantCount(showRoot), 2);
+  assert.equal(effectiveThreadDescendantCount(showRoot), 13);
+  assert.deepEqual(threadChildrenMoreInfo(showRoot, 0, "idle"), {
+    visible: true,
+    remainingCount: 2,
+    unloadedCount: 2,
+    needsServerFetch: true,
+    loading: false,
+    retry: false,
+  });
 });

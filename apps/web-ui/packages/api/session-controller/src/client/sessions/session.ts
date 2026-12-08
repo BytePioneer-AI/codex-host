@@ -59,6 +59,18 @@ import type { ProjectionsBaseline } from "./projection-store.ts";
 import { resolvedClientTimeZone } from "../time-zone.ts";
 import { ClientAssistantStream, type ClientAssistantStreamResult } from "./assistant-stream.ts";
 
+/** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
+function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
+  if (isRemoteFailure(error)) return error;
+  const message =
+    error instanceof Error && error.message.trim() !== ""
+      ? error.message
+      : typeof error === "string" && error.trim() !== ""
+        ? error
+        : fallbackMessage;
+  return new RemoteError("gateway/internal", message, {}, { cause: error });
+}
+
 function projectionsBaseline(value: SessionProjectionBaseline): ProjectionsBaseline {
   return {
     ...value,
@@ -915,10 +927,14 @@ export class Session implements SessionFace {
       this.openState = "open";
     } catch (error) {
       if (generation !== this.openGeneration || this.events !== events) return;
-      if (!isRemoteFailure(error)) throw error;
+      const failure = toRemoteOpenFailure(error, "Failed to open session history.");
+      if (!isRemoteFailure(error)) {
+        console.error(`[session-controller] session open failed (${this.sessionId}):`, error);
+      }
       this.events = undefined;
       this.openState = "error";
-      this.openError = error;
+      this.openError = failure;
+      void events.dispose();
     } finally {
       if (generation === this.openGeneration) this.notifier.markDirty();
     }
@@ -1279,13 +1295,16 @@ export class Session implements SessionFace {
   /** Publish a terminal background failure only while this stream still owns the Session. */
   private failEventStream(events: SessionEventStream, generation: number, error: unknown): void {
     if (generation !== this.openGeneration || this.events !== events) return;
-    if (!isRemoteFailure(error)) throw error;
+    const failure = toRemoteOpenFailure(error, "Session event stream failed.");
+    if (!isRemoteFailure(error)) {
+      console.error(`[session-controller] session stream failed (${this.sessionId}):`, error);
+    }
     this.openGeneration++;
     this.cachedJournal = events.capture();
     this.events = undefined;
     this.openPromise = null;
     this.openState = "error";
-    this.openError = error;
+    this.openError = failure;
     void events.dispose();
     this.notifier.markDirty();
   }

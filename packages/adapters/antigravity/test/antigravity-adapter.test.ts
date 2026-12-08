@@ -2058,11 +2058,19 @@ describe("Antigravity ACP Session", () => {
     },
   );
   it("aborts cold-start retry backoff immediately on session.close() via turn.start without spawning a second transport or emitting failure", async () => {
+    const firstClosed = deferred<void>();
     const { adapter, transports } = fixture(
       { emptyModelCatalogRetryDelayMs: 5_000 },
-      (transport) => {
+      (transport, index) => {
         transport.config = [];
         transport.availableModels = [];
+        if (index === 0) {
+          transport.close.mockImplementationOnce(async () => {
+            transport.isClosed = true;
+            transport.result.resolve({ stopReason: "cancelled" });
+            firstClosed.resolve();
+          });
+        }
       },
     );
     const { session, outputs } = await sessionOf(
@@ -2072,23 +2080,39 @@ describe("Antigravity ACP Session", () => {
         model: model("claude"),
       }),
     );
-    expect(
-      await session.execute({
-        type: "turn.start",
-        turnId: turnId("t1"),
-        input: [{ type: "text", text: "hello" }],
-      }),
-    ).toEqual({ ok: true, value: { turnId: "t1" } });
-    await vi.waitFor(() => expect(transports[0]?.close).toHaveBeenCalledTimes(1));
-    await session.close();
-    expect(transports).toHaveLength(1);
-    const completedEvents = events(outputs).filter((event) => event.type === "turn.completed");
-    expect(completedEvents).toHaveLength(1);
-    expect(completedEvents[0]).toMatchObject({
-      type: "turn.completed",
-      turnId: "t1",
-      outcome: { status: "cancelled" },
-    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t1"),
+          input: [{ type: "text", text: "hello" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t1" } });
+      await firstClosed.promise;
+      let openingSettled = false;
+      const opening = (session as AntigravitySession).initialize().then(() => {
+        openingSettled = true;
+      });
+      await setImmediate();
+      expect(openingSettled).toBe(false);
+      expect(vi.getTimerCount()).toBe(1);
+      await session.close();
+      await setImmediate();
+      expect(openingSettled).toBe(true);
+      await opening;
+      expect(vi.getTimerCount()).toBe(0);
+      expect(transports).toHaveLength(1);
+      const completedEvents = events(outputs).filter((event) => event.type === "turn.completed");
+      expect(completedEvents).toHaveLength(1);
+      expect(completedEvents[0]).toMatchObject({
+        type: "turn.completed",
+        turnId: "t1",
+        outcome: { status: "cancelled" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("does not publish or submit a prompt on the old Model when selection overlaps a successful cold open", async () => {
     const opening = deferred<undefined>();

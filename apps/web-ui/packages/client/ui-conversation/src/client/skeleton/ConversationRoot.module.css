@@ -750,11 +750,17 @@ button.crumb:hover {
 }
 
 .widthHandle[data-side="left"] {
-  right: calc(50% + var(--dsh-chat-content-width) / 2 + 24px);
+  right: calc(
+    50% + var(--dsh-summary-island-reserve, 0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px
+  );
+  transition: right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .widthHandle[data-side="right"] {
-  left: calc(50% + var(--dsh-chat-content-width) / 2 + 24px);
+  left: calc(
+    50% - var(--dsh-summary-island-reserve, 0px) / 2 + var(--dsh-chat-content-width) / 2 + 24px
+  );
+  transition: left 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* The glow: a short 2px bar following the captured pointer's Y, centered in the strip
@@ -919,6 +925,7 @@ button.crumb:hover {
      `.list`, ui-sidebar-files FilesBody `.body`): the bar sits 2px clear of
      the column's edge instead of flush against it. */
   margin-right: 2px;
+  padding-right: var(--dsh-summary-island-reserve, 0px);
   overflow-x: hidden;
   overflow-y: auto;
   /* Reserved unconditionally: the composer seat rides this box's content box in
@@ -926,6 +933,7 @@ button.crumb:hover {
      gutter moves the input card sideways by the bar's width whenever the two
      differ ([decision](../../../../../../.agents/notes/archived/bug-fix/2026-08-04-composer-tab-gutter-reservation.md)). */
   scrollbar-gutter: stable;
+  transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Desktop shell: WKWebView rubber-bands this scroller at its ends, and the
@@ -1083,9 +1091,19 @@ button.crumb:hover {
      engine where the resolved width differs from this fixed 8px the card
      drifts by half the difference — accepted residual risk, recorded in
      ([decision](../../../../../../.agents/notes/archived/bug-fix/2026-08-12-composer-overlay-seat-width-compensation.md)). */
-  right: var(--dsh-scrollbar-width);
+  right: calc(var(--dsh-scrollbar-width) + var(--dsh-summary-island-reserve, 0px));
   bottom: 0;
   left: 0;
+  transition: right 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .widthHandle[data-side="left"],
+  .widthHandle[data-side="right"],
+  .scrollBody,
+  .scrollBody:has([data-conversation-composer-overlay]) > .composerSeat {
+    transition: none;
+  }
 }
 
 /* Hero phase: the composer stack (hero chrome + workspace row + card) is

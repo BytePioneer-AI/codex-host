@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
@@ -29,15 +30,31 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import type { GitWorkbenchStore } from "../git/git-store.ts";
+import {
+  FloatingSummaryIsland,
+  type FloatingSummaryIslandLabels,
+} from "../summary-island/FloatingSummaryIsland.tsx";
+import {
+  buildSummaryIslandSections,
+  computeSummaryIslandLayout,
+  deriveGitChangesSummary,
+  resolveSummaryIslandState,
+  summaryIslandPreferenceStore,
+  type SummaryIslandLayout,
+} from "../summary-island/model.ts";
+import { useGitSummaryStatus } from "../summary-island/useGitSummaryStatus.ts";
 import type { VoiceInput } from "../voice-input.ts";
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupSharedMemoryMaxBytes,
   deriveMemberRuntimeStatus,
+  deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
   isRemoteGroupPeerOffline,
   visibleRoomMembers,
 } from "./derive.ts";
+import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import { GroupFilterBanner } from "./GroupFilterBanner.tsx";
@@ -104,6 +121,8 @@ export interface GroupChatPageFace {
   readonly openFile?: GroupOpenFileHandler | undefined;
   readonly workspaceSidebarExpanded?: HostObservable<boolean> | undefined;
   readonly openWorkspaceSidebar?: ((mode?: "toggle" | "files") => Promise<void> | void) | undefined;
+  readonly openWorkspaceGit?: (() => Promise<void> | void) | undefined;
+  readonly gitStore?: GitWorkbenchStore | undefined;
   readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
   readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
@@ -174,6 +193,8 @@ export function GroupChatPage({
   openFile,
   workspaceSidebarExpanded,
   openWorkspaceSidebar,
+  openWorkspaceGit,
+  gitStore,
   sharedMemoryActive,
   openSharedMemory,
   hideLocalFileActions,
@@ -304,7 +325,27 @@ export function GroupChatPage({
   const stoppingThreadsRef = useRef<Map<string, string>>(new Map());
   const stoppingRequestSeqRef = useRef<Map<string, number>>(new Map());
   const mountedRoomIdRef = useRef<string | null>(null);
+  const [pageMainEl, setPageMainEl] = useState<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [islandLayout, setIslandLayout] = useState<SummaryIslandLayout>({
+    visible: false,
+    mode: "overlay",
+    width: 0,
+    right: 14,
+    shiftReserve: 0,
+    compact: false,
+  });
+  const [summaryIslandOverlayOpen, setSummaryIslandOverlayOpen] = useState(false);
+  const [memoryPreviewByRoom, setMemoryPreviewByRoom] = useState<
+    Readonly<Record<string, { readonly version: number; readonly content: string }>>
+  >({});
+  const memoryPreviewRef = useRef(memoryPreviewByRoom);
+  memoryPreviewRef.current = memoryPreviewByRoom;
+  const summaryIslandOpen = useSyncExternalStore(
+    summaryIslandPreferenceStore.subscribe,
+    summaryIslandPreferenceStore.getSnapshot,
+    summaryIslandPreferenceStore.getSnapshot,
+  );
   const pageRef = useCallback((el: HTMLDivElement | null): void => {
     applyInitialGroupPageWidths(el);
   }, []);
@@ -570,6 +611,15 @@ export function GroupChatPage({
           },
     [openWorkspaceSidebar],
   );
+  const handleOpenWorkspaceGit = useMemo(
+    () =>
+      openWorkspaceGit === undefined
+        ? undefined
+        : () => {
+            void Promise.resolve(openWorkspaceGit()).catch(() => undefined);
+          },
+    [openWorkspaceGit],
+  );
   const handleOpenSharedMemory = useCallback(() => {
     const currentRoom = roomRef.current;
     if (currentRoom === undefined) return;
@@ -600,7 +650,203 @@ export function GroupChatPage({
   );
   useEffect(() => {
     setFallbackMemoryOpen(false);
+    setSummaryIslandOverlayOpen(false);
   }, [activeRoomId]);
+
+  useEffect(() => {
+    if (islandLayout.mode !== "overlay" || isWorkspaceSidebarExpanded) {
+      setSummaryIslandOverlayOpen(false);
+    }
+  }, [islandLayout.mode, isWorkspaceSidebarExpanded]);
+
+  const handleToggleSummaryIsland = useCallback(() => {
+    if (islandLayout.mode === "overlay") {
+      setSummaryIslandOverlayOpen((prev) => !prev);
+      return;
+    }
+    summaryIslandPreferenceStore.toggle();
+  }, [islandLayout.mode]);
+
+  const handleCloseSummaryIslandOverlay = useCallback(() => {
+    setSummaryIslandOverlayOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (pageMainEl === null) return;
+    const pageRoot = pageMainEl.closest<HTMLElement>("[data-group-chat-page]");
+    const measure = (): void => {
+      const userWidthRaw = pageMainEl.style.getPropertyValue("--dsh-chat-user-width").trim();
+      const parsedUserWidth = Number.parseFloat(userWidthRaw);
+      let chatWidth: number | undefined;
+      if (Number.isFinite(parsedUserWidth) && parsedUserWidth > 0) {
+        chatWidth = parsedUserWidth;
+      } else if (pageRoot !== null) {
+        const rootColumnRaw = pageRoot.style
+          .getPropertyValue("--dsh-conversation-column-width")
+          .trim();
+        const rootColumn = Number.parseFloat(rootColumnRaw);
+        if (Number.isFinite(rootColumn) && rootColumn > 0) {
+          const rawChatWidth = getComputedStyle(pageRoot)
+            .getPropertyValue("--dsh-chat-content-width")
+            .trim();
+          const parsedChatWidth = Number.parseFloat(rawChatWidth);
+          if (Number.isFinite(parsedChatWidth) && parsedChatWidth > 0) {
+            chatWidth = parsedChatWidth;
+          }
+        }
+      }
+      const next = computeSummaryIslandLayout(pageMainEl.clientWidth, chatWidth);
+      setIslandLayout((prev) =>
+        prev.visible === next.visible &&
+        prev.mode === next.mode &&
+        prev.width === next.width &&
+        prev.right === next.right &&
+        prev.shiftReserve === next.shiftReserve &&
+        prev.compact === next.compact
+          ? prev
+          : next,
+      );
+    };
+    measure();
+    let mutationObserver: MutationObserver | undefined;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(measure);
+      mutationObserver.observe(pageMainEl, { attributes: true, attributeFilter: ["style"] });
+      if (pageRoot !== null) {
+        mutationObserver.observe(pageRoot, { attributes: true, attributeFilter: ["style"] });
+      }
+    }
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => {
+        window.removeEventListener("resize", measure);
+        mutationObserver?.disconnect();
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(pageMainEl);
+    return () => {
+      observer.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [pageMainEl]);
+
+  const roomSharedMemorySupported = room !== undefined && canAccessGroupSharedMemory(room);
+  const islandSpaceAvailable = islandLayout.visible && !isWorkspaceSidebarExpanded;
+  const shouldHydrateIsland = isPanelActive && room !== undefined && islandSpaceAvailable;
+
+  useEffect(() => {
+    if (!shouldHydrateIsland || !roomSharedMemorySupported || room === undefined) return;
+    const cached = memoryPreviewRef.current[room.roomId];
+    if (cached !== undefined && cached.version === room.memoryVersion) return;
+    let cancelled = false;
+    const targetRoomId = room.roomId;
+    void groupStore
+      .readMemory(targetRoomId)
+      .then((result) => {
+        if (cancelled) return;
+        setMemoryPreviewByRoom((prev) => {
+          const existing = prev[targetRoomId];
+          if (
+            existing !== undefined &&
+            existing.version === result.memoryVersion &&
+            existing.content === result.content
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [targetRoomId]: { version: result.memoryVersion, content: result.content },
+          };
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldHydrateIsland, roomSharedMemorySupported, room, groupStore]);
+
+  const delegatedThreads = useMemo(
+    () =>
+      room === undefined
+        ? undefined
+        : deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
+    [room, sessionList, sessionStatuses],
+  );
+
+  const gitBackingSessionId = useMemo(() => {
+    if (room === undefined || room.remote !== undefined) return undefined;
+    return resolveGroupWorkspaceSessionId(room, (sid) => sessionList.byId[sid]?.cwd);
+  }, [room, sessionList]);
+
+  const { state: gitState, changeCount: gitChangeCount } = useGitSummaryStatus({
+    gitStore,
+    sessionId: gitBackingSessionId,
+    enabled: shouldHydrateIsland && gitBackingSessionId !== undefined,
+    refreshToken: room?.updatedAt,
+  });
+
+  const summaryIslandSections = useMemo(() => {
+    if (room === undefined) return [];
+    const memoryEntry = memoryPreviewByRoom[room.roomId];
+    const memory = roomSharedMemorySupported
+      ? {
+          version: Math.max(room.memoryVersion, memoryEntry?.version ?? 0),
+          markdown: memoryEntry?.content ?? "",
+        }
+      : null;
+    const changes =
+      room.remote !== undefined
+        ? null
+        : deriveGitChangesSummary(gitState, gitChangeCount, room.defaultCwd);
+    return buildSummaryIslandSections({
+      order: ["memory", "subsessions", "changes"],
+      memory,
+      subsessions: delegatedThreads?.items,
+      changes,
+    });
+  }, [
+    room,
+    memoryPreviewByRoom,
+    roomSharedMemorySupported,
+    gitState,
+    gitChangeCount,
+    delegatedThreads,
+  ]);
+
+  const summaryIslandLabels = useMemo<FloatingSummaryIslandLabels>(
+    () => ({
+      regionLabel: t("summaryIsland.regionLabel"),
+      memoryTitle: t("summaryIsland.memoryTitle"),
+      memoryEmpty: t("summaryIsland.memoryEmpty"),
+      subsessionsTitle: t("summaryIsland.subsessionsTitle"),
+      subsessionRunning: t("summaryIsland.subsessionRunning"),
+      subsessionNeedsYou: t("summaryIsland.subsessionNeedsYou"),
+      changesTitle: t("summaryIsland.changesTitle"),
+      formatChangesCount: (count) =>
+        t(count === 1 ? "summaryIsland.changesCountOne" : "summaryIsland.changesCount", {
+          count: String(count),
+        }),
+    }),
+    [t],
+  );
+
+  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
+  const summaryIslandState = resolveSummaryIslandState(
+    islandLayout,
+    summaryIslandOpen,
+    summaryIslandOverlayOpen,
+    !showSummaryIslandToggle,
+  );
+  const pageBodyStyle = useMemo<CSSProperties | undefined>(
+    () =>
+      summaryIslandState.activeShiftReserve > 0
+        ? ({
+            "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
+          } as CSSProperties)
+        : undefined,
+    [summaryIslandState.activeShiftReserve],
+  );
 
   const handleLoadEarlier = useCallback(() => {
     const currentRoomId = roomRef.current?.roomId;
@@ -1002,7 +1248,7 @@ export function GroupChatPage({
   return (
     <div ref={pageRef} className={css.page} data-group-chat-page={room.roomId}>
       <div className={css.pageSplit}>
-        <div className={css.pageMain}>
+        <div ref={setPageMainEl} className={css.pageMain}>
           <GroupChatHeader
             room={room}
             sessionList={sessionList}
@@ -1019,6 +1265,9 @@ export function GroupChatPage({
             onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
             sharedMemoryActive={effectiveSharedMemoryActive}
             onOpenSharedMemory={handleOpenSharedMemory}
+            showSummaryIslandToggle={showSummaryIslandToggle}
+            summaryIslandOpen={summaryIslandState.open}
+            onToggleSummaryIsland={handleToggleSummaryIsland}
             senderFilterOptions={senderFilterOptions}
             selectedSenderIds={selectedSenderIds}
             selectedSenderSummary={selectedSenderSummary}
@@ -1093,7 +1342,7 @@ export function GroupChatPage({
             />
           )}
 
-          <div ref={bodyRef} className={css.pageBody}>
+          <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
             <GroupWidthControls containerRef={bodyRef} />
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
@@ -1168,6 +1417,21 @@ export function GroupChatPage({
               t={t}
             />
           </div>
+
+          {showSummaryIslandToggle && (
+            <FloatingSummaryIsland
+              open={summaryIslandState.open}
+              mode={islandLayout.mode}
+              sections={summaryIslandSections}
+              labels={summaryIslandLabels}
+              layout={islandLayout}
+              onOpenMemory={sharedMemorySupported ? handleOpenSharedMemory : undefined}
+              onOpenSubsession={handleJumpThread}
+              onOpenChanges={handleOpenWorkspaceGit ?? handleOpenWorkspaceFiles}
+              onRequestClose={handleCloseSummaryIslandOverlay}
+              surface="group"
+            />
+          )}
         </div>
 
         {sharedMemorySupported && fallbackMemoryOpen && (

@@ -1370,6 +1370,12 @@ export const GroupTimeline = memo(function GroupTimeline({
     const currentScrollTop = el.scrollTop;
     const currentClientWidth = el.clientWidth;
     const prevClientWidth = lastClientWidthRef.current;
+    const currentInnerWidth = innerRef.current?.clientWidth ?? 0;
+    const prevInnerWidth = lastInnerWidthRef.current;
+    const innerWidthChanged =
+      currentInnerWidth > 0 && prevInnerWidth > 0 && currentInnerWidth !== prevInnerWidth;
+    const effectiveCurrentWidth = innerWidthChanged ? currentInnerWidth : currentClientWidth;
+    const effectivePrevWidth = innerWidthChanged ? prevInnerWidth : prevClientWidth;
     const distanceToBottom = maxScrollTop - currentScrollTop;
     const atBottom =
       tailEndIndexRef.current === null && distanceToBottom < FOLLOW_TAIL_THRESHOLD_PX;
@@ -1378,6 +1384,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     // that did not move scrollTop upward relative to the tail high-water mark.
     if (stickToBottomRef.current && !atBottom && !scrolledUpFromTail) {
       lastClientWidthRef.current = currentClientWidth;
+      if (currentInnerWidth > 0) lastInnerWidthRef.current = currentInnerWidth;
       return;
     }
     if (!stickToBottomRef.current && hydratedViewKeyRef.current === viewKey) {
@@ -1403,6 +1410,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           candidateSeq !== null &&
           (lock !== null ||
             prevScrollTop > maxScrollTop + 0.5 ||
+            innerWidthChanged ||
             (currentClientWidth > 0 &&
               prevClientWidth > 0 &&
               currentClientWidth !== prevClientWidth));
@@ -1417,8 +1425,8 @@ export const GroupTimeline = memo(function GroupTimeline({
           currentScrollTop,
           prevScrollTop,
           maxScrollTop,
-          currentClientWidth,
-          prevClientWidth,
+          currentClientWidth: effectiveCurrentWidth,
+          prevClientWidth: effectivePrevWidth,
           currentAnchorOffsetTop,
           savedAnchor,
         });
@@ -1426,6 +1434,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           resizeAnchorLockRef.current = classification.nextLock;
           lastScrollTopRef.current = currentScrollTop;
           lastClientWidthRef.current = currentClientWidth;
+          if (currentInnerWidth > 0) lastInnerWidthRef.current = currentInnerWidth;
           setShowToBottom(tailEndIndexRef.current !== null || !isNearBottom(el));
           lastScrollSnapshotRef.current = {
             roomId: room.roomId,
@@ -1442,6 +1451,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }
     }
     lastClientWidthRef.current = currentClientWidth;
+    if (currentInnerWidth > 0) lastInnerWidthRef.current = currentInnerWidth;
     lastScrollTopRef.current = currentScrollTop;
     if (Math.abs(currentScrollTop - prevScrollTop) > 1) {
       pendingRestoreAnchorRef.current = null;

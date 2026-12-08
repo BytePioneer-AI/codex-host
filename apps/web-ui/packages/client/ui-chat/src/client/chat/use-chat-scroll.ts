@@ -386,8 +386,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       interact: () => {
         navigation.cancel();
       },
-      resize: () => {
-        if (!navigation.contentCommitted()) reading.onResize();
+      resize: (widthChanged) => {
+        if (!navigation.contentCommitted()) reading.onResize(widthChanged);
         navigation.reconcile();
         recordBaseline();
       },

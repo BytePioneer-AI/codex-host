@@ -702,7 +702,7 @@ export interface HarnessSession {
    * Catalog that contains this Session's effective Model. Thread inspection uses it
    * when that Model is more specific than the Adapter's separate inspection catalog.
    */
-  modelCatalog?(): HarnessModelCatalog;
+  modelCatalog?(): HarnessModelCatalog | undefined;
   refreshUsage?(): Promise<void>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */
   readAccountCredits?(): Promise<AccountCreditsSnapshot | null>;

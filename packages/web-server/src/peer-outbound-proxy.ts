@@ -25,13 +25,20 @@ import {
 const BUILTIN_FETCH = globalThis.fetch;
 const CONNECT_TIMEOUT_MS = 15_000;
 const MAX_CACHED_PROXY_AGENTS = 16;
+const MAX_CACHED_PINNED_AGENTS = 32;
 const CONNECT_SIGNAL = Symbol("peerConnectSignal");
 const CONNECT_TIMEOUT = Symbol("peerConnectTimeoutMs");
+const PINNED_LOOKUP_KEY = Symbol("peerPinnedLookupKey");
+
+type PinnedLookupFunction = LookupFunction & {
+  [PINNED_LOOKUP_KEY]?: string;
+};
 
 const directHttpAgent = new HttpAgent({ keepAlive: true, proxyEnv: {} });
 const directHttpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: {} });
 const directNoKeepAliveHttpAgent = new HttpAgent({ keepAlive: false, proxyEnv: {} });
 const directNoKeepAliveHttpsAgent = new HttpsAgent({ keepAlive: false, proxyEnv: {} });
+const pinnedDirectAgents = new Map<string, HttpAgent | HttpsAgent>();
 const proxyHttpsAgents = new Map<string, ProxyHttpsAgent>();
 
 type ProxyConnectOptions = HttpsRequestOptions & {
@@ -319,7 +326,7 @@ export function resolvePeerProxyUrl(
 
 /** Build a Node `lookup` function pinned to previously resolved IP addresses. */
 export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): LookupFunction {
-  return (_hostname, lookupOptions, callback) => {
+  const lookup: PinnedLookupFunction = (_hostname, lookupOptions, callback) => {
     const opts = typeof lookupOptions === "object" && lookupOptions !== null ? lookupOptions : {};
     if (opts.all) {
       callback(
@@ -345,6 +352,39 @@ export function createPinnedLookup(addresses: readonly PeerResolvedAddress[]): L
     }
     callback(null, match.address, match.family);
   };
+  if (addresses.length > 0) {
+    lookup[PINNED_LOOKUP_KEY] = addresses
+      .map((entry) => `${entry.family}:${entry.address.toLowerCase()}`)
+      .join(",");
+  }
+  return lookup;
+}
+
+function getPinnedDirectAgent(protocol: string, pinnedKey: string): HttpAgent | HttpsAgent {
+  const key = `${protocol}|${pinnedKey}`;
+  const existing = pinnedDirectAgents.get(key);
+  if (existing) {
+    pinnedDirectAgents.delete(key);
+    pinnedDirectAgents.set(key, existing);
+    return existing;
+  }
+  if (pinnedDirectAgents.size >= MAX_CACHED_PINNED_AGENTS) {
+    const oldest = pinnedDirectAgents.keys().next().value;
+    if (oldest !== undefined) {
+      pinnedDirectAgents.get(oldest)?.destroy();
+      pinnedDirectAgents.delete(oldest);
+    }
+  }
+  const agent =
+    protocol === "https:"
+      ? new HttpsAgent({ keepAlive: true, proxyEnv: {} })
+      : new HttpAgent({ keepAlive: true, proxyEnv: {} });
+  pinnedDirectAgents.set(key, agent);
+  return agent;
+}
+
+function createTimeoutError(message: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code: "ETIMEDOUT" });
 }
 
 function proxyAuthorizationHeader(proxy: URL): string | undefined {
@@ -456,10 +496,13 @@ class ProxyHttpsAgent extends HttpsAgent {
       fail(toAbortError(connectSignal));
     };
 
-    connectTimer = setTimeout(() => fail(new Error("Proxy CONNECT timed out")), connectTimeoutMs);
+    connectTimer = setTimeout(
+      () => fail(createTimeoutError("Proxy CONNECT timed out")),
+      connectTimeoutMs,
+    );
     connectSignal?.addEventListener("abort", onAbort, { once: true });
     connectReq.once("close", clearConnectTimer);
-    connectReq.once("timeout", () => fail(new Error("Proxy CONNECT timed out")));
+    connectReq.once("timeout", () => fail(createTimeoutError("Proxy CONNECT timed out")));
     connectReq.once("error", fail);
     connectReq.once("connect", (res, socket, head) => {
       clearConnectTimer();
@@ -503,7 +546,7 @@ class ProxyHttpsAgent extends HttpsAgent {
       });
       activeTlsSocket = tlsSocket;
       handshakeTimer = setTimeout(
-        () => tlsSocket.destroy(new Error("Proxy TLS handshake timed out")),
+        () => tlsSocket.destroy(createTimeoutError("Proxy TLS handshake timed out")),
         connectTimeoutMs,
       );
       tlsSocket.once("error", (err) => {
@@ -617,7 +660,24 @@ export function openPeerHttpRequest(
     return req;
   }
 
-  const useNoKeepAlive = Boolean(options.lookup) || options.keepAlive === false;
+  const pinnedLookupKey =
+    typeof options.lookup === "function"
+      ? (options.lookup as PinnedLookupFunction)[PINNED_LOOKUP_KEY]
+      : undefined;
+  const directAgent =
+    options.keepAlive === false
+      ? target.protocol === "https:"
+        ? directNoKeepAliveHttpsAgent
+        : directNoKeepAliveHttpAgent
+      : options.lookup
+        ? pinnedLookupKey
+          ? getPinnedDirectAgent(target.protocol, pinnedLookupKey)
+          : target.protocol === "https:"
+            ? directNoKeepAliveHttpsAgent
+            : directNoKeepAliveHttpAgent
+        : target.protocol === "https:"
+          ? directHttpsAgent
+          : directHttpAgent;
   const directOptions: HttpRequestOptions = {
     protocol: target.protocol,
     hostname: bareTarget,
@@ -628,13 +688,7 @@ export function openPeerHttpRequest(
       ...options.headers,
       host: target.host,
     },
-    agent: useNoKeepAlive
-      ? target.protocol === "https:"
-        ? directNoKeepAliveHttpsAgent
-        : directNoKeepAliveHttpAgent
-      : target.protocol === "https:"
-        ? directHttpsAgent
-        : directHttpAgent,
+    agent: directAgent,
     ...(options.lookup ? { lookup: options.lookup } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
   };

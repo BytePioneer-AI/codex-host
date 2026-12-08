@@ -7,6 +7,7 @@ import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { describe, expect, it } from "vitest";
 import type { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectory } from "../src/client/directory.ts";
+import { roleModelSelection } from "../src/client/roles.ts";
 
 const catalogValue: ModelCatalog = {
   default: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
@@ -123,5 +124,35 @@ describe("ModelDirectory non-blank projection handling", () => {
     });
 
     directory.dispose();
+  });
+
+  it("drops stale role thinkingOptionId when the target model in the catalog has no reasoning efforts", () => {
+    const group = {
+      id: "antigravity",
+      name: "Antigravity",
+      models: [
+        { id: "orchestrator-neon", name: "Orchestrator (Neon)" },
+        {
+          id: "gemini-3.1-pro",
+          name: "Gemini 3.1 Pro",
+          reasoning: { efforts: [{ id: "high", name: "High" }], defaultEffort: "high" },
+        },
+      ],
+    };
+    expect(
+      roleModelSelection(
+        { harnessId: "antigravity", model: "orchestrator-neon", thinkingOptionId: "high" },
+        group,
+      ),
+    ).toEqual({
+      provider: "antigravity",
+      model: "orchestrator-neon",
+    });
+    expect(
+      roleModelSelection({ harnessId: "antigravity", thinkingOptionId: "high" }, group),
+    ).toEqual({
+      provider: "antigravity",
+      model: "orchestrator-neon",
+    });
   });
 });

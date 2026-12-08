@@ -28,6 +28,7 @@ import {
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
   IconSettingsOutlineRegular,
+  IconSparkleRegular,
   IconTrashOutlineRegular,
   Menu,
   type MenuEntry,
@@ -53,8 +54,8 @@ import {
   type GroupMemberHandoffSubmitInput,
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
-import { GroupMemoryIcon } from "./GroupSharedMemoryView.tsx";
 import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
+import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupSenderFilterOption } from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
@@ -77,6 +78,9 @@ export interface GroupChatHeaderProps {
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
   readonly sharedMemoryActive?: boolean | undefined;
   readonly onOpenSharedMemory?: (() => void) | undefined;
+  readonly showSummaryIslandToggle?: boolean | undefined;
+  readonly summaryIslandOpen?: boolean | undefined;
+  readonly onToggleSummaryIsland?: (() => void) | undefined;
   readonly senderFilterOptions: readonly GroupSenderFilterOption[];
   readonly selectedSenderIds: ReadonlySet<string>;
   readonly selectedSenderSummary: string;
@@ -146,6 +150,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   onOpenWorkspaceFiles,
   sharedMemoryActive = false,
   onOpenSharedMemory,
+  showSummaryIslandToggle = false,
+  summaryIslandOpen = false,
+  onToggleSummaryIsland,
   senderFilterOptions,
   selectedSenderIds,
   selectedSenderSummary,
@@ -514,7 +521,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-memory-active={sharedMemoryActive ? "true" : undefined}
                 onClick={onOpenSharedMemory}
               >
-                <GroupMemoryIcon size={14} />
+                <IconSparkleRegular size={14} />
                 <span className={css.actionBtnLabel}>{t("header.memory")}</span>
                 {room.memoryVersion > 0 && (
                   <span className={css.memoryVersionText}>v{room.memoryVersion}</span>
@@ -616,6 +623,17 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               </Tooltip>
             }
           />
+
+          {showSummaryIslandToggle && onToggleSummaryIsland !== undefined && (
+            <SummaryIslandToggleButton
+              open={summaryIslandOpen}
+              label={t(
+                summaryIslandOpen ? "summaryIsland.toggleClose" : "summaryIsland.toggleOpen",
+              )}
+              onToggle={onToggleSummaryIsland}
+              surface="group"
+            />
+          )}
 
           {canOpenWorkspaceSidebar && (
             <Tooltip

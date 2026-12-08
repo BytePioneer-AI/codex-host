@@ -7,6 +7,8 @@ import {
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   THREAD_SECTION_CAPABILITY,
@@ -182,6 +184,14 @@ export async function serveChClientGateway(
       ) {
         // A remote Web client cannot use the local Host owner's GitHub credentials.
         await reply(200, { result: { ghAvailable: false, starred: false } });
+        return;
+      }
+      if (
+        (input.method === EXTENSION_AUTO_STAR_GET_METHOD ||
+          input.method === EXTENSION_AUTO_STAR_SET_METHOD) &&
+        !localOwner
+      ) {
+        await reply(200, { result: { ghAvailable: false, enabled: null } });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

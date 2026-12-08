@@ -12,6 +12,7 @@ import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/t
 import {
   downloadWorkspaceFile,
   issueWorkspaceDownloadTicket,
+  listWorkspaceFileApplications,
   openWorkspaceFile,
   WorkspaceDownloadTickets,
 } from "../src/workspace-file-actions.ts";
@@ -203,7 +204,9 @@ test(
       undefined,
       undefined,
       undefined,
-      (path, action) => openWorkspaceFile(launcher, path, action),
+      (path, action, application) => openWorkspaceFile(launcher, path, action, application),
+      undefined,
+      (path) => listWorkspaceFileApplications(launcher, path),
     );
     try {
       const sibling = join(root, "sibling worktree");
@@ -214,17 +217,42 @@ test(
       await writeFile(file, "original");
       await writeFile(
         launcher,
-        `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2)));\n`,
+        `#!${process.execPath}\nconst args = process.argv.slice(2);\nrequire('node:fs').writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(args));\nif (args[0] === 'file-applications') console.log(JSON.stringify([{ id: '/Apps/Viewer.app', name: 'Viewer', default: true, icon: 'data:image/png;base64,AAAA' }]));\n`,
       );
       await chmod(launcher, 0o700);
       const rpc = new RpcRegistry();
       sessions.register(rpc, new StreamRegistry());
       assert.equal((await rpc.dispatch("session/list", { args: {} })).ok, true);
+      const applications = (path: string, relay = false) =>
+        rpc.dispatch(
+          "session/workspacePathApplications",
+          { args: { request: { path } } },
+          undefined,
+          undefined,
+          relay,
+        );
+      assert.deepEqual(await applications(file), {
+        ok: true,
+        value: [
+          {
+            id: "/Apps/Viewer.app",
+            name: "Viewer",
+            default: true,
+            icon: "data:image/png;base64,AAAA",
+          },
+        ],
+      });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "file-applications",
+        await realpath(file),
+      ]);
+      assert.deepEqual(await applications(file, true), { ok: true, value: [] });
       const openPath = (
         path: string,
         action?: string,
         relay = false,
         sessionId: string | null = "local-thread",
+        application?: string,
       ) =>
         rpc.dispatch(
           "session/openWorkspacePath",
@@ -234,6 +262,7 @@ test(
                 ...(sessionId === null ? {} : { sessionId }),
                 path,
                 action,
+                ...(application === undefined ? {} : { application }),
               },
             },
           },
@@ -251,6 +280,15 @@ test(
         assert.equal(args[0], expectedCommand);
         assert.equal(await readFile(args[1], "utf8"), "original");
       }
+      assert.deepEqual(await openPath(file, undefined, false, "local-thread", "/Apps/Viewer.app"), {
+        ok: true,
+        value: { opened: true },
+      });
+      assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), [
+        "open-file-with",
+        "/Apps/Viewer.app",
+        await realpath(file),
+      ]);
       for (const rejected of [
         await openPath(file, "reveal", true),
         await openPath(file, "other"),

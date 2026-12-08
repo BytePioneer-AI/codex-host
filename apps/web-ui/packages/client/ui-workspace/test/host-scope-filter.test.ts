@@ -26,6 +26,7 @@ import {
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
+  hostScopeHasMoreSessions,
   hostScopeIncludesLocalSessions,
   hostScopeIncludesUngroupedLocal,
   isHostScopeFiltered,
@@ -1255,6 +1256,107 @@ describe("emptySectionHiddenReason", () => {
         "default",
       ),
       null,
+    );
+  });
+});
+
+describe("hostScopeHasMoreSessions", () => {
+  it("preserves hasMore when a single remote host tab still has unloaded remote sessions", () => {
+    const workspaces = [
+      makeWorkspace({ id: "ws-local-1", sessionIds: ["s-local-1"] }),
+      makeWorkspace({
+        id: "ws-us-1",
+        sessionIds: ["s-us-1", "s-us-unloaded", "s-us-archived"],
+        remote: { hostId: "remote-peer:us-vps", displayName: "美VPS", state: "connected" },
+      }),
+      makeWorkspace({
+        id: "ws-jp-1",
+        sessionIds: ["s-jp-1"],
+        remote: { hostId: "remote-peer:jp-box", displayName: "日VPS", state: "connected" },
+      }),
+    ];
+    const usScope: HostScopeFilterState = { selectedHost: "remote-peer:us-vps", perHost: {} };
+    const usVisible = filterWorkspacesByHostScope(workspaces, usScope);
+    const archivedSet = new Set(["s-us-archived"]);
+
+    // Local pagination is out of scope, yet remote-peer:us-vps has unloaded s-us-unloaded -> keep hasMore: true.
+    assert.equal(hostScopeIncludesLocalSessions(usScope, workspaces, usVisible), false);
+    assert.equal(
+      hostScopeHasMoreSessions(
+        usScope,
+        workspaces,
+        usVisible,
+        { hasMore: true, byId: { "s-us-1": {} } },
+        { archivedSessionIds: archivedSet, archivedFilter: "default" },
+      ),
+      true,
+    );
+
+    // Once all unarchived sessions of the selected remote host are loaded, default view returns false.
+    assert.equal(
+      hostScopeHasMoreSessions(
+        usScope,
+        workspaces,
+        usVisible,
+        { hasMore: true, byId: { "s-us-1": {}, "s-us-unloaded": {} } },
+        { archivedSessionIds: archivedSet, archivedFilter: "default" },
+      ),
+      false,
+    );
+
+    // With archivedFilter="show" or "only", the unloaded archived remote session keeps hasMore: true.
+    assert.equal(
+      hostScopeHasMoreSessions(
+        usScope,
+        workspaces,
+        usVisible,
+        { hasMore: true, byId: { "s-us-1": {}, "s-us-unloaded": {} } },
+        { archivedSessionIds: archivedSet, archivedFilter: "show" },
+      ),
+      true,
+    );
+    assert.equal(
+      hostScopeHasMoreSessions(
+        usScope,
+        workspaces,
+        usVisible,
+        { hasMore: true, byId: { "s-us-1": {}, "s-us-unloaded": {} } },
+        { archivedSessionIds: archivedSet, archivedFilter: "only" },
+      ),
+      true,
+    );
+
+    // Selecting a remote host whose sessions are all loaded or with zero workspaces checked returns false.
+    const jpScope: HostScopeFilterState = { selectedHost: "remote-peer:jp-box", perHost: {} };
+    const jpVisible = filterWorkspacesByHostScope(workspaces, jpScope);
+    assert.equal(
+      hostScopeHasMoreSessions(jpScope, workspaces, jpVisible, {
+        hasMore: true,
+        byId: { "s-jp-1": {} },
+      }),
+      false,
+    );
+    const emptyUsScope: HostScopeFilterState = {
+      selectedHost: "remote-peer:us-vps",
+      perHost: { "remote-peer:us-vps": { mode: "selected", workspaceIds: [] } },
+    };
+    assert.equal(
+      hostScopeHasMoreSessions(
+        emptyUsScope,
+        workspaces,
+        filterWorkspacesByHostScope(workspaces, emptyUsScope),
+        { hasMore: true, byId: { "s-us-1": {} } },
+      ),
+      false,
+    );
+
+    // When list.hasMore itself is false, always returns false.
+    assert.equal(
+      hostScopeHasMoreSessions(usScope, workspaces, usVisible, {
+        hasMore: false,
+        byId: { "s-us-1": {} },
+      }),
+      false,
     );
   });
 });

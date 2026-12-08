@@ -1,4 +1,7 @@
 import type {
+  ExtensionAutoStarGetParams,
+  ExtensionAutoStarSetParams,
+  ExtensionAutoStarState,
   HOST_EXTENSIONS_RPC,
   HostExtensionCatalogEntry,
   HostExtensionListItem,
@@ -79,6 +82,8 @@ export interface RendererDesktopExtensionsClient {
   invokeHostExtensionBackend?(
     input: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.backendInvoke>,
   ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.backendInvoke>>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {
@@ -156,6 +161,11 @@ export interface DesktopExtensionsHostAdapter {
       params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.backendInvoke>,
     ): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.backendInvoke>>;
     uploadZip(file: Blob): Promise<HostExtensionsRpcResult<typeof HOST_EXTENSIONS_RPC.install>>;
+    getAutoStar?(
+      params?: ExtensionAutoStarGetParams,
+      signal?: AbortSignal,
+    ): Promise<ExtensionAutoStarState>;
+    setAutoStar?(params: ExtensionAutoStarSetParams): Promise<ExtensionAutoStarState>;
     classifyError(error: unknown): "auth-disabled" | "unavailable" | "revision-conflict" | "other";
     getCapabilities(): {
       readonly canInstall: boolean;
@@ -349,6 +359,20 @@ export function createDesktopExtensionsHostAdapter(options: {
         return client.installHostExtension({
           source: { type: "zip", base64: arrayBufferToBase64(buffer) },
         });
+      },
+      async getAutoStar(params) {
+        const client = getClient();
+        if (!client?.getExtensionAutoStar) {
+          return { ghAvailable: false, enabled: null };
+        }
+        return client.getExtensionAutoStar(params);
+      },
+      async setAutoStar(params) {
+        const client = requireClient();
+        if (!client.setExtensionAutoStar) {
+          throw unavailableMethod("codexhost/githubStar/extensions/set");
+        }
+        return client.setExtensionAutoStar(params.enabled);
       },
       classifyError: classifyDesktopExtensionError,
       getCapabilities() {

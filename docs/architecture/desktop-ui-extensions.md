@@ -210,6 +210,10 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
 | `backend/invoke` | 按 `(id, activationId?, method, params?)` 调用已启用且激活成功的单实例后端 |
 | `threadTree` | 读取只读本地会话树与上下文交接快照（`ThreadTreeSnapshot`，供 Web 扩展 `api.threads.watchTree` 按需获取） |
 
+- **安装插件时点 Star**（`codexhost/githubStar/extensions/get` / `set`，`host-runtime` 的 `extension-github-stars.ts`）：在从插件市场（`catalog`）或 GitHub（`github`）首次安装插件时，Host 可通过本机已登录的 `gh` 单向为插件的 GitHub 仓库点 Star；卸载插件不会取消 Star，也不追踪历史点过的仓库。
+  - 仓库来源：`github` 安装取 `source.repository`；`catalog` 安装取 `manifest.repository`，没有时取市场条目的 `repository`。`localDir`、`zip` 安装、默认种子安装、`update` 以及 `BytePioneer-AI/codex-host` 自身仓库均不触发。
+  - 安装时确认：仅在本机 `gh` 已登录、用户尚未勾选「不再提醒」（偏好为 `enabled: null`）且目标仓库尚未被 Star 时弹出轻量确认框，提供「安装并点 Star」「仅安装」与「不再提醒」复选框。勾选「不再提醒」后将偏好（`enabled: true` 或 `false`）写入 Host 数据目录的 `extension-github-stars-v1.json`（Desktop 与 Web 共用），后续安装不再弹窗。
+  - 和 About 页的 Star 按钮一样，SSH 托管 Host 与远程 Web 客户端不能使用本机 `gh`，返回 `ghAvailable: false`，不弹出安装确认。
 - **变更广播**：任意安装、更新、启停、恢复、卸载或设置写入都会递增 Host 修订号并发布 `extensions-changed` Client Channel 事件。
 - **Web 薄代理（`packages/web-server`）**：不持有任何扩展磁盘目录或子进程，全部在现有 `auth.gate` 鉴权与同源门禁（`--no-auth` / `--safe-mode` 返回 `403`）之后代理至共享 Host：
   - `POST /api/ch/v1/rpc` 与 `GET /api/ch/v1/events`：透传 `codexhost/extensions/*` RPC 与 `extensions-changed` 事件；

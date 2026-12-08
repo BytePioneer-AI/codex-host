@@ -566,8 +566,10 @@ export function recoverAntigravityStoredThinkingOption(
   stored: HarnessModelRef,
   model: HarnessModel,
 ): HarnessThinkingOptionId | undefined {
-  const effort = safeSplitAntigravityModelAndEffort(stored.id)?.effort;
-  return effort && model.supportedThinkingOptionIds?.includes(effort) ? effort : undefined;
+  const split = safeSplitAntigravityModelAndEffort(stored.id);
+  // A label or route-group migration can match the entire stored ID, including a trailing "-high".
+  if (!split?.effort || split.modelRef.id !== model.ref.id) return undefined;
+  return model.supportedThinkingOptionIds?.includes(split.effort) ? split.effort : undefined;
 }
 
 export interface AntigravityAcpModelResolution {

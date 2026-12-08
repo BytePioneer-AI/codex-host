@@ -5,6 +5,7 @@ import {
   parseAntigravityAcpModelCatalog,
   parseAntigravityModels,
   readAcpEffectiveModelState,
+  recoverAntigravityStoredThinkingOption,
   resolveAntigravityAcpModelSelection,
   splitAntigravityModelAndEffort,
 } from "../src/model-catalog.js";
@@ -1233,6 +1234,25 @@ describe("Antigravity model catalog", () => {
     expect(
       normalizeAntigravityStoredModelRef({ id: "1-3/gemini-4-neon:high" }, catalog),
     ).toBeUndefined();
+  });
+
+  it.each([
+    ["native-high", undefined],
+    ["native-high-·-route-high", undefined],
+    ["auto/native-high@low", "low"],
+    ["auto/native-high:high", "high"],
+    ["auto/native-high-xhigh", "xhigh"],
+    ["auto/native-high@medium", undefined],
+  ] as const)("recovers only a supported effort removed from %s", (id, expected) => {
+    const catalog = parseAntigravityModels(
+      ["Low", "High", "XHigh"]
+        .map((effort) => `auto/native-high:${effort.toLowerCase()}\tNative High (${effort})`)
+        .join("\n"),
+    );
+    const stored = { id };
+    const model = catalog.models[0]!;
+    expect(normalizeAntigravityStoredModelRef(stored, catalog)).toEqual(model.ref);
+    expect(recoverAntigravityStoredThinkingOption(stored, model)).toBe(expected);
   });
 
   it("rejects empty model catalogs", () =>

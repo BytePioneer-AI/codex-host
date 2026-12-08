@@ -111,35 +111,6 @@ function isMacLikePlatform(): boolean {
   return false;
 }
 
-/** Crisp monochrome notebook/memory glyph shared across Group header and right-sidebar tab chips. */
-export function GroupMemoryIcon({
-  size = 14,
-  className,
-}: {
-  readonly size?: number | undefined;
-  readonly className?: string | undefined;
-}): ReactNode {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.35}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <rect x="2.5" y="2" width="11" height="12" rx="2.25" />
-      <path d="M5.5 5.5H10.5" />
-      <path d="M5.5 8.25H10.5" />
-      <path d="M5.5 11H8.25" />
-    </svg>
-  );
-}
-
 function ExpandToggleIcon({ expanded }: { readonly expanded: boolean }): ReactNode {
   return (
     <svg

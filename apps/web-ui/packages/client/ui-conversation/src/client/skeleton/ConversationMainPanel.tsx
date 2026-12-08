@@ -71,6 +71,7 @@ export function ConversationMainPanel(props: ConversationSlotProps) {
           slots: CONTENT_SLOTS,
         },
       )}
+      {renderSlot("conversation.overlay", { phase })}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
   remotePeerTestResultSchema,
+  remotePeerUpgradeResultSchema,
   remotePeerWorkspaceMutationResultSchema,
   updateCheckResultSchema,
   VOICE_CONFIG_GET_METHOD,
@@ -57,6 +58,7 @@ import {
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
+  type RemotePeerUpgradeParams,
   type ThreadCommandExecuteResult,
   type ThreadHandoffExpectedGroupMember,
   type ThreadHandoffGroupRebindFailure,
@@ -664,8 +666,20 @@ function parseRemotePeerAddResult(value: unknown): {
 }
 
 export const remotePeersApi = {
-  list: async () =>
-    parseRemotePeerListResultWithSsh(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
+  list: async (options?: { refreshLatest?: boolean }) =>
+    parseRemotePeerListResultWithSsh(
+      await call<unknown>(
+        REMOTE_PEERS_METHODS.list,
+        options?.refreshLatest ? { refreshLatest: true } : {},
+      ),
+    ),
+  upgrade: async (input: RemotePeerUpgradeParams) =>
+    remotePeerUpgradeResultSchema.parse(
+      await call<unknown>(
+        REMOTE_PEERS_METHODS.upgrade,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
   add: async (input: RemotePeerAddParams) =>
     parseRemotePeerAddResult(await call<unknown>(REMOTE_PEERS_METHODS.add, input)),
   update: async (input: RemotePeerUpdateParams) =>

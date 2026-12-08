@@ -7,6 +7,7 @@ import { createHarnessInstaller } from "@codexhost/harness-discovery";
 import { AntigravityAdapter } from "./antigravity-adapter.js";
 import { createAntigravityInstallation } from "./installation.js";
 import { resolveAntigravityExecutable } from "./command.js";
+import { recoverAntigravityStoredThinkingOption } from "./model-catalog.js";
 import { ANTIGRAVITY_COMMAND_CATALOG } from "./slash-commands.js";
 import { createAntigravityUsageStatistics } from "./usage-statistics.js";
 
@@ -80,7 +81,10 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           isInstalled: () => Boolean(resolveAntigravityExecutable({ environment })),
           ...(context.brokerDescriptorPath ? { descriptorPath: context.brokerDescriptorPath } : {}),
         }),
-        { usageStatistics: createAntigravityUsageStatistics(environment) },
+        {
+          recoverStoredThinkingOption: recoverAntigravityStoredThinkingOption,
+          usageStatistics: createAntigravityUsageStatistics(environment),
+        },
       )
     : new AntigravityAdapter({
         ...(environment[ANTIGRAVITY_COMMAND_ENV]

@@ -7,6 +7,7 @@ import type {
   HarnessCommandCatalog,
   HarnessId,
   HarnessInspection,
+  HarnessModel,
   HarnessModelCatalog,
   HarnessModelRef,
   HarnessPermissionModeId,
@@ -844,6 +845,11 @@ export interface HarnessAdapter {
     ref: HarnessModelRef,
     catalog: HarnessModelCatalog,
   ): HarnessModelRef | undefined | Promise<HarnessModelRef | undefined>;
+  /** Recovers a Thinking option encoded in a stored Model Ref when restoring a migrated Thread. */
+  recoverStoredThinkingOption?(
+    stored: HarnessModelRef,
+    model: HarnessModel,
+  ): HarnessThinkingOptionId | undefined;
   open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>>;
   close(): Promise<void>;
 }

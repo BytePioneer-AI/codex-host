@@ -446,10 +446,11 @@ const OFFICIAL_THINKING_LABELS = new Map([
   ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
+const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 const OFFICIAL_PERMISSION_LABELS = new Map([
   [":read-only", "Read only"],
   [":workspace", "Workspace write"],
-  [":danger-full-access", "Full access"],
+  [CODEX_DANGER_FULL_ACCESS_PROFILE, "Full access"],
 ]);
 // Native Codex account quota is still pulled through its official API; keep
 // that reading briefly cached so concurrent Composer inspections coalesce.
@@ -6640,6 +6641,7 @@ export class AppServerHost {
               typeof profile.id === "string"
                 ? (OFFICIAL_PERMISSION_LABELS.get(profile.id) ?? profile.id.replace(/^:/u, ""))
                 : profile.id,
+            ...(profile.id === CODEX_DANGER_FULL_ACCESS_PROFILE ? { dangerous: true } : {}),
             ...(typeof profile.description === "string" && profile.description
               ? { description: profile.description }
               : {}),

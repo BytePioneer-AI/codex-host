@@ -1083,7 +1083,10 @@ export function installRendererBindingProbe(
       if (open) desktopSurfaces?.close();
     },
   });
-  let cachedPickerRoles: readonly PickerRoleOption[] = [];
+  type CachedDesktopRole = PickerRoleOption & {
+    readonly description?: string;
+  };
+  let cachedPickerRoles: readonly CachedDesktopRole[] = [];
   let pickerRolesInFlight: Promise<void> | null = null;
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
@@ -1109,6 +1112,7 @@ export function installRendererBindingProbe(
         roles?: readonly {
           slug: string;
           name: string;
+          description?: string;
           harnessId: string;
           avatar: string;
         }[];
@@ -1117,6 +1121,7 @@ export function installRendererBindingProbe(
         if (disposed) return;
         cachedPickerRoles = Array.isArray(result?.roles) ? result.roles : [];
         applyPickerRoles();
+        delegationMention?.refresh();
       })
       .catch(() => {
         // Keep previously loaded Roles when Host is momentarily unavailable.
@@ -4390,16 +4395,39 @@ export function installRendererBindingProbe(
   window.addEventListener("codexhost:draft-workspace", onDraftWorkspace);
   window.addEventListener("codexhost:renderer-adapter-status", onAdapterStatus);
   window.addEventListener("focus", onWindowFocus);
+  const mentionHostIdForEditor = (editor: HTMLElement): string | null => {
+    const composer = composerForElement(editor);
+    const mounted = composer ? mountedByComposer.get(composer) : undefined;
+    if (mounted && threadIdFromComposerModelTarget(mounted.modelTarget)) {
+      return mounted.hostId;
+    }
+    return activeModelHostId(composer ?? undefined);
+  };
   delegationMention = installRendererDelegationMention(document, {
     readSkills: (editor) => skillLibrary.read(editor),
     onClose: () => skillLibrary.close(),
     onOpen: (editor) => {
       skillLibrary.open(editor);
+      if (mentionHostIdForEditor(editor) === "local") void refreshPickerRoles();
       const composer = composerForElement(editor);
       const mounted = composer ? mountedByComposer.get(composer) : undefined;
       if (mounted && controller.get(mounted.composer).agent !== "codex") {
         void refreshCommands(mounted, { keepCurrent: true });
       }
+    },
+    readRoles: (editor) => {
+      if (mentionHostIdForEditor(editor) !== "local" || cachedPickerRoles.length === 0) return [];
+      return cachedPickerRoles.map((role) => {
+        const plugin = pluginForHost("local", role.harnessId);
+        return {
+          slug: role.slug,
+          name: role.name,
+          description: role.description ?? "",
+          harnessId: role.harnessId,
+          harnessLabel: rendererAgentLabel(role.harnessId, plugin),
+          avatar: role.avatar,
+        };
+      });
     },
     readTargets: (editor) => {
       const composer = composerForElement(editor);

@@ -1,23 +1,26 @@
 /**
  * `#` menu for the Codex Composer.
  *
- * Typing `#` opens a floating list with the delegation targets (Harnesses)
- * first, then the current Harness's native commands and the Skill Library (the same
+ * Typing `#` opens a floating list with Roles first, then the delegation targets (Harnesses),
+ * the current Harness's native commands, and the Skill Library (the same
  * catalog and selection path as the Composer ⌘ button). Picking a command removes `#query` and runs
- * or claims it exactly like the button. Picking
- * one replaces `#query` with Codex Desktop's native `agentMention` chip, so
+ * or claims it exactly like the button. Picking a Role or Harness
+ * replaces `#query` with Codex Desktop's native `agentMention` chip, so
  * deletion, cursor movement, serialization and history rendering stay native.
  * The chip is inserted through Desktop's Composer controller when available;
- * otherwise the Markdown carrier `[@Label](subagent://codexhost.<id>)` is
- * pasted for Desktop to restore. When Desktop keeps it as text (plain-text
- * editor setting), the Host still rewrites the literal carrier the same way.
+ * otherwise the Markdown carrier (`[@Label](subagent://codexhost-role/<slug>)` or
+ * `[@Label](subagent://codexhost.<id>)`) is pasted for Desktop to restore.
+ * When Desktop keeps it as text (plain-text editor setting), the Host still
+ * rewrites the literal carrier the same way.
  */
 import {
   DELEGATION_MENTION_PATH_PREFIX,
   HARNESS_COMMAND_MENTION_PATH_PREFIX,
+  ROLE_DELEGATION_MENTION_PATH_PREFIX,
   delegationMentionPath,
   formatDelegationMentionLink,
   harnessCommandMentionPath,
+  roleDelegationMentionPath,
 } from "@codexhost/shared-contracts";
 
 import type {
@@ -28,6 +31,14 @@ import type {
 
 import type { RendererAgent } from "./agent-selection-state.js";
 import { createRendererAgentIcon } from "./renderer-agent-icon.js";
+import {
+  ROLE_BADGE_CHIP_ICON_DATA_URL,
+  createRoleMentionAvatar,
+  filterDelegationRoles,
+  resolveRoleMentionAvatarUrl,
+  sanitizeRoleMentionLabel,
+  type RendererDelegationRoleTarget,
+} from "./renderer-delegation-role-mention.js";
 import { rendererHarnessCommandExecutesDirectly } from "./renderer-harness-command-claim.js";
 import { createHarnessCommandIcon } from "./renderer-harness-command-control.js";
 import { rendererHarnessCommandPresentation } from "./renderer-harness-localization.js";
@@ -40,6 +51,8 @@ import {
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { HASH_BOUNDARY, insideMarkdownCode } from "./renderer-reference-trigger.js";
 import { createSkillIcon, skillMention } from "./renderer-skill-reference.js";
+
+export { filterDelegationRoles, type RendererDelegationRoleTarget };
 
 const MENU_ATTRIBUTE = "data-codexhost-delegation-mention-menu";
 const STYLE_ATTRIBUTE = "data-codexhost-delegation-mention-style";
@@ -166,6 +179,10 @@ export function harnessCommandDisplayName(label: string): string {
     .join(" ");
 }
 
+function rolesTitle(locale: RendererSettingsLocale): string {
+  return locale === "zh-CN" ? "角色" : "Roles";
+}
+
 function agentsTitle(locale: RendererSettingsLocale): string {
   return locale === "zh-CN" ? "委派给 Agent" : "Delegate to agent";
 }
@@ -207,6 +224,7 @@ function cssString(value: string): string {
 function syncChipStyle(
   ownerDocument: Document,
   targets: readonly RendererDelegationTarget[],
+  roles: readonly { slug: string; avatarUrl: string }[],
   cache: Map<RendererAgent, string | null>,
 ): void {
   let style = ownerDocument.querySelector<HTMLStyleElement>(`style[${STYLE_ATTRIBUTE}]`);
@@ -215,7 +233,11 @@ function syncChipStyle(
     style.setAttribute(STYLE_ATTRIBUTE, "true");
     (ownerDocument.head ?? ownerDocument.documentElement).append(style);
   }
-  const chip = [DELEGATION_MENTION_PATH_PREFIX, HARNESS_COMMAND_MENTION_PATH_PREFIX]
+  const chip = [
+    ROLE_DELEGATION_MENTION_PATH_PREFIX,
+    DELEGATION_MENTION_PATH_PREFIX,
+    HARNESS_COMMAND_MENTION_PATH_PREFIX,
+  ]
     .map((prefix) => `[agent-mention-path^=${cssString(prefix)}][agent-mention-display-name]`)
     .join(",");
   const withPseudo = (pseudo: string): string =>
@@ -223,9 +245,29 @@ function syncChipStyle(
       .split(",")
       .map((selector) => `${selector}${pseudo}`)
       .join(",");
+  const roleDefaultSelector = `[agent-mention-path^=${cssString(
+    ROLE_DELEGATION_MENTION_PATH_PREFIX,
+  )}][agent-mention-display-name]::before`;
   const rules = [
     withPseudo(" > span:last-child") + "{display:none;}",
     withPseudo("::after") + "{content:attr(agent-mention-display-name);}",
+    `${roleDefaultSelector}{content:"";display:inline-block;width:16px;height:16px;` +
+      `margin-inline-end:3px;vertical-align:-3px;` +
+      `background:url(${cssString(ROLE_BADGE_CHIP_ICON_DATA_URL)}) center/contain no-repeat;}`,
+    ...roles.flatMap(({ slug, avatarUrl }) => {
+      if (!avatarUrl) return [];
+      let path: string;
+      try {
+        path = roleDelegationMentionPath(slug);
+      } catch {
+        return [];
+      }
+      const selector = `[agent-mention-path=${cssString(path)}]::before`;
+      return [
+        `${selector}{background:url(${cssString(avatarUrl)}) center/cover no-repeat;` +
+          `border-radius:9999px;}`,
+      ];
+    }),
     ...targets.flatMap(({ agent, plugin }) => {
       const key = JSON.stringify([plugin?.icon ?? agent, plugin?.iconStyle]);
       if (!cache.has(key)) cache.set(key, iconUrl(agent, ownerDocument, plugin));
@@ -254,6 +296,7 @@ interface ActiveTrigger {
 }
 
 export interface RendererDelegationMentionOptions {
+  readRoles?(editor: HTMLElement): readonly RendererDelegationRoleTarget[];
   readTargets(editor: HTMLElement): readonly RendererDelegationTarget[];
   /** Whether the editable element belongs to a Composer we manage. */
   isComposerEditor(editor: HTMLElement): boolean;
@@ -308,6 +351,7 @@ export function filterDelegationSkills(
 }
 
 type MenuEntry =
+  | { kind: "role"; role: RendererDelegationRoleTarget }
   | { kind: "command"; command: HarnessCommandDescriptor; source: RendererDelegationCommandSource }
   | { kind: "agent"; target: RendererDelegationTarget }
   | { kind: "librarySkill"; skill: LibrarySkill }
@@ -483,9 +527,59 @@ export function installRendererDelegationMention(
     return item;
   };
 
+  const roleRowContent = (role: RendererDelegationRoleTarget, avatarUrl: string): HTMLElement => {
+    const content = ownerDocument.createElement("div");
+    content.className = ROW_CONTENT_CLASS;
+    content.setAttribute("data-role-slug", role.slug);
+    const avatar = createRoleMentionAvatar(ownerDocument, avatarUrl);
+    avatar.classList.add("shrink-0");
+    content.append(avatar);
+
+    const label = ownerDocument.createElement("span");
+    label.className = "min-w-0 shrink truncate";
+    label.style.flex = "0 1 auto";
+    label.textContent = role.name;
+    content.append(label);
+
+    const description = role.description.trim();
+    if (description) {
+      const detail = ownerDocument.createElement("span");
+      detail.className = "min-w-0 truncate text-codex-description";
+      detail.setAttribute("data-role-description", "");
+      Object.assign(detail.style, {
+        flex: "1 1 0%",
+        textAlign: "right",
+        paddingInlineStart: "8px",
+      } satisfies Partial<CSSStyleDeclaration>);
+      detail.textContent = description;
+      content.append(detail);
+    }
+
+    const harnessLabel = role.harnessLabel.trim();
+    if (harnessLabel) {
+      const harness = ownerDocument.createElement("span");
+      harness.className = "shrink-0 truncate text-codex-description";
+      harness.setAttribute("data-role-harness", "");
+      Object.assign(harness.style, {
+        maxWidth: "35%",
+        marginInlineStart: description ? "6px" : "auto",
+      } satisfies Partial<CSSStyleDeclaration>);
+      harness.textContent = harnessLabel;
+      content.append(harness);
+    }
+
+    content.title = [
+      role.name,
+      ...(description ? [`— ${description}`] : []),
+      ...(harnessLabel ? [`(${harnessLabel})`] : []),
+    ].join(" ");
+    return content;
+  };
+
   const render = (
     trigger: ActiveTrigger,
     locale: RendererSettingsLocale,
+    roles: readonly { role: RendererDelegationRoleTarget; avatarUrl: string }[],
     commands: {
       source: RendererDelegationCommandSource;
       matches: readonly { command: HarnessCommandDescriptor; reason: string | null }[];
@@ -500,6 +594,12 @@ export function installRendererDelegationMention(
     const rows: HTMLElement[] = [];
     entries = [];
     optionElements = [];
+    if (roles.length > 0) {
+      rows.push(sectionHeader(rolesTitle(locale)));
+      for (const { role, avatarUrl } of roles) {
+        rows.push(optionRow({ kind: "role", role }, roleRowContent(role, avatarUrl)));
+      }
+    }
     if (targets.length > 0) {
       rows.push(sectionHeader(agentsTitle(locale)));
       for (const target of targets) {
@@ -665,13 +765,34 @@ export function installRendererDelegationMention(
       options.onOpen?.(trigger.editor);
     }
     const allTargets = options.readTargets(trigger.editor);
-    const chipStyleKey = allTargets
-      .map(({ agent, plugin }) => `${agent}\x1f${plugin?.icon ?? ""}\x1f${plugin?.iconStyle ?? ""}`)
-      .join("\x1e");
+    const allRoles = (options.readRoles?.(trigger.editor) ?? []).map((role) => ({
+      role,
+      avatarUrl: resolveRoleMentionAvatarUrl(role, view),
+    }));
+    const chipStyleKey = [
+      allTargets
+        .map(
+          ({ agent, plugin }) => `${agent}\x1f${plugin?.icon ?? ""}\x1f${plugin?.iconStyle ?? ""}`,
+        )
+        .join("\x1e"),
+      allRoles.map(({ role, avatarUrl }) => `${role.slug}\x1f${avatarUrl}`).join("\x1e"),
+    ].join("\x1d");
     if (chipStyleKey !== lastChipStyleKey) {
       lastChipStyleKey = chipStyleKey;
-      syncChipStyle(ownerDocument, allTargets, iconCache);
+      syncChipStyle(
+        ownerDocument,
+        allTargets,
+        allRoles.map(({ role, avatarUrl }) => ({ slug: role.slug, avatarUrl })),
+        iconCache,
+      );
     }
+    const roleAvatarBySlug = new Map(
+      allRoles.map(({ role, avatarUrl }) => [role.slug, avatarUrl] as const),
+    );
+    const roles = filterDelegationRoles(
+      allRoles.map(({ role }) => role),
+      trigger.query,
+    ).map((role) => ({ role, avatarUrl: roleAvatarBySlug.get(role.slug) ?? "" }));
     const targets = filterDelegationTargets(allTargets, trigger.query);
     const source = options.readCommands(trigger.editor);
     const commandMatches = source
@@ -683,13 +804,25 @@ export function installRendererDelegationMention(
     const skills = options.readSkills?.(trigger.editor) ?? null;
     const skillMatches = skills ? filterDelegationSkills(skills.skills, trigger.query) : [];
     const showsNotice = Boolean(source?.pendingNotice) && trigger.query === "";
-    if (targets.length === 0 && commandMatches.length === 0 && !showsNotice && !skills) {
+    if (
+      roles.length === 0 &&
+      targets.length === 0 &&
+      commandMatches.length === 0 &&
+      !showsNotice &&
+      !skills
+    ) {
       close();
       return;
     }
     const locale = options.readLocale();
     const renderKey = [
       locale,
+      roles
+        .map(
+          ({ role, avatarUrl }) =>
+            `${role.slug}\x1f${role.name}\x1f${role.description}\x1f${role.harnessLabel}\x1f${avatarUrl}`,
+        )
+        .join("\x1e"),
       targets
         .map(
           ({ agent, label, plugin }) =>
@@ -727,6 +860,7 @@ export function installRendererDelegationMention(
     render(
       trigger,
       locale,
+      roles,
       source ? { source, matches: commandMatches } : null,
       targets,
       skills ? { source: skills, matches: skillMatches } : null,
@@ -785,6 +919,33 @@ export function installRendererDelegationMention(
     // ProseMirror adopts DOM selection changes asynchronously.
     await waitForSelectionSync();
     return true;
+  };
+
+  const insertRole = async (
+    trigger: ActiveTrigger,
+    range: NativeTextRange,
+    role: RendererDelegationRoleTarget,
+  ): Promise<void> => {
+    let path: string;
+    try {
+      path = roleDelegationMentionPath(role.slug);
+    } catch {
+      return;
+    }
+    const chipLabel = sanitizeRoleMentionLabel(role.name, role.slug);
+    if (
+      insertNativeAgentMention(trigger.editor, range, {
+        name: chipLabel,
+        displayName: chipLabel,
+        path,
+      })
+    ) {
+      return;
+    }
+    if (!(await selectTriggerText(trigger))) return;
+    const carrier = `${formatDelegationMentionLink({ roleSlug: role.slug, label: role.name })} `;
+    const pasted = dispatchPlainTextPaste(trigger.editor, carrier);
+    if (!pasted) ownerDocument.execCommand("insertText", false, carrier);
   };
 
   const insertAgent = async (
@@ -859,7 +1020,8 @@ export function installRendererDelegationMention(
     const range = { node: trigger.node, start: trigger.start, end: trigger.end, expected };
     inserting = true;
     try {
-      if (entry.kind === "agent") await insertAgent(trigger, range, entry.target);
+      if (entry.kind === "role") await insertRole(trigger, range, entry.role);
+      else if (entry.kind === "agent") await insertAgent(trigger, range, entry.target);
       else if (entry.kind === "librarySkill") {
         const mention = skillMention(entry.skill);
         if (!insertNativeAgentMention(trigger.editor, range, mention)) {

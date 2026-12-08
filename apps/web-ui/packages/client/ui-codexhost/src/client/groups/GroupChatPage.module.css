@@ -854,7 +854,10 @@
   overscroll-behavior-y: none;
   will-change: scroll-position;
   padding: 20px
-    calc(var(--dsh-composer-side-clearance, 16px) + 16px + var(--dsh-summary-island-reserve, 0px))
+    max(
+      calc(var(--dsh-composer-side-clearance, 16px) + 16px),
+      var(--dsh-summary-island-reserve, 0px)
+    )
     24px calc(var(--dsh-composer-side-clearance, 16px) + 16px);
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -874,7 +877,8 @@
   display: flex;
   justify-content: flex-end;
   padding-right: max(
-    calc(var(--dsh-composer-side-clearance, 16px) + 16px + var(--dsh-summary-island-reserve, 0px)),
+    calc(var(--dsh-composer-side-clearance, 16px) + 16px),
+    var(--dsh-summary-island-reserve, 0px),
     calc(
       (100% - var(--dsh-summary-island-reserve, 0px) - var(--dsh-chat-content-width, 748px)) / 2 +
         var(--dsh-summary-island-reserve, 0px)
@@ -1466,9 +1470,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 6px
-    calc(var(--dsh-composer-side-clearance, 16px) + var(--dsh-summary-island-reserve, 0px)) 26px
-    var(--dsh-composer-side-clearance, 16px);
+  padding: 6px max(var(--dsh-composer-side-clearance, 16px), var(--dsh-summary-island-reserve, 0px))
+    26px var(--dsh-composer-side-clearance, 16px);
   background: var(--dsw-alias-bg-base);
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }

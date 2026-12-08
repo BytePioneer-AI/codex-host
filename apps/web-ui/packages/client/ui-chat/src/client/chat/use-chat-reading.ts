@@ -217,10 +217,20 @@ export class ChatReading {
   };
 
   /** Reconcile a layout change without overriding unsampled reader input. */
-  onResize(): void {
-    if (this.pending) return;
-    if (this.state.followingTail) this.followTail();
-    else this.refreshActiveTurn();
+  onResize(widthChanged = false): void {
+    if (this.pendingMovedByReader) return;
+    if (this.state.followingTail) {
+      if (this.pending) return;
+      this.followTail();
+      return;
+    }
+    if (widthChanged) {
+      const saved = this.store.read();
+      if (saved !== null) {
+        this.viewport.alignAnchor(saved);
+      }
+    }
+    if (!this.pending) this.refreshActiveTurn();
   }
 
   /** Resolve the active turn from tail ownership or a coalesced reading-line probe. */

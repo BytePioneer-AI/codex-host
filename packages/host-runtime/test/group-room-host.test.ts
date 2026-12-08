@@ -8317,3 +8317,251 @@ it("recovers queued user wakes on old thread when autoHandoffMember fails or ret
     await host.close();
   }
 });
+
+it("does not call autoHandoffMember when distill turn fails or is interrupted and drains queued user wakes on the old thread", async () => {
+  for (const terminalStatus of ["failed", "interrupted"] as const) {
+    const fixture = createFixture();
+    fixtures.push(fixture);
+    await fixture.ready;
+
+    const contextPercentByThread = new Map<string, number>();
+    const activeTurns = new Map<string, string>();
+    const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+    let handoffAttempts = 0;
+    let seqTurn = 0;
+
+    const host = new GroupRoomHost({
+      store: fixture.mappingStore,
+      getRole: async () => null,
+      getThread: async () => null,
+      createThread: async ({ harnessId }) => ({
+        threadId: hostThreadIdSchema.parse(
+          `thread-distill-${terminalStatus}-${++seqTurn}-${harnessId}`,
+        ),
+      }),
+      startTurn: async (threadId, context, claimWake) => {
+        if (!claimWake()) return null;
+        const turnId = `turn-distill-${terminalStatus}-${++seqTurn}`;
+        activeTurns.set(threadId, turnId);
+        delivered.push({ threadId, context, turnId });
+        return turnId;
+      },
+      activeTurn: (threadId) => activeTurns.get(threadId),
+      memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+      autoHandoffMember: async () => {
+        handoffAttempts += 1;
+        return null;
+      },
+      changed: () => {},
+      diagnose: () => {},
+    });
+
+    try {
+      const { room } = await host.create({
+        defaultCwd: "/synthetic",
+        members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+      });
+      const alpha = room.members[0]!;
+      const oldThreadId = alpha.threadId;
+
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} turn 1`,
+      });
+      await vi.waitFor(() => expect(delivered).toHaveLength(1));
+
+      contextPercentByThread.set(oldThreadId, 68);
+      activeTurns.delete(oldThreadId);
+      host.turnCompleted(oldThreadId, delivered[0]!.turnId, () => "Done");
+
+      await vi.waitFor(() => expect(delivered).toHaveLength(2));
+      const distillTurn = delivered[1]!;
+
+      // User posts a follow-up while distill is in flight.
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} follow-up after ${terminalStatus}`,
+      });
+
+      // Distill completes with failed / interrupted status -> must NOT invoke autoHandoffMember.
+      activeTurns.delete(oldThreadId);
+      host.turnCompleted(
+        oldThreadId,
+        distillTurn.turnId,
+        () => undefined,
+        terminalStatus === "failed"
+          ? { status: "failed", errorMessage: "distill exploded" }
+          : { status: "interrupted" },
+      );
+
+      // Queued user wake drains on oldThreadId; autoHandoffMember is never invoked or retried.
+      await vi.waitFor(() => expect(delivered).toHaveLength(3));
+      expect(delivered[2]!.threadId).toBe(oldThreadId);
+      expect(delivered[2]!.context).toContain(`follow-up after ${terminalStatus}`);
+      expect(handoffAttempts).toBe(0);
+
+      activeTurns.delete(oldThreadId);
+      host.turnCompleted(oldThreadId, delivered[2]!.turnId, () => "Recovered");
+      host.memberUsageChanged(oldThreadId);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(handoffAttempts).toBe(0);
+      expect(delivered).toHaveLength(3);
+    } finally {
+      await host.close();
+    }
+  }
+});
+
+it("blocks auto-distill and auto-handoff when stop() races with turn completion or relayPaused is true", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let handoffAttempts = 0;
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-stop-race-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-stop-race-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async () => {
+      handoffAttempts += 1;
+      return null;
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} start work`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+
+    // User clicks Stop while turn is running (sets relayPaused = true and bumps stopGeneration).
+    await host.stop({ roomId: room.roomId });
+
+    // Turn finishes at >=60% right after stop(), followed by late memberUsageChanged while relayPaused === true.
+    contextPercentByThread.set(alpha.threadId, 74);
+    activeTurns.delete(alpha.threadId);
+    host.turnCompleted(alpha.threadId, delivered[0]!.turnId, () => "Finished right after stop");
+    host.memberUsageChanged(alpha.threadId);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(delivered).toHaveLength(1);
+    expect(handoffAttempts).toBe(0);
+    const messages = (await host.read({ roomId: room.roomId })).messages;
+    expect(messages.some((m) => m.content.includes("persisting notes before automatic"))).toBe(
+      false,
+    );
+  } finally {
+    await host.close();
+  }
+});
+
+it("wires AppServerHost #autoHandoffGroupMember end-to-end when an external member finishes a turn at >=60%", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const fixture = createFixture({
+    externalAdapters: new Map([["pi", piAdapter]]),
+  });
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const call = async (method: string, params: JsonObject = {}) => {
+    const response = await fixture.host.handleClientRequest(method, params);
+    if ("error" in response) throw new Error(response.error.message);
+    return response.result;
+  };
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Auto Handoff E2E",
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", displayName: "Worker" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+  const oldThreadId = worker.threadId;
+
+  const answered = new Set<string>();
+  const waitTurnStarted = async (threadId: string) => {
+    const event = await fixture.collector.waitFor((message) => {
+      const params = messageParams(message);
+      const id = (params.turn as JsonObject | undefined)?.id;
+      return (
+        message.method === "turn/started" &&
+        params.threadId === threadId &&
+        typeof id === "string" &&
+        !answered.has(id)
+      );
+    });
+    const id = String((messageParams(event).turn as JsonObject).id);
+    answered.add(id);
+    return id;
+  };
+
+  await call(GROUPS_POST_MESSAGE_METHOD, {
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker.memberId)} complete task`,
+  });
+  const turn1 = await waitTurnStarted(oldThreadId);
+
+  const firstSession = piAdapter.sessions[0]!;
+  firstSession.publishUsage({ contextUsagePercent: 64 });
+  firstSession.appendText("Task completed.");
+  firstSession.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turn1));
+
+  // AppServerHost automatically launches a silent distill turn on the old thread.
+  const distillTurn = await waitTurnStarted(oldThreadId);
+
+  // Even if the model forgets [[NO_REPLY]], AppServerHost suppresses posting and auto-hands off to a fresh pi session.
+  firstSession.appendText("Forgot no reply marker");
+  firstSession.succeedTurn();
+  await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", distillTurn));
+
+  const snapshotAfterDistill = await firstSession.readSnapshot();
+  if (!snapshotAfterDistill.ok) throw new Error(snapshotAfterDistill.error.message);
+  const distillInput = snapshotAfterDistill.value.turns.at(-1)?.input;
+  expect(JSON.stringify(distillInput)).toContain("auto_handoff_distill");
+
+  await vi.waitFor(() => expect(piAdapter.sessions).toHaveLength(2));
+  await vi.waitFor(async () => {
+    const latest = groupsGetResultSchema.parse(
+      await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+    );
+    expect(latest.room?.members[0]?.threadId).not.toBe(oldThreadId);
+    expect(latest.room?.members[0]?.harnessId).toBe("pi");
+    expect(latest.memberContextPercents).toBeUndefined();
+    expect(
+      latest.messages.some(
+        (m) =>
+          m.senderType === "system" &&
+          m.content === "Worker automatically handed off to a fresh session.",
+      ),
+    ).toBe(true);
+    expect(latest.messages.some((m) => m.content.includes("Forgot no reply marker"))).toBe(false);
+  });
+});

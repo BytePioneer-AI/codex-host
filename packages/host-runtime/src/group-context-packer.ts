@@ -799,9 +799,8 @@ export function buildGroupAutoHandoffDistillContext(
   const closeTag = "</codexhost_group>";
   const distillInstruction =
     `Your session context has reached ${pct}% (waterline ${waterline}%), and Host is about to automatically hand off this seat to a fresh session as soon as this turn finishes. ` +
-    `Do NOT start new tasks or repeat your previous user-facing reply. ` +
-    `Following project/repository rules, immediately persist all durable decisions, current progress, changed file paths, open todos, and pitfalls into the appropriate project documentation and/or shared room memory ("$CODEXHOST_CLI_PATH" group memory update ${room.roomId} ...). ` +
-    `When finished persisting, reply with only ${GROUP_NO_REPLY_MARKER}. (Your reply in this maintenance turn will NOT be posted to the group chat.)`;
+    `${GROUP_AUTO_HANDOFF_DISTILL_PROMPT} ` +
+    `Shared room memory CLI: "$CODEXHOST_CLI_PATH" group memory update ${room.roomId} ...`;
   const distillBlock = `<auto_handoff_distill percent="${pct}" threshold="${waterline}">\n${escape(distillInstruction)}\n</auto_handoff_distill>\n`;
 
   let basePrefix = header(room, member, includeRules, rosterChanged);

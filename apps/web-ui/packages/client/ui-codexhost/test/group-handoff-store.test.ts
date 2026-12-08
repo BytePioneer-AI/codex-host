@@ -559,4 +559,39 @@ describe("GroupStore handoff state protection", () => {
     expect(store.store.getSnapshot().memberContextPercentsByRoom[preRoom.roomId]).toBeUndefined();
     store.dispose();
   });
+
+  it("clears stale memberContextPercentsByRoom when loadOlderMessages returns without memberContextPercents", async () => {
+    const room = makeRoom({ lastSeq: 20 });
+    const msg20 = {
+      roomId: room.roomId,
+      seq: 20,
+      messageId: "m-20",
+      senderType: "user" as const,
+      content: "latest",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:05:00.000Z",
+    };
+    const msg10 = { ...msg20, seq: 10, messageId: "m-10", content: "older" };
+
+    vi.spyOn(groupsApi, "get").mockResolvedValueOnce({
+      room,
+      messages: [msg10],
+      hasMore: false,
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.listStatus = "ready";
+      draft.activeRoomId = room.roomId;
+      draft.messagesByRoom = { [room.roomId]: [msg20] };
+      draft.hasMoreByRoom = { [room.roomId]: true };
+      draft.memberContextPercentsByRoom = { [room.roomId]: { "member-1": 67 } };
+    });
+
+    await store.loadOlderMessages(room.roomId);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+    store.dispose();
+  });
 });

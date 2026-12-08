@@ -2860,6 +2860,7 @@ export class GroupRoomHost {
           !this.#closed &&
           !completeErrored &&
           !flight.interrupted &&
+          flight.stopGeneration === this.#stopGeneration(flight.wake.roomId) &&
           details?.status !== "failed" &&
           details?.status !== "interrupted" &&
           details?.status !== "cancelled";
@@ -2870,36 +2871,38 @@ export class GroupRoomHost {
   }
 
   async #maybeTriggerAutoHandoff(threadId: string): Promise<void> {
-    if (
-      this.#closed ||
-      this.options.autoHandoffMember === undefined ||
-      this.#autoHandoffAttemptedThreads.has(threadId) ||
-      this.#autoHandoffDistillingThreads.has(threadId) ||
-      this.#autoHandoffPendingThreads.has(threadId) ||
-      this.#handoffPausedThreads.has(threadId) ||
-      this.#flights.has(threadId) ||
-      this.options.activeTurn(threadId) ||
-      this.options.isBlocked?.(threadId) ||
-      (this.#pending.get(threadId)?.size ?? 0) > 0
-    ) {
-      return;
-    }
-    const rawPct = this.options.memberContextPercent?.(threadId);
-    if (
-      typeof rawPct !== "number" ||
-      !Number.isFinite(rawPct) ||
-      rawPct < DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT
-    ) {
-      return;
-    }
-    const candidateRooms = [...(this.#memberRoomsByThread.get(threadId) ?? [])].filter(
-      (roomId) => !this.#stoppingRooms.has(roomId),
-    );
-    if (candidateRooms.length === 0) return;
-
-    this.#autoHandoffDistillingThreads.add(threadId);
+    let addedDistilling = false;
     let startedDistill = false;
     try {
+      if (
+        this.#closed ||
+        this.options.autoHandoffMember === undefined ||
+        this.#autoHandoffAttemptedThreads.has(threadId) ||
+        this.#autoHandoffDistillingThreads.has(threadId) ||
+        this.#autoHandoffPendingThreads.has(threadId) ||
+        this.#handoffPausedThreads.has(threadId) ||
+        this.#flights.has(threadId) ||
+        this.options.activeTurn(threadId) ||
+        this.options.isBlocked?.(threadId) ||
+        (this.#pending.get(threadId)?.size ?? 0) > 0
+      ) {
+        return;
+      }
+      const rawPct = this.options.memberContextPercent?.(threadId);
+      if (
+        typeof rawPct !== "number" ||
+        !Number.isFinite(rawPct) ||
+        rawPct < DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT
+      ) {
+        return;
+      }
+      const candidateRooms = [...(this.#memberRoomsByThread.get(threadId) ?? [])].filter(
+        (roomId) => !this.#stoppingRooms.has(roomId),
+      );
+      if (candidateRooms.length === 0) return;
+
+      this.#autoHandoffDistillingThreads.add(threadId);
+      addedDistilling = true;
       let prepared:
         | {
             readonly room: GroupRoom;
@@ -2947,7 +2950,7 @@ export class GroupRoomHost {
           }
           const resolvedPct = Math.max(0, Math.min(100, Math.round(latestPct)));
           const room = await this.options.store.getGroupRoom(roomId);
-          if (!room) return null;
+          if (!room || room.relayPaused || this.#stoppingRooms.has(roomId)) return null;
           this.#syncRoomMembershipIndex(room);
           const member = room.members.find((m) => m.threadId === threadId && m.status === "active");
           if (!member) return null;
@@ -2973,6 +2976,8 @@ export class GroupRoomHost {
               memoryContent = undefined;
             }
           }
+
+          if (activeRoom.relayPaused || this.#stoppingRooms.has(roomId)) return null;
 
           this.#autoHandoffAttemptedThreads.add(threadId);
 
@@ -3093,8 +3098,10 @@ export class GroupRoomHost {
           this.#drainEarlyTurnNotifications(threadId, flight.early, undefined, priorStickyTarget);
         }
       }
+    } catch (error) {
+      this.options.diagnose(error);
     } finally {
-      if (!startedDistill) {
+      if (addedDistilling && !startedDistill) {
         this.#autoHandoffDistillingThreads.delete(threadId);
         this.threadIdle(threadId);
       }
@@ -3123,6 +3130,7 @@ export class GroupRoomHost {
       );
       if (
         !preCheckRoom ||
+        preCheckRoom.relayPaused ||
         !preCheckMember ||
         this.#closed ||
         this.#stoppingRooms.has(info.roomId) ||

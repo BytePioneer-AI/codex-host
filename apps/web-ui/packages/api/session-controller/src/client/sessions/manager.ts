@@ -49,9 +49,20 @@ export type SessionListPhase = "pending" | "ready";
 
 export type WorkspaceHistoryState = "search" | "continue" | "loading" | "retry" | "done";
 
+export type ParentChildrenState = "idle" | "loading" | "retry" | "done";
+
+const DEFAULT_CHILDREN_PAGE_LIMIT = 25;
+const MAX_CHILDREN_SKIP_PAGES = 12;
+
 interface WorkspaceHistoryPage {
   cursor: string | null;
   state: WorkspaceHistoryState;
+  pending?: Promise<void>;
+}
+
+interface ParentChildrenPage {
+  cursor: string | null | undefined;
+  state: ParentChildrenState;
   pending?: Promise<void>;
 }
 
@@ -73,6 +84,7 @@ export interface SessionListSnapshot {
   hasMore: boolean;
   canSearchWorkspaceHistory: boolean;
   workspaceHistory: Readonly<Partial<Record<WorkspaceId, WorkspaceHistoryState>>>;
+  parentChildrenHistory: Readonly<Partial<Record<SessionId, ParentChildrenState>>>;
   workspaceOnlyIds: readonly SessionId[];
   /** Accepted successful head refreshes only; not a catalog-membership completeness claim. */
   headRefreshRevision?: number;
@@ -178,6 +190,7 @@ export class SessionManager {
   private nextCursor: string | null | undefined;
   private workspaceStartCursor: string | null | undefined;
   private workspaceHistory = new Map<WorkspaceId, WorkspaceHistoryPage>();
+  private parentChildrenHistory = new Map<SessionId, ParentChildrenPage>();
   private activeWorkspacePage: WorkspaceId | undefined;
   private activeListCursor: string | undefined;
   /** Active list request's mutation log; its identity also fences completion after reconnect. */
@@ -501,6 +514,7 @@ export class SessionManager {
     this.nextCursor = undefined;
     this.workspaceStartCursor = undefined;
     this.workspaceHistory = new Map();
+    this.parentChildrenHistory = new Map();
     this.activeWorkspacePage = undefined;
     this.activeListCursor = undefined;
     this.listMutations = null;
@@ -523,6 +537,69 @@ export class SessionManager {
         this.summaryOnlyIds.add(summary.sessionId);
       this.handleSessionAdded(summary, false);
     }
+  }
+
+  /** Load one bounded batch of unloaded descendants for an expanded parent Session. */
+  loadMoreChildren(parentSessionId: SessionId, limit = DEFAULT_CHILDREN_PAGE_LIMIT): Promise<void> {
+    const history = this.parentChildrenHistory;
+    const existing = history.get(parentSessionId);
+    if (existing?.pending) return existing.pending;
+    if (existing?.state === "done" || existing?.cursor === null || this.disposed) {
+      return Promise.resolve();
+    }
+    const page: ParentChildrenPage = {
+      cursor: existing?.cursor,
+      state: "loading",
+    };
+    history.set(parentSessionId, page);
+    this.notifier.markDirty();
+    const batchLimit = Math.max(1, Math.floor(limit));
+    page.pending = (async () => {
+      try {
+        for (let attempt = 0; attempt < MAX_CHILDREN_SKIP_PAGES; attempt++) {
+          if (this.disposed || history !== this.parentChildrenHistory) return;
+          const result = await this.remote.session.list({
+            parentSessionId,
+            includeArchived: this.includeArchived,
+            limit: batchLimit,
+            ...(page.cursor !== undefined && page.cursor !== null ? { cursor: page.cursor } : {}),
+          });
+          if (this.disposed || history !== this.parentChildrenHistory) return;
+          if (!result.ok) {
+            page.state = "retry";
+            return;
+          }
+          const knownIds = new Set(this.summaries.map((summary) => summary.sessionId));
+          let addedCount = 0;
+          for (const summary of result.value.items) {
+            if (!knownIds.has(summary.sessionId)) addedCount += 1;
+            this.handleSessionAdded(summary, true);
+          }
+          const nextCursor = result.value.nextCursor ?? null;
+          page.cursor = nextCursor;
+          if (nextCursor === null) {
+            page.state = "done";
+            return;
+          }
+          if (addedCount > 0) {
+            page.state = "idle";
+            return;
+          }
+        }
+        page.state = "idle";
+      } catch (error: unknown) {
+        if (this.disposed || history !== this.parentChildrenHistory) return;
+        if (isRemoteFailure(error)) {
+          page.state = "retry";
+          return;
+        }
+        page.state = "retry";
+      }
+    })().finally(() => {
+      delete page.pending;
+      if (history === this.parentChildrenHistory) this.notifier.markDirty();
+    });
+    return page.pending;
   }
 
   /** Search a Workspace independently of the recent Sessions and other Workspaces. */
@@ -659,8 +736,12 @@ export class SessionManager {
           for (const s of result.value.items) {
             if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections);
           }
-          if (cursor === undefined && this.listMutations === mutations)
+          if (cursor === undefined && this.listMutations === mutations) {
             this.headRefreshRevision += 1;
+            for (const [id, page] of this.parentChildrenHistory) {
+              if (!page.pending) this.parentChildrenHistory.delete(id);
+            }
+          }
         } else reportError(result.error);
       } catch (error) {
         if (this.listMutations !== mutations) return;
@@ -1150,6 +1231,12 @@ export class SessionManager {
       canSearchWorkspaceHistory: !!this.workspaceStartCursor,
       workspaceHistory: Object.fromEntries(
         [...this.workspaceHistory].map(([id, page]) => [id, page.pending ? "loading" : page.state]),
+      ),
+      parentChildrenHistory: Object.fromEntries(
+        [...this.parentChildrenHistory].map(([id, page]) => [
+          id,
+          page.pending ? "loading" : page.state,
+        ]),
       ),
       workspaceOnlyIds: [...this.workspaceOnlyIds],
       headRefreshRevision: this.headRefreshRevision,

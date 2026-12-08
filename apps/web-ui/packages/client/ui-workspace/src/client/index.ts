@@ -712,6 +712,9 @@ export function apply(ctx: Context): void {
     loadMoreSessions: (workspaceId) => {
       void sessions.loadMore(workspaceId);
     },
+    loadMoreChildren: (parentSessionId, limit) => {
+      void sessions.loadMoreChildren?.(parentSessionId, limit);
+    },
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,
     notifyArchivedNotOpenable: () => {

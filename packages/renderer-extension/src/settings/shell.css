@@ -1418,6 +1418,74 @@
   flex-wrap: wrap;
   gap: 8px 16px;
   color: var(--settings-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-codex-meta {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 13px;
+  background: var(--settings-surface);
+  border: 1px solid var(--settings-divider);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.settings-codex-meta__row {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.settings-codex-meta dt {
+  margin: 0;
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.settings-codex-meta dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--settings-text);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-codex-meta dd code {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  font-variant-ligatures: none;
+  word-break: break-all;
+}
+
+@container settings-connections (max-width: 520px) {
+  .settings-connection-table-header,
+  .settings-connection-row {
+    grid-template-columns: minmax(96px, 1fr) auto auto;
+    gap: 6px;
+  }
+
+  .settings-connection-row__action {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .settings-connection-view-error {
+    padding: 2px 5px;
+  }
+}
+
+@container settings-connections (max-width: 440px) {
+  .settings-codex-meta__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .settings-harness-version p {

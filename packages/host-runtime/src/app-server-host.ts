@@ -26,6 +26,8 @@ import {
   threadArchiveConfirmParamsSchema,
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
+import { CodexEngineController } from "./codex-engine.js";
+import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
@@ -113,10 +115,10 @@ import {
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
-  readOfficialGroupFinal,
+  readOfficialGroupFinalResult,
   startOfficialGroupTurn,
 } from "./group-native-turns.js";
-import { groupFinalText } from "./group-turn-text.js";
+import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
   roleInstructions,
   roleSnapshot,
@@ -448,10 +450,11 @@ const OFFICIAL_THINKING_LABELS = new Map([
   ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
+const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 const OFFICIAL_PERMISSION_LABELS = new Map([
   [":read-only", "Read only"],
   [":workspace", "Workspace write"],
-  [":danger-full-access", "Full access"],
+  [CODEX_DANGER_FULL_ACCESS_PROFILE, "Full access"],
 ]);
 // Native Codex account quota is still pulled through its official API; keep
 // that reading briefly cached so concurrent Composer inspections coalesce.
@@ -578,6 +581,10 @@ export interface AppServerHostOptions {
   accountControl?: CodexAccountControl;
   /** Shared by all Desktop/Remote Control sessions belonging to one Host. */
   officialRuntimeScope?: OfficialRuntimeScope;
+  /** Shared official Codex startup/re-detection controller from prepareLocalCodex. */
+  codexRuntimeControl?: OfficialCodexRuntimeControl;
+  /** Shared Codex engine status/install controller across Host sessions. */
+  codexEngine?: CodexEngineController;
   onCreateRequestRoute?: (observation: CreateRequestRouteObservation) => void;
   onRequestRoute?: (observation: RequestRouteObservation) => void;
   updateCoordinator?: HostUpdateCoordinator;
@@ -1193,6 +1200,7 @@ export class AppServerHost {
   #officialRuntime: OfficialRuntimeClient;
   #officialRuntimeScope: OfficialRuntimeScope;
   #ownsOfficialRuntimeScope: boolean;
+  #codexEngine: CodexEngineController;
   #accountControl: CodexAccountControl;
   #nativeAccountObserver: NativeAccountObserver | undefined;
   #externalAdapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -1381,6 +1389,14 @@ export class AppServerHost {
           ),
       });
     this.#asyncQuestions = this.#officialRuntimeScope.asyncQuestions;
+    this.#codexEngine =
+      options.codexEngine ??
+      new CodexEngineController({
+        officialRuntimeScope: this.#officialRuntimeScope,
+        environment: () => this.#options.environment ?? process.env,
+        stockCodexPath: () => this.#options.stockCodexPath,
+        ...(options.codexRuntimeControl ? { runtimeControl: options.codexRuntimeControl } : {}),
+      });
     this.#client = new ClientChannelHost({
       events: this.clientEvents,
       diagnoseNativeTitle: (event) =>
@@ -1800,7 +1816,7 @@ export class AppServerHost {
               id,
               turn.id,
               () =>
-                readOfficialGroupFinal(
+                readOfficialGroupFinalResult(
                   (method, params) => this.#requestOfficial(method, params),
                   id,
                   turn,
@@ -1961,18 +1977,37 @@ export class AppServerHost {
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
-        if (typeof turn.id === "string" && turn.id.length > 0)
-          this.#groups.turnCompleted(
-            thread.id,
-            turn.id,
-            () =>
-              turn.status === "completed" &&
-              !thread.steeredTurnIds.has(hostTurnIdSchema.parse(turn.id)) &&
-              Array.isArray(turn.items)
-                ? groupFinalText(turn.items)
-                : undefined,
-            extractGroupTurnCompletion(turn),
-          );
+        if (typeof turn.id !== "string" || turn.id.length === 0) return;
+        const turnId = hostTurnIdSchema.parse(turn.id);
+        const steered = thread.steeredTurnIds.has(turnId);
+        const nativeTurnRef = thread.record.turnMappings.find(
+          (mapping) => mapping.hostTurnId === turnId,
+        )?.nativeTurnRef;
+        this.#groups.turnCompleted(
+          thread.id,
+          turn.id,
+          () =>
+            readExternalGroupFinalResult({
+              turn,
+              steered,
+              nativeTurnRef,
+              readSnapshot:
+                !thread.sessionUnavailable && nativeTurnRef
+                  ? () =>
+                      thread.sessionUnavailable
+                        ? Promise.resolve({
+                            ok: false,
+                            error: {
+                              code: "invalidState",
+                              message: "External Harness Session is unavailable",
+                              retryable: false,
+                            },
+                          })
+                        : thread.session.readSnapshot()
+                  : undefined,
+            }),
+          extractGroupTurnCompletion(turn),
+        );
       },
     });
     const desktopEnvironment = options.environment ?? process.env;
@@ -2042,6 +2077,7 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
       listLoadedSessions: () => [
         ...this.#externalRuntime.idleRelease.list(),
@@ -3217,6 +3253,7 @@ export class AppServerHost {
         request.method === IDLE_RELEASE_SETTINGS_METHOD ||
         request.method === USAGE_STATISTICS_METHOD ||
         // Settings requests from Web clients; the shared service owns these handlers too.
+        request.method.startsWith("codexhost/codex/") ||
         request.method.startsWith("codexhost/account/") ||
         request.method.startsWith("codexhost/update/") ||
         request.method === GITHUB_STAR_STATUS_METHOD ||
@@ -4040,6 +4077,7 @@ export class AppServerHost {
       await this.#questions.closeWhere((request) => request.threadId === params.threadId);
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
+      this.#groups.releaseFlights((threadId) => threadId === params.threadId);
       return;
     }
     if (
@@ -6644,6 +6682,7 @@ export class AppServerHost {
               typeof profile.id === "string"
                 ? (OFFICIAL_PERMISSION_LABELS.get(profile.id) ?? profile.id.replace(/^:/u, ""))
                 : profile.id,
+            ...(profile.id === CODEX_DANGER_FULL_ACCESS_PROFILE ? { dangerous: true } : {}),
             ...(typeof profile.description === "string" && profile.description
               ? { description: profile.description }
               : {}),
@@ -9573,8 +9612,12 @@ export class AppServerHost {
         return;
       }
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
-      if (this.#externalQueue.pause(thread.id, "failed"))
+      if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
+      }
+      if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
+        this.#notifyThreadIdle(thread.id);
+      }
     }
   }
 
@@ -9687,6 +9730,14 @@ export class AppServerHost {
         const deleted = this.#externalQueue.delete(thread.id, itemId);
         if (deleted) await this.#publishExternalQueue(thread.id);
         await this.#writer.json(rpcEnvelope(request, { result: { deleted } }));
+        if (
+          deleted &&
+          !this.#externalThreadBusy(thread) &&
+          (!this.#externalQueue.canStartAutomatically(thread.id) ||
+            this.#externalQueue.isPaused(thread.id))
+        ) {
+          this.#notifyThreadIdle(thread.id);
+        }
         return;
       }
       if (request.method === "thread/queue/start") {
@@ -10475,6 +10526,7 @@ export class AppServerHost {
         } else {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
+        if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
         return;
       }
       const threadId = thread.id;
@@ -10509,6 +10561,7 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
+      if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {

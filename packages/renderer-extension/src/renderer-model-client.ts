@@ -58,6 +58,13 @@ import {
   type RuntimeStatus,
 } from "@codexhost/shared-contracts";
 import {
+  CODEX_STATUS_METHOD,
+  codexStatusParamsSchema,
+  codexStatusResultSchema,
+  type CodexInstallationParams,
+  type CodexInstallationState,
+  type CodexStatusParams,
+  type CodexStatusResult,
   type HarnessInstallationParams,
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
@@ -184,7 +191,10 @@ import {
   type UpdateStartResult,
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
-import { runRendererInstallation } from "./renderer-installation-client.js";
+import {
+  runRendererCodexInstallation,
+  runRendererInstallation,
+} from "./renderer-installation-client.js";
 
 import {
   createRendererRequestSender,
@@ -313,6 +323,11 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
+  inspectCodexStatus?(
+    input?: CodexStatusParams,
+    options?: RendererRequestOptions,
+  ): Promise<CodexStatusResult>;
+  codexInstallation?(input: CodexInstallationParams): Promise<CodexInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
   /** Background availability revalidation changed this Harness's cached inspection. */
@@ -712,6 +727,17 @@ export function createRendererModelClient(
     },
     async installation(input: HarnessInstallationParams): Promise<HarnessInstallationState> {
       return runRendererInstallation(manager.sendRequest, input);
+    },
+    async inspectCodexStatus(
+      input: CodexStatusParams = {},
+      options?: RendererRequestOptions,
+    ): Promise<CodexStatusResult> {
+      const params = codexStatusParamsSchema.parse(input);
+      const result = await manager.sendRequest(CODEX_STATUS_METHOD, params, options);
+      return codexStatusResultSchema.parse(result);
+    },
+    async codexInstallation(input: CodexInstallationParams): Promise<CodexInstallationState> {
+      return runRendererCodexInstallation(manager.sendRequest, input);
     },
     async getHarnessDisplayCapabilities() {
       if (!notificationTarget(source)) return { events: false };

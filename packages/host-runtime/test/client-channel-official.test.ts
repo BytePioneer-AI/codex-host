@@ -360,7 +360,12 @@ it("uses official profiles and waits for settings confirmation; forwards command
           { id: ":workspace", label: "Workspace write", description: "Workspace" },
           { id: CODEX_APPROVE_FOR_ME_MODE, label: "Approve for me" },
           { id: ":read-only", label: "Read only", description: "Read without writing files" },
-          { id: ":danger-full-access", label: "Full access", description: "Unrestricted access" },
+          {
+            id: ":danger-full-access",
+            label: "Full access",
+            description: "Unrestricted access",
+            dangerous: true,
+          },
           { id: ":future-profile", label: "future-profile", description: "Future" },
           { id: "custom-profile", label: "custom-profile", description: "Custom" },
         ],

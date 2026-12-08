@@ -14,23 +14,36 @@ import type { GitSessionState } from "../git/git-store.ts";
 /** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel (`300px`). */
 export const SUMMARY_ISLAND_MAX_WIDTH = 300;
 
+/** Minimum adaptive island width (px) used in tight-slack `shift` mode before falling back to `overlay`. */
+export const SUMMARY_ISLAND_SHIFT_MIN_WIDTH = 232;
+
 /** Standard inset (px) from the right edge of the conversation/group pane. */
 export const SUMMARY_ISLAND_RIGHT_INSET = 14;
 
 /**
- * Right-edge padding reserve (px) applied to the centered chat column in `shift` mode.
+ * Horizontal padding + scrollbar gutter overhead (px) around the centered chat column
+ * (64px scroll padding + ~16px scrollbar/margin) that must remain untouched so `shift`
+ * mode never narrows text by even 1px.
+ */
+const SUMMARY_ISLAND_SHIFT_CHROME_OVERHEAD = 80;
+
+/**
+ * Right-edge padding reserve (px) applied to the centered chat column in full-width `shift` mode.
  * Shifting the content box by 296px moves the centered column left by 148px — clearing
- * the 300px floating island (including existing inner scroll/composer side padding)
- * without narrowing the text column by even 1px.
+ * the 300px floating island without narrowing the text column by even 1px.
  */
 export const SUMMARY_ISLAND_SHIFT_RESERVE = 296;
 
 /**
- * Minimum horizontal slack (`hostWidth - chatContentWidth`) required for `shift` mode so
- * reserving `SUMMARY_ISLAND_SHIFT_RESERVE` (plus 64px side padding & ~16px scrollbar gutter)
- * never squeezes the chat column, preventing text re-wrap and vertical drift on open/close.
+ * Minimum horizontal slack (`hostWidth - chatContentWidth`) required for adaptive zero-squeeze
+ * `shift` mode (`232px` island + `80px` chrome overhead - `4px` inner clearance = `308px`).
  */
-export const SUMMARY_ISLAND_SHIFT_MIN_FREE_SPACE = 376;
+export const SUMMARY_ISLAND_SHIFT_MIN_FREE_SPACE =
+  SUMMARY_ISLAND_SHIFT_MIN_WIDTH - 4 + SUMMARY_ISLAND_SHIFT_CHROME_OVERHEAD;
+
+/** Horizontal slack (`hostWidth - chatContentWidth`) at which `shift` mode reaches full `300px` island width. */
+export const SUMMARY_ISLAND_SHIFT_FULL_FREE_SPACE =
+  SUMMARY_ISLAND_SHIFT_RESERVE + SUMMARY_ISLAND_SHIFT_CHROME_OVERHEAD;
 
 /**
  * Minimum single-side gutter (px) where the 300px island fits quietly in the right gutter
@@ -102,13 +115,21 @@ export function computeSummaryIslandLayout(
   }
 
   if (freeSpace >= SUMMARY_ISLAND_SHIFT_MIN_FREE_SPACE) {
+    const shiftReserve =
+      freeSpace >= SUMMARY_ISLAND_SHIFT_FULL_FREE_SPACE
+        ? SUMMARY_ISLAND_SHIFT_RESERVE
+        : Math.floor(freeSpace - SUMMARY_ISLAND_SHIFT_CHROME_OVERHEAD);
+    const width = Math.min(
+      SUMMARY_ISLAND_MAX_WIDTH,
+      Math.max(SUMMARY_ISLAND_SHIFT_MIN_WIDTH, shiftReserve + 4),
+    );
     return {
       visible: true,
       mode: "shift",
-      width: SUMMARY_ISLAND_MAX_WIDTH,
+      width,
       right: SUMMARY_ISLAND_RIGHT_INSET,
-      shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
-      compact: false,
+      shiftReserve,
+      compact: width < SUMMARY_ISLAND_COMPACT_THRESHOLD,
     };
   }
 

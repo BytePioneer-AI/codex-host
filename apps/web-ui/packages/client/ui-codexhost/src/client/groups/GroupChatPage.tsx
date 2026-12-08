@@ -43,6 +43,7 @@ import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
+import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
   GroupComposer,
   type GroupComposerReplyFocusRequest,
@@ -50,7 +51,11 @@ import {
 } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
+import {
+  GroupTimeline,
+  type GroupOpenFileHandler,
+  type GroupRevealAnnotationRequest,
+} from "./GroupTimeline.tsx";
 import {
   GroupLiveObserver,
   inspectSessionLatestTurn,
@@ -262,6 +267,9 @@ export function GroupChatPage({
     null,
   );
   const replyFocusSeqRef = useRef(0);
+  const [revealAnnotationRequest, setRevealAnnotationRequest] =
+    useState<GroupRevealAnnotationRequest | null>(null);
+  const revealAnnotationSeqRef = useRef(0);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const [stoppingRoomId, setStoppingRoomId] = useState<string | null>(null);
@@ -396,6 +404,7 @@ export function GroupChatPage({
     if (prevLoadedRoomIdRef.current !== activeRoomId) {
       prevLoadedRoomIdRef.current = activeRoomId;
       setReplyFocusRequest(null);
+      setRevealAnnotationRequest(null);
       setAddMemberOpen(false);
       setFollowingTail(true);
       clearAllStoppingTimers();
@@ -455,6 +464,16 @@ export function GroupChatPage({
     },
     [groupStore],
   );
+  const handleRevealAnnotation = useCallback((annotation: GroupDraftAnnotation) => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId === undefined) return;
+    revealAnnotationSeqRef.current += 1;
+    setRevealAnnotationRequest({
+      roomId: currentRoomId,
+      annotation,
+      seq: revealAnnotationSeqRef.current,
+    });
+  }, []);
 
   const handleToggleWorkspaceSidebar = useMemo(
     () =>
@@ -983,6 +1002,9 @@ export function GroupChatPage({
                 harnessLabelOf={harnessLabelOf}
                 cwdOfThread={cwdOfThread}
                 groupStore={groupStore}
+                revealAnnotationRequest={
+                  revealAnnotationRequest?.roomId === room.roomId ? revealAnnotationRequest : null
+                }
                 onLoadEarlier={handleLoadEarlier}
                 onJumpThread={handleJumpThread}
                 onStopMember={handleStopMember}
@@ -1011,6 +1033,7 @@ export function GroupChatPage({
               stoppingAll={allTargetsStopping}
               onStopAll={handleStopAll}
               onClearReply={handleClearReply}
+              onRevealAnnotation={handleRevealAnnotation}
               onSend={handleSend}
               onChangePolicy={handleChangePolicy}
               voice={voice}

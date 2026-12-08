@@ -8,12 +8,30 @@
  * - Empty room entries are pruned from both memory and `localStorage`.
  */
 import type { GroupAttachment, GroupMessage } from "@codexhost/shared-contracts";
+import type { ResponseAnnotationAnchor } from "@deepseek-ai/dsh-client-ui-primitives";
 import { uploadGroupAttachment } from "./api.ts";
 import type { ComposerMentionSpan, MentionDraft } from "./reply-target.ts";
 
 export const GROUP_COMPOSER_DRAFTS_STORAGE_KEY = "codexhost.groups.composerDrafts.v1";
 export const GROUP_DRAFT_PERSIST_DEBOUNCE_MS = 180;
 export const MAX_GROUP_COMPOSER_ATTACHMENTS = 12;
+
+export interface GroupDraftAnnotationInput {
+  readonly text: string;
+  readonly annotation?: string | undefined;
+  readonly from?: string | undefined;
+  readonly seq?: number | undefined;
+  readonly anchor?: ResponseAnnotationAnchor | undefined;
+}
+
+export interface GroupDraftAnnotation {
+  readonly id: string;
+  readonly text: string;
+  readonly annotation?: string;
+  readonly from?: string;
+  readonly seq?: number;
+  readonly anchor?: ResponseAnnotationAnchor;
+}
 
 export interface GroupPendingAttachment {
   readonly id: string;
@@ -30,6 +48,8 @@ export interface GroupComposerDraftSnapshot {
   readonly draft: MentionDraft;
   readonly draftRev: number;
   readonly attachments: readonly GroupPendingAttachment[];
+  readonly annotations: readonly GroupDraftAnnotation[];
+  readonly hoveredAnnotationId: string | null;
   readonly replyTarget: GroupMessage | null;
   readonly sending: boolean;
   readonly sendError: string | null;
@@ -49,6 +69,8 @@ export const EMPTY_GROUP_COMPOSER_DRAFT: GroupComposerDraftSnapshot = Object.fre
   draft: EMPTY_MENTION_DRAFT,
   draftRev: 0,
   attachments: Object.freeze([]),
+  annotations: Object.freeze([]),
+  hoveredAnnotationId: null,
   replyTarget: null,
   sending: false,
   sendError: null,
@@ -63,6 +85,7 @@ function isSnapshotEmpty(snapshot: GroupComposerDraftSnapshot): boolean {
     snapshot.draft.text === "" &&
     snapshot.draft.spans.length === 0 &&
     snapshot.attachments.length === 0 &&
+    snapshot.annotations.length === 0 &&
     snapshot.replyTarget === null &&
     !snapshot.sending
   );
@@ -173,6 +196,7 @@ export class GroupComposerDraftStore {
   private readonly persistEnabled: boolean;
   private readonly uploadAttachment: (roomId: string, file: File) => Promise<GroupAttachment>;
   private attachmentSeq = 0;
+  private annotationSeq = 0;
   private revSeq = 0;
   private persistDirty = false;
   private persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -190,6 +214,8 @@ export class GroupComposerDraftStore {
           draft,
           draftRev: this.revSeq,
           attachments: [],
+          annotations: [],
+          hoveredAnnotationId: null,
           replyTarget: null,
           sending: false,
           sendError: null,
@@ -274,6 +300,93 @@ export class GroupComposerDraftStore {
     const current = this.getSnapshot(roomId);
     if (current.replyTarget === replyTarget) return;
     this.commitRoom(roomId, { ...current, replyTarget });
+  }
+
+  addAnnotation(roomId: string, input: GroupDraftAnnotationInput): boolean {
+    if (this.disposed) return false;
+    const current = this.getSnapshot(roomId);
+    if (current.sending) return false;
+    const text = input.text.trim();
+    if (text === "") return false;
+    const trimmedComment = input.annotation?.trim();
+    const comment = trimmedComment && trimmedComment.length > 0 ? trimmedComment : undefined;
+    const trimmedFrom = input.from?.trim();
+    const from = trimmedFrom && trimmedFrom.length > 0 ? trimmedFrom : undefined;
+    const seq =
+      input.seq !== undefined && Number.isSafeInteger(input.seq) && input.seq > 0
+        ? input.seq
+        : undefined;
+    this.annotationSeq += 1;
+    const entry: GroupDraftAnnotation = {
+      id: `ann-${String(this.annotationSeq)}`,
+      text,
+      ...(comment === undefined ? {} : { annotation: comment }),
+      ...(from === undefined ? {} : { from }),
+      ...(seq === undefined ? {} : { seq }),
+      ...(input.anchor === undefined ? {} : { anchor: input.anchor }),
+    };
+    this.commitRoom(roomId, {
+      ...current,
+      sendError: null,
+      annotations: [...current.annotations, entry],
+    });
+    return true;
+  }
+
+  updateAnnotation(roomId: string, annotationId: string, comment: string | undefined): void {
+    if (this.disposed) return;
+    const current = this.entries.get(roomId);
+    if (current === undefined || current.sending) return;
+    const trimmed = comment?.trim();
+    const normalized = trimmed && trimmed.length > 0 ? trimmed : undefined;
+    let changed = false;
+    const nextAnnotations = current.annotations.map((entry) => {
+      if (entry.id !== annotationId) return entry;
+      if (entry.annotation === normalized) return entry;
+      changed = true;
+      const { annotation: _dropped, ...rest } = entry;
+      return normalized === undefined ? rest : { ...rest, annotation: normalized };
+    });
+    if (!changed) return;
+    this.commitRoom(roomId, { ...current, annotations: nextAnnotations });
+  }
+
+  removeAnnotation(roomId: string, annotationId: string): void {
+    if (this.disposed) return;
+    const current = this.entries.get(roomId);
+    if (current === undefined || current.sending) return;
+    const nextAnnotations = current.annotations.filter((entry) => entry.id !== annotationId);
+    if (nextAnnotations.length === current.annotations.length) return;
+    const hoveredAnnotationId =
+      current.hoveredAnnotationId === annotationId ? null : current.hoveredAnnotationId;
+    this.commitRoom(roomId, {
+      ...current,
+      annotations: nextAnnotations,
+      hoveredAnnotationId,
+    });
+  }
+
+  clearAnnotations(roomId: string): void {
+    if (this.disposed) return;
+    const current = this.entries.get(roomId);
+    if (current === undefined || current.sending || current.annotations.length === 0) return;
+    this.commitRoom(roomId, {
+      ...current,
+      annotations: [],
+      hoveredAnnotationId: null,
+    });
+  }
+
+  setHoveredAnnotation(roomId: string, annotationId: string | null): void {
+    if (this.disposed) return;
+    const current = this.entries.get(roomId);
+    if (current === undefined) return;
+    const resolved =
+      annotationId !== null && current.annotations.some((entry) => entry.id === annotationId)
+        ? annotationId
+        : null;
+    if (current.hoveredAnnotationId === resolved) return;
+    this.commitRoom(roomId, { ...current, hoveredAnnotationId: resolved });
   }
 
   clearSendError(roomId: string): void {

@@ -247,6 +247,7 @@ export const groupMessageSchema = z.object({
   senderThreadId: hostThreadIdSchema.optional(),
   sourceTurnId: nonblankString.optional(),
   replyToSeq: positiveInteger.optional(),
+  triggerSeq: positiveInteger.optional(),
   content: z.string(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),

@@ -2,7 +2,9 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  composeAnnotatedMessage,
   formatGroupMemberMentionLink,
+  parseAnnotatedMessage,
   parseGroupContextMessage,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
@@ -825,4 +827,63 @@ it("preserves trailing @mention handoff instructions when truncating oversized m
   expect(Buffer.byteLength(tightBody, "utf8")).toBeGreaterThanOrEqual(505);
   expect(Buffer.byteLength(tightBody, "utf8")).toBeLessThan(517);
   expect(tightPacked.context).toContain(`\n…\n${escapedHeavyLink}`);
+});
+
+it("protects <response-annotations> JSON and preserves the user request body under the 4KB per-message budget", () => {
+  const reviewer = groupMember("reviewer", {
+    displayName: "Reviewer",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 0,
+  });
+  const room = groupRoom([reviewer]);
+  const mention = formatGroupMemberMentionLink("Reviewer", reviewer.memberId);
+  const longQuote = `START-QUOTE ${"段落内容".repeat(700)} END-QUOTE`;
+  const userBody = `${mention} 请确认第一条和第二条批注是否已经覆盖所有边界场景。`;
+  const content = composeAnnotatedMessage(
+    [
+      {
+        text: longQuote,
+        annotation: "这里要保留完整说明",
+        from: "Coder",
+        seq: 7,
+      },
+      {
+        text: "Short second quote",
+        annotation: "第二条也核对下",
+        from: "Coder",
+        seq: 8,
+      },
+    ],
+    userBody,
+  );
+  expect(Buffer.byteLength(content, "utf8")).toBeGreaterThan(GROUP_SINGLE_MESSAGE_MAX_BYTES);
+
+  const msg = groupMessage(room.roomId, 9, content, {
+    senderType: "user",
+    mentionedMemberIds: [reviewer.memberId],
+  });
+  const packed = packGroupContext(room, reviewer, [msg]);
+  const msgMatch = packed.match(/<msg seq="9"[\s\S]*?<\/msg>\n/u);
+  expect(msgMatch).not.toBeNull();
+  expect(Buffer.byteLength(msgMatch![0], "utf8")).toBeLessThanOrEqual(
+    GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  );
+
+  const parsedEnvelope = parseGroupContextMessage(packed);
+  expect(parsedEnvelope).not.toBeNull();
+  expect(parsedEnvelope!.messages).toHaveLength(1);
+  const unpacked = parseAnnotatedMessage(parsedEnvelope!.messages[0]!.content);
+  expect(unpacked.annotations).toHaveLength(2);
+  expect(unpacked.annotations[0]!.from).toBe("Coder");
+  expect(unpacked.annotations[0]!.seq).toBe(7);
+  expect(unpacked.annotations[0]!.annotation).toBe("这里要保留完整说明");
+  expect(unpacked.annotations[0]!.text.startsWith("START-QUOTE")).toBe(true);
+  expect(unpacked.annotations[0]!.text.endsWith("…")).toBe(true);
+  expect(unpacked.annotations[1]).toEqual({
+    text: "Short second quote",
+    annotation: "第二条也核对下",
+    from: "Coder",
+    seq: 8,
+  });
+  expect(unpacked.body).toContain(userBody);
 });

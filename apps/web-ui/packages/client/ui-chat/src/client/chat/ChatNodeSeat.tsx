@@ -312,23 +312,26 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     foldCompleted &&
     processPresentation.turn === processSpec.turn &&
     (processPresentation.turnStarted || processPresentation.turnClosed);
-  const processAnswer =
+  const answerResponse =
     routedNode !== undefined &&
     processWindowReady &&
     !liveProcess &&
     groupPart !== "reasoning" &&
     routedNode.kind === "assistant-step" &&
-    routedNode.data.step === processSpec.answerStep;
+    processSpec.answerSteps.includes(routedNode.data.step);
+  const lastAnswerResponse =
+    answerResponse && routedNode !== undefined && routedNode.data.step === processSpec.answerStep;
   // Live rows retain their first-token anchor, not their later settlement seq.
   const processMember =
     routedNode !== undefined &&
     processWindowReady &&
-    !processAnswer &&
+    !answerResponse &&
     !TURN_PROCESS_INDEPENDENT_KINDS.has(routedNode.kind) &&
     !isIndependentProcessToolNode(routedNode) &&
     routedNode.anchorSeq >= processSpec.processStartSeq;
-  const ownsDisclosure = routedNode?.kind === "turn-process" || processAnswer;
-  const foldable = processWindowReady && (liveProcess || processMember || ownsDisclosure);
+  const ownsDisclosure = routedNode?.kind === "turn-process" || lastAnswerResponse;
+  const foldable =
+    processWindowReady && (liveProcess || processMember || answerResponse || ownsDisclosure);
   const turnProcess = useMemo(
     () =>
       processSpec === undefined
@@ -353,7 +356,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   );
   const controllerInactive = routedNode?.kind === "turn-process" && foldCompleted && !foldable;
   const compactAnswer =
-    processAnswer && foldable && processPresentation.compactAnswer && !processOpen;
+    lastAnswerResponse && foldable && processPresentation.compactAnswer && !processOpen;
   const processHidden = controllerInactive || (foldable && processMember && !processOpen);
   const searchableHidden = isSearchableHiddenSupported();
   const revealProcess = useCallback(() => {

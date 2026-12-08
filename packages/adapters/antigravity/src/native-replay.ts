@@ -6,6 +6,7 @@ import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prompt-windows.js";
 
 export interface DecodeNativeHistoryOptions {
+  readonly afterStepIndex?: number;
   readonly promptWindows?:
     readonly AntigravityPromptWindow[] | (() => readonly AntigravityPromptWindow[]);
 }
@@ -20,6 +21,7 @@ export interface NativeCompactionEvent {
 /** `createdAtMs` is when the native wake started; absent when the store has no step metadata. */
 export type NativeReplayEvent =
   | AntigravityAcpEvent
+  | { type: "history.reply-boundary" }
   | { type: "history.autonomous"; stepIndex: number; createdAtMs?: number }
   | NativeCompactionEvent;
 
@@ -379,10 +381,10 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
           ? `, CASE WHEN step_type = ${SYSTEM_MESSAGE} OR length(metadata) <= ${MAX_METADATA_BYTES} THEN metadata END AS metadata`
           : ""
       } FROM steps
-       WHERE step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${ERROR_MESSAGE}, ${CHECKPOINT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})
+       WHERE idx > ? AND step_type IN (${USER_INPUT}, ${PLANNER_RESPONSE}, ${ERROR_MESSAGE}, ${CHECKPOINT}, ${SYSTEM_MESSAGE}, ${GENERIC_TOOL})
        ORDER BY idx`,
     )
-    .iterate()) {
+    .iterate(options?.afterStepIndex ?? -1)) {
     const idx = Number(row.idx);
     currentStepIndex = idx;
     currentStepTimestampMs = nativeStepCreatedAtMs(row.metadata);
@@ -548,6 +550,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
           }
           append("agent.thought", thought, true);
           append("agent.text", text, true);
+          if (isFinal) pushUserEvent({ type: "history.reply-boundary" });
           for (const field of body) {
             if (field.number !== 7 || field.wire !== 2) continue;
             const call = message(field.value);
@@ -624,6 +627,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
         if (wake) wake.settled = finalPlanner;
         append("agent.thought", thought, false);
         append("agent.text", text, false);
+        if (isFinal) pushEvent({ type: "history.reply-boundary" }, false);
         const activeCalls = wake ? wake.calls : toolCalls;
         for (const field of body) {
           if (field.number !== 7 || field.wire !== 2) continue;

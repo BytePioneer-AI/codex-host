@@ -71,7 +71,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
   const reasoningHidden =
     turnProcess !== undefined &&
     turnProcess.foldable &&
-    turnProcess.spec.answerStep === data.step &&
+    turnProcess.spec.answerSteps.includes(data.step) &&
     turnProcess.spec.inlineReasoning &&
     !turnProcess.open;
   const revealProcess = useCallback(() => {

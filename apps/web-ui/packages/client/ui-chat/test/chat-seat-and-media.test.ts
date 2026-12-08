@@ -411,7 +411,13 @@ describe("chat seat empty observer and lazy image reads", () => {
       hasInterleavedInput: false,
       hasExternalProcess: true,
       compactAnswer: false,
-      spec: { turn: 2, processStartSeq: 4, answerStep: 2, inlineReasoning: false },
+      spec: {
+        turn: 2,
+        processStartSeq: 4,
+        answerStep: 2,
+        answerSteps: [2],
+        inlineReasoning: false,
+      },
     };
     const groupData = {
       turn: 2,
@@ -725,7 +731,13 @@ describe("chat seat empty observer and lazy image reads", () => {
       hasInterleavedInput: false,
       hasExternalProcess: true,
       compactAnswer: false,
-      spec: { turn: 1, processStartSeq: 2, answerStep: 2, inlineReasoning: false },
+      spec: {
+        turn: 1,
+        processStartSeq: 2,
+        answerStep: 2,
+        answerSteps: [2],
+        inlineReasoning: false,
+      },
     };
     const groupRecord = {
       members: [{ kind: "node" as const, key: groupedAnswerKey }],
@@ -1387,7 +1399,13 @@ describe("chat seat empty observer and lazy image reads", () => {
       hasInterleavedInput: false,
       hasExternalProcess: true,
       compactAnswer: false,
-      spec: { turn: 3, processStartSeq: 9, answerStep: 2, inlineReasoning: false },
+      spec: {
+        turn: 3,
+        processStartSeq: 9,
+        answerStep: 2,
+        answerSteps: [2],
+        inlineReasoning: false,
+      },
     };
     const groupRecord = {
       members: memberKeys.map((key) => ({ kind: "node" as const, key })),

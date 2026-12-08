@@ -1,4 +1,8 @@
-import type { HostAgentMessageItem, HostTurnSnapshot } from "@codexhost/harness-adapter";
+import type {
+  HostAgentMessageItem,
+  HostToolExecutionItem,
+  HostTurnSnapshot,
+} from "@codexhost/harness-adapter";
 import {
   hostItemIdSchema,
   hostTurnIdSchema,
@@ -126,6 +130,158 @@ describe("agent media code spans", () => {
     expect(published).toBe(expected);
     expect(completed.messages.filter(({ method }) => method === "item/completed")).toMatchObject([
       { params: { item: { type: "agentMessage", text: expected } } },
+    ]);
+  });
+
+  it("releases a held media span before later work keeps its original order", () => {
+    // Antigravity delays a non-empty Agent Message at a tool boundary until its DB
+    // confirms whether the text is the final answer. Whole-text holds (a lone code
+    // span) keep it off the wire, so the following Tool and reply would start first
+    // and the delayed message would land last, where the Turn infers `final_answer`.
+    const held: HostAgentMessageItem = {
+      type: "agentMessage",
+      itemId: hostItemIdSchema.parse("held"),
+      text: "",
+    };
+    const tool: HostToolExecutionItem = {
+      type: "toolExecution",
+      itemId: hostItemIdSchema.parse("tool"),
+      toolName: "run_command",
+      arguments: { command: "ls" },
+    };
+    const answer: HostAgentMessageItem = {
+      type: "agentMessage",
+      itemId: hostItemIdSchema.parse("answer"),
+      text: "",
+    };
+    const live = new CodexTurnProjector({ threadId: "external", turnId, cwd, startedAtMs: 1 });
+    const wire: JsonObject[] = [];
+    const project = (event: Parameters<CodexTurnProjector["project"]>[0]) => {
+      wire.push(...live.project(event).messages);
+    };
+    project({ type: "turn.started", turnId });
+    project({ type: "item.started", turnId, item: held });
+    project({
+      type: "item.updated",
+      turnId,
+      itemId: held.itemId,
+      update: { type: "text.append", text: "`a.png`" },
+    });
+    // The span is still held, so nothing of the delayed message reached the wire.
+    expect(
+      wire.filter(({ method }) => method !== "turn/started" && method !== "item/started"),
+    ).toEqual([]);
+    project({ type: "item.started", turnId, item: tool });
+    project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: tool, outcome: { status: "succeeded" } },
+    });
+    project({ type: "item.started", turnId, item: answer });
+    project({
+      type: "item.updated",
+      turnId,
+      itemId: answer.itemId,
+      update: { type: "text.append", text: "Done." },
+    });
+    // The delayed message completes without a native phase, as transition text does.
+    project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...held, text: "`a.png`" }, outcome: { status: "succeeded" } },
+    });
+    project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...answer, text: "Done." }, outcome: { status: "succeeded" } },
+    });
+    const completed = live.project({
+      type: "turn.completed",
+      turnId,
+      outcome: { status: "succeeded" },
+    });
+    // Only text Items are replayed in the Turn body, in wire order.
+    expect(completed.completedTurn).toMatchObject({
+      items: [
+        { id: "held", type: "agentMessage", text: "`a.png`", phase: null },
+        { id: "answer", type: "agentMessage", text: "Done.", phase: "final_answer" },
+      ],
+    });
+    expect(wire.filter(({ method }) => method === "item/started")).toMatchObject([
+      { params: { item: { id: "held", type: "agentMessage" } } },
+      { params: { item: { id: "tool" } } },
+      { params: { item: { id: "answer", type: "agentMessage" } } },
+    ]);
+    expect(
+      wire
+        .filter(({ method }) => method === "item/agentMessage/delta")
+        .map(({ params }) => (params as JsonObject).delta)
+        .join("\n"),
+    ).toBe("`a.png`\nDone.");
+  });
+
+  it("lets a delayed message still be confirmed as the final answer", () => {
+    const held: HostAgentMessageItem = {
+      type: "agentMessage",
+      itemId: hostItemIdSchema.parse("held"),
+      text: "",
+    };
+    const second: HostAgentMessageItem = {
+      type: "agentMessage",
+      itemId: hostItemIdSchema.parse("second"),
+      text: "",
+    };
+    const live = new CodexTurnProjector({ threadId: "external", turnId, cwd, startedAtMs: 1 });
+    const wire: JsonObject[] = [];
+    const project = (event: Parameters<CodexTurnProjector["project"]>[0]) => {
+      wire.push(...live.project(event).messages);
+    };
+    project({ type: "turn.started", turnId });
+    project({ type: "item.started", turnId, item: held });
+    project({
+      type: "item.updated",
+      turnId,
+      itemId: held.itemId,
+      update: { type: "text.append", text: "`a.png`" },
+    });
+    project({ type: "item.started", turnId, item: second });
+    project({
+      type: "item.updated",
+      turnId,
+      itemId: second.itemId,
+      update: { type: "text.append", text: "Second." },
+    });
+    // Native boundaries confirm both as final answers once the DB settles.
+    project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...held, text: "`a.png`", phase: "final_answer" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...second, text: "Second.", phase: "final_answer" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    const completed = live.project({
+      type: "turn.completed",
+      turnId,
+      outcome: { status: "succeeded" },
+    });
+    expect(completed.completedTurn).toMatchObject({
+      items: [
+        { id: "held", type: "agentMessage", text: "`a.png`", phase: "final_answer" },
+        { id: "second", type: "agentMessage", text: "Second.", phase: "final_answer" },
+      ],
+    });
+    expect(wire.filter(({ method }) => method === "item/started")).toMatchObject([
+      { params: { item: { id: "held", type: "agentMessage" } } },
+      { params: { item: { id: "second", type: "agentMessage" } } },
     ]);
   });
 

@@ -7,6 +7,8 @@ import {
   type DroppedFolderResolveParams,
   codexAccountListResultSchema,
   codexAccountUsageResultSchema,
+  CODEX_INSTALLATION_METHOD,
+  codexInstallationStateSchema,
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
   delegationHostHarnessesResultSchema,
@@ -206,6 +208,15 @@ export const opsStripApi = {
         { harnessId, action: "check" },
         signal,
         "Harness installation check failed",
+      ),
+    ),
+  checkCodexInstallation: async (signal: AbortSignal) =>
+    codexInstallationStateSchema.parse(
+      await callHostRpc(
+        CODEX_INSTALLATION_METHOD,
+        { action: "check" },
+        signal,
+        "Codex installation check failed",
       ),
     ),
 };

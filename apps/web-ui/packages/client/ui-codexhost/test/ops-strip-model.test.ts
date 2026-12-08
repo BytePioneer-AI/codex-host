@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
@@ -19,8 +19,14 @@ import {
   subscribeLiveQuota,
 } from "../src/client/live-quota-store.ts";
 import {
+  CLI_INSTALLATION_CACHE_TTL_MS,
+  createCliInstallationCache,
+  summarizeCachedCliUpdates,
+} from "../src/client/cli-installation-cache.ts";
+import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
+  codexInstallationToCliCheckInput,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
   formatCompactPercent,
@@ -639,5 +645,89 @@ describe("ops-preferences-store", () => {
         expect(second).toEqual(first);
       }
     }
+  });
+
+  it("shares and syncs Harness and npm Codex CLI update state through CliInstallationCache", () => {
+    let clock = 1_000;
+    const cache = createCliInstallationCache({ now: () => clock });
+    const listener = vi.fn();
+    const unsubscribe = cache.subscribe(listener);
+
+    cache.setHarness(
+      "claude-code",
+      {
+        currentVersion: "2.1.337",
+        latestVersion: "2.1.339",
+        updateAvailable: true,
+        canUpdate: true,
+      },
+      { pluginName: "Claude Code" },
+    );
+    cache.setCodex({
+      currentVersion: "0.165.0",
+      latestVersion: "0.172.0",
+      updateAvailable: true,
+      canInstall: false,
+      canUpdate: true,
+      source: "cli",
+      installChannel: "npm",
+      status: {
+        status: "ready",
+        source: "cli",
+        installChannel: "npm",
+        executablePath: "/usr/local/bin/codex",
+        version: "0.165.0",
+        minimumVersion: "0.161.0",
+        rejectedCandidate: null,
+        running: true,
+        errorMessage: null,
+      },
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(summarizeCachedCliUpdates(cache).map((item) => item.harnessId)).toEqual([
+      "claude-code",
+      "codex",
+    ]);
+
+    // Updating Claude Code removes it immediately while preserving Codex.
+    cache.setHarness("claude-code", {
+      currentVersion: "2.1.339",
+      latestVersion: "2.1.339",
+      updateAvailable: false,
+      canUpdate: true,
+    });
+    expect(cache.getHarness("claude-code")?.pluginName).toBe("Claude Code");
+    expect(summarizeCachedCliUpdates(cache).map((item) => item.harnessId)).toEqual(["codex"]);
+
+    // Desktop-bundled Codex is excluded from CLI auto-updates even when a newer version exists.
+    const desktopCodex = codexInstallationToCliCheckInput({
+      currentVersion: "0.165.0",
+      latestVersion: "0.175.0",
+      updateAvailable: true,
+      canInstall: false,
+      canUpdate: false,
+      source: "desktop",
+      installChannel: "desktop",
+      status: {
+        status: "ready",
+        source: "desktop",
+        installChannel: "desktop",
+        executablePath: "/Applications/Codex.app/Contents/Resources/codex",
+        version: "0.165.0",
+        minimumVersion: "0.161.0",
+        rejectedCandidate: null,
+        running: true,
+        errorMessage: null,
+      },
+    });
+    expect(desktopCodex).not.toBeNull();
+    expect(summarizeCliUpdates(desktopCodex ? [desktopCodex] : [])).toEqual([]);
+
+    // Entries expire once TTL elapses.
+    clock += CLI_INSTALLATION_CACHE_TTL_MS + 1;
+    expect(cache.getHarness("claude-code")).toBeUndefined();
+    expect(cache.getCodex()).toBeUndefined();
+    expect(summarizeCachedCliUpdates(cache)).toEqual([]);
+    unsubscribe();
   });
 });

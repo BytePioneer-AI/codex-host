@@ -144,7 +144,11 @@ export class CodexEngineController {
     if (!parsed.success) {
       throw new CodexEngineError(-32602, "Invalid Codex status request");
     }
-    const { result } = await this.#inspectStatus(parsed.data.refresh === true);
+    const refresh = parsed.data.refresh === true;
+    if (refresh) {
+      this.invalidate();
+    }
+    const { result } = await this.#inspectStatus(refresh);
     return result;
   }
 

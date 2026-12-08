@@ -6,6 +6,10 @@ import type {
   CodexStatusResult,
   HarnessInstallationState,
 } from "@codexhost/shared-contracts";
+import {
+  CLI_INSTALLATION_CACHE_TTL_MS,
+  type CachedCodexInstallation,
+} from "./cli-installation-cache.js";
 import type {
   RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
@@ -24,7 +28,8 @@ export interface CodexEngineVersionPanel extends HarnessVersionPanel {
   readonly statusKind: CodexEngineSessionStatus;
   readonly installing: boolean;
   readonly actionError: string | null;
-  check(): Promise<void>;
+  check(options?: { readonly force?: boolean }): Promise<void>;
+  invalidate(): void;
   install(): Promise<boolean>;
 }
 
@@ -35,10 +40,19 @@ interface CodexEngineSession {
   readonly installing: boolean;
   readonly actionError: string | null;
   prepareMount(): boolean;
-  check(): Promise<void>;
+  invalidate(): void;
+  check(options?: { readonly force?: boolean }): Promise<void>;
   install(): Promise<boolean>;
   update(): Promise<boolean>;
   subscribe(listener: (pageChange: boolean) => void): () => void;
+}
+
+interface CodexEngineSessionOptions {
+  readonly ttlMs?: number;
+  readonly now?: () => number;
+  readonly readCached?: () => CachedCodexInstallation | undefined;
+  readonly onStateChange?: (state: CodexInstallationState, checkedAt: number) => void;
+  readonly onInvalidate?: () => void;
 }
 
 function isUnsupportedCodexError(error: unknown): boolean {
@@ -98,36 +112,67 @@ function createCodexEngineSession(
     run(action: "check" | "install" | "update"): Promise<CodexInstallationState>;
   },
   messages: RendererSettingsMessages,
+  options?: CodexEngineSessionOptions,
 ): CodexEngineSession {
   let codexState: CodexInstallationState | undefined;
+  let checkedAt: number | null = null;
   let statusKind: CodexEngineSessionStatus = "checking";
   let actionError: string | null = null;
   let checkPromise: Promise<void> | null = null;
   let mutationPromise: Promise<boolean> | null = null;
+  let checkGeneration = 0;
   const listeners = new Set<(pageChange: boolean) => void>();
+  const ttlMs = options?.ttlMs ?? CLI_INSTALLATION_CACHE_TTL_MS;
+  const now = options?.now ?? (() => Date.now());
 
   const notify = (pageChange: boolean): void => {
     for (const listener of [...listeners]) listener(pageChange);
   };
 
-  const check = (): Promise<void> => {
+  const invalidate = (): void => {
+    checkGeneration += 1;
+    checkedAt = null;
+    checkPromise = null;
+    options?.onInvalidate?.();
+  };
+
+  const check = (checkOptions?: { readonly force?: boolean }): Promise<void> => {
     if (mutationPromise) return Promise.resolve();
-    if (checkPromise) return checkPromise;
+    const force = checkOptions?.force === true;
+    if (checkPromise && !force) return checkPromise;
+    if (force) {
+      checkGeneration += 1;
+      checkedAt = null;
+      checkPromise = null;
+      options?.onInvalidate?.();
+    }
+    const generation = checkGeneration;
     statusKind = "checking";
     notify(false);
-    checkPromise = (async () => {
+    let settled = false;
+    let run: Promise<void> | null = null;
+    run = (async () => {
       try {
-        codexState = await client.run("check");
+        const result = await client.run("check");
+        if (mutationPromise || generation !== checkGeneration) return;
+        codexState = result;
+        checkedAt = now();
         statusKind = "idle";
+        actionError = null;
+        options?.onStateChange?.(result, checkedAt);
       } catch (error) {
+        if (mutationPromise || generation !== checkGeneration) return;
+        checkedAt = null;
         statusKind = isUnsupportedCodexError(error) ? "unsupported" : "failed";
         if (codexState) codexState = { ...codexState, canUpdate: false };
       } finally {
-        checkPromise = null;
-        if (!mutationPromise) notify(true);
+        settled = true;
+        if (checkPromise === run) checkPromise = null;
+        if (!mutationPromise && generation === checkGeneration) notify(true);
       }
     })();
-    return checkPromise;
+    if (!settled) checkPromise = run;
+    return run;
   };
 
   const install = (): Promise<boolean> => {
@@ -139,6 +184,8 @@ function createCodexEngineSession(
       try {
         const result = await client.run("install");
         codexState = result;
+        checkedAt = now();
+        options?.onStateChange?.(result, checkedAt);
         if (result.reasonCode && result.reasonCode !== "ok") {
           actionError = localizedCodexReason(result.reasonCode, result.message, messages);
           statusKind = "failed";
@@ -147,6 +194,8 @@ function createCodexEngineSession(
         statusKind = "idle";
         return result.status.executablePath !== null;
       } catch (error) {
+        checkedAt = null;
+        options?.onInvalidate?.();
         statusKind = isUnsupportedCodexError(error) ? "unsupported" : "failed";
         actionError =
           error instanceof Error && error.message.trim()
@@ -175,6 +224,8 @@ function createCodexEngineSession(
       try {
         const result = await client.run("update");
         codexState = result;
+        checkedAt = now();
+        options?.onStateChange?.(result, checkedAt);
         if (result.reasonCode && result.reasonCode !== "ok") {
           actionError = localizedCodexReason(result.reasonCode, result.message, messages);
           statusKind = "failed";
@@ -183,6 +234,8 @@ function createCodexEngineSession(
         statusKind = result.updateAvailable ? "failed" : "updated";
         return !result.updateAvailable;
       } catch (error) {
+        checkedAt = null;
+        options?.onInvalidate?.();
         statusKind = isUnsupportedCodexError(error) ? "unsupported" : "failed";
         actionError =
           error instanceof Error && error.message.trim()
@@ -216,10 +269,33 @@ function createCodexEngineSession(
     },
     prepareMount() {
       if (mutationPromise || checkPromise) return false;
-      if (codexState && statusKind !== "failed") return false;
+      const current = now();
+      const cached = options?.readCached?.();
+      if (
+        cached &&
+        current - cached.checkedAt < ttlMs &&
+        (checkedAt === null || cached.checkedAt > checkedAt || statusKind === "failed")
+      ) {
+        codexState = cached.state;
+        checkedAt = cached.checkedAt;
+        statusKind = "idle";
+        actionError = null;
+        return false;
+      }
+      if (
+        codexState !== undefined &&
+        checkedAt !== null &&
+        statusKind !== "failed" &&
+        statusKind !== "unsupported" &&
+        current - checkedAt < ttlMs
+      ) {
+        if (statusKind === "updated") statusKind = "idle";
+        return false;
+      }
       statusKind = "checking";
       return true;
     },
+    invalidate,
     check,
     install,
     update,
@@ -288,8 +364,10 @@ export function createCodexEngineVersions(
   get(hostId: string, codex: RendererConnectionCodexSnapshot): CodexEngineVersionPanel | undefined;
   isUpdating(hostId: string): boolean;
   isInstalling(hostId: string): boolean;
+  invalidateAll(): void;
 } {
   const panels = new Map<string, CodexEngineVersionPanel>();
+  const needsRecheck = new Set<string>();
   const sessions = diagnostics ? getSessionStore(diagnostics) : null;
   const runCodexInstallation = diagnostics?.codexInstallation?.bind(diagnostics);
   const refreshCodex = diagnostics?.refreshCodex?.bind(diagnostics);
@@ -301,16 +379,42 @@ export function createCodexEngineVersions(
     isInstalling(hostId) {
       return Boolean(sessions?.get(hostId)?.installing);
     },
+    invalidateAll() {
+      if (!sessions) return;
+      for (const session of sessions.values()) {
+        session.invalidate();
+      }
+      for (const hostId of panels.keys()) {
+        needsRecheck.add(hostId);
+      }
+    },
     get(hostId, codex) {
       if (!runCodexInstallation || codex.legacyFallback || signal.aborted) return undefined;
       let panel = panels.get(hostId);
-      if (panel) return panel;
+      if (panel) {
+        if (needsRecheck.delete(hostId)) {
+          const session = sessions?.get(hostId);
+          if (session) void session.check({ force: true });
+        }
+        return panel;
+      }
 
       let session = sessions?.get(hostId);
       if (!session) {
         session = createCodexEngineSession(
           { run: (action) => runCodexInstallation(hostId, action) },
           messages,
+          hostId === "local"
+            ? {
+                readCached: () => diagnostics?.installationCache?.getCodex(),
+                onStateChange: (state, checkedAt) => {
+                  diagnostics?.installationCache?.setCodex(state, { checkedAt });
+                },
+                onInvalidate: () => {
+                  diagnostics?.installationCache?.invalidateCodex();
+                },
+              }
+            : undefined,
         );
         sessions?.set(hostId, session);
       }
@@ -349,9 +453,10 @@ export function createCodexEngineVersions(
         if (recheckButton.disabled) return;
         recheckButton.disabled = true;
         recheckButton.textContent = messages.codexEngine.rechecking;
+        session.invalidate();
         void (refreshCodex ? refreshCodex(hostId) : Promise.resolve())
           .catch(() => undefined)
-          .then(() => session.check());
+          .then(() => session.check({ force: true }));
       });
 
       const manualContainer = document.createElement("div");
@@ -489,10 +594,10 @@ export function createCodexEngineVersions(
         if (owner?.requestAnimationFrame) {
           checkFrame = owner.requestAnimationFrame(() => {
             checkFrame = null;
-            if (signal.aborted || session.codexState) return;
+            if (signal.aborted || session.statusKind !== "checking") return;
             checkTimer = owner.setTimeout(() => {
               checkTimer = null;
-              if (!signal.aborted && !session.codexState) void session.check();
+              if (!signal.aborted && session.statusKind === "checking") void session.check();
             }, 0);
           });
         } else {
@@ -520,7 +625,8 @@ export function createCodexEngineVersions(
         get actionError() {
           return session.actionError;
         },
-        check: () => session.check(),
+        check: (checkOptions) => session.check(checkOptions),
+        invalidate: () => session.invalidate(),
         install: () => session.install(),
         update: () => session.update(),
       };

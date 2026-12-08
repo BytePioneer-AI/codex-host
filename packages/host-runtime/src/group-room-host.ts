@@ -63,6 +63,7 @@ import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
   type GroupMemberConfigAccess,
+  type InspectedGroupMemberThread,
 } from "./group-member-config.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
@@ -1739,7 +1740,9 @@ export class GroupRoomHost {
    * Moves a seat to `target` Thread and makes its next wake a first wake, so the group rules and
    * the current shared memory are injected again. With `keepCursor` the seat keeps its unread
    * cursor and its queued wake moves to the new Thread; otherwise the seat starts from the current
-   * end of the room log, or from `redeliverFrom` when a replay is requested.
+   * end of the room log, or from `redeliverFrom` when a replay is requested. Rebinding to a
+   * caller-chosen Thread surfaces the seat in the sidebar; a reset keeps the user's own
+   * visibility choice via `preserveSidebarVisibility`.
    */
   async #swapSeat(
     room: GroupRoom,
@@ -1747,6 +1750,7 @@ export class GroupRoomHost {
     target: { threadId: HostThreadId; harnessId: HarnessId },
     options: {
       readonly keepCursor?: boolean;
+      readonly preserveSidebarVisibility?: boolean;
       readonly redeliverFrom?: number;
       readonly note?: string;
     },
@@ -1755,7 +1759,7 @@ export class GroupRoomHost {
     const previousThreadId = member.threadId;
     member.threadId = target.threadId;
     member.harnessId = target.harnessId;
-    member.showInSidebar = true;
+    if (options.preserveSidebarVisibility !== true) member.showInSidebar = true;
     member.lastRosterVersion = 0;
     member.lastMemoryVersion = 0;
     if (options.keepCursor !== true) {
@@ -1816,49 +1820,87 @@ export class GroupRoomHost {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
       const member = this.#seatMember(room, input);
-      if (
-        this.#handoffPausedThreads.has(member.threadId) ||
-        this.#flights.has(member.threadId) ||
-        Boolean(this.options.activeTurn(member.threadId))
-      ) {
-        throw new DelegationControlError(
-          "THREAD_BUSY",
-          "Cannot reset this group member while a Turn is still running. Wait for it to finish and try again.",
-        );
-      }
-      const { threadId } = await this.options.createThread(
-        await this.#resetThreadInput(room, member),
-      );
+      const previousThreadId = member.threadId;
+      if (this.#seatBusy(member)) throw this.#seatBusyError();
+      // Pause the seat's Thread across every room for the whole inspect/create/swap window: the
+      // room lock above covers this room only, while another room holding the same Thread could
+      // otherwise start a Turn on it before the seat moves off.
+      const release = this.#pauseSeatThread(previousThreadId);
       try {
-        const {
-          room: saved,
-          member: seat,
-          previousThreadId,
-        } = await this.#swapSeat(
-          room,
-          member,
-          { threadId, harnessId: member.harnessId },
-          { keepCursor: true },
+        const config = await this.#inspectIdleSeat(member);
+        const { threadId } = await this.options.createThread(
+          await this.#resetThreadInput(room, member, config),
         );
-        return { room: saved, member: seat, previousThreadId };
-      } catch (error) {
-        const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
-        throw new DelegationControlError(
-          code,
-          nonBlankErrorMessage(error, "Failed to bind the new member session to the seat."),
-          {
-            ...(error instanceof DelegationControlError ? error.details : undefined),
-            createdThreads: [
-              {
-                memberIndex: room.members.indexOf(member),
-                displayName: member.displayName,
-                threadId,
-              },
-            ],
-          },
-        );
+        try {
+          const { room: saved, member: seat } = await this.#swapSeat(
+            room,
+            member,
+            { threadId, harnessId: member.harnessId },
+            { keepCursor: true, preserveSidebarVisibility: true },
+          );
+          return { room: saved, member: seat, previousThreadId };
+        } catch (error) {
+          const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+          throw new DelegationControlError(
+            code,
+            nonBlankErrorMessage(error, "Failed to bind the new member session to the seat."),
+            {
+              ...(error instanceof DelegationControlError ? error.details : undefined),
+              createdThreads: [
+                {
+                  memberIndex: room.members.indexOf(member),
+                  displayName: member.displayName,
+                  threadId,
+                },
+              ],
+            },
+          );
+        }
+      } finally {
+        release();
       }
     });
+  }
+
+  /** Live Turn state the Host already treats as busy, independent of this room's bookkeeping. */
+  #seatBusy(member: GroupMember): boolean {
+    const { threadId } = member;
+    return (
+      this.#handoffPausedThreads.has(threadId) ||
+      this.#flights.has(threadId) ||
+      Boolean(this.options.activeTurn(threadId)) ||
+      this.options.memberConfig?.isBusy(threadId) === true
+    );
+  }
+
+  #seatBusyError(): DelegationControlError {
+    return new DelegationControlError(
+      "THREAD_BUSY",
+      "Cannot reset this group member while a Turn is still running. Wait for it to finish and try again.",
+    );
+  }
+
+  /** Inspects the seat under the pause and rejects it if a Turn is still reported as running. */
+  async #inspectIdleSeat(member: GroupMember): Promise<InspectedGroupMemberThread> {
+    if (!this.options.memberConfig) return {};
+    const inspected = await this.options.memberConfig.inspectThread(member);
+    if (inspected.running === true) throw this.#seatBusyError();
+    return inspected;
+  }
+
+  /**
+   * Pauses wake dispatch on a seat Thread for every room until the returned release runs. The
+   * caller has already rejected a Thread paused by a handoff, so the pause is owned here.
+   */
+  #pauseSeatThread(threadId: HostThreadId): () => void {
+    this.#handoffPausedThreads.add(threadId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#handoffPausedThreads.delete(threadId);
+      this.threadIdle(threadId);
+    };
   }
 
   /** Resets every non-removed member in turn; running members are skipped, other failures reported. */
@@ -1885,13 +1927,18 @@ export class GroupRoomHost {
         }
       }
     }
-    return { room: latest, reset, skipped, failed };
+    // Members reset one at a time, so the last success is not the room as it ended: a trailing
+    // skip or failure may follow concurrent writes. Re-read the room, keeping the last known
+    // snapshot if it was deleted meanwhile.
+    const finalRoom = await this.options.store.getGroupRoom(input.roomId);
+    return { room: finalRoom ?? latest, reset, skipped, failed };
   }
 
-  async #resetThreadInput(room: GroupRoom, member: GroupMember): Promise<NewGroupThread> {
-    const config = this.options.memberConfig
-      ? await this.options.memberConfig.inspectThread(member)
-      : {};
+  async #resetThreadInput(
+    room: GroupRoom,
+    member: GroupMember,
+    config: InspectedGroupMemberThread,
+  ): Promise<NewGroupThread> {
     if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
     const role = member.roleSlug
       ? ((await this.options.getRole(member.roleSlug)) ?? undefined)

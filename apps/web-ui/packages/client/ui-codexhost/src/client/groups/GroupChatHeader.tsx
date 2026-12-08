@@ -15,6 +15,7 @@ import {
   resolveRemotePeerColor,
   type GroupMember,
   type GroupRoom,
+  type GroupsResetMembersResult,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -212,12 +213,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const [resettingMember, setResettingMember] = useState<GroupMember | null>(null);
+  const [resettingMember, setResettingMember] = useState<{
+    readonly roomId: string;
+    readonly memberId: string;
+    readonly displayName: string;
+  } | null>(null);
   const [resettingBusy, setResettingBusy] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetAllRoomId, setResetAllRoomId] = useState<string | null>(null);
   const [resetAllBusy, setResetAllBusy] = useState(false);
   const [resetAllError, setResetAllError] = useState<string | null>(null);
+  const [resetAllResult, setResetAllResult] = useState<{
+    readonly skipped: GroupsResetMembersResult["skipped"];
+    readonly failed: GroupsResetMembersResult["failed"];
+  } | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
@@ -261,6 +270,13 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     setFilterMenuOpen(false);
     setHandoffMemberSnapshot(null);
     activeHandoffOpRef.current = null;
+    // Reset confirmations belong to the room that opened them; a request already in flight
+    // finishes against its own room and must not repaint the header of the room now shown.
+    setResettingMember(null);
+    setResetError(null);
+    setResetAllRoomId(null);
+    setResetAllError(null);
+    setResetAllResult(null);
   }, [room.roomId]);
 
   useEffect(() => {
@@ -436,18 +452,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
 
   const confirmResetMember = async (): Promise<void> => {
     if (!resettingMember || resettingBusy) return;
+    const target = resettingMember;
     setResettingBusy(true);
     setResetError(null);
     try {
-      await groupStore.resetMember({
-        roomId: room.roomId,
-        memberId: resettingMember.memberId,
-      });
+      await groupStore.resetMember({ roomId: target.roomId, memberId: target.memberId });
+      if (activeRoomIdRef.current !== target.roomId) return;
       setResettingMember(null);
-      setJumpHint(t("member.resetSucceeded", { name: resettingMember.displayName }));
+      setJumpHint(t("member.resetSucceeded", { name: target.displayName }));
     } catch (err: unknown) {
+      if (activeRoomIdRef.current !== target.roomId) return;
       setResetError(err instanceof Error ? err.message : String(err));
     } finally {
+      // The in-flight flag is operation-scoped, not room-scoped: releasing it always is safe
+      // because the confirmation itself was cleared when the room changed.
       setResettingBusy(false);
     }
   };
@@ -457,19 +475,26 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     const targetRoomId = resetAllRoomId;
     setResetAllBusy(true);
     setResetAllError(null);
+    setResetAllResult(null);
     try {
       const result = await groupStore.resetMembers(targetRoomId);
-      setResetAllRoomId(null);
-      if (activeRoomIdRef.current === targetRoomId) {
-        setJumpHint(
-          t("member.resetAllSucceeded", {
-            reset: String(result.reset.length),
-            skipped: String(result.skipped.length),
-            failed: String(result.failed.length),
-          }),
-        );
+      if (activeRoomIdRef.current !== targetRoomId) return;
+      if (result.skipped.length > 0 || result.failed.length > 0) {
+        // Keep the confirmation open with the per-member outcome instead of a counts-only toast:
+        // the user needs to know who was skipped or failed, and why.
+        setResetAllResult({ skipped: result.skipped, failed: result.failed });
+        return;
       }
+      setResetAllRoomId(null);
+      setJumpHint(
+        t("member.resetAllSucceeded", {
+          reset: String(result.reset.length),
+          skipped: String(result.skipped.length),
+          failed: String(result.failed.length),
+        }),
+      );
     } catch (err: unknown) {
+      if (activeRoomIdRef.current !== targetRoomId) return;
       setResetAllError(err instanceof Error ? err.message : String(err));
     } finally {
       setResetAllBusy(false);
@@ -658,6 +683,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             onRequestDeleteRoom={() => groupStore.openDeleteModal(room.roomId)}
             onRequestResetAllMembers={() => {
               setResetAllError(null);
+              setResetAllResult(null);
               setResetAllRoomId(room.roomId);
             }}
             onNotify={setJumpHint}
@@ -967,7 +993,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     onSelect={() => {
                       setOpenMemberMenuId(null);
                       setResetError(null);
-                      setResettingMember(member);
+                      setResettingMember({
+                        roomId: room.roomId,
+                        memberId: member.memberId,
+                        displayName: member.displayName,
+                      });
                     }}
                   >
                     {t("member.reset")}
@@ -1182,39 +1212,91 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         onClose={() => {
           if (!resetAllBusy) {
             setResetAllError(null);
+            setResetAllResult(null);
             setResetAllRoomId(null);
           }
         }}
-        title={t("member.resetAllTitle")}
-        description={t("member.resetAllDesc")}
+        title={
+          resetAllResult === null ? t("member.resetAllTitle") : t("member.resetAllPartialTitle")
+        }
+        description={
+          resetAllResult === null ? t("member.resetAllDesc") : t("member.resetAllPartialDesc")
+        }
         closeLabel={t("close")}
         footer={
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={resetAllBusy}
-              onClick={() => {
-                setResetAllError(null);
-                setResetAllRoomId(null);
-              }}
-            >
-              {t("cancel")}
-            </Button>
+          resetAllResult !== null ? (
             <Button
               variant="primary"
               size="sm"
-              disabled={resetAllBusy}
-              onClick={() => void confirmResetAllMembers()}
+              onClick={() => {
+                setResetAllResult(null);
+                setResetAllRoomId(null);
+              }}
             >
-              {resetAllBusy ? t("member.resetting") : t("member.resetAllConfirm")}
+              {t("close")}
             </Button>
-          </>
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={resetAllBusy}
+                onClick={() => {
+                  setResetAllError(null);
+                  setResetAllRoomId(null);
+                }}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={resetAllBusy}
+                onClick={() => void confirmResetAllMembers()}
+              >
+                {resetAllBusy ? t("member.resetting") : t("member.resetAllConfirm")}
+              </Button>
+            </>
+          )
         }
       >
         {resetAllError !== null && (
           <div className={css.modalError} role="alert">
             {resetAllError}
+          </div>
+        )}
+        {resetAllResult !== null && (
+          <div className={css.resetResult}>
+            {resetAllResult.skipped.length > 0 && (
+              <section className={css.resetResultGroup}>
+                <h3 className={css.resetResultHeading}>
+                  {t("member.resetAllSkippedLabel")} · {resetAllResult.skipped.length}
+                </h3>
+                <ul className={css.resetResultList}>
+                  {resetAllResult.skipped.map((entry) => (
+                    <li key={entry.memberId} className={css.resetResultItem}>
+                      <span className={css.resetResultName}>{entry.displayName}</span>
+                      <span className={css.resetResultReason}>{entry.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            {resetAllResult.failed.length > 0 && (
+              <section className={css.resetResultGroup}>
+                <h3 className={css.resetResultHeading}>
+                  {t("member.resetAllFailedLabel")} · {resetAllResult.failed.length}
+                </h3>
+                <ul className={css.resetResultList}>
+                  {resetAllResult.failed.map((entry) => (
+                    <li key={entry.memberId} className={css.resetResultItem}>
+                      <span className={css.resetResultName}>{entry.displayName}</span>
+                      <span className={css.resetResultFailure}>{entry.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
           </div>
         )}
       </Modal>

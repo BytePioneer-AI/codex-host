@@ -165,6 +165,149 @@ describe("DeepSeek executable helpers", () => {
     });
   });
 
+  it("discovers the Windows DeepSeek Harness desktop CLI via uninstall registry and default fallback", () => {
+    platform("win32");
+    const desktopShim = String.raw`D:\DSH\app\resources\runtime\cli\bin\dsh.cmd`;
+    const defaultShim = String.raw`C:\Users\alice\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
+    const npx = String.raw`C:\npm\npx.cmd`;
+    const environment = {
+      PATH: String.raw`C:\npm`,
+      SystemRoot: String.raw`C:\Windows`,
+      LOCALAPPDATA: String.raw`C:\Users\alice\AppData\Local`,
+    };
+    entries.set(desktopShim, "file");
+    entries.set(npx, "file");
+    vi.mocked(spawnSync).mockReturnValue({
+      status: 0,
+      signal: null,
+      stdout:
+        "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+        "    InstallLocation    REG_SZ    D:\\DSH\\app\r\n\r\n",
+    } as ReturnType<typeof spawnSync>);
+
+    // Explicit missing command never falls back to desktop or npx.
+    expect(resolveDeepSeekCommand(String.raw`C:\missing\dsh.cmd`, environment)).toBeNull();
+    expect(spawnSync).not.toHaveBeenCalled();
+
+    // PATH dsh takes precedence over desktop without querying the registry.
+    entries.set(String.raw`C:\npm\dsh.CMD`, "file");
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: String.raw`C:\npm\dsh.CMD`,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
+    entries.delete(String.raw`C:\npm\dsh.CMD`);
+
+    // Absent PATH dsh discovers desktop shim via UTF-8 hidden System32 chcp + reg.exe query.
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: desktopShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).toHaveBeenCalledWith(
+      String.raw`C:\Windows\System32\cmd.exe`,
+      [
+        "/d",
+        "/v:off",
+        "/s",
+        "/c",
+        String.raw`""C:\Windows\System32\chcp.com" 65001>nul && "C:\Windows\System32\reg.exe" query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e" /v InstallLocation"`,
+      ],
+      expect.objectContaining({
+        encoding: "utf8",
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+        timeout: expect.any(Number),
+      }),
+    );
+
+    // Unicode (Chinese) InstallLocation paths are preserved and resolved.
+    const unicodeShim = String.raw`D:\测试目录\深寻 Harness\resources\runtime\cli\bin\dsh.cmd`;
+    entries.set(unicodeShim, "file");
+    vi.mocked(spawnSync).mockReturnValueOnce({
+      status: 0,
+      signal: null,
+      stdout:
+        "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+        "    InstallLocation    REG_SZ    D:\\测试目录\\深寻 Harness\r\n\r\n",
+    } as ReturnType<typeof spawnSync>);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: unicodeShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    entries.delete(unicodeShim);
+
+    // Stale registry entry falls back to default LocalAppData desktop install, then offline npx.
+    entries.delete(desktopShim);
+    entries.set(defaultShim, "file");
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: defaultShim,
+      arguments: [],
+      kind: "dsh",
+    });
+    entries.delete(defaultShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
+      command: npx,
+      kind: "npx",
+    });
+
+    // Missing, timed-out, or relative registry responses fall through to offline npx cleanly.
+    for (const failure of [
+      { status: 1, signal: null, stdout: "" },
+      { status: null, signal: "SIGTERM", error: new Error("ETIMEDOUT") },
+      { status: 0, signal: null, stdout: "    InstallLocation    REG_SZ    relative\\app\r\n" },
+    ]) {
+      vi.mocked(spawnSync).mockReturnValueOnce(failure as ReturnType<typeof spawnSync>);
+      expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
+        command: npx,
+        kind: "npx",
+      });
+    }
+  });
+
+  it("discovers the macOS DeepSeek Harness desktop bundle after PATH and before offline npx", () => {
+    platform("darwin");
+    const systemApp = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+    const userApp =
+      "/Users/alice/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+    const environment = { HOME: "/Users/alice", PATH: "/usr/bin" };
+    entries.set("/usr/bin/npx", "file");
+
+    // Without desktop bundle, falls back to offline npx without spawning reg.exe.
+    expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
+      command: "/usr/bin/npx",
+      kind: "npx",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
+
+    // User Applications bundle is found when /Applications has no bundle.
+    entries.set(userApp, "file");
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: userApp,
+      arguments: [],
+      kind: "dsh",
+    });
+
+    // /Applications bundle takes precedence over ~/Applications.
+    entries.set(systemApp, "file");
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: systemApp,
+      arguments: [],
+      kind: "dsh",
+    });
+
+    // Standard CLI install roots still win over the desktop bundle.
+    entries.set("/Users/alice/.local/bin/dsh", "file");
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: "/Users/alice/.local/bin/dsh",
+      arguments: [],
+      kind: "dsh",
+    });
+    expect(spawnSync).not.toHaveBeenCalled();
+  });
+
   it("prepends absolute executable directories on PATH without adding relative entries", () => {
     const posix = deepSeekEnvironment("/nvm/v22/bin/dsh", { PATH: "/usr/bin:/bin" }, "linux");
     expect(posix.PATH?.split(":")[0]).toBe("/nvm/v22/bin");

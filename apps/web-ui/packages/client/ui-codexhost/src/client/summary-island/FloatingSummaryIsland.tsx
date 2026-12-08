@@ -282,13 +282,14 @@ export const FloatingSummaryIsland = memo(function FloatingSummaryIsland({
   surface = "session",
 }: FloatingSummaryIslandProps): ReactNode {
   const asideRef = useRef<HTMLElement | null>(null);
-  const isOverlayOpen = open && mode === "overlay" && onRequestClose !== undefined;
+  const isOverlayOpen =
+    open && mode === "overlay" && sections.length > 0 && onRequestClose !== undefined;
 
   useEffect(() => {
     if (!isOverlayOpen) return;
     const handlePointerDown = (event: PointerEvent): void => {
-      const target = event.target as HTMLElement | null;
-      if (target === null) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
       if (asideRef.current?.contains(target)) return;
       if (target.closest("[data-summary-island-toggle]") !== null) return;
       onRequestClose();

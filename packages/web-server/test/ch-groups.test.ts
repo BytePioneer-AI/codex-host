@@ -1572,3 +1572,177 @@ it("forwards member config inspect & update to remote peers with projected threa
   assert.ok(legacyCalls.includes("codexhost/thread/permission-mode/select"));
   legacyGroups.close();
 });
+
+it("forwards remote groups/member/add for new harness, role, and unwrapped existing peer threads, rejecting cross-peer and offline targets", async () => {
+  const HOST_ID = "remote-peer:peer-add";
+  const OTHER_HOST_ID = "remote-peer:peer-other";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999995";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const NEW_MEMBER_ID = "33333333-3333-4333-8333-333333333333";
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+  let peerOnline = true;
+
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "Remote Dev",
+    state: "connected",
+    get online() {
+      return peerOnline;
+    },
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        forwarded.push({ method, params });
+        assert.equal(method, GROUPS_ADD_MEMBER_METHOD);
+        assert.equal(params.roomId, REMOTE_ROOM_ID);
+        const input = params.member as {
+          kind: string;
+          threadId?: string;
+          harnessId?: string;
+          roleSlug?: string;
+        };
+        const nativeThreadId =
+          input.kind === "existing" ? (input.threadId ?? "native-existing") : "native-new-thread";
+        const added: GroupMember = {
+          ...MEMBER,
+          memberId: NEW_MEMBER_ID,
+          threadId: nativeThreadId,
+          handle: "added-member",
+          displayName: "Added Member",
+          harnessId: input.kind === "harness" && input.harnessId ? input.harnessId : "claude-code",
+          ...(input.kind === "role" && input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+        };
+        return {
+          room: {
+            ...ROOM,
+            roomId: REMOTE_ROOM_ID,
+            members: [MEMBER, added],
+          },
+          member: added,
+        } as T;
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: (event: string, ...args: unknown[]) => void emitted.push({ event, args }) },
+    {
+      peers: () => [peer],
+      peer: (hostId) => (hostId === HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  // 1. Harness member with model, thinking, permissionMode, and worktree
+  const harnessAdd = await rpc.dispatch(GROUPS_ADD_MEMBER_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      member: {
+        kind: "harness",
+        harnessId: "claude-code",
+        displayName: "Remote Claude",
+        model: "claude-opus-4-6",
+        thinkingOptionId: "high",
+        permissionModeId: "acceptEdits",
+        worktree: true,
+      },
+    },
+  });
+  assert.equal(harnessAdd.ok, true, harnessAdd.ok ? undefined : harnessAdd.error.message);
+  if (harnessAdd.ok) {
+    const val = harnessAdd.value as { room: GroupRoom; member: GroupMember };
+    assert.equal(val.room.roomId, PROJECTED_ROOM_ID);
+    assert.equal(val.member.threadId, remoteSessionId(HOST_ID, "native-new-thread"));
+  }
+  assert.deepEqual(forwarded[0]?.params.member, {
+    kind: "harness",
+    harnessId: "claude-code",
+    displayName: "Remote Claude",
+    model: "claude-opus-4-6",
+    thinkingOptionId: "high",
+    permissionModeId: "acceptEdits",
+    worktree: true,
+  });
+
+  // 2. Role member by roleSlug
+  const roleAdd = await rpc.dispatch(GROUPS_ADD_MEMBER_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      member: {
+        kind: "role",
+        roleSlug: "remote-reviewer",
+        displayName: "Remote Reviewer",
+        permissionModeId: "default",
+      },
+    },
+  });
+  assert.equal(roleAdd.ok, true, roleAdd.ok ? undefined : roleAdd.error.message);
+  assert.deepEqual(forwarded[1]?.params.member, {
+    kind: "role",
+    roleSlug: "remote-reviewer",
+    displayName: "Remote Reviewer",
+    permissionModeId: "default",
+  });
+
+  // 3. Existing remote thread on the SAME peer unwraps web-remote: prefix before forwarding
+  const existingAdd = await rpc.dispatch(GROUPS_ADD_MEMBER_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      member: {
+        kind: "existing",
+        threadId: remoteSessionId(HOST_ID, "native-thread-99"),
+        displayName: "Existing Thread",
+      },
+    },
+  });
+  assert.equal(existingAdd.ok, true, existingAdd.ok ? undefined : existingAdd.error.message);
+  assert.deepEqual(forwarded[2]?.params.member, {
+    kind: "existing",
+    threadId: "native-thread-99",
+    displayName: "Existing Thread",
+    includeRecentHistory: true,
+  });
+  if (existingAdd.ok) {
+    const val = existingAdd.value as { member: GroupMember };
+    assert.equal(val.member.threadId, remoteSessionId(HOST_ID, "native-thread-99"));
+  }
+  assert.equal(emitted.length, 3);
+  assert.deepEqual(emitted[2], {
+    event: GROUPS_CHANGED_EVENT,
+    args: [{ roomId: PROJECTED_ROOM_ID }],
+  });
+
+  // 4. Existing thread from a DIFFERENT peer is rejected before calling peer
+  const crossPeer = await rpc.dispatch(GROUPS_ADD_MEMBER_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      member: {
+        kind: "existing",
+        threadId: remoteSessionId(OTHER_HOST_ID, "native-thread-99"),
+      },
+    },
+  });
+  assert.equal(crossPeer.ok, false);
+  if (!crossPeer.ok) assert.equal(crossPeer.error.code, "groups/invalid");
+  assert.equal(forwarded.length, 3);
+
+  // 5. Offline peer rejects with remote/offline
+  peerOnline = false;
+  const offlineRes = await rpc.dispatch(GROUPS_ADD_MEMBER_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      member: { kind: "harness", harnessId: "claude-code" },
+    },
+  });
+  assert.equal(offlineRes.ok, false);
+  if (!offlineRes.ok) assert.equal(offlineRes.error.code, "remote/offline");
+  assert.equal(forwarded.length, 3);
+
+  groups.close();
+});

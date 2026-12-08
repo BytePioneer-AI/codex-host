@@ -467,9 +467,18 @@
     border-color 120ms ease;
 }
 
-.addMemberBtn:hover {
+.addMemberBtnWrap {
+  display: inline-flex;
+}
+
+.addMemberBtn:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.addMemberBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .addMemberBtn:focus-visible {

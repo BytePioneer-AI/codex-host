@@ -35,6 +35,7 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   deriveMemberRuntimeStatus,
   deriveRoomNeedsYou,
+  isRemoteGroupPeerOffline,
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
@@ -58,6 +59,7 @@ import {
   type GroupLiveStopToken,
 } from "./live-observer.ts";
 import { applyInitialGroupPageWidths, GroupWidthControls } from "./GroupWidthControls.tsx";
+import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -184,6 +186,11 @@ export function GroupChatPage({
     [harnessCatalog],
   );
   const getCatalogSnapshot = useCallback(() => harnessCatalog.getSnapshot(), [harnessCatalog]);
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => workspacesList.subscribe(fn),
+    [workspacesList],
+  );
+  const getWorkspacesSnapshot = useCallback(() => workspacesList.getSnapshot(), [workspacesList]);
   const subscribePanelInfo = useCallback(
     (fn: () => void) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
     [panelInfo],
@@ -229,6 +236,11 @@ export function GroupChatPage({
     subscribeCatalog,
     getCatalogSnapshot,
     getCatalogSnapshot,
+  );
+  const workspacesSnapshot = useSyncExternalStore(
+    subscribeWorkspaces,
+    getWorkspacesSnapshot,
+    getWorkspacesSnapshot,
   );
   const currentPanelId = useSyncExternalStore(
     subscribePanelInfo,
@@ -530,9 +542,19 @@ export function GroupChatPage({
     ): Promise<void> => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
-      for (const entry of entries) {
-        await groupStore.addMember({ roomId: currentRoomId, member: entry.input });
-        onMemberAdded(entry.key);
+      let addedAny = false;
+      try {
+        for (const entry of entries) {
+          await groupStore.addMember({ roomId: currentRoomId, member: entry.input });
+          addedAny = true;
+          onMemberAdded(entry.key);
+        }
+      } finally {
+        if (addedAny) {
+          const cache = getRoomMemberConfigCache(groupStore);
+          cache.invalidate(currentRoomId);
+          cache.prefetch(currentRoomId);
+        }
       }
     },
     [groupStore],
@@ -872,6 +894,7 @@ export function GroupChatPage({
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const remotePeerOffline = isRemoteGroupPeerOffline(room, workspacesSnapshot);
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
 
@@ -885,6 +908,7 @@ export function GroupChatPage({
             sessionStatuses={sessionStatuses}
             groupStore={groupStore}
             harnessLabelOf={harnessLabelOf}
+            remotePeerOffline={remotePeerOffline}
             onOpenAddMember={handleOpenAddMember}
             loadModelCatalog={loadModelCatalog}
             onHandoffMember={handoffMember}

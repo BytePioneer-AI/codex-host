@@ -61,6 +61,7 @@ export function PorcelainRing({
 
 export interface RoleBezelAvatarProps {
   readonly avatar?: RoleAvatarRef | string | undefined;
+  readonly hostId?: string | undefined;
   readonly accentColor?: RoleAccentColor | undefined;
   readonly harnessId?: string | undefined;
   readonly size?: number;
@@ -71,6 +72,7 @@ export interface RoleBezelAvatarProps {
 /** Single-layer porcelain halo squircle portrait for a Role or plain Harness (pickers & selected cards). */
 export function RoleBezelAvatar({
   avatar,
+  hostId,
   accentColor,
   harnessId = "codex",
   size = 28,
@@ -95,6 +97,7 @@ export function RoleBezelAvatar({
       {avatar !== undefined ? (
         <RoleAvatar
           avatar={avatar}
+          hostId={hostId}
           accentColor={accentColor}
           size={size}
           shape="squircle"

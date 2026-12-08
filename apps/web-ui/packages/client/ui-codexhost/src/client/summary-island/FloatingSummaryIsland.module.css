@@ -99,18 +99,18 @@
 .sectionList {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 
 .sectionHeader {
-  height: 26px;
+  height: 24px;
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -128,15 +128,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.sectionMeta {
-  flex: none;
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-  font-variant-numeric: tabular-nums;
 }
 
 .itemList {
@@ -168,17 +159,12 @@
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.itemBtnMultiline {
-  align-items: flex-start;
-  padding: 5px 0 6px;
-}
-
 .itemBtn::before {
   content: "";
   position: absolute;
   inset: 0 -10px;
   z-index: -1;
-  border-radius: 9px;
+  border-radius: 10px;
   background: transparent;
   transition: background-color 140ms ease;
 }
@@ -226,10 +212,6 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.itemIconTop {
-  margin-top: 2px;
-}
-
 .itemLabel {
   flex: 1 1 auto;
   min-width: 0;
@@ -244,20 +226,6 @@
 
 .itemLabelPrimary {
   color: var(--dsw-alias-label-primary);
-}
-
-.itemMultilineLabel {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 19.5px;
-  font-weight: 400;
-  color: inherit;
-  word-break: break-word;
 }
 
 .itemLabelMuted {
@@ -319,11 +287,6 @@
   line-height: 16px;
 }
 
-.islandCompact .sectionMeta {
-  font-size: 11px;
-  line-height: 15px;
-}
-
 .islandCompact .itemList {
   padding: 0 12px;
 }
@@ -346,11 +309,6 @@
 .islandCompact .itemLabel {
   font-size: 12.5px;
   line-height: 18px;
-}
-
-.islandCompact .itemMultilineLabel {
-  font-size: 12px;
-  line-height: 17.5px;
 }
 
 .islandCompact .itemTrailing {

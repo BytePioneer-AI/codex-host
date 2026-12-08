@@ -195,6 +195,7 @@ export interface SummaryIslandSubsessionsSelection {
 export interface SummaryIslandMemorySectionData {
   readonly kind: "memory";
   readonly version: number;
+  readonly title: string;
   readonly summary: string;
   readonly hasContent: boolean;
 }
@@ -318,6 +319,44 @@ function truncateSummaryText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   const slice = text.slice(0, Math.max(1, maxChars - 1)).trimEnd();
   return `${slice}…`;
+}
+
+/**
+ * Extract a crisp single-line display title for Shared Room Memory:
+ * prefers the leading `# H1` document title, then the first section heading,
+ * and finally falls back to a concise brief when the document has no headings.
+ */
+export function extractMemoryDisplayTitle(markdown: string, maxChars = 48): string {
+  if (markdown.trim().length === 0) return "";
+  let inFence = false;
+  let firstH1 = "";
+  let firstHeading = "";
+
+  for (const rawLine of markdown.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || trimmed.length === 0) continue;
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/u.exec(trimmed);
+    if (headingMatch !== null) {
+      const level = headingMatch[1]?.length ?? 6;
+      const text = stripInlineMarkdown(headingMatch[2] ?? "");
+      if (text.length === 0) continue;
+      if (level === 1 && firstH1.length === 0) {
+        firstH1 = text;
+        break;
+      }
+      if (firstHeading.length === 0) {
+        firstHeading = text;
+      }
+    }
+  }
+
+  const chosen = firstH1 || firstHeading || extractMemoryBriefSummary(markdown, maxChars);
+  return truncateSummaryText(chosen, maxChars);
 }
 
 /**
@@ -613,12 +652,14 @@ export function buildSummaryIslandSections(
   const sections: SummaryIslandSection[] = [];
   for (const kind of input.order) {
     if (kind === "memory" && input.memory != null) {
+      const title = extractMemoryDisplayTitle(input.memory.markdown);
       const summary = extractMemoryBriefSummary(input.memory.markdown);
       sections.push({
         kind: "memory",
         version: input.memory.version,
+        title,
         summary,
-        hasContent: summary.length > 0,
+        hasContent: title.length > 0 || summary.length > 0,
       });
     } else if (kind === "subsessions" && input.subsessions !== undefined) {
       const selection = selectActiveSubsessionsForIsland(

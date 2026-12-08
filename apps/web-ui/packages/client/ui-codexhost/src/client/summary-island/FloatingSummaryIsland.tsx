@@ -123,34 +123,35 @@ function MemorySection({
   readonly onOpenMemory?: (() => void) | undefined;
   readonly interactive: boolean;
 }): ReactNode {
-  const displaySummary = section.hasContent ? section.summary : labels.memoryEmpty;
+  const displayTitle = section.hasContent ? section.title || section.summary : labels.memoryEmpty;
+  const tooltip = section.hasContent ? section.summary || section.title : undefined;
   return (
     <section className={css.section} data-summary-island-section="memory">
       <div className={css.sectionHeader}>
         <span className={css.sectionTitle}>{labels.memoryTitle}</span>
-        {section.version > 0 && <span className={css.sectionMeta}>v{section.version}</span>}
       </div>
       <div className={css.itemList}>
         <button
           type="button"
-          className={clsx(css.itemBtn, section.hasContent && css.itemBtnMultiline)}
+          className={css.itemBtn}
           disabled={onOpenMemory === undefined}
           tabIndex={interactive ? undefined : -1}
           data-summary-island-action="memory"
           onClick={onOpenMemory}
         >
-          <span className={clsx(css.itemIcon, section.hasContent && css.itemIconTop)}>
+          <span className={clsx(css.itemIcon, section.hasContent && css.itemIconCrisp)}>
             <IconSparkleRegular size={15} />
           </span>
           <span
             className={clsx(
-              section.hasContent ? css.itemMultilineLabel : css.itemLabel,
-              !section.hasContent && css.itemLabelMuted,
+              css.itemLabel,
+              section.hasContent ? css.itemLabelPrimary : css.itemLabelMuted,
             )}
-            title={section.hasContent ? section.summary : undefined}
+            title={tooltip}
           >
-            {displaySummary}
+            {displayTitle}
           </span>
+          {section.version > 0 && <span className={css.itemTrailing}>v{section.version}</span>}
         </button>
       </div>
     </section>
@@ -188,10 +189,10 @@ function SubsessionsSection({
               data-summary-island-subsession-id={item.threadId}
               onClick={() => onOpenSubsession?.(item.threadId)}
             >
-              <span className={css.itemIcon}>
+              <span className={clsx(css.itemIcon, css.itemIconCrisp)}>
                 <SubsessionOutlineIcon />
               </span>
-              <span className={css.itemLabel} title={item.title}>
+              <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={item.title}>
                 {item.title}
               </span>
               <span className={css.itemTrailing}>{statusLabel}</span>

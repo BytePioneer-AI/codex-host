@@ -15,6 +15,7 @@ import {
   deriveGitChangesSummary,
   deriveSessionActiveSubsessions,
   extractMemoryBriefSummary,
+  extractMemoryDisplayTitle,
   readSummaryIslandOpenPreference,
   resolveSummaryIslandState,
   selectActiveSubsessionsForIsland,
@@ -111,6 +112,15 @@ describe("extractMemoryBriefSummary", () => {
     expect(extractMemoryBriefSummary("   \n\n  ")).toBe("");
     const shortBullets = ["# 决策", "- 复用单套浮岛", "- 保留星芒图标"].join("\n");
     expect(extractMemoryBriefSummary(shortBullets)).toBe("复用单套浮岛；保留星芒图标");
+  });
+
+  it("extracts a clean single-line document title from H1/headings for the island row", () => {
+    expect(
+      extractMemoryDisplayTitle("# CH小队 工作台账\n\n## 已合入远程 main（8）\n- 旧条目 #1800"),
+    ).toBe("CH小队 工作台账");
+    expect(extractMemoryDisplayTitle("## 进行中\n- 调整样式")).toBe("进行中");
+    expect(extractMemoryDisplayTitle("- 纯文本备忘录")).toBe("纯文本备忘录");
+    expect(extractMemoryDisplayTitle("   \n")).toBe("");
   });
 });
 

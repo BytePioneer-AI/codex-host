@@ -69,6 +69,14 @@ import {
   allocateProjectlessWorkspace,
   type ProjectlessWorkspace,
 } from "./projectless-workspace.js";
+import {
+  GROUP_RESTART_CONTINUATION_NOTE,
+  isGroupFlightSupersededByResumedPending,
+  isSameGroupWakeClaim,
+  type GroupFlightRecord,
+  type GroupPendingRecord,
+  type RestartTaskJournal,
+} from "./restart-task-journal.js";
 
 export type GroupRoomStore = Pick<
   MappingStore,
@@ -81,6 +89,13 @@ export type GroupRoomStore = Pick<
   | "readGroupMemory"
   | "writeGroupMemory"
 >;
+
+export interface GroupTurnOutcomeInspection {
+  readonly status: "completed" | "failed" | "interrupted" | "cancelled" | "inProgress" | "unknown";
+  readonly finalText?: string | undefined;
+  readonly commentaryFallback?: string | undefined;
+  readonly inspectionFailed?: boolean | undefined;
+}
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
@@ -96,6 +111,13 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
+  restartJournal?: RestartTaskJournal | undefined;
+  inspectTurnOutcome?: (
+    threadId: string,
+    harnessId: string,
+    turnId?: string,
+  ) => Promise<GroupTurnOutcomeInspection | null>;
+  onRestartResumed?: (threadId: string) => void;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -107,6 +129,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   diagnose(error: unknown): void;
 }
 interface Wake {
+  wakeId?: string | undefined;
   roomId: string;
   memberId: string;
   senderMemberId?: string | undefined;
@@ -114,6 +137,9 @@ interface Wake {
   hop: number;
   relayGeneration: number;
   triggerSeq?: number | undefined;
+  restartResumeAttempt?: number | undefined;
+  restartPreviousDeliveredSeq?: number | undefined;
+  resumedFromWakeId?: string | undefined;
 }
 type FinalTextValue = string | GroupTurnFinalResult | undefined;
 type FinalText = () => FinalTextValue | Promise<FinalTextValue>;
@@ -150,6 +176,7 @@ interface PublishOptions {
   readonly stickyReply?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
   readonly onAppended?: () => void;
+  readonly skipDuration?: boolean;
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
@@ -347,6 +374,314 @@ export class GroupRoomHost {
   #closed = false;
 
   constructor(private readonly options: GroupRoomHostOptions) {}
+
+  hasFlight(threadId: string): boolean {
+    return this.#flights.has(threadId);
+  }
+
+  async recoverRestartedTasks(adopted: {
+    groupFlights: readonly GroupFlightRecord[];
+    groupPending: readonly GroupPendingRecord[];
+    supersededGroupThreadIds?: ReadonlyMap<string, string>;
+  }): Promise<void> {
+    if (this.#closed) return;
+    const pendingStopGenerations = new Map<string, number>();
+    for (const pending of adopted.groupPending) {
+      if (!pendingStopGenerations.has(pending.roomId)) {
+        pendingStopGenerations.set(pending.roomId, this.#stopGeneration(pending.roomId));
+      }
+    }
+    const flightsByKey = new Map<string, GroupFlightRecord>();
+    for (const flight of adopted.groupFlights) {
+      flightsByKey.set(`${flight.roomId}:${flight.memberId}`, flight);
+    }
+    const pendingByKey = new Map<string, GroupPendingRecord>();
+    for (const pending of adopted.groupPending) {
+      const key = `${pending.roomId}:${pending.memberId}`;
+      const existing = pendingByKey.get(key);
+      if (!existing || pending.wake.restartResumeAttempt !== undefined) {
+        pendingByKey.set(key, pending);
+      }
+    }
+    const activeFlights: GroupFlightRecord[] = [];
+    for (const flight of adopted.groupFlights) {
+      const pending = pendingByKey.get(`${flight.roomId}:${flight.memberId}`);
+      if (pending && isGroupFlightSupersededByResumedPending(flight, pending)) {
+        this.options.restartJournal?.removeGroupFlight(flight.roomId, flight.memberId);
+        continue;
+      }
+      activeFlights.push(flight);
+    }
+    await Promise.allSettled(activeFlights.map((flight) => this.#recoverGroupFlight(flight)));
+    if (this.#closed) return;
+
+    const orderedPending = [...adopted.groupPending].sort(
+      (left, right) =>
+        Number(right.wake.restartResumeAttempt !== undefined) -
+          Number(left.wake.restartResumeAttempt !== undefined) ||
+        left.enqueuedAtMs - right.enqueuedAtMs,
+    );
+    for (const pending of orderedPending) {
+      if (this.#closed) return;
+      const key = `${pending.roomId}:${pending.memberId}`;
+      const isResumePending = pending.wake.restartResumeAttempt !== undefined;
+      const matchingFlight = flightsByKey.get(key);
+      const supersededThreadId =
+        adopted.supersededGroupThreadIds?.get(key) ?? matchingFlight?.threadId;
+      if (
+        matchingFlight &&
+        !isGroupFlightSupersededByResumedPending(matchingFlight, pending) &&
+        isSameGroupWakeClaim(matchingFlight, pending)
+      ) {
+        this.options.restartJournal?.removeGroupPending(
+          pending.roomId,
+          pending.memberId,
+          isResumePending,
+        );
+        continue;
+      }
+      const finishSupersededResume = (threadId?: string) => {
+        if (isResumePending) {
+          const targetThreadId = supersededThreadId ?? threadId;
+          if (targetThreadId) this.options.restartJournal?.finishResuming(targetThreadId);
+        }
+      };
+      await this.#lock(pending.roomId, async () => {
+        if (this.#closed) return;
+        if (
+          this.#stoppingRooms.has(pending.roomId) ||
+          this.#stopGeneration(pending.roomId) !== pendingStopGenerations.get(pending.roomId)
+        ) {
+          finishSupersededResume();
+          return;
+        }
+        const room = await this.options.store.getGroupRoom(pending.roomId);
+        const member = room?.members.find(
+          (m) => m.memberId === pending.memberId && m.status === "active",
+        );
+        if (!room || !member) {
+          this.options.restartJournal?.removeGroupPending(
+            pending.roomId,
+            pending.memberId,
+            isResumePending,
+          );
+          finishSupersededResume(member?.threadId);
+          return;
+        }
+        const wake: Wake = {
+          ...pending.wake,
+          relayGeneration: this.#relayGeneration(room.roomId),
+        };
+        const maxAgentHops = resolveGroupMaxAgentHops(room);
+        if (
+          wake.hop > 0 &&
+          (room.relayPaused ||
+            !room.allowAgentMentions ||
+            (maxAgentHops > 0 && wake.hop > maxAgentHops) ||
+            !this.#relayPermittedByLeader(room, wake))
+        ) {
+          this.options.restartJournal?.removeGroupPending(
+            pending.roomId,
+            pending.memberId,
+            isResumePending,
+          );
+          finishSupersededResume(member.threadId);
+          return;
+        }
+        if (isResumePending && supersededThreadId && supersededThreadId !== member.threadId) {
+          this.options.restartJournal?.finishResuming(supersededThreadId);
+        }
+        this.#enqueue(member.threadId, wake);
+      }).catch((error: unknown) => {
+        finishSupersededResume();
+        this.options.diagnose(error);
+      });
+    }
+  }
+
+  async #recoverGroupFlight(record: GroupFlightRecord): Promise<void> {
+    let handedOffToDrain = false;
+    try {
+      if (this.#closed) return;
+      const precheck = await this.#lock(record.roomId, async () => {
+        if (this.#closed) return null;
+        const room = await this.options.store.getGroupRoom(record.roomId);
+        const member = room?.members.find(
+          (m) =>
+            m.memberId === record.memberId &&
+            m.threadId === record.threadId &&
+            m.status === "active",
+        );
+        if (!room || !member) {
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          return null;
+        }
+        if (record.wake.hop > 0 && (room.relayPaused || !room.allowAgentMentions)) {
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          return null;
+        }
+        if (record.turnId !== undefined) {
+          const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+            fromSeq: record.previousDeliveredSeq + 1,
+          });
+          if (
+            messages.some(
+              (m) => m.senderThreadId === record.threadId && m.sourceTurnId === record.turnId,
+            )
+          ) {
+            this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+            this.options.onRestartResumed?.(record.threadId);
+            return null;
+          }
+        }
+        return {
+          room,
+          member,
+          stopGeneration: this.#stopGeneration(record.roomId),
+          relayGeneration: this.#relayGeneration(record.roomId),
+        };
+      });
+      if (!precheck || this.#closed) return;
+
+      let inspectionFailed = false;
+      const outcome = this.options.inspectTurnOutcome
+        ? await this.options
+            .inspectTurnOutcome(record.threadId, record.harnessId, record.turnId)
+            .catch((error: unknown) => {
+              inspectionFailed = true;
+              this.options.diagnose(error);
+              return null;
+            })
+        : null;
+      if (outcome?.inspectionFailed) {
+        inspectionFailed = true;
+      }
+      if (this.#closed) return;
+
+      await this.#lock(record.roomId, async () => {
+        if (this.#closed) return;
+        if (
+          this.#stoppingRooms.has(record.roomId) ||
+          this.#stopGeneration(record.roomId) !== precheck.stopGeneration
+        ) {
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          return;
+        }
+        const room = await this.options.store.getGroupRoom(record.roomId);
+        const member = room?.members.find(
+          (m) =>
+            m.memberId === record.memberId &&
+            m.threadId === record.threadId &&
+            m.status === "active",
+        );
+        if (!room || !member) {
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          return;
+        }
+        if (record.wake.hop > 0 && (room.relayPaused || !room.allowAgentMentions)) {
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          return;
+        }
+        if (record.turnId !== undefined) {
+          const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+            fromSeq: record.previousDeliveredSeq + 1,
+          });
+          if (
+            messages.some(
+              (m) => m.senderThreadId === record.threadId && m.sourceTurnId === record.turnId,
+            )
+          ) {
+            this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+            this.options.onRestartResumed?.(record.threadId);
+            return;
+          }
+        }
+        if (outcome?.status === "completed") {
+          const syntheticFlight: Flight = {
+            wake: {
+              ...record.wake,
+              relayGeneration: precheck.relayGeneration,
+            },
+            bindingGeneration: this.#memberBindingGeneration(room.roomId, member.memberId),
+            stopGeneration: this.#stopGeneration(room.roomId),
+            previousDeliveredSeq: record.previousDeliveredSeq,
+            startedAtMs: 0,
+            ...(record.turnId !== undefined ? { turnId: record.turnId } : {}),
+            early: new Map(),
+            cliPostedContents: [],
+            cliAwakenedMemberIds: new Set(),
+          };
+          const content = this.#resolveGroupReplyContent(
+            room,
+            member,
+            outcome.finalText,
+            outcome.commentaryFallback,
+            precheck.relayGeneration,
+            false,
+          );
+          if (content !== undefined) {
+            await this.#publish(
+              room,
+              { roomId: room.roomId, content },
+              member,
+              syntheticFlight,
+              record.turnId,
+              { skipDuration: true },
+            );
+          }
+          this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+          this.options.onRestartResumed?.(record.threadId);
+          return;
+        }
+
+        if (inspectionFailed) {
+          return;
+        }
+
+        if (
+          this.options.restartJournal &&
+          !this.options.restartJournal.canResumeAttempt(record.resumeAttemptCount)
+        ) {
+          this.options.restartJournal.removeGroupFlight(record.roomId, record.memberId);
+          return;
+        }
+
+        await this.#append(room, {
+          senderType: "system",
+          content: `${member.displayName} resuming after host restart...`,
+          mentionedMemberIds: [],
+          hopCount: 0,
+        });
+        await this.#save(room);
+        const resumedWake: Wake = {
+          ...record.wake,
+          wakeId: randomUUID(),
+          ...(record.wake.wakeId !== undefined ? { resumedFromWakeId: record.wake.wakeId } : {}),
+          relayGeneration: this.#relayGeneration(room.roomId),
+          restartResumeAttempt: record.resumeAttemptCount + 1,
+          restartPreviousDeliveredSeq: record.previousDeliveredSeq,
+        };
+        await this.options.restartJournal?.recordGroupPending(
+          {
+            roomId: resumedWake.roomId,
+            memberId: resumedWake.memberId,
+            wake: resumedWake,
+          },
+          true,
+        );
+        if (this.#closed) return;
+        this.options.restartJournal?.removeGroupFlight(record.roomId, record.memberId);
+        handedOffToDrain = true;
+        this.#enqueue(member.threadId, resumedWake);
+      });
+    } catch (error) {
+      this.options.diagnose(error);
+    } finally {
+      if (!handedOffToDrain) {
+        this.options.restartJournal?.finishResuming(record.threadId);
+      }
+    }
+  }
 
   close(): void {
     this.#closed = true;
@@ -707,8 +1042,18 @@ export class GroupRoomHost {
         if (wake.hop > 0) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          if (wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
         } else {
-          wakes.set(key, { ...wake, relayGeneration: next });
+          const updatedWake = { ...wake, relayGeneration: next };
+          wakes.set(key, updatedWake);
+          this.options.restartJournal?.recordGroupPending({
+            roomId: updatedWake.roomId,
+            memberId: updatedWake.memberId,
+            wake: updatedWake,
+          });
         }
       }
       if (!wakes.size) {
@@ -1233,6 +1578,8 @@ export class GroupRoomHost {
         clearedMemberIds.add(wake.memberId);
         return true;
       });
+      this.options.restartJournal?.removeGroupPendingByRoom(roomId);
+      this.options.restartJournal?.removeGroupFlightsByRoom(roomId);
       this.#stoppingRooms.delete(roomId);
       return {
         room: saved,
@@ -1246,6 +1593,8 @@ export class GroupRoomHost {
       const deleted = await this.options.store.deleteGroupRoom(roomId);
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
+      this.options.restartJournal?.removeGroupPendingByRoom(roomId);
+      this.options.restartJournal?.removeGroupFlightsByRoom(roomId);
       this.#relayGenerations.delete(roomId);
       this.#stopGenerations.delete(roomId);
       this.#roomCurrentEpochs.delete(roomId);
@@ -1325,6 +1674,8 @@ export class GroupRoomHost {
       if (member.status !== "active") {
         this.#invalidateStickyForRoomMember(roomId, memberId, member.threadId);
         this.#clearPending(roomId, (wake) => wake.memberId === memberId);
+        this.options.restartJournal?.removeGroupPending(roomId, memberId);
+        this.options.restartJournal?.removeGroupFlight(roomId, memberId);
       }
       return { room: saved, member };
     });
@@ -1744,6 +2095,7 @@ export class GroupRoomHost {
         (wake, wakeThreadId) =>
           wakeThreadId === previousThreadId || wake.memberId === member.memberId,
       );
+      this.options.restartJournal?.removeGroupFlight(room.roomId, member.memberId);
       const awakened = input.redeliverFrom !== undefined && member.status === "active";
       if (awakened) {
         this.#enqueue(member.threadId, {
@@ -1898,7 +2250,7 @@ export class GroupRoomHost {
     const matchingFlight =
       flight?.turnId && (sourceTurnId ?? activeTurn) === flight.turnId ? flight : undefined;
     const durationMs =
-      sender && matchingFlight !== undefined
+      sender && matchingFlight !== undefined && !publishOptions?.skipDuration
         ? Math.max(0, Math.round(performance.now() - matchingFlight.startedAtMs))
         : undefined;
     const wake = matchingFlight?.wake;
@@ -2086,6 +2438,10 @@ export class GroupRoomHost {
         if (wake.roomId === roomId && clear(wake, threadId)) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          if (wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
         }
       }
       if (!wakes.size) {
@@ -2155,24 +2511,52 @@ export class GroupRoomHost {
     const wakes = this.#pending.get(threadId) ?? new Map<string, Wake>();
     const key = wakeKey(wake);
     const old = wakes.get(key);
+    let storedWake: Wake;
     if (!old) {
-      wakes.set(key, wake);
+      storedWake = wake.wakeId !== undefined ? wake : { ...wake, wakeId: randomUUID() };
     } else {
       const winner = this.#preferWake(wake, old) ? wake : old;
+      const isRestartMerge =
+        old.restartResumeAttempt !== undefined || wake.restartResumeAttempt !== undefined;
       const mergedTriggerSeq =
-        winner.triggerSeq === undefined
+        !isRestartMerge && winner.triggerSeq === undefined
           ? undefined
           : old.triggerSeq === undefined
             ? wake.triggerSeq
             : wake.triggerSeq === undefined
               ? old.triggerSeq
               : Math.max(old.triggerSeq, wake.triggerSeq);
-      wakes.set(key, {
+      const mergedResumeAttempt =
+        old.restartResumeAttempt === undefined && wake.restartResumeAttempt === undefined
+          ? undefined
+          : Math.max(old.restartResumeAttempt ?? 0, wake.restartResumeAttempt ?? 0);
+      const mergedPrevDeliveredSeq =
+        old.restartPreviousDeliveredSeq === undefined
+          ? wake.restartPreviousDeliveredSeq
+          : wake.restartPreviousDeliveredSeq === undefined
+            ? old.restartPreviousDeliveredSeq
+            : Math.min(old.restartPreviousDeliveredSeq, wake.restartPreviousDeliveredSeq);
+      const mergedResumedFromWakeId = wake.resumedFromWakeId ?? old.resumedFromWakeId;
+      storedWake = {
         ...winner,
+        wakeId: wake.wakeId ?? old.wakeId ?? randomUUID(),
+        ...(mergedResumedFromWakeId !== undefined
+          ? { resumedFromWakeId: mergedResumedFromWakeId }
+          : {}),
         ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
-      });
+        ...(mergedResumeAttempt !== undefined ? { restartResumeAttempt: mergedResumeAttempt } : {}),
+        ...(mergedPrevDeliveredSeq !== undefined
+          ? { restartPreviousDeliveredSeq: mergedPrevDeliveredSeq }
+          : {}),
+      };
     }
+    wakes.set(key, storedWake);
     this.#pending.set(threadId, wakes);
+    this.options.restartJournal?.recordGroupPending({
+      roomId: storedWake.roomId,
+      memberId: storedWake.memberId,
+      wake: storedWake,
+    });
   }
 
   #preferWake(candidate: Wake, existing: Wake): boolean {
@@ -2247,21 +2631,31 @@ export class GroupRoomHost {
         if (!target) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          if (wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
           return null;
         }
         const { room, member } = target;
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          if (wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
           return null;
         }
         if (
+          wake.restartResumeAttempt === undefined &&
           wake.hop > 0 &&
           wake.triggerSeq !== undefined &&
           member.lastDeliveredSeq >= wake.triggerSeq
         ) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
           return null;
         }
         await this.#pendingCompactionSync;
@@ -2271,27 +2665,45 @@ export class GroupRoomHost {
         if (!this.#compactionIndexLoaded) {
           this.#consumeUnresolvedCompactionForRoom(wake.roomId, threadId);
         }
-        const { messages } = await this.options.store.readGroupMessages(wake.roomId, {
-          fromSeq: member.lastDeliveredSeq + 1,
-        });
-        let latestSelfSeq = 0;
-        let latestUnreadOtherSeq = 0;
-        for (const msg of messages) {
-          if (msg.senderType === "system") continue;
-          if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
-            if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
-          } else if (msg.seq > latestUnreadOtherSeq) {
-            latestUnreadOtherSeq = msg.seq;
+        const isRestartResume = wake.restartResumeAttempt !== undefined;
+        let messages: GroupMessage[];
+        if (isRestartResume) {
+          if (wake.triggerSeq === undefined || member.lastDeliveredSeq >= wake.triggerSeq) {
+            messages = [];
+          } else {
+            const read = await this.options.store.readGroupMessages(wake.roomId, {
+              fromSeq: member.lastDeliveredSeq + 1,
+              toSeq: wake.triggerSeq,
+            });
+            messages = read.messages.filter((msg) => msg.seq <= wake.triggerSeq!);
           }
+        } else {
+          const read = await this.options.store.readGroupMessages(wake.roomId, {
+            fromSeq: member.lastDeliveredSeq + 1,
+          });
+          messages = read.messages;
         }
-        const supersededBySelfSeq =
-          wake.hop > 0 &&
-          wake.triggerSeq !== undefined &&
-          latestSelfSeq > 0 &&
-          latestUnreadOtherSeq > 0 &&
-          latestUnreadOtherSeq < latestSelfSeq
-            ? latestSelfSeq
-            : undefined;
+        let supersededBySelfSeq: number | undefined;
+        if (!isRestartResume) {
+          let latestSelfSeq = 0;
+          let latestUnreadOtherSeq = 0;
+          for (const msg of messages) {
+            if (msg.senderType === "system") continue;
+            if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
+              if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
+            } else if (msg.seq > latestUnreadOtherSeq) {
+              latestUnreadOtherSeq = msg.seq;
+            }
+          }
+          supersededBySelfSeq =
+            wake.hop > 0 &&
+            wake.triggerSeq !== undefined &&
+            latestSelfSeq > 0 &&
+            latestUnreadOtherSeq > 0 &&
+            latestUnreadOtherSeq < latestSelfSeq
+              ? latestSelfSeq
+              : undefined;
+        }
         let activeRoom = room;
         let activeMember = member;
         let memoryContent: string | undefined;
@@ -2329,14 +2741,27 @@ export class GroupRoomHost {
           forceRules: compacted,
           activities: this.#roomActivities(activeRoom),
           ...(supersededBySelfSeq !== undefined ? { supersededBySelfSeq } : {}),
+          ...(wake.restartResumeAttempt !== undefined
+            ? { restartNote: GROUP_RESTART_CONTINUATION_NOTE }
+            : {}),
         });
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
-        if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
+        if (
+          packed.unreadMessageCount === 0 &&
+          !needsMetadataSync &&
+          wake.restartResumeAttempt === undefined
+        ) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
           return null;
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
+        const deliveredSeq = isRestartResume
+          ? wake.triggerSeq === undefined || activeMember.lastDeliveredSeq >= wake.triggerSeq
+            ? activeMember.lastDeliveredSeq
+            : Math.min(activeRoom.lastSeq, wake.triggerSeq)
+          : activeRoom.lastSeq;
         return {
           room: activeRoom,
           member: activeMember,
@@ -2345,6 +2770,7 @@ export class GroupRoomHost {
           bindingGeneration,
           compactedToken,
           memoryDelivered,
+          deliveredSeq,
         };
       });
       if (!prepared) {
@@ -2367,6 +2793,7 @@ export class GroupRoomHost {
         cliAwakenedMemberIds: new Set(),
       };
       this.#flights.set(threadId, flight);
+      let requeuedBusyRestart = false;
       const claimWake = () => {
         if (
           this.#closed ||
@@ -2380,6 +2807,10 @@ export class GroupRoomHost {
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          if (wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -2387,7 +2818,19 @@ export class GroupRoomHost {
         if (wake.hop === 0) {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
         }
+        if (flight.wake.triggerSeq === undefined) {
+          flight.wake.triggerSeq = prepared.deliveredSeq;
+        }
         wakes.delete(key);
+        this.options.restartJournal?.promoteGroupPendingToFlight({
+          roomId: wake.roomId,
+          memberId: wake.memberId,
+          threadId,
+          harnessId: prepared.member.harnessId,
+          previousDeliveredSeq: prepared.member.lastDeliveredSeq,
+          wake: { ...flight.wake },
+          resumeAttemptCount: wake.restartResumeAttempt ?? 0,
+        });
         claimed = true;
         return true;
       };
@@ -2399,9 +2842,28 @@ export class GroupRoomHost {
           claimWake,
           prepared.imagePaths,
         );
-        if (!turnId) continue;
+        if (!turnId) {
+          if (claimed) {
+            this.options.restartJournal?.removeGroupFlight(wake.roomId, wake.memberId);
+            if (wake.restartResumeAttempt !== undefined) {
+              this.options.restartJournal?.finishResuming(threadId);
+            }
+          }
+          continue;
+        }
         this.#clearRetry(threadId, true);
         flight.turnId = turnId;
+        if (
+          !flight.completing &&
+          this.#flights.get(threadId) === flight &&
+          this.#stopGeneration(wake.roomId) === claimedStopGeneration
+        ) {
+          this.options.restartJournal?.updateGroupFlightTurnId(wake.roomId, wake.memberId, turnId);
+        }
+        if (wake.restartResumeAttempt !== undefined) {
+          this.options.onRestartResumed?.(threadId);
+          this.options.restartJournal?.finishResuming(threadId);
+        }
         if (
           !this.#closed &&
           !this.#stoppingRooms.has(wake.roomId) &&
@@ -2427,7 +2889,7 @@ export class GroupRoomHost {
               m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
-          member.lastDeliveredSeq = prepared.room.lastSeq;
+          member.lastDeliveredSeq = Math.max(member.lastDeliveredSeq, prepared.deliveredSeq);
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
@@ -2443,12 +2905,15 @@ export class GroupRoomHost {
           }
         });
       } catch (error) {
+        if (!flight.turnId) {
+          this.options.restartJournal?.removeGroupFlight(wake.roomId, wake.memberId);
+        }
         if (
           !flight.turnId &&
           error instanceof DelegationControlError &&
           error.code === "THREAD_BUSY"
         ) {
-          if (claimed)
+          if (claimed) {
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
               const requeued =
@@ -2456,8 +2921,14 @@ export class GroupRoomHost {
                   ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
                   : wake;
               const target = await this.#eligible(threadId, requeued);
-              if (target) this.#keepWake(threadId, requeued);
+              if (target) {
+                this.#keepWake(threadId, requeued);
+                if (wake.restartResumeAttempt !== undefined) requeuedBusyRestart = true;
+              }
             });
+          } else if (wakes.get(key) === wake && wake.restartResumeAttempt !== undefined) {
+            requeuedBusyRestart = true;
+          }
           if (
             !this.#closed &&
             this.#pending.get(threadId)?.size &&
@@ -2472,12 +2943,21 @@ export class GroupRoomHost {
               this.#scheduleRetry(threadId, delayMs);
             }
           }
+          if (claimed && wake.restartResumeAttempt !== undefined && !requeuedBusyRestart) {
+            this.options.restartJournal?.finishResuming(threadId);
+          }
           return;
         }
         if (error instanceof GroupWakeSuperseded) {
+          let removedUnclaimedWake = false;
           if (!flight.turnId && wakes.get(key) === wake) {
             wakes.delete(key);
             this.#clearTransientRetryForWake(threadId, key);
+            this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+            removedUnclaimedWake = true;
+          }
+          if ((claimed || removedUnclaimedWake) && wake.restartResumeAttempt !== undefined) {
+            this.options.restartJournal?.finishResuming(threadId);
           }
           return;
         }
@@ -2490,6 +2970,7 @@ export class GroupRoomHost {
             : undefined;
         this.options.diagnose(error);
         if (retryDelayMs !== undefined && !this.#closed) {
+          let requeuedTransient = false;
           if (claimed) {
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
@@ -2498,22 +2979,34 @@ export class GroupRoomHost {
                   ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
                   : wake;
               const target = await this.#eligible(threadId, requeued);
-              if (target) this.#keepWake(threadId, requeued);
+              if (target) {
+                this.#keepWake(threadId, requeued);
+                requeuedTransient = true;
+              }
             });
+          } else if (wakes.get(key) === wake) {
+            requeuedTransient = true;
           }
           if (
             this.#pending.get(threadId)?.size &&
             !this.#handoffPausedThreads.has(threadId) &&
-            !flight.interrupted
+            !flight.interrupted &&
+            requeuedTransient
           ) {
             this.#recordTransientRetryAttempt(threadId, key, transientAttempt + 1);
             this.#scheduleRetry(threadId, retryDelayMs);
             return;
           }
         }
+        let removedUnclaimedWake = false;
         if (!flight.turnId && wakes.get(key) === wake) {
           wakes.delete(key);
           this.#clearTransientRetryForWake(threadId, key);
+          this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
+          removedUnclaimedWake = true;
+        }
+        if ((claimed || removedUnclaimedWake) && wake.restartResumeAttempt !== undefined) {
+          this.options.restartJournal?.finishResuming(threadId);
         }
         if (!flight.turnId && !flight.interrupted && !this.#closed) {
           await this.#appendFailureNotice({
@@ -2645,6 +3138,9 @@ export class GroupRoomHost {
       if (flight.completing || !predicate(threadId)) continue;
       this.#flights.delete(threadId);
       this.#drainEarlyTurnNotifications(threadId, flight.early);
+      if (!this.#closed) {
+        this.options.restartJournal?.removeGroupFlight(flight.wake.roomId, flight.wake.memberId);
+      }
       this.threadIdle(threadId);
     }
   }
@@ -2671,6 +3167,7 @@ export class GroupRoomHost {
     flight.completing = true;
     let notified = false;
     let published = false;
+    let completed = false;
     void this.#complete(
       threadId,
       turnId,
@@ -2684,6 +3181,9 @@ export class GroupRoomHost {
         published = true;
       },
     )
+      .then(() => {
+        completed = true;
+      })
       .catch(async (error: unknown) => {
         this.options.diagnose(error);
         if (!notified && !this.#closed) {
@@ -2704,6 +3204,9 @@ export class GroupRoomHost {
       })
       .finally(() => {
         this.#flights.delete(threadId);
+        if (completed && !this.#closed) {
+          this.options.restartJournal?.removeGroupFlight(flight.wake.roomId, flight.wake.memberId);
+        }
         this.threadIdle(threadId);
       });
   }
@@ -3064,42 +3567,16 @@ export class GroupRoomHost {
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
       if (!room || !sender) return hasCliPost;
-      let content: string | undefined = hasPrimary ? primary : undefined;
+      const content = this.#resolveGroupReplyContent(
+        room,
+        sender,
+        primary,
+        commentaryFallback,
+        flight.wake.relayGeneration,
+        hasCliPost,
+      );
       if (content === undefined) {
-        // Rescue commentary-only turns only when no CLI post was sent, relays are active,
-        // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
-        if (
-          hasCliPost ||
-          !commentaryFallback?.trim() ||
-          !room.allowAgentMentions ||
-          room.relayPaused ||
-          !this.#relayValid(room.roomId, flight.wake.relayGeneration)
-        ) {
-          return hasCliPost;
-        }
-        if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
-          return hasCliPost;
-        }
-        const canonical = canonicalizeAgentGroupMentions(
-          commentaryFallback,
-          room.members,
-          sender.memberId,
-        );
-        const parsed = parseGroupMentions({
-          content: canonical,
-          senderType: "agent",
-          members: room.members,
-          senderMemberId: sender.memberId,
-        });
-        const relayTargets = parsed.memberIds.filter((id) => {
-          if (room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
-            if (id !== room.leaderMemberId) return false;
-          }
-          const target = room.members.find((m) => m.memberId === id);
-          return target !== undefined && !this.options.isBlocked?.(target.threadId);
-        });
-        if (relayTargets.length === 0) return hasCliPost;
-        content = commentaryFallback;
+        return hasCliPost;
       }
       if (
         hasCliPost &&
@@ -3118,5 +3595,55 @@ export class GroupRoomHost {
       return true;
     });
     emit(!posted);
+  }
+
+  #resolveGroupReplyContent(
+    room: GroupRoom,
+    sender: GroupMember,
+    primary: string | undefined,
+    commentaryFallback: string | undefined,
+    relayGeneration: number,
+    hasCliPost: boolean,
+  ): string | undefined {
+    const hasPrimary = Boolean(primary?.trim());
+    if (hasPrimary && isGroupNoReply(primary!)) {
+      return undefined;
+    }
+    if (hasPrimary) {
+      return primary;
+    }
+    // Rescue commentary-only turns only when no CLI post was sent, relays are active,
+    // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
+    if (
+      hasCliPost ||
+      !commentaryFallback?.trim() ||
+      !room.allowAgentMentions ||
+      room.relayPaused ||
+      !this.#relayValid(room.roomId, relayGeneration)
+    ) {
+      return undefined;
+    }
+    if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
+      return undefined;
+    }
+    const canonical = canonicalizeAgentGroupMentions(
+      commentaryFallback,
+      room.members,
+      sender.memberId,
+    );
+    const parsed = parseGroupMentions({
+      content: canonical,
+      senderType: "agent",
+      members: room.members,
+      senderMemberId: sender.memberId,
+    });
+    const relayTargets = parsed.memberIds.filter((id) => {
+      if (room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
+        if (id !== room.leaderMemberId) return false;
+      }
+      const target = room.members.find((m) => m.memberId === id);
+      return target !== undefined && !this.options.isBlocked?.(target.threadId);
+    });
+    return relayTargets.length > 0 ? commentaryFallback : undefined;
   }
 }

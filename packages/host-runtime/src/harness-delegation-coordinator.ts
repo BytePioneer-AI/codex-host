@@ -221,6 +221,7 @@ export class HarnessDelegationCoordinator {
   readonly #externalQueueWaiting: (thread: ExternalThread) => boolean;
   readonly #externalThreadActive: (thread: ExternalThread) => boolean;
   readonly #pendingQuestions: (threadId: string) => DelegationPendingQuestion[];
+  readonly #onExternalTurnCancelled: ((threadId: string) => void) | undefined;
 
   constructor(input: {
     adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -275,6 +276,7 @@ export class HarnessDelegationCoordinator {
     externalQueueWaiting(thread: ExternalThread): boolean;
     externalThreadActive?: (thread: ExternalThread) => boolean;
     pendingQuestions(threadId: string): DelegationPendingQuestion[];
+    onExternalTurnCancelled?: (threadId: string) => void;
   }) {
     this.#adapters = input.adapters;
     this.#environment = input.environment;
@@ -302,6 +304,7 @@ export class HarnessDelegationCoordinator {
     this.#externalQueueWaiting = input.externalQueueWaiting;
     this.#externalThreadActive = input.externalThreadActive ?? input.externalThreadBusy;
     this.#pendingQuestions = input.pendingQuestions;
+    this.#onExternalTurnCancelled = input.onExternalTurnCancelled;
   }
 
   async listHarnesses(): Promise<HarnessListResult> {
@@ -688,6 +691,7 @@ export class HarnessDelegationCoordinator {
     if (!result.ok) {
       throw new DelegationControlError("DELEGATION_FAILED", result.error.message);
     }
+    this.#onExternalTurnCancelled?.(thread.id);
     return { threadId: thread.id, turnId, harnessId: thread.harnessId, cancelled: true };
   }
 

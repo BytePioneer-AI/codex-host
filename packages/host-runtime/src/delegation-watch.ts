@@ -267,11 +267,18 @@ export class DelegationWatchService {
   readonly #store: DelegationWatchStore | undefined;
   readonly #clientEvents: ClientEventSink | undefined;
   readonly #restoreGraceMs: number;
+  readonly #isAutoResuming: ((threadId: string) => boolean) | undefined;
+  readonly #isRestartAdoptionPending:
+    ((threadId: string) => boolean | Promise<boolean>) | undefined;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
+  readonly #resumedAfterRestart = new Set<string>();
   readonly #cancelling = new Map<string, number>();
   readonly #inFlightRemoteTargets = new Map<string, Promise<void>>();
+  readonly #inFlightAdoptionChecks = new Map<string, { epoch: number; promise: Promise<void> }>();
+  readonly #adoptionCheckReady = new Set<string>();
   readonly #closeAbort = new AbortController();
+  #adoptionCheckEpoch = 0;
   #writes: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #timerFireAt: number | undefined;
@@ -292,6 +299,8 @@ export class DelegationWatchService {
       store?: DelegationWatchStore;
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
+      isAutoResuming?: (threadId: string) => boolean;
+      isRestartAdoptionPending?: (threadId: string) => boolean | Promise<boolean>;
     } = {},
   ) {
     this.#api = api;
@@ -305,6 +314,8 @@ export class DelegationWatchService {
     this.#store = options.store;
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
+    this.#isAutoResuming = options.isAutoResuming;
+    this.#isRestartAdoptionPending = options.isRestartAdoptionPending;
     this.#ready = this.#store ? this.#restore(this.#store) : Promise.resolve();
   }
 
@@ -664,10 +675,34 @@ export class DelegationWatchService {
     this.#requestImmediateTick();
   }
 
+  /** Clears crossed-restart interruption flag once a thread has been auto-resumed by the Host. */
+  markRestartResumed(threadId: string): void {
+    this.#resumedAfterRestart.add(threadId);
+    for (const watch of this.#watches) {
+      if (!watch.hostId && watch.threadId === threadId) {
+        delete watch.crossedRestart;
+      }
+    }
+    this.nudge(threadId);
+  }
+
+  /** Triggers an immediate check for local watches once a Host registration settles restart adoption. */
+  nudgeRestartAdoption(): void {
+    if (this.#closed) return;
+    this.#adoptionCheckEpoch += 1;
+    this.#adoptionCheckReady.clear();
+    if (this.#watches.some((watch) => watch.state === "watching" && !watch.hostId)) {
+      this.#requestImmediateTick();
+    }
+  }
+
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
     this.#nudgePending = false;
+    this.#adoptionCheckEpoch += 1;
+    this.#adoptionCheckReady.clear();
+    this.#inFlightAdoptionChecks.clear();
     this.#closeAbort.abort(new Error("Host Runtime is closing"));
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
@@ -698,7 +733,9 @@ export class DelegationWatchService {
           watch.nudgeEpoch = 0;
         } else {
           watch.observeGraceUntil = graceUntil;
-          watch.crossedRestart = true;
+          if (!this.#resumedAfterRestart.has(watch.threadId)) {
+            watch.crossedRestart = true;
+          }
         }
       }
       if (watch.state === "pendingDelivery" && now >= (watch.deliveryDeadline ?? 0)) {
@@ -735,8 +772,13 @@ export class DelegationWatchService {
     for (const watch of this.#watches) {
       if (watch.state === "undeliverable") continue;
       let candidate: number;
-      if (watch.state === "pendingDelivery" || !watch.hostId) {
+      if (watch.state === "pendingDelivery") {
         candidate = this.#pollIntervalMs;
+      } else if (!watch.hostId) {
+        candidate =
+          watch.deadline > now
+            ? Math.min(this.#pollIntervalMs, watch.deadline - now)
+            : this.#pollIntervalMs;
       } else {
         const key = targetKey(watch.hostId, watch.threadId);
         if (this.#cancelling.has(key)) {
@@ -789,6 +831,9 @@ export class DelegationWatchService {
 
   async #tick(): Promise<void> {
     const now = Date.now();
+    const tickAdoptionEpoch = this.#adoptionCheckEpoch;
+    const adoptionReadyIds = new Set(this.#adoptionCheckReady);
+    this.#adoptionCheckReady.clear();
     const dueRemoteTargets = new Map<string, { hostId: string; threadId: string }>();
     for (const watch of [...this.#watches]) {
       if (this.#closed) return;
@@ -804,7 +849,10 @@ export class DelegationWatchService {
         continue;
       }
       const generation = watch.observationGeneration;
-      const observed = await this.#observeLocal(watch);
+      const observed = await this.#observeLocal(
+        watch,
+        adoptionReadyIds.has(watch.threadId) && tickAdoptionEpoch === this.#adoptionCheckEpoch,
+      );
       if (
         !observed ||
         !this.#watches.includes(watch) ||
@@ -954,12 +1002,57 @@ export class DelegationWatchService {
     }
   }
 
+  #launchAdoptionCheck(threadId: string, check: Promise<boolean>): void {
+    const epoch = this.#adoptionCheckEpoch;
+    const existing = this.#inFlightAdoptionChecks.get(threadId);
+    if (existing && existing.epoch === epoch) return;
+    const task = check
+      .then(
+        (pending) => {
+          if (this.#closed || epoch !== this.#adoptionCheckEpoch) return;
+          if (!pending) {
+            this.#adoptionCheckReady.add(threadId);
+            this.#requestImmediateTick();
+          }
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        const current = this.#inFlightAdoptionChecks.get(threadId);
+        if (current?.promise === task) {
+          this.#inFlightAdoptionChecks.delete(threadId);
+        }
+      });
+    this.#inFlightAdoptionChecks.set(threadId, { epoch, promise: task });
+  }
+
   async #observeLocal(
     watch: Watch,
+    adoptionReady = false,
   ): Promise<
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined
   > {
+    if (this.#isRestartAdoptionPending && !adoptionReady) {
+      const existing = this.#inFlightAdoptionChecks.get(watch.threadId);
+      if (existing && existing.epoch === this.#adoptionCheckEpoch) return undefined;
+      let pending: boolean | Promise<boolean>;
+      try {
+        pending = this.#isRestartAdoptionPending(watch.threadId);
+      } catch {
+        return undefined;
+      }
+      if (typeof pending === "boolean") {
+        if (pending) return undefined;
+      } else {
+        this.#launchAdoptionCheck(watch.threadId, pending);
+        return undefined;
+      }
+      if (this.#closed) return undefined;
+    }
+    if (this.#isAutoResuming?.(watch.threadId)) {
+      return Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+    }
     try {
       const snapshot = await this.#api.read({ threadId: watch.threadId, view: "result" });
       return this.#evaluateSnapshot(watch, snapshot);

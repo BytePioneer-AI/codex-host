@@ -76,6 +76,14 @@ export class OfficialRuntimeScope {
     return this.#closed;
   }
 
+  get starting(): boolean {
+    return this.#starting !== undefined || this.#stopping !== undefined;
+  }
+
+  whenTransitionSettled(): Promise<void> | undefined {
+    return this.#starting ?? this.#stopping;
+  }
+
   start(): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
     if (this.#stopping) return this.#stopping.then(() => this.start());

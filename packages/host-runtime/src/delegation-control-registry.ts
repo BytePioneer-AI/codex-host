@@ -136,6 +136,8 @@ function only<T>(values: readonly T[], message: string): T {
 
 export class DelegationControlRegistry implements DelegationControlApi, DelegationWatchApi {
   readonly #registrations = new Set<DelegationControlRegistration>();
+  readonly #pendingAdoption = new Set<DelegationControlRegistration>();
+  #closed = false;
   // Changes whenever the session set changes, so a merged list cursor cannot outlive it. The
   // instance id keeps a cursor from matching a rebuilt Registry at the same count.
   readonly #instanceId = randomUUID();
@@ -190,7 +192,51 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       ...(options.diagnose ? { diagnose: options.diagnose } : {}),
       ...(options.watchStore ? { store: options.watchStore } : {}),
       ...(options.clientEvents ? { clientEvents: options.clientEvents } : {}),
+      isAutoResuming: (threadId) =>
+        [...this.#registrations].some(
+          (registration) => registration.isRestartResuming?.(threadId) === true,
+        ),
+      isRestartAdoptionPending: (threadId) => this.#isRestartAdoptionPending(threadId),
     });
+  }
+
+  #isRestartAdoptionPending(threadId: string): boolean | Promise<boolean> {
+    if (this.#pendingAdoption.size === 0) return false;
+    const registrations = [...this.#registrations];
+    if (registrations.every((registration) => this.#pendingAdoption.has(registration))) {
+      return true;
+    }
+    return (async () => {
+      while (!this.#closed) {
+        if (this.#pendingAdoption.size === 0) return false;
+        const generation = this.#registrationGeneration;
+        const currentRegistrations = [...this.#registrations];
+        if (currentRegistrations.every((registration) => this.#pendingAdoption.has(registration))) {
+          return true;
+        }
+        const pending = currentRegistrations.filter((registration) =>
+          this.#pendingAdoption.has(registration),
+        );
+        const settled = currentRegistrations.filter(
+          (registration) => !this.#pendingAdoption.has(registration),
+        );
+        const pendingOwns = await Promise.all(
+          pending.map((registration) =>
+            Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
+          ),
+        );
+        if (this.#registrationGeneration !== generation) continue;
+        if (pendingOwns.some(Boolean)) return true;
+        const settledOwns = await Promise.all(
+          settled.map((registration) =>
+            Promise.resolve(registration.ownsThread(threadId)).catch(() => false),
+          ),
+        );
+        if (this.#registrationGeneration !== generation) continue;
+        return !settledOwns.some(Boolean);
+      }
+      return false;
+    })();
   }
 
   /** Record the inbound remote-delegation hop depth for a locally executing Thread. */
@@ -571,8 +617,27 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     const unsubscribeIdle = registration.onThreadIdle?.((threadId) =>
       this.#watchService.nudge(threadId),
     );
+    const unsubscribeResumed = registration.onRestartResumed?.((threadId) =>
+      this.#watchService.markRestartResumed(threadId),
+    );
+    const adoptionSettled = registration.whenRestartAdoptionSettled?.();
+    if (adoptionSettled) {
+      this.#pendingAdoption.add(registration);
+      this.#watchService.nudgeRestartAdoption();
+      void adoptionSettled
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.#pendingAdoption.delete(registration) && !this.#closed) {
+            this.#watchService.nudgeRestartAdoption();
+          }
+        });
+    }
     return () => {
       unsubscribeIdle?.();
+      unsubscribeResumed?.();
+      if (this.#pendingAdoption.delete(registration) && !this.#closed) {
+        this.#watchService.nudgeRestartAdoption();
+      }
       if (this.#registrations.delete(registration)) this.#registrationGeneration += 1;
       if (this.#harnessCatalog === registration) this.#harnessCatalog = undefined;
     };
@@ -1008,6 +1073,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */
   close(): void {
+    this.#closed = true;
+    this.#pendingAdoption.clear();
     this.#watchService.close();
   }
 

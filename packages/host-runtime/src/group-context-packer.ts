@@ -670,12 +670,9 @@ export function isDirectIsolatedGroupMessageWithoutReplyLookup(
     msg.senderType === "user" &&
     msg.mentionedMemberIds.length === 0 &&
     msg.mentionAll !== true &&
-    (msg.routedMemberIds !== undefined
-      ? msg.routedMemberIds.includes(member.memberId)
-      : room.unmentionedPolicy === "all" ||
-        (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
-        (room.unmentionedPolicy === "last_speaker" &&
-          room.lastSpeakerMemberId === member.memberId));
+    // Legacy pre-routedMemberIds messages have unknown historical targets; keep them visible
+    // rather than retroactively guessing from current room.unmentionedPolicy/unmentionedMemberId.
+    (msg.routedMemberIds === undefined || msg.routedMemberIds.includes(member.memberId));
   const unmentionedWorkerHandbackToLeader =
     isLeader &&
     msg.senderType === "agent" &&

@@ -76,6 +76,7 @@ import {
   GroupRoomHost,
   extractGroupTurnCompletion,
   sanitizeGroupFailureReason,
+  type GroupRoomStore,
 } from "../src/group-room-host.js";
 import { groupTurnFinal, readExternalGroupFinalResult } from "../src/group-turn-text.js";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
@@ -8398,6 +8399,316 @@ it("aborts and re-packs a pending wake when contextScope switches from shared to
     expect(betaTurn.context).toContain("check beta");
     expect(betaTurn.context).toContain("Leader mode (isolated context)");
     expect(betaTurn.context).not.toContain("secret alpha work");
+  } finally {
+    host.close();
+  }
+});
+
+it("blocks stale claimWake during in-flight scope save, bumps generation before changed(), and recovers on save failure", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const baseStore = fixture.mappingStore;
+  let holdNextSave = false;
+  let saveInFlight!: () => void;
+  let saveInFlightPromise = new Promise<void>((resolve) => {
+    saveInFlight = resolve;
+  });
+  let releaseSave!: () => void;
+  let releaseSavePromise = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  let failNextSave = false;
+
+  const store: GroupRoomStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: (roomId) => baseStore.getGroupRoom(roomId),
+    saveGroupRoom: async (room) => {
+      if (failNextSave && room.contextScope === "isolated") {
+        failNextSave = false;
+        throw new Error("simulated saveGroupRoom failure");
+      }
+      if (holdNextSave && room.contextScope === "isolated") {
+        holdNextSave = false;
+        saveInFlight();
+        await releaseSavePromise;
+      }
+      return baseStore.saveGroupRoom(room);
+    },
+    deleteGroupRoom: (roomId) => baseStore.deleteGroupRoom(roomId),
+    appendGroupMessage: (message) => baseStore.appendGroupMessage(message),
+    readGroupMessages: (roomId, opts) => baseStore.readGroupMessages(roomId, opts),
+    readGroupMemory: (roomId) => baseStore.readGroupMemory(roomId),
+    writeGroupMemory: (roomId, content) => baseStore.writeGroupMemory(roomId, content),
+  };
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let pauseBetaStart = false;
+  let betaStartPaused!: () => void;
+  const betaStartPausedPromise = new Promise<void>((resolve) => {
+    betaStartPaused = resolve;
+  });
+  let releaseBetaStart!: () => void;
+  const releaseBetaStartPromise = new Promise<void>((resolve) => {
+    releaseBetaStart = resolve;
+  });
+  const changedScopes: string[] = [];
+
+  const host = new GroupRoomHost({
+    store,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-save-guard-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (pauseBetaStart && context.includes("check beta during save")) {
+        pauseBetaStart = false;
+        betaStartPaused();
+        await releaseBetaStartPromise;
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-save-guard-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: (roomId) => {
+      void baseStore.getGroupRoom(roomId).then((r) => {
+        if (r?.contextScope) changedScopes.push(r.contextScope);
+      });
+    },
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "shared",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [_lead, alpha, beta] = room.members;
+
+    // 1. A failed scope save must not drop queued wakes and must resume draining.
+    activeTurns.set(beta!.threadId, "beta-busy");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} alpha secret`,
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Beta", beta!.memberId)} check beta during save`,
+    });
+    failNextSave = true;
+    await expect(host.update({ roomId: room.roomId, contextScope: "isolated" })).rejects.toThrow(
+      "simulated saveGroupRoom failure",
+    );
+
+    // 2. Now pause Beta's startTurn right before claimWake(), hold the next scope save mid-await,
+    // and release Beta's startTurn WHILE saveGroupRoom is still awaiting -> stale shared wake must be rejected!
+    pauseBetaStart = true;
+    activeTurns.delete(beta!.threadId);
+    host.threadIdle(beta!.threadId);
+    await betaStartPausedPromise;
+
+    holdNextSave = true;
+    const updatePromise = host.update({ roomId: room.roomId, contextScope: "isolated" });
+    await saveInFlightPromise;
+    releaseBetaStart();
+    // Wait a tick so claimWake() executes while saveGroupRoom is still in flight.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(0);
+
+    releaseSave();
+    await updatePromise;
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(1),
+    );
+    const betaTurn = delivered.find((d) => d.threadId === beta!.threadId)!;
+    expect(betaTurn.context).toContain("check beta during save");
+    expect(betaTurn.context).toContain("Leader mode (isolated context)");
+    expect(betaTurn.context).not.toContain("alpha secret");
+    expect(changedScopes.at(-1)).toBe("isolated");
+  } finally {
+    host.close();
+  }
+});
+
+it("preserves undetermined reply cursors on parent-read exhaustion and separates parent-read from startTurn retries", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const baseStore = fixture.mappingStore;
+  let failParentBatchCount = 0;
+  const store: GroupRoomStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: (roomId) => baseStore.getGroupRoom(roomId),
+    saveGroupRoom: (room) => baseStore.saveGroupRoom(room),
+    deleteGroupRoom: (roomId) => baseStore.deleteGroupRoom(roomId),
+    appendGroupMessage: (message) => baseStore.appendGroupMessage(message),
+    readGroupMessages: async (roomId, opts) => {
+      if (opts?.seqs && failParentBatchCount > 0) {
+        failParentBatchCount -= 1;
+        throw new Error("transient parent read EIO");
+      }
+      return baseStore.readGroupMessages(roomId, opts);
+    },
+    readGroupMemory: (roomId) => baseStore.readGroupMemory(roomId),
+    writeGroupMemory: (roomId, content) => baseStore.writeGroupMemory(roomId, content),
+  };
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let failNextStartTurnCount = 0;
+
+  const host = new GroupRoomHost({
+    store,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-parent-cursor-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (failNextStartTurnCount > 0) {
+        failNextStartTurnCount -= 1;
+        throw new Error("ECONNRESET transient pre-claim failure");
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-parent-cursor-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    transientRetryDelaysMs: [10],
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "isolated",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+      ],
+    });
+    const [lead, alpha] = room.members;
+
+    // 1. Alpha posts seq 2 so Alpha has an own message, then advances Alpha's cursor past seq 2.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} start`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(1),
+    );
+    const alphaTurn1 = delivered.find((d) => d.threadId === alpha!.threadId)!;
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn1.turnId, () => "Alpha baseline seq 2");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: room.roomId })).messages.length).toBe(2),
+    );
+    const alphaBaselineSeq = 2;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} advance cursor past seq 2`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(2),
+    );
+    const alphaCursorTurn = delivered.filter((d) => d.threadId === alpha!.threadId)[1]!;
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaCursorTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(async () => {
+      const r = await baseStore.getGroupRoom(room.roomId);
+      expect(r?.members.find((m) => m.memberId === alpha!.memberId)?.lastDeliveredSeq).toBe(3);
+    });
+
+    // 2. While Alpha is busy, post:
+    // - a direct @Alpha message (seq 4)
+    // - an unmentioned Lead-targeted reply to Alpha's seq 2 (seq 5 -> visibility for Alpha depends on pre-cursor parent lookup!)
+    // Exhaust parent-read retries -> Alpha receives seq 4, cursor stays at 4 (NOT 5).
+    activeTurns.set(alpha!.threadId, "alpha-busy-1");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} confirmed direct seq 4`,
+    });
+    const hiddenReply = await host.post({
+      roomId: room.roomId,
+      content: "Reply to Alpha baseline without mention",
+      replyToSeq: alphaBaselineSeq,
+      targetMemberIds: [lead!.memberId],
+    });
+    failParentBatchCount = 5;
+    activeTurns.delete(alpha!.threadId);
+    host.threadIdle(alpha!.threadId);
+
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(3),
+    );
+    const alphaTurn3 = delivered.filter((d) => d.threadId === alpha!.threadId)[2]!;
+    expect(alphaTurn3.context).toContain("confirmed direct seq 4");
+    expect(alphaTurn3.context).not.toContain("Reply to Alpha baseline without mention");
+    await vi.waitFor(async () => {
+      const updatedRoom = await baseStore.getGroupRoom(room.roomId);
+      const updatedAlpha = updatedRoom?.members.find((m) => m.memberId === alpha!.memberId);
+      expect(updatedAlpha?.lastDeliveredSeq).toBe(hiddenReply.message.seq - 1);
+    });
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn3.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 3. Once storage recovers, Alpha wakes with a new message (seq 6); seq 5 is still > cursor,
+    // so seq 5 IS recovered and delivered!
+    // Also inject 1 transient parent-read error AND 1 transient pre-claim startTurn error with only a 1-entry
+    // transientRetryDelaysMs: [10] budget -> both must succeed using independent budgets!
+    activeTurns.set(alpha!.threadId, "alpha-busy-2");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} recovery ping`,
+    });
+    failParentBatchCount = 1;
+    failNextStartTurnCount = 1;
+    activeTurns.delete(alpha!.threadId);
+    host.threadIdle(alpha!.threadId);
+
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(4),
+    );
+    const alphaTurn4 = delivered.filter((d) => d.threadId === alpha!.threadId)[3]!;
+    expect(alphaTurn4.context).toContain("Reply to Alpha baseline without mention");
+    expect(alphaTurn4.context).toContain("recovery ping");
   } finally {
     host.close();
   }

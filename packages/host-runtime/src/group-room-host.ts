@@ -327,9 +327,11 @@ export class GroupRoomHost {
   readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #busyRetryAttempts = new Map<string, number>();
   readonly #transientRetryAttempts = new Map<string, Map<string, number>>();
+  readonly #parentReadRetryAttempts = new Map<string, Map<string, number>>();
   readonly #handoffPausedThreads = new Set<string>();
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
+  readonly #savingScopeRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
   readonly #contextScopeGenerations = new Map<string, number>();
@@ -370,6 +372,7 @@ export class GroupRoomHost {
     this.#handoffPausedThreads.clear();
     this.#stoppingRooms.clear();
     this.#pausingRelayRooms.clear();
+    this.#savingScopeRooms.clear();
     this.#relayGenerations.clear();
     this.#stopGenerations.clear();
     this.#contextScopeGenerations.clear();
@@ -714,7 +717,7 @@ export class GroupRoomHost {
         if (wake.roomId !== roomId) continue;
         if (wake.hop > 0) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
         } else {
           wakes.set(key, { ...wake, relayGeneration: next });
         }
@@ -748,13 +751,49 @@ export class GroupRoomHost {
     return room;
   }
 
-  async #save(room: GroupRoom): Promise<GroupRoom> {
+  async #save(room: GroupRoom, beforeNotify?: (saved: GroupRoom) => void): Promise<GroupRoom> {
     room.updatedAt = now();
     const saved = await this.options.store.saveGroupRoom(room);
+    beforeNotify?.(saved);
     this.#roomIndexRevisions.set(saved.roomId, ++this.#nextRoomIndexRevision);
     this.#syncRoomMembershipIndex(saved);
     this.options.changed(room.roomId);
     return saved;
+  }
+
+  async #saveWithScopeGuard(
+    room: GroupRoom,
+    scopeTransition: boolean,
+    hasScopeChanged: (persisted: GroupRoom) => boolean,
+    interruptsRelays = false,
+  ): Promise<GroupRoom> {
+    if (scopeTransition) this.#savingScopeRooms.add(room.roomId);
+    if (interruptsRelays) this.#pausingRelayRooms.add(room.roomId);
+    try {
+      return await this.#save(room, (persisted) => {
+        if (scopeTransition) {
+          if (hasScopeChanged(persisted)) {
+            this.#bumpContextScopeGeneration(room.roomId);
+          }
+          this.#savingScopeRooms.delete(room.roomId);
+        }
+      });
+    } catch (error) {
+      if (scopeTransition) {
+        const persisted = await this.options.store.getGroupRoom(room.roomId).catch(() => null);
+        if (!persisted || hasScopeChanged(persisted)) {
+          this.#bumpContextScopeGeneration(room.roomId);
+        }
+        this.#savingScopeRooms.delete(room.roomId);
+      }
+      if (interruptsRelays) {
+        this.#pausingRelayRooms.delete(room.roomId);
+      }
+      if (scopeTransition || interruptsRelays) {
+        this.#wakeRoomPendingThreads(room.roomId);
+      }
+      throw error;
+    }
   }
 
   async list() {
@@ -1205,25 +1244,20 @@ export class GroupRoomHost {
       if (patch.pinned !== undefined) room.pinned = patch.pinned;
       if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
       validateGroupRoster(room);
+      const hasScopeChanged = (candidate: GroupRoom): boolean => {
+        const candidateScope = resolveGroupContextScope(candidate);
+        return (
+          candidateScope !== previousEffectiveScope ||
+          (candidateScope === "isolated" && candidate.leaderMemberId !== previousLeaderId)
+        );
+      };
       const interruptsRelays = patch.relayPaused === true || patch.allowAgentMentions === false;
-      if (interruptsRelays) this.#pausingRelayRooms.add(roomId);
-      let saved: GroupRoom;
-      try {
-        saved = await this.#save(room);
-      } catch (error) {
-        if (interruptsRelays) {
-          this.#pausingRelayRooms.delete(roomId);
-          this.#wakeRoomPendingThreads(roomId);
-        }
-        throw error;
-      }
-      const nextEffectiveScope = resolveGroupContextScope(saved);
-      if (
-        nextEffectiveScope !== previousEffectiveScope ||
-        (nextEffectiveScope === "isolated" && saved.leaderMemberId !== previousLeaderId)
-      ) {
-        this.#bumpContextScopeGeneration(roomId);
-      }
+      const saved = await this.#saveWithScopeGuard(
+        room,
+        hasScopeChanged(room),
+        hasScopeChanged,
+        interruptsRelays,
+      );
       const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (interruptsRelays) {
         this.#interruptRelays(roomId);
@@ -1363,10 +1397,9 @@ export class GroupRoomHost {
         room.leaderClearedRosterVersion = room.rosterVersion;
       }
       validateGroupRoster(room);
-      const saved = await this.#save(room);
-      if (resolveGroupContextScope(saved) !== previousEffectiveScope) {
-        this.#bumpContextScopeGeneration(roomId);
-      }
+      const hasScopeChanged = (candidate: GroupRoom): boolean =>
+        resolveGroupContextScope(candidate) !== previousEffectiveScope;
+      const saved = await this.#saveWithScopeGuard(room, hasScopeChanged(room), hasScopeChanged);
       if (!wasRemoved && member.status === "removed") {
         this.#bumpMemberBindingGeneration(roomId, memberId);
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, member.threadId));
@@ -2133,7 +2166,7 @@ export class GroupRoomHost {
       for (const [key, wake] of wakes) {
         if (wake.roomId === roomId && clear(wake, threadId)) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
         }
       }
       if (!wakes.size) {
@@ -2143,24 +2176,42 @@ export class GroupRoomHost {
     }
   }
 
-  #transientRetryAttempt(threadId: string, key: string): number {
-    return this.#transientRetryAttempts.get(threadId)?.get(key) ?? 0;
+  #wakeAttempt(
+    attempts: ReadonlyMap<string, ReadonlyMap<string, number>>,
+    threadId: string,
+    key: string,
+  ): number {
+    return attempts.get(threadId)?.get(key) ?? 0;
   }
 
-  #recordTransientRetryAttempt(threadId: string, key: string, nextAttempt: number): void {
-    let byWake = this.#transientRetryAttempts.get(threadId);
+  #recordWakeAttempt(
+    attempts: Map<string, Map<string, number>>,
+    threadId: string,
+    key: string,
+    nextAttempt: number,
+  ): void {
+    let byWake = attempts.get(threadId);
     if (!byWake) {
       byWake = new Map();
-      this.#transientRetryAttempts.set(threadId, byWake);
+      attempts.set(threadId, byWake);
     }
     byWake.set(key, nextAttempt);
   }
 
-  #clearTransientRetryForWake(threadId: string, key: string): void {
-    const byWake = this.#transientRetryAttempts.get(threadId);
+  #clearWakeAttempt(
+    attempts: Map<string, Map<string, number>>,
+    threadId: string,
+    key: string,
+  ): void {
+    const byWake = attempts.get(threadId);
     if (!byWake) return;
     byWake.delete(key);
-    if (byWake.size === 0) this.#transientRetryAttempts.delete(threadId);
+    if (byWake.size === 0) attempts.delete(threadId);
+  }
+
+  #clearRetryAttemptsForWake(threadId: string, key: string): void {
+    this.#clearWakeAttempt(this.#transientRetryAttempts, threadId, key);
+    this.#clearWakeAttempt(this.#parentReadRetryAttempts, threadId, key);
   }
 
   #clearRetry(threadId: string, resetCounts = true): void {
@@ -2172,6 +2223,7 @@ export class GroupRoomHost {
     if (resetCounts) {
       this.#busyRetryAttempts.delete(threadId);
       this.#transientRetryAttempts.delete(threadId);
+      this.#parentReadRetryAttempts.delete(threadId);
     }
   }
 
@@ -2180,6 +2232,7 @@ export class GroupRoomHost {
     this.#retryTimers.clear();
     this.#busyRetryAttempts.clear();
     this.#transientRetryAttempts.clear();
+    this.#parentReadRetryAttempts.clear();
   }
 
   #scheduleRetry(threadId: string, delayMs: number): void {
@@ -2294,13 +2347,13 @@ export class GroupRoomHost {
         const target = await this.#eligible(threadId, wake);
         if (!target) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
           return null;
         }
         const { room, member } = target;
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
           return null;
         }
         if (
@@ -2309,7 +2362,7 @@ export class GroupRoomHost {
           member.lastDeliveredSeq >= wake.triggerSeq
         ) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
           return null;
         }
         await this.#pendingCompactionSync;
@@ -2323,6 +2376,8 @@ export class GroupRoomHost {
           fromSeq: member.lastDeliveredSeq + 1,
         });
         const isIsolated = resolveGroupContextScope(room) === "isolated";
+        let effectiveMessages = messages;
+        let deliveredThroughSeq = room.lastSeq;
         let replyTargetsBySeq: Map<number, GroupMessage> | undefined;
         let directUnreadForSuperseded: readonly GroupMessage[] | undefined;
         if (isIsolated) {
@@ -2368,12 +2423,14 @@ export class GroupRoomHost {
               pushMissingReplySeq(msg);
             }
           }
+          let parentReadFailed = false;
           if (missingReplySeqs.length > 0) {
             try {
               const { messages: parentMessages } = await this.options.store.readGroupMessages(
                 wake.roomId,
                 { seqs: missingReplySeqs },
               );
+              this.#clearWakeAttempt(this.#parentReadRetryAttempts, threadId, key);
               for (const parent of parentMessages) {
                 replyTargetsBySeq.set(parent.seq, parent);
               }
@@ -2381,32 +2438,53 @@ export class GroupRoomHost {
               this.options.diagnose(error);
               const transientDelays =
                 this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
-              const transientAttempt = this.#transientRetryAttempt(threadId, key);
+              const parentReadAttempt = this.#wakeAttempt(
+                this.#parentReadRetryAttempts,
+                threadId,
+                key,
+              );
               const retryDelayMs =
                 !this.#closed && isRetryableStartTurnError(error, false)
-                  ? transientDelays[transientAttempt]
+                  ? transientDelays[parentReadAttempt]
                   : undefined;
               if (retryDelayMs !== undefined) {
-                return { kind: "retry" as const, retryDelayMs, transientAttempt };
+                return { kind: "retry" as const, retryDelayMs, parentReadAttempt };
               }
+              parentReadFailed = true;
+            }
+          } else {
+            this.#clearWakeAttempt(this.#parentReadRetryAttempts, threadId, key);
+          }
+          if (parentReadFailed) {
+            const orderedCandidates = [...unreadCandidates].sort((a, b) => a.seq - b.seq);
+            const firstUndetermined = orderedCandidates.find(
+              (msg) =>
+                !isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg) &&
+                msg.replyToSeq !== undefined &&
+                msg.replyToSeq < msg.seq &&
+                !replyTargetsBySeq!.has(msg.replyToSeq),
+            );
+            if (firstUndetermined !== undefined) {
+              effectiveMessages = messages.filter((msg) => msg.seq < firstUndetermined.seq);
+              deliveredThroughSeq = Math.max(member.lastDeliveredSeq, firstUndetermined.seq - 1);
             }
           }
           directUnreadForSuperseded = classifyIsolatedGroupMessages(
             room,
             member,
-            messages,
+            effectiveMessages,
             replyTargetsBySeq,
           ).directUnread;
         }
         let latestSelfSeq = 0;
         let latestUnreadOtherSeq = 0;
-        for (const msg of messages) {
+        for (const msg of effectiveMessages) {
           if (msg.senderType === "system") continue;
           if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId) {
             if (msg.seq > latestSelfSeq) latestSelfSeq = msg.seq;
           }
         }
-        const otherCandidates = directUnreadForSuperseded ?? messages;
+        const otherCandidates = directUnreadForSuperseded ?? effectiveMessages;
         for (const msg of otherCandidates) {
           if (msg.senderType === "system") continue;
           if (msg.senderThreadId === member.threadId || msg.senderMemberId === member.memberId)
@@ -2451,7 +2529,7 @@ export class GroupRoomHost {
           (compacted ||
             activeMember.lastRosterVersion === 0 ||
             activeMember.lastMemoryVersion !== activeRoom.memoryVersion);
-        const packed = packGroupContextWithImages(activeRoom, activeMember, messages, {
+        const packed = packGroupContextWithImages(activeRoom, activeMember, effectiveMessages, {
           ...(memoryContent !== undefined
             ? { memory: { version: activeRoom.memoryVersion, content: memoryContent } }
             : {}),
@@ -2464,7 +2542,7 @@ export class GroupRoomHost {
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
           return null;
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
@@ -2472,6 +2550,7 @@ export class GroupRoomHost {
           kind: "ready" as const,
           room: activeRoom,
           member: activeMember,
+          deliveredThroughSeq,
           context: packed.context,
           imagePaths: packed.imagePaths,
           contextScopeGeneration,
@@ -2490,13 +2569,23 @@ export class GroupRoomHost {
           this.#pending.get(threadId)?.size &&
           !this.#handoffPausedThreads.has(threadId)
         ) {
-          this.#recordTransientRetryAttempt(threadId, key, prepared.transientAttempt + 1);
+          this.#recordWakeAttempt(
+            this.#parentReadRetryAttempts,
+            threadId,
+            key,
+            prepared.parentReadAttempt + 1,
+          );
           this.#scheduleRetry(threadId, prepared.retryDelayMs);
         }
         return;
       }
       if (wakes.get(key) !== wake || this.#closed) continue;
-      if (this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration) continue;
+      if (
+        this.#savingScopeRooms.has(wake.roomId) ||
+        this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration
+      ) {
+        continue;
+      }
       if (this.#handoffPausedThreads.has(threadId)) return;
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
@@ -2523,13 +2612,16 @@ export class GroupRoomHost {
         ) {
           return false;
         }
-        if (this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration) {
+        if (
+          this.#savingScopeRooms.has(wake.roomId) ||
+          this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration
+        ) {
           staleContextScope = true;
           return false;
         }
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -2577,7 +2669,7 @@ export class GroupRoomHost {
               m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
-          member.lastDeliveredSeq = prepared.room.lastSeq;
+          member.lastDeliveredSeq = Math.max(member.lastDeliveredSeq, prepared.deliveredThroughSeq);
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
@@ -2628,13 +2720,13 @@ export class GroupRoomHost {
           if (staleContextScope) continue;
           if (!flight.turnId && wakes.get(key) === wake) {
             wakes.delete(key);
-            this.#clearTransientRetryForWake(threadId, key);
+            this.#clearRetryAttemptsForWake(threadId, key);
           }
           return;
         }
         const transientDelays =
           this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
-        const transientAttempt = this.#transientRetryAttempt(threadId, key);
+        const transientAttempt = this.#wakeAttempt(this.#transientRetryAttempts, threadId, key);
         const retryDelayMs =
           !flight.turnId && !flight.interrupted && isRetryableStartTurnError(error, claimed)
             ? transientDelays[transientAttempt]
@@ -2657,14 +2749,19 @@ export class GroupRoomHost {
             !this.#handoffPausedThreads.has(threadId) &&
             !flight.interrupted
           ) {
-            this.#recordTransientRetryAttempt(threadId, key, transientAttempt + 1);
+            this.#recordWakeAttempt(
+              this.#transientRetryAttempts,
+              threadId,
+              key,
+              transientAttempt + 1,
+            );
             this.#scheduleRetry(threadId, retryDelayMs);
             return;
           }
         }
         if (!flight.turnId && wakes.get(key) === wake) {
           wakes.delete(key);
-          this.#clearTransientRetryForWake(threadId, key);
+          this.#clearRetryAttemptsForWake(threadId, key);
         }
         if (!flight.turnId && !flight.interrupted && !this.#closed) {
           await this.#appendFailureNotice({

@@ -859,8 +859,10 @@ it("isolates non-leader context to directed messages, attaches non-self replyToS
     hopCount: 1,
   });
   const messages = [
-    // seq 3: user unmentioned -> routes to lead, hidden from frontend
-    groupMessage(room.roomId, 3, "User follow-up only for leader"),
+    // seq 3: user unmentioned -> routed to lead at send time, hidden from frontend
+    groupMessage(room.roomId, 3, "User follow-up only for leader", {
+      routedMemberIds: [lead.memberId],
+    }),
     // seq 4: user side-chat to @Backend -> hidden from frontend
     groupMessage(room.roomId, 4, "@Backend adjust token TTL", {
       mentionedMemberIds: [backend.memberId],
@@ -931,7 +933,8 @@ it("isolates non-leader context to directed messages, attaches non-self replyToS
   expect(packed.context).not.toContain("Drafted layout");
   expect(packed.context).not.toContain("<other_activity>");
 
-  // Unmentioned routing policies ("all" and "last_speaker") deliver unmentioned user messages to non-leaders.
+  // Send-time routedMemberIds govern unmentioned user messages ("all" / "last_speaker"),
+  // while legacy messages missing routedMemberIds stay visible instead of consulting current policy.
   const allRoom = groupRoom([lead, frontend, backend], {
     leaderMemberId: lead.memberId,
     unmentionedPolicy: "all",
@@ -939,20 +942,28 @@ it("isolates non-leader context to directed messages, attaches non-self replyToS
   });
   expect(
     classifyIsolatedGroupMessages(allRoom, frontend, [
-      groupMessage(allRoom.roomId, 3, "broadcast"),
+      groupMessage(allRoom.roomId, 3, "broadcast", {
+        routedMemberIds: [lead.memberId, frontend.memberId, backend.memberId],
+      }),
     ]).directUnread.map((m) => m.seq),
   ).toEqual([3]);
 
-  const lastSpeakerRoom = groupRoom([lead, frontend, backend], {
+  const legacyRoom = groupRoom([lead, frontend, backend], {
     leaderMemberId: lead.memberId,
-    unmentionedPolicy: "last_speaker",
-    lastSpeakerMemberId: frontend.memberId,
+    unmentionedPolicy: "none",
+    unmentionedMemberId: backend.memberId,
     contextScope: "isolated",
   });
+  const legacyMessage = groupMessage(legacyRoom.roomId, 3, "pre-upgrade unmentioned prompt");
   expect(
-    classifyIsolatedGroupMessages(lastSpeakerRoom, frontend, [
-      groupMessage(lastSpeakerRoom.roomId, 3, "continue"),
-    ]).directUnread.map((m) => m.seq),
+    classifyIsolatedGroupMessages(legacyRoom, frontend, [legacyMessage]).directUnread.map(
+      (m) => m.seq,
+    ),
+  ).toEqual([3]);
+  expect(
+    classifyIsolatedGroupMessages(legacyRoom, backend, [legacyMessage]).directUnread.map(
+      (m) => m.seq,
+    ),
   ).toEqual([3]);
 
   // Mid-room isolated toggle delivers <leader_mode> with isolated guidance, including when leader is muted.
@@ -1012,7 +1023,9 @@ it("gives the leader direct messages + worker handbacks and folds side-conversat
       hopCount: 0,
     }),
     // seq 3: direct unmentioned user msg to leader (splits runs!)
-    groupMessage(room.roomId, 3, "Status check on release?"),
+    groupMessage(room.roomId, 3, "Status check on release?", {
+      routedMemberIds: [lead.memberId],
+    }),
     // seq 4: worker handback (hopCount > 0, no @leader) -> direct to leader!
     groupMessage(room.roomId, 4, "API migration done without mentioning lead", {
       senderType: "agent",

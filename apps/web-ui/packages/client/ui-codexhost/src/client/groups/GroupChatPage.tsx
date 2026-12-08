@@ -670,12 +670,16 @@ export function GroupChatPage({
   const islandSpaceAvailable = islandLayout.visible && !isWorkspaceSidebarExpanded;
   const shouldHydrateIsland = isPanelActive && room !== undefined && islandSpaceAvailable;
 
+  const roomIdForMemory = room?.roomId;
+  const roomMemoryVersion = room?.memoryVersion;
   useEffect(() => {
-    if (!shouldHydrateIsland || !roomSharedMemorySupported || room === undefined) return;
-    const cached = memoryPreviewRef.current[room.roomId];
-    if (cached !== undefined && cached.version === room.memoryVersion) return;
+    if (!shouldHydrateIsland || !roomSharedMemorySupported || roomIdForMemory === undefined) {
+      return;
+    }
+    const cached = memoryPreviewRef.current[roomIdForMemory];
+    if (cached !== undefined && cached.version === roomMemoryVersion) return;
     let cancelled = false;
-    const targetRoomId = room.roomId;
+    const targetRoomId = roomIdForMemory;
     void groupStore
       .readMemory(targetRoomId)
       .then((result) => {
@@ -699,7 +703,13 @@ export function GroupChatPage({
     return () => {
       cancelled = true;
     };
-  }, [shouldHydrateIsland, roomSharedMemorySupported, room, groupStore]);
+  }, [
+    shouldHydrateIsland,
+    roomSharedMemorySupported,
+    roomIdForMemory,
+    roomMemoryVersion,
+    groupStore,
+  ]);
 
   const delegatedThreads = useMemo(
     () =>

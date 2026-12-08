@@ -20,6 +20,7 @@ import {
 import { projectClaudeAccountUsage } from "./account-usage.js";
 
 import { resolveClaudeCodeExecutable, withNodeRuntimeOnPath } from "./command.js";
+import { withCloseFailureDetail } from "./close-diagnostics.js";
 import {
   mergeClaudeModelPickerOptions,
   readClaudeUserModelPicker,
@@ -1231,12 +1232,25 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
 
   async #close(): Promise<void> {
     const failures: unknown[] = [];
+    // One budget for the whole Windows shutdown: taskkill, the exit wait, and the drain each used
+    // a full timeout before, so a stuck release could outlast the Host's 60s close budget and
+    // block the Thread. Unix keeps its per-stage timeouts.
+    const deadline = process.platform === "win32" ? Date.now() + this.#closeTimeoutMs : null;
+    const stageTimeoutMs = (): number =>
+      deadline === null ? this.#closeTimeoutMs : Math.max(1, deadline - Date.now());
+    // Background stop may legitimately never report a terminal state, and its outcome is superseded
+    // by the process-tree kill anyway. Under the shared Windows budget it must not consume the time
+    // taskkill, the exit wait, and the drain still need.
+    const backgroundStopBudgetMs = (): number =>
+      deadline === null
+        ? this.#closeTimeoutMs
+        : Math.min(5_000, Math.max(1, Math.floor(this.#closeTimeoutMs / 4)));
     this.#rejectPendingSteers();
     this.#closeInteractions("all", "cancelled");
     const hasOwnedProcess = this.#children.some(({ child }) => child.pid !== undefined);
     if (this.#backgroundTasks.size > 0) {
       // A timeout does not cancel the outstanding native request.
-      const timeout = rejectAfter(this.#closeTimeoutMs, "Claude background tasks did not stop");
+      const timeout = rejectAfter(backgroundStopBudgetMs(), "Claude background tasks did not stop");
       try {
         await Promise.race([
           (this.#backgroundStop ??= this.#stopBackgroundTasks()),
@@ -1257,7 +1271,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
           if (owned.fence === "confirmed") return;
           const retry = owned.fence === "unconfirmed";
           owned.fence = "unconfirmed";
-          await closeClaudeProcessGroup(owned.child, this.#closeTimeoutMs, retry);
+          await closeClaudeProcessGroup(owned.child, stageTimeoutMs(), retry, owned.exited);
           owned.fence = "confirmed";
         }),
       );
@@ -1274,7 +1288,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
       failures.push(error);
     }
     if (process.platform !== "win32") await stopOwnedProcesses();
-    const exitTimeout = rejectAfter(this.#closeTimeoutMs, "Claude SDK process did not exit");
+    const exitTimeout = rejectAfter(stageTimeoutMs(), "Claude SDK process did not exit");
     try {
       await Promise.race([
         Promise.all(this.#children.map(({ exited }) => exited)),
@@ -1285,7 +1299,7 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     } finally {
       exitTimeout.cancel();
     }
-    const drainTimeout = rejectAfter(this.#closeTimeoutMs, "Claude SDK output did not drain");
+    const drainTimeout = rejectAfter(stageTimeoutMs(), "Claude SDK output did not drain");
     try {
       await Promise.race([
         this.#consumeTask?.catch(() => undefined) ?? Promise.resolve(),
@@ -1306,7 +1320,12 @@ export class ClaudeSdkTransport implements ClaudeTurnTransport {
     if (!hasOwnedProcess && this.#backgroundTasks.size > 0 && failures.length === 0)
       failures.push(new Error("Claude background tasks remain active"));
     if (failures.length > 0)
-      throw new AggregateError(failures, "Claude SDK shutdown could not be confirmed");
+      throw new AggregateError(
+        failures,
+        // Keep what the Host diagnostic and existing callers match on, and add the first concrete
+        // reason: a bare summary left every failed release looking identical in the logs.
+        withCloseFailureDetail("Claude SDK shutdown could not be confirmed", failures),
+      );
     this.#backgroundTasks.clear();
     this.#awaitingTaskNotifications.clear();
     this.#sessionCronCount = 0;

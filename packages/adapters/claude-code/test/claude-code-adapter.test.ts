@@ -9434,6 +9434,43 @@ describe("Claude Code HarnessAdapter", () => {
     }
   });
 
+  it("bounds the Windows Session settle headroom by an explicit close timeout", async () => {
+    // Windows adds headroom over the shutdown budget so the Transport's own failure surfaces
+    // instead of a generic timeout. The headroom never exceeds the budget itself: a fixed 2s
+    // would swamp an explicit short timeout.
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const { adapter, transports } = fixture({ closeTimeoutMs: 20 });
+      const session = await openSession(adapter);
+      await session.execute(textTurn("windows-close-budget"));
+      const transport = transports[0];
+      if (!transport) throw new Error("Expected an active Transport");
+      const stopped = Promise.withResolvers<undefined>();
+      transport.close.mockReturnValue(stopped.promise);
+      vi.useFakeTimers();
+      const closing = session.close();
+      let settled = false;
+      void closing.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(39);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(closing).rejects.toThrow("Claude Code Session close timed out");
+      stopped.resolve(undefined);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+      if (original) Object.defineProperty(process, "platform", original);
+    }
+  });
+
   it("retains a failed hard-cancel Transport and retries shutdown without allowing reuse", async () => {
     const { adapter, transports } = fixture({ cancelTimeoutMs: 10 });
     const session = await openSession(adapter);

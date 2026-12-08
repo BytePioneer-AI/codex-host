@@ -104,6 +104,7 @@ const sourceEntries = [
   ["watch", "apps/web-ui/scripts/build.ts"],
   ["web", "packages/web-server/scripts/preview.ts"],
   ["web", "packages/web-server/src/main.ts"],
+  ["web", "packages/web-server/dist/main.js"],
   ["desktop", "packages/desktop-control/dist/release-main.js"],
   ["host", "packages/host-runtime/dist/main.js"],
   ["console", "packages/console-server/dist/main.js"],

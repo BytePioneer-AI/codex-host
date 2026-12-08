@@ -703,6 +703,16 @@ fn dev_web_ui_is_forwarded_only_for_source_checkout_and_tracked_for_reuse() {
         dev_web_ui: Some(dev_path.clone()),
     };
     let with_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let with_dev_args = with_dev
+        .get_args()
+        .map(|arg| arg.to_os_string())
+        .collect::<Vec<_>>();
+    assert!(
+        with_dev_args
+            .windows(2)
+            .any(|pair| pair[0] == "--dev-web-ui" && Path::new(&pair[1]) == dev_path.as_path()),
+        "serve_command must pass --dev-web-ui when dev_web_ui is set"
+    );
     let forwarded = with_dev
         .get_envs()
         .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))
@@ -712,6 +722,10 @@ fn dev_web_ui_is_forwarded_only_for_source_checkout_and_tracked_for_reuse() {
 
     options.dev_web_ui = None;
     let without_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    assert!(
+        without_dev.get_args().all(|arg| arg != "--dev-web-ui"),
+        "serve_command must omit --dev-web-ui when dev_web_ui is None"
+    );
     let forwarded = without_dev
         .get_envs()
         .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))

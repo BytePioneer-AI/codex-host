@@ -282,7 +282,10 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
         .envs(codexhost_platform::proxy_environment())
         .stderr(Stdio::piped());
     if let Some(dev_web_ui) = &options.dev_web_ui {
-        command.env(DEV_WEB_UI_ENV, dev_web_ui);
+        command
+            .arg("--dev-web-ui")
+            .arg(dev_web_ui)
+            .env(DEV_WEB_UI_ENV, dev_web_ui);
     }
     if let Some(path) = codexhost_platform::user_shell_path() {
         command.env("PATH", path);

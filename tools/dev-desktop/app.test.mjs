@@ -444,6 +444,12 @@ describe("development desktop shell start (app)", () => {
         command: "/node /release/app/web-server.mjs --background",
       },
       {
+        pid: 17,
+        parentPid: 12,
+        created: "t",
+        command: "/node /repo/packages/web-server/dist/main.js --background",
+      },
+      {
         pid: 14,
         parentPid: 1,
         created: "t",
@@ -481,7 +487,7 @@ describe("development desktop shell start (app)", () => {
       log: () => {},
     });
 
-    expect(stopped).toEqual(["shell", "watch", "web-supervisor", "web"]);
+    expect(stopped).toEqual(["shell", "watch", "web-supervisor", "web", "web"]);
   });
 
   it("builds app launcher invocations and clean environment helpers", () => {

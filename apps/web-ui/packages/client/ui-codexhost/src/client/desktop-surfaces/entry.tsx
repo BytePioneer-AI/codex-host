@@ -22,6 +22,8 @@ import { en as groupsEn, zh as groupsZh, type GroupsLocaleKey } from "../groups/
 import { RolesPage } from "../roles/RolesPage.tsx";
 import { en as rolesEn, zh as rolesZh, type RolesLocaleKey } from "../roles/locales.ts";
 import { en as importEn, zh as importZh, type ImportLocaleKey } from "../locales.ts";
+import { ConnectDevicesSection } from "../ConnectDevicesSection.tsx";
+import { createDesktopConnectDevicesHostAdapter } from "../connect-devices-host-adapter.ts";
 import { ImportPage } from "../ImportPage.tsx";
 import { WebExtensionsSection, type ContentLocalePreference } from "../WebExtensionsSection.tsx";
 import {
@@ -34,6 +36,7 @@ import { toExtensionLocale } from "../web-extensions-helpers.ts";
 import { createDesktopStores, resolveBuiltinRoleAvatarUrl, type DesktopStores } from "./stores.ts";
 import type {
   DesktopExtensionsSurfaceAdapter,
+  DesktopMobileWebSurfaceAdapter,
   DesktopSessionImportSurfaceAdapter,
   DesktopSettingsSurfaceAdapterMap,
   DesktopSettingsSurfaceHandle,
@@ -423,6 +426,33 @@ function DesktopExtensionsSettingsApp({
   );
 }
 
+function DesktopMobileWebSettingsApp({
+  adapter,
+}: {
+  readonly adapter: DesktopMobileWebSurfaceAdapter;
+}): ReactNode {
+  const locale = useAdapterLocale(adapter);
+  const t = useMemo(
+    () =>
+      createTranslator<ImportLocaleKey>(
+        importEn,
+        importZh,
+        locale,
+      ) as TranslateNS<"codexhostImport">,
+    [locale],
+  );
+  const connectDevicesAdapter = useMemo(
+    () => createDesktopConnectDevicesHostAdapter(adapter.connectDevices),
+    [adapter.connectDevices],
+  );
+
+  return (
+    <div className={css.settingsSurface} data-desktop-settings-surface="mobile-web">
+      <ConnectDevicesSection t={t} adapter={connectDevicesAdapter} />
+    </div>
+  );
+}
+
 function DesktopSessionImportSettingsApp({
   adapter,
 }: {
@@ -648,7 +678,7 @@ const runtime: DesktopSurfacesRuntime = {
     shadowRoot: ShadowRoot,
     adapter: DesktopSettingsSurfaceAdapterMap[K],
   ): DesktopSettingsSurfaceHandle {
-    if (kind !== "extensions" && kind !== "session-import") {
+    if (kind !== "extensions" && kind !== "mobile-web" && kind !== "session-import") {
       throw new Error(`Unsupported desktop settings surface: ${String(kind)}`);
     }
     const doc = shadowRoot.ownerDocument;
@@ -668,6 +698,8 @@ const runtime: DesktopSurfacesRuntime = {
       <PortalContainerProvider container={portalNode}>
         {kind === "extensions" ? (
           <DesktopExtensionsSettingsApp adapter={adapter as DesktopExtensionsSurfaceAdapter} />
+        ) : kind === "mobile-web" ? (
+          <DesktopMobileWebSettingsApp adapter={adapter as DesktopMobileWebSurfaceAdapter} />
         ) : (
           <DesktopSessionImportSettingsApp
             adapter={adapter as DesktopSessionImportSurfaceAdapter}

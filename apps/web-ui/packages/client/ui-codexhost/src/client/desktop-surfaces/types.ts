@@ -1,9 +1,10 @@
 /** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
 import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
+import type { DesktopConnectDevicesBridge } from "../connect-devices-host-adapter.ts";
 import type { SessionImportHostAdapter } from "../session-import-host-adapter.ts";
 
 export type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
-export type DesktopSettingsSurfaceKind = "extensions" | "session-import";
+export type DesktopSettingsSurfaceKind = "extensions" | "mobile-web" | "session-import";
 
 export interface DesktopThreadSummary {
   readonly id: string;
@@ -95,6 +96,14 @@ export interface DesktopExtensionsSurfaceAdapter {
   readonly extensions: ExtensionsHostAdapter;
 }
 
+export interface DesktopMobileWebSurfaceAdapter {
+  readonly locale: string;
+  readonly colorScheme: "light" | "dark";
+  subscribeLocale(listener: (locale: string) => void): () => void;
+  subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
+  readonly connectDevices: DesktopConnectDevicesBridge;
+}
+
 export interface DesktopSessionImportSurfaceAdapter {
   readonly locale: string;
   readonly colorScheme: "light" | "dark";
@@ -105,6 +114,7 @@ export interface DesktopSessionImportSurfaceAdapter {
 
 export interface DesktopSettingsSurfaceAdapterMap {
   readonly extensions: DesktopExtensionsSurfaceAdapter;
+  readonly "mobile-web": DesktopMobileWebSurfaceAdapter;
   readonly "session-import": DesktopSessionImportSurfaceAdapter;
 }
 

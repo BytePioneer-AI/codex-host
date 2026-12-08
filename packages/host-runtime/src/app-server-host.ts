@@ -6548,8 +6548,9 @@ export class AppServerHost {
   }
 
   async #handleWebOpen(request: JsonRpcRequest): Promise<void> {
-    if (!webOpenParamsSchema.safeParse(request.params ?? {}).success) {
-      await this.#writer.json(rpcError(request, -32602, "Web params must be empty"));
+    const parsed = webOpenParamsSchema.safeParse(request.params ?? {});
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid Web open params"));
       return;
     }
     const opener = this.#options.webOpener;
@@ -6560,7 +6561,7 @@ export class AppServerHost {
       return;
     }
     try {
-      const result = webOpenResultSchema.parse(await opener.open());
+      const result = webOpenResultSchema.parse(await opener.open(parsed.data));
       await this.#writer.json(rpcEnvelope(request, { result }));
     } catch (error) {
       await this.#writer.json(rpcError(request, -32092, errorMessage(error).slice(0, 500)));

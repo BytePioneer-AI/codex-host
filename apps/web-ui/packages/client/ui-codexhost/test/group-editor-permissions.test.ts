@@ -5,6 +5,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   findHighestPermissionModeId,
+  isDangerousPermissionMode,
   reconcileDefaultHighestPermissionModes,
   type GroupEditorPermissionDraft,
   type GroupEditorPermissionModes,
@@ -23,9 +24,32 @@ const safeOnlyModes: readonly HarnessPermissionMode[] = [
   { id: modeId("workspace-write"), label: "Workspace write" },
 ];
 
-describe("findHighestPermissionModeId", () => {
+describe("isDangerousPermissionMode & findHighestPermissionModeId", () => {
   it("returns the first dangerous mode id when present", () => {
     expect(findHighestPermissionModeId(codexModes)).toBe(":danger-full-access");
+  });
+
+  it("recognizes legacy Codex and DeepSeek full-access ids when an older Host omits dangerous", () => {
+    const legacyCodexModes: readonly HarnessPermissionMode[] = [
+      { id: modeId(":read-only"), label: "Read only" },
+      { id: modeId(":workspace"), label: "Workspace write" },
+      { id: modeId(":danger-full-access"), label: "Full access" },
+    ];
+    const legacyDeepSeekModes: readonly HarnessPermissionMode[] = [
+      { id: modeId("workspace-write"), label: "Workspace write" },
+      { id: modeId("danger-full-access"), label: "Full access (dangerous)" },
+    ];
+    expect(findHighestPermissionModeId(legacyCodexModes)).toBe(":danger-full-access");
+    expect(findHighestPermissionModeId(legacyDeepSeekModes)).toBe("danger-full-access");
+    expect(isDangerousPermissionMode(legacyCodexModes[2])).toBe(true);
+    expect(isDangerousPermissionMode(legacyDeepSeekModes[1])).toBe(true);
+    expect(
+      isDangerousPermissionMode({
+        id: modeId(":danger-full-access"),
+        label: "Full access",
+        dangerous: false,
+      }),
+    ).toBe(false);
   });
 
   it("returns undefined when modes are missing, failed, empty, or have no dangerous option", () => {

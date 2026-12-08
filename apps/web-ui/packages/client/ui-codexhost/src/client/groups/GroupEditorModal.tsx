@@ -48,6 +48,7 @@ import { groupsApi } from "./api.ts";
 import { resolveGroupEditorWorktreeState, type GroupEditorCwdInspection } from "./derive.ts";
 import {
   findHighestPermissionModeId,
+  isDangerousPermissionMode,
   reconcileDefaultHighestPermissionModes,
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
@@ -1359,7 +1360,7 @@ function GroupEditorModalContent({
                   chosenPermission !== ""
                     ? memberModes?.find(({ id }) => id === chosenPermission)
                     : undefined;
-                const isDangerousPermission = selectedPermissionMode?.dangerous === true;
+                const isDangerousPermission = isDangerousPermissionMode(selectedPermissionMode);
                 const permissionUnavailable =
                   chosenPermission !== "" && selectedPermissionMode === undefined;
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
@@ -1406,7 +1407,7 @@ function GroupEditorModalContent({
                         return {
                           value: permission.id,
                           label,
-                          ...(permission.dangerous === true
+                          ...(isDangerousPermissionMode(permission)
                             ? { icon: <PermissionIconFullAccessRegular size={13} /> }
                             : {}),
                           ...(description !== undefined ? { description } : {}),

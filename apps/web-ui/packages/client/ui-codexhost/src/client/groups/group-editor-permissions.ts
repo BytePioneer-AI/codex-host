@@ -10,12 +10,31 @@ export interface GroupEditorPermissionDraft {
   readonly permissionTouched?: boolean | undefined;
 }
 
-/** Return the first permission mode marked `dangerous: true`, if any. */
+const KNOWN_DANGEROUS_PERMISSION_MODE_IDS = new Set<string>([
+  ":danger-full-access",
+  "danger-full-access",
+]);
+
+/**
+ * Identify whether a permission mode is dangerous / highest-privilege.
+ * Falls back to known Codex / DeepSeek full-access ids when connected to an
+ * older shared Host that has not yet restarted with `dangerous: true`.
+ */
+export function isDangerousPermissionMode(
+  mode: Pick<HarnessPermissionMode, "id" | "dangerous"> | undefined,
+): boolean {
+  if (!mode) return false;
+  if (mode.dangerous === true) return true;
+  if (mode.dangerous === false) return false;
+  return KNOWN_DANGEROUS_PERMISSION_MODE_IDS.has(mode.id);
+}
+
+/** Return the first dangerous permission mode id, if any. */
 export function findHighestPermissionModeId(
   modes: GroupEditorPermissionModes | undefined,
 ): HarnessPermissionModeId | undefined {
   if (!Array.isArray(modes)) return undefined;
-  return modes.find((mode) => mode.dangerous === true)?.id;
+  return modes.find((mode) => isDangerousPermissionMode(mode))?.id;
 }
 
 /**

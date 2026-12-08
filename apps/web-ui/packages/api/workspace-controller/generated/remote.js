@@ -299,6 +299,15 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_rename_result$schema =
   'updatedAt': z.string().readonly(),
 }).readonly(),
 }))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_parameter_0$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_parameter_0$schema$value ??= z.object({
+  'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
+  'sectionId': z.union([z.literal(null), z.string()]).readonly(),
+}))
+let _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_result$schema$value
+const _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_result$schema$value ??= z.object({
+  'sectionId': z.union([z.literal(null), z.string()]).readonly(),
+}))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_setWorkspacePinned_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_setWorkspacePinned_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_setWorkspacePinned_parameter_0$schema$value ??= z.object({
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
@@ -775,6 +784,30 @@ export const TYPERT_REMOTE = {
         create: _deepseek_ai_dsh_api_workspace_controller_workspace_rename_result$schema,
       },
       sourceLocation: {"file":"packages/api/workspace-controller/src/index.ts","line":118,"column":3},
+    },
+    {
+      id: '@deepseek-ai/dsh-api-workspace-controller#workspace/setDraftSection',
+      service: 'workspaceController',
+      namespace: 'workspace',
+      method: 'setDraftSection',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          wire: 'request',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspaceSetDraftSectionRequest',
+            create: _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_parameter_0$schema,
+          },
+        },
+      ],
+      result: {
+        mode: 'strict',
+        typeSymbol: '@deepseek-ai/dsh-api-workspace-controller/types#WorkspaceSetDraftSectionValue',
+        create: _deepseek_ai_dsh_api_workspace_controller_workspace_setDraftSection_result$schema,
+      },
     },
     {
       id: '@deepseek-ai/dsh-api-workspace-controller#workspace/setWorkspacePinned',

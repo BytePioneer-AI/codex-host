@@ -1422,6 +1422,7 @@ export function apply(ctx: ClientContext): void {
       remoteWorkspaceDialog.open({
         ...(detail?.hostId === undefined ? {} : { hostId: detail.hostId }),
         ...(detail?.preferRemote === undefined ? {} : { preferRemote: detail.preferRemote }),
+        ...(detail?.sectionId === undefined ? {} : { sectionId: detail.sectionId }),
       });
     };
     window.addEventListener(OPEN_ADD_REMOTE_WORKSPACE_EVENT, onOpenAddRemoteWorkspace);

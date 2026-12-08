@@ -380,7 +380,7 @@ export type WorkspaceBrowserInjected = {
    * open it; without an explicit workspace, inherit the current Session
    * Workspace, then the recent Workspace, or clear into the New Session view.
    */
-  startSession: (workspaceId?: WorkspaceId) => void;
+  startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
   /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */

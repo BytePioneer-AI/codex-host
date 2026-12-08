@@ -145,6 +145,8 @@ interface Draft {
   roleSlug?: string;
   /** True once the user explicitly selected a Role, Harness, or Model on this blank draft. */
   explicitSelection?: boolean;
+  /** Custom Thread section the started Thread joins (New conversation from a section heading). */
+  sectionId?: string;
 }
 
 interface OwnerConfigurationSnapshot {
@@ -1819,7 +1821,33 @@ export class ChSessions {
     // Navigation reads the retained draft during binding; remove its row only afterward.
     // Keep the alias for in-flight requests, without deleting the native Thread.
     this.events.emit("api-session/removed", draft.id);
+    if (draft.sectionId) void this.placeStartedThreadInSection(thread.id, draft.sectionId);
     return thread.id;
+  }
+
+  /**
+   * Append a just-started Thread to the section its draft was created from.
+   * Runs after binding so the first prompt is never held back; a failure leaves
+   * the Thread where Codex put it, which the sidebar already shows.
+   */
+  private async placeStartedThreadInSection(threadId: string, sectionId: string): Promise<void> {
+    if (
+      this.closed ||
+      !this.workspaces.hasThreadSection(sectionId) ||
+      this.workspaces.isArchived(threadId) ||
+      this.workspaces.pinnedSessionIds().includes(threadId)
+    )
+      return;
+    try {
+      await this.host.request("codexhost/thread/sections/move", {
+        threadId,
+        sectionId,
+        beforeThreadId: null,
+      });
+      await this.refreshSectionMove({ threadId, sectionId }).catch(() => undefined);
+    } catch (error) {
+      console.warn("[ch-sessions] could not place the new Thread in its section:", error);
+    }
   }
 
   /**
@@ -2244,6 +2272,27 @@ export class ChSessions {
         return result.success ? result.data : { status: "unknown" };
       });
     }
+    rpc.register("workspace/setDraftSection", (args) => {
+      const input = requestOf<{ sessionId?: unknown; sectionId?: unknown }>(args);
+      const { sessionId, sectionId } = input;
+      if (
+        typeof sessionId !== "string" ||
+        !sessionId ||
+        (sectionId !== null && (typeof sectionId !== "string" || !sectionId))
+      )
+        throw new RpcError("workspace/section-invalid", "Invalid draft section.");
+      const draft = this.drafts.get(sessionId);
+      if (!draft || draft.creating || draft.started || draft.canonicalId)
+        throw new RpcError(
+          "workspace/section-unavailable",
+          "This conversation has already started or is no longer a draft.",
+        );
+      if (sectionId !== null && !this.workspaces.hasThreadSection(sectionId))
+        throw new RpcError("workspace/section-unavailable", "This section is unavailable.");
+      if (sectionId === null) delete draft.sectionId;
+      else draft.sectionId = sectionId;
+      return { sectionId };
+    });
     rpc.register("workspace/moveSessionToSection", async (args) => {
       const input = requestOf<{
         sessionId: string;

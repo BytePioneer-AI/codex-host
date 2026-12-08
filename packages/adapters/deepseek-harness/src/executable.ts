@@ -10,8 +10,119 @@ import {
   withNodeRuntimeOnPath,
 } from "@codexhost/harness-discovery";
 
+const WINDOWS_DESKTOP_UNINSTALL_KEY =
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e";
+const WINDOWS_REGISTRY_QUERY_TIMEOUT_MS = 2_000;
+const WINDOWS_DESKTOP_CLI_RELATIVE_PATH = [
+  "resources",
+  "runtime",
+  "cli",
+  "bin",
+  "dsh.cmd",
+] as const;
+const MACOS_DESKTOP_APP_NAME = "DeepSeek Harness.app";
+const MACOS_DESKTOP_CLI_RELATIVE_PATH = [
+  "Contents",
+  "Resources",
+  "runtime",
+  "cli",
+  "bin",
+  "dsh",
+] as const;
+
 function environmentValue(environment: NodeJS.ProcessEnv, name: string): string | undefined {
   return Object.entries(environment).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
+}
+
+function resolveWindowsSystem32Executable(
+  environment: NodeJS.ProcessEnv,
+  executable: string,
+): string | undefined {
+  const systemRoot =
+    environmentValue(environment, "SystemRoot") ?? environmentValue(environment, "windir");
+  if (!systemRoot || !/^[A-Za-z]:[\\/]/u.test(systemRoot)) return undefined;
+  return path.win32.join(systemRoot, "System32", executable);
+}
+
+function parseWindowsRegistryStringValue(stdout: string, valueName: string): string | undefined {
+  const pattern = new RegExp(String.raw`^\s*${valueName}\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$`, "iu");
+  for (const line of stdout.split(/\r?\n/u)) {
+    const match = pattern.exec(line);
+    const raw = match?.[1]?.trim();
+    if (!raw) continue;
+    const value =
+      raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+    if (value && /^[A-Za-z]:[\\/]/u.test(value)) return value;
+  }
+  return undefined;
+}
+
+function readWindowsDesktopInstallLocation(environment: NodeJS.ProcessEnv): string | undefined {
+  const regPath = resolveWindowsSystem32Executable(environment, "reg.exe");
+  if (!regPath) return undefined;
+  const result = spawnSync(
+    regPath,
+    ["query", WINDOWS_DESKTOP_UNINSTALL_KEY, "/v", "InstallLocation"],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+      timeout: WINDOWS_REGISTRY_QUERY_TIMEOUT_MS,
+    },
+  );
+  if (
+    !result ||
+    result.error ||
+    result.signal ||
+    result.status !== 0 ||
+    typeof result.stdout !== "string"
+  ) {
+    return undefined;
+  }
+  return parseWindowsRegistryStringValue(result.stdout, "InstallLocation");
+}
+
+function resolveDeepSeekDesktopCommand(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform === "win32") {
+    const candidates: string[] = [];
+    const installLocation = readWindowsDesktopInstallLocation(environment);
+    if (installLocation) {
+      candidates.push(path.win32.join(installLocation, ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH));
+    }
+    const localAppData = environmentValue(environment, "LOCALAPPDATA");
+    if (localAppData && /^[A-Za-z]:[\\/]/u.test(localAppData)) {
+      const defaultCandidate = path.win32.join(
+        localAppData,
+        "Programs",
+        "DeepSeek Harness",
+        ...WINDOWS_DESKTOP_CLI_RELATIVE_PATH,
+      );
+      if (!candidates.some((entry) => entry.toLowerCase() === defaultCandidate.toLowerCase())) {
+        candidates.push(defaultCandidate);
+      }
+    }
+    return candidates.find((candidate) => isExecutableFile(candidate, "win32"));
+  }
+  if (platform === "darwin") {
+    const candidates = [
+      path.posix.join("/Applications", MACOS_DESKTOP_APP_NAME, ...MACOS_DESKTOP_CLI_RELATIVE_PATH),
+    ];
+    const home = environmentValue(environment, "HOME") ?? homedir();
+    if (home && path.posix.isAbsolute(home)) {
+      const userCandidate = path.posix.join(
+        home,
+        "Applications",
+        MACOS_DESKTOP_APP_NAME,
+        ...MACOS_DESKTOP_CLI_RELATIVE_PATH,
+      );
+      if (!candidates.includes(userCandidate)) candidates.push(userCandidate);
+    }
+    return candidates.find((candidate) => isExecutableFile(candidate, "darwin"));
+  }
+  return undefined;
 }
 
 export interface DeepSeekCommandInvocation {
@@ -106,6 +217,8 @@ export function resolveDeepSeekCommand(
     { environment },
   )?.executable;
   if (dsh) return { command: dsh, arguments: [], kind: "dsh" };
+  const desktop = resolveDeepSeekDesktopCommand(environment, process.platform);
+  if (desktop) return { command: desktop, arguments: [], kind: "dsh" };
   const npx = resolveHarnessExecutable(
     { id: "deepseek-harness", command: process.platform === "win32" ? "npx.cmd" : "npx" },
     { environment },
@@ -143,12 +256,11 @@ export function deepSeekProcessInvocation(
 }
 
 export function resolveWindowsTaskkillPath(environment: NodeJS.ProcessEnv): string {
-  const systemRoot =
-    environmentValue(environment, "SystemRoot") ?? environmentValue(environment, "windir");
-  if (!systemRoot || !/^[A-Za-z]:[\\/]/u.test(systemRoot)) {
+  const taskkillPath = resolveWindowsSystem32Executable(environment, "taskkill.exe");
+  if (!taskkillPath) {
     throw new Error("Windows SystemRoot is unavailable or invalid");
   }
-  return path.win32.join(systemRoot, "System32", "taskkill.exe");
+  return taskkillPath;
 }
 
 export function killDeepSeekProcessTree(

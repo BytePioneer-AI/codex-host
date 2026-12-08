@@ -19,6 +19,9 @@ import type {
   GroupsReadMemoryResult,
   GroupsRebindMemberParams,
   GroupsRebindMemberResult,
+  GroupsResetMemberParams,
+  GroupsResetMemberResult,
+  GroupsResetMembersResult,
   GroupsUpdateMemberParams,
   GroupsUpdateMemoryParams,
   GroupsUpdateMemoryResult,
@@ -892,6 +895,18 @@ export class GroupStore {
 
   async rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     const result = await groupsApi.rebindMember(params);
+    this.upsertRoom(result.room);
+    return result;
+  }
+
+  async resetMember(params: GroupsResetMemberParams): Promise<GroupsResetMemberResult> {
+    const result = await groupsApi.resetMember(params);
+    this.upsertRoom(result.room);
+    return result;
+  }
+
+  async resetMembers(roomId: string): Promise<GroupsResetMembersResult> {
+    const result = await groupsApi.resetMembers(roomId);
     this.upsertRoom(result.room);
     return result;
   }

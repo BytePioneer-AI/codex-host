@@ -27,6 +27,7 @@ import {
   IconEllipsisOutlineRegular,
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   IconSettingsOutlineRegular,
   IconSparkleRegular,
   IconTrashOutlineRegular,
@@ -211,6 +212,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [resettingMember, setResettingMember] = useState<GroupMember | null>(null);
+  const [resettingBusy, setResettingBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetAllRoomId, setResetAllRoomId] = useState<string | null>(null);
+  const [resetAllBusy, setResetAllBusy] = useState(false);
+  const [resetAllError, setResetAllError] = useState<string | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
@@ -427,6 +434,48 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const canHandoffMember =
     room.remote === undefined && loadModelCatalog !== undefined && onHandoffMember !== undefined;
 
+  const confirmResetMember = async (): Promise<void> => {
+    if (!resettingMember || resettingBusy) return;
+    setResettingBusy(true);
+    setResetError(null);
+    try {
+      await groupStore.resetMember({
+        roomId: room.roomId,
+        memberId: resettingMember.memberId,
+      });
+      setResettingMember(null);
+      setJumpHint(t("member.resetSucceeded", { name: resettingMember.displayName }));
+    } catch (err: unknown) {
+      setResetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResettingBusy(false);
+    }
+  };
+
+  const confirmResetAllMembers = async (): Promise<void> => {
+    if (resetAllRoomId === null || resetAllBusy) return;
+    const targetRoomId = resetAllRoomId;
+    setResetAllBusy(true);
+    setResetAllError(null);
+    try {
+      const result = await groupStore.resetMembers(targetRoomId);
+      setResetAllRoomId(null);
+      if (activeRoomIdRef.current === targetRoomId) {
+        setJumpHint(
+          t("member.resetAllSucceeded", {
+            reset: String(result.reset.length),
+            skipped: String(result.skipped.length),
+            failed: String(result.failed.length),
+          }),
+        );
+      }
+    } catch (err: unknown) {
+      setResetAllError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetAllBusy(false);
+    }
+  };
+
   const handoffMember = useMemo(
     () =>
       handoffMemberSnapshot === null
@@ -607,6 +656,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               setRemovingMember(member);
             }}
             onRequestDeleteRoom={() => groupStore.openDeleteModal(room.roomId)}
+            onRequestResetAllMembers={() => {
+              setResetAllError(null);
+              setResetAllRoomId(room.roomId);
+            }}
             onNotify={setJumpHint}
             onClose={() => setSettingsOpen(false)}
             t={t}
@@ -909,6 +962,17 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     </MenuItemButton>
                   )}
                   <MenuItemButton
+                    icon={<IconRefreshOutlineRegular size={13} />}
+                    disabled={addMemberDisabled}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      setResetError(null);
+                      setResettingMember(member);
+                    }}
+                  >
+                    {t("member.reset")}
+                  </MenuItemButton>
+                  <MenuItemButton
                     onSelect={() => {
                       setOpenMemberMenuId(null);
                       void groupStore
@@ -1063,6 +1127,94 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         {removeError !== null && (
           <div className={css.modalError} role="alert">
             {removeError}
+          </div>
+        )}
+      </Modal>
+
+      {/* Reset Member Session Confirmation Modal */}
+      <Modal
+        open={resettingMember !== null}
+        onClose={() => {
+          if (!resettingBusy) {
+            setResetError(null);
+            setResettingMember(null);
+          }
+        }}
+        title={resettingMember ? t("member.resetTitle", { name: resettingMember.displayName }) : ""}
+        description={
+          resettingMember ? t("member.resetDesc", { name: resettingMember.displayName }) : undefined
+        }
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resettingBusy}
+              onClick={() => {
+                setResetError(null);
+                setResettingMember(null);
+              }}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={resettingBusy}
+              onClick={() => void confirmResetMember()}
+            >
+              {resettingBusy ? t("member.resetting") : t("member.resetConfirm")}
+            </Button>
+          </>
+        }
+      >
+        {resetError !== null && (
+          <div className={css.modalError} role="alert">
+            {resetError}
+          </div>
+        )}
+      </Modal>
+
+      {/* Reset All Member Sessions Confirmation Modal */}
+      <Modal
+        open={resetAllRoomId === room.roomId}
+        onClose={() => {
+          if (!resetAllBusy) {
+            setResetAllError(null);
+            setResetAllRoomId(null);
+          }
+        }}
+        title={t("member.resetAllTitle")}
+        description={t("member.resetAllDesc")}
+        closeLabel={t("close")}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resetAllBusy}
+              onClick={() => {
+                setResetAllError(null);
+                setResetAllRoomId(null);
+              }}
+            >
+              {t("cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={resetAllBusy}
+              onClick={() => void confirmResetAllMembers()}
+            >
+              {resetAllBusy ? t("member.resetting") : t("member.resetAllConfirm")}
+            </Button>
+          </>
+        }
+      >
+        {resetAllError !== null && (
+          <div className={css.modalError} role="alert">
+            {resetAllError}
           </div>
         )}
       </Modal>

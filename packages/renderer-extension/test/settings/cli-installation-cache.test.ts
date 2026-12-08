@@ -392,4 +392,201 @@ describe("Settings → Agents & Engines CLI update cache reuse", () => {
       mounted.dispose();
     }
   });
+
+  it("recovers invalidated in-flight Harness and Codex checks on another Host across remount and host switch", async () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    const staleLocalHarness1 = deferred<HarnessInstallationState>();
+    const staleLocalCodex1 = deferred<CodexInstallationState>();
+    const staleLocalHarness2 = deferred<HarnessInstallationState>();
+    const staleLocalCodex2 = deferred<CodexInstallationState>();
+    let localHarnessCalls = 0;
+    let localCodexCalls = 0;
+
+    const installation = vi.fn((host: string): Promise<HarnessInstallationState> => {
+      if (host === "local") {
+        localHarnessCalls += 1;
+        if (localHarnessCalls === 1) return staleLocalHarness1.promise;
+        if (localHarnessCalls === 2) return staleLocalHarness2.promise;
+        return Promise.resolve({
+          currentVersion: "1.0.0",
+          latestVersion: `1.${localHarnessCalls}.0`,
+          updateAvailable: true,
+          canUpdate: true,
+        });
+      }
+      return Promise.resolve({
+        currentVersion: "2.0.0",
+        latestVersion: "2.0.0",
+        updateAvailable: false,
+        canUpdate: true,
+      });
+    });
+    const codexInstallation = vi.fn((host: string): Promise<CodexInstallationState> => {
+      if (host === "local") {
+        localCodexCalls += 1;
+        if (localCodexCalls === 1) return staleLocalCodex1.promise;
+        if (localCodexCalls === 2) return staleLocalCodex2.promise;
+        return Promise.resolve({
+          currentVersion: "0.165.0",
+          latestVersion: `0.17${localCodexCalls}.0`,
+          updateAvailable: true,
+          canInstall: false,
+          canUpdate: true,
+          source: "cli",
+          installChannel: "npm",
+          status: codexStatus("0.165.0"),
+        });
+      }
+      return Promise.resolve({
+        currentVersion: "0.170.0",
+        latestVersion: "0.170.0",
+        updateAvailable: false,
+        canInstall: false,
+        canUpdate: true,
+        source: "cli",
+        installChannel: "npm",
+        status: codexStatus("0.170.0"),
+      });
+    });
+
+    const listeners = new Set<() => void>();
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot(): RendererConnectionSnapshot {
+        return {
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              codex: { availability: "ready", status: codexStatus("0.165.0"), error: null },
+              agents: [
+                {
+                  agent: "pi",
+                  plugin: { id: "pi", name: "Pi", version: "1.0.0" },
+                  availability: "ready",
+                  error: null,
+                },
+              ],
+            },
+            {
+              hostId: "remote-b",
+              active: false,
+              codex: { availability: "ready", status: codexStatus("0.170.0"), error: null },
+              agents: [
+                {
+                  agent: "pi",
+                  plugin: { id: "pi", name: "Pi", version: "2.0.0" },
+                  availability: "ready",
+                  error: null,
+                },
+              ],
+            },
+          ],
+        };
+      },
+      refresh: vi.fn(async () => undefined),
+      installation,
+      codexInstallation,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+
+    // Part 1: remount recovery after an in-flight check on another Host is invalidated by Refresh.
+    const first = mountConnectionsPage(diagnostics);
+    try {
+      await vi.waitFor(() => {
+        expect(localHarnessCalls).toBe(1);
+        expect(localCodexCalls).toBe(1);
+      });
+
+      first.root.querySelector<HTMLButtonElement>('[data-connection-host-tab="remote-b"]')?.click();
+      first.root.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')?.click();
+      await vi.waitFor(() => {
+        expect(installation).toHaveBeenCalledWith("remote-b", "pi", "check");
+        expect(codexInstallation).toHaveBeenCalledWith("remote-b", "check");
+      });
+
+      staleLocalHarness1.resolve({
+        currentVersion: "1.0.0",
+        latestVersion: "1.0.1",
+        updateAvailable: true,
+        canUpdate: true,
+      });
+      staleLocalCodex1.resolve({
+        currentVersion: "0.165.0",
+        latestVersion: "0.171.0",
+        updateAvailable: true,
+        canInstall: false,
+        canUpdate: true,
+        source: "cli",
+        installChannel: "npm",
+        status: codexStatus("0.165.0"),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      first.dispose();
+    }
+
+    // Part 2: reopening Settings starts fresh checks on local (#2), then invalidates #2 while
+    // pending and verifies switching back to local within the same mount recovers (#3).
+    const second = mountConnectionsPage(diagnostics);
+    try {
+      await vi.waitFor(() => {
+        expect(localHarnessCalls).toBe(2);
+        expect(localCodexCalls).toBe(2);
+      });
+
+      second.root
+        .querySelector<HTMLButtonElement>('[data-connection-host-tab="remote-b"]')
+        ?.click();
+      second.root.querySelector<HTMLButtonElement>('[data-connection-action="refresh"]')?.click();
+      await vi.waitFor(() => {
+        expect(diagnostics.refresh).toHaveBeenCalledTimes(2);
+      });
+
+      staleLocalHarness2.resolve({
+        currentVersion: "1.0.0",
+        latestVersion: "1.0.2",
+        updateAvailable: true,
+        canUpdate: true,
+      });
+      staleLocalCodex2.resolve({
+        currentVersion: "0.165.0",
+        latestVersion: "0.172.0",
+        updateAvailable: true,
+        canInstall: false,
+        canUpdate: true,
+        source: "cli",
+        installChannel: "npm",
+        status: codexStatus("0.165.0"),
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      second.root.querySelector<HTMLButtonElement>('[data-connection-host-tab="local"]')?.click();
+      await vi.waitFor(() => {
+        expect(localHarnessCalls).toBe(3);
+        expect(localCodexCalls).toBe(3);
+      });
+      await vi.waitFor(() => {
+        expect(
+          second.root.querySelector<HTMLButtonElement>('[data-connection-action="update-all"]')
+            ?.textContent,
+        ).toContain("全部更新 (2)");
+      });
+      expect(second.root.textContent).not.toContain("正在检查版本");
+    } finally {
+      second.dispose();
+    }
+  });
 });

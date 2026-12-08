@@ -132,6 +132,7 @@ function createCodexEngineSession(
   const invalidate = (): void => {
     checkGeneration += 1;
     checkedAt = null;
+    checkPromise = null;
     options?.onInvalidate?.();
   };
 
@@ -142,12 +143,15 @@ function createCodexEngineSession(
     if (force) {
       checkGeneration += 1;
       checkedAt = null;
+      checkPromise = null;
       options?.onInvalidate?.();
     }
     const generation = checkGeneration;
     statusKind = "checking";
     notify(false);
-    const run = (async () => {
+    let settled = false;
+    let run: Promise<void> | null = null;
+    run = (async () => {
       try {
         const result = await client.run("check");
         if (mutationPromise || generation !== checkGeneration) return;
@@ -162,11 +166,12 @@ function createCodexEngineSession(
         statusKind = isUnsupportedCodexError(error) ? "unsupported" : "failed";
         if (codexState) codexState = { ...codexState, canUpdate: false };
       } finally {
-        if (generation === checkGeneration) checkPromise = null;
+        settled = true;
+        if (checkPromise === run) checkPromise = null;
         if (!mutationPromise && generation === checkGeneration) notify(true);
       }
     })();
-    checkPromise = run;
+    if (!settled) checkPromise = run;
     return run;
   };
 
@@ -360,9 +365,9 @@ export function createCodexEngineVersions(
   isUpdating(hostId: string): boolean;
   isInstalling(hostId: string): boolean;
   invalidateAll(): void;
-  recheck(hostId: string): void;
 } {
   const panels = new Map<string, CodexEngineVersionPanel>();
+  const needsRecheck = new Set<string>();
   const sessions = diagnostics ? getSessionStore(diagnostics) : null;
   const runCodexInstallation = diagnostics?.codexInstallation?.bind(diagnostics);
   const refreshCodex = diagnostics?.refreshCodex?.bind(diagnostics);
@@ -379,18 +384,20 @@ export function createCodexEngineVersions(
       for (const session of sessions.values()) {
         session.invalidate();
       }
-    },
-    recheck(hostId) {
-      if (signal.aborted || !sessions) return;
-      const session = sessions.get(hostId);
-      if (session && panels.has(hostId)) {
-        void session.check({ force: true });
+      for (const hostId of panels.keys()) {
+        needsRecheck.add(hostId);
       }
     },
     get(hostId, codex) {
       if (!runCodexInstallation || codex.legacyFallback || signal.aborted) return undefined;
       let panel = panels.get(hostId);
-      if (panel) return panel;
+      if (panel) {
+        if (needsRecheck.delete(hostId)) {
+          const session = sessions?.get(hostId);
+          if (session) void session.check({ force: true });
+        }
+        return panel;
+      }
 
       let session = sessions?.get(hostId);
       if (!session) {

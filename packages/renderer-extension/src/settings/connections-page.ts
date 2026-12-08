@@ -860,21 +860,7 @@ export function createConnectionsSettingsPage(
             diagnostics.installationCache?.invalidateAll();
             versions.invalidateAll();
             codexVersions.invalidateAll();
-            const refreshedSnapshot = diagnostics.snapshot();
-            render(refreshedSnapshot);
-            const activeHost = refreshedSnapshot.hosts.find(
-              (host) => host.hostId === selectedHostId,
-            );
-            if (activeHost) {
-              for (const agent of activeHost.agents) {
-                if (agent.availability !== "notInstalled" && agent.availability !== "checking") {
-                  versions.recheck(activeHost.hostId, agent.agent);
-                }
-              }
-              if (activeHost.codex && !activeHost.codex.legacyFallback) {
-                codexVersions.recheck(activeHost.hostId);
-              }
-            }
+            render(diagnostics.snapshot());
           },
           failure(error) {
             pending = false;

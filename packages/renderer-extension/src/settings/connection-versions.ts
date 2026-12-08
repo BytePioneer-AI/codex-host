@@ -39,9 +39,9 @@ export function createConnectionVersions(
   get(hostId: string, agent: ExternalRendererAgent, name: string): HarnessVersionPanel | undefined;
   isUpdating(hostId: string, agent: ExternalRendererAgent): boolean;
   invalidateAll(): void;
-  recheck(hostId: string, agent: ExternalRendererAgent): void;
 } {
   const panels = new Map<string, HarnessVersionPanel>();
+  const needsRecheck = new Set<string>();
   const installation = diagnostics?.installation?.bind(diagnostics);
   const sessions = diagnostics ? getSessionStore(diagnostics) : null;
   const sessionKey = (hostId: string, agent: ExternalRendererAgent): string =>
@@ -56,13 +56,8 @@ export function createConnectionVersions(
       for (const session of sessions.values()) {
         session.invalidate();
       }
-    },
-    recheck(hostId, agent) {
-      if (signal.aborted || !sessions) return;
-      const key = sessionKey(hostId, agent);
-      const session = sessions.get(key);
-      if (session && panels.has(key)) {
-        void session.check({ force: true });
+      for (const key of panels.keys()) {
+        needsRecheck.add(key);
       }
     },
     get(hostId, agent, name) {
@@ -107,6 +102,9 @@ export function createConnectionVersions(
             confirmHarnessUpdate(container, messages, signal, name, target, verified),
         );
         panels.set(key, panel);
+      } else if (needsRecheck.delete(key)) {
+        const session = sessions?.get(key);
+        if (session) void session.check({ force: true });
       }
       return panel;
     },

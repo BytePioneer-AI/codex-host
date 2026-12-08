@@ -76,6 +76,7 @@ export function createHarnessVersionSession(
   const invalidate = (): void => {
     checkGeneration += 1;
     checkedAt = null;
+    checkPromise = null;
     options?.onInvalidate?.();
   };
 
@@ -86,12 +87,15 @@ export function createHarnessVersionSession(
     if (force) {
       checkGeneration += 1;
       checkedAt = null;
+      checkPromise = null;
       options?.onInvalidate?.();
     }
     const generation = checkGeneration;
     statusKind = "checking";
     notify(false);
-    const run = (async () => {
+    let settled = false;
+    let run: Promise<void> | null = null;
+    run = (async () => {
       try {
         const result = await client.run("check");
         if (signal?.aborted || updatePromise || generation !== checkGeneration) return;
@@ -105,13 +109,14 @@ export function createHarnessVersionSession(
         statusKind = isUnsupportedInstallationError(error) ? "unsupported" : "failed";
         if (state) state = { ...state, canUpdate: false };
       } finally {
-        if (generation === checkGeneration) checkPromise = null;
+        settled = true;
+        if (checkPromise === run) checkPromise = null;
         if (!signal?.aborted && !updatePromise && generation === checkGeneration) {
           notify(true);
         }
       }
     })();
-    checkPromise = run;
+    if (!settled) checkPromise = run;
     return run;
   };
 
@@ -356,10 +361,10 @@ export function createHarnessVersionPanel(
     if (owner?.requestAnimationFrame) {
       checkFrame = owner.requestAnimationFrame(() => {
         checkFrame = null;
-        if (signal.aborted) return;
+        if (signal.aborted || session.statusKind !== "checking") return;
         checkTimer = owner.setTimeout(() => {
           checkTimer = null;
-          if (!signal.aborted) void session.check();
+          if (!signal.aborted && session.statusKind === "checking") void session.check();
         }, 0);
       });
     } else {

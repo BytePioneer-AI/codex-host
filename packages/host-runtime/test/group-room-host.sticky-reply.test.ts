@@ -255,6 +255,29 @@ it("auto-posts non-flight background turns to the most recent sticky room and ho
     });
     await new Promise((r) => setTimeout(r, 40));
     expect((await host.read({ roomId: roomA.roomId })).messages).toHaveLength(9);
+
+    // An in-place session reset detaches the replaced Thread the same way: its late output stays
+    // out of the room while the seat now points at the fresh Thread.
+    const reset = await host.resetMember({
+      roomId: roomA.roomId,
+      memberId: alphaA!.memberId,
+    });
+    expect(reset).toMatchObject({
+      previousThreadId: replacementThreadId,
+      member: { memberId: alphaA!.memberId, handle: "alpha" },
+    });
+    host.turnCompleted(
+      replacementThreadId,
+      "bg-after-reset",
+      () => "Stale replaced thread output",
+      { status: "completed" },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    const afterReset = await host.read({ roomId: roomA.roomId });
+    expect(afterReset.messages).toHaveLength(9);
+    expect((await host.get({ roomId: roomA.roomId })).room?.members[0]?.threadId).toBe(
+      reset.member.threadId,
+    );
   } finally {
     host.close();
   }

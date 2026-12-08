@@ -111,10 +111,10 @@ import {
 import {
   createOfficialGroupThread,
   GroupWakeSuperseded,
-  readOfficialGroupFinal,
+  readOfficialGroupFinalResult,
   startOfficialGroupTurn,
 } from "./group-native-turns.js";
-import { groupFinalText } from "./group-turn-text.js";
+import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
   roleInstructions,
   roleSnapshot,
@@ -1798,7 +1798,7 @@ export class AppServerHost {
               id,
               turn.id,
               () =>
-                readOfficialGroupFinal(
+                readOfficialGroupFinalResult(
                   (method, params) => this.#requestOfficial(method, params),
                   id,
                   turn,
@@ -1959,18 +1959,37 @@ export class AppServerHost {
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
-        if (typeof turn.id === "string" && turn.id.length > 0)
-          this.#groups.turnCompleted(
-            thread.id,
-            turn.id,
-            () =>
-              turn.status === "completed" &&
-              !thread.steeredTurnIds.has(hostTurnIdSchema.parse(turn.id)) &&
-              Array.isArray(turn.items)
-                ? groupFinalText(turn.items)
-                : undefined,
-            extractGroupTurnCompletion(turn),
-          );
+        if (typeof turn.id !== "string" || turn.id.length === 0) return;
+        const turnId = hostTurnIdSchema.parse(turn.id);
+        const steered = thread.steeredTurnIds.has(turnId);
+        const nativeTurnRef = thread.record.turnMappings.find(
+          (mapping) => mapping.hostTurnId === turnId,
+        )?.nativeTurnRef;
+        this.#groups.turnCompleted(
+          thread.id,
+          turn.id,
+          () =>
+            readExternalGroupFinalResult({
+              turn,
+              steered,
+              nativeTurnRef,
+              readSnapshot:
+                !thread.sessionUnavailable && nativeTurnRef
+                  ? () =>
+                      thread.sessionUnavailable
+                        ? Promise.resolve({
+                            ok: false,
+                            error: {
+                              code: "invalidState",
+                              message: "External Harness Session is unavailable",
+                              retryable: false,
+                            },
+                          })
+                        : thread.session.readSnapshot()
+                  : undefined,
+            }),
+          extractGroupTurnCompletion(turn),
+        );
       },
     });
     const desktopEnvironment = options.environment ?? process.env;
@@ -4036,6 +4055,7 @@ export class AppServerHost {
       await this.#questions.closeWhere((request) => request.threadId === params.threadId);
       this.#activeOfficialTurns.delete(params.threadId);
       this.#signalActiveWorkChanged();
+      this.#groups.releaseFlights((threadId) => threadId === params.threadId);
       return;
     }
     if (
@@ -9569,8 +9589,12 @@ export class AppServerHost {
         return;
       }
       this.#diagnose(`Queued External Turn failed to start: ${errorMessage(error)}`);
-      if (this.#externalQueue.pause(thread.id, "failed"))
+      if (this.#externalQueue.pause(thread.id, "failed")) {
         await this.#publishExternalQueue(thread.id);
+      }
+      if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
+        this.#notifyThreadIdle(thread.id);
+      }
     }
   }
 
@@ -9683,6 +9707,14 @@ export class AppServerHost {
         const deleted = this.#externalQueue.delete(thread.id, itemId);
         if (deleted) await this.#publishExternalQueue(thread.id);
         await this.#writer.json(rpcEnvelope(request, { result: { deleted } }));
+        if (
+          deleted &&
+          !this.#externalThreadBusy(thread) &&
+          (!this.#externalQueue.canStartAutomatically(thread.id) ||
+            this.#externalQueue.isPaused(thread.id))
+        ) {
+          this.#notifyThreadIdle(thread.id);
+        }
         return;
       }
       if (request.method === "thread/queue/start") {
@@ -10471,6 +10503,7 @@ export class AppServerHost {
         } else {
           this.clientEvents.changed(thread.id, "turn/completed");
         }
+        if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
         return;
       }
       const threadId = thread.id;
@@ -10505,6 +10538,7 @@ export class AppServerHost {
             : undefined,
         extractGroupTurnCompletion(turn),
       );
+      if (!thread.running && !thread.activeTurnId) this.#notifyThreadIdle(thread.id);
       return;
     }
     if (thread.sessionUnavailable && "turnId" in event) {

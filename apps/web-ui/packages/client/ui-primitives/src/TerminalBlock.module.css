@@ -160,6 +160,7 @@
   max-height: var(--dsl-terminal-output-max-height, none);
   padding: 12px 14px 12px 0;
   font: var(--dsl-terminal-font);
+  font-variant-ligatures: none;
   overflow-x: auto;
   overflow-y: auto;
 }

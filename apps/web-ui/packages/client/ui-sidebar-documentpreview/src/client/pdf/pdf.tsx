@@ -294,7 +294,7 @@ function PdfPage({
         renderSignal.throwIfAborted();
         const buffer = node.ownerDocument.createElement("canvas");
         try {
-          const size = await renderPdfPage(
+          await renderPdfPage(
             document,
             page,
             buffer,
@@ -306,25 +306,28 @@ function PdfPage({
                   return newText;
                 }
               : undefined,
+            (size) => {
+              renderSignal.throwIfAborted();
+              const context = node.getContext("2d");
+              if (context === null) throw new Error("PDF canvas has no 2D context");
+              node.width = buffer.width;
+              node.height = buffer.height;
+              node.style.setProperty("--pdf-page-width", `${size.width}px`);
+              node.style.setProperty("--pdf-page-height", `${size.height}px`);
+              context.drawImage(buffer, 0, 0);
+              setPageSize((prev) =>
+                prev !== undefined && prev.width === size.width && prev.height === size.height
+                  ? prev
+                  : size,
+              );
+              onWidth?.(size.width);
+              setState("ready");
+            },
           );
           renderSignal.throwIfAborted();
-          const context = node.getContext("2d");
-          if (context === null) throw new Error("PDF canvas has no 2D context");
-          node.width = buffer.width;
-          node.height = buffer.height;
-          node.style.setProperty("--pdf-page-width", `${size.width}px`);
-          node.style.setProperty("--pdf-page-height", `${size.height}px`);
-          context.drawImage(buffer, 0, 0);
           textTask.current ??= newText;
           newText = undefined;
           renderedZoom.current = zoom;
-          setPageSize((prev) =>
-            prev !== undefined && prev.width === size.width && prev.height === size.height
-              ? prev
-              : size,
-          );
-          onWidth?.(size.width);
-          setState("ready");
         } finally {
           buffer.width = buffer.height = 0;
           newText?.cancel();

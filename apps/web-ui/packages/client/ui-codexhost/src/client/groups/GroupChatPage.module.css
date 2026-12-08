@@ -1005,6 +1005,14 @@
   contain: layout style;
 }
 
+.annotationRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
+}
+
 .userBubble {
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.72), 84%);
   padding: 10px 16px;
@@ -1676,6 +1684,10 @@
 
 .hiddenFileInput {
   display: none;
+}
+
+.annotationTrayWrap {
+  padding: 0 10px;
 }
 
 .attachmentDraftStrip {

@@ -2,7 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GroupAttachment, GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import {
+  parseAnnotatedMessage,
+  type GroupAttachment,
+  type GroupMessage,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import {
   GROUP_COMPOSER_DRAFTS_STORAGE_KEY,
   GROUP_DRAFT_PERSIST_DEBOUNCE_MS,
@@ -563,6 +568,88 @@ describe("GroupComposer draft retention across switches, unmount/remount, and se
     await renderComposer(roomA);
     expect(container.querySelector("textarea")!.value).toBe("");
     expect(container.querySelector('img[alt="keep.png"]')).toBeNull();
+
+    draftStore.dispose();
+  });
+
+  it("retains per-room annotations across room switches, restores them on send failure, and composes/clears on send success", async () => {
+    const roomA = makeRoom("room-a", "Alpha");
+    const roomB = makeRoom("room-b", "Beta");
+    const t = createTranslator();
+    const draftStore = new GroupComposerDraftStore({ persist: false });
+    let shouldFail = true;
+    const sentPayloads: GroupComposerSendPayload[] = [];
+    const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
+      if (shouldFail) throw new Error("send rejected");
+      sentPayloads.push(payload);
+    });
+
+    const renderComposer = async (room: GroupRoom) => {
+      await act(async () => {
+        root.render(
+          createElement(GroupComposer, {
+            key: room.roomId,
+            room,
+            draftStore,
+            onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
+            onSend,
+            onChangePolicy: async () => {},
+            t,
+          }),
+        );
+      });
+    };
+
+    await renderComposer(roomA);
+    await act(async () => {
+      draftStore.addAnnotation("room-a", {
+        text: "Selected agent sentence",
+        annotation: "Clarify edge case",
+        from: "Alice",
+        seq: 5,
+        anchor: { answerKey: "group-msg:5", start: 0, end: 23 },
+      });
+      setInputValue(container.querySelector("textarea")!, "@Alice check this");
+    });
+
+    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
+    expect(container.textContent).toContain("Alice · #5");
+    expect(container.textContent).toContain("Clarify edge case");
+
+    // Switching to Group B hides Group A's tray and switching back restores it.
+    await renderComposer(roomB);
+    expect(container.querySelector("[data-composer-annotations]")).toBeNull();
+    await renderComposer(roomA);
+    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
+    expect(container.textContent).toContain("Alice · #5");
+
+    // Failed send preserves annotations and text.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
+      await Promise.resolve();
+    });
+    expect(draftStore.getSnapshot("room-a").annotations).toHaveLength(1);
+    expect(container.querySelector("[data-composer-annotations]")).not.toBeNull();
+
+    // Successful send serializes with <response-annotations> and clears the room draft.
+    shouldFail = false;
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-group-composer-action="send"]')!.click();
+      await Promise.resolve();
+    });
+    expect(sentPayloads).toHaveLength(1);
+    const parsed = parseAnnotatedMessage(sentPayloads[0]!.content);
+    expect(parsed.annotations).toEqual([
+      {
+        text: "Selected agent sentence",
+        annotation: "Clarify edge case",
+        from: "Alice",
+        seq: 5,
+      },
+    ]);
+    expect(parsed.body).toBe("[@Alice](group-member://m-alice) check this");
+    expect(draftStore.getSnapshot("room-a").annotations).toEqual([]);
+    expect(container.querySelector("[data-composer-annotations]")).toBeNull();
 
     draftStore.dispose();
   });

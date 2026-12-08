@@ -122,6 +122,13 @@
   transform: scale(1.1);
 }
 
+@media (max-width: 640px) {
+  .annotationMark {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+}
+
 @keyframes selection-island-in {
   from {
     opacity: 0;

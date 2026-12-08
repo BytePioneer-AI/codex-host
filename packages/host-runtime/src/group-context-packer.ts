@@ -2,10 +2,16 @@ import {
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_NO_REPLY_MARKER,
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  RESPONSE_ANNOTATIONS_REQUEST_HEADER,
+  composeAnnotatedMessage,
+  formatResponseAnnotations,
   maskGroupMentionCode,
+  parseAnnotatedMessage,
+  splitAnnotatedMessage,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
+  type ResponseAnnotation,
 } from "@codexhost/shared-contracts";
 
 export interface GroupMemberActivity {
@@ -476,6 +482,186 @@ function truncateTextPreservingMention(
   return `${head.escaped}${MIDDLE_OMISSION_MARKER}${escapedExcerpt}${truncation}`;
 }
 
+const MIN_ANNOTATION_TEXT_CHARS = 16;
+const MIN_ANNOTATION_NOTE_CHARS = 64;
+const MIN_ANNOTATED_BODY_RESERVE_BYTES = 256;
+
+function clipUnicodeChars(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "…";
+  const points = Array.from(text);
+  if (points.length <= maxChars) return text;
+  if (maxChars === 1) return "…";
+  return `${points.slice(0, maxChars - 1).join("")}…`;
+}
+
+function buildCompactAnnotations(
+  annotations: readonly ResponseAnnotation[],
+  count: number,
+  textCap: number,
+  noteCap?: number,
+): ResponseAnnotation[] {
+  return annotations.slice(0, count).map((entry) => ({
+    text: clipUnicodeChars(entry.text, textCap),
+    ...(entry.annotation === undefined
+      ? {}
+      : {
+          annotation:
+            noteCap === undefined ? entry.annotation : clipUnicodeChars(entry.annotation, noteCap),
+        }),
+    ...(entry.from === undefined ? {} : { from: entry.from }),
+    ...(entry.seq === undefined ? {} : { seq: entry.seq }),
+  }));
+}
+
+function formatAnnotatedPrefix(annotations: readonly ResponseAnnotation[]): string {
+  return `${formatResponseAnnotations(annotations)}\n${RESPONSE_ANNOTATIONS_REQUEST_HEADER}\n`;
+}
+
+function maximizeCap(low: number, high: number, fits: (cap: number) => boolean): number {
+  let lo = low;
+  let hi = Math.max(low, high);
+  let best = low;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+/**
+ * Truncate a group message carrying `<response-annotations>` without breaking
+ * the JSON payload or dropping the user's request body.
+ */
+function truncateAnnotatedContentForBudget(
+  content: string,
+  maxBytes: number,
+  truncation: string,
+  selfMemberId?: string,
+): string | null {
+  const split = splitAnnotatedMessage(content);
+  const parsed = split.annotations.length > 0 ? split : parseAnnotatedMessage(content);
+  if (parsed.annotations.length === 0) return null;
+
+  const { annotations, body } = parsed;
+  const maxTextLen = annotations.reduce(
+    (max, item) => Math.max(max, Array.from(item.text).length),
+    MIN_ANNOTATION_TEXT_CHARS,
+  );
+  const maxNoteLen = annotations.reduce(
+    (max, item) => Math.max(max, item.annotation ? Array.from(item.annotation).length : 0),
+    MIN_ANNOTATION_NOTE_CHARS,
+  );
+
+  // Fast path: keep all annotations, all user notes, and the full request body;
+  // only trim overly long quoted passages.
+  const fullBodyWithMinQuotes = composeAnnotatedMessage(
+    buildCompactAnnotations(annotations, annotations.length, MIN_ANNOTATION_TEXT_CHARS),
+    body,
+  );
+  if (bytes(escape(fullBodyWithMinQuotes)) <= maxBytes) {
+    const bestTextCap = maximizeCap(MIN_ANNOTATION_TEXT_CHARS, maxTextLen, (cap) => {
+      const candidate = composeAnnotatedMessage(
+        buildCompactAnnotations(annotations, annotations.length, cap),
+        body,
+      );
+      return bytes(escape(candidate)) <= maxBytes;
+    });
+    const composed = composeAnnotatedMessage(
+      buildCompactAnnotations(annotations, annotations.length, bestTextCap),
+      body,
+    );
+    return `${escape(composed)}${truncation}`;
+  }
+
+  // Reserve room for the user's request body so it is never crowded out by annotations.
+  const escapedFullBodyBytes = bytes(escape(body));
+  const minBodyReserve = Math.min(
+    escapedFullBodyBytes,
+    Math.max(MIN_ANNOTATED_BODY_RESERVE_BYTES, Math.floor(maxBytes * 0.35)),
+  );
+  // Find the largest prefix of annotations that fits alongside the reserved body budget.
+  let keptCount = 0;
+  for (let count = annotations.length; count >= 1; count -= 1) {
+    const minPrefixBytes = bytes(
+      escape(
+        formatAnnotatedPrefix(
+          buildCompactAnnotations(
+            annotations,
+            count,
+            MIN_ANNOTATION_TEXT_CHARS,
+            MIN_ANNOTATION_NOTE_CHARS,
+          ),
+        ),
+      ),
+    );
+    if (minPrefixBytes + 1 + minBodyReserve <= maxBytes) {
+      keptCount = count;
+      break;
+    }
+  }
+  if (keptCount === 0) {
+    // Budget is too small to carry even one valid `<response-annotations>` block;
+    // preserve the user's request body instead of emitting broken JSON.
+    return truncateTextPreservingMention(body, maxBytes, truncation, selfMemberId);
+  }
+
+  const minPrefixForKept = bytes(
+    escape(
+      formatAnnotatedPrefix(
+        buildCompactAnnotations(
+          annotations,
+          keptCount,
+          MIN_ANNOTATION_TEXT_CHARS,
+          MIN_ANNOTATION_NOTE_CHARS,
+        ),
+      ),
+    ),
+  );
+  const fullBodyFits = minPrefixForKept + 1 + escapedFullBodyBytes <= maxBytes;
+  const allocatedBodyBytes = fullBodyFits
+    ? escapedFullBodyBytes
+    : Math.min(escapedFullBodyBytes, Math.max(minBodyReserve, Math.floor(maxBytes * 0.45)));
+  const blockBudget = maxBytes - allocatedBodyBytes - 1;
+
+  // Maximize user comments first, then quoted passages within the remaining block budget.
+  const bestNoteCap = maximizeCap(MIN_ANNOTATION_NOTE_CHARS, maxNoteLen, (noteCap) => {
+    const prefix = formatAnnotatedPrefix(
+      buildCompactAnnotations(annotations, keptCount, MIN_ANNOTATION_TEXT_CHARS, noteCap),
+    );
+    return bytes(escape(prefix)) <= blockBudget;
+  });
+  const bestTextCap = maximizeCap(MIN_ANNOTATION_TEXT_CHARS, maxTextLen, (textCap) => {
+    const prefix = formatAnnotatedPrefix(
+      buildCompactAnnotations(annotations, keptCount, textCap, bestNoteCap),
+    );
+    return bytes(escape(prefix)) <= blockBudget;
+  });
+
+  const fittedAnnotations = buildCompactAnnotations(
+    annotations,
+    keptCount,
+    bestTextCap,
+    bestNoteCap,
+  );
+  if (fullBodyFits) {
+    const composed = composeAnnotatedMessage(fittedAnnotations, body);
+    if (bytes(escape(composed)) <= maxBytes) {
+      return `${escape(composed)}${truncation}`;
+    }
+  }
+
+  const prefix = formatAnnotatedPrefix(fittedAnnotations);
+  const escapedPrefix = escape(prefix);
+  const remainingBodyBudget = Math.max(0, maxBytes - bytes(escapedPrefix) - 1);
+  const escapedBody = truncateTextPreservingMention(body, remainingBodyBudget, "", selfMemberId);
+  return `${escapedPrefix}${escapedBody}\n${truncation}`;
+}
+
 function serializeTruncatedMessageForBudget(
   msg: GroupMessage,
   maxBytes: number,
@@ -501,23 +687,28 @@ function serializeTruncatedMessageForBudget(
       if (hasText) {
         const attachmentTail = `\n${keptAttachments.join("\n")}`;
         const textBudget = envelope.budget - bytes(attachmentTail);
-        const body = truncateTextPreservingMention(
-          msg.content,
-          textBudget,
-          truncation,
-          selfMemberId,
-        );
+        const body =
+          truncateAnnotatedContentForBudget(msg.content, textBudget, truncation, selfMemberId) ??
+          truncateTextPreservingMention(msg.content, textBudget, truncation, selfMemberId);
         return `${envelope.open}${body}${attachmentTail}${envelope.close}`;
       }
       return `${envelope.open}${keptAttachments.join("\n")}${truncation}${envelope.close}`;
     }
   }
-  const body = truncateTextPreservingMention(
-    formatMessageBody(msg),
+  const annotatedBody = truncateAnnotatedContentForBudget(
+    msg.content,
     envelope.budget,
     truncation,
     selfMemberId,
   );
+  const body =
+    annotatedBody ??
+    truncateTextPreservingMention(
+      formatMessageBody(msg),
+      envelope.budget,
+      truncation,
+      selfMemberId,
+    );
   return `${envelope.open}${body}${envelope.close}`;
 }
 

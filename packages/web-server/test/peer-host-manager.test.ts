@@ -426,6 +426,25 @@ it("pairs authenticated mobile callers with independent peers and recovers event
     ).entries.some((e) => e.path === path),
   );
   await assert.rejects(invoke("createDir", { peerId, parentPath: root, name: ".." }, false));
+  // The usage page reaches the Peer's own Host for its statistics, and for nothing else.
+  assert.deepEqual(
+    await invoke(
+      "usage",
+      { peerId, method: "codexhost/usage/statistics/get", params: { range: "7d" } },
+      false,
+    ),
+    { resolved: true },
+  );
+  assert.ok(
+    a.calls.some((item) => {
+      const p = item as { method?: string; params?: { range?: string } };
+      return p.method === "codexhost/usage/statistics/get" && p.params?.range === "7d";
+    }),
+  );
+  await assert.rejects(invoke("usage", { peerId, method: "codexhost/update/start" }, false));
+  assert.ok(
+    !a.calls.some((item) => (item as { method?: string }).method === "codexhost/update/start"),
+  );
   const { workspaceId, manifest } = await invoke<{
     workspaceId: string;
     manifest: { projects: unknown[] };

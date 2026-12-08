@@ -107,6 +107,8 @@ export function groupOf(
 ): ModelGroup {
   const { catalog } = inspection;
   const options = new Map(catalog.thinkingOptions.map((option) => [option.id, option]));
+  const unobservedOptions =
+    catalog.thinkingOptionsScope === "activeModel" ? [...options.keys()] : [];
   const refs = catalog.models.map(({ ref }) => ref);
   return {
     id,
@@ -116,8 +118,7 @@ export function groupOf(
         model.ref.serviceTier === undefined
           ? refs.find((ref) => sameHarnessModelRef(ref, { ...model.ref, serviceTier: "ultrafast" }))
           : undefined;
-      const supported =
-        model.supportedThinkingOptionIds ?? catalog.thinkingOptions.map((option) => option.id);
+      const supported = model.supportedThinkingOptionIds ?? unobservedOptions;
       const efforts = supported.flatMap((optionId) => {
         const option = options.get(optionId);
         return option === undefined ? [] : [{ id: option.id, name: option.label }];

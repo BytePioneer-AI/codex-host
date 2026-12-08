@@ -57,7 +57,6 @@ import {
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
-import { GroupFilterBanner } from "./GroupFilterBanner.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
@@ -87,7 +86,6 @@ import {
   buildGroupSenderFilterOptions,
   clearSenderFilter,
   EMPTY_SENDER_FILTER,
-  filterGroupMessages,
   formatSelectedSenderLabels,
   toggleSenderFilter,
   type GroupSenderFilterOption,
@@ -390,13 +388,6 @@ export function GroupChatPage({
             room.members,
           ),
     [room, senderFilterOptions, selectedSenderIds, nameSeparator],
-  );
-  const filteredMessageCount = useMemo(
-    () =>
-      selectedSenderIds.size === 0
-        ? messages.length
-        : filterGroupMessages(messages, selectedSenderIds).length,
-    [messages, selectedSenderIds],
   );
 
   const prevLiveTargetsRef = useRef<readonly GroupLiveObserverTarget[]>([]);
@@ -864,15 +855,6 @@ export function GroupChatPage({
       void groupStore.loadOlderMessages(currentRoomId).catch(() => undefined);
     }
   }, [groupStore]);
-
-  const timelineLoadEarlierRef = useRef<(() => void) | null>(null);
-  const handleBannerLoadEarlier = useCallback(() => {
-    if (timelineLoadEarlierRef.current !== null) {
-      timelineLoadEarlierRef.current();
-    } else {
-      handleLoadEarlier();
-    }
-  }, [handleLoadEarlier]);
 
   const handleJumpThread = useCallback(
     (threadId: string) => {
@@ -1342,17 +1324,6 @@ export function GroupChatPage({
 
           <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
             <GroupWidthControls containerRef={bodyRef} />
-            {selectedSenderIds.size > 0 && (
-              <GroupFilterBanner
-                selectedNames={selectedSenderSummary}
-                matchedCount={filteredMessageCount}
-                hasMore={hasMore}
-                loadingOlder={loadingOlder}
-                onLoadEarlier={handleBannerLoadEarlier}
-                onClear={handleClearSenderFilter}
-                t={t}
-              />
-            )}
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
                 <IconWarningOutlineRegular size={18} />
@@ -1397,7 +1368,6 @@ export function GroupChatPage({
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
                 onClearSenderFilter={handleClearSenderFilter}
-                triggerLoadEarlierRef={timelineLoadEarlierRef}
                 t={t}
               />
             )}

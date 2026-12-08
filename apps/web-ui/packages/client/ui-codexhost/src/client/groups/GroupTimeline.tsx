@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
-  type MutableRefObject,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
@@ -39,7 +38,7 @@ import {
   PLAIN_HARNESS_ACCENT,
   resolveMemberAccent,
 } from "./GroupAvatarStack.tsx";
-import { FilterFunnelIcon } from "./GroupFilterBanner.tsx";
+import { FilterFunnelIcon } from "./GroupChatHeader.tsx";
 import {
   GroupImageLightbox,
   GroupLinkMenu,
@@ -120,7 +119,6 @@ export interface GroupTimelineProps {
   readonly selectedSenderIds?: ReadonlySet<string> | undefined;
   readonly selectedSenderSummary?: string | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
-  readonly triggerLoadEarlierRef?: MutableRefObject<(() => void) | null> | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -241,7 +239,6 @@ export const GroupTimeline = memo(function GroupTimeline({
   selectedSenderIds,
   selectedSenderSummary,
   onClearSenderFilter,
-  triggerLoadEarlierRef,
   t,
 }: GroupTimelineProps): ReactNode {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1769,16 +1766,6 @@ export const GroupTimeline = memo(function GroupTimeline({
       showToast(t("annotation.revealUnavailable"));
     }
   }, [tailHydrating, visibleMessages, scrollToAnnotation, showToast, t]);
-
-  useLayoutEffect(() => {
-    if (triggerLoadEarlierRef === undefined) return;
-    triggerLoadEarlierRef.current = handleLoadEarlier;
-    return () => {
-      if (triggerLoadEarlierRef.current === handleLoadEarlier) {
-        triggerLoadEarlierRef.current = null;
-      }
-    };
-  }, [triggerLoadEarlierRef, handleLoadEarlier]);
 
   const effectiveHasLiveEntries =
     hasLiveEntries ??

@@ -48,7 +48,6 @@ import {
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
-import { FilterFunnelIcon } from "./GroupFilterBanner.tsx";
 import {
   GroupMemberHandoffModal,
   type GroupMemberHandoffSubmitInput,
@@ -94,6 +93,41 @@ const noopToggleSenderFilter = (_senderId: string): void => {};
 const noopClearSenderFilter = (): void => {};
 
 const ALL_MESSAGES_MENU_ID = "__all_messages__";
+
+export function FilterFunnelIcon({
+  size = 13,
+  className,
+}: {
+  readonly size?: number;
+  readonly className?: string | undefined;
+}): ReactNode {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M2.25 3.5h11.5l-4.4 5.15v3.6l-2.7 1.25V8.65L2.25 3.5Z"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ClearFilterIcon(): ReactNode {
+  return (
+    <svg width={10} height={10} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function AllMessagesIcon(): ReactNode {
   return (
@@ -640,46 +674,78 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       <div className={css.headerRow2}>
         {senderFilterOptions.length > 0 && (
           <>
-            <Menu
-              open={filterMenuOpen}
-              onClose={() => setFilterMenuOpen(false)}
-              align="start"
-              portal
-              listClassName={css.filterMenu}
-              items={filterMenuItems}
-              selectedIds={filterMenuSelectedIds}
-              onSelect={handleSelectFilterMenuItem}
-              anchor={
-                <Tooltip label={filterTooltipLabel} side="bottom" align="start">
-                  <button
-                    type="button"
-                    className={clsx(
-                      css.memberFilterBtn,
-                      selectedSenderIds.size > 0 && css.memberFilterBtnActive,
-                    )}
-                    aria-label={filterTooltipLabel}
-                    aria-haspopup="menu"
-                    aria-expanded={filterMenuOpen}
-                    data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
-                    data-group-filter-btn=""
-                    onClick={() => setFilterMenuOpen((prev) => !prev)}
-                  >
-                    <FilterFunnelIcon size={12} />
-                    <span className={css.memberFilterLabel}>{t("filter.button")}</span>
-                    {selectedSenderIds.size > 0 && (
-                      <span className={css.filterCountBadge} data-group-filter-count="">
-                        {selectedSenderIds.size}
-                      </span>
-                    )}
-                  </button>
-                </Tooltip>
-              }
-            />
+            <div
+              className={clsx(
+                css.memberFilterGroup,
+                selectedSenderIds.size > 0 && css.memberFilterGroupActive,
+              )}
+              data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
+            >
+              <Menu
+                open={filterMenuOpen}
+                onClose={() => setFilterMenuOpen(false)}
+                align="start"
+                portal
+                listClassName={css.filterMenu}
+                items={filterMenuItems}
+                selectedIds={filterMenuSelectedIds}
+                onSelect={handleSelectFilterMenuItem}
+                anchor={
+                  <Tooltip label={filterTooltipLabel} side="bottom" align="start">
+                    <button
+                      type="button"
+                      className={clsx(
+                        css.memberFilterBtn,
+                        selectedSenderIds.size > 0 && css.memberFilterBtnActive,
+                      )}
+                      aria-label={filterTooltipLabel}
+                      title={filterTooltipLabel}
+                      aria-haspopup="menu"
+                      aria-expanded={filterMenuOpen}
+                      data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
+                      data-group-filter-btn=""
+                      onClick={() => setFilterMenuOpen((prev) => !prev)}
+                    >
+                      <FilterFunnelIcon size={12} />
+                      {selectedSenderIds.size > 0 && (
+                        <span className={css.filterCountText} data-group-filter-count="">
+                          {selectedSenderIds.size}
+                        </span>
+                      )}
+                    </button>
+                  </Tooltip>
+                }
+              />
+              {selectedSenderIds.size > 0 && (
+                <>
+                  <span className={css.memberFilterClearDivider} aria-hidden="true" />
+                  <Tooltip label={t("filter.clearFilter")} side="bottom">
+                    <button
+                      type="button"
+                      className={css.memberFilterClearBtn}
+                      aria-label={t("filter.clearFilter")}
+                      title={t("filter.clearFilter")}
+                      data-group-filter-clear=""
+                      onClick={() => {
+                        setFilterMenuOpen(false);
+                        onClearSenderFilter();
+                      }}
+                    >
+                      <ClearFilterIcon />
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </div>
             <span className={css.memberStripDivider} aria-hidden="true" />
           </>
         )}
 
-        <div className={css.memberStrip} role="list">
+        <div
+          className={clsx(css.memberStrip, selectedSenderIds.size > 0 && css.memberStripFiltering)}
+          data-group-member-filtering={selectedSenderIds.size > 0 ? "true" : undefined}
+          role="list"
+        >
           {members.map((member) => {
             const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
             const accent = resolveMemberAccent(member);

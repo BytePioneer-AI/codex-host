@@ -1658,7 +1658,16 @@ export const GroupTimeline = memo(function GroupTimeline({
     const targetMessage = target.seq !== undefined ? messageBySeq.get(target.seq) : undefined;
     if (collapseInternalDelegations && targetMessage?.channel === "internal") {
       pendingRevealRef.current = target;
-      expandDelegationMessage(targetMessage.messageId);
+      const ownerMessage =
+        targetMessage.kind === "report" && targetMessage.dispatchId !== undefined
+          ? (fullMessages.find(
+              (msg) =>
+                msg.channel === "internal" &&
+                msg.kind === "dispatch" &&
+                msg.dispatchId === targetMessage.dispatchId,
+            ) ?? targetMessage)
+          : targetMessage;
+      expandDelegationMessage(ownerMessage.messageId);
       if (tailHydratingRef.current) flushTailHydration();
       return;
     }
@@ -1673,6 +1682,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     room.roomId,
     collapseInternalDelegations,
     expandDelegationMessage,
+    fullMessages,
     scrollToAnnotation,
     messageBySeq,
     flushTailHydration,

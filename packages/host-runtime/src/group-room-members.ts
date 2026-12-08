@@ -266,7 +266,8 @@ export async function createResetGroupMemberThread(
     }
   }
 
-  const inspectedCwd = inspected?.cwd?.trim() || undefined;
+  const inspectedCwd =
+    inspected?.cwd !== undefined && inspected.cwd.trim().length > 0 ? inspected.cwd : undefined;
   const preferredCwd = member.worktree?.path ?? inspectedCwd ?? room.defaultCwd;
 
   const inspectedModel = inspected?.effectiveModel

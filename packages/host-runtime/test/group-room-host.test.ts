@@ -9539,8 +9539,8 @@ it("preserves workbench invariants: active-handle lookup, Lead retention, busy c
   fixtures.push(fixture);
   await fixture.ready;
   const dir = fixture.mappingStoreDirectory;
-  const existingThreadCwd = path.join(fixture.mappingStoreDirectory, "existing-repo-b");
-  mkdirSync(existingThreadCwd, { recursive: true });
+  // Trailing space verifies reset preserves the exact non-empty inspected cwd without trimming.
+  const existingThreadCwd = `${path.join(fixture.mappingStoreDirectory, "existing-repo-b")} `;
   const store = fixture.mappingStore;
   const activeTurns = new Map<string, string>();
   const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
@@ -9778,10 +9778,7 @@ it("preserves dispatch pruning window, normal cursor across targeted dispatches,
       createdAt: "2026-01-01T00:00:00.000Z",
     });
     releases.push(tracker.registerWaiter(roomId, id));
-    tracker.complete(roomId, id, {
-      status: "completed",
-      completedAt: "2026-01-01T00:00:01.000Z",
-    });
+    tracker.complete(roomId, id, "2026-01-01T00:00:01.000Z", 10);
   }
   tracker.record(roomId, {
     dispatchId: "D-101",
@@ -9792,11 +9789,11 @@ it("preserves dispatch pruning window, normal cursor across targeted dispatches,
     status: "running",
     createdAt: "2026-01-01T00:00:02.000Z",
   });
-  tracker.complete(roomId, "D-101", {
-    status: "completed",
-    completedAt: "2026-01-01T00:00:03.000Z",
-  });
-  expect(tracker.get(roomId, "D-101")?.status).toBe("completed");
+  tracker.complete(roomId, "D-101", "2026-01-01T00:00:03.000Z", 15);
+  const rec101 = tracker.get(roomId, "D-101");
+  expect(rec101?.status).toBe("completed");
+  expect(rec101?.completedAt).toBe("2026-01-01T00:00:03.000Z");
+  expect(rec101?.durationMs).toBe(15);
   expect(tracker.get(roomId, "D-1")?.status).toBe("completed");
   // Releasing the waiter on the out-of-window oldest record evicts D-1 while retaining D-101.
   releases[0]!();
@@ -9811,6 +9808,8 @@ it("preserves dispatch pruning window, normal cursor across targeted dispatches,
   const baseStore = fixture.mappingStore;
   let failNextGetGroupRoom = false;
   let armFailOnNextSave = false;
+  let failSaveWhenThreadChanges: { memberId: string; oldThreadId: string } | null = null;
+  let onNextGetGroupRoom: (() => Promise<void> | void) | null = null;
   const wrappedStore = {
     listGroupRooms: () => baseStore.listGroupRooms(),
     getGroupRoom: async (id: string) => {
@@ -9818,9 +9817,21 @@ it("preserves dispatch pruning window, normal cursor across targeted dispatches,
         failNextGetGroupRoom = false;
         throw new Error("Simulated wait room read failure");
       }
+      const hook = onNextGetGroupRoom;
+      if (hook) {
+        onNextGetGroupRoom = null;
+        await hook();
+      }
       return baseStore.getGroupRoom(id);
     },
     saveGroupRoom: async (r: Parameters<typeof baseStore.saveGroupRoom>[0]) => {
+      if (failSaveWhenThreadChanges) {
+        const target = r.members.find((m) => m.memberId === failSaveWhenThreadChanges!.memberId);
+        if (target && target.threadId !== failSaveWhenThreadChanges.oldThreadId) {
+          failSaveWhenThreadChanges = null;
+          throw new Error("Simulated promote reset save failure");
+        }
+      }
       const saved = await baseStore.saveGroupRoom(r);
       if (armFailOnNextSave) {
         armFailOnNextSave = false;
@@ -10020,6 +10031,92 @@ it("preserves dispatch pruning window, normal cursor across targeted dispatches,
         ),
       ).toBe(true),
     );
+    const leadRecovered2 = delivered.at(-1)!;
+    activeTurns.delete(leadRecovered2.threadId);
+    host.turnCompleted(leadRecovered2.threadId, leadRecovered2.turnId, () => "[[NO_REPLY]]");
+
+    // 2b-iii. Failed save during queued freshContext promotion writes the failure report against
+    //         persisted room state without committing the uncommitted reset Thread binding.
+    const worker1Member = wbRoom.members.find((m) => m.handle === "worker1")!;
+    const originalWorker1ThreadId = worker1Member.threadId;
+    const beforeHoldCount = delivered.length;
+    await host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker1",
+        content: "Hold worker1 busy before queued fresh promote",
+        freshContext: false,
+      },
+      wbLead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(beforeHoldCount));
+    const holdTurn = delivered[beforeHoldCount]!;
+    const queuedFresh = await host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker1",
+        content: "Queued fresh task whose promote save fails",
+        freshContext: true,
+      },
+      wbLead!.threadId,
+    );
+    expect(queuedFresh.queued).toBe(true);
+    failSaveWhenThreadChanges = {
+      memberId: worker1Member.memberId,
+      oldThreadId: originalWorker1ThreadId,
+    };
+    activeTurns.delete(holdTurn.threadId);
+    host.turnCompleted(holdTurn.threadId, holdTurn.turnId, () => "Hold done");
+    const failedPromoteRes = await host.waitFromCli(
+      { roomId: wbRoom.roomId, dispatchId: queuedFresh.dispatchId, timeoutMs: 2_000 },
+      wbLead!.threadId,
+    );
+    expect(failedPromoteRes.matched).toBe(false);
+    expect(failedPromoteRes.reason).toBe("failed");
+    expect(failedPromoteRes.latestMessage?.content).toContain(
+      "Simulated promote reset save failure",
+    );
+    const persistedAfterFail = await baseStore.getGroupRoom(wbRoom.roomId);
+    const persistedWorker1 = persistedAfterFail?.members.find(
+      (m) => m.memberId === worker1Member.memberId,
+    );
+    expect(persistedWorker1?.threadId).toBe(originalWorker1ThreadId);
+    expect(persistedWorker1?.resetCount ?? 0).toBe(0);
+
+    // 2b-iv. Single-dispatch wait whose dispatch completes during the room read right past
+    //        the timeout deadline must return the terminal completed result with latestMessage.
+    const beforeRaceCount = delivered.length;
+    const dRace = await host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker2",
+        content: "Complete right before deadline expires",
+        freshContext: false,
+      },
+      wbLead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(beforeRaceCount));
+    const raceTurn = delivered[beforeRaceCount]!;
+    let getRoomCall = 0;
+    onNextGetGroupRoom = () => {
+      // First getGroupRoom is inside waitFromCli's initial room lock; hook the second call inside evaluate().
+      getRoomCall += 1;
+      if (getRoomCall === 1) {
+        onNextGetGroupRoom = async () => {
+          activeTurns.delete(raceTurn.threadId);
+          host.turnCompleted(raceTurn.threadId, raceTurn.turnId, () => "Completed on deadline");
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        };
+      }
+    };
+    const raceRes = await host.waitFromCli(
+      { roomId: wbRoom.roomId, dispatchId: dRace.dispatchId, timeoutMs: 25 },
+      wbLead!.threadId,
+    );
+    expect(raceRes.matched).toBe(true);
+    expect(raceRes.timedOut).toBe(false);
+    expect(raceRes.reason).toBe("completed");
+    expect(raceRes.latestMessage?.content).toBe("Completed on deadline");
   } finally {
     host.close();
   }

@@ -2591,6 +2591,98 @@ export class GroupRoomHost {
       );
       const deadline = Date.now() + timeoutMs;
 
+      const resolveTerminalDispatchWait = (
+        room: GroupRoom | null,
+        records: readonly GroupDispatchRecord[],
+      ): GroupsWaitResult | null => {
+        const baseLastSeq = room?.lastSeq ?? initial.afterSeq;
+        const observedLastSeq = records.reduce(
+          (max, rec) => (rec.reply !== undefined ? Math.max(max, rec.reply.seq) : max),
+          baseLastSeq,
+        );
+        if (input.dispatchId !== undefined) {
+          const rec = records[0];
+          if (!rec) {
+            return {
+              roomId: room?.roomId ?? input.roomId,
+              matched: false,
+              timedOut: false,
+              reason: "room_stopped",
+              lastSeq: baseLastSeq,
+              dispatchId: input.dispatchId,
+            };
+          }
+          if (!isTerminalDispatchStatus(rec.status)) return null;
+          markDispatchesConsumed([rec.dispatchId]);
+          const targetMember = room?.members.find((m) => m.memberId === rec.targetMemberId);
+          const memberSnap =
+            room && targetMember && targetMember.status !== "removed"
+              ? this.#toMemberStatusSnapshot(room, targetMember)
+              : undefined;
+          const reason =
+            rec.status === "completed"
+              ? "completed"
+              : rec.status === "failed"
+                ? "failed"
+                : rec.status === "removed"
+                  ? "member_removed"
+                  : rec.status === "rebound"
+                    ? "member_rebound"
+                    : "room_stopped";
+          return {
+            roomId: room?.roomId ?? input.roomId,
+            matched: rec.status === "completed",
+            timedOut: false,
+            reason,
+            lastSeq: observedLastSeq,
+            dispatchId: rec.dispatchId,
+            ...(memberSnap ? { member: memberSnap } : {}),
+            ...(rec.reply ? { latestMessage: rec.reply } : {}),
+            completedDispatches: [rec],
+          };
+        }
+        if (records.length === 0) {
+          return {
+            roomId: room?.roomId ?? input.roomId,
+            matched: false,
+            timedOut: false,
+            reason: "room_stopped",
+            lastSeq: baseLastSeq,
+            completedDispatches: [],
+          };
+        }
+        if (!records.every((rec) => isTerminalDispatchStatus(rec.status))) return null;
+        markDispatchesConsumed(records.map((rec) => rec.dispatchId));
+        const anyCompleted = records.some((rec) => rec.status === "completed");
+        const latestReply = [...records].reverse().find((rec) => rec.reply !== undefined)?.reply;
+        if (!anyCompleted) {
+          const reason = records.some((rec) => rec.status === "failed")
+            ? "failed"
+            : records.some((rec) => rec.status === "removed")
+              ? "member_removed"
+              : records.some((rec) => rec.status === "rebound")
+                ? "member_rebound"
+                : "room_stopped";
+          return {
+            roomId: room?.roomId ?? input.roomId,
+            matched: false,
+            timedOut: false,
+            reason,
+            lastSeq: observedLastSeq,
+            completedDispatches: [...records],
+          };
+        }
+        return {
+          roomId: room?.roomId ?? input.roomId,
+          matched: true,
+          timedOut: false,
+          reason: "completed",
+          lastSeq: observedLastSeq,
+          ...(latestReply ? { latestMessage: latestReply } : {}),
+          completedDispatches: [...records],
+        };
+      };
+
       const evaluate = async (): Promise<GroupsWaitResult | null> => {
         if (this.#closed) {
           return {
@@ -2643,46 +2735,14 @@ export class GroupRoomHost {
           );
 
           if (input.dispatchId !== undefined) {
-            const rec = records[0];
-            if (!rec) {
-              return {
-                roomId: room.roomId,
-                matched: false,
-                timedOut: false,
-                reason: "room_stopped",
-                lastSeq: room.lastSeq,
-                dispatchId: input.dispatchId,
-              };
-            }
+            const terminal = resolveTerminalDispatchWait(room, records);
+            if (terminal) return terminal;
+            const rec = records[0]!;
             const targetMember = room.members.find((m) => m.memberId === rec.targetMemberId);
             const memberSnap =
               targetMember && targetMember.status !== "removed"
                 ? this.#toMemberStatusSnapshot(room, targetMember)
                 : undefined;
-            if (isTerminalDispatchStatus(rec.status)) {
-              markDispatchesConsumed([rec.dispatchId]);
-              const reason =
-                rec.status === "completed"
-                  ? "completed"
-                  : rec.status === "failed"
-                    ? "failed"
-                    : rec.status === "removed"
-                      ? "member_removed"
-                      : rec.status === "rebound"
-                        ? "member_rebound"
-                        : "room_stopped";
-              return {
-                roomId: room.roomId,
-                matched: rec.status === "completed",
-                timedOut: false,
-                reason,
-                lastSeq: observedLastSeq,
-                dispatchId: rec.dispatchId,
-                ...(memberSnap ? { member: memberSnap } : {}),
-                ...(rec.reply ? { latestMessage: rec.reply } : {}),
-                completedDispatches: [rec],
-              };
-            }
             if (
               until.includes("blocked") &&
               rec.status === "running" &&
@@ -2731,50 +2791,7 @@ export class GroupRoomHost {
               }
             }
           }
-          if (records.length === 0) {
-            return {
-              roomId: room.roomId,
-              matched: false,
-              timedOut: false,
-              reason: "room_stopped",
-              lastSeq: room.lastSeq,
-              completedDispatches: [],
-            };
-          }
-          if (records.every((rec) => isTerminalDispatchStatus(rec.status))) {
-            markDispatchesConsumed(records.map((rec) => rec.dispatchId));
-            const anyCompleted = records.some((rec) => rec.status === "completed");
-            const latestReply = [...records]
-              .reverse()
-              .find((rec) => rec.reply !== undefined)?.reply;
-            if (!anyCompleted) {
-              const reason = records.some((rec) => rec.status === "failed")
-                ? "failed"
-                : records.some((rec) => rec.status === "removed")
-                  ? "member_removed"
-                  : records.some((rec) => rec.status === "rebound")
-                    ? "member_rebound"
-                    : "room_stopped";
-              return {
-                roomId: room.roomId,
-                matched: false,
-                timedOut: false,
-                reason,
-                lastSeq: observedLastSeq,
-                completedDispatches: records,
-              };
-            }
-            return {
-              roomId: room.roomId,
-              matched: true,
-              timedOut: false,
-              reason: "completed",
-              lastSeq: observedLastSeq,
-              ...(latestReply ? { latestMessage: latestReply } : {}),
-              completedDispatches: records,
-            };
-          }
-          return null;
+          return resolveTerminalDispatchWait(room, records);
         }
 
         if (this.#stopGeneration(input.roomId) !== initial.stopGeneration) {
@@ -2964,15 +2981,22 @@ export class GroupRoomHost {
                 void this.options.store
                   .getGroupRoom(input.roomId)
                   .then((room) => {
+                    const trackedRecords = initial.targetDispatchIds
+                      ?.map((id) => this.#dispatches.get(input.roomId, id))
+                      .filter((rec): rec is GroupDispatchRecord => rec !== undefined);
+                    if (initial.targetDispatchIds !== undefined) {
+                      const terminal = resolveTerminalDispatchWait(room, trackedRecords ?? []);
+                      if (terminal) {
+                        finish(terminal);
+                        return;
+                      }
+                    }
                     const member =
                       room && initial.targetMemberId
                         ? room.members.find(
                             (m) => m.memberId === initial.targetMemberId && m.status !== "removed",
                           )
                         : undefined;
-                    const trackedRecords = initial.targetDispatchIds
-                      ?.map((id) => this.#dispatches.get(input.roomId, id))
-                      .filter((rec): rec is GroupDispatchRecord => rec !== undefined);
                     if (trackedRecords && trackedRecords.length > 0) {
                       markDispatchesConsumed(
                         trackedRecords
@@ -2980,12 +3004,16 @@ export class GroupRoomHost {
                           .map((rec) => rec.dispatchId),
                       );
                     }
+                    const timeoutLastSeq = (trackedRecords ?? []).reduce(
+                      (max, rec) => (rec.reply !== undefined ? Math.max(max, rec.reply.seq) : max),
+                      room?.lastSeq ?? initial.afterSeq,
+                    );
                     finish({
                       roomId: input.roomId,
                       matched: false,
                       timedOut: true,
                       reason: "timeout",
-                      lastSeq: room?.lastSeq ?? initial.afterSeq,
+                      lastSeq: timeoutLastSeq,
                       ...(input.dispatchId ? { dispatchId: input.dispatchId } : {}),
                       ...(room && member
                         ? { member: this.#toMemberStatusSnapshot(room, member) }
@@ -4371,11 +4399,24 @@ export class GroupRoomHost {
           });
           this.options.diagnose(error);
           if (next.dispatch.internal) {
-            const displayName = member.displayName.trim() || member.handle || "Member";
             try {
+              const persistedRoom = await this.options.store.getGroupRoom(roomId);
+              if (!persistedRoom) {
+                this.#dispatches.update(roomId, next.dispatch.dispatchId, {
+                  status: "failed",
+                  completedAt: now(),
+                  error: detail,
+                });
+                this.#notifyWaiters(roomId);
+                return;
+              }
+              const persistedSender =
+                persistedRoom.members.find((m) => m.memberId === memberId) ?? member;
+              const displayName =
+                persistedSender.displayName.trim() || persistedSender.handle || "Member";
               await this.#deliverInternalDispatchReportLocked({
-                room,
-                sender: member,
+                room: persistedRoom,
+                sender: persistedSender,
                 dispatch: next.dispatch,
                 wakeContext: next,
                 status: "failed",

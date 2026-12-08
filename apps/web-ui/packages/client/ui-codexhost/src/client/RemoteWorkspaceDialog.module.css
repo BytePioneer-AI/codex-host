@@ -554,7 +554,7 @@
   align-items: center;
   gap: 4px;
   height: 32px;
-  padding: 0 4px 0 6px;
+  padding: 0 4px 0 8px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-0, var(--dsw-alias-bg-base));
@@ -565,7 +565,6 @@
   border-color: var(--dsw-alias-state-business-primary);
 }
 
-.homeBtn,
 .pathIconBtn {
   flex: none;
   display: inline-flex;
@@ -584,14 +583,12 @@
     color 120ms ease;
 }
 
-.homeBtn:hover:not(:disabled),
 .pathIconBtn:hover:not(:disabled),
 .pathIconBtnActive {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
-.homeBtn:disabled,
 .pathIconBtn:disabled {
   opacity: 0.4;
   cursor: default;
@@ -606,6 +603,7 @@
   overflow-x: auto;
   scrollbar-width: none;
   height: 100%;
+  cursor: text;
 }
 
 .breadcrumbs::-webkit-scrollbar {
@@ -642,6 +640,10 @@
   transition:
     background-color 120ms ease,
     color 120ms ease;
+}
+
+.crumbRootBtn {
+  padding: 0 4px;
 }
 
 .crumbBtn:hover:not(:disabled) {
@@ -979,7 +981,6 @@
 .clearFolderBtn:focus-visible,
 .dirRow:focus-visible,
 .dirEnterBtn:focus-visible,
-.homeBtn:focus-visible,
 .crumbBtn:focus-visible,
 .pathIconBtn:focus-visible,
 .hiddenToggle:focus-visible,
@@ -1066,7 +1067,6 @@
 @media (pointer: coarse) {
   .closeButton,
   .clearFolderBtn,
-  .homeBtn,
   .pathIconBtn,
   .dirEnterBtn {
     min-width: 36px;

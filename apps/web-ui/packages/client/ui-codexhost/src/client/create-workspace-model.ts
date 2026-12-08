@@ -31,6 +31,85 @@ export interface UnifiedDirectoryListing {
   readonly truncated?: boolean;
 }
 
+export interface DirectoryPathSegment {
+  readonly name: string;
+  readonly path: string;
+}
+
+export interface DirectoryPathSegmentsResult {
+  readonly separator: "/" | "\\";
+  readonly segments: readonly DirectoryPathSegment[];
+}
+
+/**
+ * Split a POSIX or Windows directory path into clickable ancestor segments from root/drive
+ * through the current directory, without collapsing the home directory into an icon.
+ */
+export function splitDirectoryPathSegments(rawPath: string): DirectoryPathSegmentsResult {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { separator: "/", segments: [] };
+
+  const isWin =
+    (trimmed.includes("\\") && !trimmed.startsWith("/")) || /^[A-Za-z]:(?:[\\/]|$)/u.test(trimmed);
+
+  if (isWin) {
+    const normalized = trimmed.replace(/\//gu, "\\");
+    const uncMatch = /^(\\\\[^\\]+\\[^\\]+)(?:\\(.*))?$/u.exec(normalized);
+    if (uncMatch) {
+      const rootPath = uncMatch[1] ?? "";
+      const rest = (uncMatch[2] ?? "").replace(/^\\+|\\+$/gu, "");
+      const parts = rest ? rest.split(/\\+/u).filter(Boolean) : [];
+      const segments: DirectoryPathSegment[] = [{ name: rootPath, path: rootPath }];
+      let acc = rootPath;
+      for (const part of parts) {
+        acc = `${acc}\\${part}`;
+        segments.push({ name: part, path: acc });
+      }
+      return { separator: "\\", segments };
+    }
+
+    const driveMatch = /^([A-Za-z]:)(?:\\(.*))?$/u.exec(normalized);
+    if (driveMatch) {
+      const drive = driveMatch[1] ?? "";
+      const rootPath = `${drive}\\`;
+      const rest = (driveMatch[2] ?? "").replace(/^\\+|\\+$/gu, "");
+      const parts = rest ? rest.split(/\\+/u).filter(Boolean) : [];
+      const segments: DirectoryPathSegment[] = [{ name: drive, path: rootPath }];
+      let acc = rootPath;
+      for (const part of parts) {
+        acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`;
+        segments.push({ name: part, path: acc });
+      }
+      return { separator: "\\", segments };
+    }
+
+    const stripped = normalized.replace(/\\+$/u, "");
+    const parts = stripped.split(/\\+/u).filter(Boolean);
+    const segments: DirectoryPathSegment[] = [];
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}\\${part}` : part;
+      segments.push({ name: part, path: acc });
+    }
+    return { separator: "\\", segments };
+  }
+
+  if (/^\/+$/u.test(trimmed)) {
+    return { separator: "/", segments: [{ name: "/", path: "/" }] };
+  }
+
+  const isAbsolute = trimmed.startsWith("/");
+  const stripped = trimmed.replace(/\/+$/u, "");
+  const parts = stripped.split("/").filter(Boolean);
+  const segments: DirectoryPathSegment[] = isAbsolute ? [{ name: "/", path: "/" }] : [];
+  let acc = "";
+  for (const part of parts) {
+    acc = isAbsolute ? `${acc}/${part}` : acc ? `${acc}/${part}` : part;
+    segments.push({ name: part, path: acc });
+  }
+  return { separator: "/", segments };
+}
+
 export interface LocalWorkspaceCreator {
   create(input: { path: string }): Promise<WorkspaceView>;
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>;

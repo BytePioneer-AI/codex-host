@@ -649,7 +649,6 @@ export function RemoteWorkspaceDialog({
                 <WorkspaceDirectoryBrowser
                   hostKey={isLocal ? LOCAL_HOST_TARGET : (activePeer?.peerId ?? selectedHost)}
                   initialPath={browserInitialPath}
-                  fallbackHomeDir={activePeer?.homeDir}
                   disabled={submitting}
                   listDirs={listActiveDirs}
                   createDir={createActiveDir}

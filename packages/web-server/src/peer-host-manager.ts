@@ -29,10 +29,13 @@ import {
   removeSshKeyFiles,
   runSshHandshake,
   SshTunnel,
+  upgradeRemoteCodexhost,
   validateSshConfig,
   type SshHandshakePayload,
   type SshRuntimeOverrides,
 } from "./peer-ssh-tunnel.ts";
+import type { PeerLatestReleaseCache } from "./peer-latest-release.ts";
+import { PeerUpgradeCoordinator } from "./peer-upgrade-coordinator.ts";
 import { PeerThreadSource, type PeerThreadProjector } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksFromPeer } from "./peer-thread-links.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -62,6 +65,7 @@ export interface PeerHostManagerOptions {
     handshakeImpl?: typeof runSshHandshake;
     installKeyImpl?: typeof installSshAuthorizedKey;
     installRemoteImpl?: typeof installRemoteCodexhost;
+    upgradeRemoteImpl?: typeof upgradeRemoteCodexhost;
     allocatePortImpl?: () => Promise<number>;
     waitForReadyImpl?: (port: number, signal: AbortSignal) => Promise<boolean>;
     promptTimeoutMs?: number;
@@ -69,6 +73,12 @@ export interface PeerHostManagerOptions {
   /** Optional hook attaching to each enabled Peer's realtime channel; returns a cleanup callback. */
   onPeerRealtime?: (hostId: string, realtime: NonNullable<ChHostClient["realtime"]>) => () => void;
   relayPoll?: { intervalMs: number; timeoutMs: number };
+  /** Optional cached latest stable release resolver shared across all configured peers. */
+  latestRelease?: PeerLatestReleaseCache;
+  /** Optional local server version exposed alongside `remote-peers/list`. */
+  localVersion?: string;
+  /** Override upgrade progress polling timings (used in tests). */
+  upgradePoll?: { intervalMs?: number; timeoutMs?: number; terminalClearMs?: number };
 }
 
 const MAX_LINKED_PEER_IDS = 128;
@@ -134,6 +144,9 @@ export class PeerHostManager {
   private readonly pendingSshKeys: PendingSshPeerKeys;
   private readonly relayPoll: NonNullable<PeerHostManagerOptions["relayPoll"]>;
   private readonly onPeerRealtime: PeerHostManagerOptions["onPeerRealtime"];
+  private readonly latestRelease: PeerLatestReleaseCache | undefined;
+  private readonly localVersion: string | undefined;
+  private readonly upgrades: PeerUpgradeCoordinator;
   onChange?: (hostId?: string) => void;
   onPeerRemoved?: (hostId: string) => void;
   onThreadChanged?: (hostId: string, threadId: string) => unknown;
@@ -167,6 +180,39 @@ export class PeerHostManager {
       promptTimeoutMs: options.sshRuntime?.promptTimeoutMs,
     });
     this.onPeerRealtime = options.onPeerRealtime;
+    this.latestRelease = options.latestRelease;
+    this.localVersion = options.localVersion;
+    this.upgrades = new PeerUpgradeCoordinator({
+      getClient: (peerId) => this.clients.get(peerId),
+      summarize: (client) => this.summarize(client),
+      changed: (hostId) => this.changed(hostId),
+      peerTokens: () => this.peerTokens(),
+      latestVersion: () => this.latestRelease?.peek() ?? null,
+      upgradeSshRemote: (client, opts) => {
+        if (!client.record.ssh) {
+          throw new RpcError("remote/ssh-invalid-config", "SSH peer is missing SSH configuration");
+        }
+        const upgradeFn = this.sshRuntime?.upgradeRemoteImpl ?? upgradeRemoteCodexhost;
+        return upgradeFn(client.record.ssh, {
+          ...this.sshRuntime,
+          ...this.introducedSshRuntime(client.record),
+          askpass: this.askpass,
+          peerId: client.record.peerId,
+          sessionId: opts.sessionId,
+          version: opts.version,
+          signal: opts.signal,
+        });
+      },
+      reconnectSshPeer: (peerId, client, opts) =>
+        this.reconnectSshPeerClient(peerId, client, {
+          interactive: !client.record.sshIntroduced,
+          sessionId: opts.sessionId,
+          signal: opts.signal,
+        }),
+      pollIntervalMs: options.upgradePoll?.intervalMs,
+      pollTimeoutMs: options.upgradePoll?.timeoutMs,
+      terminalClearMs: options.upgradePoll?.terminalClearMs,
+    });
     for (const record of store.load()) this.install(record);
   }
 
@@ -486,8 +532,11 @@ export class PeerHostManager {
 
   private summarize(client: PeerHostClient): c.RemotePeerSummary {
     const base = client.summary();
+    const upgrade = this.upgrades.stateOf(client.record.peerId);
     const peerNodes = client.manifest?.peerNodes;
-    if (peerNodes === undefined) return base;
+    if (peerNodes === undefined) {
+      return upgrade === undefined ? base : { ...base, upgrade };
+    }
     const remoteNodeIds = new Set(Object.values(peerNodes));
     const linkedPeerIds: string[] = [];
     for (const other of this.clients.values()) {
@@ -498,7 +547,122 @@ export class PeerHostManager {
         linkedPeerIds.push(other.record.peerId);
       }
     }
-    return { ...base, linkedPeerIds };
+    return {
+      ...base,
+      linkedPeerIds,
+      ...(upgrade === undefined ? {} : { upgrade }),
+    };
+  }
+
+  private async reconnectSshPeerClient(
+    peerId: string,
+    client: PeerHostClient,
+    options: {
+      interactive: boolean;
+      password?: string | undefined;
+      sessionId?: string | undefined;
+      signal?: AbortSignal | undefined;
+    },
+  ): Promise<PeerHostClient> {
+    this.cancelInFlightReconnect(peerId);
+    const reconnectGen = this.bumpPeerGeneration(peerId);
+    const reconnectAbort = new AbortController();
+    const reconnectSignal = options.signal
+      ? AbortSignal.any([options.signal, reconnectAbort.signal])
+      : reconnectAbort.signal;
+    const nextRecord: PeerRecord = { ...client.record };
+    const nextTunnel: SshTunnel = new SshTunnel({
+      peerId: nextRecord.peerId,
+      config: nextRecord.ssh!,
+      askpass: this.askpass,
+      onHandshake: (handshake) => {
+        if (this.tunnels.get(peerId) === nextTunnel) {
+          this.applySshHandshakeToPeer(nextRecord.peerId, handshake, nextTunnel);
+          return;
+        }
+        const isActiveInFlight =
+          !reconnectSignal.aborted &&
+          this.reconnectInFlight.get(peerId)?.tunnel === nextTunnel &&
+          this.peerGenerations.get(peerId) === reconnectGen &&
+          this.clients.get(peerId) === client;
+        if (!isActiveInFlight) {
+          return;
+        }
+        // Stage candidate credentials on nextRecord only; never mutate or persist the active peer before tunnel + probe succeed.
+        nextRecord.token = handshake.token;
+        if (handshake.nodeId !== undefined) nextRecord.nodeId = handshake.nodeId;
+        nextRecord.updatedAt = new Date().toISOString();
+      },
+      ...this.sshRuntime,
+      ...this.introducedSshRuntime(nextRecord),
+    });
+    const nextClient = this.createClient(nextRecord, undefined, nextTunnel);
+    const inFlightEntry = {
+      abort: reconnectAbort,
+      tunnel: nextTunnel,
+      client: nextClient,
+    };
+    this.reconnectInFlight.set(peerId, inFlightEntry);
+    try {
+      await nextTunnel.ensureConnected(reconnectSignal, {
+        interactive: options.interactive,
+        password: options.password,
+        sessionId: options.sessionId,
+      });
+      if (
+        reconnectSignal.aborted ||
+        this.peerGenerations.get(peerId) !== reconnectGen ||
+        this.clients.get(peerId) !== client
+      ) {
+        throw new RpcError("remote/offline", "Peer changed during SSH reconnect");
+      }
+      await nextClient.probe();
+      if (
+        nextRecord.sshIntroduced &&
+        client.record.nodeId !== undefined &&
+        nextClient.manifest?.nodeId !== client.record.nodeId
+      ) {
+        throw new RpcError(
+          "remote/ssh-identity-changed",
+          "Introduced SSH peer did not match the expected nodeId",
+        );
+      }
+      if (nextClient.manifest?.nodeId !== undefined) {
+        nextRecord.nodeId = nextClient.manifest.nodeId;
+      }
+      if (
+        reconnectSignal.aborted ||
+        this.peerGenerations.get(peerId) !== reconnectGen ||
+        this.clients.get(peerId) !== client
+      ) {
+        throw new RpcError("remote/offline", "Peer changed during SSH reconnect");
+      }
+      if (this.reconnectInFlight.get(peerId) === inFlightEntry) {
+        this.reconnectInFlight.delete(peerId);
+      }
+      this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
+      const installed = this.install(nextRecord, nextClient, nextTunnel);
+      this.changed(installed.hostId);
+      return installed;
+    } catch (error) {
+      if (this.reconnectInFlight.get(peerId) === inFlightEntry) {
+        this.reconnectInFlight.delete(peerId);
+      }
+      nextClient.close();
+      nextTunnel.close();
+      if (
+        this.clients.get(peerId) === client &&
+        this.peerGenerations.get(peerId) === reconnectGen
+      ) {
+        client.state =
+          error instanceof RpcError && error.code === "remote/auth-error"
+            ? "auth-error"
+            : "offline";
+        client.lastError = error instanceof Error ? error.message : "SSH reconnect failed";
+        this.changed(client.hostId);
+      }
+      throw error;
+    }
   }
 
   private get(id: string) {
@@ -1058,11 +1222,23 @@ export class PeerHostManager {
       rpc.register(method, async (args, ctx) => {
         if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
         const input = requestOf(args);
-        if (action === "list")
+        if (action === "list") {
+          const forceLatest =
+            input !== null &&
+            typeof input === "object" &&
+            "refreshLatest" in input &&
+            (input as { refreshLatest?: unknown }).refreshLatest === true;
+          const latestVersion = this.latestRelease
+            ? await this.latestRelease.resolve({ waitMs: 1_200, force: forceLatest })
+            : undefined;
+          const localVersion = c.formatRemotePeerVersion(this.localVersion);
           return {
             localPlatform: process.platform,
+            ...(localVersion !== undefined ? { localVersion } : {}),
+            ...(latestVersion !== undefined ? { latestVersion } : {}),
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
+        }
         if (action === "listSshConfigHosts") {
           return c.remotePeerListSshConfigHostsResultSchema.parse({
             hosts: readSshConfigHosts(this.sshConfigOptions),
@@ -1287,6 +1463,8 @@ export class PeerHostManager {
             c.remotePeerEnableRelayParamsSchema.parse(input).peerId,
             ctx.signal,
           );
+        if (action === "upgrade")
+          return this.upgrades.upgrade(c.remotePeerUpgradeParamsSchema.parse(input), ctx.signal);
         if (action === "add" || action === "test") {
           const add = action === "add" ? c.remotePeerAddParamsSchema.parse(input) : undefined;
           const p = add ?? c.remotePeerTestParamsSchema.parse(input);
@@ -1355,6 +1533,7 @@ export class PeerHostManager {
         const client = this.get(peerId);
         switch (action) {
           case "remove":
+            this.upgrades.clearPeer(peerId);
             this.bumpPeerGeneration(peerId);
             this.cancelInFlightReconnect(peerId);
             this.store.save(this.records().filter((r) => r.peerId !== peerId));
@@ -1384,6 +1563,7 @@ export class PeerHostManager {
                   "Cannot modify HTTP origin or token on an SSH peer",
                 );
               }
+              if (p.enabled === false) this.upgrades.clearPeer(peerId);
               this.bumpPeerGeneration(peerId);
               this.cancelInFlightReconnect(peerId);
               const nextColor = p.color === undefined ? old.color : (p.color ?? undefined);
@@ -1479,12 +1659,12 @@ export class PeerHostManager {
               return { peer: this.summarize(client) };
             }
             const next = this.install(record, probedClient);
+            if (!record.enabled || record.origin !== old.origin) this.upgrades.clearPeer(peerId);
             this.changed(next.hostId);
             return { peer: this.summarize(next) };
           }
           case "reconnect": {
             if (isSshPeerRecord(client.record) && client.record.ssh && client.record.enabled) {
-              const interactive = true;
               const sessionId =
                 input &&
                 typeof input === "object" &&
@@ -1493,113 +1673,19 @@ export class PeerHostManager {
                   ? (input as { sessionId: string }).sessionId
                   : undefined;
               const password =
-                interactive &&
                 input &&
                 typeof input === "object" &&
                 "password" in input &&
                 typeof (input as { password?: unknown }).password === "string"
                   ? (input as { password: string }).password
                   : undefined;
-              this.cancelInFlightReconnect(peerId);
-              const reconnectGen = this.bumpPeerGeneration(peerId);
-              const reconnectAbort = new AbortController();
-              const reconnectSignal = ctx.signal
-                ? AbortSignal.any([ctx.signal, reconnectAbort.signal])
-                : reconnectAbort.signal;
-              const nextRecord: PeerRecord = { ...client.record };
-              const nextTunnel: SshTunnel = new SshTunnel({
-                peerId: nextRecord.peerId,
-                config: nextRecord.ssh!,
-                askpass: this.askpass,
-                onHandshake: (handshake) => {
-                  if (this.tunnels.get(peerId) === nextTunnel) {
-                    this.applySshHandshakeToPeer(nextRecord.peerId, handshake, nextTunnel);
-                    return;
-                  }
-                  const isActiveInFlight =
-                    !reconnectSignal.aborted &&
-                    this.reconnectInFlight.get(peerId)?.tunnel === nextTunnel &&
-                    this.peerGenerations.get(peerId) === reconnectGen &&
-                    this.clients.get(peerId) === client;
-                  if (!isActiveInFlight) {
-                    return;
-                  }
-                  // Stage candidate credentials on nextRecord only; never mutate or persist the active peer before tunnel + probe succeed.
-                  nextRecord.token = handshake.token;
-                  if (handshake.nodeId !== undefined) nextRecord.nodeId = handshake.nodeId;
-                  nextRecord.updatedAt = new Date().toISOString();
-                },
-                ...this.sshRuntime,
-                ...this.introducedSshRuntime(nextRecord),
+              const installed = await this.reconnectSshPeerClient(peerId, client, {
+                interactive: true,
+                password,
+                sessionId,
+                signal: ctx.signal,
               });
-              const nextClient = this.createClient(nextRecord, undefined, nextTunnel);
-              const inFlightEntry = {
-                abort: reconnectAbort,
-                tunnel: nextTunnel,
-                client: nextClient,
-              };
-              this.reconnectInFlight.set(peerId, inFlightEntry);
-              try {
-                await nextTunnel.ensureConnected(reconnectSignal, {
-                  interactive,
-                  password,
-                  sessionId,
-                });
-                if (
-                  reconnectSignal.aborted ||
-                  this.peerGenerations.get(peerId) !== reconnectGen ||
-                  this.clients.get(peerId) !== client
-                ) {
-                  throw new RpcError("remote/offline", "Peer changed during SSH reconnect");
-                }
-                await nextClient.probe();
-                if (
-                  nextRecord.sshIntroduced &&
-                  client.record.nodeId !== undefined &&
-                  nextClient.manifest?.nodeId !== client.record.nodeId
-                ) {
-                  throw new RpcError(
-                    "remote/ssh-identity-changed",
-                    "Introduced SSH peer did not match the expected nodeId",
-                  );
-                }
-                if (nextClient.manifest?.nodeId !== undefined) {
-                  nextRecord.nodeId = nextClient.manifest.nodeId;
-                }
-                if (
-                  reconnectSignal.aborted ||
-                  this.peerGenerations.get(peerId) !== reconnectGen ||
-                  this.clients.get(peerId) !== client
-                ) {
-                  throw new RpcError("remote/offline", "Peer changed during SSH reconnect");
-                }
-                if (this.reconnectInFlight.get(peerId) === inFlightEntry) {
-                  this.reconnectInFlight.delete(peerId);
-                }
-                this.store.save(this.records().map((r) => (r.peerId === peerId ? nextRecord : r)));
-                const installed = this.install(nextRecord, nextClient, nextTunnel);
-                this.changed(installed.hostId);
-                return { peer: this.summarize(installed) };
-              } catch (error) {
-                if (this.reconnectInFlight.get(peerId) === inFlightEntry) {
-                  this.reconnectInFlight.delete(peerId);
-                }
-                nextClient.close();
-                nextTunnel.close();
-                if (
-                  this.clients.get(peerId) === client &&
-                  this.peerGenerations.get(peerId) === reconnectGen
-                ) {
-                  client.state =
-                    error instanceof RpcError && error.code === "remote/auth-error"
-                      ? "auth-error"
-                      : "offline";
-                  client.lastError =
-                    error instanceof Error ? error.message : "SSH reconnect failed";
-                  this.changed(client.hostId);
-                }
-                throw error;
-              }
+              return { peer: this.summarize(installed) };
             }
             const next = this.install(client.record);
             this.changed(next.hostId);
@@ -1626,6 +1712,8 @@ export class PeerHostManager {
   }
 
   close() {
+    this.upgrades.close();
+    this.latestRelease?.close();
     this.pendingSshKeys.close();
     for (const peerId of [...this.reconnectInFlight.keys()]) {
       this.bumpPeerGeneration(peerId);

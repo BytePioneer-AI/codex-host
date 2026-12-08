@@ -456,6 +456,236 @@
   gap: 4px;
 }
 
+.peerUpdateSlot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.updateActionButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.updateActionButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 42%,
+    var(--dsw-alias-border-l2)
+  );
+}
+
+.updateActionButton:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.updateActionButton:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:global(body[data-ds-dark-theme]) .updateActionButton {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .updateActionButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+}
+
+.updateStatusPill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.updateStatusPill[data-tone="active"] {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global(body[data-ds-dark-theme]) .updateStatusPill[data-tone="active"] {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.updateStatusPill[data-tone="success"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary, #059669);
+}
+
+:global(body[data-ds-dark-theme]) .updateStatusPill[data-tone="success"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #34d399) 16%, transparent);
+}
+
+.updateSuccessIcon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.peerUpdateFailureRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 15px;
+  min-width: 0;
+}
+
+.peerUpdateFailureText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 86%,
+    var(--dsw-alias-label-tertiary)
+  );
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peerUpdateFailureActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.peerUpdateRetryBtn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.peerUpdateRetryBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.peerUpdateRetryBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.peerUpdateDismissBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.peerUpdateDismissBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.actionNotice {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.upgradeGuideModal.upgradeGuideModal {
+  width: min(460px, 100%);
+}
+
+.upgradeGuideBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.upgradeCommandGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.upgradeCommandLabel {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.upgradeCommandBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 7px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  min-width: 0;
+}
+
+.upgradeCommandCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  font-variant-ligatures: none;
+  user-select: all;
+}
+
+.upgradeGuideHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .peerSwitch {
   margin-left: 6px;
 }
@@ -3214,9 +3444,57 @@
     min-height: 44px;
     padding: 0 12px;
   }
+
+  .updateActionButton {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .peerUpdateRetryBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .peerUpdateDismissBtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 560px) {
+  .peerMain[data-has-upgrade="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    column-gap: 8px;
+    align-items: center;
+  }
+
+  .peerMain[data-has-upgrade="true"] .peerIdentity {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .peerMain[data-has-upgrade="true"] .peerActions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .peerMain[data-has-upgrade="true"] .peerUpdateSlot {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-left: 15px;
+  }
+
+  .peerUpdateFailureRow {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .peerUpdateFailureText {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .syncTopologyHeader {
     padding: 8px 10px 0;
   }

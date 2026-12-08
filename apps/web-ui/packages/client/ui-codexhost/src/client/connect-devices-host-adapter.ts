@@ -12,6 +12,7 @@ import {
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
   remotePeerTestResultSchema,
+  remotePeerUpgradeResultSchema,
   webAccessStateSchema,
   webAutostartStateSchema,
   webRelayStateSchema,
@@ -26,6 +27,8 @@ import {
   type RemotePeerTestParams,
   type RemotePeerTestResult,
   type RemotePeerUpdateParams,
+  type RemotePeerUpgradeParams,
+  type RemotePeerUpgradeResult,
   type WebAccessState,
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
@@ -83,7 +86,8 @@ export interface ConnectDevicesAccessTokenApi {
 }
 
 export interface ConnectDevicesRemotePeersApi {
-  list(): Promise<RemotePeerListResultWithSsh>;
+  list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
     peer: RemotePeerSummaryWithSsh;
     pairing?: RemotePeerPairingReport;
@@ -201,7 +205,17 @@ export function createDesktopConnectDevicesHostAdapter(
         webRelayStateSchema.parse(await call("codexhost/relaySet", { enabled, ...settings })),
     },
     remotePeers: {
-      list: async () => parseRemotePeerListResultWithSsh(await call(REMOTE_PEERS_METHODS.list, {})),
+      list: async (options) =>
+        parseRemotePeerListResultWithSsh(
+          await call(
+            REMOTE_PEERS_METHODS.list,
+            options?.refreshLatest ? { refreshLatest: true } : {},
+          ),
+        ),
+      upgrade: async (input) =>
+        remotePeerUpgradeResultSchema.parse(
+          await call(REMOTE_PEERS_METHODS.upgrade, input as unknown as Record<string, unknown>),
+        ),
       add: async (input) =>
         parseRemotePeerAddResult(
           await call(REMOTE_PEERS_METHODS.add, input as unknown as Record<string, unknown>),

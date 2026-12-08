@@ -16,7 +16,11 @@ import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
-import { GROUPS_CHANGED_EVENT, type AgentRole } from "@codexhost/shared-contracts";
+import {
+  GROUPS_CHANGED_EVENT,
+  REMOTE_PEERS_CHANGED_EVENT,
+  type AgentRole,
+} from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
@@ -135,6 +139,7 @@ import {
   type RemoteSessionBannerFace,
 } from "./RemoteSessionBanner.tsx";
 import {
+  dispatchRemotePeersServerChanged,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
   type OpenAddRemoteWorkspaceDetail,
@@ -1450,6 +1455,13 @@ export function apply(ctx: ClientContext): void {
     ),
   );
   const sshAuthController = new RemotePeerSshAuthController();
+  ctx.effect(
+    () =>
+      ctx.remote.$on(REMOTE_PEERS_CHANGED_EVENT, () => {
+        dispatchRemotePeersServerChanged();
+      }),
+    "ui-codexhost: remote peers server changed",
+  );
   ctx.effect(
     () =>
       ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {

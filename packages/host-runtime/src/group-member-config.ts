@@ -280,7 +280,9 @@ export async function updateGroupMemberConfig(
     );
   }
   const switchedModel =
-    params.model !== undefined && !sameHarnessModelRef(previousModel, params.model);
+    params.model !== undefined &&
+    previousModel !== undefined &&
+    !sameHarnessModelRef(previousModel, params.model);
   const modelRejectsThinking =
     switchedModel &&
     configuration.availableThinkingOptions !== undefined &&

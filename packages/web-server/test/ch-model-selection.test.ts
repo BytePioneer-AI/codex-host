@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { harnessModelSelectionStateSchema } from "@codexhost/shared-contracts";
+import {
+  decodeHarnessPluginRoute,
+  harnessModelSelectionStateSchema,
+} from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
@@ -104,6 +107,7 @@ async function fixture(t: TestContext, native = false) {
   const rpc = new RpcRegistry();
   const streams = new Streams();
   sessions.register(rpc, streams);
+  sessions.registerCommands(rpc);
   const read = () =>
     rpc.dispatch("session/projections", { args: { request: { sessionId: source.id } } });
   assert.ok((await read()).ok);
@@ -450,4 +454,206 @@ it("strips unsupported reasoningEffort when selecting a non-thinking Model on a 
     )?.operations as Array<{ configuration?: { thinkingOptionId?: string } }>
   )?.[0]?.configuration;
   assert.equal(patchOp?.thinkingOptionId, undefined);
+});
+
+it("sends explicit thinkingOptionId: null on Role thread/start when incompatible Role thinking was cleared", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-role-cleared-thinking-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/roles/get") {
+      return {
+        role: {
+          slug: "neon-reviewer",
+          name: "Neon Reviewer",
+          description: "Checks edge cases",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+          harnessId: "fake",
+          model: "orchestrator-neon",
+          thinkingOptionId: "high",
+          instructions: "Inspect carefully.",
+          updatedAt: "2026-12-08T00:00:00.000Z",
+        },
+      } as T;
+    }
+    if (method === "codexhost/harness/inspect") {
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            {
+              ref: { id: "gemini-3.1-pro" },
+              label: "Gemini 3.1 Pro",
+              supportedThinkingOptionIds: ["low", "high"],
+            },
+            { ref: { id: "orchestrator-neon" }, label: "Orchestrator (Neon)" },
+          ],
+          defaultModel: { id: "gemini-3.1-pro" },
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new Streams());
+
+  const created = await rpc.dispatch("session/create", {
+    args: { request: { cwd: root, roleSlug: "neon-reviewer" } },
+  });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+
+  const sent = await rpc.dispatch("session/prompt", {
+    args: { request: { sessionId, content: [{ type: "text", text: "Hello" }] } },
+  });
+  assert.ok(sent.ok, sent.ok ? undefined : sent.error.message);
+  const threadStartCalls = host.requests.filter((entry) => entry.method === "thread/start");
+  assert.equal(threadStartCalls.length, 1);
+  assert.equal(threadStartCalls[0]?.params.roleSlug, "neon-reviewer");
+  assert.equal(threadStartCalls[0]?.params.thinkingOptionId, null);
+  assert.deepEqual(decodeHarnessPluginRoute(threadStartCalls[0]?.params.model), {
+    harnessId: "fake",
+    model: { id: "orchestrator-neon" },
+  });
+});
+
+it("publishes updated modelSelection projection when /permission clears stale draft reasoningEffort", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-permission-clears-thinking-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            {
+              ref: { id: "gemini-3.1-pro" },
+              label: "Gemini 3.1 Pro",
+              supportedThinkingOptionIds: ["low", "high"],
+            },
+            { ref: { id: "orchestrator-neon" }, label: "Orchestrator (Neon)" },
+          ],
+          defaultModel: { id: "gemini-3.1-pro" },
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+        permissionModes: {
+          defaultModeId: "ask",
+          modes: [
+            { id: "ask", label: "Ask" },
+            { id: "auto", label: "Auto" },
+          ],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: true,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new Streams();
+  sessions.register(rpc, streams);
+  sessions.registerCommands(rpc);
+
+  const sessionId = "draft-permission-stale-thinking";
+  await sessions.prepareDraft(
+    { sessionId, cwd: root },
+    {
+      selection: {
+        provider: "fake",
+        model: "orchestrator-neon",
+        reasoningEffort: "high",
+      },
+    },
+  );
+
+  const frames: Array<Record<string, unknown>> = [];
+  const cleanups: Array<() => void> = [];
+  const sink: StreamSink = {
+    id: "control-permission",
+    closed: false,
+    push: (value) => frames.push(value as Record<string, unknown>),
+    onClose: (cleanup) => cleanups.push(cleanup),
+    end: () => {
+      for (const cleanup of cleanups.splice(0)) cleanup();
+    },
+    fail: (code, message) => {
+      throw new Error(`${code}: ${message}`);
+    },
+  };
+  await streams.endpoints.get("session/control")?.({}, sink);
+  t.after(() => sink.end());
+
+  const executed = await rpc.dispatch("commands/execute", {
+    args: { agentId: sessionId, line: "/permission auto" },
+  });
+  assert.ok(executed.ok, executed.ok ? undefined : executed.error.message);
+
+  assert.deepEqual(
+    frames.filter((frame) => frame.sessionId === sessionId && frame.key === "permissions"),
+    [
+      {
+        type: "projection",
+        sessionId,
+        key: "permissions",
+        value: { currentValue: "auto" },
+        seq: 0,
+      },
+    ],
+  );
+  assert.deepEqual(
+    frames.filter((frame) => frame.sessionId === sessionId && frame.key === "modelSelection"),
+    [
+      {
+        type: "projection",
+        sessionId,
+        key: "modelSelection",
+        value: {
+          lastUsed: null,
+          next: { provider: "fake", model: "orchestrator-neon" },
+        },
+        seq: 0,
+      },
+    ],
+  );
 });

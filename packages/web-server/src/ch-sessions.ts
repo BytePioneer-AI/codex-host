@@ -1768,6 +1768,7 @@ export class ChSessions {
         ...(draft.cwd
           ? { cwd: draft.cwd }
           : { projectlessWorkspace: { prompt: prompt.slice(0, 16_384) } }),
+        ...(draft.roleSlug && !draft.selection.reasoningEffort ? { thinkingOptionId: null } : {}),
         ...(plugin
           ? {
               model: encodeHarnessPluginRoute(
@@ -3569,6 +3570,7 @@ export class ChSessions {
           throw new RpcError("session/busy", "Draft selection changed.");
         draft.permissionModeId = modeId;
         const modelRef = harnessModelRefFromKey(draft.selection.model);
+        let clearedThinking = false;
         if (
           draft.selection.reasoningEffort &&
           inspection.status === "ready" &&
@@ -3576,6 +3578,7 @@ export class ChSessions {
         ) {
           const { reasoningEffort: _cleared, ...rest } = draft.selection;
           draft.selection = rest;
+          clearedThinking = true;
         }
         if (!draft.roleSlug)
           await this.preferences
@@ -3590,7 +3593,7 @@ export class ChSessions {
                 "New session defaults could not be saved.",
               ),
             );
-        for (const sink of this.controls)
+        for (const sink of this.controls) {
           sink.push({
             type: "projection",
             sessionId: id,
@@ -3598,6 +3601,15 @@ export class ChSessions {
             value: { currentValue: modeId },
             seq: 0,
           });
+          if (clearedThinking)
+            sink.push({
+              type: "projection",
+              sessionId: id,
+              key: "modelSelection",
+              value: { lastUsed: null, next: draft.selection },
+              seq: 0,
+            });
+        }
       } else {
         await this.host.request("codexhost/thread/permission-mode/select", {
           threadId: this.id(id),

@@ -297,7 +297,9 @@ describe("group-member-config", () => {
       effectiveThinkingOptionId: thinkingOptionId as never,
     }));
     const access: GroupMemberConfigAccess = {
-      inspectThread: vi.fn(),
+      inspectThread: vi.fn(async () => ({
+        effectiveModel: { id: "gemini-2.5-pro" as never },
+      })),
       inspectHarness: vi.fn(),
       isBusy: () => false,
       selectModel: vi.fn(async (_threadId, model) => ({
@@ -371,6 +373,46 @@ describe("group-member-config", () => {
     ).rejects.toThrow("Thinking option 'high' is not supported for orchestrator-neon");
     expect(selectThinking).toHaveBeenCalledTimes(1);
     expect(selectThinking).toHaveBeenCalledWith("thread-codex-1", "high");
+  });
+
+  it("does not skip selectThinking when inspectThread fails or omits effectiveModel", async () => {
+    const room = makeRoom();
+    const selectThinking = vi.fn(async () => {
+      throw new Error("Thinking option 'high' is not supported for orchestrator-neon");
+    });
+    for (const inspectThread of [
+      vi.fn(async () => ({})),
+      vi.fn(async () => {
+        throw new Error("inspect unavailable");
+      }),
+    ]) {
+      selectThinking.mockClear();
+      const access: GroupMemberConfigAccess = {
+        inspectThread,
+        inspectHarness: vi.fn(),
+        isBusy: () => false,
+        selectModel: vi.fn(async (_threadId, model) => ({
+          effectiveModel: model,
+          availableThinkingOptions: [],
+        })),
+        selectThinking,
+        selectPermissionMode: vi.fn(),
+      };
+      await expect(
+        updateGroupMemberConfig(
+          room,
+          {
+            roomId: ROOM_ID,
+            memberId: MEMBER_CODEX_ID,
+            model: { id: "orchestrator-neon" as never },
+            thinkingOptionId: "high" as never,
+          },
+          access,
+        ),
+      ).rejects.toThrow("Thinking option 'high' is not supported for orchestrator-neon");
+      expect(selectThinking).toHaveBeenCalledTimes(1);
+      expect(selectThinking).toHaveBeenCalledWith("thread-codex-1", "high");
+    }
   });
 
   it("caches ready Harness inspections within TTL, coalesces concurrent calls, skips errors, and invalidates by harness", async () => {

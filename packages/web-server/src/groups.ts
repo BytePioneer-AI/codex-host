@@ -892,7 +892,9 @@ export class WebGroups {
           );
         }
         const switchedModel =
-          parsed.model !== undefined && !sameHarnessModelRef(previousModel, parsed.model);
+          parsed.model !== undefined &&
+          previousModel !== undefined &&
+          !sameHarnessModelRef(previousModel, parsed.model);
         const modelRejectsThinking =
           switchedModel &&
           configuration.availableThinkingOptions !== undefined &&

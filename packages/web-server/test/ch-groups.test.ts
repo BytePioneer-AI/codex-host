@@ -1856,4 +1856,56 @@ it("legacy groups/member/config/update skips thinking/select only when model act
     assert.match(unchangedRes.error.message, /not supported for orchestrator-neon/);
   }
   unchangedGroups.close();
+
+  // When codexhost/thread/inspect omits effectiveModel or fails, unknown previousModel must not skip thinking/select.
+  for (const inspectError of [false, true]) {
+    const unknownCalls: string[] = [];
+    const unknownRpc = new RpcRegistry();
+    const unknownGroups = new WebGroups(
+      {
+        request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+          unknownCalls.push(method);
+          if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD) {
+            throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+          }
+          if (method === GROUPS_GET_METHOD) {
+            return { room: ROOM, messages: [], hasMore: false } as T;
+          }
+          if (method === "codexhost/thread/inspect") {
+            if (inspectError) throw new Error("inspect failed");
+            return {
+              owner: "external",
+              harnessId: "antigravity",
+              transportModelId: "antigravity",
+              history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+              locked: true,
+            } as T;
+          }
+          if (method === "codexhost/thread/model/select") {
+            return {
+              effectiveModel: params.model,
+              availableThinkingOptions: [],
+            } as T;
+          }
+          if (method === "codexhost/thread/thinking/select") {
+            throw new Error("Thinking option 'high' is not supported for orchestrator-neon");
+          }
+          throw new Error(`unexpected method ${method}`);
+        },
+      },
+      { emit: () => undefined },
+    );
+    unknownGroups.register(unknownRpc);
+    const unknownRes = await unknownRpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+      args: {
+        roomId: ROOM_ID,
+        memberId: MEMBER_ID,
+        model: { id: "orchestrator-neon" },
+        thinkingOptionId: "high",
+      },
+    });
+    assert.equal(unknownRes.ok, false);
+    assert.ok(unknownCalls.includes("codexhost/thread/thinking/select"));
+    unknownGroups.close();
+  }
 });

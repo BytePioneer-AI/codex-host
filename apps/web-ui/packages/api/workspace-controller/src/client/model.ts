@@ -38,6 +38,8 @@ import type {
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceMoveWorkspaceToSectionRequest,
+  WorkspaceSetDraftSectionRequest,
+  WorkspaceSetDraftSectionValue,
   WorkspaceMoveToSectionValue,
 } from "../types.ts";
 
@@ -384,6 +386,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     request: WorkspaceMoveWorkspaceToSectionRequest,
   ): Promise<RemoteResult<WorkspaceMoveToSectionValue>> {
     return this.remote.moveWorkspaceToSection(request);
+  }
+
+  setDraftSection(
+    request: WorkspaceSetDraftSectionRequest,
+  ): Promise<RemoteResult<WorkspaceSetDraftSectionValue>> {
+    return this.remote.setDraftSection(request);
   }
 
   createThreadSection(

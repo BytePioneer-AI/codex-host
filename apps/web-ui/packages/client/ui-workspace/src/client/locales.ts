@@ -216,6 +216,7 @@ export const zh = {
   "field.sectionName": "分区名称",
   "section.empty": "暂无会话",
   "actions.section.aria": "分区“{name}”的操作",
+  "section.addProject": "添加项目到此分区",
   "section.outcomeUnknown": "操作结果未知，请确认当前分区状态后再试。",
   "toast.sectionSyncPending": "分区已更新，外部会话归属仍在同步。",
   "toast.sectionCreatedHiddenRemote": "已创建分区“{name}”，当前远程主机视图不显示空分区，可",
@@ -544,6 +545,7 @@ export const en = {
   "field.sectionName": "Section name",
   "section.empty": "No sessions",
   "actions.section.aria": "Actions for section {name}",
+  "section.addProject": "Add project",
   "section.outcomeUnknown":
     "Operation outcome unknown. Check the current section state before retrying.",
   "toast.sectionSyncPending": "Section updated. External Thread membership is still syncing.",

@@ -25,6 +25,7 @@ import {
   IconSettingsOutlineRegular,
   Menu,
   Modal,
+  Toast,
   Tooltip,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -61,6 +62,7 @@ interface DialogState {
   readonly open: boolean;
   readonly initialHostId?: string;
   readonly preferRemote?: boolean;
+  readonly sectionId?: string;
   readonly openToken: number;
 }
 
@@ -85,6 +87,7 @@ export class RemoteWorkspaceDialogController {
       open: true,
       ...(options.hostId === undefined ? {} : { initialHostId: options.hostId }),
       ...(options.preferRemote === undefined ? {} : { preferRemote: options.preferRemote }),
+      ...(options.sectionId === undefined ? {} : { sectionId: options.sectionId }),
       openToken: this.state.openToken + 1,
     };
     this.emit();
@@ -103,7 +106,7 @@ export class RemoteWorkspaceDialogController {
 
 export interface RemoteWorkspaceDialogFace {
   readonly controller: RemoteWorkspaceDialogController;
-  readonly workspaces: Pick<IWorkspaces, "list" | "create" | "rename">;
+  readonly workspaces: Pick<IWorkspaces, "list" | "create" | "rename" | "moveWorkspaceToSection">;
   readonly listLocalDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
   readonly createLocalDirectory?: (path: string, name: string) => Promise<string>;
   readonly startLocalSession?: (workspaceId: WorkspaceId) => void;
@@ -167,6 +170,7 @@ export function RemoteWorkspaceDialog({
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sectionMoveErrorToast, setSectionMoveErrorToast] = useState(false);
 
   const nameComposingRef = useRef(false);
   const nameInputId = useId();
@@ -211,6 +215,7 @@ export function RemoteWorkspaceDialog({
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
     setSubmitError(null);
+    setSectionMoveErrorToast(false);
     setSelectedHost(
       state.initialHostId !== undefined && state.initialHostId.startsWith("remote-peer:")
         ? state.initialHostId
@@ -310,7 +315,14 @@ export function RemoteWorkspaceDialog({
     [activePeer, createLocalDirectory, isLocal, t],
   );
 
-  if (!state.open) return null;
+  if (!state.open) {
+    return sectionMoveErrorToast ? (
+      <Toast
+        text={t("createWorkspace.sectionMoveFailed")}
+        onDone={() => setSectionMoveErrorToast(false)}
+      />
+    ) : null;
+  }
 
   const close = (): void => {
     if (!submitting) controller.close();
@@ -330,6 +342,7 @@ export function RemoteWorkspaceDialog({
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
     setSubmitError(null);
+    setSectionMoveErrorToast(false);
     const nextPeer =
       nextId === LOCAL_HOST_TARGET
         ? null
@@ -346,6 +359,7 @@ export function RemoteWorkspaceDialog({
   const handleOpenBrowser = (startPath?: string): void => {
     if (!canBrowseActiveHost || submitting) return;
     setSubmitError(null);
+    setSectionMoveErrorToast(false);
     setBrowserInitialPath(startPath || undefined);
     setBrowsing(true);
   };
@@ -355,6 +369,7 @@ export function RemoteWorkspaceDialog({
     setBrowserCandidatePath(path);
     setBrowsing(false);
     setSubmitError(null);
+    setSectionMoveErrorToast(false);
   };
 
   const canSubmit =
@@ -370,12 +385,21 @@ export function RemoteWorkspaceDialog({
     const customTitle = nameDraft.trim();
     setSubmitting(true);
     setSubmitError(null);
+    setSectionMoveErrorToast(false);
     try {
       if (isLocal) {
-        const outcome = await createLocalWorkspaceWithTitle(workspaces, targetPath, customTitle);
+        const outcome = await createLocalWorkspaceWithTitle(
+          workspaces,
+          targetPath,
+          customTitle,
+          state.sectionId,
+        );
         if (outcome.renameError !== undefined) {
           setSubmitError(t("createWorkspace.error.renameFailed", { message: outcome.renameError }));
           return;
+        }
+        if (outcome.sectionMoveError !== undefined) {
+          setSectionMoveErrorToast(true);
         }
         startLocalSession?.(outcome.workspace.workspaceId);
         controller.close();
@@ -567,6 +591,7 @@ export function RemoteWorkspaceDialog({
               onChange={(event) => {
                 setNameDraft(event.target.value);
                 setSubmitError(null);
+                setSectionMoveErrorToast(false);
               }}
               onCompositionStart={() => {
                 nameComposingRef.current = true;
@@ -691,6 +716,7 @@ export function RemoteWorkspaceDialog({
                           setSelectedPath("");
                           setBrowserCandidatePath("");
                           setSubmitError(null);
+                          setSectionMoveErrorToast(false);
                         }}
                       >
                         <IconCloseOutlineRegular size={13} />

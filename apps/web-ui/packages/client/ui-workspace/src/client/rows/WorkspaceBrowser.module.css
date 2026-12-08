@@ -755,6 +755,13 @@
     min-width: 36px;
     min-height: 36px;
   }
+  .root:not(.rail) .sectionNewSessionButton,
+  .rail .sectionNewSessionButton {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
   .root:not(.rail) .activitySlot:not(.activitySlotHidden) {
     max-width: 36px;
   }
@@ -789,6 +796,14 @@
   height: 36px;
   min-width: 36px;
   min-height: 36px;
+}
+
+:global([data-phone-drawer]) .root:not(.rail) .sectionNewSessionButton,
+:global([data-phone-drawer]) .rail .sectionNewSessionButton {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 :global([data-phone-drawer]) .root:not(.rail) .activitySlot:not(.activitySlotHidden) {

@@ -78,6 +78,7 @@ import type {
 } from "../contract/slots.ts";
 import {
   ThreadSectionActions,
+  ThreadSectionNewSessionButton,
   type ThreadSectionManageRequest,
 } from "../session-actions/ManageThreadSection.tsx";
 import type {
@@ -438,6 +439,10 @@ type SessionTreeProps = Pick<
     moveSessionToSection?: (payload: SectionMovePayload) => Promise<SectionMoveOutcome>;
     finePointer: boolean;
     manageThreadSection?: (request: ThreadSectionManageRequest) => void;
+    /** Direct quick action on a custom section heading to start a new projectless session in it. */
+    onSectionNewSession?: (sectionId: string) => void;
+    /** Section menu action to open the unified Create Workspace modal targeting that section. */
+    onSectionAddProject?: (sectionId: string) => void;
     /** Switch the archived filter back to the default hide-archived view. */
     onLeaveArchivedOnly: () => void;
     /** Open the browser-owned rename dialog for a real Workspace group. */
@@ -521,6 +526,8 @@ function SessionTree({
   moveSessionToProject,
   finePointer,
   manageThreadSection,
+  onSectionNewSession,
+  onSectionAddProject,
   onLeaveArchivedOnly,
   workspaceReady,
   canStartProjectless,
@@ -1638,6 +1645,8 @@ function SessionTree({
           groupRows={sectionGroupRows}
           projectSectionDrop={projectSectionDrop}
           manageThreadSection={manageThreadSection}
+          onSectionNewSession={onSectionNewSession}
+          onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionRowDrag}
           currentId={current}
           now={now}
@@ -1786,6 +1795,8 @@ function NativeSections({
   groupRows,
   projectSectionDrop,
   manageThreadSection,
+  onSectionNewSession,
+  onSectionAddProject,
   setSectionExpanded,
   ...rowProps
 }: Omit<
@@ -1794,6 +1805,8 @@ function NativeSections({
 > & {
   sections: ReturnType<typeof nativeSectionLayout>;
   manageThreadSection?: SessionTreeProps["manageThreadSection"];
+  onSectionNewSession?: SessionTreeProps["onSectionNewSession"];
+  onSectionAddProject?: SessionTreeProps["onSectionAddProject"];
   /** Rendered Workspace groups of each expanded section, keyed by section layout key. */
   groupRows?: ReadonlyMap<string, ReactNode[]>;
   projectSectionDrop?: (sectionId: string) => SectionHeadingProps["projectDrop"];
@@ -1806,9 +1819,25 @@ function NativeSections({
       rows={rows}
       customSection={{ key, section, projectDrop: projectSectionDrop?.(section.id) }}
       headingActions={
-        manageThreadSection &&
+        (manageThreadSection || onSectionNewSession) &&
         isManageableCustomSection(section) && (
-          <ThreadSectionActions section={section} request={manageThreadSection} t={rowProps.t} />
+          <>
+            {manageThreadSection && (
+              <ThreadSectionActions
+                section={section}
+                request={manageThreadSection}
+                onAddProject={onSectionAddProject}
+                t={rowProps.t}
+              />
+            )}
+            {onSectionNewSession && (
+              <ThreadSectionNewSessionButton
+                section={section}
+                onStart={onSectionNewSession}
+                t={rowProps.t}
+              />
+            )}
+          </>
         )
       }
       expanded={expanded}
@@ -1832,6 +1861,8 @@ function FlatList({
   moveSessionToSection,
   finePointer,
   manageThreadSection,
+  onSectionNewSession,
+  onSectionAddProject,
   onLeaveArchivedOnly,
   useSessionStatus,
   open,
@@ -1876,6 +1907,8 @@ function FlatList({
   | "moveSessionToSection"
   | "finePointer"
   | "manageThreadSection"
+  | "onSectionNewSession"
+  | "onSectionAddProject"
   | "onLeaveArchivedOnly"
   | "loadMoreSessions"
   | "pendingSelectedId"
@@ -2099,6 +2132,8 @@ function FlatList({
         <NativeSections
           sections={nativeLayout}
           manageThreadSection={manageThreadSection}
+          onSectionNewSession={onSectionNewSession}
+          onSectionAddProject={onSectionAddProject}
           sectionDrag={sectionDrag.interaction}
           currentId={currentId}
           now={now}
@@ -2586,11 +2621,11 @@ function WorkspaceBrowserContent({
     };
   }, [cancelPendingOpen, pendingSelected]);
   const guardedStartSession = useCallback(
-    (workspaceId?: WorkspaceId): void => {
+    (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }): void => {
       cancelPendingOpen();
       lastDispatchedOpenIdRef.current = undefined;
       setPendingSelected(undefined);
-      startSession(workspaceId);
+      startSession(workspaceId, options);
     },
     [cancelPendingOpen, startSession],
   );
@@ -2834,6 +2869,8 @@ function WorkspaceBrowserContent({
   // Fallback local picker state (only activated when the unified modal is absent).
   const [fallbackPickerOpen, setFallbackPickerOpen] = useState(false);
   const wsPlusRef = useRef<HTMLButtonElement>(null);
+  const fallbackPickerSectionRef = useRef<string | null>(null);
+  const [sectionProjectError, setSectionProjectError] = useState(false);
   const hostScopeFilter = useHostScopeFilter((state) => state);
   // Protect newly-added remote host presets until their workspaces arrive in `orderedWorkspaces`.
   const pendingPresetHostKeysRef = useRef<Set<string> | null>(null);
@@ -3181,25 +3218,71 @@ function WorkspaceBrowserContent({
     },
     [markCompletionsRead, markGroupRoomsRead, threadView.markCompletionsRead],
   );
+  const openCreateWorkspaceFor = useCallback(
+    (sectionId?: string): void => {
+      const selectedHost = effectiveHostScopeFilter.selectedHost;
+      const targetHostId =
+        sectionId !== undefined
+          ? "local"
+          : selectedHost.startsWith("remote-peer:")
+            ? selectedHost
+            : "local";
+      const event = new CustomEvent("codexhost:open-add-remote-workspace", {
+        cancelable: true,
+        detail: {
+          hostId: targetHostId,
+          ...(sectionId === undefined ? {} : { sectionId }),
+        },
+      });
+      const notHandled = window.dispatchEvent(event);
+      if (notHandled) {
+        if (directoryFlowAvailable) {
+          fallbackPickerSectionRef.current = sectionId ?? null;
+          setFallbackPickerOpen(true);
+        }
+      } else {
+        phoneSidebar?.close();
+      }
+    },
+    [directoryFlowAvailable, effectiveHostScopeFilter.selectedHost, phoneSidebar],
+  );
   const openCreateWorkspace = useCallback((): void => {
-    const selectedHost = effectiveHostScopeFilter.selectedHost;
-    const targetHostId = selectedHost.startsWith("remote-peer:") ? selectedHost : "local";
-    const event = new CustomEvent("codexhost:open-add-remote-workspace", {
-      cancelable: true,
-      detail: { hostId: targetHostId },
-    });
-    const notHandled = window.dispatchEvent(event);
-    if (notHandled) {
-      if (directoryFlowAvailable) setFallbackPickerOpen(true);
-    } else {
-      phoneSidebar?.close();
-    }
-  }, [directoryFlowAvailable, effectiveHostScopeFilter.selectedHost, phoneSidebar]);
+    openCreateWorkspaceFor();
+  }, [openCreateWorkspaceFor]);
+  const onSectionNewSession = useMemo(
+    () =>
+      canManageThreadSections
+        ? (sectionId: string): void => {
+            actions.setSectionExpanded(`native-section:${sectionId}`, true);
+            phoneSidebar?.close();
+            guardedStartSession(undefined, { sectionId });
+          }
+        : undefined,
+    [actions, canManageThreadSections, guardedStartSession, phoneSidebar],
+  );
+  const onSectionAddProject = useMemo(
+    () =>
+      canManageThreadSections && directoryFlowAvailable && moveWorkspaceToSection !== undefined
+        ? (sectionId: string): void => {
+            actions.setSectionExpanded(`native-section:${sectionId}`, true);
+            openCreateWorkspaceFor(sectionId);
+          }
+        : undefined,
+    [
+      actions,
+      canManageThreadSections,
+      directoryFlowAvailable,
+      moveWorkspaceToSection,
+      openCreateWorkspaceFor,
+    ],
+  );
   useEffect(() => {
     if (!shortcutState.addRequested) {
+      fallbackPickerSectionRef.current = null;
       setFallbackPickerOpen(false);
       return;
     }
+    fallbackPickerSectionRef.current = null;
     const selectedHost = effectiveHostScopeFilter.selectedHost;
     const targetHostId = selectedHost.startsWith("remote-peer:") ? selectedHost : "local";
     const event = new CustomEvent("codexhost:open-add-remote-workspace", {
@@ -3679,11 +3762,21 @@ function WorkspaceBrowserContent({
           onBusyChange={setDirectoryBusy}
           side="right"
           onPick={(workspaceId) => {
+            const sectionId = fallbackPickerSectionRef.current;
+            fallbackPickerSectionRef.current = null;
             setFallbackPickerOpen(false);
             closeAddWorkspace();
+            // `create` answers after the Host lists the project, so it can move at once.
+            if (sectionId !== null && moveWorkspaceToSection) {
+              setSectionProjectError(false);
+              moveWorkspaceToSection(workspaceId, sectionId).catch(() =>
+                setSectionProjectError(true),
+              );
+            }
             guardedStartSession(workspaceId);
           }}
           onClose={() => {
+            fallbackPickerSectionRef.current = null;
             setFallbackPickerOpen(false);
             closeAddWorkspace();
           }}
@@ -3780,6 +3873,8 @@ function WorkspaceBrowserContent({
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
+              onSectionNewSession={onSectionNewSession}
+              onSectionAddProject={onSectionAddProject}
               onLeaveArchivedOnly={leaveArchivedOnly}
               workspaceReady={workspaceReady}
               animationResetKey={animationResetKey}
@@ -3837,6 +3932,8 @@ function WorkspaceBrowserContent({
               moveSessionToSection={moveSessionToSection}
               finePointer={finePointer && canManageThreadSections}
               manageThreadSection={manageThreadSection}
+              onSectionNewSession={onSectionNewSession}
+              onSectionAddProject={onSectionAddProject}
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
@@ -3993,6 +4090,9 @@ function WorkspaceBrowserContent({
           </div>
         )}
       </Modal>
+      {sectionProjectError && (
+        <Toast text={t("section.projectMoveFailed")} onDone={() => setSectionProjectError(false)} />
+      )}
       {shortcutState.forkError !== null && (
         <Toast
           key={shortcutState.forkError.seq}

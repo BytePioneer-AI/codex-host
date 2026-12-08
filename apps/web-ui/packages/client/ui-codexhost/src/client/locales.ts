@@ -867,6 +867,7 @@ export const en = {
   "createWorkspace.error.createFailed": "Could not create workspace: {message}",
   "createWorkspace.error.renameFailed":
     "Workspace was created, but applying the custom name failed: {message}",
+  "createWorkspace.sectionMoveFailed": "Project added, but could not be moved into the section.",
 
   "remoteSession.identity": "Remote · {name}",
   "remoteSession.chipAria": "Remote host {name}, workspace {workspace}",
@@ -2641,6 +2642,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "createWorkspace.error.duplicateName": "已存在名为 “{name}” 的本机工作区。",
   "createWorkspace.error.createFailed": "创建工作区失败：{message}",
   "createWorkspace.error.renameFailed": "工作区已创建，但应用自定义名称失败：{message}",
+  "createWorkspace.sectionMoveFailed": "项目已添加，但无法移入该分区。",
 
   "remoteSession.identity": "远程 · {name}",
   "remoteSession.chipAria": "远程主机 {name}，工作区 {workspace}",

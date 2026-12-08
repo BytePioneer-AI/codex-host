@@ -6,6 +6,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -29,6 +30,8 @@ import {
   type GroupAttachment,
   type GroupsAddMemberParams,
   type GroupsAddMemberResult,
+  type GroupsCancelWakeParams,
+  type GroupsCancelWakeResult,
   type GroupsCreateParams,
   type GroupsCreateResult,
   type GroupsDeleteParams,
@@ -313,6 +316,9 @@ export const groupsApi = {
   },
   stop(params: GroupsStopParams): Promise<GroupsStopResult> {
     return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
+  },
+  cancelWake(params: GroupsCancelWakeParams): Promise<GroupsCancelWakeResult> {
+    return groupCall<GroupsCancelWakeResult>(GROUPS_CANCEL_WAKE_METHOD, params, READ_CALL_OPTIONS);
   },
   delete(params: GroupsDeleteParams): Promise<GroupsDeleteResult> {
     return groupCall<GroupsDeleteResult>(GROUPS_DELETE_METHOD, params);

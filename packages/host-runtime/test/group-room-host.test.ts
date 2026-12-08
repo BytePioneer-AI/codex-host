@@ -8004,3 +8004,161 @@ it("records triggerSeq on agent replies without setting replyToSeq so annotation
   expect(reply.triggerSeq).toBe(posted.message.seq);
   expect(reply.replyToSeq).toBeUndefined();
 });
+
+it("exposes live pendingWakes on get/list without persisting them, emits drain notifications, delivers prior replies incrementally, and supports targeted memberId/memberIds/room cancelWake", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const threadA = hostThreadIdSchema.parse("thread-pending-a");
+  const threadB = hostThreadIdSchema.parse("thread-pending-b");
+  const threadC = hostThreadIdSchema.parse("thread-pending-c");
+  const activeTurns = new Map<string, string>();
+  const changedRooms: string[] = [];
+  const startedTurns: Array<{ threadId: string; context: string }> = [];
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected createThread");
+    },
+    getThread: async (threadId) =>
+      threadId === threadA || threadId === threadB || threadId === threadC
+        ? { threadId, harnessId: harnessIdSchema.parse("pi") }
+        : null,
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      startedTurns.push({ threadId, context });
+      const turnId = `turn-${startedTurns.length}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId) ?? null,
+    changed: (roomId) => {
+      changedRooms.push(roomId);
+    },
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Pending Exposure Room",
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "existing", threadId: threadA, handle: "alpha", displayName: "Alpha" },
+        { kind: "existing", threadId: threadB, handle: "beta", displayName: "Beta" },
+        { kind: "existing", threadId: threadC, handle: "gamma", displayName: "Gamma" },
+      ],
+    });
+    const [alpha, beta, gamma] = room.members;
+
+    // Hold all three busy so wakes stay in #pending.
+    activeTurns.set(threadA, "busy-a");
+    activeTurns.set(threadB, "busy-b");
+    activeTurns.set(threadC, "busy-c");
+    changedRooms.length = 0;
+
+    const posted = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} ${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} check queue`,
+    });
+    expect(posted.room.pendingWakes).toEqual([
+      { memberId: alpha!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+      { memberId: beta!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+      { memberId: gamma!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+    ]);
+
+    // Pending change notifications coalesce cleanly.
+    await Promise.resolve();
+    expect(changedRooms.filter((id) => id === room.roomId).length).toBeGreaterThanOrEqual(1);
+
+    // get() and list() expose pendingWakes, while persisted MappingStore remains clean.
+    const got = await host.get({ roomId: room.roomId });
+    expect(got.room?.pendingWakes).toHaveLength(3);
+    const listed = await host.list();
+    expect(listed.rooms.find((item) => item.roomId === room.roomId)?.pendingWakes).toHaveLength(3);
+    const stored = await fixture.mappingStore.getGroupRoom(room.roomId);
+    expect(stored?.pendingWakes).toBeUndefined();
+
+    // Passing empty memberIds does not clear any pending wake.
+    const emptyCancel = await host.cancelWake({ roomId: room.roomId, memberIds: [] });
+    expect(emptyCancel.clearedPendingMemberIds).toEqual([]);
+    expect(emptyCancel.room.pendingWakes).toHaveLength(3);
+
+    // Targeted memberIds cancels only Beta and Gamma while leaving Alpha queued.
+    changedRooms.length = 0;
+    const cancelledSubset = await host.cancelWake({
+      roomId: room.roomId,
+      memberIds: [beta!.memberId, gamma!.memberId],
+    });
+    expect(cancelledSubset.clearedPendingMemberIds.sort()).toEqual(
+      [beta!.memberId, gamma!.memberId].sort(),
+    );
+    expect(cancelledSubset.room.pendingWakes).toEqual([
+      { memberId: alpha!.memberId, triggerSeq: posted.message.seq, hop: 0 },
+    ]);
+    expect(changedRooms).toContain(room.roomId);
+
+    // Releasing Alpha drains its wake and emits a change notification when lastDeliveredSeq advances.
+    changedRooms.length = 0;
+    activeTurns.delete(threadA);
+    host.threadIdle(threadA);
+    await vi.waitFor(async () => {
+      const after = await host.get({ roomId: room.roomId });
+      const alphaAfter = after.room?.members.find((m) => m.memberId === alpha!.memberId);
+      expect(alphaAfter?.lastDeliveredSeq).toBe(posted.message.seq);
+      expect(after.room?.pendingWakes).toBeUndefined();
+    });
+    expect(changedRooms).toContain(room.roomId);
+
+    // Re-queue all three, cancel single memberId, then cancel remaining room wakes.
+    activeTurns.set(threadA, "busy-a-2");
+    activeTurns.set(threadB, "busy-b-2");
+    activeTurns.set(threadC, "busy-c-2");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} ${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} round 2`,
+    });
+    const cancelledOne = await host.cancelWake({
+      roomId: room.roomId,
+      memberId: beta!.memberId,
+    });
+    expect(cancelledOne.clearedPendingMemberIds).toEqual([beta!.memberId]);
+    expect(cancelledOne.room.pendingWakes?.map((wake) => wake.memberId)).toEqual([
+      alpha!.memberId,
+      gamma!.memberId,
+    ]);
+
+    const cancelledAll = await host.cancelWake({ roomId: room.roomId });
+    expect(cancelledAll.clearedPendingMemberIds.sort()).toEqual(
+      [alpha!.memberId, gamma!.memberId].sort(),
+    );
+    expect(cancelledAll.room.pendingWakes).toBeUndefined();
+
+    // Mixed 1 idle (Gamma, no active turn or flight) + 1 busy (Beta): post() only projects Beta in pendingWakes.
+    activeTurns.set(threadB, "busy-b-3");
+    activeTurns.delete(threadC);
+    const mixedPost = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Gamma", gamma!.memberId)} ${formatGroupMemberMentionLink("Beta", beta!.memberId)} mixed wake`,
+    });
+    expect(mixedPost.awakenedMemberIds.sort()).toEqual([beta!.memberId, gamma!.memberId].sort());
+    expect(mixedPost.room.pendingWakes).toEqual([
+      { memberId: beta!.memberId, triggerSeq: mixedPost.message.seq, hop: 0 },
+    ]);
+    await vi.waitFor(async () => {
+      const afterMixed = await host.get({ roomId: room.roomId });
+      const gammaAfter = afterMixed.room?.members.find((m) => m.memberId === gamma!.memberId);
+      expect(gammaAfter?.lastDeliveredSeq).toBe(mixedPost.message.seq);
+    });
+    await Promise.resolve();
+
+    // Deleting a room with pending wakes emits changed() once without duplicate microtask notifications.
+    changedRooms.length = 0;
+    await host.delete({ roomId: room.roomId });
+    await Promise.resolve();
+    expect(changedRooms.filter((id) => id === room.roomId)).toHaveLength(1);
+  } finally {
+    host.close();
+  }
+});

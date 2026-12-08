@@ -6,6 +6,7 @@ import { it } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
@@ -94,6 +95,7 @@ const ALL_GROUP_METHODS = [
   GROUPS_CREATE_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -125,6 +127,10 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     },
     [GROUPS_STOP_METHOD]: {
       room: { ...ROOM, relayPaused: true },
+      clearedPendingMemberIds: [MEMBER_ID],
+    },
+    [GROUPS_CANCEL_WAKE_METHOD]: {
+      room: ROOM,
       clearedPendingMemberIds: [MEMBER_ID],
     },
     [GROUPS_DELETE_METHOD]: { deleted: true },
@@ -203,6 +209,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
       writes: true,
     },
     { method: GROUPS_STOP_METHOD, args: { roomId: ROOM_ID }, writes: true },
+    {
+      method: GROUPS_CANCEL_WAKE_METHOD,
+      args: { roomId: ROOM_ID, memberIds: [MEMBER_ID] },
+      writes: true,
+    },
     { method: GROUPS_DELETE_METHOD, args: { roomId: ROOM_ID }, writes: true },
     {
       method: GROUPS_ADD_MEMBER_METHOD,
@@ -293,6 +304,7 @@ it("rejects invalid Group Chat RPC params with groups/invalid before calling Hos
     { method: GROUPS_CREATE_METHOD, args: { defaultCwd: "   ", members: [] } },
     { method: GROUPS_UPDATE_METHOD, args: { roomId: ROOM_ID, maxAgentHops: 201 } },
     { method: GROUPS_STOP_METHOD, args: { roomId: "not-a-uuid" } },
+    { method: GROUPS_CANCEL_WAKE_METHOD, args: { roomId: "not-a-uuid" } },
     {
       method: GROUPS_UPDATE_METHOD,
       args: { roomId: ROOM_ID, memoryMaxBytes: GROUP_MEMORY_MIN_BYTES - 1 },
@@ -1908,4 +1920,109 @@ it("legacy groups/member/config/update skips thinking/select only when model act
     assert.ok(unknownCalls.includes("codexhost/thread/thinking/select"));
     unknownGroups.close();
   }
+});
+
+it("forwards groups/wake/cancel (including memberIds) to remote peers and maps legacy unsupported errors cleanly", async () => {
+  const HOST_ID = "peer-cancel-wake";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999999";
+  const PROJECTED_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const forwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const emitted: Array<{ event: string; args: unknown[] }> = [];
+
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "remote-a",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        forwarded.push({ method, params });
+        if (method === GROUPS_CANCEL_WAKE_METHOD) {
+          return {
+            room: { ...ROOM, roomId: REMOTE_ROOM_ID },
+            clearedPendingMemberIds: [MEMBER_ID],
+          } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: (event, ...args) => emitted.push({ event, args }) },
+    { peers: () => [peer], peer: (id) => (id === HOST_ID ? peer : undefined) },
+  );
+  groups.register(rpc);
+
+  const okRes = await rpc.dispatch(GROUPS_CANCEL_WAKE_METHOD, {
+    args: { roomId: PROJECTED_ID, memberIds: [MEMBER_ID] },
+  });
+  assert.equal(okRes.ok, true, okRes.ok ? undefined : okRes.error.message);
+  if (okRes.ok) {
+    const value = okRes.value as { room: GroupRoom; clearedPendingMemberIds: string[] };
+    assert.equal(value.room.roomId, PROJECTED_ID);
+    assert.deepEqual(value.clearedPendingMemberIds, [MEMBER_ID]);
+  }
+  assert.deepEqual(forwarded, [
+    {
+      method: GROUPS_CANCEL_WAKE_METHOD,
+      params: { roomId: REMOTE_ROOM_ID, memberIds: [MEMBER_ID] },
+    },
+  ]);
+  assert.equal(emitted.length, 1);
+  groups.close();
+
+  const legacyPeer = {
+    ...peer,
+    host: {
+      request: async () => {
+        throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+      },
+    },
+  };
+  const legacyRpc = new RpcRegistry();
+  const legacyGroups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => undefined },
+    { peers: () => [legacyPeer], peer: (id) => (id === HOST_ID ? legacyPeer : undefined) },
+  );
+  legacyGroups.register(legacyRpc);
+  const unsupportedRes = await legacyRpc.dispatch(GROUPS_CANCEL_WAKE_METHOD, {
+    args: { roomId: PROJECTED_ID },
+  });
+  assert.equal(unsupportedRes.ok, false);
+  if (!unsupportedRes.ok) {
+    assert.equal(unsupportedRes.error.code, "groups/unsupported");
+    assert.match(unsupportedRes.error.message, /Remote peer/u);
+  }
+  legacyGroups.close();
+
+  const legacyLocalRpc = new RpcRegistry();
+  const legacyLocalGroups = new WebGroups(
+    {
+      request: async () => {
+        throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+      },
+    },
+    { emit: () => undefined },
+  );
+  legacyLocalGroups.register(legacyLocalRpc);
+  const localUnsupportedRes = await legacyLocalRpc.dispatch(GROUPS_CANCEL_WAKE_METHOD, {
+    args: { roomId: ROOM_ID },
+  });
+  assert.equal(localUnsupportedRes.ok, false);
+  if (!localUnsupportedRes.ok) {
+    assert.equal(localUnsupportedRes.error.code, "groups/unsupported");
+    assert.match(localUnsupportedRes.error.message, /Local host/u);
+  }
+  legacyLocalGroups.close();
 });

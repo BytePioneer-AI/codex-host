@@ -69,6 +69,7 @@ import {
   applyPendingReplyPolicy,
   createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
+  reconcileMentionSpans,
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
   type ComposerMentionSpan,
@@ -90,7 +91,10 @@ export interface GroupComposerReplyFocusRequest {
 export interface GroupComposerSendPayload {
   readonly roomId?: string;
   readonly content: string;
+  readonly bodyContent?: string;
+  readonly draft?: MentionDraft;
   readonly attachments?: readonly GroupAttachment[];
+  readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
 }
 
@@ -102,6 +106,8 @@ export interface GroupComposerProps {
   readonly replyFocusRequest?: GroupComposerReplyFocusRequest | null | undefined;
   readonly runningCount?: number | undefined;
   readonly stoppingAll?: boolean | undefined;
+  readonly queueDock?: ReactNode | undefined;
+  readonly willQueueForContent?: ((content: string) => boolean) | undefined;
   readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onRevealAnnotation?: ((annotation: GroupDraftAnnotation) => void) | undefined;
@@ -118,39 +124,6 @@ interface MentionMatch {
   readonly start: number;
   readonly end: number;
   readonly query: string;
-}
-
-function reconcileMentionSpans(
-  prevText: string,
-  nextText: string,
-  spans: readonly ComposerMentionSpan[],
-): ComposerMentionSpan[] {
-  if (spans.length === 0) return [];
-  if (prevText === nextText) return [...spans];
-  let prefixLen = 0;
-  const minLen = Math.min(prevText.length, nextText.length);
-  while (prefixLen < minLen && prevText[prefixLen] === nextText[prefixLen]) prefixLen++;
-  let suffixLen = 0;
-  const maxSuffix = minLen - prefixLen;
-  while (
-    suffixLen < maxSuffix &&
-    prevText[prevText.length - 1 - suffixLen] === nextText[nextText.length - 1 - suffixLen]
-  ) {
-    suffixLen++;
-  }
-  const prevEditEnd = prevText.length - suffixLen;
-  const delta = nextText.length - prevText.length;
-  const nextSpans: ComposerMentionSpan[] = [];
-  for (const span of spans) {
-    if (span.end <= prefixLen) {
-      if (nextText.slice(span.start, span.end) === span.token) nextSpans.push(span);
-    } else if (span.start >= prevEditEnd) {
-      const start = span.start + delta;
-      const end = span.end + delta;
-      if (nextText.slice(start, end) === span.token) nextSpans.push({ ...span, start, end });
-    }
-  }
-  return nextSpans;
 }
 
 /** Splice plain text (e.g. voice transcription) at an explicit range while preserving intact mention spans. */
@@ -309,6 +282,8 @@ export const GroupComposer = memo(function GroupComposer({
   replyFocusRequest = null,
   runningCount = 0,
   stoppingAll = false,
+  queueDock,
+  willQueueForContent,
   onStopAll,
   onClearReply,
   onRevealAnnotation,
@@ -761,11 +736,14 @@ export const GroupComposer = memo(function GroupComposer({
     : runningCount > 1
       ? t("composer.stopAll", { count: String(runningCount) })
       : t("composer.stop");
+  const willQueueDraft = hasDraft && willQueueForContent?.(content) === true;
   const primaryLabel = showStopAll
     ? stopAllLabel
     : sending
       ? t("composer.sending")
-      : t("composer.send");
+      : willQueueDraft
+        ? t("composer.queueSend")
+        : t("composer.send");
   const primaryDisabled = showStopAll ? stoppingAll : !canSend;
 
   const handleSend = useCallback(
@@ -817,7 +795,10 @@ export const GroupComposer = memo(function GroupComposer({
         await onSendRef.current({
           roomId: targetRoomId,
           content: currentContent,
+          bodyContent,
+          draft: currentDraft,
           ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
+          ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
           ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
         });
         store.finishSendSuccess(targetRoomId);
@@ -1180,6 +1161,8 @@ export const GroupComposer = memo(function GroupComposer({
             </div>
           </div>
         )}
+
+        {queueDock}
 
         <div
           className={clsx(css.composerBox, dragging && css.composerBoxDragging)}

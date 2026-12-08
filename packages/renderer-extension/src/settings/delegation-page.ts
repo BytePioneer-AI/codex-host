@@ -562,12 +562,14 @@ export function createDelegationSettingsPage(
         }, catalogLoadTimeoutMs);
         catalogLoadTimers.set(harnessId, timer);
 
+        const credentialAccess = forceRetry ? "retry" : trackedInPreloadPool ? undefined : "allow";
+
         const promise = Promise.resolve()
           .then(async () => {
             const inspection = await client.inspectHarness(
               {
                 harnessId: parsedHarnessId.data,
-                credentialAccess: forceRetry ? "retry" : "allow",
+                ...(credentialAccess ? { credentialAccess } : {}),
               },
               { priority: "interactive", timeoutMs: catalogLoadTimeoutMs },
             );

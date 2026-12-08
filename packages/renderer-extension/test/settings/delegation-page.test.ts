@@ -651,7 +651,6 @@ describe("Delegation settings page", () => {
     expect(inspectHarness).toHaveBeenCalledWith(
       {
         harnessId: harnessIdSchema.parse("codex"),
-        credentialAccess: "allow",
       },
       expect.objectContaining({ priority: "interactive" }),
     );
@@ -930,6 +929,181 @@ describe("Delegation settings page", () => {
       "Follow Agent default",
       "Loading models…",
     ]);
+  });
+
+  it("omits credentialAccess during background preload and grants it only on explicit user interaction or retry", async () => {
+    const snapshot: RendererConnectionSnapshot = {
+      adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      hosts: [
+        {
+          hostId: "local",
+          active: true,
+          agents: [
+            {
+              agent: "claude-code",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("claude-code"),
+            },
+            {
+              agent: "zcode",
+              availability: "unavailable",
+              error: {
+                code: "credentialAccessRequired",
+                message: "Keychain authorization required",
+                retryable: false,
+              },
+              plugin: pluginDescriptor("zcode"),
+            },
+            {
+              agent: "grok",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("grok"),
+            },
+          ],
+        },
+      ],
+    };
+    const { diagnostics } = makeDiagnostics(snapshot);
+    const pendingCodex = deferred<HarnessInspection>();
+    const pendingClaude = deferred<HarnessInspection>();
+    const inspectHarness = vi.fn(
+      async ({
+        harnessId,
+        credentialAccess,
+      }: {
+        harnessId: string;
+        credentialAccess?: "allow" | "retry";
+      }): Promise<HarnessInspection> => {
+        if (harnessId === "codex") return pendingCodex.promise;
+        if (harnessId === "claude-code") return pendingClaude.promise;
+        if (harnessId === "zcode") {
+          if (credentialAccess === "retry") {
+            return readyInspection({
+              models: [{ id: "glm-5", label: "Z.AI / GLM-5" }],
+              defaultModelId: "glm-5",
+              selectThinkingOption: false,
+            });
+          }
+          return {
+            status: "unavailable",
+            error: {
+              code: "credentialAccessRequired",
+              message: "Keychain authorization required",
+              retryable: false,
+            },
+          };
+        }
+        return readyInspection({
+          models: [{ id: "grok-4", label: "Grok 4" }],
+          defaultModelId: "grok-4",
+          selectThinkingOption: false,
+        });
+      },
+    );
+
+    const client: RendererDelegationClient = {
+      getHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      patchHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      subscribeHarnessPreferences: vi.fn(() => () => {}),
+      inspectHarness,
+    };
+
+    const doc = new FakeDocument();
+    const content = doc.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const page = createDelegationSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      () => client,
+      createAgentGroupPreferenceStore(null),
+    );
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+
+    // Concurrency=2 starts codex + claude-code in background preload; neither sends credentialAccess.
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("codex") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("claude-code") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Explicit focus on queued grok triggers immediate load with credentialAccess: "allow".
+    const grokRow = rowFor(content, "grok");
+    selectIn(grokRow, "model").dispatch("focus");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
+        "Follow Agent default (Grok 4)",
+        "Grok 4",
+      ]),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      {
+        harnessId: harnessIdSchema.parse("grok"),
+        credentialAccess: "allow",
+      },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Completing claude-code drains zcode in background preload without credentialAccess.
+    pendingClaude.resolve(
+      readyInspection({
+        models: [{ id: "default", label: "Default" }],
+        defaultModelId: "default",
+        selectThinkingOption: false,
+      }),
+    );
+    const zcodeRow = rowFor(content, "zcode");
+    await vi.waitFor(() => expect(textOf(zcodeRow)).toContain("Could not load models."));
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("zcode") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Explicit Retry on zcode sends credentialAccess: "retry" and loads models.
+    const retryBtn = descendants(zcodeRow).find((el) =>
+      el.classList.contains("settings-delegation__retry-link"),
+    );
+    if (!retryBtn) throw new Error("Expected retry button");
+    retryBtn.dispatch("click");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(zcodeRow, "model"))).toEqual([
+        "Follow Agent default (Z.AI / GLM-5)",
+        "Z.AI / GLM-5",
+      ]),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      {
+        harnessId: harnessIdSchema.parse("zcode"),
+        credentialAccess: "retry",
+      },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    pendingCodex.resolve(
+      readyInspection({
+        models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+        defaultModelId: "gpt-5.4",
+        selectThinkingOption: false,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(rowFor(content, "codex"), "model"))).toEqual([
+        "Follow Agent default (GPT-5.4)",
+        "GPT-5.4",
+      ]),
+    );
+
+    cleanup?.();
+    scope.dispose();
   });
 
   it("copies and cycles the # delegation quick-start example", async () => {

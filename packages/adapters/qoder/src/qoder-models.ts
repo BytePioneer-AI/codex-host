@@ -152,8 +152,6 @@ export function parseQoderModelCatalog(rawModels?: unknown[]): HarnessModelCatal
   const seenRefs = new Set<string>();
   const allThinkingOptions = new Map<HarnessThinkingOptionId, HarnessThinkingOption>();
   let nativeDefault: HarnessModelRef | undefined;
-  let nativeDefaultEffortId: HarnessThinkingOptionId | undefined;
-  let firstModelEffortId: HarnessThinkingOptionId | undefined;
 
   if (Array.isArray(rawModels)) {
     for (const item of rawModels) {
@@ -200,15 +198,18 @@ export function parseQoderModelCatalog(rawModels?: unknown[]): HarnessModelCatal
             ref,
             label,
             ...(supportedEffortIds.length > 0
-              ? { supportedThinkingOptionIds: supportedEffortIds }
+              ? {
+                  supportedThinkingOptionIds: defaultEffortId
+                    ? [
+                        defaultEffortId,
+                        ...supportedEffortIds.filter((id) => id !== defaultEffortId),
+                      ]
+                    : supportedEffortIds,
+                }
               : {}),
           });
-          if (models.length === 1 && defaultEffortId) {
-            firstModelEffortId = defaultEffortId;
-          }
           if (!nativeDefault && raw.isDefault === true) {
             nativeDefault = ref;
-            if (defaultEffortId) nativeDefaultEffortId = defaultEffortId;
           }
         }
       }
@@ -225,17 +226,9 @@ export function parseQoderModelCatalog(rawModels?: unknown[]): HarnessModelCatal
     return a.id.localeCompare(b.id);
   });
 
-  let defaultThinkingOptionId: HarnessThinkingOptionId | undefined =
-    nativeDefaultEffortId ?? firstModelEffortId;
-  if (!defaultThinkingOptionId && sortedThinkingOptions.length > 0) {
-    if (sortedThinkingOptions.some((o) => o.id === "medium")) {
-      defaultThinkingOptionId = harnessThinkingOptionIdSchema.parse("medium");
-    } else {
-      defaultThinkingOptionId =
-        sortedThinkingOptions.find((o) => o.id !== "off" && o.id !== "none")?.id ??
-        sortedThinkingOptions[0]?.id;
-    }
-  }
+  const modelDefaults = new Set(models.map((model) => model.supportedThinkingOptionIds?.[0]));
+  const defaultThinkingOptionId =
+    modelDefaults.size === 1 ? models[0]?.supportedThinkingOptionIds?.[0] : undefined;
 
   return harnessModelCatalogSchema.parse({
     models,
@@ -252,9 +245,6 @@ export function qoderAvailableThinkingOptions(
   if (!catalog) return undefined;
   const supported = catalogModelForRef(catalog, model)?.supportedThinkingOptionIds;
   if (!supported || supported.length === 0) return undefined;
-  const options = supported.flatMap((id) => {
-    const option = catalog.thinkingOptions.find((candidate) => candidate.id === id);
-    return option ? [option] : [];
-  });
+  const options = catalog.thinkingOptions.filter(({ id }) => supported.includes(id));
   return options.length > 0 ? options : undefined;
 }

@@ -263,7 +263,14 @@ export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
-export { closeTopModal, isBehindModal, modalSelector, useModalLayer } from "./useModalLayer.ts";
+export {
+  closeTopModal,
+  foregroundModals,
+  isBehindModal,
+  modalSelector,
+  topModal,
+  useModalLayer,
+} from "./useModalLayer.ts";
 export { hasCoarsePrimaryPointer, pointerModality } from "./input-modality.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";

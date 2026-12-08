@@ -7,6 +7,52 @@ import { focusWithoutRing } from "./focus.ts";
 /** Dialog and menu elements whose document order determines foreground shortcut ownership. */
 export const modalSelector = '[role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
+function isModalShown(element: HTMLElement): boolean {
+  if (element.closest("[hidden], [inert]") !== null) return false;
+  if (element.hasAttribute("popover")) {
+    try {
+      if (!element.matches(":popover-open")) return false;
+    } catch {
+      // Browsers without Popover API support cannot have an open native popover.
+      return false;
+    }
+  }
+  const view = element.ownerDocument.defaultView;
+  if (view !== null) {
+    for (
+      let current: HTMLElement | null = element;
+      current !== null;
+      current = current.parentElement
+    ) {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      )
+        return false;
+    }
+  }
+  return element.checkVisibility?.() ?? element.getClientRects().length > 0;
+}
+
+/**
+ * Return shown modal elements in document order, optionally filtering a cached candidate list.
+ * @param document - product document whose modals own keyboard input.
+ * @param candidates - live query result or a cached list revalidated by the caller.
+ */
+export function foregroundModals(
+  document: Document,
+  candidates: Iterable<HTMLElement> = document.querySelectorAll<HTMLElement>(modalSelector),
+): HTMLElement[] {
+  return [...candidates].filter(isModalShown);
+}
+
+/** Return the shown modal that currently owns foreground keyboard input. */
+export function topModal(document: Document): HTMLElement | undefined {
+  return foregroundModals(document).at(-1);
+}
+
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
 /**
@@ -17,8 +63,7 @@ const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }
 export function closeTopModal(document: Document): void {
   const top = layers.get(document)?.at(-1);
   if (top === undefined) return;
-  const foreground = [...document.querySelectorAll(modalSelector)].at(-1);
-  if (foreground === top.element) top.close();
+  if (topModal(document) === top.element) top.close();
 }
 /**
  * Whether an anchor belongs behind the current modal and must yield keyboard input.

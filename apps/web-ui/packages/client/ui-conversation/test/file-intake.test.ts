@@ -148,6 +148,7 @@ describe("createComposerFileIntake", () => {
     const mainCard = doc.getElementById("main-card") as HTMLElement;
     const wrapper = doc.getElementById("wrapper") as HTMLElement;
     const modal = doc.getElementById("modal") as HTMLElement;
+    Object.defineProperty(modal, "checkVisibility", { value: () => true });
     const dispose = register({
       card: mainCard,
       occurrence: "main",
@@ -276,7 +277,9 @@ describe("createComposerFileIntake", () => {
       expect(embeddedAdd).not.toHaveBeenCalled();
 
       // Making the searchable menu popup visible blocks background composer routing.
-      doc.getElementById("hidden-search-menu")!.removeAttribute("hidden");
+      const searchMenu = doc.getElementById("hidden-search-menu") as HTMLElement;
+      searchMenu.removeAttribute("hidden");
+      Object.defineProperty(searchMenu, "checkVisibility", { value: () => true });
       const blocked = dispatchFilePaste(dom, doc.getElementById("empty")!, [file]);
       expect(blocked.defaultPrevented).toBe(false);
       expect(mainAdd).toHaveBeenCalledTimes(1);

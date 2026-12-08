@@ -6987,6 +6987,10 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   const hostId = "remote-peer:peer-prefs";
   const epoch = "77777777-7777-4777-8777-777777777777";
   const listeners = new Set<(update: HostClientUpdate) => void>();
+  // Every preference patch request the Peer received, as sent. A request it rejects as stale is
+  // listed here but adds nothing to `patches`.
+  const patchRequests: Array<Record<string, unknown>> = [];
+  // Operations the Peer applied.
   const patches: unknown[] = [];
   // The Peer's own saved new-thread defaults, served by the Peer's preference RPCs.
   let peerPreferenceSupported = true;
@@ -7072,6 +7076,7 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
         if (!peerPreferenceSupported)
           throw new RpcError("host/method-unavailable", "Method not found");
         preferenceWrites += 1;
+        patchRequests.push(structuredClone(args));
         // One-shot: an edit made by another client between the read and this write.
         const edit = concurrentEdit;
         concurrentEdit = undefined;
@@ -7215,20 +7220,27 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
     preferencesAvailable: false,
   });
 
-  // Choosing another Harness in the draft writes it back to the Peer (not the local Host):
-  // lastHarness plus that Harness's Model and thinking option; no permission mode is invented.
+  // Choosing another Harness in the draft writes it back to the Peer (not the local Host) as one
+  // request: lastHarness plus that Harness's Model and thinking option; no permission mode is invented.
   await select(first, {
     provider: "deepseek-harness",
     model: "hose/terra",
     reasoningEffort: "high",
   });
-  assert.deepEqual(patches, [
+  assert.deepEqual(patchRequests, [
     {
-      kind: "newThread",
-      harnessId: "deepseek-harness",
-      configuration: { model: { id: "hose/terra" }, thinkingOptionId: "high" },
+      scope: "external",
+      expectedRevision: 1,
+      initializeOnly: false,
+      operations: [
+        {
+          kind: "newThread",
+          lastHarness: "deepseek-harness",
+          harnessId: "deepseek-harness",
+          configuration: { model: { id: "hose/terra" }, thinkingOptionId: "high" },
+        },
+      ],
     },
-    { kind: "newThread", lastHarness: "deepseek-harness" },
   ]);
 
   // A fresh draft in the same remote project now starts from the remembered Harness/Model,
@@ -7269,6 +7281,10 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
     permissionModeId: "plan",
   });
 
+  // Three writes have landed on the Peer so far, one operation each.
+  const landed = structuredClone(patches);
+  assert.equal(landed.length, 3);
+
   // An older Peer without preference RPCs still gets a plain catalog and still accepts the choice.
   peerPreferenceSupported = false;
   const fourth = await createDraft();
@@ -7276,7 +7292,8 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   assert.equal(legacy.preferencesAvailable, false);
   assert.deepEqual(legacy.selection, { provider: "codex", model: "group/pool" });
   await select(fourth, { provider: "deepseek-harness", model: "hose/sol" });
-  assert.equal(patches.length, 6, "write-back was attempted against the older Peer");
+  // The write-back fails at its read, so the older Peer stores nothing.
+  assert.deepEqual(patches, landed, "nothing landed on the older Peer");
 
   // Every write keeps losing to another client's edit. The retry stops after the configured
   // attempts: one write plus one retry, then the conflict surfaces instead of looping.

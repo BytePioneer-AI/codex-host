@@ -510,6 +510,14 @@ Thanks to the [LINUX DO](https://linux.do/) community, [Paseo](https://github.co
   </picture>
 </a>
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Team roles**: Repository maintainers of [`BytePioneer-AI/codex-host`](https://github.com/BytePioneer-AI/codex-host) act as committers and reviewers; release signing requests in SignPath require manual approval by the project maintainer (`BytePioneer-AI`).
+- **Scope & build integrity**: Windows executables built from this repository and the Windows Inno Setup installers are signed exclusively on GitHub-hosted Actions runners from public repository builds—never on local developer machines.
+- **Privacy**: CodexHost is local-first and does not collect telemetry or transfer user data to third-party servers. See [Privacy Policy](docs/PRIVACY.md).
+
 ## License
 
 Released under the [LGPL-3.0](LICENSE) License.

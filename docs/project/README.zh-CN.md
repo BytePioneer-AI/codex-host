@@ -520,6 +520,14 @@ npm run start:app   # 启动独立桌面端
   </picture>
 </a>
 
+## 代码签名声明
+
+Windows 代码签名服务由 [SignPath.io](https://signpath.io/) 免费提供，代码签名证书由 [SignPath Foundation](https://signpath.org/) 颁发。
+
+- **角色与审批**：[`BytePioneer-AI/codex-host`](https://github.com/BytePioneer-AI/codex-host) 仓库维护者负责代码提交与审查，SignPath 正式发版签名请求须由项目维护者（`BytePioneer-AI`）人工审批。
+- **签名范围与构建完整性**：仅对公开仓库在 GitHub 托管 Runner 上构建的 Windows 自研可执行文件与 Inno Setup 安装包进行签名，不在开发者本机签名。
+- **隐私政策**：CodexHost 坚持本地优先，不向第三方收集遥测或用户数据，详见 [隐私政策](../PRIVACY.md)。
+
 ## 许可证
 
 本项目采用 [LGPL-3.0](../../LICENSE) 开源许可证。

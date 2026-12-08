@@ -3045,12 +3045,13 @@ export class GroupRoomHost {
     const raw = await finalText();
     const primary = typeof raw === "string" ? raw : raw?.text;
     const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
+    const trailingNoReply = typeof raw === "string" ? false : raw?.trailingNoReply === true;
     const hasPrimary = Boolean(primary?.trim());
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (hasPrimary && isGroupNoReply(primary!)) {
+      if (hasPrimary && (isGroupNoReply(primary!) || (hasCliPost && trailingNoReply))) {
         return hasCliPost;
       }
       if (!hasPrimary && !commentaryFallback?.trim()) {

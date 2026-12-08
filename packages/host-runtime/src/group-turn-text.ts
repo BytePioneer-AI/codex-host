@@ -4,13 +4,50 @@ import type {
   HostTurnSnapshot,
 } from "@codexhost/harness-adapter";
 import type { JsonObject } from "@codexhost/protocol-core";
-import type { NativeTurnRef } from "@codexhost/shared-contracts";
+import { isGroupNoReply, type NativeTurnRef } from "@codexhost/shared-contracts";
 
 const EXTERNAL_FINAL_SNAPSHOT_RETRY_DELAYS_MS = [50, 150] as const;
 
 export interface GroupTurnFinalResult {
   readonly text?: string | undefined;
   readonly commentaryFallback?: string | undefined;
+  readonly trailingNoReply?: boolean | undefined;
+}
+
+type AssistantEntryPhase = "final" | "unphased" | "commentary";
+
+interface AssistantEntry {
+  readonly phase: AssistantEntryPhase;
+  readonly text: string;
+}
+
+function selectGroupTurnFinal(entries: Iterable<AssistantEntry>): GroupTurnFinalResult {
+  let final: string | undefined;
+  let unphased: string | undefined;
+  let commentary: string | undefined;
+  let lastPrimaryNoReply: string | undefined;
+  let trailingNoReply = false;
+  for (const { phase, text } of entries) {
+    if (phase === "commentary") {
+      commentary = text;
+      continue;
+    }
+    if (isGroupNoReply(text)) {
+      lastPrimaryNoReply = text;
+      trailingNoReply = true;
+      continue;
+    }
+    trailingNoReply = false;
+    if (phase === "final") final = text;
+    else unphased = text;
+  }
+  const text = final ?? unphased;
+  if (text !== undefined) {
+    return trailingNoReply ? { text, trailingNoReply: true } : { text };
+  }
+  if (lastPrimaryNoReply !== undefined) return { text: lastPrimaryNoReply };
+  if (commentary !== undefined) return { commentaryFallback: commentary };
+  return {};
 }
 
 function isItem(item: unknown): item is JsonObject {
@@ -49,9 +86,7 @@ export function isSteeredGroupTurn(items: readonly unknown[]): boolean {
  * `commentary` message only as a fallback candidate when no primary answer exists.
  */
 export function groupTurnFinal(items: readonly unknown[]): GroupTurnFinalResult {
-  let final: string | undefined;
-  let unphased: string | undefined;
-  let commentary: string | undefined;
+  const entries: AssistantEntry[] = [];
   let userMessages = 0;
   for (const item of items) {
     if (!isItem(item)) continue;
@@ -59,14 +94,15 @@ export function groupTurnFinal(items: readonly unknown[]): GroupTurnFinalResult 
     if (item.type === "userMessage" && ++userMessages > 1) return {};
     if (item.type !== "agentMessage" || typeof item.text !== "string" || !item.text.trim())
       continue;
-    if (item.phase === "final_answer" || item.phase === "final") final = item.text;
-    else if (item.phase == null) unphased = item.text;
-    else if (item.phase === "commentary") commentary = item.text;
+    if (item.phase === "final_answer" || item.phase === "final") {
+      entries.push({ phase: "final", text: item.text });
+    } else if (item.phase == null) {
+      entries.push({ phase: "unphased", text: item.text });
+    } else if (item.phase === "commentary") {
+      entries.push({ phase: "commentary", text: item.text });
+    }
   }
-  const text = final ?? unphased;
-  if (text !== undefined) return { text };
-  if (commentary !== undefined) return { commentaryFallback: commentary };
-  return {};
+  return selectGroupTurnFinal(entries);
 }
 
 /** Use only public-facing assistant items, not reasoning, commentary, or tool items. */
@@ -78,9 +114,7 @@ export function groupFinalText(items: readonly unknown[]): string | undefined {
 export function groupSnapshotTurnFinal(turn: HostTurnSnapshot): GroupTurnFinalResult {
   if (turn.outcome.status !== "succeeded" && turn.outcome.status !== "unknown") return {};
   let userMessages = turn.input.length > 0 ? 1 : 0;
-  let final: string | undefined;
-  let unphased: string | undefined;
-  let commentary: string | undefined;
+  const entries: AssistantEntry[] = [];
   for (const { item, outcome } of turn.items) {
     if (item.type === "userMessage") {
       if (++userMessages > 1) return {};
@@ -89,14 +123,15 @@ export function groupSnapshotTurnFinal(turn: HostTurnSnapshot): GroupTurnFinalRe
     if (outcome.status !== "succeeded" || item.type !== "agentMessage" || !item.text.trim()) {
       continue;
     }
-    if (item.phase === "final_answer") final = item.text;
-    else if (item.phase === undefined) unphased = item.text;
-    else if (item.phase === "commentary") commentary = item.text;
+    if (item.phase === "final_answer") {
+      entries.push({ phase: "final", text: item.text });
+    } else if (item.phase === undefined) {
+      entries.push({ phase: "unphased", text: item.text });
+    } else if (item.phase === "commentary") {
+      entries.push({ phase: "commentary", text: item.text });
+    }
   }
-  const text = final ?? unphased;
-  if (text !== undefined) return { text };
-  if (commentary !== undefined) return { commentaryFallback: commentary };
-  return {};
+  return selectGroupTurnFinal(entries);
 }
 
 function isSteeredSnapshotTurn(turn: HostTurnSnapshot): boolean {

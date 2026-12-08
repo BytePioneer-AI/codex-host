@@ -10,8 +10,9 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import { GROUP_MEMORY_MAX_BYTES } from "@codexhost/shared-contracts";
+import { IconSparkleRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import { canConfigureGroupSharedMemoryMaxBytes } from "./derive.ts";
-import { GroupMemoryIcon, GroupSharedMemoryView } from "./GroupSharedMemoryView.tsx";
+import { GroupSharedMemoryView } from "./GroupSharedMemoryView.tsx";
 import type { GroupStore } from "./store.ts";
 
 export const GROUP_MEMORY_TAB_KIND = "codexhost-group-memory";
@@ -38,7 +39,7 @@ type GroupMemoryTabTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> &
 function GroupMemoryTabTitle({ t }: GroupMemoryTabTitleProps): ReactNode {
   return (
     <>
-      <GroupMemoryIcon size={14} />
+      <IconSparkleRegular size={14} />
       <span>{t("header.memory")}</span>
     </>
   );

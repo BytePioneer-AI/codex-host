@@ -28,7 +28,7 @@ export interface ViewportLanding {
 interface ViewportEvents {
   scroll: (event: ViewportScroll) => void;
   scrollEnd: () => void;
-  resize: () => void;
+  resize: (widthChanged: boolean) => void;
   interact: () => void;
   olderIntent: () => void;
 }
@@ -90,6 +90,7 @@ export class ChatViewport {
   private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
   private viewportWidth: number | null = null;
+  private lastLayoutWidth: { readonly column: number; readonly scroller: number } | null = null;
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -113,12 +114,23 @@ export class ChatViewport {
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
+    this.lastLayoutWidth = { column: column.clientWidth, scroller: scroller.clientWidth };
     if (canObserve) {
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
+        const columnWidth = column.clientWidth;
+        const scrollerWidth = scroller.clientWidth;
+        const prev = this.lastLayoutWidth;
+        const widthChanged =
+          prev !== null &&
+          ((prev.column > 0 && columnWidth > 0 && columnWidth !== prev.column) ||
+            (prev.scroller > 0 && scrollerWidth > 0 && scrollerWidth !== prev.scroller));
+        if (columnWidth > 0 || scrollerWidth > 0) {
+          this.lastLayoutWidth = { column: columnWidth, scroller: scrollerWidth };
+        }
         this.syncViewportWidth();
         this.invalidate();
-        this.events?.resize();
+        this.events?.resize(widthChanged);
       });
       this.observer.observe(column);
       this.observer.observe(scroller);
@@ -142,6 +154,7 @@ export class ChatViewport {
     this.turns = [];
     this.touchY = null;
     this.viewportWidth = null;
+    this.lastLayoutWidth = null;
     this.observation = { top: 0, landing: null };
   }
 
@@ -418,6 +431,27 @@ export class ChatViewport {
     }
     const landing = this.write(position.scrollTop, metrics, null);
     return landing === null ? null : { ...landing, anchorMissing: true };
+  }
+
+  /**
+   * Re-pin an existing reading anchor to its saved viewport offset during a layout width change.
+   * No-ops when the row is absent or already within 0.5px of its saved offset.
+   */
+  alignAnchor(position: ChatScrollPosition): ViewportLanding | null {
+    const elements = this.elements;
+    if (elements === null) return null;
+    const row = this.anchor(position.anchorKey);
+    if (row === null) return null;
+    const metrics = this.metrics();
+    if (metrics === null) return null;
+    const top = row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+    const delta = top - position.anchorTop;
+    const target = Math.max(0, Math.min(metrics.floor, metrics.top + delta));
+    if (Math.abs(target - metrics.top) <= 0.5) return null;
+    return this.write(metrics.top + delta, metrics, null, {
+      key: position.anchorKey,
+      top,
+    });
   }
 
   /** Retain the first eligible transcript seat in DOM order; selection reads no geometry. */

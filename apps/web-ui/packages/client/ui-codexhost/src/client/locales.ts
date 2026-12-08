@@ -1399,6 +1399,18 @@ export const en = {
   "opsStrip.pref.cliTitle": "CLI update reminders",
   "opsStrip.pref.cliDescription":
     "Show a subtle indicator next to Settings when Harness CLI updates are available.",
+
+  "summaryIsland.regionLabel": "Session overview",
+  "summaryIsland.toggleOpen": "Show summary panel",
+  "summaryIsland.toggleClose": "Hide summary panel",
+  "summaryIsland.memoryTitle": "Shared memory",
+  "summaryIsland.memoryEmpty": "Open shared memory",
+  "summaryIsland.subsessionsTitle": "Subsessions",
+  "summaryIsland.subsessionRunning": "Running",
+  "summaryIsland.subsessionNeedsYou": "Needs input",
+  "summaryIsland.changesTitle": "Changes",
+  "summaryIsland.changesCountOne": "{count} file",
+  "summaryIsland.changesCount": "{count} files",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -2704,4 +2716,16 @@ export const zh: Record<ImportLocaleKey, string> = {
   "opsStrip.pref.orbDescription": "在窗口中显示账号额度悬浮球，可自由拖动或贴靠四边半隐藏收起。",
   "opsStrip.pref.cliTitle": "CLI 更新提醒",
   "opsStrip.pref.cliDescription": "有可用的 Harness CLI 更新时，在侧边栏「设置」右侧显示轻量提示。",
+
+  "summaryIsland.regionLabel": "会话速览",
+  "summaryIsland.toggleOpen": "显示速览浮岛",
+  "summaryIsland.toggleClose": "隐藏速览浮岛",
+  "summaryIsland.memoryTitle": "共享记忆",
+  "summaryIsland.memoryEmpty": "查看或记录共享记忆",
+  "summaryIsland.subsessionsTitle": "子会话",
+  "summaryIsland.subsessionRunning": "运行中",
+  "summaryIsland.subsessionNeedsYou": "待确认",
+  "summaryIsland.changesTitle": "更改",
+  "summaryIsland.changesCountOne": "{count} 个文件",
+  "summaryIsland.changesCount": "{count} 个文件",
 };

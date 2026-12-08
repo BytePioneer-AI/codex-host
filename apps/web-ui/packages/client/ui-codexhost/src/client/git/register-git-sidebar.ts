@@ -90,16 +90,19 @@ export function insertTextToSessionComposer(
   return true;
 }
 
-export function registerGitSidebar(ctx: ClientContext): void {
+export function registerGitSidebar(ctx: ClientContext, sharedStore?: GitWorkbenchStore): void {
   const t = ctx.locale.bind(GIT_LOCALE_NS);
-  const store = new GitWorkbenchStore();
+  const ownsStore = sharedStore === undefined;
+  const store = sharedStore ?? new GitWorkbenchStore();
 
   ctx.effect(
     () => ctx.locale.register(GIT_LOCALE_NS, { zh, en }),
     "ui-codexhost: git workbench dictionaries",
   );
 
-  ctx.effect(() => () => store.dispose(), "ui-codexhost: git workbench store");
+  if (ownsStore) {
+    ctx.effect(() => () => store.dispose(), "ui-codexhost: git workbench store");
+  }
 
   ctx.inject(["shortcuts"], (scope) => {
     scope.effect(

@@ -11,6 +11,7 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { isSafeGroupFilePath, type GroupOpenFileOptions } from "./GroupMessageMarkdown.tsx";
+import { GIT_TAB_KIND } from "../git/register-git-sidebar.ts";
 import { GROUP_MEMORY_TAB_KIND } from "./register-group-memory-sidebar.tsx";
 
 export type GroupSidebarRightFace = Pick<
@@ -349,6 +350,86 @@ export async function openGroupMemorySidebar(
     existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
   sidebar.openTabIn(sessionId, GROUP_MEMORY_TAB_KIND, {
     params: { roomId: startRoomId },
+    ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+  });
+  return true;
+}
+
+/**
+ * Open or activate the Git changes tab inside Web's native right sidebar for the active Group Chat.
+ */
+export async function openGroupGitSidebar(
+  deps: Pick<
+    OpenGroupWorkspaceFileDeps,
+    | "getActiveRoom"
+    | "getSessionCwd"
+    | "ensureSessionSummary"
+    | "selectGroupSidebarSession"
+    | "getCurrentSidebarSessionId"
+    | "getSidebarRight"
+    | "isNavigationCancelled"
+    | "subscribeNavigation"
+    | "mountTimeoutMs"
+  >,
+): Promise<boolean> {
+  const room = deps.getActiveRoom();
+  if (room === undefined || room.remote !== undefined) return false;
+  const sidebar = deps.getSidebarRight();
+  if (sidebar === undefined) return false;
+
+  const preferred = deps.getCurrentSidebarSessionId?.(room.roomId);
+  const sessionId = resolveGroupWorkspaceSessionId(room, deps.getSessionCwd, preferred);
+  if (sessionId === undefined) return false;
+
+  const startRoomId = room.roomId;
+  const requestSeq = beginGroupSidebarRequest();
+  const isSuperseded = (): boolean => requestSeq !== latestGroupSidebarRequestSeq;
+  const readySource = sidebar.ready ?? sidebar.mounted;
+  const isCancelled = (): boolean =>
+    isSuperseded() ||
+    Boolean(deps.isNavigationCancelled?.()) ||
+    deps.getActiveRoom()?.roomId !== startRoomId;
+  const subscribeCancel = (listener: () => void): (() => void) => {
+    const unsubNav = deps.subscribeNavigation?.(listener);
+    const unsubReq = subscribeGroupSidebarRequest(listener);
+    return () => {
+      unsubNav?.();
+      unsubReq();
+    };
+  };
+
+  if (readySource.getSnapshot() !== sessionId) {
+    if (deps.ensureSessionSummary !== undefined) {
+      try {
+        await deps.ensureSessionSummary(sessionId);
+      } catch {
+        return false;
+      }
+      if (isCancelled()) return true;
+    }
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+    const mountResult = await waitForSidebarMounted(
+      readySource,
+      sessionId,
+      deps.mountTimeoutMs ?? 2000,
+      {
+        isCancelled,
+        subscribeCancel,
+      },
+    );
+    if (mountResult === "cancelled" || isCancelled()) return true;
+    if (mountResult !== "mounted" || readySource.getSnapshot() !== sessionId) return false;
+  } else if (isCancelled()) {
+    return true;
+  } else {
+    deps.selectGroupSidebarSession?.(startRoomId, sessionId);
+  }
+
+  const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+  const soleGuideTab =
+    existingTabs.length === 1 && existingTabs[0]?.kind === "guide" ? existingTabs[0] : undefined;
+  sidebar.openTabIn(sessionId, GIT_TAB_KIND, {
+    params: { section: "changes" },
     ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
   });
   return true;

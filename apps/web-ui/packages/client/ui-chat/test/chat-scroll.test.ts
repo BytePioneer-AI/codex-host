@@ -1411,4 +1411,68 @@ describe("useChatScroll own-input near-bottom follow policy", () => {
       await harness.cleanup();
     }
   });
+
+  it("keeps a non-tail reading anchor pinned across multi-frame width resizes (sidebar or floating island toggle)", () => {
+    const dom = createMockScrollerDom(5);
+    const viewport = new ChatViewport();
+    let saved: ChatScrollPosition | null = {
+      anchorKey: "node-2",
+      anchorTop: 40,
+      scrollTop: 460,
+    };
+    const store = {
+      read: () => saved,
+      save: (next: ChatScrollPosition | null) => {
+        saved = next;
+      },
+    };
+    let state: ChatReadingState = { initialized: true, followingTail: false, activeTurn: 1 };
+    const follow = new ScrollFollow(false, 25);
+    const reading = new ChatReading(
+      viewport,
+      store,
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    viewport.attach(dom.list, dom.column);
+    const disconnectViewport = viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: (widthChanged) => reading.onResize(widthChanged),
+      interact: () => {},
+      olderIntent: () => {},
+    });
+
+    try {
+      dom.setScrollHeight(3000);
+      // node-2 starts at docTop = 500; with scrollTop = 460, node-2 viewport top is 40px.
+      dom.setScrollTop(460);
+      viewport.acknowledge({ top: 460, floor: 2400, height: 600 });
+      saved = { anchorKey: "node-2", anchorTop: 40, scrollTop: 460 };
+
+      // Frame 1: opening right sidebar or floating summary island narrows text above node-2 (+180px reflow).
+      dom.setRowTopOffset(180);
+      reading.onResize(true);
+      expect(dom.getScrollTop()).toBe(640);
+      expect(dom.rows[2]!.getBoundingClientRect().top).toBe(40);
+
+      // Browser fires async programmatic scroll event from frame 1's scrollTop write.
+      dom.scroller.dispatchEvent(new Event("scroll"));
+
+      // Frame 2: sidebar/island transition continues narrowing (+220px more reflow -> total +400px).
+      dom.setRowTopOffset(220);
+      reading.onResize(true);
+      expect(dom.getScrollTop()).toBe(860);
+      expect(dom.rows[2]!.getBoundingClientRect().top).toBe(40);
+      expect(state.followingTail).toBe(false);
+    } finally {
+      disconnectViewport();
+      reading.dispose();
+      viewport.detach();
+      dom.cleanup();
+    }
+  });
 });

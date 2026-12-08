@@ -7,7 +7,14 @@ import {
   type GroupAttachment,
   type GroupMessage,
   type GroupRoom,
+  type VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
+import { voiceApi } from "../src/client/api.ts";
+import { groupVoiceKey, VoiceInput } from "../src/client/voice-input.ts";
+import {
+  refreshCachedVoiceStatus,
+  resetCachedVoiceStatusForTest,
+} from "../src/client/VoiceInput.tsx";
 import {
   GROUP_COMPOSER_DRAFTS_STORAGE_KEY,
   GROUP_DRAFT_PERSIST_DEBOUNCE_MS,
@@ -651,6 +658,384 @@ describe("GroupComposer draft retention across switches, unmount/remount, and se
     expect(draftStore.getSnapshot("room-a").annotations).toEqual([]);
     expect(container.querySelector("[data-composer-annotations]")).toBeNull();
 
+    draftStore.dispose();
+  });
+});
+
+class FakeVoiceStreamTrack {
+  stop = vi.fn();
+}
+
+class FakeVoiceStream {
+  readonly tracks = [new FakeVoiceStreamTrack()];
+  getTracks() {
+    return this.tracks;
+  }
+}
+
+class FakeVoiceMediaRecorder {
+  static isTypeSupported = vi.fn(() => true);
+  state: "inactive" | "recording" = "inactive";
+  mimeType = "audio/webm;codecs=opus";
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onerror: ((event?: { error?: unknown; message?: string }) => void) | null = null;
+  onstop: (() => void) | null = null;
+
+  start(): void {
+    this.state = "recording";
+  }
+
+  stop(): void {
+    if (this.state !== "recording") return;
+    this.state = "inactive";
+    this.ondataavailable?.({ data: new Blob(["voice-audio"], { type: this.mimeType }) });
+    this.onstop?.();
+  }
+}
+
+function dispatchKeyDown(
+  target: HTMLElement,
+  init: KeyboardEventInit & { readonly key: string },
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("GroupComposer voice input Enter and send button alignment", () => {
+  const originalNavigator = globalThis.navigator;
+  const originalMediaRecorder = globalThis.MediaRecorder;
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetCachedVoiceStatusForTest();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: FakeVoiceMediaRecorder,
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    resetCachedVoiceStatusForTest();
+    HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: originalMediaRecorder,
+    });
+    vi.restoreAllMocks();
+    localStorage.clear();
+    document.body.replaceChildren();
+  });
+
+  it.each([
+    { label: "local room via Enter", remote: false, trigger: "enter" as const },
+    { label: "local room via right send button", remote: false, trigger: "button" as const },
+    { label: "remote room via Enter", remote: true, trigger: "enter" as const },
+    { label: "remote room via right send button", remote: true, trigger: "button" as const },
+  ])(
+    "waits for voice transcription and sends combined draft in $label",
+    async ({ remote, trigger }) => {
+      const permission = deferred<FakeVoiceStream>();
+      const getUserMedia = vi.fn(() => permission.promise);
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: {
+          platform: "MacIntel",
+          mediaDevices: { getUserMedia },
+        },
+      });
+      vi.spyOn(voiceApi, "status").mockResolvedValue({ available: true, audioFormat: "native" });
+      await refreshCachedVoiceStatus({ force: true });
+
+      const flight = deferred<VoiceTranscribeResult>();
+      const voice = new VoiceInput(() => flight.promise);
+      const draftStore = new GroupComposerDraftStore({ persist: false });
+      const sentPayloads: GroupComposerSendPayload[] = [];
+      const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
+        sentPayloads.push(payload);
+      });
+      const t = createTranslator();
+      const baseRoom: GroupRoom = {
+        ...makeRoom(remote ? "room-remote-voice" : "room-local-voice"),
+        ...(remote
+          ? {
+              remote: {
+                hostId: "peer-1",
+                displayName: "Remote Peer",
+                remoteRoomId: "r-voice",
+                state: "connected",
+              },
+            }
+          : {}),
+      };
+      const voiceKey = groupVoiceKey(baseRoom.roomId);
+
+      const renderRoom = async (room: GroupRoom) => {
+        await act(async () => {
+          root.render(
+            createElement(GroupComposer, {
+              key: room.roomId,
+              room,
+              draftStore,
+              onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
+              onSend,
+              onChangePolicy: async () => {},
+              voice,
+              t,
+            }),
+          );
+        });
+      };
+
+      await renderRoom(baseRoom);
+      const textarea = container.querySelector("textarea")!;
+      await act(async () => {
+        setInputValue(textarea, "Prefix: ");
+      });
+
+      // Start voice recording -> enters permission phase first.
+      const micBtn = container.querySelector<HTMLButtonElement>("[data-group-voice-trigger]")!;
+      await act(async () => {
+        micBtn.click();
+      });
+      expect(voice.getSnapshot(voiceKey).phase).toBe("permission");
+
+      // Pressing Enter or clicking the right send button during permission must not send early.
+      const sendBtnDuringPermission = container.querySelector<HTMLButtonElement>(
+        '[data-group-composer-action="voice-send"]',
+      )!;
+      expect(sendBtnDuringPermission.disabled).toBe(true);
+      let permissionEnterEvent!: KeyboardEvent;
+      await act(async () => {
+        permissionEnterEvent = dispatchKeyDown(textarea, { key: "Enter" });
+        sendBtnDuringPermission.click();
+        await Promise.resolve();
+      });
+      expect(permissionEnterEvent.defaultPrevented).toBe(true);
+      expect(sentPayloads).toEqual([]);
+      expect(textarea.value).toBe("Prefix: ");
+
+      // Resolve mic permission -> enters recording phase.
+      await act(async () => {
+        permission.resolve(new FakeVoiceStream());
+        await Promise.resolve();
+      });
+      expect(voice.getSnapshot(voiceKey).phase).toBe("recording");
+
+      // Refresh room with a new members array (simulating group updates while speaking):
+      // active recording must stay live instead of unbinding/stopping prematurely.
+      await renderRoom({
+        ...baseRoom,
+        lastSeq: baseRoom.lastSeq + 1,
+        members: baseRoom.members.map((member) => ({ ...member, lastDeliveredSeq: 2 })),
+      });
+      expect(voice.getSnapshot(voiceKey).phase).toBe("recording");
+
+      // Trigger send while recording -> stops recording and waits for transcription without sending early.
+      const sendBtnDuringRecording = container.querySelector<HTMLButtonElement>(
+        '[data-group-composer-action="voice-send"]',
+      )!;
+      expect(sendBtnDuringRecording.disabled).toBe(false);
+      await act(async () => {
+        if (trigger === "enter") {
+          const ev = dispatchKeyDown(textarea, { key: "Enter" });
+          expect(ev.defaultPrevented).toBe(true);
+        } else {
+          sendBtnDuringRecording.click();
+        }
+        await Promise.resolve();
+      });
+      expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
+      expect(sentPayloads).toEqual([]);
+      expect(textarea.value).toBe("Prefix: ");
+
+      // During transcribing, neither Enter nor Ctrl+Enter nor right send button may send early.
+      const sendBtnDuringTranscribing = container.querySelector<HTMLButtonElement>(
+        '[data-group-composer-action="voice-send"]',
+      )!;
+      expect(sendBtnDuringTranscribing.disabled).toBe(true);
+      await act(async () => {
+        const plainEnter = dispatchKeyDown(textarea, { key: "Enter" });
+        const modEnter = dispatchKeyDown(textarea, { key: "Enter", ctrlKey: true });
+        expect(plainEnter.defaultPrevented).toBe(true);
+        expect(modEnter.defaultPrevented).toBe(true);
+        sendBtnDuringTranscribing.click();
+        await Promise.resolve();
+      });
+      expect(sentPayloads).toEqual([]);
+      expect(textarea.value).toBe("Prefix: ");
+
+      // Once transcription finishes, existing draft and spoken text are sent together once.
+      await act(async () => {
+        flight.resolve({ ok: true, text: "spoken tail" });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(sentPayloads).toEqual([
+        {
+          roomId: baseRoom.roomId,
+          content: "Prefix: spoken tail",
+        },
+      ]);
+      expect(textarea.value).toBe("");
+      expect(voice.getSnapshot(voiceKey).phase).toBe("idle");
+
+      voice.dispose();
+      draftStore.dispose();
+    },
+  );
+
+  it("blocks premature Enter during stop-to-transcribing, preserves draft on cancel/failure, and bypasses open @mention popover during voice recording", async () => {
+    const getUserMedia = vi.fn(async () => new FakeVoiceStream());
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        platform: "MacIntel",
+        mediaDevices: { getUserMedia },
+      },
+    });
+    vi.spyOn(voiceApi, "status").mockResolvedValue({ available: true, audioFormat: "native" });
+    await refreshCachedVoiceStatus({ force: true });
+
+    const flights: Array<Deferred<VoiceTranscribeResult>> = [];
+    const voice = new VoiceInput(() => {
+      const next = deferred<VoiceTranscribeResult>();
+      flights.push(next);
+      return next.promise;
+    });
+    const draftStore = new GroupComposerDraftStore({ persist: false });
+    const sentPayloads: GroupComposerSendPayload[] = [];
+    const onSend = vi.fn(async (payload: GroupComposerSendPayload) => {
+      sentPayloads.push(payload);
+    });
+    const t = createTranslator();
+    const room = makeRoom("room-edge");
+    const voiceKey = groupVoiceKey(room.roomId);
+
+    await act(async () => {
+      root.render(
+        createElement(GroupComposer, {
+          key: room.roomId,
+          room,
+          draftStore,
+          onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
+          onSend,
+          onChangePolicy: async () => {},
+          voice,
+          t,
+        }),
+      );
+    });
+
+    const textarea = container.querySelector("textarea")!;
+    await act(async () => {
+      setInputValue(textarea, "Keep ");
+    });
+
+    // 1. Manual stop -> transcribing: Enter must not send early; resolved text stays in draft.
+    await act(async () => {
+      await voice.start(voiceKey);
+    });
+    await act(async () => {
+      voice.stop(voiceKey);
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
+    await act(async () => {
+      const ev = dispatchKeyDown(textarea, { key: "Enter" });
+      expect(ev.defaultPrevented).toBe(true);
+      await Promise.resolve();
+    });
+    expect(sentPayloads).toEqual([]);
+    await act(async () => {
+      flights[0]!.resolve({ ok: true, text: "draft " });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sentPayloads).toEqual([]);
+    expect(textarea.value).toBe("Keep draft ");
+
+    // 2. Enter while recording -> transcription failure preserves draft and never sends.
+    await act(async () => {
+      await voice.start(voiceKey);
+    });
+    await act(async () => {
+      dispatchKeyDown(textarea, { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
+    await act(async () => {
+      flights[1]!.resolve({ ok: false, error: { code: "network" } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("failed");
+    expect(sentPayloads).toEqual([]);
+    expect(textarea.value).toBe("Keep draft ");
+    await act(async () => {
+      voice.discard(voiceKey);
+    });
+
+    // 3. Enter while recording -> cancel during transcription preserves draft and never sends.
+    await act(async () => {
+      await voice.start(voiceKey);
+    });
+    await act(async () => {
+      dispatchKeyDown(textarea, { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
+    await act(async () => {
+      voice.cancel(voiceKey);
+      await Promise.resolve();
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("idle");
+    expect(sentPayloads).toEqual([]);
+    expect(textarea.value).toBe("Keep draft ");
+
+    // 4. Open @mention popover while recording: Enter triggers voice send (same as normal composer primaryAction).
+    await act(async () => {
+      setInputValue(textarea, "@Al");
+      textarea.setSelectionRange(3, 3);
+    });
+    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(async () => {
+      await voice.start(voiceKey);
+    });
+    await act(async () => {
+      const ev = dispatchKeyDown(textarea, { key: "Enter" });
+      expect(ev.defaultPrevented).toBe(true);
+      await Promise.resolve();
+    });
+    expect(voice.getSnapshot(voiceKey).phase).toBe("transcribing");
+    expect(sentPayloads).toEqual([]);
+    expect(textarea.value).toBe("@Al");
+    await act(async () => {
+      flights[3]!.resolve({ ok: true, text: " check this" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sentPayloads).toEqual([{ roomId: room.roomId, content: "@Al check this" }]);
+    expect(textarea.value).toBe("");
+
+    voice.dispose();
     draftStore.dispose();
   });
 });

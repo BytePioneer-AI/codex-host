@@ -60,7 +60,7 @@ import {
 } from "../voice-input.ts";
 import {
   fallbackVoiceTranslate,
-  isVoiceLive,
+  resolveVoicePrimaryAction,
   VoiceComposerStrip,
   VoiceComposerTrigger,
   VoiceNoticePanel,
@@ -361,6 +361,8 @@ export const GroupComposer = memo(function GroupComposer({
   activeRoomRef.current = room.roomId;
   const roomRef = useRef(room);
   roomRef.current = room;
+  const membersByRoomRef = useRef<Map<string, readonly GroupMember[]>>(new Map());
+  membersByRoomRef.current.set(room.roomId, room.members);
   const replyTargetRef = useRef(effectiveReplyTarget);
   replyTargetRef.current = effectiveReplyTarget;
   const mountedRef = useRef(true);
@@ -408,7 +410,13 @@ export const GroupComposer = memo(function GroupComposer({
     [voice, voiceKey],
   );
   const voiceState = useSyncExternalStore(subscribeVoice, getVoiceSnapshot, getVoiceSnapshot);
-  const voiceLive = voice !== undefined && isVoiceLive(voiceState);
+  const voicePrimaryAction = useMemo(
+    () => resolveVoicePrimaryAction(voice, voiceKey, voiceState.phase),
+    [voice, voiceKey, voiceState.phase],
+  );
+  const voiceLive = voicePrimaryAction !== undefined;
+  const voiceSendDisabled =
+    voicePrimaryAction !== undefined && (voicePrimaryAction.disabled || sending);
 
   useEffect(() => {
     if (prevRoomIdRef.current === room.roomId) return;
@@ -830,7 +838,6 @@ export const GroupComposer = memo(function GroupComposer({
 
   const voiceActions = useMemo<VoiceComposerActions>(() => {
     const targetRoomId = room.roomId;
-    const targetMembers = room.members;
     return {
       captureInsertion: (placement) => {
         const snap = draftStoreRef.current.getSnapshot(targetRoomId);
@@ -875,21 +882,40 @@ export const GroupComposer = memo(function GroupComposer({
         draftStoreRef.current.flushPersistence();
       },
       submit: () => {
-        void handleSend(targetRoomId, targetMembers);
+        void handleSend(targetRoomId, membersByRoomRef.current.get(targetRoomId));
       },
     };
-  }, [room.roomId, room.members, handleSend]);
+  }, [room.roomId, handleSend]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (imeGuard.isComposing(event)) return;
 
     if (event.key === "Enter") {
       if (event.shiftKey) return;
+      if (
+        event.altKey ||
+        event.getModifierState?.("AltGraph") ||
+        (event.ctrlKey && event.metaKey)
+      ) {
+        return;
+      }
       const sendShortcut = event.ctrlKey || event.metaKey;
       if (!sendShortcut && hasCoarsePrimaryPointer()) return;
+      const liveVoiceAction = resolveVoicePrimaryAction(voice, voiceKey);
+      if (liveVoiceAction !== undefined) {
+        event.preventDefault();
+        if (
+          !event.repeat &&
+          !liveVoiceAction.disabled &&
+          !draftStoreRef.current.getSnapshot(activeRoomRef.current).sending
+        ) {
+          liveVoiceAction.run();
+        }
+        return;
+      }
       if (sendShortcut || mentionCandidates.length === 0) {
         event.preventDefault();
-        void handleSend();
+        if (!event.repeat) void handleSend();
         return;
       }
     }
@@ -1466,23 +1492,29 @@ export const GroupComposer = memo(function GroupComposer({
               <Tooltip
                 label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
                 side="top"
-                disabled={voiceLive ? voiceState.phase !== "recording" || sending : primaryDisabled}
+                disabled={voiceLive ? voiceSendDisabled : primaryDisabled}
               >
                 <button
                   type="button"
                   className={css.sendBtn}
                   aria-label={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
                   title={voiceLive ? resolvedVoiceT("voice.send") : primaryLabel}
-                  disabled={
-                    voiceLive ? voiceState.phase !== "recording" || sending : primaryDisabled
-                  }
+                  disabled={voiceLive ? voiceSendDisabled : primaryDisabled}
                   data-group-composer-action={
                     voiceLive ? "voice-send" : showStopAll ? "stop" : "send"
                   }
                   onClick={() => {
-                    if (voiceLive && voice !== undefined) {
-                      voice.send(voiceKey);
-                    } else if (showStopAll) {
+                    const liveVoiceAction = resolveVoicePrimaryAction(voice, voiceKey);
+                    if (liveVoiceAction !== undefined) {
+                      if (
+                        !liveVoiceAction.disabled &&
+                        !draftStoreRef.current.getSnapshot(activeRoomRef.current).sending
+                      ) {
+                        liveVoiceAction.run();
+                      }
+                      return;
+                    }
+                    if (showStopAll) {
                       onStopAll?.();
                     } else {
                       void handleSend();

@@ -266,10 +266,38 @@ function useVoiceTray(tray: VoiceTray, sessionId: string): boolean {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
-export const isVoiceLive = (state: VoiceInputState): boolean =>
-  state.phase === "permission" || state.phase === "recording" || state.phase === "transcribing";
+export function isVoicePhaseLive(phase: VoiceInputState["phase"]): boolean {
+  return phase === "permission" || phase === "recording" || phase === "transcribing";
+}
+
+export const isVoiceLive = (state: VoiceInputState): boolean => isVoicePhaseLive(state.phase);
 
 const isLive = isVoiceLive;
+
+/** Primary send/Enter action override active while voice capture or transcription is live. */
+export interface VoicePrimaryAction {
+  readonly disabled: boolean;
+  run(): void;
+}
+
+/**
+ * Shared primary-action rule for both ordinary and group composers while voice
+ * input is live (`permission`, `recording`, or `transcribing`): recording sends
+ * after transcription completes; permission and transcribing block premature send.
+ */
+export function resolveVoicePrimaryAction(
+  voice: VoiceInput | undefined,
+  targetId: string,
+  phase: VoiceInputState["phase"] = voice?.getSnapshot(targetId).phase ?? "idle",
+): VoicePrimaryAction | undefined {
+  if (voice === undefined || !isVoicePhaseLive(phase)) return undefined;
+  return {
+    disabled: phase !== "recording",
+    run: () => {
+      voice.send(targetId);
+    },
+  };
+}
 
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
@@ -328,12 +356,10 @@ export function VoiceInputButton({
     voice.syncBinding(sessionId, inputActions, locked, available);
   }, [voice, sessionId, inputActions, locked, available]);
   useLayoutEffect(() => {
-    if (!live) return;
-    return inputActions.bindPrimaryAction({
-      disabled: state.phase !== "recording",
-      run: () => voice.send(sessionId),
-    });
-  }, [voice, sessionId, inputActions, live, state.phase]);
+    const action = resolveVoicePrimaryAction(voice, sessionId, state.phase);
+    if (action === undefined) return;
+    return inputActions.bindPrimaryAction(action);
+  }, [voice, sessionId, inputActions, state.phase]);
 
   useLayoutEffect(() => {
     const entry = entryRef.current;
@@ -598,10 +624,13 @@ export function VoiceComposerTrigger({
   const live = isVoiceLive(state);
   const visible = live || (available && state.phase === "idle");
 
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+
   useLayoutEffect(() => {
     voice.setAudioFormat(voiceStatus.audioFormat);
   }, [voice, voiceStatus.audioFormat]);
-  useLayoutEffect(() => voice.bind(targetId, actions), [voice, targetId, actions]);
+  useLayoutEffect(() => voice.bind(targetId, actionsRef.current), [voice, targetId]);
   useLayoutEffect(() => {
     voice.syncBinding(targetId, actions, locked, available);
   }, [voice, targetId, actions, locked, available]);

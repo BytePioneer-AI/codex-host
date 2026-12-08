@@ -10,16 +10,23 @@ import {
 import {
   Button,
   IconChevronRightOutlineRegular,
+  IconGlobeOutlineRegular,
+  IconInfoOutlineRegular,
+  IconRightUpOutlineRegular,
   Modal,
   relativeTime,
   SegmentedTabs,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { WebAccessState } from "@codexhost/shared-contracts";
-import { accessTokenApi, ApiError, copyText, readWebAccessAuth } from "./api.ts";
-import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
+import { ApiError } from "./api.ts";
 import { AutostartControl, useDirectRestart } from "./BackgroundControls.tsx";
-import { resubmitNotifications } from "./notifications.ts";
+import {
+  ConnectDevicesAdapterProvider,
+  useConnectDevicesAdapter,
+  webConnectDevicesHostAdapter,
+  type ConnectDevicesHostAdapter,
+} from "./connect-devices-host-adapter.ts";
 import { relayPreparing } from "./RelayControl.tsx";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
@@ -122,7 +129,13 @@ function Confirm({
 }
 
 /** One explicit action enables the chosen route; selecting it only previews its address. */
-function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNode {
+function ShareThisComputerPanel({
+  t,
+  onWebNotRunning,
+}: PropsLocale<"codexhostImport"> & {
+  readonly onWebNotRunning?: (() => void) | undefined;
+}): ReactNode {
+  const adapter = useConnectDevicesAdapter();
   const [view, setView] = useState<View>({ kind: "loading" });
   const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
@@ -141,35 +154,41 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
 
   useEffect(() => {
     const controller = new AbortController();
-    void readWebAccessAuth(controller.signal)
+    void adapter
+      .readAuthStatus(controller.signal)
       .then((status) => {
         if (!controller.signal.aborted) setRemote(status.authenticated && !status.local);
       })
       .catch(() => undefined);
-    void accessTokenApi.get().then(
+    void adapter.accessToken.get().then(
       (data) => {
         if (!controller.signal.aborted) setView({ kind: "ready", data });
       },
       (cause: unknown) => {
-        if (!controller.signal.aborted) setView(viewOfError(cause));
+        if (controller.signal.aborted) return;
+        if (adapter.isWebNotRunningError(cause)) {
+          onWebNotRunning?.();
+          return;
+        }
+        setView(viewOfError(cause));
       },
     );
     return () => {
       controller.abort();
     };
-  }, []);
+  }, [adapter, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
   useEffect(() => {
     if (!relaySettling) return;
     // Registration and the first certificate finish in the background; follow them until they settle.
     const timer = setTimeout(() => {
-      void accessTokenApi.get().then(restored, () => undefined);
+      void adapter.accessToken.get().then(restored, () => undefined);
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [relaySettling, view, restored]);
+  }, [adapter, relaySettling, view, restored]);
   const refresh = async (): Promise<WebAccessState> => {
-    const data = await accessTokenApi.get();
+    const data = await adapter.accessToken.get();
     restored(data);
     return data;
   };
@@ -180,11 +199,19 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
     try {
       await action();
     } catch (cause) {
+      if (adapter.isWebNotRunningError(cause)) {
+        setConfirming(null);
+        onWebNotRunning?.();
+        return;
+      }
       setError(t("connectDevices.actionFailed", { message: messageOf(cause) }));
       // A failed compound action can still have removed one forwarding route.
       try {
         await refresh();
-      } catch {
+      } catch (refreshCause) {
+        if (adapter.isWebNotRunningError(refreshCause)) {
+          onWebNotRunning?.();
+        }
         /* Keep the last known state until the user retries. */
       }
     } finally {
@@ -194,11 +221,11 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
   const enable = (method: "direct" | "https") => {
     void run(async () => {
       if (method === "direct") {
-        const { changed } = await accessTokenApi.lan(true);
+        const { changed } = await adapter.accessToken.lan(true);
         if (changed) restart.start(true);
         else await refresh();
       } else {
-        const result = await accessTokenApi.serve(true);
+        const result = await adapter.accessToken.serve(true);
         if (result.error !== undefined) throw new Error(result.error);
         await refresh();
       }
@@ -207,7 +234,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
   const stop = async () => {
     let data = await refresh();
     if (data.relay?.enabled) {
-      await accessTokenApi.relay(false);
+      await adapter.accessToken.relay(false);
       data = await refresh();
     }
     const removed = new Set<string>();
@@ -216,13 +243,13 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
       if (removed.has(data.tailscale.url) || removed.size >= 16)
         throw new Error(t("connectDevices.stopIncomplete"));
       removed.add(data.tailscale.url);
-      const result = await accessTokenApi.serve(false);
+      const result = await adapter.accessToken.serve(false);
       if (result.error !== undefined) throw new Error(result.error);
       data = await refresh();
     }
     if (data.tailscale.status === "error") throw new Error(data.tailscale.message);
     if (data.background?.lan) {
-      const { changed } = await accessTokenApi.lan(false);
+      const { changed } = await adapter.accessToken.lan(false);
       if (changed) restart.start(false);
       else await refresh();
     }
@@ -279,7 +306,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
         onEnable={enable}
         onRelay={(enabled, registration) => {
           void run(async () => {
-            await accessTokenApi.relay(enabled, registration);
+            await adapter.accessToken.relay(enabled, registration);
             await refresh();
           });
         }}
@@ -317,7 +344,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
               disabled={working}
               onClick={() => {
                 setError(null);
-                void copyText(secret).then(
+                void adapter.copyText(secret).then(
                   () => setTokenCopied(true),
                   () => setError(t("connectDevices.copyFailed")),
                 );
@@ -340,7 +367,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
         {background !== undefined && (
           <AutostartControl state={background} disabled={working} restored={restored} t={t} />
         )}
-        {remote && (
+        {remote && adapter.signOut !== undefined && (
           <div className={css.manageRow}>
             <div className={css.manageText}>
               <span className={css.manageTitle}>{t("connectDevices.signOutRowTitle")}</span>
@@ -436,7 +463,7 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
                     confirmLabel: t("connectDevices.signOutConfirm"),
                     action: async () => {
                       clearRemotePeersCache();
-                      await signOut();
+                      await adapter.signOut?.();
                     },
                   }
                 : {
@@ -444,9 +471,8 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
                     description: t("connectDevices.regenerateDescription"),
                     confirmLabel: t("connectDevices.regenerateConfirm"),
                     action: async () => {
-                      await runWithTokenRenewal(async () => {
-                        restored(await accessTokenApi.regenerate());
-                        resubmitNotifications();
+                      await adapter.runTokenRenewal(async () => {
+                        restored(await adapter.accessToken.regenerate());
                       });
                       setConfirming(null);
                     },
@@ -470,65 +496,215 @@ function ShareThisComputerPanel({ t }: PropsLocale<"codexhostImport">): ReactNod
   );
 }
 
-export function ConnectDevicesSection({ t }: PropsLocale<"codexhostImport">): ReactNode {
+function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode {
+  const adapter = useConnectDevicesAdapter();
   const activeTab = useSyncExternalStore(subscribeConnectDevicesTab, getConnectDevicesTab);
   const tabIdPrefix = useId();
   const shareTabId = `${tabIdPrefix}-share-tab`;
   const peersTabId = `${tabIdPrefix}-peers-tab`;
   const sharePanelId = `${tabIdPrefix}-share-panel`;
   const peersPanelId = `${tabIdPrefix}-peers-panel`;
+  const [webNotRunning, setWebNotRunning] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [startingWeb, setStartingWeb] = useState(false);
+  const [openingBrowser, setOpeningBrowser] = useState(false);
+  const [serviceError, setServiceError] = useState<string | null>(null);
+
+  const handleWebNotRunning = useCallback(() => {
+    setWebNotRunning(true);
+  }, []);
 
   useEffect(() => {
-    prefetchRemotePeers();
-  }, []);
+    if (webNotRunning) return;
+    prefetchRemotePeers(adapter.remotePeers);
+  }, [adapter, webNotRunning, reloadKey]);
+
+  const handleStartWeb = useCallback(async () => {
+    if (!adapter.startWebService || startingWeb || openingBrowser) return;
+    setStartingWeb(true);
+    setServiceError(null);
+    try {
+      await adapter.startWebService();
+      clearRemotePeersCache();
+      setWebNotRunning(false);
+      setReloadKey((current) => current + 1);
+    } catch (cause) {
+      setServiceError(t("connectDevices.startWebFailed", { message: messageOf(cause) }));
+    } finally {
+      setStartingWeb(false);
+    }
+  }, [adapter, openingBrowser, startingWeb, t]);
+
+  const handleOpenInBrowser = useCallback(async () => {
+    if (!adapter.openInBrowser || openingBrowser || startingWeb) return;
+    setOpeningBrowser(true);
+    setServiceError(null);
+    try {
+      await adapter.openInBrowser();
+      if (webNotRunning) {
+        clearRemotePeersCache();
+        setWebNotRunning(false);
+        setReloadKey((current) => current + 1);
+      }
+    } catch (cause) {
+      setServiceError(t("connectDevices.openInBrowserFailed", { message: messageOf(cause) }));
+    } finally {
+      setOpeningBrowser(false);
+    }
+  }, [adapter, openingBrowser, startingWeb, t, webNotRunning]);
 
   return (
     <div className={css.page} data-connect-devices>
       <header className={css.pageHeader}>
-        <h2 className={css.pageTitle}>{t("remoteAccess")}</h2>
+        <div className={css.pageHeaderRow}>
+          <h2 className={css.pageTitle}>{t("remoteAccess")}</h2>
+          {!webNotRunning && adapter.openInBrowser !== undefined && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={openingBrowser}
+              aria-busy={openingBrowser}
+              onClick={() => void handleOpenInBrowser()}
+            >
+              <span>
+                {t(
+                  openingBrowser
+                    ? "connectDevices.openingInBrowser"
+                    : "connectDevices.openInBrowser",
+                )}
+              </span>
+              <IconRightUpOutlineRegular size={13} />
+            </Button>
+          )}
+        </div>
         <p className={css.description}>{t("connectDevices.pageDescription")}</p>
+        {!webNotRunning && serviceError !== null && (
+          <p className={css.error} role="alert">
+            {serviceError}
+          </p>
+        )}
       </header>
-      <div className={css.tabBar}>
-        <SegmentedTabs
-          label={t("connectDevices.tabsLabel")}
-          value={activeTab}
-          onChange={setConnectDevicesTab}
-          className={css.tabs}
-          items={[
-            {
-              value: "share",
-              label: t("connectDevices.tabShare"),
-              id: shareTabId,
-              panelId: sharePanelId,
-            },
-            {
-              value: "peers",
-              label: t("connectDevices.tabPeers"),
-              id: peersTabId,
-              panelId: peersPanelId,
-            },
-          ]}
-        />
-      </div>
-      {activeTab === "share" ? (
-        <div
-          id={sharePanelId}
-          role="tabpanel"
-          aria-labelledby={shareTabId}
-          className={css.tabPanel}
-        >
-          <ShareThisComputerPanel t={t} />
-        </div>
+      {webNotRunning ? (
+        <section className={css.webStoppedCard} data-connect-web-not-running="">
+          <div className={css.webStoppedIcon} aria-hidden="true">
+            <IconGlobeOutlineRegular size={22} />
+          </div>
+          <div className={css.webStoppedCopy}>
+            <h3 className={css.subTitle}>{t("connectDevices.webNotRunningTitle")}</h3>
+            <p className={css.description}>{t("connectDevices.webNotRunningDescription")}</p>
+          </div>
+          <div className={css.actions}>
+            {adapter.startWebService !== undefined && (
+              <Button
+                variant="primary"
+                disabled={startingWeb || openingBrowser}
+                aria-busy={startingWeb}
+                onClick={() => void handleStartWeb()}
+              >
+                {t(
+                  startingWeb
+                    ? "connectDevices.startingWebService"
+                    : "connectDevices.startWebService",
+                )}
+              </Button>
+            )}
+            {adapter.openInBrowser !== undefined && (
+              <Button
+                variant="outline"
+                disabled={startingWeb || openingBrowser}
+                aria-busy={openingBrowser}
+                onClick={() => void handleOpenInBrowser()}
+              >
+                <span>
+                  {t(
+                    openingBrowser
+                      ? "connectDevices.openingInBrowser"
+                      : "connectDevices.openInBrowser",
+                  )}
+                </span>
+                <IconRightUpOutlineRegular size={13} />
+              </Button>
+            )}
+          </div>
+          {serviceError !== null && (
+            <p className={css.error} role="alert">
+              {serviceError}
+            </p>
+          )}
+        </section>
       ) : (
-        <div
-          id={peersPanelId}
-          role="tabpanel"
-          aria-labelledby={peersTabId}
-          className={css.tabPanel}
-        >
-          <RemotePeersPanel t={t} onOpenShareTab={() => setConnectDevicesTab("share")} />
-        </div>
+        <>
+          <div className={css.tabBar}>
+            <SegmentedTabs
+              label={t("connectDevices.tabsLabel")}
+              value={activeTab}
+              onChange={setConnectDevicesTab}
+              className={css.tabs}
+              items={[
+                {
+                  value: "share",
+                  label: t("connectDevices.tabShare"),
+                  id: shareTabId,
+                  panelId: sharePanelId,
+                },
+                {
+                  value: "peers",
+                  label: t("connectDevices.tabPeers"),
+                  id: peersTabId,
+                  panelId: peersPanelId,
+                },
+              ]}
+            />
+          </div>
+          {activeTab === "share" ? (
+            <div
+              id={sharePanelId}
+              role="tabpanel"
+              aria-labelledby={shareTabId}
+              className={css.tabPanel}
+            >
+              <ShareThisComputerPanel key={reloadKey} t={t} onWebNotRunning={handleWebNotRunning} />
+            </div>
+          ) : (
+            <div
+              id={peersPanelId}
+              role="tabpanel"
+              aria-labelledby={peersTabId}
+              className={css.tabPanel}
+            >
+              {adapter.host === "desktop" && (
+                <p className={css.desktopPeersHint} role="note" data-desktop-peers-scope-hint="">
+                  <IconInfoOutlineRegular
+                    size={14}
+                    className={css.desktopPeersHintIcon}
+                    aria-hidden="true"
+                  />
+                  <span>{t("connectDevices.desktopPeersScopeHint")}</span>
+                </p>
+              )}
+              <RemotePeersPanel
+                key={reloadKey}
+                t={t}
+                onOpenShareTab={() => setConnectDevicesTab("share")}
+                onWebNotRunning={handleWebNotRunning}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
+  );
+}
+
+export function ConnectDevicesSection({
+  t,
+  adapter = webConnectDevicesHostAdapter,
+}: PropsLocale<"codexhostImport"> & {
+  readonly adapter?: ConnectDevicesHostAdapter | undefined;
+}): ReactNode {
+  return (
+    <ConnectDevicesAdapterProvider adapter={adapter}>
+      <ConnectDevicesContent t={t} />
+    </ConnectDevicesAdapterProvider>
   );
 }

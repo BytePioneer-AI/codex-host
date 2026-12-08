@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import type { WebOpenResult } from "@codexhost/shared-contracts";
+import type { WebOpenParams, WebOpenResult } from "@codexhost/shared-contracts";
 import { readRuntimeMetadata } from "@codexhost/update-manager";
 
 export interface HostWebOpener {
-  open(): Promise<WebOpenResult>;
+  open(options?: WebOpenParams): Promise<WebOpenResult>;
 }
 
 /** The Launcher owns Web startup, service reuse and browser opening. */
@@ -14,7 +14,7 @@ export function createHostWebOpener(environment: NodeJS.ProcessEnv): HostWebOpen
     return undefined;
   }
   return {
-    async open() {
+    async open(options = {}) {
       const runtime = await readRuntimeMetadata(
         environment.CODEXHOST_HOST_RUNTIME_PATH ?? "",
         environment,
@@ -22,8 +22,11 @@ export function createHostWebOpener(environment: NodeJS.ProcessEnv): HostWebOpen
       if (!runtime || runtime.distribution === "development") {
         throw new Error("Background Web is unavailable in a development build; run npm start web");
       }
+      const launcherArgs = options.backgroundOnly
+        ? ["web", "--background"]
+        : ["web", "--connect-devices"];
       return new Promise((resolve, reject) => {
-        const child = spawn(launcher, ["web", "--connect-devices"], {
+        const child = spawn(launcher, launcherArgs, {
           env: environment,
           // The login URL belongs to the Launcher, not the Renderer or Host logs.
           stdio: ["ignore", "ignore", "pipe"],

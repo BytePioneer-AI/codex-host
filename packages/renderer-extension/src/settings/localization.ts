@@ -761,9 +761,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     promptBody:
       "When this is on, CodexHost uses your local gh login to star a plugin's GitHub repository when you install it from the plugin center or GitHub, and removes that star when you uninstall it. Stars you added yourself are never removed.",
     promptExisting: (count: number) =>
-      count === 1
-        ? "Your 1 installed plugin will be starred too."
-        : `Your ${count} installed plugins will be starred too.`,
+      `The ${count} ${count === 1 ? "repository" : "repositories"} of your installed plugins will be starred too.`,
     promptHint: "You can change this anytime in Settings → About.",
     decline: "Not now",
     accept: "Turn on",
@@ -1146,7 +1144,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     promptTitle: "给下载的插件点 Star？",
     promptBody:
       "开启后，从插件市场或 GitHub 安装插件时，CodexHost 会用本机 gh 的登录给插件仓库点 Star；卸载插件时取消这个 Star。你自己点过的 Star 不会被取消。",
-    promptExisting: (count: number) => `已安装的 ${count} 个插件也会一起点上。`,
+    promptExisting: (count: number) => `已安装插件的 ${count} 个仓库也会一起点上。`,
     promptHint: "之后可以在「设置 → 关于」里随时更改。",
     decline: "暂不开启",
     accept: "开启",

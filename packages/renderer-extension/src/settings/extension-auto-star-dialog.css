@@ -5,6 +5,7 @@
   --settings-subtle: light-dark(#8a8a8e, #7e7e84);
   --settings-border: light-dark(rgb(13 13 13 / 9%), rgb(255 255 255 / 10%));
   --settings-focus: light-dark(#0b75d1, #66aaf9);
+  --settings-danger: light-dark(#b42318, #f87171);
   --settings-primary: light-dark(#171717, #f4f4f4);
   --settings-primary-hover: light-dark(#2f2f2f, #ffffff);
   --settings-primary-text: light-dark(#ffffff, #171717);
@@ -121,6 +122,15 @@ dialog.auto-star-dialog:focus {
 .auto-star__hint {
   color: var(--settings-subtle);
   font-size: 12.5px;
+}
+
+.auto-star__error {
+  color: var(--settings-danger);
+}
+
+.auto-star__button:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .auto-star__footer {

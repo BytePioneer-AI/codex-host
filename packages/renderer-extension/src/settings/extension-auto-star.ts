@@ -88,8 +88,8 @@ export interface ExtensionAutoStarPromptOptions {
   readonly locale: RendererSettingsLocale;
   readonly ownerDocument?: Document;
   readonly colorScheme?: "light" | "dark" | "inherit";
-  /** Called once with the user's answer; Escape counts as "Not now". */
-  onAnswer(enabled: boolean): void;
+  /** Escape counts as "Not now". A failed save can be retried. */
+  onAnswer(enabled: boolean): void | Promise<unknown>;
 }
 
 export interface ExtensionAutoStarPromptHandle {
@@ -152,6 +152,10 @@ export function openExtensionAutoStarPrompt(
   if (options.state.repositories > 0)
     body.append(paragraph(text.promptExisting(options.state.repositories)));
   body.append(paragraph(text.promptHint, "auto-star__hint"));
+  const error = paragraph(text.saveFailed, "auto-star__error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  body.append(error);
 
   const footer = ownerDocument.createElement("footer");
   footer.className = "auto-star__footer";
@@ -169,7 +173,8 @@ export function openExtensionAutoStarPrompt(
   shadow.append(style, dialog);
 
   let closed = false;
-  const finish = (answer: boolean | null): void => {
+  let saving = false;
+  const close = (): void => {
     if (closed) return;
     closed = true;
     ownerDocument.removeEventListener("keydown", onDocumentKeyDown, true);
@@ -181,19 +186,36 @@ export function openExtensionAutoStarPrompt(
       }
     }
     root.remove();
-    if (answer !== null) options.onAnswer(answer);
+  };
+  const answer = async (enabled: boolean): Promise<void> => {
+    if (closed || saving) return;
+    saving = true;
+    decline.disabled = true;
+    accept.disabled = true;
+    error.hidden = true;
+    try {
+      await options.onAnswer(enabled);
+      if (closed) return;
+      close();
+    } catch {
+      if (closed) return;
+      saving = false;
+      decline.disabled = false;
+      accept.disabled = false;
+      error.hidden = false;
+    }
   };
   const onDocumentKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    finish(false);
+    void answer(false);
   };
-  decline.addEventListener("click", () => finish(false));
-  accept.addEventListener("click", () => finish(true));
+  decline.addEventListener("click", () => void answer(false));
+  accept.addEventListener("click", () => void answer(true));
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    finish(false);
+    void answer(false);
   });
   ownerDocument.addEventListener("keydown", onDocumentKeyDown, true);
 
@@ -208,7 +230,7 @@ export function openExtensionAutoStarPrompt(
       root.style.colorScheme = colorScheme;
     },
     dispose() {
-      finish(null);
+      close();
     },
   };
 }

@@ -16,11 +16,13 @@ let root: string;
 let dataDir: string;
 /** Repositories GitHub reports as starred by the user, lowercased. */
 let starred: Set<string>;
+let deleteFails: boolean;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(await realpath(tmpdir()), "extension-stars-"));
   dataDir = path.join(root, "host");
   starred = new Set();
+  deleteFails = false;
   vi.mocked(execFile).mockImplementation(((
     _file: string,
     args: readonly string[],
@@ -29,6 +31,10 @@ beforeEach(async () => {
   ) => {
     const method = args[1] === "--method" ? args[2] : "GET";
     const repository = args.at(-1)!.replace("user/starred/", "").toLowerCase();
+    if (method === "DELETE" && deleteFails) {
+      callback(Object.assign(new Error("offline"), { code: 1 }), "", "offline");
+      return {} as ReturnType<typeof execFile>;
+    }
     if (method === "PUT") starred.add(repository);
     if (method === "DELETE") starred.delete(repository);
     if (method === "GET" && !starred.has(repository))
@@ -139,6 +145,46 @@ it("keeps stars when the user turned it off before uninstalling", async () => {
   await service.set(dataDir, true);
   await vi.waitFor(() => expect(starred.has("owner/one")).toBe(true));
   await service.set(dataDir, false);
+  await uninstall(service, "one");
+  expect(starred.has("owner/one")).toBe(true);
+});
+
+it("keeps the star when discovery fails during uninstall", async () => {
+  const service = stars();
+  await service.set(dataDir, true);
+  await install("one", { type: "github", repository: "owner/one" });
+  await service.installed(dataDir, "one");
+  await rm(path.join(dataDir, "host-extensions"), { recursive: true });
+  await writeFile(path.join(dataDir, "host-extensions"), "not a directory");
+  await service.uninstalled(dataDir, "one");
+  expect(starred.has("owner/one")).toBe(true);
+});
+
+it("keeps the star when another installation is invalid", async () => {
+  const service = stars();
+  await service.set(dataDir, true);
+  for (const id of ["one", "other"]) {
+    await install(id, { type: "github", repository: "owner/one" });
+    await service.installed(dataDir, id);
+  }
+  await writeFile(path.join(dataDir, "host-extensions", "other", "active.json"), "invalid");
+  await uninstall(service, "one");
+  expect(starred.has("owner/one")).toBe(true);
+});
+
+it("does not retain ownership after a failed delete across reinstall", async () => {
+  const service = stars();
+  await service.set(dataDir, true);
+  await install("one", { type: "github", repository: "owner/one" });
+  await service.installed(dataDir, "one");
+  deleteFails = true;
+  await uninstall(service, "one");
+  expect((await saved()).starred).toEqual([]);
+  starred.delete("owner/one");
+  starred.add("owner/one");
+  deleteFails = false;
+  await install("one", { type: "github", repository: "owner/one" });
+  await service.installed(dataDir, "one");
   await uninstall(service, "one");
   expect(starred.has("owner/one")).toBe(true);
 });

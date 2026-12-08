@@ -484,8 +484,9 @@ export function installRendererSettingsLifecycle(
           locale,
           ownerDocument: ownerWindow.document,
           onAnswer(enabled) {
-            activeAutoStarPrompt = null;
-            void save(enabled).catch(() => undefined);
+            return save(enabled).then(() => {
+              activeAutoStarPrompt = null;
+            });
           },
         });
       })

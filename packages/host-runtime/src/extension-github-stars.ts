@@ -115,13 +115,20 @@ export class ExtensionGitHubStars {
       });
       if (!choice.starred.includes(key) || choice.enabled !== true) return;
       // Another installed extension may come from the same repository.
-      const remaining = await installedRepositories(dataDir, choice.extensions);
+      const discovery = await discoverHostExtensions(dataDir).catch(() => undefined);
+      if (!discovery || discovery.extensions.some((extension) => extension.state !== "valid"))
+        return;
+      const remaining = await installedRepositories(
+        dataDir,
+        choice.extensions,
+        discovery.installations,
+      );
       if ([...remaining.values()].some((repository) => repository.toLowerCase() === key)) return;
-      if ((await ghStarRequest(this.baseEnv, recorded, "DELETE")) === "unavailable") return;
       await this.#update(dataDir, (current) => ({
         ...current,
         starred: current.starred.filter((entry) => entry !== key),
       }));
+      await ghStarRequest(this.baseEnv, recorded, "DELETE");
     });
   }
 
@@ -190,10 +197,11 @@ async function catalogRepository(
 async function installedRepositories(
   dataDir: string,
   recorded?: Record<string, string>,
+  discovered?: Awaited<ReturnType<typeof discoverHostExtensions>>["installations"],
 ): Promise<Map<string, string>> {
-  const { installations } = await discoverHostExtensions(dataDir).catch(() => ({
-    installations: [],
-  }));
+  const installations =
+    discovered ??
+    (await discoverHostExtensions(dataDir).catch(() => ({ installations: [] }))).installations;
   const catalog = recorded ? undefined : lazyCatalog(dataDir);
   const repositories = new Map<string, string>();
   for (const installation of installations) {

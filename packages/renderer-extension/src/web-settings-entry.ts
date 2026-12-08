@@ -269,8 +269,7 @@ async function promptExtensionAutoStar(
     ownerDocument: document,
     colorScheme: options.colorScheme,
     onAnswer(enabled) {
-      void save(enabled).catch(() => undefined);
-      options.onClose?.();
+      return save(enabled).then(() => options.onClose?.());
     },
   });
   return handle;

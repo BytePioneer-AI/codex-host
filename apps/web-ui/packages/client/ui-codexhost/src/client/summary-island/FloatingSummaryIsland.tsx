@@ -208,6 +208,12 @@ function SubsessionsSection({
   );
 }
 
+const DIFF_COUNT_FORMATTER = new Intl.NumberFormat("en-US");
+
+function formatDiffCount(count: number): string {
+  return DIFF_COUNT_FORMATTER.format(count);
+}
+
 function ChangesSection({
   section,
   labels,
@@ -219,6 +225,7 @@ function ChangesSection({
   readonly onOpenChanges?: (() => void) | undefined;
   readonly interactive: boolean;
 }): ReactNode {
+  const hasLineStats = section.additions > 0 || section.deletions > 0;
   return (
     <section className={css.section} data-summary-island-section="changes">
       <div className={css.sectionHeader}>
@@ -233,16 +240,27 @@ function ChangesSection({
           data-summary-island-action="changes"
           onClick={onOpenChanges}
         >
-          <span className={css.itemIcon}>
+          <span className={clsx(css.itemIcon, css.itemIconCrisp)}>
             <GitBranchIcon size={15} />
           </span>
-          <span className={css.itemLabel} title={section.label}>
+          <span className={clsx(css.itemLabel, css.itemLabelPrimary)} title={section.label}>
             {section.label}
           </span>
-          {section.changeCount > 0 && (
-            <span className={css.itemTrailing}>
-              {labels.formatChangesCount(section.changeCount)}
+          {hasLineStats ? (
+            <span className={css.diffStats} data-summary-island-diff-stats="">
+              {section.additions > 0 && (
+                <span className={css.diffStatAdd}>+{formatDiffCount(section.additions)}</span>
+              )}
+              {section.deletions > 0 && (
+                <span className={css.diffStatDel}>-{formatDiffCount(section.deletions)}</span>
+              )}
             </span>
+          ) : (
+            section.changeCount > 0 && (
+              <span className={css.itemTrailing}>
+                {labels.formatChangesCount(section.changeCount)}
+              </span>
+            )
           )}
         </button>
       </div>

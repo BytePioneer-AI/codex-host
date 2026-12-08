@@ -57,7 +57,7 @@ import {
 import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
 import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
 import { useImeGuard } from "./ime-guard.ts";
-import type { GroupSenderFilterOption } from "./sender-filter.ts";
+import { EMPTY_SENDER_FILTER, type GroupSenderFilterOption } from "./sender-filter.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -81,13 +81,17 @@ export interface GroupChatHeaderProps {
   readonly showSummaryIslandToggle?: boolean | undefined;
   readonly summaryIslandOpen?: boolean | undefined;
   readonly onToggleSummaryIsland?: (() => void) | undefined;
-  readonly senderFilterOptions: readonly GroupSenderFilterOption[];
-  readonly selectedSenderIds: ReadonlySet<string>;
-  readonly selectedSenderSummary: string;
-  readonly onToggleSenderFilter: (senderId: string) => void;
-  readonly onClearSenderFilter: () => void;
+  readonly senderFilterOptions?: readonly GroupSenderFilterOption[] | undefined;
+  readonly selectedSenderIds?: ReadonlySet<string> | undefined;
+  readonly selectedSenderSummary?: string | undefined;
+  readonly onToggleSenderFilter?: ((senderId: string) => void) | undefined;
+  readonly onClearSenderFilter?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
+
+const EMPTY_SENDER_FILTER_OPTIONS: readonly GroupSenderFilterOption[] = [];
+const noopToggleSenderFilter = (_senderId: string): void => {};
+const noopClearSenderFilter = (): void => {};
 
 const ALL_MESSAGES_MENU_ID = "__all_messages__";
 
@@ -153,11 +157,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   showSummaryIslandToggle = false,
   summaryIslandOpen = false,
   onToggleSummaryIsland,
-  senderFilterOptions,
-  selectedSenderIds,
-  selectedSenderSummary,
-  onToggleSenderFilter,
-  onClearSenderFilter,
+  senderFilterOptions = EMPTY_SENDER_FILTER_OPTIONS,
+  selectedSenderIds = EMPTY_SENDER_FILTER,
+  selectedSenderSummary = "",
+  onToggleSenderFilter = noopToggleSenderFilter,
+  onClearSenderFilter = noopClearSenderFilter,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -546,43 +550,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </span>
           </Tooltip>
 
-          <Menu
-            open={filterMenuOpen}
-            onClose={() => setFilterMenuOpen(false)}
-            align="end"
-            portal
-            listClassName={css.filterMenu}
-            items={filterMenuItems}
-            selectedIds={filterMenuSelectedIds}
-            onSelect={handleSelectFilterMenuItem}
-            anchor={
-              <Tooltip label={filterTooltipLabel} side="bottom">
-                <button
-                  type="button"
-                  className={clsx(
-                    css.headerActionBtn,
-                    css.filterTriggerBtn,
-                    selectedSenderIds.size > 0 && css.headerMemoryOpenBtn,
-                  )}
-                  aria-label={filterTooltipLabel}
-                  aria-haspopup="menu"
-                  aria-expanded={filterMenuOpen}
-                  data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
-                  data-group-filter-btn=""
-                  onClick={() => setFilterMenuOpen((prev) => !prev)}
-                >
-                  <FilterFunnelIcon size={13} />
-                  <span className={css.actionBtnLabel}>{t("filter.button")}</span>
-                  {selectedSenderIds.size > 0 && (
-                    <span className={css.filterCountBadge} data-group-filter-count="">
-                      {selectedSenderIds.size}
-                    </span>
-                  )}
-                </button>
-              </Tooltip>
-            }
-          />
-
           <GroupSettingsPopover
             open={settingsOpen}
             room={room}
@@ -669,195 +636,249 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         </div>
       </div>
 
-      {/* Row 2: Member Status Pills (avatar + displayName + live status dot, no @handle) */}
-      <div className={css.memberStrip} role="list">
-        {members.map((member) => {
-          const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
-          const accent = resolveMemberAccent(member);
-          const statusClass = {
-            running: css.statusRunning,
-            "needs-you": css.statusNeedsYou,
-            idle: css.statusIdle,
-            muted: css.statusMuted,
-          }[runtime.status];
-          const statusLabel = t(`member.status.${runtime.status}`);
-          const pendingRemote = isUnindexedRemoteThread(member);
-          const isLeader = effectiveLeaderMemberId === member.memberId;
-          const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
-          const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
-          const subsessionRunningCount = memberSubActivity?.runningCount ?? 0;
-          const subsessionActiveCount = memberSubActivity?.activeCount ?? 0;
-          const subsessionTone = subsessionNeedsYouCount > 0 ? "warning" : "running";
-          const subsessionTooltipSuffix =
-            subsessionActiveCount > 0
-              ? ` · ${
-                  subsessionNeedsYouCount > 0 && subsessionRunningCount > 0
-                    ? t("subsessions.memberMixedTooltip", {
-                        needsYou: String(subsessionNeedsYouCount),
-                        running: String(subsessionRunningCount),
-                      })
-                    : t(
-                        subsessionNeedsYouCount > 0
-                          ? "subsessions.memberNeedsYouTooltip"
-                          : "subsessions.memberRunningTooltip",
-                        {
-                          count: String(
-                            subsessionNeedsYouCount > 0
-                              ? subsessionNeedsYouCount
-                              : subsessionRunningCount,
-                          ),
-                        },
-                      )
-                }`
-              : "";
-          const isFiltered = selectedSenderIds.has(member.memberId);
-
-          return (
-            <div
-              key={member.memberId}
-              role="listitem"
-              style={{ ["--member-accent" as string]: accent } as CSSProperties}
-              className={clsx(
-                css.memberPill,
-                runtime.status === "muted" && css.memberPillMuted,
-                runtime.status === "needs-you" && css.memberPillNeedsYou,
-                isFiltered && css.memberPillFiltered,
-              )}
-              data-group-member-pill={member.memberId}
-              data-group-member-filtered={isFiltered ? "true" : undefined}
-            >
-              <Tooltip
-                label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
-                  name: member.displayName,
-                })} · ${statusLabel}${subsessionTooltipSuffix}`}
-                side="bottom"
-              >
-                <button
-                  type="button"
-                  className={css.memberPillJump}
-                  onClick={() => handleJumpMemberThread(member)}
-                >
-                  <span className={css.memberAvatarWrap}>
-                    <MemberAvatar member={member} size={18} />
-                    {subsessionActiveCount > 0 && (
-                      <span
-                        className={clsx(
-                          css.memberSubsessionBadge,
-                          subsessionTone === "warning"
-                            ? css.memberSubsessionBadgeWarning
-                            : css.memberSubsessionBadgeRunning,
-                          subsessionActiveCount > 1 && css.memberSubsessionBadgeCount,
-                        )}
-                        data-member-subsession-badge={subsessionTone}
-                        data-member-subsession-count={String(subsessionActiveCount)}
-                        aria-hidden="true"
-                      >
-                        {subsessionActiveCount > 1
-                          ? subsessionActiveCount > 9
-                            ? "9+"
-                            : String(subsessionActiveCount)
-                          : null}
-                      </span>
-                    )}
-                  </span>
-                  <span className={css.memberPillName}>{member.displayName}</span>
-                  {isLeader && (
-                    <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
-                      {t("member.leaderBadge")}
-                    </span>
-                  )}
-                  <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
-                </button>
-              </Tooltip>
-
-              <Menu
-                open={openMemberMenuId === member.memberId}
-                onClose={() => setOpenMemberMenuId(null)}
-                align="end"
-                dense
-                portal
-                anchor={
+      {/* Row 2: Pinned leading sender filter + scrollable member status pills */}
+      <div className={css.headerRow2}>
+        {senderFilterOptions.length > 0 && (
+          <>
+            <Menu
+              open={filterMenuOpen}
+              onClose={() => setFilterMenuOpen(false)}
+              align="start"
+              portal
+              listClassName={css.filterMenu}
+              items={filterMenuItems}
+              selectedIds={filterMenuSelectedIds}
+              onSelect={handleSelectFilterMenuItem}
+              anchor={
+                <Tooltip label={filterTooltipLabel} side="bottom" align="start">
                   <button
                     type="button"
-                    className={css.memberPillMenuBtn}
-                    aria-label={t("member.menu", { name: member.displayName })}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOpenMemberMenuId((prev) =>
-                        prev === member.memberId ? null : member.memberId,
-                      );
-                    }}
+                    className={clsx(
+                      css.memberFilterBtn,
+                      selectedSenderIds.size > 0 && css.memberFilterBtnActive,
+                    )}
+                    aria-label={filterTooltipLabel}
+                    aria-haspopup="menu"
+                    aria-expanded={filterMenuOpen}
+                    data-filter-active={selectedSenderIds.size > 0 ? "true" : undefined}
+                    data-group-filter-btn=""
+                    onClick={() => setFilterMenuOpen((prev) => !prev)}
                   >
-                    <IconEllipsisOutlineRegular size={12} />
+                    <FilterFunnelIcon size={12} />
+                    <span className={css.memberFilterLabel}>{t("filter.button")}</span>
+                    {selectedSenderIds.size > 0 && (
+                      <span className={css.filterCountBadge} data-group-filter-count="">
+                        {selectedSenderIds.size}
+                      </span>
+                    )}
                   </button>
-                }
+                </Tooltip>
+              }
+            />
+            <span className={css.memberStripDivider} aria-hidden="true" />
+          </>
+        )}
+
+        <div className={css.memberStrip} role="list">
+          {members.map((member) => {
+            const runtime = deriveMemberRuntimeStatus(member, sessionList, sessionStatuses);
+            const accent = resolveMemberAccent(member);
+            const statusClass = {
+              running: css.statusRunning,
+              "needs-you": css.statusNeedsYou,
+              idle: css.statusIdle,
+              muted: css.statusMuted,
+            }[runtime.status];
+            const statusLabel = t(`member.status.${runtime.status}`);
+            const pendingRemote = isUnindexedRemoteThread(member);
+            const isLeader = effectiveLeaderMemberId === member.memberId;
+            const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
+            const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
+            const subsessionRunningCount = memberSubActivity?.runningCount ?? 0;
+            const subsessionActiveCount = memberSubActivity?.activeCount ?? 0;
+            const subsessionTone = subsessionNeedsYouCount > 0 ? "warning" : "running";
+            const subsessionTooltipSuffix =
+              subsessionActiveCount > 0
+                ? ` · ${
+                    subsessionNeedsYouCount > 0 && subsessionRunningCount > 0
+                      ? t("subsessions.memberMixedTooltip", {
+                          needsYou: String(subsessionNeedsYouCount),
+                          running: String(subsessionRunningCount),
+                        })
+                      : t(
+                          subsessionNeedsYouCount > 0
+                            ? "subsessions.memberNeedsYouTooltip"
+                            : "subsessions.memberRunningTooltip",
+                          {
+                            count: String(
+                              subsessionNeedsYouCount > 0
+                                ? subsessionNeedsYouCount
+                                : subsessionRunningCount,
+                            ),
+                          },
+                        )
+                  }`
+                : "";
+            const isFiltered = selectedSenderIds.has(member.memberId);
+
+            return (
+              <div
+                key={member.memberId}
+                role="listitem"
+                style={{ ["--member-accent" as string]: accent } as CSSProperties}
+                className={clsx(
+                  css.memberPill,
+                  runtime.status === "muted" && css.memberPillMuted,
+                  runtime.status === "needs-you" && css.memberPillNeedsYou,
+                  isFiltered && css.memberPillFiltered,
+                )}
+                data-group-member-pill={member.memberId}
+                data-group-member-filtered={isFiltered ? "true" : undefined}
               >
-                <MenuItemButton
-                  onSelect={() => {
-                    setOpenMemberMenuId(null);
-                    handleJumpMemberThread(member);
-                  }}
+                <Tooltip
+                  label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+                    name: member.displayName,
+                  })} · ${statusLabel}${subsessionTooltipSuffix}`}
+                  side="bottom"
                 >
-                  {t("member.openThread")}
-                </MenuItemButton>
-                {leaderModeSupported && (member.status === "active" || isLeader) && (
+                  <button
+                    type="button"
+                    className={css.memberPillJump}
+                    onClick={() => handleJumpMemberThread(member)}
+                  >
+                    <span className={css.memberAvatarWrap}>
+                      <MemberAvatar member={member} size={18} />
+                      {subsessionActiveCount > 0 && (
+                        <span
+                          className={clsx(
+                            css.memberSubsessionBadge,
+                            subsessionTone === "warning"
+                              ? css.memberSubsessionBadgeWarning
+                              : css.memberSubsessionBadgeRunning,
+                            subsessionActiveCount > 1 && css.memberSubsessionBadgeCount,
+                          )}
+                          data-member-subsession-badge={subsessionTone}
+                          data-member-subsession-count={String(subsessionActiveCount)}
+                          aria-hidden="true"
+                        >
+                          {subsessionActiveCount > 1
+                            ? subsessionActiveCount > 9
+                              ? "9+"
+                              : String(subsessionActiveCount)
+                            : null}
+                        </span>
+                      )}
+                    </span>
+                    <span className={css.memberPillName}>{member.displayName}</span>
+                    {isLeader && (
+                      <span className={css.leaderBadge} data-group-leader-badge={member.memberId}>
+                        {t("member.leaderBadge")}
+                      </span>
+                    )}
+                    <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
+                  </button>
+                </Tooltip>
+
+                <Menu
+                  open={openMemberMenuId === member.memberId}
+                  onClose={() => setOpenMemberMenuId(null)}
+                  align="end"
+                  dense
+                  portal
+                  anchor={
+                    <button
+                      type="button"
+                      className={css.memberPillMenuBtn}
+                      aria-label={t("member.menu", { name: member.displayName })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenMemberMenuId((prev) =>
+                          prev === member.memberId ? null : member.memberId,
+                        );
+                      }}
+                    >
+                      <IconEllipsisOutlineRegular size={12} />
+                    </button>
+                  }
+                >
                   <MenuItemButton
                     onSelect={() => {
                       setOpenMemberMenuId(null);
-                      selectLeader(isLeader ? null : member.memberId);
+                      handleJumpMemberThread(member);
                     }}
                   >
-                    {isLeader ? t("member.clearLeader") : t("member.setLeader")}
+                    {t("member.openThread")}
                   </MenuItemButton>
-                )}
-                {canHandoffMember && (
+                  {senderFilterOptions.length > 0 && (
+                    <MenuItemButton
+                      icon={<FilterFunnelIcon size={13} />}
+                      onSelect={() => {
+                        setOpenMemberMenuId(null);
+                        onToggleSenderFilter(member.memberId);
+                      }}
+                    >
+                      {isFiltered ? t("filter.memberMenuUnfilter") : t("filter.memberMenuFilter")}
+                    </MenuItemButton>
+                  )}
+                  {leaderModeSupported && (member.status === "active" || isLeader) && (
+                    <MenuItemButton
+                      onSelect={() => {
+                        setOpenMemberMenuId(null);
+                        selectLeader(isLeader ? null : member.memberId);
+                      }}
+                    >
+                      {isLeader ? t("member.clearLeader") : t("member.setLeader")}
+                    </MenuItemButton>
+                  )}
+                  {canHandoffMember && (
+                    <MenuItemButton
+                      icon={<HandoffSwapIcon />}
+                      onSelect={() => {
+                        setOpenMemberMenuId(null);
+                        activeHandoffOpRef.current = null;
+                        setHandoffMemberSnapshot(member);
+                      }}
+                    >
+                      {t("member.handoff")}
+                    </MenuItemButton>
+                  )}
                   <MenuItemButton
-                    icon={<HandoffSwapIcon />}
                     onSelect={() => {
                       setOpenMemberMenuId(null);
-                      activeHandoffOpRef.current = null;
-                      setHandoffMemberSnapshot(member);
+                      void groupStore
+                        .updateMember({
+                          roomId: room.roomId,
+                          memberId: member.memberId,
+                          status: member.status === "muted" ? "active" : "muted",
+                        })
+                        .catch(() => undefined);
                     }}
                   >
-                    {t("member.handoff")}
+                    {member.status === "muted" ? t("member.unmute") : t("member.mute")}
                   </MenuItemButton>
-                )}
-                <MenuItemButton
-                  onSelect={() => {
-                    setOpenMemberMenuId(null);
-                    void groupStore
-                      .updateMember({
-                        roomId: room.roomId,
-                        memberId: member.memberId,
-                        status: member.status === "muted" ? "active" : "muted",
-                      })
-                      .catch(() => undefined);
-                  }}
-                >
-                  {member.status === "muted" ? t("member.unmute") : t("member.mute")}
-                </MenuItemButton>
-                <MenuItemButton
-                  icon={<IconEditOutlineRegular size={13} />}
-                  onSelect={() => startEditMember(member)}
-                >
-                  {t("member.edit")}
-                </MenuItemButton>
-                <MenuItemButton
-                  separatorBefore
-                  danger
-                  icon={<IconTrashOutlineRegular size={13} />}
-                  onSelect={() => {
-                    setOpenMemberMenuId(null);
-                    setRemoveError(null);
-                    setRemovingMember(member);
-                  }}
-                >
-                  {t("member.remove")}
-                </MenuItemButton>
-              </Menu>
-            </div>
-          );
-        })}
+                  <MenuItemButton
+                    icon={<IconEditOutlineRegular size={13} />}
+                    onSelect={() => startEditMember(member)}
+                  >
+                    {t("member.edit")}
+                  </MenuItemButton>
+                  <MenuItemButton
+                    separatorBefore
+                    danger
+                    icon={<IconTrashOutlineRegular size={13} />}
+                    onSelect={() => {
+                      setOpenMemberMenuId(null);
+                      setRemoveError(null);
+                      setRemovingMember(member);
+                    }}
+                  >
+                    {t("member.remove")}
+                  </MenuItemButton>
+                </Menu>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Edit Member Modal (displayName + optional note only, no handle/ID) */}

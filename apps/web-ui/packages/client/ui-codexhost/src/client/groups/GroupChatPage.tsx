@@ -1330,20 +1330,19 @@ export function GroupChatPage({
             </div>
           )}
 
-          {selectedSenderIds.size > 0 && (
-            <GroupFilterBanner
-              selectedNames={selectedSenderSummary}
-              matchedCount={filteredMessageCount}
-              hasMore={hasMore}
-              loadingOlder={loadingOlder}
-              onLoadEarlier={handleBannerLoadEarlier}
-              onClear={handleClearSenderFilter}
-              t={t}
-            />
-          )}
-
           <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
             <GroupWidthControls containerRef={bodyRef} />
+            {selectedSenderIds.size > 0 && (
+              <GroupFilterBanner
+                selectedNames={selectedSenderSummary}
+                matchedCount={filteredMessageCount}
+                hasMore={hasMore}
+                loadingOlder={loadingOlder}
+                onLoadEarlier={handleBannerLoadEarlier}
+                onClear={handleClearSenderFilter}
+                t={t}
+              />
+            )}
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
                 <IconWarningOutlineRegular size={18} />

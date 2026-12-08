@@ -405,21 +405,17 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.filterTriggerBtn {
-  position: relative;
-}
-
 .filterCountBadge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
+  min-width: 15px;
+  height: 15px;
   padding: 0 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
   color: var(--dsw-alias-state-business-primary);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -473,12 +469,6 @@
     width: 28px;
     padding: 0;
   }
-
-  .filterTriggerBtn[data-filter-active="true"] {
-    width: auto;
-    min-width: 28px;
-    padding: 0 7px;
-  }
 }
 
 .headerIconOnlyBtn {
@@ -494,9 +484,94 @@
   line-height: 1;
 }
 
-/* ==================== Row 2: Calm Member Strip ==================== */
+/* ==================== Row 2: Pinned Filter + Calm Member Strip ==================== */
+
+.headerRow2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.memberFilterBtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.memberFilterBtn:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.memberFilterBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.memberFilterBtnActive {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 40%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-alias-bg-layer-2)
+  );
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.memberFilterBtnActive:hover {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 54%,
+    var(--dsw-alias-border-l2)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 15%,
+    var(--dsw-alias-bg-layer-2)
+  );
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.memberFilterLabel {
+  line-height: 1;
+}
+
+.memberStripDivider {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--dsw-alias-border-l1);
+}
 
 .memberStrip {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -925,24 +1000,47 @@
 
 .filterBanner {
   flex: none;
-  padding: 7px 20px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
-  background: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 6%,
-    var(--dsw-alias-bg-base)
-  );
+  padding: 6px
+    max(
+      calc(var(--dsh-composer-side-clearance, 16px) + 16px),
+      calc(var(--dsh-summary-island-reserve, 0px) * 1.08)
+    )
+    0 calc(var(--dsh-composer-side-clearance, 16px) + 16px);
+  transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .filterBannerInner {
   max-width: var(--dsh-chat-content-width, 748px);
   width: 100%;
   margin: 0 auto;
+  box-sizing: border-box;
+  padding: 6px 10px 6px 12px;
+  border-radius: 10px;
+  border: 0.5px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, var(--dsw-alias-border-l1));
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 5.5%,
+    var(--dsw-alias-bg-base)
+  );
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
+}
+
+:global(body[data-ds-dark-theme]) .filterBannerInner {
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 30%,
+    var(--dsw-alias-border-l1)
+  );
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-alias-bg-layer-1)
+  );
 }
 
 .filterBannerInfo {
@@ -2627,19 +2725,23 @@
     margin-right: 0;
   }
 
-  .filterTriggerBtn[data-filter-active="true"] {
-    width: auto;
-    min-width: 30px;
-    padding: 0 8px;
+  .memberFilterLabel {
+    display: none;
+  }
+
+  .memberFilterBtn {
+    min-width: 26px;
+    padding: 0 7px;
   }
 
   .filterBanner {
-    padding: 8px 12px;
+    padding: 6px 12px 0;
   }
 
   .filterBannerInner {
     flex-wrap: wrap;
     gap: 8px;
+    padding: 7px 10px;
   }
 
   .filterBannerActions {
@@ -2715,17 +2817,26 @@
   backdrop-filter: blur(16px);
 }
 
+:global(body[data-codexhost-wallpaper]) .filterBannerInner {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 8%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 80%, transparent)
+  );
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
 @media (pointer: coarse) {
-  .filterTriggerBtn,
-  .filterTriggerBtn[data-filter-active="true"] {
-    min-width: 44px;
+  .memberFilterBtn {
+    min-width: 32px;
   }
 
-  .filterTriggerBtn::after {
+  .memberFilterBtn::after {
     content: "";
     position: absolute;
-    inset-block: -8px;
-    inset-inline: 0;
+    inset-block: -11px;
+    inset-inline: -6px;
   }
 
   .filterMenu [role="menuitem"],
@@ -2747,6 +2858,8 @@
     animation: none;
   }
 
+  .memberFilterBtn,
+  .filterBanner,
   .filterBannerAction,
   .filterBannerClear,
   .filterEmptyAction {

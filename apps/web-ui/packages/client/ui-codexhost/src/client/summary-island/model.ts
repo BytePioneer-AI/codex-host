@@ -11,14 +11,17 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GitSessionState } from "../git/git-store.ts";
 
-/** Minimum main-column width (px) required before rendering the floating island. */
-export const SUMMARY_ISLAND_MIN_WIDTH = 1040;
+/** Minimum main-column width (px) required before rendering the floating island (hides on phone/narrow layouts). */
+export const SUMMARY_ISLAND_MIN_WIDTH = 760;
 
 /** Full desktop width (px) of the floating island when right gutter has room. */
 export const SUMMARY_ISLAND_MAX_WIDTH = 292;
 
-/** Minimum right-gutter width (px) required to show the island without overlapping centered messages. */
-export const SUMMARY_ISLAND_MIN_GUTTER = 196;
+/** Fallback floating-popover width (px) when desktop width is sufficient but the right gutter is tight. */
+export const SUMMARY_ISLAND_OVERLAY_WIDTH = 268;
+
+/** Minimum right-gutter width (px) required to fit the island strictly inside the gutter without overlapping messages. */
+export const SUMMARY_ISLAND_MIN_GUTTER = 188;
 
 /** Island width threshold (px) below which compact horizontal padding and typography activate. */
 export const SUMMARY_ISLAND_COMPACT_THRESHOLD = 240;
@@ -31,9 +34,12 @@ export interface SummaryIslandLayout {
 }
 
 /**
- * Compute non-overlapping floating-island geometry from the main column width and
- * centered chat column width. Hides automatically when the main column is narrow
- * (`< 1040px`) or the remaining right gutter cannot hold the island cleanly.
+ * Compute floating-island geometry from the main column width and centered chat column width.
+ * - Below `760px` (phone/narrow column): hidden automatically.
+ * - When right gutter fits (`>= 188px`): sized inside the gutter with zero message overlap.
+ * - On desktop/laptop widths (`>= 760px`) with a tighter gutter (e.g. widened chat column):
+ *   renders as a crisp `268px` top-right floating card (matching Codex Desktop's popover fallback)
+ *   so both the island and its header toggle remain accessible.
  */
 export function computeSummaryIslandLayout(
   hostWidth: number,
@@ -48,7 +54,12 @@ export function computeSummaryIslandLayout(
       : Math.min(920, Math.max(680, hostWidth * 0.64));
   const rightGutter = (hostWidth - effectiveChatWidth) / 2;
   if (rightGutter < SUMMARY_ISLAND_MIN_GUTTER) {
-    return { visible: false, width: 0, right: 14, compact: false };
+    return {
+      visible: true,
+      width: Math.min(SUMMARY_ISLAND_OVERLAY_WIDTH, Math.max(220, Math.floor(hostWidth * 0.32))),
+      right: 14,
+      compact: false,
+    };
   }
   const right = rightGutter >= SUMMARY_ISLAND_MAX_WIDTH + 24 ? 14 : 8;
   const gapToChat = right === 14 ? 10 : 6;

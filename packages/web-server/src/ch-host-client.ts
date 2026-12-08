@@ -17,6 +17,10 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  CODEX_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_START_METHOD,
+  CODEX_INSTALLATION_STATUS_METHOD,
+  CODEX_STATUS_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
@@ -132,6 +136,10 @@ const METHODS = new Set([
   "codexhost/thread/queue/send-now",
   "codexhost/harness/plugins/list",
   "codexhost/harness/inspect",
+  CODEX_STATUS_METHOD,
+  CODEX_INSTALLATION_METHOD,
+  CODEX_INSTALLATION_START_METHOD,
+  CODEX_INSTALLATION_STATUS_METHOD,
   "codexhost/thread/inspect",
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",

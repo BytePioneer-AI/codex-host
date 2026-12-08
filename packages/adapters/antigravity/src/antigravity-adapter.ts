@@ -140,6 +140,7 @@ const SKIP = "dangerously-skip-permissions";
 export const QUOTA_REFRESH_COOLDOWN_MS = 300_000;
 export const QUOTA_REFRESH_MAX_BACKOFF_MS = 3_600_000;
 export const DETACHED_TOOL_CALL_IDLE_TTL_MS = 60 * 60_000;
+export const EMPTY_MODEL_CATALOG_RETRY_DELAY_MS = 400;
 const QUOTA_BACKOFF_MAX_EXPONENT = 4;
 const QUOTA_SEVERE_ERROR_PATTERN = /\b(?:429|403)\b|RESOURCE_EXHAUSTED|PERMISSION_DENIED/iu;
 const COMPACTION_SYNC_DEBOUNCE_MS = 120;
@@ -166,7 +167,34 @@ export interface AntigravityAdapterOptions {
   subagentObservationTimeoutMs?: number;
   detachedToolCallIdleTtlMs?: number;
   turnCleanupWaitMs?: number;
+  emptyModelCatalogRetryDelayMs?: number;
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
+}
+function findModelConfigOption(
+  configOptions: readonly AntigravityAcpConfigOption[],
+): AntigravityAcpConfigOption | undefined {
+  return configOptions.find((entry) => entry.category === "model" || entry.id === "model");
+}
+function emptyModelCatalogError(): AntigravityTransportError {
+  return new AntigravityTransportError(
+    "unavailable",
+    "Antigravity did not return model configuration (upstream network or service may be temporarily unavailable)",
+  );
+}
+async function waitWithAbort(delayMs: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (delayMs <= 0) return true;
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(!signal.aborted);
+    }, delayMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 function ok<T>(value: T): HarnessResult<T> {
   return { ok: true, value };
@@ -650,6 +678,35 @@ export class AntigravitySession implements HarnessSession {
     return this.#opening;
   }
   async #open(): Promise<void> {
+    const delayMs = Math.max(
+      0,
+      this.#options.adapter.emptyModelCatalogRetryDelayMs ?? EMPTY_MODEL_CATALOG_RETRY_DELAY_MS,
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const outcome = await this.#openOnce();
+      if (outcome === "ready" || this.#closed || this.#faulted) return;
+      if (attempt === 0) {
+        const waited = await waitWithAbort(delayMs, this.#abort.signal);
+        if (!waited || this.#closed || this.#faulted) return;
+        continue;
+      }
+      throw emptyModelCatalogError();
+    }
+  }
+  async #releaseFailedStartupTransport(transport: AntigravityAcpTransportLike): Promise<void> {
+    const released = await transport.close().then(
+      () => true,
+      () => false,
+    );
+    if (this.#transport === transport) {
+      if (!released) this.#startupCleanup = "uncertain";
+      else if (!this.nativeRef && !this.#options.nativeRef && this.#startupCleanup !== "uncertain")
+        this.#startupCleanup = "released";
+      this.#transport = undefined;
+      this.#resetCommandCatalog();
+    }
+  }
+  async #openOnce(): Promise<"ready" | "emptyModelCatalog"> {
     if (this.#startupCleanup === "released") this.#startupCleanup = undefined;
     const skip = this.#options.unattended || this.#requested.permissionModeId === SKIP;
     const transport = this.#newTransport(skip);
@@ -658,7 +715,7 @@ export class AntigravitySession implements HarnessSession {
       await transport.initialize();
       if (this.#closed || this.#faulted) {
         await transport.close();
-        return;
+        return "ready";
       }
       const ref = this.nativeRef ?? this.#options.nativeRef;
       const { opened } = await transport.openSession({
@@ -673,7 +730,7 @@ export class AntigravitySession implements HarnessSession {
         );
       if (this.#closed || this.#faulted) {
         await transport.close();
-        return;
+        return "ready";
       }
       if (
         !validNativeSessionRef(
@@ -685,6 +742,11 @@ export class AntigravitySession implements HarnessSession {
           "protocolError",
           "Antigravity returned an invalid native Session ID",
         );
+      const modelOption = findModelConfigOption(opened.configOptions ?? []);
+      if (modelOption ? modelOption.options.length === 0 : Boolean(this.#requested.model)) {
+        await this.#releaseFailedStartupTransport(transport);
+        return "emptyModelCatalog";
+      }
       this.#applyOpened(opened, skip);
       // A transport rebuild is not proof that a previously unconfirmed write settled.
       if (!this.#wakes) {
@@ -698,7 +760,7 @@ export class AntigravitySession implements HarnessSession {
         const persistedWindows = ref
           ? await this.#readPersistedPromptWindows(opened.sessionId)
           : [];
-        if (this.#closed || this.#faulted) return;
+        if (this.#closed || this.#faulted) return "ready";
         if (persistedWindows.length)
           this.#promptWindows = mergePromptWindows(persistedWindows, this.#promptWindows);
         const cursor = ref
@@ -709,7 +771,7 @@ export class AntigravitySession implements HarnessSession {
               () => -1,
             )
           : -1;
-        if (this.#closed || this.#faulted) return;
+        if (this.#closed || this.#faulted) return "ready";
         this.#wakes = new AntigravityWakeObserver({
           nativeSessionId: opened.sessionId,
           cwd: this.#options.cwd,
@@ -763,22 +825,9 @@ export class AntigravitySession implements HarnessSession {
         this.#setLocatorPermissionMode(this.#requested.permissionModeId);
       }
       if (!this.#configurationQueue) this.#publishState();
+      return "ready";
     } catch (error) {
-      const released = await transport.close().then(
-        () => true,
-        () => false,
-      );
-      if (this.#transport === transport) {
-        if (!released) this.#startupCleanup = "uncertain";
-        else if (
-          !this.nativeRef &&
-          !this.#options.nativeRef &&
-          this.#startupCleanup !== "uncertain"
-        )
-          this.#startupCleanup = "released";
-        this.#transport = undefined;
-        this.#resetCommandCatalog();
-      }
+      await this.#releaseFailedStartupTransport(transport);
       throw error;
     }
   }
@@ -872,11 +921,10 @@ export class AntigravitySession implements HarnessSession {
     this.#syncUsageModel(true);
   }
   #findConfigOption(category: "model" | "thinking"): AntigravityAcpConfigOption | undefined {
+    if (category === "model") return findModelConfigOption(this.#configOptions);
     return this.#configOptions.find(
       (entry) =>
-        entry.category === category ||
-        entry.id === category ||
-        (category === "thinking" && entry.id === "thought_level"),
+        entry.category === category || entry.id === category || entry.id === "thought_level",
     );
   }
   #hasConfigChoice(category: "model" | "thinking", value: string): boolean {
@@ -895,11 +943,8 @@ export class AntigravitySession implements HarnessSession {
     requestedThinking?: HarnessThinkingOptionId,
   ): Promise<{ impliedThinking?: HarnessThinkingOptionId; bakedInThinking: boolean }> {
     const option = this.#findConfigOption("model");
-    if (!option) {
-      throw new AntigravityTransportError(
-        "unsupported",
-        `Antigravity does not offer model=${requestedModelId}`,
-      );
+    if (!option || option.options.length === 0) {
+      throw emptyModelCatalogError();
     }
     const resolved = resolveAntigravityAcpModelSelection(
       option.options,

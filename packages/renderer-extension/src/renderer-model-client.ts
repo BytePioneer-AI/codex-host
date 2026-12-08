@@ -54,6 +54,13 @@ import {
   type RuntimeStatus,
 } from "@codexhost/shared-contracts";
 import {
+  CODEX_STATUS_METHOD,
+  codexStatusParamsSchema,
+  codexStatusResultSchema,
+  type CodexInstallationParams,
+  type CodexInstallationState,
+  type CodexStatusParams,
+  type CodexStatusResult,
   type HarnessInstallationParams,
   type HarnessInstallationState,
   HARNESS_DISPLAY_GET_METHOD,
@@ -71,9 +78,15 @@ import {
   desktopShellOpenParamsSchema,
   desktopShellOpenResultSchema,
   type DesktopShellOpenResult,
+  WEB_CONNECT_DEVICES_METHOD,
+  webConnectDevicesRequestParamsSchema,
+  webConnectDevicesRequestResultSchema,
+  type WebConnectDevicesRequestParams,
+  type WebConnectDevicesRequestResult,
   WEB_OPEN_METHOD,
   webOpenParamsSchema,
   webOpenResultSchema,
+  type WebOpenParams,
   type WebOpenResult,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
@@ -180,7 +193,10 @@ import {
   type UpdateStartResult,
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
-import { runRendererInstallation } from "./renderer-installation-client.js";
+import {
+  runRendererCodexInstallation,
+  runRendererInstallation,
+} from "./renderer-installation-client.js";
 
 import {
   createRendererRequestSender,
@@ -309,6 +325,11 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   patchHarnessPreferences?(input: HarnessPreferencePatch): Promise<HarnessPreferenceSnapshot>;
   subscribeHarnessPreferences?(listener: () => void): () => void;
   installation?(input: HarnessInstallationParams): Promise<HarnessInstallationState>;
+  inspectCodexStatus?(
+    input?: CodexStatusParams,
+    options?: RendererRequestOptions,
+  ): Promise<CodexStatusResult>;
+  codexInstallation?(input: CodexInstallationParams): Promise<CodexInstallationState>;
   getHarnessDisplayCapabilities?(): Promise<{ events: boolean }>;
   subscribeHarnessDisplaySettings?(listener: () => void): () => void;
   /** Background availability revalidation changed this Harness's cached inspection. */
@@ -413,7 +434,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<ReleaseAnnouncementGetResult | null>;
   acknowledgeReleaseAnnouncement?(input: ReleaseAnnouncementAcknowledgeParams): Promise<void>;
   openConsole?(): Promise<ConsoleOpenResult>;
-  openWeb?(): Promise<WebOpenResult>;
+  openWeb?(input?: WebOpenParams): Promise<WebOpenResult>;
+  requestWebConnectDevices?(
+    input: WebConnectDevicesRequestParams,
+  ): Promise<WebConnectDevicesRequestResult>;
   openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
@@ -706,6 +730,17 @@ export function createRendererModelClient(
     },
     async installation(input: HarnessInstallationParams): Promise<HarnessInstallationState> {
       return runRendererInstallation(manager.sendRequest, input);
+    },
+    async inspectCodexStatus(
+      input: CodexStatusParams = {},
+      options?: RendererRequestOptions,
+    ): Promise<CodexStatusResult> {
+      const params = codexStatusParamsSchema.parse(input);
+      const result = await manager.sendRequest(CODEX_STATUS_METHOD, params, options);
+      return codexStatusResultSchema.parse(result);
+    },
+    async codexInstallation(input: CodexInstallationParams): Promise<CodexInstallationState> {
+      return runRendererCodexInstallation(manager.sendRequest, input);
     },
     async getHarnessDisplayCapabilities() {
       if (!notificationTarget(source)) return { events: false };
@@ -1143,9 +1178,23 @@ export function createRendererModelClient(
       const params = releaseAnnouncementAcknowledgeParamsSchema.parse(input);
       await manager.sendRequest(RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD, params);
     },
-    async openWeb(): Promise<WebOpenResult> {
-      const result = await manager.sendRequest(WEB_OPEN_METHOD, webOpenParamsSchema.parse({}));
-      return webOpenResultSchema.parse(result);
+    async openWeb(input: WebOpenParams = {}): Promise<WebOpenResult> {
+      const params = webOpenParamsSchema.parse(input);
+      try {
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, params);
+        return webOpenResultSchema.parse(result);
+      } catch (error) {
+        if (params.backgroundOnly === undefined || !isInvalidParams(error)) throw error;
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, {});
+        return webOpenResultSchema.parse(result);
+      }
+    },
+    async requestWebConnectDevices(
+      input: WebConnectDevicesRequestParams,
+    ): Promise<WebConnectDevicesRequestResult> {
+      const params = webConnectDevicesRequestParamsSchema.parse(input);
+      const result = await manager.sendRequest(WEB_CONNECT_DEVICES_METHOD, params);
+      return webConnectDevicesRequestResultSchema.parse(result);
     },
     async openDesktopShell(): Promise<DesktopShellOpenResult> {
       const result = await manager.sendRequest(

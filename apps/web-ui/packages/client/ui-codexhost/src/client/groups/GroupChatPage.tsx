@@ -44,7 +44,11 @@ import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
-import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
+import {
+  GroupComposer,
+  type GroupComposerReplyFocusRequest,
+  type GroupComposerSendPayload,
+} from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
@@ -266,7 +270,10 @@ export function GroupChatPage({
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [fallbackMemoryOpen, setFallbackMemoryOpen] = useState(false);
-  const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
+  const [replyFocusRequest, setReplyFocusRequest] = useState<GroupComposerReplyFocusRequest | null>(
+    null,
+  );
+  const replyFocusSeqRef = useRef(0);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const [stoppingRoomId, setStoppingRoomId] = useState<string | null>(null);
@@ -400,7 +407,7 @@ export function GroupChatPage({
   useEffect(() => {
     if (prevLoadedRoomIdRef.current !== activeRoomId) {
       prevLoadedRoomIdRef.current = activeRoomId;
-      setReplyTarget(null);
+      setReplyFocusRequest(null);
       setAddMemberOpen(false);
       setFollowingTail(true);
       clearAllStoppingTimers();
@@ -439,8 +446,27 @@ export function GroupChatPage({
 
   const handleOpenAddMember = useCallback(() => setAddMemberOpen(true), []);
   const handleCloseAddMember = useCallback(() => setAddMemberOpen(false), []);
-  const handleClearReply = useCallback(() => setReplyTarget(null), []);
-  const handleReply = useCallback((msg: GroupMessage) => setReplyTarget(msg), []);
+  const handleClearReply = useCallback(() => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      groupStore.composerDrafts.setReplyTarget(currentRoomId, null);
+    }
+    setReplyFocusRequest(null);
+  }, [groupStore]);
+  const handleReply = useCallback(
+    (msg: GroupMessage) => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined) return;
+      groupStore.composerDrafts.setReplyTarget(currentRoomId, msg);
+      replyFocusSeqRef.current += 1;
+      setReplyFocusRequest({
+        roomId: currentRoomId,
+        message: msg,
+        seq: replyFocusSeqRef.current,
+      });
+    },
+    [groupStore],
+  );
 
   const handleToggleWorkspaceSidebar = useMemo(
     () =>
@@ -536,7 +562,7 @@ export function GroupChatPage({
 
   const handleSend = useCallback(
     async (payload: GroupComposerSendPayload): Promise<void> => {
-      const currentRoomId = roomRef.current?.roomId;
+      const currentRoomId = payload.roomId ?? roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
       await groupStore.postMessage({
         roomId: currentRoomId,
@@ -996,12 +1022,15 @@ export function GroupChatPage({
             <GroupComposer
               key={room.roomId}
               room={room}
+              draftStore={groupStore.composerDrafts}
               leaderMemberId={
                 state.pendingLeaderByRoom[room.roomId] !== undefined
                   ? state.pendingLeaderByRoom[room.roomId]
                   : (room.leaderMemberId ?? null)
               }
-              replyTarget={replyTarget}
+              replyFocusRequest={
+                replyFocusRequest?.roomId === room.roomId ? replyFocusRequest : null
+              }
               runningCount={liveTargets.length}
               stoppingAll={allTargetsStopping}
               onStopAll={handleStopAll}

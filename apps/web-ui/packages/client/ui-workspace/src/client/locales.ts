@@ -218,6 +218,12 @@ export const zh = {
   "actions.section.aria": "分区“{name}”的操作",
   "section.outcomeUnknown": "操作结果未知，请确认当前分区状态后再试。",
   "toast.sectionSyncPending": "分区已更新，外部会话归属仍在同步。",
+  "toast.sectionCreatedHiddenRemote": "已创建分区“{name}”，当前远程主机视图不显示空分区，可",
+  "toast.sectionCreatedHiddenArchivedOnly": "已创建分区“{name}”，仅显示已归档视图不显示空分区，可",
+  "toast.sectionCreatedHiddenView": "已创建分区“{name}”，当前视图不显示空分区，可",
+  "toast.sectionCreatedSwitchAll": "切回全部查看",
+  "toast.sectionCreatedLeaveArchivedOnly": "切回默认视图查看",
+  "toast.sectionCreatedResetView": "切回全部视图查看",
   "menu.unarchiveSession": "取消归档",
   "threadTree.style.title": "会话树的展示方式",
   "threadTree.style.promptTitle": "选择会话树的展示方式",
@@ -541,6 +547,15 @@ export const en = {
   "section.outcomeUnknown":
     "Operation outcome unknown. Check the current section state before retrying.",
   "toast.sectionSyncPending": "Section updated. External Thread membership is still syncing.",
+  "toast.sectionCreatedHiddenRemote":
+    "Section “{name}” created. Empty sections are hidden in a remote host view. ",
+  "toast.sectionCreatedHiddenArchivedOnly":
+    "Section “{name}” created. Empty sections are hidden in Archived only view. ",
+  "toast.sectionCreatedHiddenView":
+    "Section “{name}” created. Empty sections are hidden in the current view. ",
+  "toast.sectionCreatedSwitchAll": "Switch to All",
+  "toast.sectionCreatedLeaveArchivedOnly": "Show default view",
+  "toast.sectionCreatedResetView": "Switch to All",
   "menu.unarchiveSession": "Unarchive session",
   "threadTree.style.title": "Session tree display",
   "threadTree.style.promptTitle": "Choose how to display session trees",

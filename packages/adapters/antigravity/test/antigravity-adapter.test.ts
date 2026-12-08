@@ -3329,6 +3329,34 @@ describe("ACP interaction round trips", () => {
 });
 
 describe("inspection and errors", () => {
+  it.skipIf(process.platform === "win32").each([
+    ["authentication failure", "Authentication required"],
+    ["CLI without the usage subcommand", "Unknown subcommand: usage"],
+  ])("does not start interactive login when quota is unavailable: %s", async (_, diagnostic) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-quota-auth-"));
+    directories.push(home);
+    const command = path.join(home, "agy");
+    const browserOpened = path.join(home, "browser-opened");
+    await writeFile(
+      command,
+      [
+        "#!/bin/sh",
+        `if [ "$1" = '--print=/usage' ]; then touch '${browserOpened}'; fi`,
+        `printf '%s\\n' '${diagnostic}' >&2`,
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const { adapter, transports } = fixture({ command });
+    try {
+      expect(await adapter.inspectAccount()).toBeNull();
+      expect(fs.existsSync(browserOpened)).toBe(false);
+      expect(transports).toHaveLength(0);
+    } finally {
+      await adapter.close();
+    }
+  });
   it.skipIf(process.platform === "win32")(
     "reads and refreshes native quota without a user Session or leaking fetchedAt",
     async () => {
@@ -3356,7 +3384,7 @@ describe("inspection and errors", () => {
         await chmod(command, 0o755);
       };
       const quotaScript = (remaining = 0.75) =>
-        `#!/bin/sh\nprintf 'call\\n' >> '${callsFile}'\necho 'diagnostic'\nprintf '%s\\n' '${JSON.stringify(
+        `#!/bin/sh\n[ "$1" = 'usage' ] || exit 2\nprintf 'call\\n' >> '${callsFile}'\necho 'diagnostic'\nprintf '%s\\n' '${JSON.stringify(
           {
             ...quota,
             command: {

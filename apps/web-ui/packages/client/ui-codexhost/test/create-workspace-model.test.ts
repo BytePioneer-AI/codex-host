@@ -13,6 +13,7 @@ import {
   normalizeLocalDirectoryListing,
   normalizeRemoteDirectoryListing,
   resolveInitialHostTarget,
+  splitDirectoryPathSegments,
 } from "../src/client/create-workspace-model.ts";
 
 function makePeer(
@@ -109,6 +110,64 @@ describe("folderBasename", () => {
     assert.equal(folderBasename("C:\\Users\\alice\\demo\\"), "demo");
     assert.equal(folderBasename("C:\\"), "C:\\");
     assert.equal(folderBasename("   "), "");
+  });
+});
+
+describe("splitDirectoryPathSegments", () => {
+  it("splits POSIX root and nested paths without collapsing home directories", () => {
+    assert.deepEqual(splitDirectoryPathSegments("/"), {
+      separator: "/",
+      segments: [{ name: "/", path: "/" }],
+    });
+    assert.deepEqual(splitDirectoryPathSegments("/root/srv/"), {
+      separator: "/",
+      segments: [
+        { name: "/", path: "/" },
+        { name: "root", path: "/root" },
+        { name: "srv", path: "/root/srv" },
+      ],
+    });
+    assert.deepEqual(splitDirectoryPathSegments("/Users/demo/projects/app"), {
+      separator: "/",
+      segments: [
+        { name: "/", path: "/" },
+        { name: "Users", path: "/Users" },
+        { name: "demo", path: "/Users/demo" },
+        { name: "projects", path: "/Users/demo/projects" },
+        { name: "app", path: "/Users/demo/projects/app" },
+      ],
+    });
+  });
+
+  it("splits Windows drive roots, nested drive paths, and UNC paths cleanly", () => {
+    assert.deepEqual(splitDirectoryPathSegments("C:\\"), {
+      separator: "\\",
+      segments: [{ name: "C:", path: "C:\\" }],
+    });
+    assert.deepEqual(splitDirectoryPathSegments("C:\\Users\\demo\\projects\\"), {
+      separator: "\\",
+      segments: [
+        { name: "C:", path: "C:\\" },
+        { name: "Users", path: "C:\\Users" },
+        { name: "demo", path: "C:\\Users\\demo" },
+        { name: "projects", path: "C:\\Users\\demo\\projects" },
+      ],
+    });
+    assert.deepEqual(splitDirectoryPathSegments("\\\\fileserver\\share\\team\\repo"), {
+      separator: "\\",
+      segments: [
+        { name: "\\\\fileserver\\share", path: "\\\\fileserver\\share" },
+        { name: "team", path: "\\\\fileserver\\share\\team" },
+        { name: "repo", path: "\\\\fileserver\\share\\team\\repo" },
+      ],
+    });
+  });
+
+  it("handles blank paths safely", () => {
+    assert.deepEqual(splitDirectoryPathSegments("   "), {
+      separator: "/",
+      segments: [],
+    });
   });
 });
 

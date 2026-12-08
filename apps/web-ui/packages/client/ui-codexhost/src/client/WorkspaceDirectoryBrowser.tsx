@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +18,6 @@ import clsx from "clsx";
 import {
   Button,
   IconChevronRightOutlineRegular,
-  IconChevronUpOutlineRegular,
   IconCloseOutlineRegular,
   IconEditOutlineRegular,
   IconFolderCloseRegular,
@@ -26,10 +26,9 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { HomeIcon } from "./RemoteHostIcon.tsx";
-import { buildBreadcrumbs } from "./remote-workspace-paths.ts";
 import {
   extractErrorMessage,
+  splitDirectoryPathSegments,
   type UnifiedDirectoryEntry,
   type UnifiedDirectoryListing,
 } from "./create-workspace-model.ts";
@@ -40,8 +39,6 @@ export interface WorkspaceDirectoryBrowserProps {
   readonly hostKey: string;
   /** Initial directory path to open (e.g. previously selected folder when clicking Change). */
   readonly initialPath?: string;
-  /** Fallback home directory hint before the first listing resolves. */
-  readonly fallbackHomeDir?: string;
   /** Whether parent submission is in flight. */
   readonly disabled: boolean;
   /** List directories at `path` (undefined = host home directory). */
@@ -58,7 +55,6 @@ export interface WorkspaceDirectoryBrowserProps {
 export function WorkspaceDirectoryBrowser({
   hostKey,
   initialPath,
-  fallbackHomeDir,
   disabled,
   listDirs,
   createDir,
@@ -81,6 +77,7 @@ export function WorkspaceDirectoryBrowser({
 
   const listSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const breadcrumbsRef = useRef<HTMLDivElement>(null);
   const pathComposingRef = useRef(false);
   const folderComposingRef = useRef(false);
   const pathInputId = useId();
@@ -128,9 +125,14 @@ export function WorkspaceDirectoryBrowser({
   }, [hostKey, initialPath, loadDirectory]);
 
   const currentPath = listing?.path ?? "";
-  const parentPath = listing?.parentPath ?? null;
-  const homeDir = listing?.homeDir ?? fallbackHomeDir;
-  const breadcrumbs = useMemo(() => buildBreadcrumbs(currentPath, homeDir), [currentPath, homeDir]);
+  const pathSegments = useMemo(() => splitDirectoryPathSegments(currentPath), [currentPath]);
+
+  useLayoutEffect(() => {
+    const el = breadcrumbsRef.current;
+    if (el !== null && !editingPath) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [currentPath, editingPath]);
 
   const hasHiddenEntries = useMemo(
     () => (listing?.entries ?? []).some((entry) => entry.hidden === true),
@@ -260,39 +262,17 @@ export function WorkspaceDirectoryBrowser({
           </form>
         ) : (
           <>
-            <Tooltip label={homeDir ?? t("remoteWorkspace.home")} side="top" delayMs={400}>
-              <button
-                type="button"
-                className={clsx(
-                  css.homeBtn,
-                  breadcrumbs.inHome && breadcrumbs.segments.length === 0 && css.crumbCurrent,
-                )}
-                aria-label={t("remoteWorkspace.home")}
-                disabled={busy || dirsLoading}
-                onClick={() => {
-                  void loadDirectory(homeDir);
-                }}
-              >
-                <HomeIcon />
-              </button>
-            </Tooltip>
-            <Tooltip label={t("remoteWorkspace.parentFolder")} side="top" delayMs={400}>
-              <button
-                type="button"
-                className={css.pathIconBtn}
-                aria-label={t("remoteWorkspace.parentFolder")}
-                disabled={busy || dirsLoading || parentPath === null}
-                onClick={() => {
-                  if (parentPath !== null) void loadDirectory(parentPath);
-                }}
-              >
-                <IconChevronUpOutlineRegular size={14} />
-              </button>
-            </Tooltip>
-
             <div
+              ref={breadcrumbsRef}
               className={css.breadcrumbs}
               title={currentPath}
+              data-directory-breadcrumbs=""
+              onClick={(event) => {
+                if (event.target === event.currentTarget && !busy && !dirsLoading) {
+                  setPathDraft(currentPath);
+                  setEditingPath(true);
+                }
+              }}
               onDoubleClick={() => {
                 if (!busy && !dirsLoading) {
                   setPathDraft(currentPath);
@@ -300,33 +280,24 @@ export function WorkspaceDirectoryBrowser({
                 }
               }}
             >
-              {!breadcrumbs.inHome && breadcrumbs.rootSegment !== null && (
-                <button
-                  type="button"
-                  className={clsx(
-                    css.crumbBtn,
-                    breadcrumbs.segments.length === 0 && css.crumbCurrent,
-                  )}
-                  disabled={busy || dirsLoading}
-                  onClick={() => {
-                    if (breadcrumbs.rootSegment !== null) {
-                      void loadDirectory(breadcrumbs.rootSegment.path);
-                    }
-                  }}
-                >
-                  {breadcrumbs.rootSegment.name}
-                </button>
-              )}
-              {breadcrumbs.segments.map((segment, index) => {
-                const isLast = index === breadcrumbs.segments.length - 1;
+              {pathSegments.segments.map((segment, index) => {
+                const isLast = index === pathSegments.segments.length - 1;
+                const prevIsSlashRoot = index === 1 && pathSegments.segments[0]?.name === "/";
+                const showSep = index > 0 && !prevIsSlashRoot;
                 return (
                   <span key={segment.path} className={css.crumbItem}>
-                    <span className={css.crumbSep} aria-hidden="true">
-                      /
-                    </span>
+                    {showSep && (
+                      <span className={css.crumbSep} aria-hidden="true">
+                        {pathSegments.separator}
+                      </span>
+                    )}
                     <button
                       type="button"
-                      className={clsx(css.crumbBtn, isLast && css.crumbCurrent)}
+                      className={clsx(
+                        css.crumbBtn,
+                        segment.name === "/" && css.crumbRootBtn,
+                        isLast && css.crumbCurrent,
+                      )}
                       disabled={busy || dirsLoading}
                       onClick={() => {
                         if (!isLast) void loadDirectory(segment.path);
@@ -531,9 +502,9 @@ export function WorkspaceDirectoryBrowser({
               {t("createWorkspace.showHidden")}
             </button>
           )}
-          {candidatePath !== "" && (
-            <span className={css.candidatePath} title={candidatePath}>
-              {candidatePath}
+          {selectedEntry !== null && (
+            <span className={css.candidatePath} title={selectedEntry.path}>
+              {selectedEntry.path}
             </span>
           )}
         </div>

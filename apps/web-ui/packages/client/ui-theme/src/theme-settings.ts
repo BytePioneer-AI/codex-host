@@ -53,9 +53,10 @@ export const FONT_NAME_MAX_LENGTH = 100;
 /**
  * Pattern accepted for one normalized local font family name (or empty string
  * to restore the built-in stack). Rejects control characters, quotes,
- * backslashes, commas (multi-family lists), and CSS delimiters (`;`, `{`, `}`).
+ * backslashes, angle brackets, commas (multi-family lists), and CSS delimiters
+ * (`;`, `{`, `}`).
  */
-export const FONT_NAME_PATTERN = /^[^\u0000-\u001f\u007f;{},\\"']*$/u;
+export const FONT_NAME_PATTERN = /^[^\u0000-\u001f\u007f;{},\\"'><]*$/u;
 
 /** Built-in interface font fallback stack (mirrors styles/base.css). */
 export const DEFAULT_UI_FONT_STACK =

@@ -31,6 +31,10 @@ function bootThemeStyle(preference: ThemePreference): string {
   return `${light}@media(prefers-color-scheme:dark){${dark}}`;
 }
 
+function safeScriptJson(value: unknown): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
 /** Build the body script that installs the palette selector, content size, and custom fonts. */
 function bootThemeBodyScript(
   preference: ThemePreference,
@@ -45,25 +49,25 @@ function bootThemeBodyScript(
   const fontLines: string[] = [];
   if (uiStack !== undefined) {
     fontLines.push(
-      `  document.documentElement.dataset.dshUiFont = ${JSON.stringify(normalizedUiFont)}`,
-      `  document.documentElement.style.setProperty(${JSON.stringify(UI_FONT_VARIABLE)}, ${JSON.stringify(uiStack)})`,
+      `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_VARIABLE)}, ${safeScriptJson(uiStack)})`,
     );
   }
   if (codeStack !== undefined) {
     fontLines.push(
-      `  document.documentElement.dataset.dshCodeFont = ${JSON.stringify(normalizedCodeFont)}`,
-      `  document.documentElement.style.setProperty(${JSON.stringify(CODE_FONT_VARIABLE)}, ${JSON.stringify(codeStack)})`,
+      `  document.documentElement.dataset.dshCodeFont = ${safeScriptJson(normalizedCodeFont)}`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(CODE_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
     );
   }
   return `(() => {
-  const preference = ${JSON.stringify(preference)}
+  const preference = ${safeScriptJson(preference)}
   const systemDark = preference === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
   const dark = preference === 'dark' || systemDark
   document.documentElement.dataset.dsThemeSource = preference
   document.body.toggleAttribute('data-ds-dark-theme', dark)
-  document.body.style.setProperty('--dsh-content-font-size', ${JSON.stringify(`${fontSize}px`)})
+  document.body.style.setProperty('--dsh-content-font-size', ${safeScriptJson(`${fontSize}px`)})
 ${fontLines.join("\n")}
 })()`;
 }

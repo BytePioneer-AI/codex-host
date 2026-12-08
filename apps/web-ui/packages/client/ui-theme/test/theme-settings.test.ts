@@ -44,6 +44,7 @@ describe("ui-theme font settings", () => {
     'Maple "Mono"',
     "Maple\nMono",
     "Maple\u0000Mono",
+    "</script><img src=x onerror=alert(1)>",
   ])("rejects unsafe or overlong font input and falls back to default: %j", (invalid) => {
     expect(parseFontNameInput(invalid)).toEqual({ ok: false });
     expect(normalizeFontName(invalid)).toBe("");
@@ -98,8 +99,11 @@ describe("ui-theme font settings", () => {
     expect(customScript).toContain("--ds-font-family-code");
     expect(customScript).toContain('\\"JetBrains Mono\\"');
 
-    const unsafeScript = bootThemeInjections("light", 14, "Bad;Font", "Bad{Font}")[1]?.text ?? "";
+    const unsafeScript =
+      bootThemeInjections("light", 14, "</script><img src=x onerror=alert(1)>", "Bad{Font}")[1]
+        ?.text ?? "";
     expect(unsafeScript).not.toContain("--dsw-font-family");
     expect(unsafeScript).not.toContain("--ds-font-family-code");
+    expect(unsafeScript.toLowerCase()).not.toContain("</script");
   });
 });

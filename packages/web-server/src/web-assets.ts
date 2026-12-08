@@ -156,7 +156,7 @@ const THEME_SCRIPT = `(() => {
       s = s.slice(1, -1).trim()
     }
     s = s.replace(/[ \\t]+/g, ' ')
-    if (!s || s.length > 100 || /[\\u0000-\\u001f\\u007f;{},\\\\"']/.test(s)) return ''
+    if (!s || s.length > 100 || /[\\u0000-\\u001f\\u007f;{},\\\\"'><]/.test(s)) return ''
     return s
   }
   try {

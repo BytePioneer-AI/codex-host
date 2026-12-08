@@ -215,12 +215,12 @@ export async function serveChClientGateway(
         return;
       }
       const requestParams = input.params as Record<string, unknown>;
+      const requestTimeout = groupWaitRequestTimeoutMs(input.method, requestParams);
       await reply(200, {
-        result: await channel.request(
-          input.method,
-          requestParams,
-          groupWaitRequestTimeoutMs(input.method, requestParams),
-        ),
+        result:
+          requestTimeout !== undefined
+            ? await channel.request(input.method, requestParams, requestTimeout)
+            : await channel.request(input.method, requestParams),
       });
     } else await reply(404, { error: { code: -32601, message: "Not found" } });
   } catch (error) {

@@ -322,7 +322,28 @@ describe("deriveLiveActivityFromEvents", () => {
   });
 
   it("hides [[NO_REPLY]] sentinel and partial prefix in live preview, falling back to thinking", () => {
-    for (const hiddenText of ["[[NO_", "  \n[[NO_", "`[[NO_", "  [[NO_REPLY]]\n"]) {
+    for (const hiddenText of [
+      "[",
+      "[[",
+      "[[NO",
+      "[[NO_",
+      "  \n[[NO_",
+      "`",
+      "`[",
+      "`[[NO_",
+      "**[[NO",
+      "**[[NO_REPLY]]*",
+      "```\n",
+      "```text\n  [[NO",
+      "  [[NO_REPLY]]\n",
+      "[[NO_REPLY]]\n\n",
+      "[[NO_REPLY]]\n\n[",
+      "[[NO_REPLY]]\n\n[[NO",
+      "[[NO_REPLY]]\n\n`[[NO",
+      "[[NO_REPLY]]\n\n[[NO_REPLY]]",
+      "\n\n[[NO_REPLY]]\n\n[[NO_REPLY]]\n\n[[NO_REPLY]]\n\n[[NO_REPLY]]",
+      "```\n[[NO_REPLY]]\n\n[[NO_REPLY]]\n```",
+    ]) {
       const partial = deriveLiveActivityFromEvents(
         [
           durable("turn/start", { turn: 1 }, 42_000),
@@ -360,6 +381,10 @@ describe("deriveLiveActivityFromEvents", () => {
       "[report](file:///tmp/a.md)",
       "[[no_reply]]",
       "[[NO_REPLY]] extra",
+      "[[NO_REPLY]]\n\nHello",
+      "[[NO_REPLY]]\n\n好的",
+      "收到",
+      "```\n```",
     ]) {
       const visible = deriveLiveActivityFromEvents(
         [
@@ -1652,8 +1677,8 @@ describe("GroupLiveObserver", () => {
       observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
       expect(observer.getSnapshot().entries).toHaveLength(0);
 
-      // Single-char sentinel fragment cached before throttle cooldown must be cleared when
-      // the rest of [[NO_REPLY]] + turn/end arrive during cooldown.
+      // Single-char sentinel fragment stays hidden immediately without flashing streaming,
+      // and the rest of [[NO_REPLY]] + turn/end during cooldown leaves no grace bubble.
       observer.sync({
         active: true,
         roomId: "room-1",
@@ -1663,7 +1688,7 @@ describe("GroupLiveObserver", () => {
       const source3 = fake.sources.get("t-alice")!;
       source3.append(durable("turn/start", { turn: 3 }, 87_000));
       source3.append(liveChunk({ type: "text-delta", index: 0, text: "`[" }));
-      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
       source3.append(liveChunk({ type: "text-delta", index: 0, text: "[NO_REPLY]]`" }));
       source3.append(durable("turn/end", { turn: 3, reason: "completed" }, 87_010));
       expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(false);
@@ -1671,7 +1696,7 @@ describe("GroupLiveObserver", () => {
       observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
       expect(observer.getSnapshot().entries).toHaveLength(0);
 
-      // Same fragment cached before cooldown, followed by remaining [[NO_REPLY]] and immediate
+      // Single `[` stays hidden immediately, followed by remaining [[NO_REPLY]] and immediate
       // slot retirement before turn/end.
       observer.sync({
         active: true,
@@ -1682,10 +1707,61 @@ describe("GroupLiveObserver", () => {
       const source4 = fake.sources.get("t-alice")!;
       source4.append(durable("turn/start", { turn: 4 }, 88_000));
       source4.append(liveChunk({ type: "text-delta", index: 0, text: "[" }));
-      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
       source4.append(liveChunk({ type: "text-delta", index: 0, text: "[NO_REPLY]]" }));
       observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
       expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // Multi-paragraph [[NO_REPLY]] stream (2x and 4x) with intermediate newline / prefix chunks
+      // remains hidden throughout and never leaves a grace period bubble on turn/end or retire.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source5 = fake.sources.get("t-alice")!;
+      source5.append(durable("turn/start", { turn: 5 }, 89_000));
+      for (const delta of [
+        "[[NO_REPLY]]",
+        "\n\n",
+        "[",
+        "[NO",
+        "_REPLY]]",
+        "\n\n`[[NO",
+        "_REPLY]]`",
+        "\n\n[[NO_REPLY]]",
+      ]) {
+        source5.append(liveChunk({ type: "text-delta", index: 0, text: delta }));
+        expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
+        expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBeUndefined();
+      }
+      source5.append(durable("turn/end", { turn: 5, reason: "completed" }, 89_020));
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(false);
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBeUndefined();
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(0);
+
+      // Multi-paragraph [[NO_REPLY]] immediately switches to streaming if substantive prose arrives.
+      observer.sync({
+        active: true,
+        roomId: "room-1",
+        targets: [{ member: alice, status: "running" }],
+        messages: [],
+      });
+      const source6 = fake.sources.get("t-alice")!;
+      source6.append(durable("turn/start", { turn: 6 }, 90_000));
+      source6.append(liveChunk({ type: "text-delta", index: 0, text: "[[NO_REPLY]]\n\n" }));
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("thinking");
+      source6.append(liveChunk({ type: "text-delta", index: 0, text: "Hello" }));
+      vi.advanceTimersByTime(60);
+      expect(observer.getSnapshot().entries[0]?.activity.phase).toBe("streaming");
+      expect(observer.getSnapshot().entries[0]?.activity.streamingText).toBe(
+        "[[NO_REPLY]]\n\nHello",
+      );
+      observer.sync({ active: true, roomId: "room-1", targets: [], messages: [] });
+      expect(observer.getSnapshot().entries).toHaveLength(1);
+      expect(observer.getSnapshot().entries[0]?.inGracePeriod).toBe(true);
 
       observer.dispose();
     } finally {

@@ -640,7 +640,53 @@ describe("Group Chat contracts", () => {
     expect(contracts.isGroupNoReply(`"${contracts.GROUP_NO_REPLY_MARKER}"`)).toBe(true);
     expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}.`)).toBe(true);
     expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}。`)).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `${contracts.GROUP_NO_REPLY_MARKER}\n${contracts.GROUP_NO_REPLY_MARKER}`,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `${contracts.GROUP_NO_REPLY_MARKER}\n\n${contracts.GROUP_NO_REPLY_MARKER}`,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `\n\n${contracts.GROUP_NO_REPLY_MARKER}\n\n${contracts.GROUP_NO_REPLY_MARKER}\n\n${contracts.GROUP_NO_REPLY_MARKER}\n\n${contracts.GROUP_NO_REPLY_MARKER}`,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\``,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\`\n\n\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\``,
+      ),
+    ).toBe(true);
+    expect(
+      contracts.isGroupNoReply(
+        `\`${contracts.GROUP_NO_REPLY_MARKER}\`\n\n**${contracts.GROUP_NO_REPLY_MARKER}**\n${contracts.GROUP_NO_REPLY_MARKER}.`,
+      ),
+    ).toBe(true);
+    expect(contracts.isGroupNoReply(`\`${contracts.GROUP_NO_REPLY_MARKER}\`.`)).toBe(true);
     expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER} extra`)).toBe(false);
+    expect(contracts.isGroupNoReply(`已完成处理 ${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(false);
+    expect(contracts.isGroupNoReply(`已完成处理\n\n${contracts.GROUP_NO_REPLY_MARKER}`)).toBe(
+      false,
+    );
+    expect(contracts.isGroupNoReply(`${contracts.GROUP_NO_REPLY_MARKER}\n补充说明`)).toBe(false);
+    expect(
+      contracts.isGroupNoReply(`\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n\`\`\`\n补充说明`),
+    ).toBe(false);
+    expect(
+      contracts.isGroupNoReply(`\`\`\`\n${contracts.GROUP_NO_REPLY_MARKER}\n补充说明\n\`\`\``),
+    ).toBe(false);
+    expect(contracts.isGroupNoReply("")).toBe(false);
+    expect(contracts.isGroupNoReply("   \n\n  ")).toBe(false);
+    expect(contracts.isGroupNoReply("```\n```")).toBe(false);
+    expect(contracts.isGroupNoReply("```\n\n```")).toBe(false);
     expect(contracts.isGroupNoReply("Done")).toBe(false);
 
     expect(contracts.hasGroupNoReplyDirective(contracts.GROUP_NO_REPLY_MARKER)).toBe(true);

@@ -15,6 +15,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { GroupPendingInteractionKind } from "./derive.ts";
 import {
+  isHiddenNoReplyPreview,
   isSameLiveActivity,
   LiveActivityTracker,
   type GroupMemberLiveActivity,
@@ -919,6 +920,8 @@ export class GroupLiveObserver {
     if (
       slot.hasSeenOpenTurn &&
       slot.lastOpenActivity?.phase === "streaming" &&
+      slot.lastOpenActivity.streamingText !== undefined &&
+      !isHiddenNoReplyPreview(slot.lastOpenActivity.streamingText) &&
       !slot.suppressGrace
     ) {
       if (!slot.inGracePeriod) {
@@ -984,11 +987,14 @@ export class GroupLiveObserver {
   }
 
   private shouldKeepGrace(slot: TrackedMemberSlot): boolean {
+    const text = slot.lastOpenActivity?.streamingText;
     return (
       !slot.suppressGrace &&
       slot.hasSeenOpenTurn &&
       slot.lastOpenActivity?.phase === "streaming" &&
-      Boolean(slot.lastOpenActivity.streamingText?.trim())
+      text !== undefined &&
+      text.trim().length > 0 &&
+      !isHiddenNoReplyPreview(text)
     );
   }
 

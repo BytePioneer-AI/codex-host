@@ -271,11 +271,118 @@ export function extractReasoningHeadline(reasoningText: string): string | undefi
   return undefined;
 }
 
-function isHiddenNoReplyPreview(text: string): boolean {
+const NO_REPLY_FENCE_OPEN_PATTERN = /^(`{3,}|~{3,})([A-Za-z0-9_+-]*)$/u;
+const NO_REPLY_LEADING_WRAPPERS_PATTERN = /^[`*_"'\s]+/u;
+const NO_REPLY_TRAILING_PUNCT_AND_WRAPPERS_PATTERN = /^[.。!！`*_"'\s]*$/u;
+const NO_REPLY_TRAILING_PUNCT_ONLY_PATTERN = /^[.。!！\s]*$/u;
+
+function isAllSameChar(value: string, ch: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value[i] !== ch) return false;
+  }
+  return true;
+}
+
+function isNoReplyLineOrPrefix(line: string): boolean {
+  if (isGroupNoReply(line)) return true;
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+
+  const leadingMatch = NO_REPLY_LEADING_WRAPPERS_PATTERN.exec(trimmed);
+  const openingWrappers = leadingMatch?.[0] ?? "";
+  const rest = trimmed.slice(openingWrappers.length);
+  if (rest.length === 0) {
+    return true;
+  }
+
+  if (GROUP_NO_REPLY_MARKER.startsWith(rest)) {
+    return true;
+  }
+
+  if (rest.startsWith(GROUP_NO_REPLY_MARKER)) {
+    const after = rest.slice(GROUP_NO_REPLY_MARKER.length);
+    if (openingWrappers.length > 0) {
+      if (NO_REPLY_TRAILING_PUNCT_AND_WRAPPERS_PATTERN.test(after)) return true;
+    } else if (NO_REPLY_TRAILING_PUNCT_ONLY_PATTERN.test(after)) {
+      return true;
+    }
+    const separatorPattern = openingWrappers.length > 0 ? /^[.。!！`*_"'\s]*/u : /^[.。!！\s]*/u;
+    const nextMatch = separatorPattern.exec(after);
+    const nextStart = nextMatch?.[0].length ?? 0;
+    const remainder = after.slice(nextStart);
+    if (remainder.length > 0) {
+      const hasSeparator = nextStart > 0 || remainder.startsWith("[");
+      if (hasSeparator && isNoReplyLineOrPrefix(remainder)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * True when live streaming text consists solely of one or more `[[NO_REPLY]]` segments
+ * (including trailing blank lines or an in-progress streaming prefix on the final line).
+ */
+export function isHiddenNoReplyPreview(text: string): boolean {
   if (isGroupNoReply(text)) return true;
-  const trimmed = text.trim();
-  const unwrapped = trimmed.startsWith("`") ? trimmed.slice(1) : trimmed;
-  return unwrapped.length >= 2 && GROUP_NO_REPLY_MARKER.startsWith(unwrapped);
+  if (!text.trim()) return false;
+
+  const lines = text.split(/\r?\n/u);
+  let lastNonBlankIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i]!.trim().length > 0) {
+      lastNonBlankIdx = i;
+      break;
+    }
+  }
+  if (lastNonBlankIdx < 0) return false;
+
+  let openFence: { char: string; length: number; hasContent: boolean } | null = null;
+  for (let i = 0; i <= lastNonBlankIdx; i += 1) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    const isLastNonBlank = i === lastNonBlankIdx;
+
+    if (openFence !== null) {
+      if (line.length >= openFence.length && isAllSameChar(line, openFence.char)) {
+        if (!openFence.hasContent) return false;
+        if (isLastNonBlank) return true;
+        openFence = null;
+        continue;
+      }
+      if (isLastNonBlank) {
+        if (
+          openFence.hasContent &&
+          line.length < openFence.length &&
+          isAllSameChar(line, openFence.char)
+        ) {
+          return true;
+        }
+        return isNoReplyLineOrPrefix(line);
+      }
+      if (!isGroupNoReply(line)) return false;
+      openFence.hasContent = true;
+      continue;
+    }
+
+    const fenceMatch = NO_REPLY_FENCE_OPEN_PATTERN.exec(line);
+    if (fenceMatch) {
+      const fenceRun = fenceMatch[1]!;
+      openFence = { char: fenceRun[0]!, length: fenceRun.length, hasContent: false };
+      if (isLastNonBlank) return true;
+      continue;
+    }
+
+    if (isLastNonBlank) {
+      return isNoReplyLineOrPrefix(line);
+    }
+    if (!isGroupNoReply(line)) return false;
+  }
+
+  return false;
 }
 
 function compactParts(parts: string[]): string {

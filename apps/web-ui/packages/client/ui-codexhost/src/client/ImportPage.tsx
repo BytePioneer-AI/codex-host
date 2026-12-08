@@ -145,6 +145,7 @@ export function ImportPage({
   const [retryingOpen, setRetryingOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [imported, setImported] = useState<Record<string, string>>({});
+  const [isComposing, setIsComposing] = useState(false);
 
   const pending = useRef(false);
   const composing = useRef(false);
@@ -181,18 +182,20 @@ export function ImportPage({
 
   // Debounce live search edits (while respecting CJK IME composition).
   useEffect(() => {
-    if (query === submittedQuery) return;
-    if (composing.current) return;
-    const delayMs = query === "" ? 0 : 200;
+    if (isComposing || composing.current) return;
+    const trimmed = query.trim();
+    if (trimmed === submittedQuery) return;
+    const delayMs = trimmed === "" ? 0 : 200;
     const timer = setTimeout(() => {
       setItems(null);
       setOffset(0);
+      setStatusError(null);
       setActionError(null);
       setOpenRecovery(null);
-      setSubmittedQuery(query.trim());
+      setSubmittedQuery(trimmed);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [query, submittedQuery]);
+  }, [query, submittedQuery, isComposing]);
 
   // Load Harness sources for the selected Host.
   useEffect(() => {
@@ -230,7 +233,7 @@ export function ImportPage({
 
   // Load paginated session candidates for the active Harness.
   useEffect(() => {
-    if (active === null || sources === null || statusError !== null) return;
+    if (active === null || sources === null) return;
     const controller = new AbortController();
     let live = true;
     setItems(null);
@@ -379,6 +382,7 @@ export function ImportPage({
   const resetList = (): void => {
     setItems(null);
     setOffset(0);
+    setStatusError(null);
     setActionError(null);
     setImportNotice(null);
     setOpenRecovery(null);
@@ -387,7 +391,9 @@ export function ImportPage({
   const refresh = (): void => {
     if (isLocked) return;
     forceRefresh.current = true;
+    setSources(null);
     setItems(null);
+    setStatusError(null);
     setActionError(null);
     setImportNotice(null);
     setOpenRecovery(null);
@@ -513,11 +519,12 @@ export function ImportPage({
               disabled={isLocked}
               onCompositionStart={() => {
                 composing.current = true;
+                setIsComposing(true);
               }}
               onCompositionEnd={(event) => {
                 composing.current = false;
-                const nextValue = event.currentTarget.value;
-                setQuery(nextValue);
+                setIsComposing(false);
+                setQuery(event.currentTarget.value);
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !composing.current && !event.nativeEvent.isComposing) {

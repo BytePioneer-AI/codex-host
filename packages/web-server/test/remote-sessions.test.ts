@@ -1023,6 +1023,8 @@ it("projects remote Harness controls and derives its catalog from remote inspect
     {
       id: "claude-code",
       name: "Claude Code",
+      defaultModelId: "claude-model-v1.ZmFibGU",
+      defaultModelLabel: "Claude model one",
       models: [
         {
           id: "claude-model-v1.ZmFibGU",

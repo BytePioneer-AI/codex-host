@@ -43,6 +43,7 @@ export {
   THEME_PREFERENCES,
   THEME_SETTINGS_NAMESPACE,
   UI_FONT_FIELD,
+  UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type ThemePreference,
   type ThemeSettings,

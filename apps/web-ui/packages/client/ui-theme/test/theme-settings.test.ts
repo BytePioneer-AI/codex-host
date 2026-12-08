@@ -90,11 +90,13 @@ describe("ui-theme font settings", () => {
   it("injects custom font CSS variables only when configured", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
     expect(defaultScript).not.toContain("--dsw-font-family");
+    expect(defaultScript).not.toContain("--dsh-ui-font-family");
     expect(defaultScript).not.toContain("--ds-font-family-code");
 
     const customScript =
       bootThemeInjections("dark", 15, "Maple Mono", "JetBrains Mono")[1]?.text ?? "";
     expect(customScript).toContain("--dsw-font-family");
+    expect(customScript).toContain("--dsh-ui-font-family");
     expect(customScript).toContain('\\"Maple Mono\\"');
     expect(customScript).toContain("--ds-font-family-code");
     expect(customScript).toContain('\\"JetBrains Mono\\"');
@@ -103,6 +105,7 @@ describe("ui-theme font settings", () => {
       bootThemeInjections("light", 14, "</script><img src=x onerror=alert(1)>", "Bad{Font}")[1]
         ?.text ?? "";
     expect(unsafeScript).not.toContain("--dsw-font-family");
+    expect(unsafeScript).not.toContain("--dsh-ui-font-family");
     expect(unsafeScript).not.toContain("--ds-font-family-code");
     expect(unsafeScript.toLowerCase()).not.toContain("</script");
   });

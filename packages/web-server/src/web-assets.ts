@@ -173,8 +173,10 @@ const THEME_SCRIPT = `(() => {
   const root = document.documentElement
   root.dataset.dsThemeSource = preference
   if (uiFont) {
+    const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
     root.dataset.dshUiFont = uiFont
-    root.style.setProperty('--dsw-font-family', JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif')
+    root.style.setProperty('--dsw-font-family', uiStack)
+    root.style.setProperty('--dsh-ui-font-family', uiStack)
   }
   if (codeFont) {
     root.dataset.dshCodeFont = codeFont

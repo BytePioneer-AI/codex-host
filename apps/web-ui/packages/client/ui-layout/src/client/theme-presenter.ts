@@ -31,6 +31,9 @@ export const CONTENT_FONT_SIZE_VARIABLE = "--dsh-content-font-size";
 /** Root variable carrying the interface font stack override. */
 export const UI_FONT_FAMILY_VARIABLE = "--dsw-font-family";
 
+/** Root variable present only while a custom interface font is active. */
+export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
+
 /** Root variable carrying the code font stack override. */
 export const CODE_FONT_FAMILY_VARIABLE = "--ds-font-family-code";
 
@@ -64,9 +67,11 @@ export class ThemePresenter {
     root.setAttribute(THEME_SOURCE_ATTRIBUTE, snapshot.preference === "system" ? "system" : scheme);
     if (snapshot.uiFontFamily !== undefined) {
       root.style.setProperty(UI_FONT_FAMILY_VARIABLE, snapshot.uiFontFamily);
+      root.style.setProperty(UI_FONT_OVERRIDE_VARIABLE, snapshot.uiFontFamily);
       root.dataset.dshUiFont = snapshot.uiFont;
     } else {
       root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
+      root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);
       delete root.dataset.dshUiFont;
     }
     if (snapshot.codeFontFamily !== undefined) {
@@ -107,6 +112,7 @@ export class ThemePresenter {
     root.style.removeProperty("color-scheme");
     root.removeAttribute(THEME_SOURCE_ATTRIBUTE);
     root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
+    root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);
     root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
     delete root.dataset.dshUiFont;
     delete root.dataset.dshCodeFont;

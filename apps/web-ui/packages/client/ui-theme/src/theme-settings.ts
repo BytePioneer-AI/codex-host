@@ -23,6 +23,13 @@ export const CODE_FONT_FIELD = "codeFont";
 /** CSS custom property carrying the interface font stack. */
 export const UI_FONT_VARIABLE = "--dsw-font-family";
 
+/**
+ * CSS custom property set only while a custom interface font is active, so
+ * components whose default stack prepends another family (e.g. `Inter`) let
+ * the user's choice take precedence and restore their original stack on clear.
+ */
+export const UI_FONT_OVERRIDE_VARIABLE = "--dsh-ui-font-family";
+
 /** CSS custom property carrying the code font stack. */
 export const CODE_FONT_VARIABLE = "--ds-font-family-code";
 

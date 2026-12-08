@@ -15,6 +15,7 @@ import {
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   normalizeFontName,
+  UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type ThemePreference,
 } from "./theme-settings.ts";
@@ -51,6 +52,7 @@ function bootThemeBodyScript(
     fontLines.push(
       `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
       `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_VARIABLE)}, ${safeScriptJson(uiStack)})`,
+      `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_OVERRIDE_VARIABLE)}, ${safeScriptJson(uiStack)})`,
     );
   }
   if (codeStack !== undefined) {

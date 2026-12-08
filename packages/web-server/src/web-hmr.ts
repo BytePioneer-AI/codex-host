@@ -1,9 +1,22 @@
 /** Development-only reload bridge for the statically linked Vite shell. Plugin HMR is owned by DSH. */
 import { statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { resolve } from "node:path";
 import type { WebAssets } from "./web-assets.ts";
 
 export const SHELL_EVENTS_PATH = "/plugins/shell-events";
+export const DEV_WEB_UI_ENV = "CODEXHOST_DEV_WEB_UI";
+
+/** Resolve the development Web UI directory. CLI `--dev-web-ui` wins over `CODEXHOST_DEV_WEB_UI`; release builds ignore both. */
+export function resolveDevWebUi(
+  cliValue: string | undefined,
+  envValue: string | undefined,
+  releaseWeb = false,
+): string | undefined {
+  if (releaseWeb) return undefined;
+  const raw = cliValue !== undefined ? cliValue.trim() : envValue?.trim();
+  return raw ? resolve(raw) : undefined;
+}
 
 function statKey(path: string): string | undefined {
   try {

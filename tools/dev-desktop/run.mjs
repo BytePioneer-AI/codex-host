@@ -140,7 +140,7 @@ echo 'codexhost dev: stopped the running Codex Desktop'
 
 export function usage() {
   return `usage: npm start [version] [-- --no-build]
-       npm start app [-- --no-build | --shell-only] [--no-onboarding]
+       npm start app [-- --no-build | --shell-only] [--no-onboarding] [--no-watch]
        npm start web [-- --port 3181] [--no-watch]
 
 Stop any running Codex Desktop, then build and run the current codexhost worktree.
@@ -159,8 +159,8 @@ options:
   --no-onboarding     app only: skip the launch-mode page and open CodexHost Desktop directly
   --restart-host      force restart of a running Host (mutually exclusive with --keep-host)
   --keep-host         keep the running Host without asking
-  --watch             web only: enable Web UI hot reload (default)
-  --no-watch          web only: disable Web UI rebuild watching and hot reload
+  --watch             app/web: enable Web UI hot reload (default)
+  --no-watch          app/web: disable Web UI rebuild watching and hot reload
   --version <semver>  alternative version syntax (npm start -- --version 0.12.0)
   --help              show this help`;
 }

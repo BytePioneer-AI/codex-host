@@ -82,6 +82,7 @@ fn resolve_options(
         runtime: web.unwrap_or(installed.web_runtime),
         data: data_directory().ok_or("User data directory is unavailable")?,
         ready: None,
+        dev_web_ui: web_service::dev_web_ui_from_env(),
     })
 }
 
@@ -96,9 +97,9 @@ fn replace_outdated(
     let host_mismatched = host.as_ref().is_some_and(|(runtime, version)| {
         runtime != &options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
     });
-    let web_mismatched = web
-        .as_ref()
-        .is_some_and(|owner| !owner.matches_installation(&options.runtime));
+    let web_mismatched = web.as_ref().is_some_and(|owner| {
+        !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref())
+    });
     if changed || host_mismatched || web_mismatched {
         web_service::stop(options, expected_runtime)?;
     }
@@ -985,7 +986,8 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
         web_service::ensure(options, None)?;
         let owner = web_service::owner(&options.data)?
             .ok_or("Web exited before its address could be read")?;
-        let web_mismatched = !owner.matches_installation(&options.runtime);
+        let web_mismatched =
+            !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref());
         let host_mismatched = is_host_mismatched(options);
         (
             owner.access.login_url,
@@ -1103,6 +1105,7 @@ mod tests {
             host_runtime: root.clone(),
             data: root.clone(),
             ready: None,
+            dev_web_ui: None,
         };
         let captured = Mutex::new(None);
         let ensure = |_: &Options, settings: &[String], update_recovery: bool| {

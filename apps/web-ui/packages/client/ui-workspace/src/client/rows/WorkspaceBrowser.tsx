@@ -135,6 +135,7 @@ import {
   filterWorkspacesByHostScope,
   hasRemotePeerWorkspaces,
   hasRemoteWorkspaces,
+  hostScopeHasMoreSessions,
   hostScopeIncludesLocalSessions,
   hostScopeIncludesUngroupedLocal,
   isHostScopeFiltered,
@@ -3121,6 +3122,34 @@ function WorkspaceBrowserContent({
       visibleWorkspaceIdSet,
     ],
   );
+  const archivedSessionSet = useMemo(
+    () => new Set<string>(archivedSessionIds),
+    [archivedSessionIds],
+  );
+  const rawScopedWorkspaces = useMemo(
+    () =>
+      hostScopeFiltered
+        ? filterWorkspacesByHostScope(workspaces, effectiveHostScopeFilter)
+        : workspaces,
+    [hostScopeFiltered, workspaces, effectiveHostScopeFilter],
+  );
+  const paginationInScope = useMemo(
+    () =>
+      localPaginationInScope ||
+      hostScopeHasMoreSessions(effectiveHostScopeFilter, workspaces, rawScopedWorkspaces, list, {
+        archivedSessionIds: archivedSessionSet,
+        archivedFilter,
+      }),
+    [
+      localPaginationInScope,
+      effectiveHostScopeFilter,
+      workspaces,
+      rawScopedWorkspaces,
+      list,
+      archivedSessionSet,
+      archivedFilter,
+    ],
+  );
   const scopedList = useMemo(
     () =>
       scopedSessionIds === null
@@ -3128,9 +3157,9 @@ function WorkspaceBrowserContent({
         : {
             ...list,
             ids: list.ids.filter((id) => scopedSessionIds.has(id)),
-            ...(localPaginationInScope ? {} : { hasMore: false, loading: false }),
+            ...(paginationInScope ? {} : { hasMore: false, loading: false }),
           },
-    [list, localPaginationInScope, scopedSessionIds],
+    [list, paginationInScope, scopedSessionIds],
   );
   useEffect(() => {
     setScopedSessionIds?.(scopedSessionIds);

@@ -92,14 +92,23 @@ import {
   type RemoteWorkspaceHost,
 } from "./remote-workspaces.ts";
 import {
+  REMOTE_CHILDREN_MAX_PAGE_SIZE,
+  REMOTE_CHILDREN_PAGE_SIZE,
   REMOTE_LIST_PAGE_SIZE,
   REMOTE_WORKSPACE_PAGE_SIZE,
+  encodeRemoteChildrenCursor,
   encodeRemoteGlobalCursor,
   encodeRemoteWorkspaceCursor,
   parseRemoteListCursor,
   selectRemoteHeadPage,
   selectRemoteSlicePage,
 } from "./remote-session-list.ts";
+import {
+  collectThreadTreeDescendants,
+  computeThreadTreeDescendantCounts,
+  type ThreadTreeCountNode,
+} from "./thread-tree-counts.ts";
+import type { WebGroupsSidebarVisibility } from "./groups.ts";
 
 const PREFIX = "web-remote:";
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
@@ -295,6 +304,7 @@ export class RemoteSessions {
   private pinWrites = 0;
   private discoveryUnavailable = false;
   private closed = false;
+  private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private readonly timer: NodeJS.Timeout;
   private readonly idleViewTimer: NodeJS.Timeout;
   private readonly peerHandlers: {
@@ -608,6 +618,9 @@ export class RemoteSessions {
   }
   peerClient(hostId: string): PeerAttachmentEndpoint | undefined {
     return this.peerEndpoint(hostId);
+  }
+  setHiddenGroupVisibilityProvider(provider: () => WebGroupsSidebarVisibility): void {
+    this.hiddenGroupVisibilityProvider = provider;
   }
   private draftOnline(hostId: string): boolean {
     const host = this.hosts.get(hostId);
@@ -1265,6 +1278,12 @@ export class RemoteSessions {
     } else if (entry.hadPeerTreeParent) {
       entries.push(["threadTreeParent", null]);
     }
+    if ("threadTreeDescendantCount" in nextSummary.projections.values) {
+      entries.push([
+        "threadTreeDescendantCount",
+        nextSummary.projections.values.threadTreeDescendantCount,
+      ]);
+    }
     return entries;
   }
   private captureCatalogFingerprints(projections: Record<string, unknown>): Map<string, string> {
@@ -1278,6 +1297,7 @@ export class RemoteSessions {
       "attachmentInput",
       "imageLimits",
       "threadTreeParent",
+      "threadTreeDescendantCount",
     ]) {
       if (Object.hasOwn(projections, key)) {
         fingerprints.set(key, JSON.stringify(projections[key]) ?? "undefined");
@@ -1418,7 +1438,9 @@ export class RemoteSessions {
           const cachedNames = new Map<string, string>(
             cachedPlugins?.map((plugin) => [plugin.id, plugin.name]),
           );
-          let published = false;
+          const beforeCounts = this.computeDescendantCounts();
+          const beforeById = new Map<string, string | undefined>();
+          const updatedEntries: Array<[string, Entry]> = [];
           for (const row of partial.rows) {
             const id = remoteSessionId(host.hostId, row.id);
             const harnessId = partial.harnessIds.get(row.id);
@@ -1429,7 +1451,10 @@ export class RemoteSessions {
                 }
               : undefined;
             const previous = this.entries.get(id);
-            const beforeSummary = previous ? JSON.stringify(this.summary(id, previous)) : undefined;
+            beforeById.set(
+              id,
+              previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+            );
             if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
               this.clearPending(id);
               this.retireView(previous, source);
@@ -1464,8 +1489,13 @@ export class RemoteSessions {
               if (current.peerTreeParent !== null) current.hadPeerTreeParent = true;
             }
             this.entries.set(id, current);
-            const nextSummary = this.summary(id, current);
-            if (beforeSummary !== JSON.stringify(nextSummary)) {
+            updatedEntries.push([id, current]);
+          }
+          const descendantCounts = this.computeDescendantCounts();
+          let published = false;
+          for (const [id, current] of updatedEntries) {
+            const nextSummary = this.summary(id, current, descendantCounts);
+            if (beforeById.get(id) !== JSON.stringify(nextSummary)) {
               this.syncPeerCatalogProjections(id, current, nextSummary);
               this.events.emit("api-session/added", nextSummary);
               published = true;
@@ -1522,6 +1552,7 @@ export class RemoteSessions {
           ...(peerTreeParent !== undefined ? { peerTreeParent } : {}),
         });
       }
+      const beforeCounts = this.computeDescendantCounts();
       const restoredMissingEntries = new Set<string>();
       if (listed.unarchivedIds) {
         for (const threadId of listed.unarchivedIds) {
@@ -1576,9 +1607,14 @@ export class RemoteSessions {
           this.events.emit("api-session/removed", id);
         }
       }
+      const beforeSummaries = new Map<string, string | undefined>();
+      const updatedFound: Array<[string, Entry]> = [];
       for (const [id, entry] of found) {
         const previous = this.entries.get(id);
-        const beforeSummary = previous ? JSON.stringify(this.summary(id, previous)) : undefined;
+        beforeSummaries.set(
+          id,
+          previous ? JSON.stringify(this.summary(id, previous, beforeCounts)) : undefined,
+        );
         if (previous && host.epoch && previous.epoch && previous.epoch !== host.epoch) {
           this.clearPending(id);
           this.retireView(previous, source);
@@ -1607,12 +1643,7 @@ export class RemoteSessions {
         }
         this.entries.set(id, current);
         delete current.createdEpoch;
-        const nextSummary = this.summary(id, current);
-        const summaryChanged = beforeSummary !== JSON.stringify(nextSummary);
-        this.syncPeerCatalogProjections(id, current, nextSummary);
-        if (summaryChanged) {
-          this.events.emit("api-session/added", nextSummary);
-        }
+        updatedFound.push([id, current]);
         if (current.row.status.type === "active" && !current.archived) {
           if (
             !current.view?.log.hasFollowers &&
@@ -1632,12 +1663,21 @@ export class RemoteSessions {
           }
         }
       }
-      this.drainPeerInteractionBootstrap();
       if (pinRevision === this.pinRevision) {
         this.peerPinnedIds.set(host.hostId, [...listed.pinnedIds]);
       }
       this.syncArchives();
       this.syncPins();
+      const afterCounts = this.computeDescendantCounts();
+      for (const [id, current] of updatedFound) {
+        const nextSummary = this.summary(id, current, afterCounts);
+        const summaryChanged = beforeSummaries.get(id) !== JSON.stringify(nextSummary);
+        this.syncPeerCatalogProjections(id, current, nextSummary);
+        if (summaryChanged) {
+          this.events.emit("api-session/added", nextSummary);
+        }
+      }
+      this.drainPeerInteractionBootstrap();
       if (listed.treeStale) {
         this.syncedPeerSources.delete(host.hostId);
         this.schedulePeerCatalogRetry(host.hostId);
@@ -2033,6 +2073,42 @@ export class RemoteSessions {
     }
     return ancestors;
   }
+  private buildCountNodes(): ThreadTreeCountNode[] {
+    const pinned = new Set(this.workspaces?.pinnedSessionIds() ?? this.syncPins());
+    const nodes: ThreadTreeCountNode[] = [];
+    for (const [id, entry] of this.entries) {
+      if (!entry.peerOwnershipAvailable) continue;
+      let parentId: string | null = null;
+      if (entry.peerTreeParent) {
+        const parentEntry = this.entries.get(entry.peerTreeParent);
+        if (
+          parentEntry?.peerOwnershipAvailable &&
+          parentEntry.identity.hostId === entry.identity.hostId
+        ) {
+          parentId = entry.peerTreeParent;
+        }
+      }
+      nodes.push({
+        id,
+        parentId,
+        archived: entry.archived === true,
+        pinned: pinned.has(id),
+        subagent: Boolean(entry.row.parentThreadId),
+      });
+    }
+    return nodes;
+  }
+  private computeDescendantCounts(): Map<string, number> {
+    const visibility = this.hiddenGroupVisibilityProvider?.();
+    return computeThreadTreeDescendantCounts(this.buildCountNodes(), {
+      ...(visibility !== undefined
+        ? {
+            hiddenGroupMemberIds: visibility.hiddenIds,
+            visibleGroupMemberIds: visibility.visibleIds,
+          }
+        : {}),
+    });
+  }
   private orderedRemoteIds(
     includeArchived: boolean,
     workspaceFilter?: {
@@ -2078,12 +2154,14 @@ export class RemoteSessions {
       sessionId?: unknown;
       cursor?: unknown;
       workspaceId?: unknown;
+      parentSessionId?: unknown;
+      limit?: unknown;
       includeArchived?: unknown;
     }>(args);
     if (request.sessionId !== undefined) {
       const id = request.sessionId;
       if (typeof id !== "string" || !id.startsWith(PREFIX)) return next();
-      if (request.cursor !== undefined)
+      if (request.cursor !== undefined || request.parentSessionId !== undefined)
         throw new RpcError("session/list-invalid", "Invalid direct-link identity.");
       const draft = this.drafts.get(id);
       if (draft && !draft.canonicalId)
@@ -2111,6 +2189,102 @@ export class RemoteSessions {
     const parsedCursor = rawCursor === undefined ? undefined : parseRemoteListCursor(rawCursor);
     const workspaceId = typeof request.workspaceId === "string" ? request.workspaceId : undefined;
 
+    // 0. Per-parent descendant pagination (`parentSessionId`).
+    if (request.parentSessionId !== undefined) {
+      if (
+        typeof request.parentSessionId !== "string" ||
+        request.parentSessionId.length === 0 ||
+        request.workspaceId !== undefined
+      ) {
+        throw new RpcError("session/list-invalid", "Invalid parentSessionId request.");
+      }
+      if (request.includeArchived !== undefined && typeof request.includeArchived !== "boolean") {
+        throw new RpcError("session/list-invalid", "includeArchived must be a boolean.");
+      }
+      if (request.cursor !== undefined && typeof request.cursor !== "string") {
+        throw new RpcError("session/list-invalid", "cursor must be a string.");
+      }
+      if (
+        request.limit !== undefined &&
+        (typeof request.limit !== "number" ||
+          !Number.isSafeInteger(request.limit) ||
+          request.limit <= 0)
+      ) {
+        throw new RpcError("session/list-invalid", "limit must be a positive integer.");
+      }
+      if (!request.parentSessionId.startsWith(PREFIX)) return next();
+      const draft = this.drafts.get(request.parentSessionId);
+      const canonicalParentId = draft?.canonicalId ?? request.parentSessionId;
+      if (canonicalParentId.startsWith(`${PREFIX}draft-`)) {
+        return { items: [], archivedSessionIds: this.syncArchives(), nextCursor: null };
+      }
+      remoteSessionIdentity(canonicalParentId);
+      let offset = 0;
+      if (rawCursor !== undefined) {
+        if (
+          parsedCursor?.kind !== "children" ||
+          parsedCursor.parentSessionId !== canonicalParentId ||
+          parsedCursor.includeArchived !== includeArchived
+        ) {
+          throw new RpcError(
+            "session/list-invalid",
+            "Invalid session list cursor or archive scope.",
+          );
+        }
+        offset = parsedCursor.offset;
+      }
+      const pageSize = Math.min(
+        typeof request.limit === "number" ? request.limit : REMOTE_CHILDREN_PAGE_SIZE,
+        REMOTE_CHILDREN_MAX_PAGE_SIZE,
+      );
+      const visibility = this.hiddenGroupVisibilityProvider?.();
+      const descendantIds = collectThreadTreeDescendants(
+        this.buildCountNodes(),
+        canonicalParentId,
+        {
+          includeArchived,
+          ...(visibility !== undefined
+            ? {
+                hiddenGroupMemberIds: visibility.hiddenIds,
+                visibleGroupMemberIds: visibility.visibleIds,
+              }
+            : {}),
+        },
+      );
+      descendantIds.sort((left, right) => {
+        const leftEntry = this.entries.get(left);
+        const rightEntry = this.entries.get(right);
+        const diff =
+          (rightEntry ? threadRecencyMs(rightEntry.row) : 0) -
+          (leftEntry ? threadRecencyMs(leftEntry.row) : 0);
+        return diff !== 0 ? diff : left.localeCompare(right);
+      });
+      const page = selectRemoteSlicePage({
+        orderedIds: descendantIds,
+        offset,
+        pageSize,
+        ancestorsOf: (id) => this.remoteAncestors(id),
+      });
+      const counts = this.computeDescendantCounts();
+      const items = page.ids
+        .map((id) => {
+          const entry = this.entries.get(id);
+          return entry ? this.summary(id, entry, counts) : undefined;
+        })
+        .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
+      return {
+        items,
+        archivedSessionIds: this.syncArchives(),
+        nextCursor: page.hasMore
+          ? encodeRemoteChildrenCursor({
+              parentSessionId: canonicalParentId,
+              includeArchived,
+              offset: page.nextOffset,
+            })
+          : null,
+      };
+    }
+
     // 1. Remote workspace pagination (`workspaceId` starts with `remote-workspace:`).
     if (workspaceId !== undefined && workspaceId.startsWith("remote-workspace:")) {
       if (request.cursor === undefined || typeof request.cursor !== "string") {
@@ -2118,6 +2292,9 @@ export class RemoteSessions {
       }
       if (request.includeArchived !== undefined && typeof request.includeArchived !== "boolean") {
         throw new RpcError("session/list-invalid", "includeArchived must be a boolean.");
+      }
+      if (parsedCursor?.kind === "children") {
+        throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       let offset = 0;
       if (parsedCursor?.kind === "workspace") {
@@ -2151,12 +2328,13 @@ export class RemoteSessions {
               .filter((d) => !d.canonicalId && bySession.get(d.id) === workspaceId)
               .map((d) => this.draftSummary(d))
           : [];
+      const counts = this.computeDescendantCounts();
       const items = [
         ...draftItems,
         ...page.ids
           .map((id) => {
             const entry = this.entries.get(id);
-            return entry ? this.summary(id, entry) : undefined;
+            return entry ? this.summary(id, entry, counts) : undefined;
           })
           .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined),
       ];
@@ -2208,7 +2386,7 @@ export class RemoteSessions {
 
     // 2. Local workspace pagination: unwrap any composite cursor and never append remote items.
     if (workspaceId !== undefined) {
-      if (parsedCursor?.kind === "workspace") {
+      if (parsedCursor?.kind === "workspace" || parsedCursor?.kind === "children") {
         throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       if (parsedCursor?.kind === "global") {
@@ -2225,7 +2403,7 @@ export class RemoteSessions {
 
     // 3. Global continuation (`cursor` present, no `workspaceId`).
     if (request.cursor !== undefined) {
-      if (parsedCursor?.kind === "workspace") {
+      if (parsedCursor?.kind === "workspace" || parsedCursor?.kind === "children") {
         throw new RpcError("session/list-invalid", "Invalid session list cursor or archive scope.");
       }
       if (parsedCursor?.kind === "global") {
@@ -2243,10 +2421,11 @@ export class RemoteSessions {
           pageSize: REMOTE_LIST_PAGE_SIZE,
           ancestorsOf: (id) => this.remoteAncestors(id),
         });
+        const counts = this.computeDescendantCounts();
         const remoteItems = page.ids
           .map((id) => {
             const entry = this.entries.get(id);
-            return entry ? this.summary(id, entry) : undefined;
+            return entry ? this.summary(id, entry, counts) : undefined;
           })
           .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
         const localNextCursor = local.nextCursor ?? null;
@@ -2285,10 +2464,11 @@ export class RemoteSessions {
       workspaceIdOf: (id) => bySession.get(id),
       ancestorsOf: (id) => this.remoteAncestors(id),
     });
+    const counts = this.computeDescendantCounts();
     const remoteItems = head.ids
       .map((id) => {
         const entry = this.entries.get(id);
-        return entry ? this.summary(id, entry) : undefined;
+        return entry ? this.summary(id, entry, counts) : undefined;
       })
       .filter((item): item is ReturnType<RemoteSessions["summary"]> => item !== undefined);
     if (!head.hasMore) {
@@ -2394,7 +2574,7 @@ export class RemoteSessions {
     this.peerPinnedIds.set(hostId, next);
     return true;
   }
-  private summary(id: string, entry: Entry) {
+  private summary(id: string, entry: Entry, descendantCounts?: ReadonlyMap<string, number>) {
     const attachmentsSupported =
       entry.online && this.peerAttachmentsSupported(entry.identity.hostId);
     const workspaceFilesSupported =
@@ -2410,6 +2590,9 @@ export class RemoteSessions {
       (entry.row.modelProvider !== "codexhost" ? { id: "codex", name: "Codex" } : undefined);
     const host = this.hosts.get(entry.identity.hostId);
     const role = threadRoleSnapshotSchema.safeParse(entry.row.roleSnapshot);
+    const threadTreeDescendantCount = entry.peerOwnershipAvailable
+      ? ((descendantCounts ?? this.computeDescendantCounts()).get(id) ?? 0)
+      : undefined;
     return {
       sessionId: id,
       cwd: "",
@@ -2438,6 +2621,7 @@ export class RemoteSessions {
             : entry.hadPeerTreeParent
               ? { threadTreeParent: null }
               : {}),
+          ...(threadTreeDescendantCount !== undefined ? { threadTreeDescendantCount } : {}),
           threadReference: this.reference(entry),
           nativeConnection: { state: entry.online ? "connected" : "reconnecting" },
           nativeDiscovery,
@@ -2903,6 +3087,7 @@ export class RemoteSessions {
             [
               "threadReference",
               "threadTreeParent",
+              "threadTreeDescendantCount",
               "title",
               "nativeConnection",
               "nativeDiscovery",

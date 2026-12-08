@@ -717,6 +717,8 @@ const groups = new WebGroups(chHost, events, {
   peer: (hostId) => peerManager.groupPeer(hostId),
   subscribe: (listener) => peerManager.onGroupChange(listener),
 });
+sessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
+remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);

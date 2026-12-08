@@ -29,6 +29,7 @@ import type { SessionListEntry } from "./lineage.ts";
 import { SessionManager } from "./manager.ts";
 import type { SessionRemotes } from "./remotes.ts";
 import type {
+  ParentChildrenState,
   SessionListPhase,
   SessionSearchResultItem,
   SessionProjectionSnapshot,
@@ -77,6 +78,7 @@ export interface SessionListState {
   hasMore?: boolean;
   canSearchWorkspaceHistory?: boolean;
   workspaceHistory?: Readonly<Partial<Record<WorkspaceId, WorkspaceHistoryState>>>;
+  parentChildrenHistory?: Readonly<Partial<Record<SessionId, ParentChildrenState>>>;
   /** Older Sessions loaded only through a Workspace, pending a general catalog read. */
   workspaceOnlyIds?: readonly SessionId[];
   loading?: boolean;
@@ -470,6 +472,10 @@ export class ClientSessions implements ISessions {
     return this.manager.loadMore(workspaceId);
   }
 
+  loadMoreChildren(parentSessionId: SessionId, limit?: number): Promise<void> {
+    return this.manager.loadMoreChildren(parentSessionId, limit);
+  }
+
   setIncludeArchived(includeArchived: boolean): Promise<void> {
     return this.manager.setIncludeArchived(includeArchived);
   }
@@ -775,6 +781,7 @@ export class ClientSessions implements ISessions {
       hasMore,
       canSearchWorkspaceHistory,
       workspaceHistory,
+      parentChildrenHistory,
       workspaceOnlyIds,
       state,
       error,
@@ -885,6 +892,7 @@ export class ClientSessions implements ISessions {
       hasMore,
       canSearchWorkspaceHistory,
       workspaceHistory,
+      parentChildrenHistory,
       workspaceOnlyIds,
       loading: state === "loading",
       listError: error?.message ?? null,

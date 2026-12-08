@@ -406,6 +406,8 @@ export type WorkspaceBrowserInjected = {
    * the read goes on until it reaches one of that Workspace's Sessions or the catalog ends.
    */
   loadMoreSessions: (workspaceId?: WorkspaceId) => void;
+  /** Explicitly load one bounded batch of unloaded descendants under an expanded parent Session. */
+  loadMoreChildren?: ((parentSessionId: SessionId, limit?: number) => void) | undefined;
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number;
   /** Open the Session rename dialog; row actions and keyboard commands raise this request. */

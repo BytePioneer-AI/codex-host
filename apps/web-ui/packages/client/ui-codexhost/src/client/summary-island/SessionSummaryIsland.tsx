@@ -1,0 +1,360 @@
+/**
+ * 1-on-1 Conversation integration for the shared Floating Summary Island:
+ * - `SessionFloatingSummaryIsland` (`conversation.overlay` slot): observes the conversation
+ *   column width (`>= 1040px`) and renders Changes + active Subsessions when the right sidebar
+ *   is collapsed.
+ * - `SessionSummaryIslandToggle` (`conversation.session.header.utilities` slot): renders the
+ *   28px round ghost toggle button immediately left of the right-sidebar expand button.
+ */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type {
+  HostObservable,
+  InjectFace,
+  PropsLocale,
+  PropsRuntime,
+} from "@deepseek-ai/dsh-client-ui-slots";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { GitWorkbenchStore } from "../git/git-store.ts";
+import {
+  FloatingSummaryIsland,
+  SummaryIslandToggleButton,
+  type FloatingSummaryIslandLabels,
+} from "./FloatingSummaryIsland.tsx";
+import {
+  buildSummaryIslandSections,
+  computeSummaryIslandLayout,
+  deriveGitChangesSummary,
+  deriveSessionActiveSubsessions,
+  summaryIslandPreferenceStore,
+  type SummaryIslandLayout,
+} from "./model.ts";
+import { useGitSummaryStatus } from "./useGitSummaryStatus.ts";
+
+const HIDDEN_LAYOUT: SummaryIslandLayout = Object.freeze({
+  visible: false,
+  width: 0,
+  right: 14,
+  compact: false,
+});
+
+function sameLayout(a: SummaryIslandLayout | undefined, b: SummaryIslandLayout): boolean {
+  return (
+    a !== undefined &&
+    a.visible === b.visible &&
+    a.width === b.width &&
+    a.right === b.right &&
+    a.compact === b.compact
+  );
+}
+
+function readChatContentWidthPx(host: HTMLElement): number | undefined {
+  const target = host.querySelector<HTMLElement>("[data-conversation-content]") ?? host;
+  const raw = getComputedStyle(target).getPropertyValue("--dsh-chat-content-width").trim();
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export interface SessionSummaryIslandController {
+  readonly paneLayout: HostObservable<Readonly<Record<string, SummaryIslandLayout>>>;
+  setPaneLayout(sessionId: SessionId, layout: SummaryIslandLayout): void;
+  clearPaneLayout(sessionId: SessionId): void;
+}
+
+export function createSessionSummaryIslandController(): SessionSummaryIslandController {
+  const store = createSnapshotStore<Readonly<Record<string, SummaryIslandLayout>>>({});
+  return {
+    paneLayout: store,
+    setPaneLayout(sessionId, layout) {
+      const current = store.getSnapshot();
+      if (sameLayout(current[sessionId], layout)) return;
+      store.set({ ...current, [sessionId]: layout });
+    },
+    clearPaneLayout(sessionId) {
+      const current = store.getSnapshot();
+      if (!(sessionId in current)) return;
+      const next = { ...current };
+      delete next[sessionId];
+      store.set(next);
+    },
+  };
+}
+
+export interface SessionSummaryIslandInjected {
+  readonly gitStore: GitWorkbenchStore;
+  readonly controller: SessionSummaryIslandController;
+  readonly rightSidebarExpanded: HostObservable<boolean>;
+  readonly openGitChanges: (sessionId: SessionId) => void;
+  readonly openSession: (sessionId: SessionId) => void;
+}
+
+const SESSION_SECTION_ORDER = ["changes", "subsessions"] as const;
+const noopUnsubscribe = (): void => {};
+
+function isRemoteSessionSummary(sessionId: SessionId, remoteHostId: string | undefined): boolean {
+  if (remoteHostId !== undefined && remoteHostId !== "local") return true;
+  return String(sessionId).startsWith("web-remote:");
+}
+
+type SessionToggleProps = PropsRuntime<"conversation.session.header.utilities"> &
+  InjectFace<SessionSummaryIslandInjected> &
+  PropsLocale<"codexhostImport">;
+
+export function SessionSummaryIslandToggle({
+  sessionId,
+  useSession,
+  useSessions,
+  useSessionStatus,
+  gitStore,
+  controller,
+  rightSidebarExpanded,
+  t,
+}: SessionToggleProps): ReactNode {
+  const sessionBlank = useSession((s) => s.blank);
+  const running = useSession((s) => s.running);
+  const sessionList = useSessions((s) => s);
+  const sessionStatuses = useSessionStatus((s) => s);
+  const summary = sessionList.byId[sessionId];
+  const isRemote = isRemoteSessionSummary(sessionId, summary?.projectionValues?.remoteHost?.hostId);
+
+  const isRightExpanded = useSyncExternalStore(
+    useCallback((listener) => rightSidebarExpanded.subscribe(listener), [rightSidebarExpanded]),
+    useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
+    useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
+  );
+  const isWide = useSyncExternalStore(
+    useCallback((listener) => controller.paneLayout.subscribe(listener), [controller]),
+    useCallback(
+      () => controller.paneLayout.getSnapshot()[sessionId]?.visible === true,
+      [controller, sessionId],
+    ),
+    useCallback(
+      () => controller.paneLayout.getSnapshot()[sessionId]?.visible === true,
+      [controller, sessionId],
+    ),
+  );
+  const islandOpen = useSyncExternalStore(
+    summaryIslandPreferenceStore.subscribe,
+    summaryIslandPreferenceStore.getSnapshot,
+    summaryIslandPreferenceStore.getSnapshot,
+  );
+
+  const eligible = !sessionBlank && isWide && !isRightExpanded;
+  const { state: gitState, changeCount } = useGitSummaryStatus({
+    gitStore,
+    sessionId: !isRemote ? sessionId : undefined,
+    enabled: eligible && !isRemote,
+    refreshToken: running,
+  });
+
+  const sections = useMemo(() => {
+    if (!eligible) return [];
+    const activeSubsessions = deriveSessionActiveSubsessions(
+      sessionId,
+      sessionList,
+      sessionStatuses,
+    );
+    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summary?.cwd);
+    return buildSummaryIslandSections({
+      order: SESSION_SECTION_ORDER,
+      changes,
+      subsessions: activeSubsessions,
+    });
+  }, [
+    eligible,
+    sessionId,
+    sessionList,
+    sessionStatuses,
+    isRemote,
+    gitState,
+    changeCount,
+    summary?.cwd,
+  ]);
+
+  if (!eligible || sections.length === 0) return null;
+
+  return (
+    <SummaryIslandToggleButton
+      open={islandOpen}
+      label={t(islandOpen ? "summaryIsland.toggleClose" : "summaryIsland.toggleOpen")}
+      onToggle={summaryIslandPreferenceStore.toggle}
+      surface="session"
+    />
+  );
+}
+
+type SessionOverlayProps = PropsRuntime<"conversation.overlay"> &
+  InjectFace<SessionSummaryIslandInjected> &
+  PropsLocale<"codexhostImport">;
+
+export function SessionFloatingSummaryIsland({
+  sessionId,
+  phase,
+  useSession,
+  useSessions,
+  useSessionStatus,
+  gitStore,
+  controller,
+  rightSidebarExpanded,
+  openGitChanges,
+  openSession,
+  t,
+}: SessionOverlayProps): ReactNode {
+  const probeRef = useRef<HTMLSpanElement | null>(null);
+  const running = useSession((s) => s.running) ?? false;
+  const sessionList = useSessions((s) => s);
+  const sessionStatuses = useSessionStatus((s) => s);
+  const summary = sessionId === undefined ? undefined : sessionList.byId[sessionId];
+  const isRemote =
+    sessionId === undefined
+      ? false
+      : isRemoteSessionSummary(sessionId, summary?.projectionValues?.remoteHost?.hostId);
+
+  useEffect(() => {
+    if (sessionId === undefined) return;
+    const probe = probeRef.current;
+    const host =
+      probe?.closest<HTMLElement>("[data-cx-region='conversation']") ?? probe?.parentElement;
+    if (host == null) return;
+    const contentEl = host.querySelector<HTMLElement>("[data-conversation-content]");
+    const measure = (): void => {
+      controller.setPaneLayout(
+        sessionId,
+        computeSummaryIslandLayout(host.clientWidth, readChatContentWidthPx(host)),
+      );
+    };
+    measure();
+    let mutationObserver: MutationObserver | undefined;
+    if (contentEl !== null && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(measure);
+      mutationObserver.observe(contentEl, { attributes: true, attributeFilter: ["style"] });
+    }
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => {
+        window.removeEventListener("resize", measure);
+        mutationObserver?.disconnect();
+        controller.clearPaneLayout(sessionId);
+      };
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => {
+      observer.disconnect();
+      mutationObserver?.disconnect();
+      controller.clearPaneLayout(sessionId);
+    };
+  }, [controller, sessionId]);
+
+  const isRightExpanded = useSyncExternalStore(
+    useCallback((listener) => rightSidebarExpanded.subscribe(listener), [rightSidebarExpanded]),
+    useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
+    useCallback(() => rightSidebarExpanded.getSnapshot(), [rightSidebarExpanded]),
+  );
+  const paneLayout = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        sessionId === undefined ? noopUnsubscribe : controller.paneLayout.subscribe(listener),
+      [controller, sessionId],
+    ),
+    useCallback(
+      () =>
+        sessionId === undefined
+          ? HIDDEN_LAYOUT
+          : (controller.paneLayout.getSnapshot()[sessionId] ?? HIDDEN_LAYOUT),
+      [controller, sessionId],
+    ),
+    useCallback(
+      () =>
+        sessionId === undefined
+          ? HIDDEN_LAYOUT
+          : (controller.paneLayout.getSnapshot()[sessionId] ?? HIDDEN_LAYOUT),
+      [controller, sessionId],
+    ),
+  );
+  const isWide = paneLayout.visible;
+  const islandOpen = useSyncExternalStore(
+    summaryIslandPreferenceStore.subscribe,
+    summaryIslandPreferenceStore.getSnapshot,
+    summaryIslandPreferenceStore.getSnapshot,
+  );
+
+  const eligible = sessionId !== undefined && phase === "active" && isWide && !isRightExpanded;
+  const { state: gitState, changeCount } = useGitSummaryStatus({
+    gitStore,
+    sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
+    enabled: eligible && !isRemote,
+    refreshToken: running,
+  });
+
+  const sections = useMemo(() => {
+    if (!eligible || !islandOpen || sessionId === undefined) return [];
+    const activeSubsessions = deriveSessionActiveSubsessions(
+      sessionId,
+      sessionList,
+      sessionStatuses,
+    );
+    const changes = isRemote ? null : deriveGitChangesSummary(gitState, changeCount, summary?.cwd);
+    return buildSummaryIslandSections({
+      order: SESSION_SECTION_ORDER,
+      changes,
+      subsessions: activeSubsessions,
+    });
+  }, [
+    eligible,
+    islandOpen,
+    sessionId,
+    sessionList,
+    sessionStatuses,
+    isRemote,
+    gitState,
+    changeCount,
+    summary?.cwd,
+  ]);
+
+  const labels = useMemo<FloatingSummaryIslandLabels>(
+    () => ({
+      regionLabel: t("summaryIsland.regionLabel"),
+      memoryTitle: t("summaryIsland.memoryTitle"),
+      memoryEmpty: t("summaryIsland.memoryEmpty"),
+      subsessionsTitle: t("summaryIsland.subsessionsTitle"),
+      subsessionRunning: t("summaryIsland.subsessionRunning"),
+      subsessionNeedsYou: t("summaryIsland.subsessionNeedsYou"),
+      changesTitle: t("summaryIsland.changesTitle"),
+      formatChangesCount: (count) =>
+        t(count === 1 ? "summaryIsland.changesCountOne" : "summaryIsland.changesCount", {
+          count: String(count),
+        }),
+    }),
+    [t],
+  );
+
+  const handleOpenChanges = useMemo(
+    () => (sessionId === undefined ? undefined : () => openGitChanges(sessionId)),
+    [openGitChanges, sessionId],
+  );
+
+  return (
+    <>
+      <span ref={probeRef} hidden />
+      {eligible && islandOpen && sections.length > 0 && (
+        <FloatingSummaryIsland
+          sections={sections}
+          labels={labels}
+          layout={paneLayout}
+          onOpenSubsession={openSession}
+          onOpenChanges={handleOpenChanges}
+          surface="session"
+        />
+      )}
+    </>
+  );
+}

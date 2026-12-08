@@ -27,7 +27,14 @@ import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.t
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
-import { registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
+import { GitWorkbenchStore } from "./git/git-store.ts";
+import {
+  createSessionSummaryIslandController,
+  SessionFloatingSummaryIsland,
+  SessionSummaryIslandToggle,
+  type SessionSummaryIslandInjected,
+} from "./summary-island/SessionSummaryIsland.tsx";
 import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
 import { RolesPage, type RolesPageFace } from "./roles/RolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
@@ -36,6 +43,7 @@ import { GroupStore } from "./groups/store.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import { GroupChatPage, type GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import {
+  openGroupGitSidebar,
   openGroupMemorySidebar,
   openGroupWorkspaceFile,
   openGroupWorkspaceSidebar,
@@ -548,9 +556,61 @@ export function apply(ctx: ClientContext): void {
       }
     },
   });
+  const gitStore = new GitWorkbenchStore();
+  ctx.effect(() => () => gitStore.dispose(), "ui-codexhost: git workbench store");
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
-  ctx.inject(["sidebarRight", "sidebarRightTabs"], registerGitSidebar);
+  ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
+    registerGitSidebar(scope, gitStore);
+  });
+  ctx.inject(["sidebarRight", "sidebarRightTabs", "uiSession"], (scope) => {
+    const summaryController = createSessionSummaryIslandController();
+    const openGitChanges = (sessionId: SessionId): void => {
+      const sidebar = scope.sidebarRight;
+      const existingTabs = sidebar.tabsIn?.(sessionId) ?? [];
+      const soleGuideTab =
+        existingTabs.length === 1 && existingTabs[0]?.kind === "guide"
+          ? existingTabs[0]
+          : undefined;
+      sidebar.openTabIn(sessionId, GIT_TAB_KIND, {
+        params: { section: "changes" },
+        ...(soleGuideTab !== undefined ? { replaceTab: soleGuideTab.id } : {}),
+      });
+    };
+    const summaryInject: SessionSummaryIslandInjected = {
+      gitStore,
+      controller: summaryController,
+      rightSidebarExpanded: scope.sidebarRight.expanded,
+      openGitChanges,
+      openSession: (targetSessionId) => {
+        scope.layout.selectPanel(null);
+        scope.uiWorkspace.openSession(targetSessionId);
+      },
+    };
+    scope.slots.inject("conversation.session.header.utilities", () =>
+      scope.slots.register(
+        {
+          name: "conversation.session.header.utilities",
+          id: "codexhost.summary-island-toggle",
+          order: 90,
+          locale: NS,
+          inject: (): SessionSummaryIslandInjected => summaryInject,
+        },
+        SessionSummaryIslandToggle,
+      ),
+    );
+    scope.slots.inject("conversation.overlay", () =>
+      scope.slots.register(
+        {
+          name: "conversation.overlay",
+          id: "codexhost.summary-island",
+          locale: NS,
+          inject: (): SessionSummaryIslandInjected => summaryInject,
+        },
+        SessionFloatingSummaryIsland,
+      ),
+    );
+  });
   ctx.inject(["conversation"], (scope) => {
     const screenshot = new DesktopScreenshot(
       desktopScreenshotApi.capture,
@@ -1051,6 +1111,18 @@ export function apply(ctx: ClientContext): void {
         },
         roomId,
       );
+    const openGroupWorkspaceGit: NonNullable<GroupChatPageFace["openWorkspaceGit"]> = async () => {
+      await openGroupGitSidebar({
+        getActiveRoom: getActiveGroupRoom,
+        getSessionCwd,
+        ensureSessionSummary,
+        selectGroupSidebarSession,
+        getCurrentSidebarSessionId: (id) => sidebarSessionByRoom.get(id),
+        getSidebarRight: () => scope.get("sidebarRight"),
+        isNavigationCancelled: isGroupSidebarCancelled,
+        subscribeNavigation: subscribeGroupNavigation,
+      });
+    };
 
     const loadGroupModelCatalog = async () => {
       const response = await scope.remote.session.modelCatalog(undefined);
@@ -1146,6 +1218,8 @@ export function apply(ctx: ClientContext): void {
             openFile: openGroupFile,
             workspaceSidebarExpanded,
             openWorkspaceSidebar: openGroupWorkspace,
+            openWorkspaceGit: openGroupWorkspaceGit,
+            gitStore,
             sharedMemoryActive: sharedMemorySidebarActive,
             openSharedMemory: openGroupSharedMemory,
             voice,

@@ -2,7 +2,7 @@
 import { Service } from "@deepseek-ai/cordis";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
-import { modalSelector } from "@deepseek-ai/dsh-client-ui-primitives";
+import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
 import { ShortcutRegistry } from "./registry.ts";
 import { detectEnvironment, installKeyboard } from "./dom.ts";
 import { initialShortcutConfig } from "../protocol.ts";
@@ -262,7 +262,7 @@ function resolveMenuContext(window: Window): ShortcutContext {
   ) {
     target = target.shadowRoot.activeElement;
   }
-  const top = [...window.document.querySelectorAll<HTMLElement>(modalSelector)].at(-1);
+  const top = topModal(window.document);
   const region = target?.closest(".xterm")
     ? ("terminal" as const)
     : target?.matches('input, textarea, select, [contenteditable="true"], [contenteditable=""]')

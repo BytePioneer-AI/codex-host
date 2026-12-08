@@ -52,6 +52,7 @@ export function FontFamilyRow({
   const inputId = useId();
   const errorId = useId();
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const skipNextBlurRef = useRef(false);
 
   useEffect(() => {
     setDraft(persisted);
@@ -67,17 +68,18 @@ export function FontFamilyRow({
     };
   }, []);
 
-  const commit = (raw: string): void => {
+  const commit = (raw: string): boolean => {
     const parsed = parseFontNameInput(raw);
     if (!parsed.ok) {
       setInvalid(true);
-      return;
+      return false;
     }
     setInvalid(false);
     setDraft(parsed.value);
     if (parsed.value !== persisted) {
       setFont(parsed.value);
     }
+    return true;
   };
 
   const hasValue = draft.trim() !== "" || persisted !== "";
@@ -103,23 +105,34 @@ export function FontFamilyRow({
             autoComplete="off"
             aria-invalid={invalid || undefined}
             aria-describedby={invalid ? errorId : undefined}
+            onFocus={() => {
+              skipNextBlurRef.current = false;
+            }}
             onChange={(event) => {
+              skipNextBlurRef.current = false;
               setDraft(event.target.value);
               if (invalid) setInvalid(false);
             }}
             onBlur={() => {
+              if (skipNextBlurRef.current) {
+                skipNextBlurRef.current = false;
+                return;
+              }
               commit(draft);
             }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 if (compositionRef.current?.guards(event.nativeEvent) === true) return;
                 event.preventDefault();
-                commit(draft);
-                event.currentTarget.blur();
+                if (commit(draft)) {
+                  skipNextBlurRef.current = true;
+                  event.currentTarget.blur();
+                }
                 return;
               }
               if (event.key === "Escape") {
                 event.preventDefault();
+                skipNextBlurRef.current = true;
                 setDraft(persisted);
                 setInvalid(false);
                 event.currentTarget.blur();

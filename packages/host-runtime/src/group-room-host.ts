@@ -71,6 +71,7 @@ import {
 } from "./projectless-workspace.js";
 import {
   GROUP_RESTART_CONTINUATION_NOTE,
+  isSameGroupWakeClaim,
   type GroupFlightRecord,
   type GroupPendingRecord,
   type RestartTaskJournal,
@@ -126,6 +127,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   diagnose(error: unknown): void;
 }
 interface Wake {
+  wakeId?: string | undefined;
   roomId: string;
   memberId: string;
   senderMemberId?: string | undefined;
@@ -379,6 +381,16 @@ export class GroupRoomHost {
     groupPending: readonly GroupPendingRecord[];
   }): Promise<void> {
     if (this.#closed) return;
+    const pendingStopGenerations = new Map<string, number>();
+    for (const pending of adopted.groupPending) {
+      if (!pendingStopGenerations.has(pending.roomId)) {
+        pendingStopGenerations.set(pending.roomId, this.#stopGeneration(pending.roomId));
+      }
+    }
+    const flightsByKey = new Map<string, GroupFlightRecord>();
+    for (const flight of adopted.groupFlights) {
+      flightsByKey.set(`${flight.roomId}:${flight.memberId}`, flight);
+    }
     await Promise.allSettled(
       adopted.groupFlights.map((flight) => this.#recoverGroupFlight(flight)),
     );
@@ -386,8 +398,19 @@ export class GroupRoomHost {
 
     for (const pending of adopted.groupPending) {
       if (this.#closed) return;
+      const matchingFlight = flightsByKey.get(`${pending.roomId}:${pending.memberId}`);
+      if (matchingFlight && isSameGroupWakeClaim(matchingFlight, pending)) {
+        this.options.restartJournal?.removeGroupPending(pending.roomId, pending.memberId);
+        continue;
+      }
       await this.#lock(pending.roomId, async () => {
         if (this.#closed) return;
+        if (
+          this.#stoppingRooms.has(pending.roomId) ||
+          this.#stopGeneration(pending.roomId) !== pendingStopGenerations.get(pending.roomId)
+        ) {
+          return;
+        }
         const room = await this.options.store.getGroupRoom(pending.roomId);
         const member = room?.members.find(
           (m) => m.memberId === pending.memberId && m.status === "active",
@@ -451,7 +474,12 @@ export class GroupRoomHost {
             return null;
           }
         }
-        return { room, member, stopGeneration: this.#stopGeneration(record.roomId) };
+        return {
+          room,
+          member,
+          stopGeneration: this.#stopGeneration(record.roomId),
+          relayGeneration: this.#relayGeneration(record.roomId),
+        };
       });
       if (!precheck || this.#closed) return;
 
@@ -502,7 +530,7 @@ export class GroupRoomHost {
           const syntheticFlight: Flight = {
             wake: {
               ...record.wake,
-              relayGeneration: this.#relayGeneration(room.roomId),
+              relayGeneration: precheck.relayGeneration,
             },
             bindingGeneration: this.#memberBindingGeneration(room.roomId, member.memberId),
             stopGeneration: this.#stopGeneration(room.roomId),
@@ -518,7 +546,7 @@ export class GroupRoomHost {
             member,
             outcome.finalText,
             outcome.commentaryFallback,
-            syntheticFlight.wake.relayGeneration,
+            precheck.relayGeneration,
             false,
           );
           if (content !== undefined) {
@@ -536,6 +564,14 @@ export class GroupRoomHost {
           return;
         }
 
+        if (
+          this.options.restartJournal &&
+          !this.options.restartJournal.canResumeAttempt(record.resumeAttemptCount)
+        ) {
+          this.options.restartJournal.removeGroupFlight(record.roomId, record.memberId);
+          return;
+        }
+
         await this.#append(room, {
           senderType: "system",
           content: `${member.displayName} resuming after host restart...`,
@@ -545,6 +581,7 @@ export class GroupRoomHost {
         await this.#save(room);
         const resumedWake: Wake = {
           ...record.wake,
+          wakeId: randomUUID(),
           relayGeneration: this.#relayGeneration(room.roomId),
           restartResumeAttempt: record.resumeAttemptCount + 1,
           restartPreviousDeliveredSeq: record.previousDeliveredSeq,
@@ -2392,7 +2429,7 @@ export class GroupRoomHost {
     const old = wakes.get(key);
     let storedWake: Wake;
     if (!old) {
-      storedWake = wake;
+      storedWake = wake.wakeId !== undefined ? wake : { ...wake, wakeId: randomUUID() };
     } else {
       const winner = this.#preferWake(wake, old) ? wake : old;
       const isRestartMerge =
@@ -2417,6 +2454,7 @@ export class GroupRoomHost {
             : Math.min(old.restartPreviousDeliveredSeq, wake.restartPreviousDeliveredSeq);
       storedWake = {
         ...winner,
+        wakeId: wake.wakeId ?? old.wakeId ?? randomUUID(),
         ...(mergedTriggerSeq !== undefined ? { triggerSeq: mergedTriggerSeq } : {}),
         ...(mergedResumeAttempt !== undefined ? { restartResumeAttempt: mergedResumeAttempt } : {}),
         ...(mergedPrevDeliveredSeq !== undefined
@@ -2696,8 +2734,7 @@ export class GroupRoomHost {
           flight.wake.triggerSeq = prepared.deliveredSeq;
         }
         wakes.delete(key);
-        this.options.restartJournal?.removeGroupPending(wake.roomId, wake.memberId);
-        this.options.restartJournal?.recordGroupFlight({
+        this.options.restartJournal?.promoteGroupPendingToFlight({
           roomId: wake.roomId,
           memberId: wake.memberId,
           threadId,

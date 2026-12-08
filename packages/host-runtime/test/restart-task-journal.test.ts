@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -65,6 +66,7 @@ import {
   createFixture,
   messageParams,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -2267,13 +2269,17 @@ describe("AppServerHost restart task continuity", () => {
       },
     });
     cleanups.push(async () => {
+      allowStartFail.resolve();
       await stopFixture(fixture);
       await scope.close();
     });
 
     await startEntered.promise;
-    await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === true);
-    allowStartFail.resolve();
+    try {
+      await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === true);
+    } finally {
+      allowStartFail.resolve();
+    }
     await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === false);
     expect(existsSync(path.join(journalDir, `${sfId}.json`))).toBe(true);
   });
@@ -3687,5 +3693,969 @@ describe("CodeRabbit PR #1840 regression coverage", () => {
     });
     const listReply = await third.collector.waitFor((m) => m.id === 61);
     expect(((listReply.result as JsonObject).data as JsonObject[]).length).toBe(1);
+  });
+});
+
+describe("CodeRabbit PR #1840 round 2 regression coverage", () => {
+  it("keeps waitingForInteraction when official requestUserInput reply send fails until serverRequest/resolved", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+    const officialThreadId = "official-question-send-fail";
+    const sfId = standaloneFlightRecordId(officialThreadId);
+    const sfPath = path.join(journalDir, `${sfId}.json`);
+    let officialStdout: PassThrough | null = null;
+    let officialStdin: PassThrough | null = null;
+    let closeOfficialOnReply = false;
+
+    const fixture = createFixture({
+      mappingStoreDirectory: dataDir,
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_301,
+        boot,
+      }),
+      createOfficialConnection: () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        officialStdin = stdin;
+        officialStdout = stdout;
+        const closed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        let buffer = "";
+        stdin.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf8");
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) >= 0) {
+            const msg = JSON.parse(buffer.slice(0, nl)) as JsonObject;
+            buffer = buffer.slice(nl + 1);
+            if (typeof msg.method === "string" && "id" in msg) {
+              if (msg.method === "turn/start") {
+                stdout.write(
+                  `${JSON.stringify({
+                    id: msg.id,
+                    result: { turn: { id: "turn-q-fail", status: "inProgress" } },
+                  })}\n`,
+                );
+              } else {
+                stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+              }
+            }
+          }
+        });
+        const finish = () => {
+          stdin.end();
+          stdout.end();
+          closed.resolve({ code: 0, signal: null });
+        };
+        return {
+          stdin,
+          stdout,
+          stderr,
+          closed: closed.promise,
+          close: finish,
+          stopProcess: async () => finish(),
+        };
+      },
+    });
+    cleanups.push(() => stopFixture(fixture));
+    await fixture.ready;
+
+    writeRequest(fixture.desktopInput, {
+      id: 301,
+      method: "turn/start",
+      params: { threadId: officialThreadId, input: [{ type: "text", text: "ask user" }] },
+    });
+    await fixture.collector.waitFor((m) => requestId(m, 301));
+    await waitUntil(() => existsSync(sfPath));
+
+    officialStdout!.write(
+      `${JSON.stringify({
+        id: 701,
+        method: "item/tool/requestUserInput",
+        params: {
+          threadId: officialThreadId,
+          turnId: "turn-q-fail",
+          itemId: "item-q",
+          questions: [],
+        },
+      })}\n`,
+    );
+    const forwardedQuestion = await fixture.collector.waitFor(
+      (m) => m.method === "item/tool/requestUserInput",
+    );
+    await waitUntil(() => {
+      const parsed = JSON.parse(readFileSync(sfPath, "utf8"));
+      return parsed.record.waitingForInteraction === true;
+    });
+
+    // Make stdin.write fail synchronously when sending the response to the native runtime.
+    closeOfficialOnReply = true;
+    const origWrite = officialStdin!.write.bind(officialStdin);
+    officialStdin!.write = ((...args: unknown[]) => {
+      if (closeOfficialOnReply && String(args[0]).includes('"id":701')) {
+        throw new Error("official stdin closed");
+      }
+      return (origWrite as (...a: unknown[]) => boolean)(...args);
+    }) as typeof officialStdin.write;
+
+    writeRequest(fixture.desktopInput, {
+      id: forwardedQuestion.id!,
+      result: { answers: { q1: { answers: ["yes"] } } },
+    });
+    // Wait long enough for QuestionInteractions.#send -> finally -> retire() to run.
+    await new Promise((r) => setTimeout(r, 40));
+    const afterFail = JSON.parse(readFileSync(sfPath, "utf8"));
+    expect(afterFail.record.waitingForInteraction).toBe(true);
+
+    // Duplicate reply must not be forwarded, and serverRequest/resolved must clear waitingForInteraction.
+    closeOfficialOnReply = false;
+    officialStdout!.write(
+      `${JSON.stringify({
+        method: "serverRequest/resolved",
+        params: { requestId: 701, threadId: officialThreadId },
+      })}\n`,
+    );
+    await waitUntil(() => {
+      const parsed = JSON.parse(readFileSync(sfPath, "utf8"));
+      return parsed.record.waitingForInteraction !== true;
+    });
+  });
+
+  it("does not let pending local restart adoption block remote watches, settled hosts, or pending deliveries", async () => {
+    vi.useFakeTimers();
+    const watchStore = memoryWatchStore();
+    const read = vi.fn(async (input: { threadId: string; hostId?: string }) => {
+      if (input.hostId === "remote-peer:peer-b") {
+        return {
+          hostId: "remote-peer:peer-b",
+          threadId: input.threadId,
+          harnessId: "pi" as const,
+          status: "completed" as const,
+          turn: { turnId: "remote-turn-1", status: "completed" as const },
+          progress: [],
+          result: { availability: "available" as const },
+        };
+      }
+      return {
+        threadId: input.threadId,
+        harnessId: "pi" as const,
+        status: "completed" as const,
+        turn: { turnId: "local-turn-1", status: "completed" as const },
+        progress: [],
+        result: { availability: "available" as const },
+      };
+    });
+    const send = vi.fn(async (input: ThreadSendInput) => ({
+      threadId: input.threadId,
+      turnId: "notify-1",
+      harnessId: "codex" as const,
+      status: "running" as const,
+      next: { read: "read", wait: "wait" },
+    }));
+
+    // Seed a restored local watch and a restored pendingDelivery mailbox message.
+    await watchStore.save({
+      id: "w-local-pending",
+      threadId: "child-a",
+      notifyThreadId: "parent",
+      timeoutMs: 60_000,
+      registeredAt: new Date(Date.now() - 1_000).toISOString(),
+      deadline: Date.now() + 60_000,
+      state: "watching",
+    });
+    await watchStore.save({
+      id: "w-ready-mail",
+      threadId: "sender-1",
+      notifyThreadId: "parent",
+      from: "sender-1",
+      message: "ready delivery",
+      timeoutMs: 60_000,
+      registeredAt: new Date(Date.now() - 1_000).toISOString(),
+      deadline: Date.now() + 60_000,
+      deliveryDeadline: Date.now() + 60_000,
+      state: "pendingDelivery",
+      outcome: "completed",
+    });
+
+    const adoptionSettledA = Promise.withResolvers<void>();
+    const registry = new DelegationControlRegistry({
+      watchStore,
+      watchOptions: { pollIntervalMs: 200, remotePollIntervalMs: 200 },
+      remotePeer: {
+        listHosts: async () => ({ hosts: [] }),
+        call: async (request) =>
+          read({
+            hostId: "remote-peer:peer-b",
+            threadId: String((request.input as JsonObject).threadId),
+          }),
+      },
+    });
+    cleanups.push(() => registry.close());
+
+    const makeReg = (owns: (id: string) => boolean, whenAdoption?: () => Promise<void>) => ({
+      listHarnesses: async () => ({ harnesses: ["pi" as const] }),
+      inspect: async () => {
+        throw new Error("unused");
+      },
+      start: async () => {
+        throw new Error("unused");
+      },
+      send,
+      cancel: async () => {
+        throw new Error("unused");
+      },
+      read,
+      wait: async () => {
+        throw new Error("unused");
+      },
+      answer: async () => {
+        throw new Error("unused");
+      },
+      list: async () => ({ threads: [], nextCursor: null }),
+      canHandleStart: () => false,
+      ownsThread: owns,
+      ...(whenAdoption ? { whenRestartAdoptionSettled: whenAdoption } : {}),
+    });
+
+    // Host A is still adopting; Host B is already settled.
+    registry.register(
+      makeReg(
+        (id) => id === "child-a",
+        () => adoptionSettledA.promise,
+      ),
+    );
+    registry.register(makeReg((id) => id === "child-b" || id === "parent"));
+
+    await registry.watch({
+      threadId: "child-b",
+      notifyThreadId: "parent",
+      timeoutMs: 60_000,
+    });
+    await registry.watch({
+      hostId: "remote-peer:peer-b",
+      threadId: "remote-child",
+      notifyThreadId: "parent",
+      timeoutMs: 60_000,
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+    // While Host A is still adopting: child-a is NOT read, but child-b, remote-child, and pendingDelivery ARE handled!
+    expect(read).not.toHaveBeenCalledWith(expect.objectContaining({ threadId: "child-a" }));
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ threadId: "child-b" }));
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "remote-peer:peer-b", threadId: "remote-child" }),
+    );
+    expect(send).toHaveBeenCalled();
+
+    // Settling Host A immediately triggers observation of child-a.
+    adoptionSettledA.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ threadId: "child-a" }));
+  });
+
+  it("propagates markStandaloneQueuedSubmitted write failures and blocks auto-start of submitted adopted queue items before reconciliation", async () => {
+    const store = memoryJournalStore();
+    const originalSave = store.save.bind(store);
+    let failSave = false;
+    store.save = async (record) => {
+      if (failSave) throw new Error("disk write failed");
+      await originalSave(record);
+    };
+    const journal = new RestartTaskJournal({ store });
+    cleanups.push(() => journal.close());
+
+    journal.syncStandaloneQueue({
+      threadId: "t-q",
+      harnessId: "pi",
+      isOfficial: false,
+      cwd: "/work",
+      items: [
+        {
+          id: "q-1",
+          clientUserMessageId: "c-1",
+          input: [{ type: "text", text: "queued" }],
+          presentationInput: null,
+          sourceHostId: null,
+        },
+      ],
+    });
+    await journal.flush();
+
+    failSave = true;
+    await expect(journal.markStandaloneQueuedSubmitted("t-q", "q-1", "turn-1")).rejects.toThrow(
+      "disk write failed",
+    );
+    // Non-required flight writes remain best-effort.
+    expect(() =>
+      journal.recordStandaloneFlight({
+        threadId: "t-q",
+        harnessId: "pi",
+        isOfficial: false,
+        cwd: "/work",
+        turnId: "turn-2",
+      }),
+    ).not.toThrow();
+    await journal.flush();
+
+    // Verify AppServerHost refuses to auto-start an adopted submitted queue item while another flight delays reconciliation,
+    // and passes queueItemId when a command falls back to a normal external turn.
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+
+    const pi1 = createRestartablePiAdapter();
+    const first = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", pi1.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_302,
+        boot,
+      }),
+    });
+    cleanups.push(() => stopFixture(first));
+
+    const threadId = await startPiThread(first);
+    const session1 = pi1.adapter.sessions[0]!;
+    await startPiTurn(first, threadId);
+    const blockerThread = await startExternalThread(first, "codexhost/pi-native", 3);
+    const blockerSession = pi1.adapter.sessions[1]!;
+
+    // Add a queued unknown slash command to verify fallback passes queueItemId before execution.
+    writeRequest(first.desktopInput, {
+      id: 400,
+      method: "thread/queue/add",
+      params: {
+        threadId,
+        clientUserMessageId: "c-fallback",
+        input: [{ type: "text", text: "/nonexistent-command arg1" }],
+      },
+    });
+    const added = await first.collector.waitFor((m) => m.id === 400);
+    const qId = ((added.result as JsonObject).queuedSubmission as JsonObject).id as string;
+    await closeFixture(first);
+
+    // Add a second thread with an in-flight turn whose recovery we hold to delay queue reconciliation on threadId.
+    const holdOtherThread = Promise.withResolvers<void>();
+    const otherEntered = Promise.withResolvers<void>();
+    const pi2 = createRestartablePiAdapter();
+    pi2.setSnapshot(session1.initialState.nativeRef.nativeSessionId, {
+      turns: [
+        {
+          nativeTurnRef: {
+            harnessId: "pi",
+            nativeSessionId: session1.initialState.nativeRef.nativeSessionId,
+            nativeTurnKey: "native-q-accepted",
+            formatVersion: 1,
+          },
+          input: [{ type: "text", text: "/nonexistent-command arg1" }],
+          items: [],
+          outcome: { status: "succeeded" },
+        },
+      ],
+    });
+    pi2.setSnapshot(blockerSession.initialState.nativeRef.nativeSessionId, { turns: [] });
+    // Mark qId as submitted on disk (without automaticStartBlocked), and map its turnId to native-q-accepted.
+    const qFile = path.join(journalDir, `${standaloneQueuedRecordId(threadId, qId)}.json`);
+    const qJson = JSON.parse(readFileSync(qFile, "utf8"));
+    const acceptedTurnId = hostTurnIdSchema.parse("turn-fallback-accepted");
+    qJson.record.submittedTurnId = acceptedTurnId;
+    writeFileSync(qFile, JSON.stringify(qJson));
+    rmSync(path.join(journalDir, `${standaloneFlightRecordId(threadId)}.json`), { force: true });
+
+    const mappingStore = new MappingStore({ directory: dataDir });
+    await mappingStore.initialize();
+    await mappingStore.upsertTurnMappings(hostThreadIdSchema.parse(threadId), [
+      {
+        hostTurnId: acceptedTurnId,
+        nativeTurnRef: {
+          harnessId: harnessIdSchema.parse("pi"),
+          nativeSessionId: session1.initialState.nativeRef.nativeSessionId,
+          nativeTurnKey: "native-q-accepted",
+          formatVersion: 1,
+        },
+      },
+    ]);
+    await mappingStore.close();
+
+    writeFileSync(
+      path.join(journalDir, `${standaloneFlightRecordId(blockerThread)}.json`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_302, boot: 1 },
+        record: {
+          id: standaloneFlightRecordId(blockerThread),
+          kind: "standalone-flight",
+          threadId: blockerThread,
+          harnessId: "pi",
+          isOfficial: false,
+          cwd: "/synthetic",
+          turnId: "turn-blocker",
+          startedAtMs: Date.now() - 1_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+
+    const baseOpen = pi2.openSpy.getMockImplementation()!;
+    pi2.openSpy.mockImplementation(async (input) => {
+      if (
+        input.kind === "resume" &&
+        input.nativeRef.nativeSessionId === blockerSession.initialState.nativeRef.nativeSessionId
+      ) {
+        otherEntered.resolve();
+        await holdOtherThread.promise;
+      }
+      return baseOpen(input);
+    });
+    const second = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", pi2.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_303,
+        boot,
+      }),
+    });
+    cleanups.push(async () => {
+      holdOtherThread.resolve();
+      await stopFixture(second);
+    });
+
+    await otherEntered.promise;
+    // Queue another message with __startIfEmpty while reconciliation is still blocked by blockerThread.
+    // The already-submitted head item must NOT be auto-started!
+    writeRequest(second.desktopInput, {
+      id: 401,
+      method: "thread/queue/add",
+      params: {
+        threadId,
+        __codexhostStartIfEmpty: true,
+        input: [{ type: "text", text: "follow-up after reconciliation" }],
+      },
+    });
+    await second.collector.waitFor((m) => m.id === 401);
+    await new Promise((r) => setTimeout(r, 60));
+    const targetReopened = () =>
+      pi2.reopenedSessions.find(
+        (entry) =>
+          entry.session.initialState.nativeRef.nativeSessionId ===
+          session1.initialState.nativeRef.nativeSessionId,
+      );
+    expect(targetReopened()?.startedTurns ?? []).toHaveLength(0);
+
+    // Release blockerThread -> reconciliation deletes accepted qId and auto-starts follow-up!
+    holdOtherThread.resolve();
+    await waitUntil(() => (targetReopened()?.startedTurns.length ?? 0) >= 1);
+    expect(targetReopened()!.startedTurns).toHaveLength(1);
+    expect(targetReopened()!.startedTurns[0]?.input).toEqual([
+      { type: "text", text: "follow-up after reconciliation" },
+    ]);
+  });
+
+  it("persists group-flight before removing group-pending, deduplicates same claim, keeps newer wake, drops pending on stop, inspects completed replies at max attempts, and checks pre-inspect relayGeneration", async () => {
+    const nowIso = new Date().toISOString();
+    const m1Id = randomUUID();
+    const m2Id = randomUUID();
+    const rMaxCompleted = randomUUID();
+    const rMaxInterrupted = randomUUID();
+    const rStopPending = randomUUID();
+    const rPauseUnpause = randomUUID();
+    const mkRoom = (roomId: string, relayPaused = false): GroupRoom => ({
+      roomId,
+      title: roomId,
+      defaultCwd: "/synthetic",
+      unmentionedPolicy: "none",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastSeq: 1,
+      humanEpoch: 1,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      relayPaused,
+      allowAgentMentions: true,
+      maxAgentHops: 4,
+      pinned: false,
+      members: [
+        {
+          memberId: m1Id,
+          handle: "alice",
+          displayName: "Alice",
+          threadId: `t-alice-${roomId}`,
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          createdAt: nowIso,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: m2Id,
+          handle: "bob",
+          displayName: "Bob",
+          threadId: `t-bob-${roomId}`,
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          createdAt: nowIso,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+      ],
+    });
+
+    // 1. Verify store ordering: save(group-flight) finishes BEFORE remove(group-pending) is called.
+    const ops: string[] = [];
+    const baseStore = memoryJournalStore();
+    const orderedStore: RestartTaskJournalStore = {
+      adopt: (filter) => baseStore.adopt(filter),
+      save: async (record) => {
+        await new Promise((r) => setTimeout(r, 10));
+        ops.push(`save:${record.kind}`);
+        await baseStore.save(record);
+      },
+      remove: async (id) => {
+        ops.push(`remove:${id}`);
+        await baseStore.remove(id);
+      },
+    };
+    const journal1 = new RestartTaskJournal({ store: orderedStore });
+    cleanups.push(() => journal1.close());
+    journal1.recordGroupPending({
+      roomId: "r-order",
+      memberId: "m1",
+      wake: {
+        wakeId: "w-1",
+        roomId: "r-order",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+    });
+    journal1.promoteGroupPendingToFlight({
+      roomId: "r-order",
+      memberId: "m1",
+      threadId: "t-order",
+      harnessId: "codex",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-1",
+        roomId: "r-order",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+    });
+    await journal1.flush();
+    expect(ops).toEqual([
+      "save:group-pending",
+      "save:group-flight",
+      `remove:${groupPendingRecordId("r-order", "m1")}`,
+    ]);
+
+    // 2. Verify adopt() deduplicates same-claim gp+gf, keeps newer gp, and retains attemptExceeded group-flight for completed reply check.
+    const crashStore = memoryJournalStore();
+    await crashStore.save({
+      id: groupFlightRecordId("r-same", "m1"),
+      kind: "group-flight",
+      roomId: "r-same",
+      memberId: "m1",
+      threadId: "t-same",
+      harnessId: "codex",
+      turnId: "turn-same",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-same",
+        roomId: "r-same",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+      waitingForInteraction: true,
+    });
+    await crashStore.save({
+      id: groupPendingRecordId("r-same", "m1"),
+      kind: "group-pending",
+      roomId: "r-same",
+      memberId: "m1",
+      wake: {
+        wakeId: "w-same",
+        roomId: "r-same",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      enqueuedAtMs: Date.now() - 2_000,
+    });
+    await crashStore.save({
+      id: groupFlightRecordId("r-newer", "m1"),
+      kind: "group-flight",
+      roomId: "r-newer",
+      memberId: "m1",
+      threadId: "t-newer",
+      harnessId: "codex",
+      turnId: "turn-newer",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-old",
+        roomId: "r-newer",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 2_000,
+      resumeAttemptCount: 0,
+    });
+    await crashStore.save({
+      id: groupPendingRecordId("r-newer", "m1"),
+      kind: "group-pending",
+      roomId: "r-newer",
+      memberId: "m1",
+      wake: {
+        wakeId: "w-new",
+        roomId: "r-newer",
+        memberId: "m1",
+        epoch: 2,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      enqueuedAtMs: Date.now() - 500,
+    });
+    await crashStore.save({
+      id: groupFlightRecordId("r-max-completed", "m1"),
+      kind: "group-flight",
+      roomId: "r-max-completed",
+      memberId: "m1",
+      threadId: "t-alice-r-max-completed",
+      harnessId: "codex",
+      turnId: "turn-max-completed",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-max-c",
+        roomId: "r-max-completed",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 1,
+    });
+    await crashStore.save({
+      id: groupFlightRecordId("r-max-interrupted", "m1"),
+      kind: "group-flight",
+      roomId: "r-max-interrupted",
+      memberId: "m1",
+      threadId: "t-alice-r-max-interrupted",
+      harnessId: "codex",
+      turnId: "turn-max-interrupted",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-max-i",
+        roomId: "r-max-interrupted",
+        memberId: "m1",
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 1,
+    });
+
+    const journal2 = new RestartTaskJournal({ store: crashStore });
+    cleanups.push(() => journal2.close());
+    const adopted2 = await journal2.adopt();
+    await journal2.flush();
+    // Same-claim gp (r-same) must be dropped even though gf had waitingForInteraction=true.
+    expect(adopted2.groupPending.map((p) => p.roomId)).toEqual(["r-newer"]);
+    expect(adopted2.groupFlights.map((f) => f.roomId).sort()).toEqual([
+      "r-max-completed",
+      "r-max-interrupted",
+      "r-newer",
+    ]);
+    expect(crashStore.records.has(groupPendingRecordId("r-same", "m1"))).toBe(false);
+
+    // 3. Verify GroupRoomHost behavior for:
+    //    - attemptExceeded completed reply is published; attemptExceeded interrupted does NOT start new Turn
+    //    - stop() during flight inspection drops adopted hop: 0 groupPending
+    //    - pause + unpause relay during inspectTurnOutcome suppresses commentaryFallback
+    const rooms = new Map<string, GroupRoom>([
+      [rMaxCompleted, mkRoom(rMaxCompleted)],
+      [rMaxInterrupted, mkRoom(rMaxInterrupted)],
+      [rStopPending, mkRoom(rStopPending)],
+      [rPauseUnpause, mkRoom(rPauseUnpause)],
+    ]);
+    const messagesByRoom = new Map<string, GroupMessage[]>();
+    const groupStore: GroupRoomStore = {
+      listGroupRooms: async () => [...rooms.values()].map((r) => structuredClone(r)),
+      getGroupRoom: async (roomId) => {
+        const r = rooms.get(roomId);
+        return r ? structuredClone(r) : null;
+      },
+      saveGroupRoom: async (room) => {
+        const clone = structuredClone(room);
+        rooms.set(room.roomId, clone);
+        return structuredClone(clone);
+      },
+      deleteGroupRoom: async (roomId) => {
+        rooms.delete(roomId);
+      },
+      appendGroupMessage: async (msg) => {
+        const list = messagesByRoom.get(msg.roomId) ?? [];
+        list.push(structuredClone(msg));
+        messagesByRoom.set(msg.roomId, list);
+        return structuredClone(msg);
+      },
+      readGroupMessages: async (roomId, options) => {
+        const list = messagesByRoom.get(roomId) ?? [];
+        const fromSeq = options?.fromSeq ?? 1;
+        return {
+          messages: list.filter((m) => m.seq >= fromSeq).map((m) => structuredClone(m)),
+          hasMore: false,
+        };
+      },
+      readGroupMemory: async () => "",
+      writeGroupMemory: async () => undefined,
+    };
+
+    const inspectGate = Promise.withResolvers<void>();
+    const inspectPauseEntered = Promise.withResolvers<void>();
+    const startedThreads: string[] = [];
+    const hostStore = memoryJournalStore();
+    await hostStore.save({
+      id: groupFlightRecordId(rMaxCompleted, m1Id),
+      kind: "group-flight",
+      roomId: rMaxCompleted,
+      memberId: m1Id,
+      threadId: `t-alice-${rMaxCompleted}`,
+      harnessId: "codex",
+      turnId: "turn-max-c",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-mc",
+        roomId: rMaxCompleted,
+        memberId: m1Id,
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 1,
+    });
+    await hostStore.save({
+      id: groupFlightRecordId(rMaxInterrupted, m1Id),
+      kind: "group-flight",
+      roomId: rMaxInterrupted,
+      memberId: m1Id,
+      threadId: `t-alice-${rMaxInterrupted}`,
+      harnessId: "codex",
+      turnId: "turn-max-i",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-mi",
+        roomId: rMaxInterrupted,
+        memberId: m1Id,
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 1,
+    });
+    await hostStore.save({
+      id: groupFlightRecordId(rPauseUnpause, m1Id),
+      kind: "group-flight",
+      roomId: rPauseUnpause,
+      memberId: m1Id,
+      threadId: `t-alice-${rPauseUnpause}`,
+      harnessId: "codex",
+      turnId: "turn-pause",
+      previousDeliveredSeq: 0,
+      wake: {
+        wakeId: "w-pu",
+        roomId: rPauseUnpause,
+        memberId: m1Id,
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+    });
+    await hostStore.save({
+      id: groupPendingRecordId(rStopPending, m2Id),
+      kind: "group-pending",
+      roomId: rStopPending,
+      memberId: m2Id,
+      wake: {
+        wakeId: "w-sp",
+        roomId: rStopPending,
+        memberId: m2Id,
+        epoch: 1,
+        hop: 0,
+        relayGeneration: 0,
+      },
+      enqueuedAtMs: Date.now() - 1_000,
+    });
+
+    const hostJournal = new RestartTaskJournal({ store: hostStore });
+    cleanups.push(() => hostJournal.close());
+    const adoptedForHost = await hostJournal.adopt();
+
+    const groupHost = new GroupRoomHost({
+      store: groupStore,
+      restartJournal: hostJournal,
+      getThread: async (threadId) => ({ threadId, harnessId: "codex", cwd: "/synthetic" }),
+      createThread: async () => ({ threadId: "t-new", harnessId: "codex", cwd: "/synthetic" }),
+      activeTurn: () => null,
+      changed: () => undefined,
+      diagnose: () => undefined,
+      inspectTurnOutcome: async (_threadId, _harnessId, turnId) => {
+        if (turnId === "turn-max-c") {
+          return { status: "completed", finalText: "Recovered completed reply at limit" };
+        }
+        if (turnId === "turn-max-i") {
+          return { status: "interrupted" };
+        }
+        if (turnId === "turn-pause") {
+          inspectPauseEntered.resolve();
+          await inspectGate.promise;
+          return { status: "completed", commentaryFallback: "Should suppress @bob" };
+        }
+        return { status: "interrupted" };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (!claimWake()) return null;
+        startedThreads.push(threadId);
+        return "new-turn";
+      },
+    });
+    cleanups.push(() => groupHost.close());
+
+    const recoveryPromise = groupHost.recoverRestartedTasks({
+      groupFlights: adoptedForHost.groupFlights,
+      groupPending: adoptedForHost.groupPending,
+    });
+
+    await inspectPauseEntered.promise;
+    await groupHost.stop({ roomId: rStopPending });
+    await groupHost.update({ roomId: rPauseUnpause, relayPaused: true });
+    await groupHost.update({ roomId: rPauseUnpause, relayPaused: false });
+    inspectGate.resolve();
+    await recoveryPromise;
+    await hostJournal.flush();
+
+    // rMaxCompleted published its reply; rMaxInterrupted did NOT start a new turn; rStopPending did NOT enqueue hop:0 wake;
+    // rPauseUnpause suppressed commentaryFallback.
+    expect(
+      (messagesByRoom.get(rMaxCompleted) ?? []).some(
+        (m) => m.content === "Recovered completed reply at limit",
+      ),
+    ).toBe(true);
+    expect(startedThreads).toEqual([]);
+    expect(messagesByRoom.get(rPauseUnpause) ?? []).toHaveLength(0);
+    expect(hostStore.records.has(groupFlightRecordId(rMaxCompleted, m1Id))).toBe(false);
+    expect(hostStore.records.has(groupFlightRecordId(rMaxInterrupted, m1Id))).toBe(false);
+  });
+
+  it("persists submittedTurnId before execute on queued command fallback and aborts without invoking Harness on write failure", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const pi = createRestartablePiAdapter();
+    (pi.adapter as { liveCommandCatalog?: boolean }).liveCommandCatalog = true;
+    const baseStore = new FileRestartTaskJournalStore(journalDir);
+    let failQueuedSave = false;
+    let submittedAtExecute: string | undefined;
+    const wrappedStore: RestartTaskJournalStore = {
+      adopt: (filter) => baseStore.adopt(filter),
+      remove: (id) => baseStore.remove(id),
+      save: async (record) => {
+        if (
+          failQueuedSave &&
+          record.kind === "standalone-queued" &&
+          record.submittedTurnId !== undefined
+        ) {
+          throw new Error("queued submit persist failed");
+        }
+        await baseStore.save(record);
+      },
+      hasGroupFlightForThread: (threadId) => baseStore.hasGroupFlightForThread(threadId),
+    };
+
+    const fixture = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", pi.adapter]]),
+      restartTaskStore: wrappedStore,
+    });
+    cleanups.push(() => stopFixture(fixture));
+
+    const threadId = await startPiThread(fixture);
+    const session = pi.adapter.sessions[0]!;
+    session.commands = {
+      list: async () => ({ ok: true as const, value: { commands: [] } }),
+      execute: async () => ({
+        ok: false as const,
+        error: { code: "unknownCommand", message: "none" },
+      }),
+    };
+
+    // Add a queued unknown slash command (fallback branch in #beginExternalInputTurn).
+    writeRequest(fixture.desktopInput, {
+      id: 450,
+      method: "thread/queue/add",
+      params: {
+        threadId,
+        input: [{ type: "text", text: "/my-custom-cmd arg1" }],
+      },
+    });
+    const addReply = await fixture.collector.waitFor((m) => m.id === 450);
+    const itemId = ((addReply.result as JsonObject).queuedSubmission as JsonObject).id as string;
+    const qFile = path.join(journalDir, `${standaloneQueuedRecordId(threadId, itemId)}.json`);
+    await waitUntil(() => existsSync(qFile));
+
+    const origExecute = session.execute.bind(session);
+    const execCalls: string[] = [];
+    session.execute = (async (command) => {
+      execCalls.push(command.type);
+      if (existsSync(qFile)) {
+        const current = JSON.parse(readFileSync(qFile, "utf8"));
+        submittedAtExecute = current.record.submittedTurnId;
+      }
+      return origExecute(command);
+    }) as typeof session.execute;
+
+    // 1. When markStandaloneQueuedSubmitted fails, thread/queue/start rejects BEFORE calling session.execute and keeps item.
+    failQueuedSave = true;
+    writeRequest(fixture.desktopInput, {
+      id: 451,
+      method: "thread/queue/start",
+      params: { threadId, queuedSubmissionId: itemId },
+    });
+    const failReply = await fixture.collector.waitFor((m) => m.id === 451);
+    expect(failReply).toHaveProperty("error");
+    expect(execCalls).toEqual([]);
+
+    // 2. Retry after write recovers -> fallback passes queueItemId and writes submittedTurnId BEFORE session.execute!
+    failQueuedSave = false;
+    writeRequest(fixture.desktopInput, {
+      id: 452,
+      method: "thread/queue/start",
+      params: { threadId, queuedSubmissionId: itemId },
+    });
+    const okReply = await fixture.collector.waitFor((m) => m.id === 452);
+    expect(okReply).not.toHaveProperty("error");
+    expect(execCalls).toEqual(["turn.start"]);
+    expect(typeof submittedAtExecute).toBe("string");
+    expect(submittedAtExecute!.length).toBeGreaterThan(0);
   });
 });

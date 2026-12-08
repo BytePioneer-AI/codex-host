@@ -4050,14 +4050,21 @@ export class AppServerHost {
   }
 
   #clearOfficialBlockingRequestsForThread(threadId: string): void {
-    let removed = false;
+    const removedIds = new Set<JsonRpcId>();
     for (const [requestId, trackedThreadId] of this.#officialBlockingRequests) {
       if (trackedThreadId === threadId) {
         this.#officialBlockingRequests.delete(requestId);
-        removed = true;
+        removedIds.add(requestId);
       }
     }
-    if (removed) this.#syncThreadInteractionState(threadId);
+    if (removedIds.size > 0) {
+      for (const [originalId, unconfirmedId] of this.#unconfirmedOfficialServerRequests) {
+        if (removedIds.has(unconfirmedId)) {
+          this.#unconfirmedOfficialServerRequests.delete(originalId);
+        }
+      }
+      this.#syncThreadInteractionState(threadId);
+    }
   }
 
   #finishOfficialTurn(value: JsonValue): void {
@@ -4302,10 +4309,15 @@ export class AppServerHost {
             this.#unconfirmedOfficialServerRequests.delete(originalId);
           }
           this.#officialServerRequests.delete(requestId);
-          const resolvedThreadId = this.#officialBlockingRequests.get(requestId);
-          if (resolvedThreadId !== undefined) {
-            this.#officialBlockingRequests.delete(requestId);
-            this.#syncThreadInteractionState(resolvedThreadId);
+          const awaitingConfirmation = [
+            ...this.#unconfirmedOfficialServerRequests.values(),
+          ].includes(requestId);
+          if (!awaitingConfirmation) {
+            const resolvedThreadId = this.#officialBlockingRequests.get(requestId);
+            if (resolvedThreadId !== undefined) {
+              this.#officialBlockingRequests.delete(requestId);
+              this.#syncThreadInteractionState(resolvedThreadId);
+            }
           }
         },
         respond: async (reply) => {
@@ -10716,6 +10728,8 @@ export class AppServerHost {
           sourceHostId,
           assertActive,
           preserveGroupSticky,
+          undefined,
+          queueItemId,
         );
       }
       return await this.#beginExternalCommand(
@@ -12277,7 +12291,9 @@ export class AppServerHost {
       const blockedItemIds = new Set<string>();
       for (const item of items) {
         const itemId = item.queueItemId ?? item.id;
-        if (item.automaticStartBlocked) blockedItemIds.add(itemId);
+        if (item.automaticStartBlocked || item.submittedTurnId !== undefined) {
+          blockedItemIds.add(itemId);
+        }
         if (item.submittedTurnId !== undefined) {
           submitted.set(itemId, {
             submittedTurnId: item.submittedTurnId,

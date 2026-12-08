@@ -268,7 +268,8 @@ export class DelegationWatchService {
   readonly #clientEvents: ClientEventSink | undefined;
   readonly #restoreGraceMs: number;
   readonly #isAutoResuming: ((threadId: string) => boolean) | undefined;
-  readonly #waitForRestartAdoption: (() => Promise<void>) | undefined;
+  readonly #isRestartAdoptionPending:
+    ((threadId: string) => boolean | Promise<boolean>) | undefined;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
   readonly #resumedAfterRestart = new Set<string>();
@@ -296,7 +297,7 @@ export class DelegationWatchService {
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
       isAutoResuming?: (threadId: string) => boolean;
-      waitForRestartAdoption?: () => Promise<void>;
+      isRestartAdoptionPending?: (threadId: string) => boolean | Promise<boolean>;
     } = {},
   ) {
     this.#api = api;
@@ -311,7 +312,7 @@ export class DelegationWatchService {
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
     this.#isAutoResuming = options.isAutoResuming;
-    this.#waitForRestartAdoption = options.waitForRestartAdoption;
+    this.#isRestartAdoptionPending = options.isRestartAdoptionPending;
     this.#ready = this.#store ? this.#restore(this.#store) : Promise.resolve();
   }
 
@@ -682,6 +683,14 @@ export class DelegationWatchService {
     this.nudge(threadId);
   }
 
+  /** Triggers an immediate check for local watches once a Host registration settles restart adoption. */
+  nudgeRestartAdoption(): void {
+    if (this.#closed) return;
+    if (this.#watches.some((watch) => watch.state === "watching" && !watch.hostId)) {
+      this.#requestImmediateTick();
+    }
+  }
+
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
     this.#closed = true;
@@ -980,9 +989,9 @@ export class DelegationWatchService {
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined
   > {
-    if (this.#waitForRestartAdoption) {
+    if (this.#isRestartAdoptionPending) {
       try {
-        await raceWithAbort(this.#waitForRestartAdoption(), this.#closeAbort.signal);
+        if (await this.#isRestartAdoptionPending(watch.threadId)) return undefined;
       } catch {
         return undefined;
       }

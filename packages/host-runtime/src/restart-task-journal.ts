@@ -53,6 +53,7 @@ export interface StandaloneQueuedRecord {
 }
 
 export interface PersistedGroupWake {
+  wakeId?: string | undefined;
   roomId: string;
   memberId: string;
   senderMemberId?: string | undefined;
@@ -252,6 +253,7 @@ function optionalNonNegativeInt(value: unknown): boolean {
 function isValidWake(value: unknown): value is PersistedGroupWake {
   if (!isPlainObject(value)) return false;
   return (
+    optionalString(value.wakeId) &&
     typeof value.roomId === "string" &&
     typeof value.memberId === "string" &&
     optionalString(value.senderMemberId) &&
@@ -595,6 +597,23 @@ function recordTimestampMs(record: RestartTaskRecord): number {
     : record.enqueuedAtMs;
 }
 
+export function isSameGroupWakeClaim(
+  flight: GroupFlightRecord,
+  pending: GroupPendingRecord,
+): boolean {
+  if (flight.roomId !== pending.roomId || flight.memberId !== pending.memberId) return false;
+  if (flight.wake.wakeId !== undefined && pending.wake.wakeId !== undefined) {
+    return flight.wake.wakeId === pending.wake.wakeId;
+  }
+  return (
+    pending.enqueuedAtMs <= flight.startedAtMs &&
+    flight.wake.epoch === pending.wake.epoch &&
+    flight.wake.hop === pending.wake.hop &&
+    flight.wake.senderMemberId === pending.wake.senderMemberId &&
+    (pending.wake.triggerSeq === undefined || pending.wake.triggerSeq === flight.wake.triggerSeq)
+  );
+}
+
 export class RestartTaskJournal {
   readonly #store: RestartTaskJournalStore | undefined;
   readonly #maxAgeMs: number;
@@ -605,6 +624,7 @@ export class RestartTaskJournal {
   readonly #standaloneFlights = new Map<string, StandaloneFlightRecord>();
   readonly #groupFlights = new Map<string, GroupFlightRecord>();
   readonly #groupPending = new Map<string, GroupPendingRecord>();
+  readonly #groupPendingSeq = new Map<string, number>();
   readonly #queuedIdsByThread = new Map<string, Set<string>>();
   readonly #queuedRecordsById = new Map<string, StandaloneQueuedRecord>();
   readonly #queuedTimestamps = new Map<string, number>();
@@ -631,6 +651,10 @@ export class RestartTaskJournal {
     return this.#closed;
   }
 
+  canResumeAttempt(resumeAttemptCount: number): boolean {
+    return resumeAttemptCount < this.#maxResumeAttempts;
+  }
+
   async adopt(filter?: (record: RestartTaskRecord) => boolean): Promise<AdoptedRestartTasks> {
     const empty: AdoptedRestartTasks = {
       standaloneFlights: [],
@@ -641,13 +665,25 @@ export class RestartTaskJournal {
     if (this.#closed || !this.#store) return empty;
     const records = await this.#store.adopt(filter);
     if (this.#closed) return empty;
+    const groupFlightsByKey = new Map<string, GroupFlightRecord>();
+    for (const raw of records) {
+      if (raw.kind === "group-flight") {
+        groupFlightsByKey.set(`${raw.roomId}:${raw.memberId}`, raw);
+      }
+    }
     const now = this.#now();
     for (const raw of records) {
       const record = structuredClone(raw);
+      if (record.kind === "group-pending") {
+        const flight = groupFlightsByKey.get(`${record.roomId}:${record.memberId}`);
+        if (flight && isSameGroupWakeClaim(flight, record)) {
+          this.#removeFromStore(record.id);
+          continue;
+        }
+      }
       const expired = now - recordTimestampMs(record) > this.#maxAgeMs;
       const attemptExceeded =
-        (record.kind === "standalone-flight" || record.kind === "group-flight") &&
-        record.resumeAttemptCount >= this.#maxResumeAttempts;
+        record.kind === "standalone-flight" && record.resumeAttemptCount >= this.#maxResumeAttempts;
       const waitingInteraction =
         (record.kind === "standalone-flight" || record.kind === "group-flight") &&
         record.waitingForInteraction === true;
@@ -831,8 +867,16 @@ export class RestartTaskJournal {
     if (!existing) return;
     const updated: StandaloneQueuedRecord = { ...existing, submittedTurnId: turnId };
     this.#queuedRecordsById.set(id, updated);
-    const write = this.#saveToStore(updated);
-    if (write) await write;
+    const write = this.#saveToStore(updated, true);
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      if (this.#queuedRecordsById.get(id) === updated) {
+        this.#queuedRecordsById.set(id, existing);
+      }
+      throw error;
+    }
   }
 
   clearStandaloneQueuedSubmitted(threadId: string, itemId: string, turnId: string): void {
@@ -866,6 +910,7 @@ export class RestartTaskJournal {
   }): void {
     if (this.#closed) return;
     const key = `${input.roomId}:${input.memberId}`;
+    this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
     const existing = this.#groupPending.get(key);
     const record: GroupPendingRecord = {
       id: groupPendingRecordId(input.roomId, input.memberId),
@@ -882,6 +927,7 @@ export class RestartTaskJournal {
   removeGroupPending(roomId: string, memberId: string): void {
     if (this.#closed) return;
     const key = `${roomId}:${memberId}`;
+    this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
     this.#groupPending.delete(key);
     this.#removeFromStore(groupPendingRecordId(roomId, memberId));
   }
@@ -891,10 +937,42 @@ export class RestartTaskJournal {
     const prefix = `${roomId}:`;
     for (const [key, record] of this.#groupPending) {
       if (key.startsWith(prefix)) {
+        this.#groupPendingSeq.set(key, (this.#groupPendingSeq.get(key) ?? 0) + 1);
         this.#groupPending.delete(key);
         this.#removeFromStore(record.id);
       }
     }
+  }
+
+  promoteGroupPendingToFlight(input: {
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    harnessId: string;
+    turnId?: string | undefined;
+    previousDeliveredSeq: number;
+    wake: PersistedGroupWake;
+    startedAtMs?: number | undefined;
+    resumeAttemptCount?: number | undefined;
+    waitingForInteraction?: boolean | undefined;
+  }): void {
+    if (this.#closed) return;
+    const key = `${input.roomId}:${input.memberId}`;
+    const seq = (this.#groupPendingSeq.get(key) ?? 0) + 1;
+    this.#groupPendingSeq.set(key, seq);
+    this.#groupPending.delete(key);
+    const record = this.#buildGroupFlightRecord(input);
+    this.#groupFlights.set(key, record);
+    const write = this.#saveToStore(record, true);
+    if (!write) return;
+    void write.then(
+      () => {
+        if (!this.#closed && this.#groupPendingSeq.get(key) === seq) {
+          this.#removeFromStore(groupPendingRecordId(input.roomId, input.memberId));
+        }
+      },
+      (error: unknown) => this.#diagnose(error),
+    );
   }
 
   recordGroupFlight(input: {
@@ -911,7 +989,24 @@ export class RestartTaskJournal {
   }): void {
     if (this.#closed) return;
     const key = `${input.roomId}:${input.memberId}`;
-    const record: GroupFlightRecord = {
+    const record = this.#buildGroupFlightRecord(input);
+    this.#groupFlights.set(key, record);
+    this.#saveToStore(record);
+  }
+
+  #buildGroupFlightRecord(input: {
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    harnessId: string;
+    turnId?: string | undefined;
+    previousDeliveredSeq: number;
+    wake: PersistedGroupWake;
+    startedAtMs?: number | undefined;
+    resumeAttemptCount?: number | undefined;
+    waitingForInteraction?: boolean | undefined;
+  }): GroupFlightRecord {
+    return {
       id: groupFlightRecordId(input.roomId, input.memberId),
       kind: "group-flight",
       roomId: input.roomId,
@@ -925,8 +1020,6 @@ export class RestartTaskJournal {
       resumeAttemptCount: input.resumeAttemptCount ?? 0,
       ...(input.waitingForInteraction ? { waitingForInteraction: true } : {}),
     };
-    this.#groupFlights.set(key, record);
-    this.#saveToStore(record);
   }
 
   updateGroupFlightTurnId(roomId: string, memberId: string, turnId: string): void {
@@ -1019,6 +1112,7 @@ export class RestartTaskJournal {
     this.#standaloneFlights.clear();
     this.#groupFlights.clear();
     this.#groupPending.clear();
+    this.#groupPendingSeq.clear();
     this.#queuedIdsByThread.clear();
     this.#queuedRecordsById.clear();
     this.#queuedTimestamps.clear();
@@ -1029,10 +1123,10 @@ export class RestartTaskJournal {
     await Promise.allSettled([...this.#writesById.values()]);
   }
 
-  #saveToStore(record: RestartTaskRecord): Promise<void> | undefined {
+  #saveToStore(record: RestartTaskRecord, required = false): Promise<void> | undefined {
     const store = this.#store;
     if (!store) return undefined;
-    return this.#enqueueWrite(record.id, () => store.save(structuredClone(record)));
+    return this.#enqueueWrite(record.id, () => store.save(structuredClone(record)), required);
   }
 
   #removeFromStore(id: string): void {
@@ -1041,16 +1135,14 @@ export class RestartTaskJournal {
     this.#enqueueWrite(id, () => store.remove(id));
   }
 
-  #enqueueWrite(id: string, operation: () => Promise<void>): Promise<void> {
+  #enqueueWrite(id: string, operation: () => Promise<void>, required = false): Promise<void> {
     const previous = this.#writesById.get(id) ?? Promise.resolve();
-    const next = previous
-      .catch(() => undefined)
-      .then(operation)
-      .catch((error: unknown) => this.#diagnose(error));
-    this.#writesById.set(id, next);
-    void next.finally(() => {
-      if (this.#writesById.get(id) === next) this.#writesById.delete(id);
+    const raw = previous.catch(() => undefined).then(operation);
+    const settled = raw.catch((error: unknown) => this.#diagnose(error));
+    this.#writesById.set(id, settled);
+    void settled.finally(() => {
+      if (this.#writesById.get(id) === settled) this.#writesById.delete(id);
     });
-    return next;
+    return required ? raw : settled;
   }
 }

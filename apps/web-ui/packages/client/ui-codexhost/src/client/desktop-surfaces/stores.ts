@@ -202,15 +202,24 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
 }
 
 export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
+  if (avatar.startsWith("custom:")) {
+    const customMap = (
+      globalThis as { __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>> }
+    ).__codexhostCustomRoleAvatarsV1;
+    return customMap?.[avatar] ?? "";
+  }
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinRoleAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinRoleAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
   const rawBuiltinAvatars: unknown = __DESKTOP_BUILTIN_ROLE_AVATARS__;
   const builtinAvatars: Readonly<Record<string, string>> =
     typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
       ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
       : {};
-  if (avatar.startsWith("builtin:")) {
-    return builtinAvatars[avatar.slice("builtin:".length)] ?? "";
-  }
-  return "";
+  return builtinAvatars[id] ?? "";
 }
 
 export function createDesktopStores(

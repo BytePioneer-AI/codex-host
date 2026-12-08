@@ -11,6 +11,8 @@ import {
 import { isOrbitComposer, orbitComposerKind } from "./renderer-composer-kind.js";
 import { handleRemoteConnectionsRequest } from "./remote-connections-request.js";
 import {
+  ROLES_AVATAR_METHOD,
+  ROLES_LIST_METHOD,
   catalogModelForRef,
   harnessModelRefFromKey,
   sameHarnessModelRef,
@@ -139,6 +141,11 @@ import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-sta
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
 import { installRendererSkillReferences } from "./renderer-skill-reference.js";
+import {
+  publishBuiltinRoleAvatars,
+  resolveBuiltinRoleAvatarUrl,
+} from "./renderer-builtin-role-avatars.js";
+import { isSafeRoleAvatarDataUrl } from "./renderer-delegation-role-mention.js";
 import {
   DELEGATION_MENTION_MENU_SELECTOR,
   DELEGATION_MENTION_STYLE_SELECTOR,
@@ -1088,6 +1095,31 @@ export function installRendererBindingProbe(
   };
   let cachedPickerRoles: readonly CachedDesktopRole[] = [];
   let pickerRolesInFlight: Promise<void> | null = null;
+  const customRoleAvatarUrls = new Map<string, string | null>();
+  const customRoleAvatarInFlight = new Map<string, Promise<void>>();
+  const resolveDesktopRoleAvatar = (avatar: string): string => {
+    if (avatar.startsWith("custom:")) {
+      return customRoleAvatarUrls.get(avatar) ?? "";
+    }
+    return resolveBuiltinRoleAvatarUrl(avatar, window);
+  };
+  const syncCustomRoleAvatarsGlobal = (): void => {
+    const next: Record<string, string> = {};
+    for (const [key, url] of customRoleAvatarUrls) {
+      if (url) next[key] = url;
+    }
+    (
+      window as unknown as {
+        __codexhostCustomRoleAvatarsV1?: Readonly<Record<string, string>>;
+      }
+    ).__codexhostCustomRoleAvatarsV1 = next;
+  };
+  publishBuiltinRoleAvatars(window);
+  (
+    window as unknown as {
+      __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
+    }
+  ).__codexhostDesktopRoleAvatarUrlV1 = resolveDesktopRoleAvatar;
   const applyPickerRoles = (control?: ComposerAgentControl): void => {
     const onSelectRole = (roleSlug: string): void => {
       void desktopSurfaces?.startRoleThread(roleSlug).catch(() => undefined);
@@ -1103,6 +1135,44 @@ export function installRendererBindingProbe(
       mounted.control.picker.setRoles?.(cachedPickerRoles, onSelectRole, onManageRoles);
     }
   };
+  const ensureCustomRoleAvatarsLoaded = (roles: readonly CachedDesktopRole[]): void => {
+    const activeCustomAvatars = new Set(
+      roles.map((role) => role.avatar).filter((avatar) => avatar.startsWith("custom:")),
+    );
+    let pruned = false;
+    for (const key of [...customRoleAvatarUrls.keys()]) {
+      if (!activeCustomAvatars.has(key)) {
+        customRoleAvatarUrls.delete(key);
+        pruned = true;
+      }
+    }
+    if (pruned) syncCustomRoleAvatarsGlobal();
+    const client = modelClientForHost("local");
+    if (!client?.sendDesktopSurfaceRequest || activeCustomAvatars.size === 0) return;
+    for (const avatar of activeCustomAvatars) {
+      if (customRoleAvatarUrls.has(avatar) || customRoleAvatarInFlight.has(avatar)) continue;
+      const request = client
+        .sendDesktopSurfaceRequest<{ dataUrl?: string | null }>(ROLES_AVATAR_METHOD, { avatar })
+        .then((result) => {
+          if (disposed) return;
+          const dataUrl = isSafeRoleAvatarDataUrl(result?.dataUrl) ? result.dataUrl : null;
+          customRoleAvatarUrls.set(avatar, dataUrl);
+          syncCustomRoleAvatarsGlobal();
+          applyPickerRoles();
+          delegationMention?.syncStyles();
+          delegationMention?.refresh();
+        })
+        .catch(() => {
+          // Leave uncached on transient failure so a later refresh can retry.
+        })
+        .finally(() => {
+          if (customRoleAvatarInFlight.get(avatar) === request) {
+            customRoleAvatarInFlight.delete(avatar);
+          }
+        });
+      customRoleAvatarInFlight.set(avatar, request);
+    }
+  };
   const refreshPickerRoles = (): Promise<void> => {
     if (pickerRolesInFlight) return pickerRolesInFlight;
     const client = modelClientForHost("local");
@@ -1116,12 +1186,14 @@ export function installRendererBindingProbe(
           harnessId: string;
           avatar: string;
         }[];
-      }>("codexhost/roles/list", { locale: settingsLifecycle.locale })
+      }>(ROLES_LIST_METHOD, { locale: settingsLifecycle.locale })
       .then((result) => {
         if (disposed) return;
         cachedPickerRoles = Array.isArray(result?.roles) ? result.roles : [];
         applyPickerRoles();
+        delegationMention?.syncStyles();
         delegationMention?.refresh();
+        ensureCustomRoleAvatarsLoaded(cachedPickerRoles);
       })
       .catch(() => {
         // Keep previously loaded Roles when Host is momentarily unavailable.
@@ -4416,9 +4488,11 @@ export function installRendererBindingProbe(
       }
     },
     readRoles: (editor) => {
-      if (mentionHostIdForEditor(editor) !== "local" || cachedPickerRoles.length === 0) return [];
+      if (editor && mentionHostIdForEditor(editor) !== "local") return [];
+      if (cachedPickerRoles.length === 0) return [];
       return cachedPickerRoles.map((role) => {
         const plugin = pluginForHost("local", role.harnessId);
+        const avatarUrl = resolveDesktopRoleAvatar(role.avatar);
         return {
           slug: role.slug,
           name: role.name,
@@ -4426,6 +4500,7 @@ export function installRendererBindingProbe(
           harnessId: role.harnessId,
           harnessLabel: rendererAgentLabel(role.harnessId, plugin),
           avatar: role.avatar,
+          ...(avatarUrl ? { avatarUrl } : {}),
         };
       });
     },
@@ -4485,6 +4560,7 @@ export function installRendererBindingProbe(
       };
     },
   });
+  delegationMention.syncStyles();
 
   const connectedComposers = (): MountedComposer[] =>
     [...mountedByComposer.values()].filter(
@@ -4724,6 +4800,8 @@ export function installRendererBindingProbe(
       widgets.dispose();
       unbindDesktopExtensions();
       pendingDefaultPreferences.clear();
+      customRoleAvatarUrls.clear();
+      customRoleAvatarInFlight.clear();
       window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, onPreferencesChanged);
       questions?.dispose();
       usageNotificationDispose();

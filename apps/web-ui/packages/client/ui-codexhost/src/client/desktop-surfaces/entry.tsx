@@ -676,4 +676,4 @@ const runtime: DesktopSurfacesRuntime = {
   window as unknown as {
     __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string;
   }
-).__codexhostDesktopRoleAvatarUrlV1 = resolveBuiltinRoleAvatarUrl;
+).__codexhostDesktopRoleAvatarUrlV1 ??= resolveBuiltinRoleAvatarUrl;

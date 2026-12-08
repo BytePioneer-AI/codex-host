@@ -13,6 +13,7 @@ import {
   installRendererDelegationMention,
   type RendererDelegationRoleTarget,
 } from "../src/renderer-delegation-mention.js";
+import { isSafeRoleAvatarDataUrl } from "../src/renderer-delegation-role-mention.js";
 import { mutationMayAffectComposer } from "../src/renderer-binding-probe.js";
 
 describe("delegation mention trigger", () => {
@@ -391,6 +392,8 @@ describe("delegation mention roles section and selection", () => {
     for (const dispose of disposers.splice(0)) dispose();
     delete (window as unknown as { __codexhostDesktopRoleAvatarUrlV1?: unknown })
       .__codexhostDesktopRoleAvatarUrlV1;
+    delete (window as unknown as { __codexhostBuiltinRoleAvatarsV1?: unknown })
+      .__codexhostBuiltinRoleAvatarsV1;
     document.body.replaceChildren();
     document.head.replaceChildren();
     vi.restoreAllMocks();
@@ -510,13 +513,82 @@ describe("delegation mention roles section and selection", () => {
     expect(secondRole?.querySelector("svg")).not.toBeNull();
     expect(secondRole?.querySelector("[data-role-harness]")?.textContent).toBe("Codex");
 
-    // Chip stylesheet styles role carriers with default badge icon and per-role portrait override.
+    // Chip stylesheet styles role carriers with default badge icon and equal-specificity
+    // per-role portrait override placed AFTER the default rule so the portrait always wins.
     const styleText =
       document.querySelector<HTMLStyleElement>(DELEGATION_MENTION_STYLE_SELECTOR)?.textContent ??
       "";
-    expect(styleText).toContain('agent-mention-path^="subagent://codexhost-role/"');
-    expect(styleText).toContain('agent-mention-path="subagent://codexhost-role/reviewer"');
+    const defaultRule =
+      '[agent-mention-path^="subagent://codexhost-role/"][agent-mention-display-name]::before';
+    const overrideRule =
+      '[agent-mention-path="subagent://codexhost-role/reviewer"][agent-mention-display-name]::before';
+    expect(styleText).toContain(defaultRule);
+    expect(styleText).toContain(overrideRule);
+    expect(styleText.indexOf(overrideRule)).toBeGreaterThan(styleText.indexOf(defaultRule));
     expect(styleText).toContain(portraitUrl);
+  });
+
+  it("syncs builtin and custom role chip styles eagerly while menu is closed without requiring desktop-surfaces", () => {
+    const builtinUrl = "data:image/webp;base64,UklGRh4AAABXRUJQ";
+    const customUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    (
+      window as unknown as {
+        __codexhostBuiltinRoleAvatarsV1?: Readonly<Record<string, string>>;
+      }
+    ).__codexhostBuiltinRoleAvatarsV1 = { "reviewer-otter": builtinUrl };
+
+    let loadedRoles: readonly RendererDelegationRoleTarget[] = [];
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => loadedRoles,
+      readTargets: () => [],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => document.body,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    // Before roles arrive, no style element is mounted.
+    menu.syncStyles();
+    expect(document.querySelector(DELEGATION_MENTION_STYLE_SELECTOR)).toBeNull();
+
+    // Once roles + custom avatar arrive asynchronously, syncStyles updates chip rules immediately
+    // even though the `#` menu has never been opened and __codexhostDesktopRoleAvatarUrlV1 is absent.
+    loadedRoles = [
+      {
+        slug: "reviewer",
+        name: "代码审查员",
+        description: "静态代码审查",
+        harnessId: "pi",
+        harnessLabel: "Pi",
+        avatar: "builtin:reviewer-otter",
+      },
+      {
+        slug: "custom-otter",
+        name: "Custom Otter",
+        description: "Custom portrait",
+        harnessId: "codex",
+        harnessLabel: "Codex",
+        avatar: "custom:otter.png",
+        avatarUrl: customUrl,
+      },
+    ];
+    menu.syncStyles();
+
+    const styleText =
+      document.querySelector<HTMLStyleElement>(DELEGATION_MENTION_STYLE_SELECTOR)?.textContent ??
+      "";
+    expect(styleText).toContain(
+      `[agent-mention-path="subagent://codexhost-role/reviewer"][agent-mention-display-name]::before{background:url("${builtinUrl}")`,
+    );
+    expect(styleText).toContain(
+      `[agent-mention-path="subagent://codexhost-role/custom-otter"][agent-mention-display-name]::before{background:url("${customUrl}")`,
+    );
+
+    expect(isSafeRoleAvatarDataUrl(builtinUrl)).toBe(true);
+    expect(isSafeRoleAvatarDataUrl(customUrl)).toBe(true);
+    expect(isSafeRoleAvatarDataUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBe(false);
+    expect(isSafeRoleAvatarDataUrl("javascript:alert(1)")).toBe(false);
   });
 
   it("omits the Roles section when no roles are configured", () => {

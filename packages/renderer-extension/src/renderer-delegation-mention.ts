@@ -262,7 +262,7 @@ function syncChipStyle(
       } catch {
         return [];
       }
-      const selector = `[agent-mention-path=${cssString(path)}]::before`;
+      const selector = `[agent-mention-path=${cssString(path)}][agent-mention-display-name]::before`;
       return [
         `${selector}{background:url(${cssString(avatarUrl)}) center/cover no-repeat;` +
           `border-radius:9999px;}`,
@@ -296,7 +296,7 @@ interface ActiveTrigger {
 }
 
 export interface RendererDelegationMentionOptions {
-  readRoles?(editor: HTMLElement): readonly RendererDelegationRoleTarget[];
+  readRoles?(editor?: HTMLElement): readonly RendererDelegationRoleTarget[];
   readTargets(editor: HTMLElement): readonly RendererDelegationTarget[];
   /** Whether the editable element belongs to a Composer we manage. */
   isComposerEditor(editor: HTMLElement): boolean;
@@ -314,6 +314,8 @@ export interface RendererDelegationMentionOptions {
 export interface RendererDelegationMentionControl {
   /** Re-render the open menu after its data sources changed. */
   refresh(): void;
+  /** Synchronize chip avatar/icon `<style>` rules even while the menu is closed. */
+  syncStyles(): void;
   /** Type `#` at the editor caret (spaced from a preceding word) to open the menu. */
   openFor(editor: HTMLElement): void;
   dispose(): void;
@@ -363,7 +365,12 @@ export function installRendererDelegationMention(
 ): RendererDelegationMentionControl {
   const view = ownerDocument.defaultView;
   if (!view) {
-    return { refresh: () => undefined, openFor: () => undefined, dispose: () => undefined };
+    return {
+      refresh: () => undefined,
+      syncStyles: () => undefined,
+      openFor: () => undefined,
+      dispose: () => undefined,
+    };
   }
   const iconCache = new Map<RendererAgent, string | null>();
 
@@ -405,8 +412,31 @@ export function installRendererDelegationMention(
   let rowsRendered = 0;
   let lastRenderKey: string | null = null;
   let lastChipStyleKey: string | null = null;
+  let lastTargets: readonly RendererDelegationTarget[] = [];
   let refreshFrame: number | null = null;
   let refreshPending = false;
+
+  const syncChipStylesFor = (
+    targets: readonly RendererDelegationTarget[],
+    roles: readonly { role: RendererDelegationRoleTarget; avatarUrl: string }[],
+  ): void => {
+    const chipStyleKey = [
+      targets
+        .map(
+          ({ agent, plugin }) => `${agent}\x1f${plugin?.icon ?? ""}\x1f${plugin?.iconStyle ?? ""}`,
+        )
+        .join("\x1e"),
+      roles.map(({ role, avatarUrl }) => `${role.slug}\x1f${avatarUrl}`).join("\x1e"),
+    ].join("\x1d");
+    if (chipStyleKey === lastChipStyleKey) return;
+    lastChipStyleKey = chipStyleKey;
+    syncChipStyle(
+      ownerDocument,
+      targets,
+      roles.map(({ role, avatarUrl }) => ({ slug: role.slug, avatarUrl })),
+      iconCache,
+    );
+  };
 
   const close = (): void => {
     const wasActive =
@@ -765,27 +795,12 @@ export function installRendererDelegationMention(
       options.onOpen?.(trigger.editor);
     }
     const allTargets = options.readTargets(trigger.editor);
+    lastTargets = allTargets;
     const allRoles = (options.readRoles?.(trigger.editor) ?? []).map((role) => ({
       role,
       avatarUrl: resolveRoleMentionAvatarUrl(role, view),
     }));
-    const chipStyleKey = [
-      allTargets
-        .map(
-          ({ agent, plugin }) => `${agent}\x1f${plugin?.icon ?? ""}\x1f${plugin?.iconStyle ?? ""}`,
-        )
-        .join("\x1e"),
-      allRoles.map(({ role, avatarUrl }) => `${role.slug}\x1f${avatarUrl}`).join("\x1e"),
-    ].join("\x1d");
-    if (chipStyleKey !== lastChipStyleKey) {
-      lastChipStyleKey = chipStyleKey;
-      syncChipStyle(
-        ownerDocument,
-        allTargets,
-        allRoles.map(({ role, avatarUrl }) => ({ slug: role.slug, avatarUrl })),
-        iconCache,
-      );
-    }
+    syncChipStylesFor(allTargets, allRoles);
     const roleAvatarBySlug = new Map(
       allRoles.map(({ role, avatarUrl }) => [role.slug, avatarUrl] as const),
     );
@@ -1126,11 +1141,21 @@ export function installRendererDelegationMention(
     ownerDocument.execCommand("insertText", false, trigger(previous));
   };
 
+  const syncStyles = (): void => {
+    const allRoles = (options.readRoles?.() ?? []).map((role) => ({
+      role,
+      avatarUrl: resolveRoleMentionAvatarUrl(role, view),
+    }));
+    if (allRoles.length === 0 && lastTargets.length === 0) return;
+    syncChipStylesFor(lastTargets, allRoles);
+  };
+
   return {
     openFor,
     refresh: () => {
       if (openedFor) flushScheduledRefresh();
     },
+    syncStyles,
     dispose,
   };
 }

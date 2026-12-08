@@ -1,10 +1,16 @@
 /**
  * Role presentation, filtering, and avatar helpers for Codex Desktop's `#` menu.
  */
+import { resolveBuiltinRoleAvatarUrl } from "./renderer-builtin-role-avatars.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ROLE_AVATAR_SIZE = 20;
 const ROLE_BADGE_GLYPH_SIZE = 14;
+const SAFE_ROLE_AVATAR_DATA_URL_PATTERN = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/u;
+
+export function isSafeRoleAvatarDataUrl(value: unknown): value is string {
+  return typeof value === "string" && SAFE_ROLE_AVATAR_DATA_URL_PATTERN.test(value);
+}
 
 /** Neutral ID-badge SVG data URL used as the default `::before` icon on Role chips. */
 export const ROLE_BADGE_CHIP_ICON_DATA_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
@@ -77,6 +83,8 @@ export function resolveRoleMentionAvatarUrl(
 ): string {
   const direct = role.avatarUrl?.trim();
   if (direct) return direct;
+  const builtin = resolveBuiltinRoleAvatarUrl(role.avatar, ownerWindow);
+  if (builtin) return builtin;
   const resolver = (
     ownerWindow as
       | (Window & { __codexhostDesktopRoleAvatarUrlV1?: (avatar: string) => string })

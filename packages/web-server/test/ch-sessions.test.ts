@@ -1184,6 +1184,70 @@ it("rereads section placement after an archive notification invalidates the held
   ]);
 });
 
+it("starts a section-targeted draft's Thread in that section and refuses started drafts", async (t) => {
+  const host = new FakeChHost();
+  const { root, rpc, list } = setupSectionRpc(t, host);
+  const members: ReturnType<FakeChHost["add"]>[] = [];
+  const moves: unknown[] = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/list")
+      return {
+        ...sectionFollowArgs,
+        sections: [{ id: "research", name: "Research", threads: members }],
+      } as T;
+    if (method === "codexhost/thread/sections/move") {
+      moves.push(params);
+      const thread = host.threads.get(String(params.threadId));
+      if (thread) members.push(thread);
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+  assert.ok((await list()).ok);
+  const setDraftSection = (sessionId: string, sectionId: string | null) =>
+    rpc.dispatch("workspace/setDraftSection", { args: { request: { sessionId, sectionId } } });
+  const create = async () => {
+    const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+    assert.ok(draft.ok);
+    return (draft.value as { sessionId: string }).sessionId;
+  };
+  const prompt = async (sessionId: string) => {
+    const sent = await rpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId,
+          requestId: sessionId,
+          content: [{ type: "text", text: "hello" }],
+          mode: "queue",
+        },
+      },
+    });
+    assert.ok(sent.ok, sent.ok ? undefined : sent.error.message);
+  };
+
+  const targeted = await create();
+  assert.equal((await setDraftSection(targeted, "missing")).ok, false);
+  assert.deepEqual(await setDraftSection(targeted, "research"), {
+    ok: true,
+    value: { sectionId: "research" },
+  });
+  await prompt(targeted);
+  for (let i = 0; i < 50 && moves.length === 0; i++) await immediate();
+  const started = members[0];
+  assert.ok(started && started.id !== targeted);
+  assert.deepEqual(moves, [{ threadId: started.id, sectionId: "research", beforeThreadId: null }]);
+  assert.equal((await setDraftSection(targeted, null)).ok, false);
+
+  // A cleared target starts the next Thread unsectioned.
+  const cleared = await create();
+  assert.ok((await setDraftSection(cleared, "research")).ok);
+  assert.ok((await setDraftSection(cleared, null)).ok);
+  await prompt(cleared);
+  for (let i = 0; i < 20; i++) await immediate();
+  assert.equal(moves.length, 1);
+});
+
 it("preserves omitted, null and precise section anchors and surfaces Host owner rejection", async (t) => {
   const host = new FakeChHost();
   const { root, workspaces, rpc, list, move, subscribe } = setupSectionRpc(t, host);

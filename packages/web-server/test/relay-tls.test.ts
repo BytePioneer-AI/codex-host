@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { connect as connectHttp2, createServer as createHttp2Server } from "node:http2";
+import { createServer as createNetServer, type Socket } from "node:net";
 import { Duplex } from "node:stream";
 import { connect, createSecureContext, type ConnectionOptions } from "node:tls";
 import { it, type TestContext } from "node:test";
@@ -10,12 +12,14 @@ import { RelayTls } from "../src/remote-relay/tls.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { credentials } from "./support/relay.ts";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, halfCloseTimeoutMs?: number) {
   const http = createServer();
   const trust = new RequestTrust(undefined);
-  const tls = new RelayTls(http, trust);
+  const tls = new RelayTls(http, trust, halfCloseTimeoutMs);
   const server = createHttp2Server();
+  const serverStreams: Array<import("node:http2").ServerHttp2Stream> = [];
   server.on("stream", (stream) => {
+    serverStreams.push(stream);
     stream.on("error", () => stream.destroy());
     stream.respond({ ":status": 200 });
     tls.accept(stream, { [headers.clientAddress]: "198.51.100.23" }, "phone.relay.test");
@@ -41,7 +45,7 @@ async function fixture(t: TestContext) {
     phones.push(socket);
     return socket;
   };
-  return { tls, phone, stream, http, trust };
+  return { tls, phone, stream, http, trust, serverStreams };
 }
 
 it("multiplexes relay requests with socket trust and response finish callbacks", async (t) => {
@@ -150,3 +154,185 @@ it(
     assert.ok(performance.now() - start < 12_000);
   },
 );
+
+it("delivers >200 KB HTTP/1.1 Connection: close responses over a 64 KiB HTTP/2 relay stream without truncation", async (t) => {
+  const f = await fixture(t);
+  f.tls.useCertificate(createSecureContext(credentials));
+  const payload = Buffer.from(JSON.stringify({ snapshot: "x".repeat(240 * 1024) }));
+  f.http.on("request", async (request, response) => {
+    for await (const _chunk of request) {
+      // Drain POST request body before responding.
+    }
+    response.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": String(payload.length),
+    });
+    response.end(payload);
+  });
+
+  // Real TCP <-> HTTP/2 relay forwarder using the default 65,535-byte HTTP/2 initial window and
+  // the same `stream.on("aborted", abort)` teardown semantics as @codexhost/remote-relay.
+  let clientStreamAborted = false;
+  const tcpSockets = new Set<Socket>();
+  const tcpEntry = createNetServer((tcpSocket) => {
+    tcpSockets.add(tcpSocket);
+    tcpSocket.once("close", () => tcpSockets.delete(tcpSocket));
+    const relayStream = f.stream();
+    const abort = () => {
+      tcpSocket.destroy();
+      relayStream.destroy();
+    };
+    tcpSocket.on("error", abort);
+    relayStream.on("error", abort);
+    relayStream.on("aborted", () => {
+      clientStreamAborted = true;
+      abort();
+    });
+    relayStream.once("close", () => {
+      if (relayStream.rstCode !== 0) abort();
+    });
+    tcpSocket.once("close", () => {
+      if (!tcpSocket.readableEnded || !tcpSocket.writableFinished) relayStream.destroy();
+    });
+    tcpSocket.pipe(relayStream);
+
+    // Pace relay -> client delivery in 16 KiB slices to model WAN/rate-limit backpressure so
+    // unread bytes remain buffered when the host finishes writing the HTTP/1.1 response.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let blocked = false;
+    const pump = () => {
+      if (timer || blocked || relayStream.destroyed || tcpSocket.destroyed) return;
+      if (relayStream.readableLength > 0) {
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (relayStream.destroyed || tcpSocket.destroyed) return;
+          const size = Math.min(relayStream.readableLength, 16 * 1024);
+          if (size === 0) return;
+          const chunk = relayStream.read(size) as Buffer | null;
+          if (!chunk) return;
+          blocked = !tcpSocket.write(chunk);
+          if (!blocked) pump();
+        }, 2);
+        return;
+      }
+      relayStream.read(0);
+    };
+    relayStream.on("readable", pump);
+    tcpSocket.on("drain", () => {
+      blocked = false;
+      pump();
+    });
+    relayStream.once("end", () => tcpSocket.end());
+    relayStream.once("close", () => clearTimeout(timer));
+    tcpSocket.once("close", () => clearTimeout(timer));
+    pump();
+  });
+  tcpEntry.listen(0, "127.0.0.1");
+  await once(tcpEntry, "listening");
+  t.after(async () => {
+    for (const socket of tcpSockets) socket.destroy();
+    await new Promise<void>((resolve) => tcpEntry.close(() => resolve()));
+  });
+
+  const entryPort = (tcpEntry.address() as { port: number }).port;
+  const reqBody = Buffer.from(JSON.stringify({ threadId: "t-large", truncateToolOutput: true }));
+  const agent = new HttpsAgent({ keepAlive: false });
+  t.after(() => agent.destroy());
+
+  const received = await new Promise<Buffer>((resolve, reject) => {
+    const req = httpsRequest(
+      {
+        hostname: "127.0.0.1",
+        port: entryPort,
+        servername: "phone.relay.test",
+        path: "/api/ch/v1/snapshot",
+        method: "POST",
+        agent,
+        headers: {
+          host: "phone.relay.test",
+          "content-type": "application/json",
+          "content-length": String(reqBody.length),
+          connection: "close",
+        },
+        rejectUnauthorized: false,
+        ALPNProtocols: ["http/1.1"],
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("aborted", () => reject(new Error("response aborted before completion")));
+        res.on("error", reject);
+        res.on("end", () => {
+          assert.equal(res.statusCode, 200);
+          resolve(Buffer.concat(chunks));
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(reqBody);
+  });
+
+  assert.equal(clientStreamAborted, false, "relay HTTP/2 stream must not be reset on normal close");
+  assert.equal(received.length, payload.length);
+  assert.deepEqual(received, payload);
+});
+
+it("destroys aborted streams promptly and reaps half-closed streams when the peer never sends EOF", async (t) => {
+  const f = await fixture(t, 120);
+  f.tls.useCertificate(createSecureContext(credentials));
+  f.http.on("request", (request, response) => {
+    if (request.url === "/abort") {
+      response.writeHead(200, { "content-type": "text/plain" });
+      response.write("partial");
+      setTimeout(() => response.destroy(), 10);
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/plain", "content-length": "2" });
+    response.end("ok");
+  });
+
+  // 1. Server-side abnormal response.destroy() closes the underlying HTTP/2 stream immediately.
+  const abortClientStream = f.stream();
+  abortClientStream.on("error", () => {});
+  const abortTls = connect({
+    socket: abortClientStream,
+    servername: "phone.relay.test",
+    ALPNProtocols: ["http/1.1"],
+    rejectUnauthorized: false,
+  });
+  abortTls.on("error", () => {});
+  t.after(() => abortTls.destroy());
+  await once(abortTls, "secureConnect");
+  const abortServerStream = f.serverStreams.at(-1)!;
+  const abortClosed = once(abortServerStream, "close");
+  abortTls.write("GET /abort HTTP/1.1\r\nHost: phone.relay.test\r\nConnection: close\r\n\r\n");
+  abortTls.resume();
+  await abortClosed;
+  assert.equal(abortServerStream.destroyed, true);
+
+  // 2. Half-closed peer that reads the full response but never sends EOF is reaped after timeout.
+  const lingerClientStream = f.stream();
+  lingerClientStream.on("error", () => {});
+  const lingerTls = connect({
+    socket: lingerClientStream,
+    servername: "phone.relay.test",
+    ALPNProtocols: ["http/1.1"],
+    rejectUnauthorized: false,
+    allowHalfOpen: true,
+  });
+  lingerTls.on("error", () => {});
+  t.after(() => lingerTls.destroy());
+  await once(lingerTls, "secureConnect");
+  const lingerServerStream = f.serverStreams.at(-1)!;
+  const lingerClosed = once(lingerServerStream, "close");
+  let responseText = "";
+  lingerTls.setEncoding("utf8");
+  lingerTls.on("data", (chunk: string) => {
+    responseText += chunk;
+  });
+  lingerTls.write("GET /ok HTTP/1.1\r\nHost: phone.relay.test\r\nConnection: close\r\n\r\n");
+  await once(lingerTls, "end");
+  assert.match(responseText, /\r\n\r\nok$/);
+  await lingerClosed;
+  assert.equal(lingerServerStream.destroyed, true);
+});

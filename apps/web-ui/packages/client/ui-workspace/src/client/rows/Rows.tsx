@@ -43,6 +43,7 @@ import type {
   WorkspaceBrowserProps,
 } from "../contract/slots.ts";
 import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
+import { effectiveThreadDescendantCount } from "../thread-tree.ts";
 import {
   THREAD_REFERENCE_MIME,
   threadReferenceInsert,
@@ -83,6 +84,7 @@ const rowInteractiveTarget = (target: EventTarget, row: Element | null): boolean
 
 const HOVER_PREWARM_DELAY_MS = 100;
 const EMPTY_MOVING_SECTION_SESSIONS: ReadonlySet<SessionId> = new Set();
+const EMPTY_TREE_ACTIVITY = { running: 0, pendingInteraction: 0, completed: 0 } as const;
 
 function useNoMovingSectionSessions<T>(selector: (snapshot: ReadonlySet<SessionId>) => T): T {
   return selector(EMPTY_MOVING_SECTION_SESSIONS);
@@ -728,6 +730,8 @@ export const SessionNodeItem = memo(
     const childGroupId = useThreadChildGroup();
     const tree = node.tree;
     const depth = tree?.depth ?? 0;
+    const descendantCount = effectiveThreadDescendantCount(node);
+    const treeActivity = tree?.activity ?? EMPTY_TREE_ACTIVITY;
     const markChildThreadsRead =
       !row.archived && tree !== undefined && tree.activity.completed > 0
         ? () => {
@@ -781,8 +785,8 @@ export const SessionNodeItem = memo(
     );
     const activateRow = (split = false) => {
       if (dragged.current) return;
-      if (!split && selected && !row.archived && node.tree?.descendantCount) {
-        if (expanded) markCompletionsRead(node.tree.descendantIds);
+      if (!split && selected && !row.archived && descendantCount > 0) {
+        if (expanded && node.tree) markCompletionsRead(node.tree.descendantIds);
         toggle(node.id, !expanded, childGroupId);
         return;
       }
@@ -823,7 +827,7 @@ export const SessionNodeItem = memo(
         aria-current={selected ? "page" : undefined}
         aria-busy={sectionMoving || undefined}
         aria-level={depth + 1}
-        aria-expanded={node.tree?.descendantCount ? expanded : undefined}
+        aria-expanded={descendantCount > 0 ? expanded : undefined}
         tabIndex={-1}
         onContextMenu={(e) => {
           if (row.blank || (e.target as HTMLElement).closest("button")) return;
@@ -984,24 +988,24 @@ export const SessionNodeItem = memo(
         <div className={css.sessionMain}>
           <SessionRowContent
             identityLabel={
-              node.tree?.descendantCount
+              descendantCount > 0
                 ? !expanded && collapseStyle === "ring"
                   ? t("threadTree.expandSummary", {
                       title,
-                      summary: threadTreeSummary(node.tree.descendantCount, node.tree.activity, t),
+                      summary: threadTreeSummary(descendantCount, treeActivity, t),
                     })
                   : t(expanded ? "threadTree.collapse" : "threadTree.expand", {
-                      n: node.tree.descendantCount,
+                      n: descendantCount,
                     })
                 : undefined
             }
-            identityExpanded={node.tree?.descendantCount ? expanded : undefined}
+            identityExpanded={descendantCount > 0 ? expanded : undefined}
             identityControls={childGroupId}
             identity={
               <>
                 {renderSlot("sidebar.session.row.identity", { sessionId: node.id })}
-                {!expanded && collapseStyle === "ring" && !!node.tree?.descendantCount && (
-                  <ThreadTreeRing activity={node.tree.activity} />
+                {!expanded && collapseStyle === "ring" && descendantCount > 0 && (
+                  <ThreadTreeRing activity={treeActivity} />
                 )}
                 {showRemoteGlobe && row.remote && remoteColor !== undefined && (
                   <RemoteFolderGlobe
@@ -1021,7 +1025,7 @@ export const SessionNodeItem = memo(
             titlePrefix={renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })}
             title={title}
             onIdentityClick={
-              node.tree?.descendantCount
+              descendantCount > 0
                 ? (e) => {
                     e.stopPropagation();
                     toggle(node.id, !expanded, childGroupId);

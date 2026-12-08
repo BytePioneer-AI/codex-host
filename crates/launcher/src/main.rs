@@ -2138,6 +2138,20 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             codexhost_platform::open_external_url(path).map_err(Into::into)
         }
         Some("open-file") => Err("open-file requires one file path".into()),
+        Some("file-applications") if arguments.len() == 2 => {
+            let path = PathBuf::from(&arguments[1]).canonicalize()?;
+            let applications = codexhost_platform::file_applications(&path)?;
+            println!("{}", serde_json::to_string(&applications)?);
+            Ok(())
+        }
+        Some("file-applications") => Err("file-applications requires one file path".into()),
+        Some("open-file-with") if arguments.len() == 3 => {
+            let path = PathBuf::from(&arguments[2]).canonicalize()?;
+            codexhost_platform::open_file_with_application(&path, &arguments[1]).map_err(Into::into)
+        }
+        Some("open-file-with") => {
+            Err("open-file-with requires an application identifier and one file path".into())
+        }
         Some("reveal-file") if arguments.len() == 2 => {
             let path = Path::new(&arguments[1]);
             if !path.is_absolute() {

@@ -477,6 +477,8 @@ const _deepseek_ai_dsh_api_session_controller_session_list_parameter_0$schema = 
   'sessionId': z.intersection(z.string(), z.unknown()).readonly().optional(),
   'cursor': z.string().readonly().optional(),
   'workspaceId': z.string().readonly().optional(),
+  'parentSessionId': z.intersection(z.string(), z.unknown()).readonly().optional(),
+  'limit': z.number().readonly().optional(),
   'includeArchived': z.boolean().readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_list_result$schema$value

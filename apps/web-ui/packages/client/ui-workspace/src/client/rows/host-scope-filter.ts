@@ -297,6 +297,41 @@ export function hostScopeIncludesLocalSessions(
 }
 
 /**
+ * Whether catalog pagination (`list.hasMore` / `list.loading`) can still yield
+ * sessions within the active host & workspace scope, covering both local paging
+ * and unloaded sessions on scoped remote hosts.
+ */
+export function hostScopeHasMoreSessions(
+  state: HostScopeFilterState,
+  workspaces: readonly WorkspaceView[],
+  visibleWorkspaces: readonly WorkspaceView[],
+  list: {
+    readonly hasMore?: boolean | undefined;
+    readonly byId: Readonly<Record<string, unknown>>;
+  },
+  options?: {
+    readonly archivedSessionIds?: ReadonlySet<string> | undefined;
+    readonly archivedFilter?: "default" | "show" | "only" | undefined;
+  },
+): boolean {
+  if (list.hasMore !== true) return false;
+  if (hostScopeIncludesLocalSessions(state, workspaces, visibleWorkspaces)) return true;
+  const archived = options?.archivedSessionIds;
+  const filter = options?.archivedFilter ?? "default";
+  return visibleWorkspaces.some(
+    (workspace) =>
+      workspace.remote !== undefined &&
+      workspace.sessionIds.some((id) => {
+        if (list.byId[id] !== undefined) return false;
+        const isArchived = archived?.has(id) === true;
+        if (filter === "show") return true;
+        if (filter === "only") return isArchived;
+        return !isArchived;
+      }),
+  );
+}
+
+/**
  * Filter flat-list sessions by the active host & workspace scope:
  * - Unfiltered: returns all sessions unchanged.
  * - Filtered: keeps sessions belonging to the visible workspaces, plus

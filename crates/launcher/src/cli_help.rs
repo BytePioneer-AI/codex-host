@@ -82,6 +82,8 @@ pub(crate) fn subcommand_usage(arguments: &[String]) -> Option<&'static str> {
         ),
         "open-file" => ("codexhost open-file <file>", None),
         "reveal-file" => ("codexhost reveal-file <absolute-path>", None),
+        "file-applications" => ("codexhost file-applications <file>", None),
+        "open-file-with" => ("codexhost open-file-with <application-id> <file>", None),
         "open-loopback-url" => (
             "codexhost open-loopback-url\nReads a loopback root URL from stdin.",
             None,

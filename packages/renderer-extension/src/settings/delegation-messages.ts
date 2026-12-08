@@ -36,6 +36,7 @@ export interface DelegationMessages {
   readonly priorityPrefix: string;
   readonly prioritySteps: readonly [string, string, string];
   readonly followAgentDefault: string;
+  readonly followAgentDefaultNamed: string;
   readonly defaultThinking: string;
   readonly modelSelectLabel: string;
   readonly thinkingSelectLabel: string;
@@ -92,6 +93,7 @@ export const delegationEnglish: DelegationMessages = Object.freeze({
   priorityPrefix: "Priority:",
   prioritySteps: Object.freeze(["Per-delegation", "Defaults here", "Agent's own default"] as const),
   followAgentDefault: "Follow Agent default",
+  followAgentDefaultNamed: "Follow Agent default ({model})",
   defaultThinking: "Default thinking",
   modelSelectLabel: "{agent} default delegation model",
   thinkingSelectLabel: "{agent} thinking level",
@@ -144,6 +146,7 @@ export const delegationChinese: DelegationMessages = Object.freeze({
   priorityPrefix: "优先级：",
   prioritySteps: Object.freeze(["本次指定", "这里的默认", "Agent 自己的默认"] as const),
   followAgentDefault: "跟随 Agent 默认",
+  followAgentDefaultNamed: "跟随 Agent 默认（{model}）",
   defaultThinking: "默认强度",
   modelSelectLabel: "{agent} 被委派默认模型",
   thinkingSelectLabel: "{agent} 思考强度",

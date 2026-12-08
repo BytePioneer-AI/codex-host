@@ -4,6 +4,7 @@ import {
   type IncomingHttpHeaders,
   type ServerHttp2Stream,
 } from "node:http2";
+import { Duplex } from "node:stream";
 import { createSecureContext, createServer as createTlsServer, type SecureContext } from "node:tls";
 import { readClientHello } from "@codexhost/remote-relay/client-hello";
 import {
@@ -15,6 +16,208 @@ import {
 import type { RequestTrust } from "../request-trust.ts";
 import { HTTP_KEEP_ALIVE_TIMEOUT } from "../http-server.ts";
 
+/** Bound how long a half-closed relay stream waits for peer EOF after all response bytes flush. */
+const HALF_CLOSE_TIMEOUT_MS = 15_000;
+
+/**
+ * Bridges an outer HTTP/2 relay stream to Node's TLS server without letting a normal TLS socket
+ * teardown call `stream.destroy()` while the remote side is still draining buffered bytes.
+ */
+function createRelayTlsTransport(
+  stream: ServerHttp2Stream,
+  halfCloseTimeoutMs: number,
+): { transport: Duplex; abort: () => void } {
+  let aborted = false;
+  let halfCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelPendingWrite: (() => void) | undefined;
+
+  const clearTimers = () => {
+    if (halfCloseTimer !== undefined) {
+      clearTimeout(halfCloseTimer);
+      halfCloseTimer = undefined;
+    }
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
+    }
+  };
+
+  const abort = () => {
+    aborted = true;
+  };
+
+  const pumpRead = () => {
+    if (transport.destroyed || transport.readableEnded || stream.destroyed) return;
+    while (stream.readableLength > 0) {
+      const chunk = stream.read() as Buffer | null;
+      if (!chunk) break;
+      if (!transport.push(chunk)) return;
+    }
+    if (stream.readableEnded && stream.readableLength === 0 && !transport.readableEnded) {
+      transport.push(null);
+    }
+  };
+
+  const onStreamEnd = () => {
+    clearTimers();
+    if (!transport.destroyed && !transport.readableEnded) {
+      transport.push(null);
+    }
+  };
+
+  const onStreamAbort = () => {
+    aborted = true;
+    clearTimers();
+    if (!transport.destroyed) transport.destroy();
+  };
+
+  const onStreamError = (err: Error) => {
+    aborted = true;
+    clearTimers();
+    if (!transport.destroyed) transport.destroy(err);
+  };
+
+  const onStreamClose = () => {
+    clearTimers();
+    if (!transport.destroyed) {
+      if (stream.rstCode !== 0 || !stream.readableEnded) aborted = true;
+      transport.destroy();
+    }
+  };
+
+  const transport = new Duplex({
+    read() {
+      pumpRead();
+      if (!transport.destroyed && !transport.readableEnded && !stream.destroyed) {
+        stream.read(0);
+      }
+    },
+    write(chunk, encoding, callback) {
+      if (stream.destroyed || stream.writableEnded) {
+        callback(new Error("Relay stream closed"));
+        return;
+      }
+      if (stream.write(chunk, encoding)) {
+        callback();
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
+        stream.off("drain", onDrain);
+        stream.off("close", onClose);
+        stream.off("error", onError);
+        if (cancelPendingWrite === cancel) cancelPendingWrite = undefined;
+      };
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        callback(err ?? null);
+      };
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+      };
+      const onDrain = () => finish(null);
+      const onClose = () => finish(new Error("Relay stream closed"));
+      const onError = (err: Error) => finish(err);
+      cancelPendingWrite = cancel;
+      stream.once("drain", onDrain);
+      stream.once("close", onClose);
+      stream.once("error", onError);
+    },
+    final(callback) {
+      if (stream.destroyed || stream.writableFinished) {
+        callback();
+        return;
+      }
+      let settled = false;
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        stream.off("finish", onFinish);
+        stream.off("close", onClose);
+        stream.off("error", onError);
+        callback(err ?? null);
+      };
+      const onFinish = () => finish(null);
+      const onClose = () => finish(null);
+      const onError = (err: Error) => finish(err);
+      stream.once("finish", onFinish);
+      stream.once("close", onClose);
+      stream.once("error", onError);
+      if (!stream.writableEnded) {
+        stream.end();
+      }
+    },
+    destroy(err, callback) {
+      stream.off("readable", pumpRead);
+      stream.off("end", onStreamEnd);
+      stream.off("aborted", onStreamAbort);
+      stream.off("error", onStreamError);
+      stream.off("close", onStreamClose);
+      cancelPendingWrite?.();
+      cancelPendingWrite = undefined;
+
+      const graceful = !err && !aborted && transport.writableEnded;
+      if (!graceful) {
+        clearTimers();
+        if (!stream.destroyed) stream.destroy(err ?? undefined);
+        callback(err);
+        return;
+      }
+
+      if (!stream.destroyed) {
+        const armHalfCloseTimer = () => {
+          if (drainTimer !== undefined) {
+            clearTimeout(drainTimer);
+            drainTimer = undefined;
+          }
+          if (stream.destroyed || stream.readableEnded || halfCloseTimer !== undefined) return;
+          halfCloseTimer = setTimeout(() => {
+            halfCloseTimer = undefined;
+            if (!stream.destroyed) stream.destroy();
+          }, halfCloseTimeoutMs);
+          halfCloseTimer.unref();
+        };
+        const cleanupHalfClose = () => {
+          stream.off("finish", armHalfCloseTimer);
+          stream.off("end", cleanupHalfClose);
+          stream.off("close", cleanupHalfClose);
+          clearTimers();
+        };
+        if (!stream.writableEnded) {
+          stream.end();
+        }
+        if (stream.writableFinished) {
+          armHalfCloseTimer();
+        } else {
+          stream.once("finish", armHalfCloseTimer);
+          drainTimer = setTimeout(() => {
+            drainTimer = undefined;
+            if (!stream.destroyed) stream.destroy();
+          }, HTTP_KEEP_ALIVE_TIMEOUT);
+          drainTimer.unref();
+        }
+        stream.once("end", cleanupHalfClose);
+        stream.once("close", cleanupHalfClose);
+        stream.resume();
+      }
+      callback(null);
+    },
+  });
+
+  stream.on("readable", pumpRead);
+  stream.once("end", onStreamEnd);
+  stream.once("aborted", onStreamAbort);
+  stream.once("error", onStreamError);
+  stream.once("close", onStreamClose);
+
+  return { transport, abort };
+}
+
 /** Terminates phone and ACME TLS on relay streams without opening a listener. */
 export class RelayTls {
   private context: SecureContext | undefined;
@@ -23,6 +226,7 @@ export class RelayTls {
   constructor(
     private readonly server: Server,
     private readonly trust: RequestTrust,
+    private readonly halfCloseTimeoutMs = HALF_CLOSE_TIMEOUT_MS,
   ) {}
 
   get available(): boolean {
@@ -65,14 +269,22 @@ export class RelayTls {
         }
         // A TLS server completes Node's server-side handshake lifecycle before
         // HTTP/2 takes ownership. It has no listener; the relay stream is its input.
+        const { transport, abort } = createRelayTlsTransport(stream, this.halfCloseTimeoutMs);
         const tls = createTlsServer({
           SNICallback: (_servername, callback) => callback(null, context),
           ALPNProtocols: challenge ? ["acme-tls/1"] : ["h2", "http/1.1"],
         });
+        tls.on("tlsClientError", () => {
+          abort();
+          transport.destroy();
+        });
         tls.once("secureConnection", (socket) => {
           // Do not inherit the tunnel's half-open mode and retain slots after browser EOF.
           socket.allowHalfOpen = false;
-          socket.on("error", () => socket.destroy());
+          socket.on("error", () => {
+            abort();
+            socket.destroy();
+          });
           clearTimeout(deadline);
           if (challenge) {
             socket.end(() => socket.destroy());
@@ -140,7 +352,7 @@ export class RelayTls {
             this.server.emit("connection", socket);
           }
         });
-        tls.emit("connection", stream);
+        tls.emit("connection", transport);
       })
       .catch(() => stream.destroy());
   }

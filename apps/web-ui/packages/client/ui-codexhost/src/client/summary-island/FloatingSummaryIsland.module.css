@@ -2,7 +2,7 @@
  * top-right toggle button (never shifts or compresses the centered conversation). */
 
 .island {
-  --csp-bg: #ffffff;
+  --csp-bg: var(--dsw-alias-bg-layer-1);
   --csp-ring: rgb(15 23 42 / 7.5%);
   --csp-shadow:
     0 1px 2px rgb(15 23 42 / 3%), 0 8px 24px -4px rgb(15 23 42 / 6.5%),
@@ -91,7 +91,6 @@
 }
 
 :global(body[data-ds-dark-theme]) .island {
-  --csp-bg: var(--dsw-alias-bg-layer-1);
   --csp-ring: rgb(255 255 255 / 9%);
   --csp-shadow: 0 2px 6px rgb(0 0 0 / 28%), 0 12px 32px -4px rgb(0 0 0 / 42%);
 }

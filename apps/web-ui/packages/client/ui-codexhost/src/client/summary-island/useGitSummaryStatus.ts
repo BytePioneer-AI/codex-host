@@ -41,18 +41,40 @@ export function useGitSummaryStatus(options: {
   const changeCount =
     gitStore !== undefined && sessionId !== undefined ? gitStore.getChangeCount(sessionId) : 0;
 
-  const lastTokenRef = useRef<string | number | boolean | undefined>(refreshToken);
+  const prevSessionRef = useRef<SessionId | undefined>(sessionId);
+  const prevTokenRef = useRef<string | number | boolean | undefined>(refreshToken);
   useEffect(() => {
+    const sameSession = prevSessionRef.current === sessionId;
+    const prevToken = prevTokenRef.current;
+    prevSessionRef.current = sessionId;
+    prevTokenRef.current = refreshToken;
     if (!enabled || gitStore === undefined || sessionId === undefined) {
-      lastTokenRef.current = refreshToken;
       return;
     }
-    const tokenChanged = lastTokenRef.current !== refreshToken;
-    lastTokenRef.current = refreshToken;
-    if (tokenChanged || !state.reposLoaded) {
-      void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+    if (sameSession && prevToken === true && refreshToken === false) {
+      void gitStore
+        .refreshStatus(sessionId, { silent: true, refreshDiff: true })
+        .catch(() => undefined);
+      return;
     }
-  }, [enabled, gitStore, sessionId, refreshToken, state.reposLoaded]);
+    void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+  }, [enabled, gitStore, sessionId, refreshToken]);
+
+  useEffect(() => {
+    if (!enabled || gitStore === undefined || sessionId === undefined) return;
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const onRecover = (): void => {
+      if (document.visibilityState === "visible") {
+        void gitStore.refreshStatusThrottled(sessionId).catch(() => undefined);
+      }
+    };
+    document.addEventListener("visibilitychange", onRecover);
+    window.addEventListener("focus", onRecover);
+    return () => {
+      document.removeEventListener("visibilitychange", onRecover);
+      window.removeEventListener("focus", onRecover);
+    };
+  }, [enabled, gitStore, sessionId]);
 
   return { state, changeCount };
 }

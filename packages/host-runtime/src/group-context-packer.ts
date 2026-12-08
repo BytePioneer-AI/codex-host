@@ -772,3 +772,57 @@ export function packGroupContext(
 ): string {
   return packGroupContextWithImages(room, member, messages, options).context;
 }
+
+export const GROUP_AUTO_HANDOFF_DISTILL_PROMPT =
+  `Do NOT start new tasks or repeat your previous user-facing reply. ` +
+  `Following project/repository rules, immediately persist all durable decisions, current progress, changed file paths, open todos, and pitfalls into the appropriate project documentation and/or shared room memory. ` +
+  `When finished persisting, reply with only ${GROUP_NO_REPLY_MARKER}. (Your reply in this maintenance turn will NOT be posted to the group chat.)`;
+
+export interface BuildGroupAutoHandoffDistillContextOptions {
+  readonly memory?: GroupContextMemory | undefined;
+  readonly includeMemory?: boolean | undefined;
+  readonly forceRules?: boolean | undefined;
+}
+
+export function buildGroupAutoHandoffDistillContext(
+  room: GroupRoom,
+  member: GroupMember,
+  contextPercent: number,
+  waterlinePercent = DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+  options?: BuildGroupAutoHandoffDistillContextOptions,
+): string {
+  const pct = Math.max(0, Math.min(100, Math.round(contextPercent)));
+  const waterline = Math.max(1, Math.min(100, Math.round(waterlinePercent)));
+  const isFirstWake = member.lastRosterVersion === 0;
+  const includeRules = isFirstWake || options?.forceRules === true;
+  const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
+  const closeTag = "</codexhost_group>";
+  const distillInstruction =
+    `Your session context has reached ${pct}% (waterline ${waterline}%), and Host is about to automatically hand off this seat to a fresh session as soon as this turn finishes. ` +
+    `Do NOT start new tasks or repeat your previous user-facing reply. ` +
+    `Following project/repository rules, immediately persist all durable decisions, current progress, changed file paths, open todos, and pitfalls into the appropriate project documentation and/or shared room memory ("$CODEXHOST_CLI_PATH" group memory update ${room.roomId} ...). ` +
+    `When finished persisting, reply with only ${GROUP_NO_REPLY_MARKER}. (Your reply in this maintenance turn will NOT be posted to the group chat.)`;
+  const distillBlock = `<auto_handoff_distill percent="${pct}" threshold="${waterline}">\n${escape(distillInstruction)}\n</auto_handoff_distill>\n`;
+
+  let basePrefix = header(room, member, includeRules, rosterChanged);
+  if (bytes(basePrefix) + bytes(distillBlock) + bytes(closeTag) > GROUP_CONTEXT_MAX_BYTES) {
+    basePrefix = header(room, member, false, rosterChanged);
+  }
+  if (bytes(basePrefix) + bytes(distillBlock) + bytes(closeTag) > GROUP_CONTEXT_MAX_BYTES) {
+    basePrefix = header(room, member, false, false);
+  }
+  const includeMemory =
+    options?.includeMemory ??
+    (options?.memory !== undefined &&
+      (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
+  const maxMemoryBudget = Math.max(
+    0,
+    GROUP_CONTEXT_MAX_BYTES - bytes(basePrefix) - bytes(distillBlock) - bytes(closeTag),
+  );
+  const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
+  const context = `${basePrefix}${memorySection}${distillBlock}${closeTag}`;
+  if (bytes(context) > GROUP_CONTEXT_MAX_BYTES) {
+    throw new Error("Group auto-handoff distill context exceeds the context budget");
+  }
+  return context;
+}

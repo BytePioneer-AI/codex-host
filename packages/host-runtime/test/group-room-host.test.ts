@@ -7902,3 +7902,418 @@ it("memberUsageChanged emits changed() only on >=60% crossings/changes, drops ba
     await host.close();
   }
 });
+
+it("proactively runs silent distill turn and automatic same-harness handoff at >=60% without re-triggering", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const notifications: Array<{
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly roomId?: string;
+    readonly silent: boolean;
+    readonly failed?: boolean;
+  }> = [];
+  const handoffCalls: Array<{
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    harnessId: string;
+    contextPercent: number;
+  }> = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-auto-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-auto-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async (input) => {
+      handoffCalls.push(input);
+      const newThreadId = hostThreadIdSchema.parse(`thread-fresh-${++seqTurn}-${input.harnessId}`);
+      contextPercentByThread.set(newThreadId, 0);
+      await host.rebindThreadsForHandoff({
+        sourceThreadId: hostThreadIdSchema.parse(input.threadId),
+        targetThread: { threadId: newThreadId, harnessId: input.harnessId },
+        expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
+      });
+      return { newThreadId };
+    },
+    changed: () => {},
+    onTurnNotification: (event) => {
+      notifications.push(event);
+    },
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    const oldThreadId = alpha.threadId;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} implement feature`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const firstTurn = delivered[0]!;
+
+    // Normal turn completes with context at 64%.
+    contextPercentByThread.set(oldThreadId, 64);
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, firstTurn.turnId, () => "Implemented feature!");
+
+    // Proactive distill turn launches automatically after persisting notice.
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const distillTurn = delivered[1]!;
+    expect(distillTurn.threadId).toBe(oldThreadId);
+    expect(distillTurn.context).toContain('<auto_handoff_distill percent="64" threshold="60">');
+    expect(distillTurn.context).toContain(GROUP_NO_REPLY_MARKER);
+
+    const midTimeline = (await host.read({ roomId: room.roomId })).messages;
+    expect(
+      midTimeline.some(
+        (m) => m.senderType === "system" && m.content.includes("context reached 64%"),
+      ),
+    ).toBe(true);
+    const seqBeforeDistillEnd = (await host.get({ roomId: room.roomId })).room!.members[0]!
+      .lastDeliveredSeq;
+    expect(seqBeforeDistillEnd).toBe(1);
+
+    // Manual handoff must be rejected while distill is in progress.
+    await expect(
+      host.beginGroupHandoffGuard({
+        sourceThreadId: oldThreadId,
+        expectedGroupMember: { roomId: room.roomId, memberId: alpha.memberId },
+        rebindGroupMembers: true,
+      }),
+    ).rejects.toMatchObject({ code: "THREAD_BUSY" });
+
+    // Model forgets [[NO_REPLY]] during distill turn: reply MUST be suppressed and lastDeliveredSeq NOT advanced.
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, distillTurn.turnId, () => "I forgot NO_REPLY and wrote prose!");
+
+    await vi.waitFor(() => expect(handoffCalls).toHaveLength(1));
+    expect(handoffCalls[0]).toEqual({
+      roomId: room.roomId,
+      memberId: alpha.memberId,
+      threadId: oldThreadId,
+      harnessId: "pi",
+      contextPercent: 64,
+    });
+
+    await vi.waitFor(async () => {
+      const { messages } = await host.read({ roomId: room.roomId });
+      expect(
+        messages.some(
+          (m) =>
+            m.senderType === "system" &&
+            m.content === "Alpha automatically handed off to a fresh session.",
+        ),
+      ).toBe(true);
+    });
+
+    const finalState = await host.get({ roomId: room.roomId });
+    const reboundAlpha = finalState.room!.members[0]!;
+    expect(reboundAlpha.threadId).not.toBe(oldThreadId);
+    expect(reboundAlpha.harnessId).toBe("pi");
+    // rebindThreadsForHandoff advances past Alpha's own reply (seq 2) and pre-handoff notice (seq 3).
+    expect(reboundAlpha.lastDeliveredSeq).toBe(3);
+
+    const allMessages = (await host.read({ roomId: room.roomId })).messages;
+    expect(allMessages.some((m) => m.content.includes("I forgot NO_REPLY"))).toBe(false);
+    const distillNotification = notifications.find((n) => n.turnId === distillTurn.turnId);
+    expect(distillNotification).toEqual({
+      threadId: oldThreadId,
+      turnId: distillTurn.turnId,
+      roomId: room.roomId,
+      silent: true,
+      failed: false,
+    });
+
+    // Late usage spikes on the already-handed-off old threadId never re-trigger.
+    contextPercentByThread.set(oldThreadId, 88);
+    host.memberUsageChanged(oldThreadId);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(handoffCalls).toHaveLength(1);
+    expect(delivered).toHaveLength(2);
+  } finally {
+    await host.close();
+  }
+});
+
+it("queues user messages arriving during distill/handoff and executes them on the rebound newThreadId", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const handoffGate = Promise.withResolvers<void>();
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-q-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-q-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async (input) => {
+      await handoffGate.promise;
+      const newThreadId = hostThreadIdSchema.parse(`thread-q-new-${++seqTurn}-${input.harnessId}`);
+      contextPercentByThread.set(newThreadId, 0);
+      await host.rebindThreadsForHandoff({
+        sourceThreadId: hostThreadIdSchema.parse(input.threadId),
+        targetThread: { threadId: newThreadId, harnessId: input.harnessId },
+        expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
+      });
+      return { newThreadId };
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [
+        { kind: "harness", harnessId: "claude-code", handle: "alpha", displayName: "Alpha" },
+      ],
+    });
+    const alpha = room.members[0]!;
+    const oldThreadId = alpha.threadId;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} step 1`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+
+    contextPercentByThread.set(oldThreadId, 66);
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[0]!.turnId, () => "Step 1 done");
+
+    // Distill starts on oldThreadId.
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const distillTurn = delivered[1]!;
+
+    // User posts a new @Alpha message while distill is still running.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} step 2 follow-up`,
+    });
+
+    // Distill finishes -> enters #autoHandoffPendingThreads while autoHandoffMember waits on handoffGate.
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, distillTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // The user wake MUST NOT have run on oldThreadId during distill or while handoff is pending!
+    expect(delivered).toHaveLength(2);
+
+    // Release auto-handoff -> rebindThreadsForHandoff migrates queued wake to newThreadId and drains it!
+    handoffGate.resolve();
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    const followUp = delivered[2]!;
+    expect(followUp.threadId).not.toBe(oldThreadId);
+    expect(followUp.context).toContain("step 2 follow-up");
+  } finally {
+    await host.close();
+  }
+});
+
+it("triggers auto-distill and auto-handoff when late memberUsageChanged crosses 60% while idle", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const handoffCalls: string[] = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-late-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-late-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async (input) => {
+      handoffCalls.push(input.threadId);
+      const newThreadId = hostThreadIdSchema.parse(
+        `thread-late-new-${++seqTurn}-${input.harnessId}`,
+      );
+      contextPercentByThread.set(newThreadId, 0);
+      await host.rebindThreadsForHandoff({
+        sourceThreadId: hostThreadIdSchema.parse(input.threadId),
+        targetThread: { threadId: newThreadId, harnessId: input.harnessId },
+        expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
+      });
+      return { newThreadId };
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    const oldThreadId = alpha.threadId;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} initial work`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+
+    // Turn finishes at 55% (<60%): no auto-distill yet.
+    contextPercentByThread.set(oldThreadId, 55);
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[0]!.turnId, () => "Done at 55%");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(delivered).toHaveLength(1);
+
+    // Late usage update settles at 62% while thread is idle -> triggers auto-distill + auto-handoff.
+    contextPercentByThread.set(oldThreadId, 62);
+    host.memberUsageChanged(oldThreadId);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    expect(delivered[1]!.context).toContain('<auto_handoff_distill percent="62" threshold="60">');
+
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[1]!.turnId, () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() => expect(handoffCalls).toEqual([oldThreadId]));
+  } finally {
+    await host.close();
+  }
+});
+
+it("recovers queued user wakes on old thread when autoHandoffMember fails or returns null without retry loops", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const diagnosed: unknown[] = [];
+  const handoffGate = Promise.withResolvers<null>();
+  let handoffAttempts = 0;
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-fail-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-fail-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async () => {
+      handoffAttempts += 1;
+      return handoffGate.promise;
+    },
+    changed: () => {},
+    diagnose: (error) => diagnosed.push(error),
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    const oldThreadId = alpha.threadId;
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} turn 1`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+
+    contextPercentByThread.set(oldThreadId, 70);
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[0]!.turnId, () => "Turn 1 reply");
+
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const distillTurn = delivered[1]!;
+
+    // Queue user message while distill/handoff runs.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} queued while handoff fails`,
+    });
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, distillTurn.turnId, () => GROUP_NO_REPLY_MARKER);
+    await vi.waitFor(() => expect(handoffAttempts).toBe(1));
+
+    // autoHandoffMember resolves null -> old thread is released and queued user message drains on oldThreadId.
+    handoffGate.resolve(null);
+    await vi.waitFor(() => expect(delivered).toHaveLength(3));
+    expect(delivered[2]!.threadId).toBe(oldThreadId);
+    expect(delivered[2]!.context).toContain("queued while handoff fails");
+    expect(delivered[2]!.context).toContain('<context_budget percent="70" threshold="60">');
+
+    // Completing the drained turn or emitting further usage events must NOT re-trigger auto-handoff for oldThreadId.
+    contextPercentByThread.set(oldThreadId, 75);
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[2]!.turnId, () => "Drained on old thread");
+    host.memberUsageChanged(oldThreadId);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(handoffAttempts).toBe(1);
+    expect(delivered).toHaveLength(3);
+    expect(diagnosed).toHaveLength(0);
+  } finally {
+    await host.close();
+  }
+});

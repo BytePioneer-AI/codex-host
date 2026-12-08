@@ -53,6 +53,7 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import { canAutoInitGitDirectory, inspectGitWorkingTree } from "./delegation-worktree.js";
 import {
   DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+  buildGroupAutoHandoffDistillContext,
   packGroupContextWithImages,
   type GroupMemberActivity,
 } from "./group-context-packer.js";
@@ -101,6 +102,13 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
   memberContextPercent?: (threadId: string) => number | undefined;
+  autoHandoffMember?: (input: {
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    harnessId: HarnessId;
+    contextPercent: number;
+  }) => Promise<{ newThreadId: string } | null>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -130,6 +138,12 @@ interface EarlyTurnCompletion {
   readonly finalText: FinalText;
   readonly details?: GroupTurnCompletionDetails | undefined;
 }
+interface AutoHandoffDistillInfo {
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly harnessId: HarnessId;
+  readonly contextPercent: number;
+}
 interface Flight {
   wake: Wake;
   bindingGeneration: number;
@@ -143,6 +157,7 @@ interface Flight {
   cliAppended?: boolean;
   cliPostedContents: string[];
   cliAwakenedMemberIds: Set<string>;
+  readonly autoHandoffDistill?: AutoHandoffDistillInfo | undefined;
 }
 interface StickyReplyTarget {
   readonly roomId: string;
@@ -327,6 +342,10 @@ export class GroupRoomHost {
   readonly #busyRetryAttempts = new Map<string, number>();
   readonly #transientRetryAttempts = new Map<string, Map<string, number>>();
   readonly #handoffPausedThreads = new Set<string>();
+  readonly #autoHandoffAttemptedThreads = new Set<string>();
+  readonly #autoHandoffDistillingThreads = new Set<string>();
+  readonly #autoHandoffPendingThreads = new Set<string>();
+  readonly #autoHandoffExecutingThreads = new Set<string>();
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
@@ -367,6 +386,10 @@ export class GroupRoomHost {
     this.#activeStickyTurns.clear();
     this.#pendingStickyNotifications.clear();
     this.#handoffPausedThreads.clear();
+    this.#autoHandoffAttemptedThreads.clear();
+    this.#autoHandoffDistillingThreads.clear();
+    this.#autoHandoffPendingThreads.clear();
+    this.#autoHandoffExecutingThreads.clear();
     this.#stoppingRooms.clear();
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
@@ -626,7 +649,7 @@ export class GroupRoomHost {
     }
   }
 
-  memberUsageChanged(threadId: string): void {
+  #notifyMemberUsageChanged(threadId: string): void {
     if (this.#closed) return;
     const rooms = this.#memberRoomsByThread.get(threadId);
     if (!rooms || rooms.size === 0) {
@@ -645,6 +668,12 @@ export class GroupRoomHost {
     for (const roomId of rooms) {
       this.options.changed(roomId);
     }
+  }
+
+  memberUsageChanged(threadId: string): void {
+    if (this.#closed) return;
+    this.#notifyMemberUsageChanged(threadId);
+    void this.#maybeTriggerAutoHandoff(threadId);
   }
 
   threadCompacted(threadId: string): void {
@@ -1403,7 +1432,12 @@ export class GroupRoomHost {
     let released = false;
     const pauseSource = input.rebindGroupMembers;
     if (pauseSource) {
-      if (this.#handoffPausedThreads.has(input.sourceThreadId)) {
+      if (
+        this.#handoffPausedThreads.has(input.sourceThreadId) ||
+        this.#autoHandoffDistillingThreads.has(input.sourceThreadId) ||
+        (this.#autoHandoffPendingThreads.has(input.sourceThreadId) &&
+          !this.#autoHandoffExecutingThreads.has(input.sourceThreadId))
+      ) {
         throw new DelegationControlError(
           "THREAD_BUSY",
           "A group-synced handoff is already in progress for this session. Wait for it to finish or turn off group seat sync.",
@@ -1665,6 +1699,7 @@ export class GroupRoomHost {
             validateGroupRoster(room);
             const saved = await this.#save(room);
             this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
+            this.#lastNotifiedHighContextPercent.delete(previousThreadId);
             this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
@@ -1778,6 +1813,7 @@ export class GroupRoomHost {
       validateGroupRoster(room);
       const saved = await this.#save(room);
       this.#bumpMemberBindingGeneration(room.roomId, member.memberId);
+      this.#lastNotifiedHighContextPercent.delete(previousThreadId);
       this.#invalidateStickyForRoomMember(room.roomId, member.memberId, previousThreadId);
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
@@ -2258,7 +2294,13 @@ export class GroupRoomHost {
   #pumpThread(threadId: string, fromRetry: boolean): void {
     if (!fromRetry) this.#clearRetry(threadId, true);
     if (this.#closed || !this.#pending.has(threadId)) return;
-    if (this.#handoffPausedThreads.has(threadId)) return;
+    if (
+      this.#handoffPausedThreads.has(threadId) ||
+      this.#autoHandoffDistillingThreads.has(threadId) ||
+      this.#autoHandoffPendingThreads.has(threadId)
+    ) {
+      return;
+    }
     if (this.#pumps.has(threadId)) {
       this.#nudged.add(threadId);
       return;
@@ -2299,7 +2341,13 @@ export class GroupRoomHost {
 
   async #drain(threadId: string) {
     while (!this.#closed && !this.#flights.has(threadId)) {
-      if (this.#handoffPausedThreads.has(threadId)) return;
+      if (
+        this.#handoffPausedThreads.has(threadId) ||
+        this.#autoHandoffDistillingThreads.has(threadId) ||
+        this.#autoHandoffPendingThreads.has(threadId)
+      ) {
+        return;
+      }
       if (this.options.activeTurn(threadId)) return;
       const wakes = this.#pending.get(threadId);
       const next = wakes?.entries().next().value;
@@ -2418,7 +2466,13 @@ export class GroupRoomHost {
         continue;
       }
       if (wakes.get(key) !== wake || this.#closed) continue;
-      if (this.#handoffPausedThreads.has(threadId)) return;
+      if (
+        this.#handoffPausedThreads.has(threadId) ||
+        this.#autoHandoffDistillingThreads.has(threadId) ||
+        this.#autoHandoffPendingThreads.has(threadId)
+      ) {
+        return;
+      }
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -2437,6 +2491,8 @@ export class GroupRoomHost {
         if (
           this.#closed ||
           this.#handoffPausedThreads.has(threadId) ||
+          this.#autoHandoffDistillingThreads.has(threadId) ||
+          this.#autoHandoffPendingThreads.has(threadId) ||
           this.#stoppingRooms.has(wake.roomId) ||
           (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
           wakes.get(key) !== wake
@@ -2710,6 +2766,7 @@ export class GroupRoomHost {
     for (const [threadId, flight] of this.#flights) {
       if (flight.completing || !predicate(threadId)) continue;
       this.#flights.delete(threadId);
+      this.#autoHandoffDistillingThreads.delete(threadId);
       this.#drainEarlyTurnNotifications(threadId, flight.early);
       this.threadIdle(threadId);
     }
@@ -2735,8 +2792,34 @@ export class GroupRoomHost {
     }
     if (flight.turnId !== turnId || flight.completing) return;
     flight.completing = true;
+    if (flight.autoHandoffDistill) {
+      const distillInfo = flight.autoHandoffDistill;
+      const status = details?.status;
+      const succeeded =
+        !this.#closed &&
+        !flight.interrupted &&
+        status !== "failed" &&
+        status !== "interrupted" &&
+        status !== "cancelled";
+      this.#recordTurnNotification(threadId, turnId, distillInfo.roomId, true, false);
+      this.#flights.delete(threadId);
+      this.#autoHandoffDistillingThreads.delete(threadId);
+      if (succeeded) {
+        this.#autoHandoffPendingThreads.add(threadId);
+        void this.#executeAutoHandoff(
+          distillInfo,
+          threadId,
+          flight.bindingGeneration,
+          flight.stopGeneration,
+        );
+      } else {
+        this.threadIdle(threadId);
+      }
+      return;
+    }
     let notified = false;
     let published = false;
+    let completeErrored = false;
     void this.#complete(
       threadId,
       turnId,
@@ -2751,6 +2834,7 @@ export class GroupRoomHost {
       },
     )
       .catch(async (error: unknown) => {
+        completeErrored = true;
         this.options.diagnose(error);
         if (!notified && !this.#closed) {
           await this.#lock(flight.wake.roomId, async () => {});
@@ -2771,8 +2855,329 @@ export class GroupRoomHost {
       .finally(() => {
         this.#flights.delete(threadId);
         this.threadIdle(threadId);
-        this.memberUsageChanged(threadId);
+        this.#notifyMemberUsageChanged(threadId);
+        const normalCompletion =
+          !this.#closed &&
+          !completeErrored &&
+          !flight.interrupted &&
+          details?.status !== "failed" &&
+          details?.status !== "interrupted" &&
+          details?.status !== "cancelled";
+        if (normalCompletion) {
+          void this.#maybeTriggerAutoHandoff(threadId);
+        }
       });
+  }
+
+  async #maybeTriggerAutoHandoff(threadId: string): Promise<void> {
+    if (
+      this.#closed ||
+      this.options.autoHandoffMember === undefined ||
+      this.#autoHandoffAttemptedThreads.has(threadId) ||
+      this.#autoHandoffDistillingThreads.has(threadId) ||
+      this.#autoHandoffPendingThreads.has(threadId) ||
+      this.#handoffPausedThreads.has(threadId) ||
+      this.#flights.has(threadId) ||
+      this.options.activeTurn(threadId) ||
+      this.options.isBlocked?.(threadId) ||
+      (this.#pending.get(threadId)?.size ?? 0) > 0
+    ) {
+      return;
+    }
+    const rawPct = this.options.memberContextPercent?.(threadId);
+    if (
+      typeof rawPct !== "number" ||
+      !Number.isFinite(rawPct) ||
+      rawPct < DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT
+    ) {
+      return;
+    }
+    const candidateRooms = [...(this.#memberRoomsByThread.get(threadId) ?? [])].filter(
+      (roomId) => !this.#stoppingRooms.has(roomId),
+    );
+    if (candidateRooms.length === 0) return;
+
+    this.#autoHandoffDistillingThreads.add(threadId);
+    let startedDistill = false;
+    try {
+      let prepared:
+        | {
+            readonly room: GroupRoom;
+            readonly member: GroupMember;
+            readonly context: string;
+            readonly bindingGeneration: number;
+            readonly stopGeneration: number;
+            readonly distillInfo: AutoHandoffDistillInfo;
+          }
+        | undefined;
+
+      for (const roomId of candidateRooms) {
+        if (
+          this.#closed ||
+          this.#autoHandoffAttemptedThreads.has(threadId) ||
+          this.#handoffPausedThreads.has(threadId) ||
+          this.#flights.has(threadId) ||
+          this.options.activeTurn(threadId) ||
+          this.options.isBlocked?.(threadId) ||
+          (this.#pending.get(threadId)?.size ?? 0) > 0 ||
+          this.#stoppingRooms.has(roomId)
+        ) {
+          return;
+        }
+        const candidate = await this.#lock(roomId, async () => {
+          if (
+            this.#closed ||
+            this.#stoppingRooms.has(roomId) ||
+            this.#autoHandoffAttemptedThreads.has(threadId) ||
+            this.#handoffPausedThreads.has(threadId) ||
+            this.#flights.has(threadId) ||
+            this.options.activeTurn(threadId) ||
+            this.options.isBlocked?.(threadId) ||
+            (this.#pending.get(threadId)?.size ?? 0) > 0
+          ) {
+            return null;
+          }
+          const latestPct = this.options.memberContextPercent?.(threadId);
+          if (
+            typeof latestPct !== "number" ||
+            !Number.isFinite(latestPct) ||
+            latestPct < DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT
+          ) {
+            return null;
+          }
+          const resolvedPct = Math.max(0, Math.min(100, Math.round(latestPct)));
+          const room = await this.options.store.getGroupRoom(roomId);
+          if (!room) return null;
+          this.#syncRoomMembershipIndex(room);
+          const member = room.members.find((m) => m.threadId === threadId && m.status === "active");
+          if (!member) return null;
+
+          let activeRoom = room;
+          let activeMember = member;
+          let memoryContent: string | undefined;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const reconciled = await this.#reconcileMemoryLocked(room);
+              activeRoom = reconciled.room;
+              activeMember =
+                activeRoom.members.find(
+                  (m) =>
+                    m.memberId === member.memberId &&
+                    m.threadId === threadId &&
+                    m.status === "active",
+                ) ?? member;
+              memoryContent = reconciled.content;
+              break;
+            } catch (error) {
+              this.options.diagnose(error);
+              memoryContent = undefined;
+            }
+          }
+
+          this.#autoHandoffAttemptedThreads.add(threadId);
+
+          const displayName = activeMember.displayName.trim() || activeMember.handle || "Member";
+          await this.#append(activeRoom, {
+            senderType: "system",
+            content: `${displayName} context reached ${resolvedPct}%; persisting notes before automatic session handoff...`,
+            mentionedMemberIds: [],
+            hopCount: 0,
+          });
+          const savedRoom = await this.#save(activeRoom);
+          const savedMember =
+            savedRoom.members.find(
+              (m) =>
+                m.memberId === activeMember.memberId &&
+                m.threadId === threadId &&
+                m.status === "active",
+            ) ?? activeMember;
+
+          const includeMemory =
+            memoryContent !== undefined &&
+            (savedMember.lastRosterVersion === 0 ||
+              savedMember.lastMemoryVersion !== savedRoom.memoryVersion);
+          const context = buildGroupAutoHandoffDistillContext(
+            savedRoom,
+            savedMember,
+            resolvedPct,
+            DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+            {
+              ...(memoryContent !== undefined
+                ? { memory: { version: savedRoom.memoryVersion, content: memoryContent } }
+                : {}),
+              includeMemory,
+            },
+          );
+          const bindingGeneration = this.#memberBindingGeneration(
+            savedRoom.roomId,
+            savedMember.memberId,
+          );
+          const stopGeneration = this.#stopGeneration(savedRoom.roomId);
+          return {
+            room: savedRoom,
+            member: savedMember,
+            context,
+            bindingGeneration,
+            stopGeneration,
+            distillInfo: {
+              roomId: savedRoom.roomId,
+              memberId: savedMember.memberId,
+              harnessId: savedMember.harnessId,
+              contextPercent: resolvedPct,
+            },
+          };
+        });
+        if (candidate) {
+          prepared = candidate;
+          break;
+        }
+      }
+
+      if (!prepared) return;
+
+      const { room, member, context, bindingGeneration, stopGeneration, distillInfo } = prepared;
+      if (
+        this.#closed ||
+        this.#stoppingRooms.has(room.roomId) ||
+        this.#stopGeneration(room.roomId) !== stopGeneration ||
+        this.#memberBindingGeneration(room.roomId, member.memberId) !== bindingGeneration ||
+        this.#handoffPausedThreads.has(threadId) ||
+        this.#flights.has(threadId) ||
+        this.options.activeTurn(threadId)
+      ) {
+        return;
+      }
+
+      const flight: Flight = {
+        wake: {
+          roomId: room.roomId,
+          memberId: member.memberId,
+          epoch: room.humanEpoch,
+          hop: 0,
+          relayGeneration: this.#relayGeneration(room.roomId),
+        },
+        bindingGeneration,
+        stopGeneration,
+        previousDeliveredSeq: member.lastDeliveredSeq,
+        startedAtMs: performance.now(),
+        early: new Map(),
+        cliPostedContents: [],
+        cliAwakenedMemberIds: new Set(),
+        autoHandoffDistill: distillInfo,
+      };
+      this.#flights.set(threadId, flight);
+      const claimDistill = () =>
+        !this.#closed &&
+        !this.#stoppingRooms.has(room.roomId) &&
+        this.#stopGeneration(room.roomId) === stopGeneration &&
+        this.#memberBindingGeneration(room.roomId, member.memberId) === bindingGeneration &&
+        !this.#handoffPausedThreads.has(threadId);
+      const priorStickyTarget = this.#stickyReplies.get(threadId);
+      try {
+        const turnId = await this.options.startTurn(threadId, context, claimDistill);
+        if (!turnId) return;
+        flight.turnId = turnId;
+        startedDistill = true;
+        const early = flight.early.get(turnId);
+        this.#drainEarlyTurnNotifications(threadId, flight.early, turnId, priorStickyTarget);
+        if (early) {
+          this.turnCompleted(threadId, turnId, early.finalText, early.details);
+        }
+      } catch (error) {
+        if (!(error instanceof GroupWakeSuperseded)) {
+          this.options.diagnose(error);
+        }
+      } finally {
+        if (!flight.turnId) {
+          this.#flights.delete(threadId);
+          this.#drainEarlyTurnNotifications(threadId, flight.early, undefined, priorStickyTarget);
+        }
+      }
+    } finally {
+      if (!startedDistill) {
+        this.#autoHandoffDistillingThreads.delete(threadId);
+        this.threadIdle(threadId);
+      }
+    }
+  }
+
+  async #executeAutoHandoff(
+    info: AutoHandoffDistillInfo,
+    threadId: string,
+    bindingGeneration: number,
+    stopGeneration: number,
+  ): Promise<void> {
+    try {
+      await Promise.resolve();
+      if (
+        this.#closed ||
+        this.#stoppingRooms.has(info.roomId) ||
+        this.#stopGeneration(info.roomId) !== stopGeneration ||
+        this.#memberBindingGeneration(info.roomId, info.memberId) !== bindingGeneration
+      ) {
+        return;
+      }
+      const preCheckRoom = await this.options.store.getGroupRoom(info.roomId);
+      const preCheckMember = preCheckRoom?.members.find(
+        (m) => m.memberId === info.memberId && m.threadId === threadId && m.status === "active",
+      );
+      if (
+        !preCheckRoom ||
+        !preCheckMember ||
+        this.#closed ||
+        this.#stoppingRooms.has(info.roomId) ||
+        this.#stopGeneration(info.roomId) !== stopGeneration ||
+        this.#memberBindingGeneration(info.roomId, info.memberId) !== bindingGeneration
+      ) {
+        return;
+      }
+      this.#autoHandoffExecutingThreads.add(threadId);
+      let res: { newThreadId: string } | null | undefined;
+      try {
+        res = await this.options.autoHandoffMember?.({
+          roomId: info.roomId,
+          memberId: info.memberId,
+          threadId,
+          harnessId: info.harnessId,
+          contextPercent: info.contextPercent,
+        });
+      } finally {
+        this.#autoHandoffExecutingThreads.delete(threadId);
+      }
+      if (res?.newThreadId && !this.#closed) {
+        await this.#lock(info.roomId, async () => {
+          if (
+            this.#closed ||
+            this.#stoppingRooms.has(info.roomId) ||
+            this.#stopGeneration(info.roomId) !== stopGeneration
+          ) {
+            return;
+          }
+          const room = await this.options.store.getGroupRoom(info.roomId);
+          const member = room?.members.find(
+            (m) =>
+              m.memberId === info.memberId &&
+              m.status !== "removed" &&
+              (m.threadId === res.newThreadId ||
+                this.#memberBindingGeneration(info.roomId, info.memberId) === bindingGeneration),
+          );
+          if (!room || !member) return;
+          const displayName = member.displayName.trim() || member.handle || "Member";
+          await this.#append(room, {
+            senderType: "system",
+            content: `${displayName} automatically handed off to a fresh session.`,
+            mentionedMemberIds: [],
+            hopCount: 0,
+          });
+          await this.#save(room);
+        });
+      }
+    } catch (error) {
+      this.options.diagnose(error);
+    } finally {
+      this.#autoHandoffPendingThreads.delete(threadId);
+      this.threadIdle(threadId);
+    }
   }
 
   #maybeCompleteStickyReply(

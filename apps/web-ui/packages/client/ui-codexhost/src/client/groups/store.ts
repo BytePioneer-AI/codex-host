@@ -287,6 +287,22 @@ function applyRoomContextPercents(
   }
 }
 
+function collectReboundMemberIds(
+  prevRoom: GroupRoom | undefined,
+  nextRoom: GroupRoom,
+): Set<string> {
+  const rebound = new Set<string>();
+  if (prevRoom === undefined || nextRoom.rosterVersion <= prevRoom.rosterVersion) return rebound;
+  const prevThreads = new Map(prevRoom.members.map((member) => [member.memberId, member.threadId]));
+  for (const member of nextRoom.members) {
+    const prevThreadId = prevThreads.get(member.memberId);
+    if (prevThreadId !== undefined && prevThreadId !== member.threadId) {
+      rebound.add(member.memberId);
+    }
+  }
+  return rebound;
+}
+
 function clearMemberContextPercent(
   draft: GroupStoreState,
   roomId: string,
@@ -717,7 +733,7 @@ export class GroupStore {
       if (room !== null) this.upsertRoom(room);
       this.touchMessageRoom(roomId);
       this.store.update((draft) => {
-        if (epochMatches && memberContextPercents !== undefined) {
+        if (epochMatches) {
           applyRoomContextPercents(draft, roomId, memberContextPercents);
         }
         draft.messagesByRoom = {
@@ -1546,6 +1562,14 @@ export class GroupStore {
       return prev !== undefined && sameJsonValue(prev, room) ? prev : room;
     });
     const sorted = sortRooms(stabilized);
+    const reboundByRoom = new Map<string, Set<string>>();
+    for (const room of sorted) {
+      const rebound = collectReboundMemberIds(prevById.get(room.roomId), room);
+      if (rebound.size > 0) {
+        reboundByRoom.set(room.roomId, rebound);
+        this.roomEpoch.set(room.roomId, (this.roomEpoch.get(room.roomId) ?? 0) + 1);
+      }
+    }
     const roomsUnchanged = sameRoomArrayRefs(prevRooms, sorted);
     const prevLastRead = snap.lastReadSeqByRoom;
     let nextLastRead: Record<string, number> | null = null;
@@ -1569,7 +1593,8 @@ export class GroupStore {
       statusUnchanged &&
       failedUnchanged &&
       nextLastRead === null &&
-      !shouldClearReturn
+      !shouldClearReturn &&
+      reboundByRoom.size === 0
     ) {
       return;
     }
@@ -1583,6 +1608,9 @@ export class GroupStore {
         draft.returnToGroupRoomId = null;
         draft.returnToGroupThreadId = null;
       }
+      for (const [roomId, memberIds] of reboundByRoom) {
+        clearMemberContextPercent(draft, roomId, memberIds);
+      }
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     this.syncSidebarRooms(roomsUnchanged ? prevRooms : sorted);
@@ -1595,6 +1623,10 @@ export class GroupStore {
     const current = snap.rooms;
     const existing = current.find((item) => item.roomId === room.roomId);
     const merged = mergeRoomSnapshot(existing, room);
+    const reboundMemberIds = collectReboundMemberIds(existing, merged);
+    if (reboundMemberIds.size > 0) {
+      this.roomEpoch.set(merged.roomId, (this.roomEpoch.get(merged.roomId) ?? 0) + 1);
+    }
     this.trackGroupMemberActivity(current, [merged]);
     const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
     const roomsUnchanged = sameRoomArrayRefs(current, next);
@@ -1605,7 +1637,12 @@ export class GroupStore {
     const nextLastRead = shouldAdvanceRead
       ? { ...prevLastRead, [merged.roomId]: merged.lastSeq }
       : null;
-    if (roomsUnchanged && snap.listStatus === "ready" && nextLastRead === null) {
+    if (
+      roomsUnchanged &&
+      snap.listStatus === "ready" &&
+      nextLastRead === null &&
+      reboundMemberIds.size === 0
+    ) {
       return;
     }
     let statusChanged = false;
@@ -1617,6 +1654,9 @@ export class GroupStore {
         statusChanged = true;
       }
       if (nextLastRead !== null) draft.lastReadSeqByRoom = nextLastRead;
+      if (reboundMemberIds.size > 0) {
+        clearMemberContextPercent(draft, merged.roomId, reboundMemberIds);
+      }
     });
     if (nextLastRead !== null) writePersistedLastReadSeq(nextLastRead);
     if (!roomsUnchanged) this.syncSidebarRooms(next);

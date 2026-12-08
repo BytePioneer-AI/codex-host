@@ -206,6 +206,9 @@ import {
   threadInspectionParamsSchema,
   threadInspectionSchema,
   threadHandoffParamsSchema,
+  type ThreadHandoffGroupRebindFailure,
+  type ThreadHandoffParams,
+  type ThreadHandoffReboundGroup,
   type ThreadHandoffResult,
   threadModelSelectParamsSchema,
   threadUsageInspectionParamsSchema,
@@ -1814,6 +1817,12 @@ export class AppServerHost {
         this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
       memberContextPercent: (threadId) => this.#memberContextPercent(threadId),
+      ...(!groupProxy
+        ? {
+            autoHandoffMember: (input) =>
+              maintenanceOperation(() => this.#autoHandoffGroupMember(input)),
+          }
+        : {}),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -8576,45 +8585,42 @@ export class AppServerHost {
     );
   }
 
-  async #handoffThread(request: JsonRpcRequest): Promise<void> {
-    const parsed = threadHandoffParamsSchema.safeParse(request.params);
-    if (!parsed.success) {
-      await this.#writer.json(rpcError(request, -32602, "Thread handoff request is invalid"));
-      return;
-    }
+  async #performThreadHandoff(params: ThreadHandoffParams): Promise<
+    | {
+        ok: true;
+        result: ThreadHandoffResult;
+        reboundGroups: ThreadHandoffReboundGroup[];
+        rebindFailures: ThreadHandoffGroupRebindFailure[];
+        emitNotifications: () => Promise<void>;
+      }
+    | { ok: false; error: { code: number; message: string } }
+  > {
     await this.#waitForPlugins();
     const shouldRebindGroups =
-      parsed.data.rebindGroupMembers !== false &&
-      !this.#options.sharedThreads?.options.delegateCreates;
-    // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
-    // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
-    // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
-    // via the new request parameters.
-    const clientSupportsGroupRebindResult =
-      parsed.data.rebindGroupMembers !== undefined || parsed.data.expectedGroupMember !== undefined;
+      params.rebindGroupMembers !== false && !this.#options.sharedThreads?.options.delegateCreates;
     let releaseGroupHandoffGuard: () => void = () => {};
     if (
       !this.#options.sharedThreads?.options.delegateCreates &&
-      (shouldRebindGroups || parsed.data.expectedGroupMember !== undefined)
+      (shouldRebindGroups || params.expectedGroupMember !== undefined)
     ) {
       try {
         releaseGroupHandoffGuard = await this.#groups.beginGroupHandoffGuard({
-          sourceThreadId: parsed.data.sourceThreadId,
-          expectedGroupMember: parsed.data.expectedGroupMember,
+          sourceThreadId: params.sourceThreadId,
+          expectedGroupMember: params.expectedGroupMember,
           rebindGroupMembers: shouldRebindGroups,
         });
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : String(error);
         const message = rawMessage.trim() || "Group member handoff precondition failed";
-        await this.#writer.json(rpcError(request, -32000, message));
-        return;
+        return { ok: false, error: { code: -32000, message } };
       }
     }
     let execution: Awaited<ReturnType<typeof executeThreadHandoff>>;
-    let result: ThreadHandoffResult;
+    let reboundGroups: ThreadHandoffReboundGroup[] = [];
+    let rebindFailures: ThreadHandoffGroupRebindFailure[] = [];
     try {
       execution = await executeThreadHandoff({
-        params: parsed.data,
+        params,
         adapters: this.#externalAdapters,
         repository: this.#repository,
         runtime: this.#externalRuntime,
@@ -8626,85 +8632,142 @@ export class AppServerHost {
         refreshExternalThread: (thread) => this.#refreshExternalThread(thread),
         externalHistoryTurns: (thread) => this.#externalHistoryTurns(thread),
         registerExternalThread: (input) => this.#registerExternalThread(input),
-        requestOfficial: (method, params) => this.#requestOfficial(method, params),
+        requestOfficial: (method, requestParams) => this.#requestOfficial(method, requestParams),
         diagnose: (error) => this.#diagnose(error),
       });
       if (!execution.ok) {
-        await this.#writer.json(rpcError(request, execution.error.code, execution.error.message));
-        return;
+        return { ok: false, error: execution.error };
       }
-      result = execution.result;
       if (shouldRebindGroups) {
         try {
           const rebindOutcome = await this.#groups.rebindThreadsForHandoff({
-            sourceThreadId: parsed.data.sourceThreadId,
+            sourceThreadId: params.sourceThreadId,
             targetThread: {
               threadId: execution.result.threadId,
               harnessId: execution.result.handoff.targetHarnessId,
             },
-            expectedGroupMember: parsed.data.expectedGroupMember,
+            expectedGroupMember: params.expectedGroupMember,
           });
-          if (
-            clientSupportsGroupRebindResult &&
-            (rebindOutcome.reboundGroups.length > 0 || rebindOutcome.failures.length > 0)
-          ) {
-            result = {
-              ...execution.result,
-              ...(rebindOutcome.reboundGroups.length > 0
-                ? { reboundGroups: rebindOutcome.reboundGroups }
-                : {}),
-              ...(rebindOutcome.failures.length > 0
-                ? { groupRebindFailures: rebindOutcome.failures }
-                : {}),
-            };
-          } else if (!clientSupportsGroupRebindResult && rebindOutcome.failures.length > 0) {
-            for (const failure of rebindOutcome.failures) {
-              this.#diagnose(
-                new Error(
-                  `Group member rebind failed after handoff${failure.roomId ? ` (${failure.roomId})` : ""}: ${failure.message}`,
-                ),
-              );
-            }
-          }
+          reboundGroups = rebindOutcome.reboundGroups;
+          rebindFailures = rebindOutcome.failures;
         } catch (error) {
           this.#diagnose(error);
-          if (clientSupportsGroupRebindResult) {
-            const rawMessage = error instanceof Error ? error.message : String(error);
-            result = {
-              ...execution.result,
-              groupRebindFailures: [
-                {
-                  ...(parsed.data.expectedGroupMember
-                    ? {
-                        roomId: parsed.data.expectedGroupMember.roomId,
-                        memberId: parsed.data.expectedGroupMember.memberId,
-                      }
-                    : {}),
-                  message:
-                    rawMessage.trim() || "Failed to update group member binding after handoff.",
-                },
-              ],
-            };
-          }
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          rebindFailures = [
+            {
+              ...(params.expectedGroupMember
+                ? {
+                    roomId: params.expectedGroupMember.roomId,
+                    memberId: params.expectedGroupMember.memberId,
+                  }
+                : {}),
+              message: rawMessage.trim() || "Failed to update group member binding after handoff.",
+            },
+          ];
         }
       }
     } finally {
       releaseGroupHandoffGuard();
     }
-    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-    this.clientEvents.changed(execution.result.threadId, "codexhost/thread/tree/changed");
-    if (execution.externalStartedThread) {
-      await this.#notifyExternalThreadStarted(execution.externalStartedThread);
-    } else if (execution.officialStartedThread) {
-      this.clientEvents.changed(execution.result.threadId, "thread/start");
-      if (this.#options.externalOnly) {
-        await this.#writer.json({
-          method: "thread/started",
-          emittedAtMs: Date.now(),
-          params: { thread: { ...execution.officialStartedThread, turns: [] } },
-        });
+    const { result, externalStartedThread, officialStartedThread } = execution;
+    const emitNotifications = async (): Promise<void> => {
+      this.clientEvents.changed(result.threadId, "codexhost/thread/tree/changed");
+      if (externalStartedThread) {
+        await this.#notifyExternalThreadStarted(externalStartedThread);
+      } else if (officialStartedThread) {
+        this.clientEvents.changed(result.threadId, "thread/start");
+        if (this.#options.externalOnly) {
+          await this.#writer.json({
+            method: "thread/started",
+            emittedAtMs: Date.now(),
+            params: { thread: { ...officialStartedThread, turns: [] } },
+          });
+        }
+      }
+    };
+    return { ok: true, result, reboundGroups, rebindFailures, emitNotifications };
+  }
+
+  async #autoHandoffGroupMember(input: {
+    roomId: string;
+    memberId: string;
+    threadId: string;
+    harnessId: HarnessId;
+    contextPercent: number;
+  }): Promise<{ newThreadId: string } | null> {
+    const parsedParams = threadHandoffParamsSchema.safeParse({
+      sourceThreadId: input.threadId,
+      targetHarnessId: input.harnessId,
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
+    });
+    if (!parsedParams.success) return null;
+    const outcome = await this.#performThreadHandoff(parsedParams.data);
+    if (!outcome.ok) {
+      this.#diagnose(
+        new Error(
+          `Automatic group handoff failed (${input.roomId}/${input.memberId}): ${outcome.error.message}`,
+        ),
+      );
+      return null;
+    }
+    await outcome.emitNotifications();
+    const expectedRebound = outcome.reboundGroups.some(
+      (entry) => entry.roomId === input.roomId && entry.memberId === input.memberId,
+    );
+    if (!expectedRebound) {
+      for (const failure of outcome.rebindFailures) {
+        this.#diagnose(
+          new Error(
+            `Automatic group handoff rebind failed (${failure.roomId ?? input.roomId}): ${failure.message}`,
+          ),
+        );
+      }
+      return null;
+    }
+    return { newThreadId: outcome.result.threadId };
+  }
+
+  async #handoffThread(request: JsonRpcRequest): Promise<void> {
+    const parsed = threadHandoffParamsSchema.safeParse(request.params);
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Thread handoff request is invalid"));
+      return;
+    }
+    // Older clients (<= v0.35.1) parse `codexhost/thread/handoff` results with `.strict()`,
+    // accepting only `{ threadId, handoff }`. Still rebind group seats by default and emit
+    // `GROUPS_CHANGED_EVENT`, but only include the new result fields when the caller opted in
+    // via the new request parameters.
+    const clientSupportsGroupRebindResult =
+      parsed.data.rebindGroupMembers !== undefined || parsed.data.expectedGroupMember !== undefined;
+    const outcome = await this.#performThreadHandoff(parsed.data);
+    if (!outcome.ok) {
+      await this.#writer.json(rpcError(request, outcome.error.code, outcome.error.message));
+      return;
+    }
+    let result: ThreadHandoffResult = outcome.result;
+    if (
+      clientSupportsGroupRebindResult &&
+      (outcome.reboundGroups.length > 0 || outcome.rebindFailures.length > 0)
+    ) {
+      result = {
+        ...outcome.result,
+        ...(outcome.reboundGroups.length > 0 ? { reboundGroups: outcome.reboundGroups } : {}),
+        ...(outcome.rebindFailures.length > 0
+          ? { groupRebindFailures: outcome.rebindFailures }
+          : {}),
+      };
+    } else if (!clientSupportsGroupRebindResult && outcome.rebindFailures.length > 0) {
+      for (const failure of outcome.rebindFailures) {
+        this.#diagnose(
+          new Error(
+            `Group member rebind failed after handoff${failure.roomId ? ` (${failure.roomId})` : ""}: ${failure.message}`,
+          ),
+        );
       }
     }
+    await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+    await outcome.emitNotifications();
   }
 
   async #forkExternalThread(

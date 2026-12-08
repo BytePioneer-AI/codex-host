@@ -8,6 +8,8 @@ import {
 import { expect, it } from "vitest";
 import {
   DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+  GROUP_AUTO_HANDOFF_DISTILL_PROMPT,
+  buildGroupAutoHandoffDistillContext,
   groupRosterFits,
   packGroupContext,
   packGroupContextWithImages,
@@ -918,4 +920,61 @@ it("drops <context_budget> gracefully when a near-full roster hits GROUP_CONTEXT
   expect(Buffer.byteLength(packed.context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
   expect(packed.context).not.toContain("<context_budget");
   expect(packed.context).toContain("tight envelope");
+});
+
+it("builds buildGroupAutoHandoffDistillContext with room header, memory instructions, and GROUP_CONTEXT_MAX_BYTES safety", () => {
+  expect(GROUP_AUTO_HANDOFF_DISTILL_PROMPT).toContain(GROUP_NO_REPLY_MARKER);
+  const self = groupMember("pi", {
+    displayName: "Worker",
+    lastRosterVersion: 1,
+    lastMemoryVersion: 0,
+  });
+  const room = groupRoom([self], { title: 'Room "<&>', memoryVersion: 1 });
+  const context = buildGroupAutoHandoffDistillContext(
+    room,
+    self,
+    64.4,
+    DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+    {
+      memory: { version: 1, content: "Decision: use SQLite WAL." },
+      includeMemory: true,
+    },
+  );
+  expect(context).toContain('<codexhost_group room="Room &quot;&lt;&amp;&gt;" you="Worker">');
+  expect(context).toContain('<memory version="1">\nDecision: use SQLite WAL.\n</memory>');
+  expect(context).toContain('<auto_handoff_distill percent="64" threshold="60">');
+  expect(context).toContain("64% (waterline 60%)");
+  expect(context).toContain("Do NOT start new tasks or repeat your previous user-facing reply.");
+  expect(context).toContain(`group memory update ${room.roomId}`);
+  expect(context).toContain(`reply with only ${GROUP_NO_REPLY_MARKER}`);
+  expect(context.endsWith("</codexhost_group>")).toBe(true);
+  expect(Buffer.byteLength(context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+
+  // Near-full roster + oversized memory still stays strictly within GROUP_CONTEXT_MAX_BYTES.
+  const firstWakeSelf = groupMember("self", { displayName: "Self", lastRosterVersion: 0 });
+  const others = Array.from({ length: 18 }, (_, i) =>
+    groupMember(`m-${i}`, {
+      displayName: `LongTeammate-${i}`,
+      note: "x".repeat(750),
+    }),
+  );
+  const members = [firstWakeSelf, ...others];
+  let tightRoom = groupRoom(members);
+  while (!groupRosterFits(tightRoom) && members.length > 2) {
+    members.pop();
+    tightRoom = groupRoom(members);
+  }
+  const tightContext = buildGroupAutoHandoffDistillContext(
+    tightRoom,
+    firstWakeSelf,
+    72,
+    DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT,
+    {
+      memory: { version: 2, content: "M".repeat(20_000) },
+      includeMemory: true,
+    },
+  );
+  expect(Buffer.byteLength(tightContext, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(tightContext).toContain('<auto_handoff_distill percent="72" threshold="60">');
+  expect(tightContext).toContain(GROUP_NO_REPLY_MARKER);
 });

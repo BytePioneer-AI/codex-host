@@ -523,4 +523,40 @@ describe("GroupStore handoff state protection", () => {
       store.dispose();
     }
   });
+
+  it("clears stale memberContextPercentsByRoom when Host-initiated auto-handoff rebinds a member threadId via refreshRooms/loadRoom", async () => {
+    const preRoom = makeRoom();
+    const reboundRoom = makeRoom({
+      rosterVersion: 3,
+      lastSeq: 5,
+      updatedAt: "2026-06-01T10:08:00.000Z",
+      members: [{ ...preRoom.members[0]!, threadId: "thread-auto-new" }],
+    });
+    vi.spyOn(groupsApi, "list").mockResolvedValue({ rooms: [reboundRoom] });
+    vi.spyOn(groupsApi, "get").mockResolvedValue({
+      room: reboundRoom,
+      messages: [],
+      hasMore: false,
+    });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [preRoom];
+      draft.listStatus = "ready";
+      draft.activeRoomId = preRoom.roomId;
+      draft.memberContextPercentsByRoom = { [preRoom.roomId]: { "member-1": 64 } };
+    });
+
+    await store.refreshRooms();
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-auto-new");
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[preRoom.roomId]).toBeUndefined();
+
+    // Even if percents were transiently populated, a subsequent groups/get without memberContextPercents clears them.
+    store.store.update((draft) => {
+      draft.memberContextPercentsByRoom = { [preRoom.roomId]: { "member-1": 64 } };
+    });
+    await store.loadRoom(preRoom.roomId);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[preRoom.roomId]).toBeUndefined();
+    store.dispose();
+  });
 });

@@ -354,6 +354,7 @@ export class GroupStore {
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   private followingTailByRoom = new Map<string, boolean>();
+  private senderFilterOwnersByRoom = new Map<string, Set<symbol>>();
   /** Member Thread IDs currently expected to complete a group-triggered Turn, mapped to expiry timestamp. */
   private suppressedMemberThreads = new Map<string, number>();
   /** Latest known SessionListState used to hide recursive delegated descendants of hidden members. */
@@ -393,6 +394,27 @@ export class GroupStore {
 
   setFollowingTail(roomId: string, followingTail: boolean): void {
     this.followingTailByRoom.set(roomId, followingTail);
+  }
+
+  acquireSenderFilterProtection(roomId: string): () => void {
+    const token = Symbol("sender-filter");
+    let owners = this.senderFilterOwnersByRoom.get(roomId);
+    if (owners === undefined) {
+      owners = new Set<symbol>();
+      this.senderFilterOwnersByRoom.set(roomId, owners);
+    }
+    owners.add(token);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.senderFilterOwnersByRoom.get(roomId);
+      if (current === undefined) return;
+      current.delete(token);
+      if (current.size === 0) {
+        this.senderFilterOwnersByRoom.delete(roomId);
+      }
+    };
   }
 
   loadRooms(): Promise<readonly GroupRoom[]> {
@@ -1187,6 +1209,8 @@ export class GroupStore {
   }
 
   private canTrimRoomTail(roomId: string): boolean {
+    const filterOwners = this.senderFilterOwnersByRoom.get(roomId);
+    if (filterOwners !== undefined && filterOwners.size > 0) return false;
     const live = this.followingTailByRoom.get(roomId);
     if (live !== undefined) return live;
     const scroll = this.scrollStateByRoom.get(roomId);
@@ -1248,6 +1272,7 @@ export class GroupStore {
       delete nextHasMore[candidate];
       this.scrollStateByRoom.delete(candidate);
       this.followingTailByRoom.delete(candidate);
+      this.senderFilterOwnersByRoom.delete(candidate);
       this.bumpMessageWindowGen(candidate);
       evicted += 1;
     };
@@ -1579,6 +1604,7 @@ export class GroupStore {
     if (removedReadEntry) writePersistedLastReadSeq(restLastRead);
     this.scrollStateByRoom.delete(roomId);
     this.followingTailByRoom.delete(roomId);
+    this.senderFilterOwnersByRoom.delete(roomId);
     this.messageWindowGen.delete(roomId);
     this.composerDrafts.clearRoom(roomId);
     this.syncSidebarRooms(next);

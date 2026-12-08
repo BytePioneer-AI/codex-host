@@ -844,6 +844,8 @@
 
 .settings-delegation__select {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   height: 32px;
   appearance: none;
   -webkit-appearance: none;
@@ -868,6 +870,8 @@
   transition:
     box-shadow 0.14s ease,
     background-color 0.14s ease;
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 
@@ -1111,7 +1115,7 @@
   }
 
   .settings-delegation__row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 52%);
     grid-template-areas:
       "who eff"
       "ctl ctl";

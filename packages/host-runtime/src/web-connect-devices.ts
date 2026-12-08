@@ -20,6 +20,7 @@ const LONG_RUNNING_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Se
   "codexhost/remote-peers/syncMesh",
   "codexhost/remote-peers/syncLinks",
   "codexhost/remote-peers/enableRelay",
+  "codexhost/remote-peers/upgrade",
 ]);
 const SSH_INTERACTIVE_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Set([
   "codexhost/remote-peers/ssh/test",

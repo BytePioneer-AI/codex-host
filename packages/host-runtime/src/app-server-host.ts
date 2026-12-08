@@ -27,12 +27,14 @@ import {
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
+import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
+import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
 import { ExternalThreadPrewarms } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
@@ -77,6 +79,8 @@ import {
   restoreHarnessCommandMentions,
   LOADED_SESSIONS_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
@@ -198,6 +202,7 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   HARNESS_MODEL_LABEL_MAX_LENGTH,
+  harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
@@ -1457,6 +1462,10 @@ export class AppServerHost {
               readThreadHandoff: (threadId: string) => this.#repository.getThreadHandoff(threadId),
               readThreadRoleSnapshot: (threadId: string) =>
                 this.#repository.getOfficialRoleSnapshot(threadId),
+              recoverZeroTurnHandoffArchive: (
+                threadId: string,
+                error: { code: number; message: string },
+              ) => this.#recoverZeroTurnOfficialHandoffArchive(threadId, error, "client"),
               runThreadOperation: <T>(
                 threadId: string,
                 operation: () => Promise<T>,
@@ -2108,6 +2117,8 @@ export class AppServerHost {
       writeResolutionError: (request, resolution) =>
         this.#writeResolutionError(request, resolution),
       forwardOfficialRequest: (request, frame) => this.#forwardOfficialRequest(request, frame),
+      archiveOfficialThread: (request, frame, threadId) =>
+        this.#archiveOfficialThread(request, frame, threadId),
       startExternalThread: (request, harnessId, role) =>
         this.#startExternalThread(request, harnessId, role),
       forkExternalThreadFromRenderer: (request) => this.#forkExternalThreadFromRenderer(request),
@@ -3256,6 +3267,8 @@ export class AppServerHost {
         request.method.startsWith("codexhost/update/") ||
         request.method === GITHUB_STAR_STATUS_METHOD ||
         request.method === GITHUB_STAR_ADD_METHOD ||
+        request.method === EXTENSION_AUTO_STAR_GET_METHOD ||
+        request.method === EXTENSION_AUTO_STAR_SET_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_GET_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD ||
         isModelPriceOverridesMethod(request.method) ||
@@ -4611,13 +4624,44 @@ export class AppServerHost {
       }
       return selections;
     });
+    const configResponse = await this.#requestOfficial("config/read", {
+      includeLayers: false,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+    }).catch(() => undefined);
+    const configuredModelId =
+      isRecord(configResponse) &&
+      !isRecord(configResponse.error) &&
+      isRecord(configResponse.result) &&
+      isRecord(configResponse.result.config) &&
+      typeof configResponse.result.config.model === "string" &&
+      configResponse.result.config.model.trim().length > 0
+        ? configResponse.result.config.model.trim()
+        : undefined;
+    const configuredRefResult =
+      configuredModelId !== undefined
+        ? harnessModelRefSchema.safeParse({ id: configuredModelId })
+        : undefined;
+    const configuredRef = configuredRefResult?.success ? configuredRefResult.data : undefined;
+    if (
+      configuredRef &&
+      !models.some((candidate) => sameHarnessModelRef(candidate.ref, configuredRef))
+    ) {
+      const boundedLabel = configuredRef.id
+        .slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH)
+        .replace(/[\uD800-\uDBFF]$/u, "");
+      models.unshift({
+        ref: configuredRef,
+        label: boundedLabel.trim() ? boundedLabel : "Codex",
+      });
+    }
     const defaultEntry = data.find(
       (candidate) => isRecord(candidate) && candidate.isDefault === true,
     );
     const defaultModel =
-      isRecord(defaultEntry) && typeof defaultEntry.model === "string"
+      configuredRef ??
+      (isRecord(defaultEntry) && typeof defaultEntry.model === "string"
         ? officialCodexModelRef(defaultEntry.model)
-        : undefined;
+        : undefined);
     return {
       harnessId: input.harnessId,
       inspection: {
@@ -5408,12 +5452,7 @@ export class AppServerHost {
     };
   }
 
-  async #confirmThreadArchived(request: JsonRpcRequest): Promise<void> {
-    const parsed = threadArchiveConfirmParamsSchema.safeParse(request.params ?? {});
-    if (!parsed.success) {
-      await this.#writer.json(rpcError(request, -32602, "Invalid archive confirmation params"));
-      return;
-    }
+  async #confirmNativeThreadArchivedState(threadId: string): Promise<{ confirmed: boolean }> {
     let fresh = true;
     const observe = (value: JsonValue): void => {
       if (
@@ -5421,16 +5460,15 @@ export class AppServerHost {
         (isRecord(value) &&
           value.method === "thread/unarchived" &&
           isRecord(value.params) &&
-          value.params.threadId === parsed.data.threadId)
+          value.params.threadId === threadId)
       )
         fresh = false;
     };
     this.#nativeSettingsNotifications.add(observe);
     try {
       const result = await confirmNativeThreadArchived({
-        threadId: parsed.data.threadId,
-        isNativeOwner: async () =>
-          (await this.#locateExternalThread(parsed.data.threadId)).kind === "official",
+        threadId,
+        isNativeOwner: async () => (await this.#locateExternalThread(threadId)).kind === "official",
         initializeOfficial: async () => {
           if (this.#options.externalOnly) await this.#initializeSharedOfficial();
         },
@@ -5440,12 +5478,118 @@ export class AppServerHost {
             : null,
         requestOfficial: (params) => this.#officialRuntime.request("thread/list", params),
       });
-      await this.#writer.json(
-        rpcEnvelope(request, { result: { confirmed: fresh && result.confirmed } }),
-      );
+      return { confirmed: fresh && result.confirmed };
     } finally {
       this.#nativeSettingsNotifications.delete(observe);
     }
+  }
+
+  async #recoverZeroTurnOfficialHandoffArchive(
+    threadId: string,
+    archiveError: { code: number; message: string },
+    origin: "client" | "desktop",
+  ): Promise<boolean> {
+    let sawOfficialDeleted = false;
+    const observeDeleted = (value: JsonValue): void => {
+      if (
+        isRecord(value) &&
+        value.method === "thread/deleted" &&
+        isRecord(value.params) &&
+        value.params.threadId === threadId
+      ) {
+        sawOfficialDeleted = true;
+      }
+    };
+    if (origin === "desktop") this.#nativeSettingsNotifications.add(observeDeleted);
+    try {
+      return await recoverZeroTurnOfficialHandoffArchive({
+        threadId,
+        archiveError,
+        hasThreadHandoff: async (id) => (await this.#repository.getThreadHandoff(id)) !== null,
+        confirmArchived: (id) => this.#confirmNativeThreadArchivedState(id),
+        requestOfficial: (method, params) =>
+          this.#requestOfficial(method, params, origin !== "client"),
+        forgetDeletedThread: (id) => this.#forgetDeletedThread(id),
+        notifyDeleted: async (id) => {
+          if (origin !== "desktop") return;
+          if (!sawOfficialDeleted) {
+            await this.#writer.json({ method: "thread/deleted", params: { threadId: id } });
+          }
+          this.clientEvents.changed(id, "thread/deleted");
+        },
+      });
+    } finally {
+      if (origin === "desktop") this.#nativeSettingsNotifications.delete(observeDeleted);
+    }
+  }
+
+  async #archiveOfficialThread(
+    request: JsonRpcRequest,
+    frame: Buffer<ArrayBufferLike>,
+    threadId: string,
+  ): Promise<void> {
+    if (this.#options.externalOnly) {
+      await this.#forwardOfficialRequest(request, frame);
+      return;
+    }
+    const handoff = await this.#repository.getThreadHandoff(threadId).catch((error: unknown) => {
+      this.#diagnose(error);
+      return null;
+    });
+    if (handoff === null) {
+      await this.#forwardOfficialRequest(request, frame);
+      return;
+    }
+    this.#dispatchDesktopReply(
+      request,
+      async () => {
+        let response: JsonObject;
+        try {
+          response = await this.#requestOfficial("thread/archive", requestObject(request));
+        } catch (error) {
+          await this.#writer.json(
+            error instanceof DelegationControlError
+              ? rpcError(request, -32602, errorMessage(error))
+              : rpcError(request, -32001, "Official request failed; retry explicitly"),
+          );
+          return;
+        }
+        if (!isRecord(response.error)) {
+          await this.#writer.json(
+            rpcEnvelope(request, { result: (response.result ?? {}) as JsonValue }),
+          );
+          return;
+        }
+        const archiveError = {
+          code: typeof response.error.code === "number" ? response.error.code : -32603,
+          message:
+            typeof response.error.message === "string"
+              ? response.error.message
+              : "Official thread/archive failed",
+        };
+        const recovered = await this.#recoverZeroTurnOfficialHandoffArchive(
+          threadId,
+          archiveError,
+          "desktop",
+        );
+        if (recovered) {
+          await this.#writer.json(rpcEnvelope(request, { result: { deleted: true } }));
+          return;
+        }
+        await this.#writer.json(rpcError(request, archiveError.code, archiveError.message));
+      },
+      threadId,
+    );
+  }
+
+  async #confirmThreadArchived(request: JsonRpcRequest): Promise<void> {
+    const parsed = threadArchiveConfirmParamsSchema.safeParse(request.params ?? {});
+    if (!parsed.success) {
+      await this.#writer.json(rpcError(request, -32602, "Invalid archive confirmation params"));
+      return;
+    }
+    const result = await this.#confirmNativeThreadArchivedState(parsed.data.threadId);
+    await this.#writer.json(rpcEnvelope(request, { result }));
   }
 
   async #readThreadCatalog(request: JsonRpcRequest): Promise<void> {
@@ -6727,6 +6871,7 @@ export class AppServerHost {
         );
       } finally {
         if (params.data.refresh) {
+          this.#codexEngine.invalidate();
           this.#memberHarnessInspector?.invalidate(params.data.harnessId);
           this.clientEvents.harnessInspectionChanged(params.data.harnessId);
         }
@@ -6765,6 +6910,7 @@ export class AppServerHost {
       return;
     } finally {
       if (params.data.refresh) {
+        invalidateHarnessInstallationCache(params.data.harnessId);
         this.#memberHarnessInspector?.invalidate(params.data.harnessId);
         this.clientEvents.harnessInspectionChanged(params.data.harnessId);
       }
@@ -8671,6 +8817,9 @@ export class AppServerHost {
     if (execution.externalStartedThread) {
       await this.#notifyExternalThreadStarted(execution.externalStartedThread);
     } else if (execution.officialStartedThread) {
+      if (execution.officialStartedResult) {
+        this.#client.observeNativeThreadStarted(execution.officialStartedResult);
+      }
       this.clientEvents.changed(execution.result.threadId, "thread/start");
       if (this.#options.externalOnly) {
         await this.#writer.json({
@@ -9225,12 +9374,9 @@ export class AppServerHost {
       ) {
         return {
           ...turn,
-          items: merged.map((item, index) => {
-            if (index === merged.length - 1) return { ...item, phase: "final_answer" };
-            return item.type === "agentMessage" && item.phase === "final_answer"
-              ? { ...item, phase: null }
-              : item;
-          }),
+          items: merged.map((item, index) =>
+            index === merged.length - 1 ? { ...item, phase: "final_answer" } : item,
+          ),
         };
       }
     }

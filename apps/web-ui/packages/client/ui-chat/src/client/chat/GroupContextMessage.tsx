@@ -1,15 +1,21 @@
 /** Display-only projection of a `<codexhost_group>` wake message inside a member's own Thread. */
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
+  parseAnnotatedMessage,
+  splitAnnotatedMessage,
   splitGroupMentionSegments,
+  type ParsedAnnotatedMessage,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
 } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
+  ResponseAnnotationChip,
+  type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
+import { annotationLabels } from "../markdown-labels.ts";
 import css from "./GroupContextMessage.module.css";
 
 function GroupIcon(): ReactNode {
@@ -52,6 +58,50 @@ function renderGroupMentions(text: string): ReactNode {
   );
 }
 
+function parseEntryContent(content: string): ParsedAnnotatedMessage {
+  const split = splitAnnotatedMessage(content);
+  if (split.annotations.length > 0) {
+    return { annotations: split.annotations, body: split.body.trim() };
+  }
+  const parsed = parseAnnotatedMessage(content);
+  if (parsed.annotations.length > 0) {
+    return parsed;
+  }
+  return { annotations: [], body: content };
+}
+
+function renderEntryContent(
+  content: string,
+  labels: ResponseAnnotationLabels,
+  textClassName: string,
+  senderPrefix?: ReactNode,
+): ReactNode {
+  const { annotations, body } = parseEntryContent(content);
+  const hasBody = body.trim().length > 0;
+  return (
+    <>
+      {annotations.length > 0 && (
+        <div className={css.annotationRow} data-group-context-annotations="">
+          {annotations.map((annotation, index) => (
+            <ResponseAnnotationChip
+              key={`${String(index)}:${annotation.text}`}
+              index={index + 1}
+              annotation={annotation}
+              labels={labels}
+            />
+          ))}
+        </div>
+      )}
+      {(senderPrefix !== undefined || hasBody) && (
+        <div>
+          {senderPrefix}
+          {hasBody && <span className={textClassName}>{renderGroupMentions(body)}</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function GroupContextMessage({
   context,
   t,
@@ -60,6 +110,7 @@ export function GroupContextMessage({
   readonly t: ChatViewSlotProps["t"];
 }): ReactNode {
   const [contextOpen, setContextOpen] = useState(false);
+  const labels = useMemo(() => annotationLabels(t), [t]);
   const lastEntry = context.messages.at(-1);
   const earlierEntries = context.messages.slice(0, -1);
 
@@ -92,7 +143,7 @@ export function GroupContextMessage({
               {earlierEntries.map((entry, idx) => (
                 <li key={entry.seq ?? idx} className={css.contextItem}>
                   <span className={css.contextSender}>{formatSender(entry, t)}</span>
-                  <span className={css.contextBody}>{renderGroupMentions(entry.content)}</span>
+                  {renderEntryContent(entry.content, labels, css.contextBody)}
                 </li>
               ))}
             </ul>
@@ -102,12 +153,16 @@ export function GroupContextMessage({
 
       {lastEntry ? (
         <div className={css.triggerBody}>
-          {lastEntry.senderType !== "user" && lastEntry.from !== "user" && (
-            <span className={css.triggerSender}>
-              {t("message.group.senderPrefix", { sender: formatSender(lastEntry, t) })}
-            </span>
+          {renderEntryContent(
+            lastEntry.content,
+            labels,
+            css.triggerText,
+            lastEntry.senderType !== "user" && lastEntry.from !== "user" ? (
+              <span className={css.triggerSender}>
+                {t("message.group.senderPrefix", { sender: formatSender(lastEntry, t) })}
+              </span>
+            ) : undefined,
           )}
-          <span className={css.triggerText}>{renderGroupMentions(lastEntry.content)}</span>
         </div>
       ) : null}
     </div>

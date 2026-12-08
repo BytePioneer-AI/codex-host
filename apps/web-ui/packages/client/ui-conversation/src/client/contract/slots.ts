@@ -223,6 +223,12 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     };
     /** Persistent product notices below navigation, including without a selected Session. */
     "conversation.header.notice": { kind: "list"; scope: "session-maybe" };
+    /** Floating overlays anchored to the main conversation container without shifting layout. */
+    "conversation.overlay": {
+      kind: "list";
+      scope: "session-maybe";
+      owner: ConversationOverlayOwnerProps;
+    };
     /** Resident header trailing action paired with the corner control on phone frames. */
     "conversation.header.trailing": {
       kind: "single";
@@ -670,9 +676,15 @@ export interface HeroBrandMarkOwnerProps {
   className?: string | undefined;
 }
 
+/** Owner share of floating overlays anchored to the main Conversation root. */
+export interface ConversationOverlayOwnerProps {
+  /** Current Conversation body phase (`settling`, `hero`, or `active`). */
+  readonly phase: ConversationContentInputProps["phase"];
+}
+
 /** Full props of the resident optional-Session Conversation shell. */
 export type ConversationSlotProps = PropsRuntime<"main.conversation"> &
-  PropsRenderSlots<"conversation.header" | "conversation.header.notice"> &
+  PropsRenderSlots<"conversation.header" | "conversation.header.notice" | "conversation.overlay"> &
   PropsRenderFactories;
 
 /** Inputs shared by main and embedded Conversation content occurrences. */

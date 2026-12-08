@@ -60,6 +60,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/remote-peers/syncMesh",
   "codexhost/remote-peers/syncLinks",
   "codexhost/remote-peers/enableRelay",
+  "codexhost/remote-peers/upgrade",
   "codexhost/remote-peers/ssh/listConfigHosts",
   "codexhost/remote-peers/ssh/test",
   "codexhost/remote-peers/ssh/add",

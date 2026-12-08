@@ -46,8 +46,9 @@ historical reference.
 - `history/codexhost-rail-v1.svg`: the previous open C ring and center square,
   preserved with the rail's original geometry and stroke. The current rail reuses
   its geometry with a lighter stroke; this reference file remains unchanged.
-- `codexhost-app-icon.svg`: the coastal wave badge application icon vector source
-  used to generate native PNG/ICO assets and Web/Wiki favicons; see the
+- `codexhost-app-icon.svg`: the Satin Platinum application icon vector source
+  (rounded silver-white squircle with the deep-blue/emerald otter) used to
+  generate native PNG/ICO assets and Web/Wiki favicons; see the
   [application icon instructions](../../../../crates/launcher/assets/README.md).
 
 ## External artwork provenance

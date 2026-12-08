@@ -300,4 +300,56 @@ describe("local custom title creation and conflict detection", () => {
     assert.equal(outcome.renameError, "Name already exists");
     assert.equal(extractErrorMessage({ rpcError: { message: "Oops" } }), "Oops");
   });
+
+  it("moves a created local workspace into the requested custom section", async () => {
+    const calls: string[] = [];
+    const created = makeWorkspace({ id: "ws-sec", title: "demo", path: "/work/demo" });
+    const outcome = await createLocalWorkspaceWithTitle(
+      {
+        create: async (input) => {
+          calls.push(`create:${input.path}`);
+          return created;
+        },
+        rename: async (workspaceId, title) => {
+          calls.push(`rename:${workspaceId}:${title}`);
+          return { ...created, title };
+        },
+        moveWorkspaceToSection: async (workspaceId, sectionId) => {
+          calls.push(`move:${workspaceId}:${sectionId}`);
+        },
+      },
+      "/work/demo",
+      "Custom Demo",
+      "sec-research",
+    );
+
+    assert.deepEqual(calls, [
+      "create:/work/demo",
+      "rename:ws-sec:Custom Demo",
+      "move:ws-sec:sec-research",
+    ]);
+    assert.equal(outcome.workspace.title, "Custom Demo");
+    assert.equal(outcome.renameError, undefined);
+    assert.equal(outcome.sectionMoveError, undefined);
+  });
+
+  it("surfaces section move errors without losing the created workspace", async () => {
+    const created = makeWorkspace({ id: "ws-sec", title: "demo", path: "/work/demo" });
+    const outcome = await createLocalWorkspaceWithTitle(
+      {
+        create: async () => created,
+        rename: async () => created,
+        moveWorkspaceToSection: async () => {
+          throw new Error("Section removed");
+        },
+      },
+      "/work/demo",
+      "",
+      "sec-removed",
+    );
+
+    assert.equal(outcome.workspace.workspaceId, "ws-sec");
+    assert.equal(outcome.renameError, undefined);
+    assert.equal(outcome.sectionMoveError, "Section removed");
+  });
 });

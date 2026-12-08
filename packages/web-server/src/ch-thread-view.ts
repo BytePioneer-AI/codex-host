@@ -178,6 +178,75 @@ function markdownImageAlt(path: string): string {
   return name.replace(/[\\[\]]/gu, (character) => `\\${character}`);
 }
 
+function isFinalAgentPhase(value: unknown): boolean {
+  return value === "final" || value === "final_answer";
+}
+
+function agentItemText(item: ChItem): string {
+  const text = item.codexhostNativeText ?? item.text;
+  return typeof text === "string" && text.trim() ? text : "";
+}
+
+function isSynchronousToolItem(item: ChItem): boolean {
+  return item.type !== "agentMessage" && item.type !== "userMessage" && item.type !== "reasoning";
+}
+
+function isReasoningTranscriptTwin(
+  item: ChItem,
+  reasoningPreviewIds: ReadonlySet<string>,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    item.command === REASONING_TRANSCRIPT_COMMAND &&
+    reasoningPreviewIds.has(`${item.id}-summary`)
+  );
+}
+
+/** Include every explicit final and the last unmarked reply before each later user steer. */
+function finalAssistantItemIds(
+  items: readonly ChItem[],
+  reasoningPreviewIds: ReadonlySet<string>,
+): string[] {
+  const selected = new Set<number>();
+  let candidate: number | null = null;
+  let blocked = false;
+  let segmentHasFinal = false;
+  const flush = () => {
+    if (!segmentHasFinal && candidate !== null && !blocked) selected.add(candidate);
+    candidate = null;
+    blocked = false;
+    segmentHasFinal = false;
+  };
+  for (const [index, item] of items.entries()) {
+    if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) continue;
+    if (item.type === "userMessage") {
+      flush();
+      continue;
+    }
+    if (item.type === "agentMessage") {
+      const text = agentItemText(item);
+      if (isFinalAgentPhase(item.phase)) {
+        segmentHasFinal = true;
+        if (text && typeof item.id === "string") selected.add(index);
+      } else if (item.phase === undefined || item.phase === null) {
+        if (text) {
+          candidate = index;
+          blocked = false;
+        }
+      } else if (candidate !== null) {
+        blocked = true;
+      }
+      continue;
+    }
+    if (candidate !== null && isSynchronousToolItem(item)) blocked = true;
+  }
+  flush();
+  return [...selected]
+    .sort((left, right) => left - right)
+    .map((index) => items[index]?.id)
+    .filter((id): id is string => typeof id === "string");
+}
+
 function itemOf(
   item: ChItem,
   reasoningPreviewIds: ReadonlySet<string>,
@@ -196,6 +265,9 @@ function itemOf(
         itemId,
         // Web resolves Markdown paths itself; Desktop media escaping is not its wire format.
         text: projectText(String(item.codexhostNativeText ?? item.text ?? "")),
+        ...(item.phase === "commentary" || item.phase === "final_answer" || item.phase === "final"
+          ? { phase: item.phase }
+          : {}),
       };
     case "reasoning":
       return {
@@ -216,11 +288,7 @@ function itemOf(
       // command can make a late arrival absorb the final answer into a tool Step.
       // Require the exact preview pair so a Harness command literally named
       // `thinking` remains a genuine command.
-      if (
-        item.command === REASONING_TRANSCRIPT_COMMAND &&
-        reasoningPreviewIds.has(`${itemId}-summary`)
-      )
-        return undefined;
+      if (isReasoningTranscriptTwin(item, reasoningPreviewIds)) return undefined;
       return {
         type: "commandExecution",
         itemId,
@@ -1141,7 +1209,10 @@ export class ChThreadView {
         const answer = items.findLast(
           (item) => item.type === "agentMessage" && item.phase === "final_answer",
         );
-        projector.finish(outcome(turn), answer?.id ?? null);
+        const finalItemIds = finalAssistantItemIds(items, reasoningPreviewIds);
+        if (finalItemIds.length > 0)
+          projector.finish(outcome(turn), finalItemIds.at(-1)!, finalItemIds);
+        else projector.finish(outcome(turn), answer?.id ?? null);
         this.applyHostTruncatedPreviews(items, view.turn);
         view.done = true;
         for (const [itemId, item] of view.items) {

@@ -189,7 +189,7 @@ export class HostExtensionManager {
   #revision = 0;
 
   constructor(
-    private readonly dataDir: string,
+    readonly dataDir: string,
     private readonly changed: (revision: number) => void,
     private readonly diagnose: (message: string) => void = () => undefined,
     private readonly services: {

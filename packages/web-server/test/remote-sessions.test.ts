@@ -1023,6 +1023,8 @@ it("projects remote Harness controls and derives its catalog from remote inspect
     {
       id: "claude-code",
       name: "Claude Code",
+      defaultModelId: "claude-model-v1.ZmFibGU",
+      defaultModelLabel: "Claude model one",
       models: [
         {
           id: "claude-model-v1.ZmFibGU",
@@ -7298,4 +7300,256 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   );
   // Rejected writes are not applied, so the Peer keeps its previous default.
   assert.deepEqual(peerNewThread, persisted);
+});
+
+it("cleanly removes remote peer threads when thread/archive returns { deleted: true } in single and subtree scopes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-archive-deleted-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hostId = "remote-peer:handoff-delete-peer";
+  const epoch = "11111111-1111-4111-8111-111111111111";
+  const rows = new Map<string, ChThread>([
+    [
+      "single-zero-turn",
+      {
+        id: "single-zero-turn",
+        name: "Single Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 10,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "parent-normal",
+      {
+        id: "parent-normal",
+        name: "Parent Normal",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 11,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "child-zero-turn",
+      {
+        id: "child-zero-turn",
+        name: "Child Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 12,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+    [
+      "root-zero-turn",
+      {
+        id: "root-zero-turn",
+        name: "Root Zero Turn",
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "openai",
+        createdAt: 1,
+        updatedAt: 13,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ],
+  ]);
+  const archivedIds = new Set<string>();
+  const pinnedIds = new Set<string>(["single-zero-turn", "child-zero-turn", "root-zero-turn"]);
+  const deletedOnArchive = new Set<string>([
+    "single-zero-turn",
+    "child-zero-turn",
+    "root-zero-turn",
+  ]);
+  const treeParents: Record<string, string> = { "child-zero-turn": "parent-normal" };
+
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+      const input = body as Record<string, unknown>;
+      if (route === "snapshot") {
+        const row = rows.get(String(input.threadId ?? ""));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...row, turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route === "respond") return { resolved: true } as T;
+      const method = String(input.method);
+      const params = (input.params ?? {}) as Record<string, unknown>;
+      if (method === "codexhost/thread/catalog/read") {
+        const visible = [...rows.values()].filter(
+          (row) => params.includeArchived === true || !archivedIds.has(row.id),
+        );
+        return {
+          threads: visible.map((row) => ({ ...row, turns: [] })),
+          ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
+          officialCursor: { live: null },
+          archivedThreadIds: [...archivedIds],
+          pinnedThreadIds: [...pinnedIds],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") {
+        const parents: Record<string, string> = {};
+        for (const [child, parent] of Object.entries(treeParents)) {
+          if (rows.has(child) && rows.has(parent)) parents[child] = parent;
+        }
+        return { parents } as T;
+      }
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", locked: true } as T;
+      }
+      if (method === "codexhost/thread/pins/read") {
+        return { threadIds: [...pinnedIds] } as T;
+      }
+      if (method === "thread/read") {
+        const thread = rows.get(String(params.threadId ?? ""));
+        if (!thread) throw new RpcError("host/rejected", "Thread not found");
+        return { thread } as T;
+      }
+      if (method === "thread/turns/list" || method === "thread/queue/list") {
+        return { data: [], nextCursor: null } as T;
+      }
+      throw new Error(`Unexpected peer transport request: ${method}`);
+    },
+    subscribe(listener) {
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence: 1 }, reset: false });
+      return () => undefined;
+    },
+    isOnline: () => true,
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "handoff-delete-peer",
+      epoch,
+      projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const events = new EventHub("remote-peer-archive-deleted");
+  const removedEvents: string[] = [];
+  const origEmit = events.emit.bind(events);
+  events.emit = (event, payload) => {
+    if (event === "api-session/removed" && typeof payload === "string") removedEvents.push(payload);
+    return origEmit(event, payload);
+  };
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === hostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Handoff Delete Peer",
+            projects: [
+              { id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] },
+            ],
+          },
+        ];
+      }
+      if (op.kind === "archive") {
+        if (op.archived && deletedOnArchive.has(op.threadId)) {
+          rows.delete(op.threadId);
+          pinnedIds.delete(op.threadId);
+          archivedIds.delete(op.threadId);
+          return { deleted: true };
+        }
+        if (op.archived) {
+          archivedIds.add(op.threadId);
+          pinnedIds.delete(op.threadId);
+        } else {
+          archivedIds.delete(op.threadId);
+        }
+        return {};
+      }
+      throw new Error(`Unexpected remote op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  for (const method of ["session/list", "workspace/archiveSession", "workspace/unarchiveSession"]) {
+    rpc.register(method, () => (method === "session/list" ? { items: [] } : {}));
+  }
+  remote.install(rpc, streams);
+
+  await remote.refresh();
+  const singleId = remoteSessionId(hostId, "single-zero-turn");
+  const parentId = remoteSessionId(hostId, "parent-normal");
+  const childId = remoteSessionId(hostId, "child-zero-turn");
+  const rootDeletedId = remoteSessionId(hostId, "root-zero-turn");
+
+  // 1. Single-scope archive returning { deleted: true } must remove the session, not archive it.
+  const singleReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: singleId, scope: "single" } },
+  });
+  assert.ok(singleReply.ok, JSON.stringify(singleReply));
+  assert.deepEqual((singleReply.value as { archivedSessionIds: string[] }).archivedSessionIds, []);
+  assert.equal(workspaces.archivedSessionIds().includes(singleId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(singleId), false);
+  assert.ok(removedEvents.includes(singleId));
+
+  // 2. Subtree archive: parent archives normally while 0-turn child returns { deleted: true }.
+  const subtreeReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: parentId } },
+  });
+  assert.ok(subtreeReply.ok, JSON.stringify(subtreeReply));
+  assert.deepEqual((subtreeReply.value as { archivedSessionIds: string[] }).archivedSessionIds, [
+    parentId,
+  ]);
+  assert.equal(workspaces.archivedSessionIds().includes(parentId), true);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(childId), false);
+  assert.ok(removedEvents.includes(childId));
+
+  // 3. Subtree archive where the root itself returns { deleted: true } must not re-archive it.
+  const rootDeletedReply = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootDeletedId } },
+  });
+  assert.ok(rootDeletedReply.ok, JSON.stringify(rootDeletedReply));
+  assert.deepEqual(
+    (rootDeletedReply.value as { archivedSessionIds: string[] }).archivedSessionIds,
+    [parentId],
+  );
+  assert.equal(workspaces.archivedSessionIds().includes(rootDeletedId), false);
+  assert.equal(workspaces.pinnedSessionIds().includes(rootDeletedId), false);
+  assert.ok(removedEvents.includes(rootDeletedId));
 });

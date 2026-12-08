@@ -1,5 +1,10 @@
 /** Bilingual copy for Multi-Harness Group Chat surfaces (sidebar, modal, chat page, return pill). */
-import type { MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  MarkdownLabels,
+  ResponseAnnotationLabels,
+  ResponseAnnotationTrayLabels,
+  SelectionActionsLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 export const en = {
@@ -254,6 +259,17 @@ export const en = {
   "timeline.toBottom": "Back to bottom",
   "timeline.emptyTitle": "Ready to chat",
   "timeline.emptyBody": "Pick a member below or type @name to start a conversation.",
+  "filter.tooltip": "Filter by member",
+  "filter.tooltipActive": "Filtering by {names} ({count})",
+  "filter.memberMenuFilter": "Filter messages",
+  "filter.memberMenuUnfilter": "Remove from filter",
+  "filter.allMessages": "All messages",
+  "filter.removedBadge": "Removed",
+  "filter.clearFilter": "Clear filter",
+  "filter.emptyTitle": "No matching messages",
+  "filter.emptyBody": "No messages from {names} in this group chat.",
+  "filter.emptyBodyHasMore":
+    "No messages from {names} in the loaded history. Only loaded messages are filtered — load earlier messages or clear the filter.",
   "timeline.you": "You",
   "timeline.viewExecution": "View execution ↗",
   "timeline.viewProcess": "View process ↗",
@@ -371,6 +387,7 @@ export const en = {
   "editor.harnessCaptionModels": "{count} models available",
   "editor.harnessCaptionReady": "Ready to add",
   "editor.modelDefault": "Default model",
+  "editor.modelDefaultNamed": "Default ({model})",
   "editor.modelAria": "Model for {harness}",
   "editor.thinkingDefault": "Default effort",
   "editor.permissionAria": "Permissions for {name}",
@@ -463,6 +480,38 @@ export const en = {
   "markdown.fileOpen.sidebarTimeout":
     "Right sidebar took too long to load. Please try opening the file again.",
   "markdown.fileOpen.invalidPath": "Unsupported file path",
+  "selection.addToChat": "Add to chat",
+  "selection.comment": "Add comment",
+  "selection.commentPlaceholder": "Add a comment…",
+  "selection.commentSubmit": "Add",
+  "selection.commentUnavailable": "Could not add the comment. Try again in a moment.",
+  "annotation.label": "Annotation {index}",
+  "annotation.chipLabel": "{index}.",
+  "annotation.title": "Annotation {index}: {excerpt}",
+  "annotation.remove": "Remove annotation {index}",
+  "annotation.removeAction": "Remove",
+  "annotation.save": "Save",
+  "annotation.selectedText": "Selected text:",
+  "annotation.userComment": "Your comment:",
+  "annotation.rail": "Selected text attached to this message",
+  "annotation.trayCount": "Comments ({count})",
+  "annotation.clearAll": "Clear all",
+  "annotation.emptyComment": "Quote only · click to add a note",
+  "annotation.editHint": "Edit annotation {index}",
+  "annotation.revealHint": "Reveal annotation {index} in response",
+  "annotation.revealUnavailable":
+    "That earlier message isn’t loaded yet. Load earlier messages to jump to it.",
+  "summaryIsland.regionLabel": "Group overview",
+  "summaryIsland.toggleOpen": "Show summary panel",
+  "summaryIsland.toggleClose": "Hide summary panel",
+  "summaryIsland.memoryTitle": "Shared memory",
+  "summaryIsland.memoryEmpty": "Open shared memory",
+  "summaryIsland.subsessionsTitle": "Subsessions",
+  "summaryIsland.subsessionRunning": "Running",
+  "summaryIsland.subsessionNeedsYou": "Needs input",
+  "summaryIsland.changesTitle": "Changes",
+  "summaryIsland.changesCountOne": "{count} file",
+  "summaryIsland.changesCount": "{count} files",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -708,6 +757,17 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "timeline.toBottom": "回到底部",
   "timeline.emptyTitle": "开始群聊",
   "timeline.emptyBody": "点下方成员或输入 @名称 即可开始对话。",
+  "filter.tooltip": "按成员筛选",
+  "filter.tooltipActive": "已筛选：{names}（{count}）",
+  "filter.memberMenuFilter": "筛选 TA 的消息",
+  "filter.memberMenuUnfilter": "取消筛选 TA",
+  "filter.allMessages": "全部消息",
+  "filter.removedBadge": "已移除",
+  "filter.clearFilter": "清除筛选",
+  "filter.emptyTitle": "暂无符合筛选的消息",
+  "filter.emptyBody": "当前群聊中暂无来自「{names}」的发言。",
+  "filter.emptyBodyHasMore":
+    "当前已加载消息中暂无来自「{names}」的发言。筛选仅作用于已加载消息，可尝试加载更早消息或清除筛选。",
   "timeline.you": "我",
   "timeline.viewExecution": "查看执行过程 ↗",
   "timeline.viewProcess": "查看过程 ↗",
@@ -823,6 +883,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.harnessCaptionModels": "{count} 个可选模型",
   "editor.harnessCaptionReady": "可直接添加",
   "editor.modelDefault": "默认模型",
+  "editor.modelDefaultNamed": "默认（{model}）",
   "editor.modelAria": "{harness} 模型",
   "editor.thinkingDefault": "默认思考强度",
   "editor.permissionAria": "{name} 的权限",
@@ -914,6 +975,37 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "markdown.fileOpen.copiedFallback": "已复制文件路径",
   "markdown.fileOpen.sidebarTimeout": "右侧文件预览栏加载超时，请重试打开该文件。",
   "markdown.fileOpen.invalidPath": "不支持的文件路径",
+  "selection.addToChat": "添加到对话",
+  "selection.comment": "添加批注",
+  "selection.commentPlaceholder": "写下你的批注…",
+  "selection.commentSubmit": "添加",
+  "selection.commentUnavailable": "当前无法添加批注，请稍后重试。",
+  "annotation.label": "批注 {index}",
+  "annotation.chipLabel": "{index}.",
+  "annotation.title": "批注 {index}：{excerpt}",
+  "annotation.remove": "移除批注 {index}",
+  "annotation.removeAction": "移除",
+  "annotation.save": "保存",
+  "annotation.selectedText": "选中文字：",
+  "annotation.userComment": "你的批注：",
+  "annotation.rail": "已附加的选中文字",
+  "annotation.trayCount": "{count} 条批注",
+  "annotation.clearAll": "清空全部",
+  "annotation.emptyComment": "仅引用原文 · 点击补充批注",
+  "annotation.editHint": "点击原地编辑批注 {index}",
+  "annotation.revealHint": "定位原文 {index}",
+  "annotation.revealUnavailable": "该批注对应的历史消息尚未加载，可先加载更早消息。",
+  "summaryIsland.regionLabel": "群聊速览",
+  "summaryIsland.toggleOpen": "显示速览浮岛",
+  "summaryIsland.toggleClose": "隐藏速览浮岛",
+  "summaryIsland.memoryTitle": "共享记忆",
+  "summaryIsland.memoryEmpty": "查看或记录共享记忆",
+  "summaryIsland.subsessionsTitle": "子会话",
+  "summaryIsland.subsessionRunning": "运行中",
+  "summaryIsland.subsessionNeedsYou": "待确认",
+  "summaryIsland.changesTitle": "更改",
+  "summaryIsland.changesCountOne": "{count} 个文件",
+  "summaryIsland.changesCount": "{count} 个文件",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {
@@ -941,5 +1033,45 @@ export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): Markdown
       source: t("markdown.mermaid.source"),
       failed: t("markdown.mermaid.failed"),
     },
+  };
+}
+
+export function groupSelectionLabels(t: TranslateNS<"codexhostGroups">): SelectionActionsLabels {
+  return {
+    addToChat: t("selection.addToChat"),
+    comment: t("selection.comment"),
+    placeholder: t("selection.commentPlaceholder"),
+    submit: t("selection.commentSubmit"),
+    cancel: t("cancel"),
+    unavailable: t("selection.commentUnavailable"),
+  };
+}
+
+export function groupAnnotationLabels(t: TranslateNS<"codexhostGroups">): ResponseAnnotationLabels {
+  return {
+    label: (index) => t("annotation.label", { index: String(index) }),
+    railLabel: (index) => t("annotation.chipLabel", { index: String(index) }),
+    railTitle: (index, excerpt) => t("annotation.title", { index: String(index), excerpt }),
+    remove: (index) => t("annotation.remove", { index: String(index) }),
+    selectedText: t("annotation.selectedText"),
+    userComment: t("annotation.userComment"),
+    editPlaceholder: t("selection.commentPlaceholder"),
+    save: t("annotation.save"),
+    cancel: t("cancel"),
+    removeAction: t("annotation.removeAction"),
+  };
+}
+
+export function groupAnnotationTrayLabels(
+  t: TranslateNS<"codexhostGroups">,
+): ResponseAnnotationTrayLabels {
+  return {
+    regionAria: t("annotation.rail"),
+    count: (count) => t("annotation.trayCount", { count: String(count) }),
+    clearAll: t("annotation.clearAll"),
+    emptyComment: t("annotation.emptyComment"),
+    editHint: (index) => t("annotation.editHint", { index: String(index) }),
+    revealHint: (index) => t("annotation.revealHint", { index: String(index) }),
+    remove: (index) => t("annotation.remove", { index: String(index) }),
   };
 }

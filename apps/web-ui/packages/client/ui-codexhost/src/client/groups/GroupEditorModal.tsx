@@ -14,6 +14,7 @@ import clsx from "clsx";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   harnessThinkingOptionIdSchema,
+  isKnownHarnessDefaultModel,
   localizeHarnessPresentation,
   resolveRemotePeerColor,
   selectionKeyToRoleModel,
@@ -159,11 +160,18 @@ function roleModelDisplayName(
   return matched?.name ?? trimmed;
 }
 
-function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  if (chosenModel.length > 0) {
-    return group.models.find((m) => m.id === chosenModel)?.reasoning?.efforts ?? [];
-  }
-  return group.models.find((m) => (m.reasoning?.efforts.length ?? 0) > 0)?.reasoning?.efforts ?? [];
+export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
+  const target =
+    chosenModel.length > 0 ? group.models.find((m) => m.id === chosenModel) : group.models[0];
+  return target?.reasoning?.efforts ?? [];
+}
+
+export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {
+  if (!isKnownHarnessDefaultModel(group.id, group.defaultModelId)) return undefined;
+  const explicitLabel = group.defaultModelLabel?.trim();
+  if (explicitLabel) return explicitLabel;
+  const matched = group.models.find((m) => m.id === group.defaultModelId);
+  return matched?.name.trim() || group.defaultModelId?.trim() || undefined;
 }
 
 function nextUniqueDisplayName(
@@ -1648,6 +1656,10 @@ function GroupEditorModalContent({
 
                 const paramEntries: Array<{ readonly key: string; readonly node: ReactNode }> = [];
                 if (item.kind === "harness" && hasModelSelect && harnessGroup) {
+                  const defaultModelLabel = resolveHarnessDefaultModelLabel(harnessGroup);
+                  const defaultOptionLabel = defaultModelLabel
+                    ? t("editor.modelDefaultNamed", { model: defaultModelLabel })
+                    : t("editor.modelDefault");
                   paramEntries.push({
                     key: "model",
                     node: (
@@ -1657,7 +1669,7 @@ function GroupEditorModalContent({
                         ariaLabel={t("editor.modelAria", { harness: harnessGroup.name })}
                         value={chosenModel}
                         options={[
-                          { value: "", label: t("editor.modelDefault") },
+                          { value: "", label: defaultOptionLabel },
                           ...harnessGroup.models.map((m) => ({ value: m.id, label: m.name })),
                         ]}
                         onChange={(nextModel) =>

@@ -1941,6 +1941,10 @@ export class GroupRoomHost {
     );
     const breaker = hopLimitHit || budgetLimitHit;
     const resolvedSourceTurnId = sourceTurnId ?? activeTurn ?? undefined;
+    const triggerSeq =
+      sender && sameFlightRoomAndMember && wake?.triggerSeq !== undefined
+        ? wake.triggerSeq
+        : undefined;
     const message = await this.#append(room, {
       senderType,
       content,
@@ -1949,6 +1953,7 @@ export class GroupRoomHost {
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
+      ...(triggerSeq !== undefined ? { triggerSeq } : {}),
       ...(sender
         ? {
             senderMemberId: sender.memberId,
@@ -3040,12 +3045,13 @@ export class GroupRoomHost {
     const raw = await finalText();
     const primary = typeof raw === "string" ? raw : raw?.text;
     const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
+    const trailingNoReply = typeof raw === "string" ? false : raw?.trailingNoReply === true;
     const hasPrimary = Boolean(primary?.trim());
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (hasPrimary && isGroupNoReply(primary!)) {
+      if (hasPrimary && (isGroupNoReply(primary!) || (hasCliPost && trailingNoReply))) {
         return hasCliPost;
       }
       if (!hasPrimary && !commentaryFallback?.trim()) {

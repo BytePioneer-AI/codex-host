@@ -7,6 +7,7 @@ import {
   hostExtensionRevisionSchema,
 } from "./host-extension-management.js";
 import {
+  ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_GET_METHOD,
@@ -44,7 +45,12 @@ import {
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
 import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
-import { GITHUB_STAR_ADD_METHOD, GITHUB_STAR_STATUS_METHOD } from "./github-star.js";
+import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
+  GITHUB_STAR_ADD_METHOD,
+  GITHUB_STAR_STATUS_METHOD,
+} from "./github-star.js";
 import {
   CODEX_INSTALLATION_METHOD,
   CODEX_INSTALLATION_START_METHOD,
@@ -118,6 +124,7 @@ export const CLIENT_CHANNEL_METHODS = [
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_AVATAR_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_CREATE_METHOD,
@@ -206,6 +213,8 @@ export const CLIENT_CHANNEL_METHODS = [
   // Host settings shared across Desktop and Web.
   GITHUB_STAR_STATUS_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
   ...HOST_EXTENSION_MANAGEMENT_METHODS,
   "codexhost/harness/installation",
   "codexhost/harness/installation/start",

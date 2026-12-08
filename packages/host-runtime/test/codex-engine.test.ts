@@ -481,4 +481,41 @@ describe("CodexEngineController", () => {
 
     taskClient.close();
   });
+
+  it("invalidates cached latest version when status is explicitly refreshed", async () => {
+    const fixture = createScopeFixture();
+    let latestVersion = "0.172.0";
+    const fetchLatestVersion = vi.fn(async () => latestVersion);
+    const controller = new CodexEngineController({
+      officialRuntimeScope: fixture.scope,
+      environment: () => ({}),
+      stockCodexPath: () => "/usr/local/bin/codex",
+      fetchLatestVersion,
+      discover: async () => ({
+        executablePath: "/usr/local/bin/codex",
+        rawCandidatePath: "/usr/local/bin/codex",
+        version: "0.165.0",
+        source: "cli",
+        installChannel: "npm",
+        rejectedCandidate: null,
+        canUpdateNpm: true,
+      }),
+    });
+
+    const first = await controller.installation({ action: "check" });
+    expect(first.latestVersion).toBe("0.172.0");
+    expect(fetchLatestVersion).toHaveBeenCalledTimes(1);
+
+    // Cached within TTL.
+    latestVersion = "0.173.0";
+    const cached = await controller.installation({ action: "check" });
+    expect(cached.latestVersion).toBe("0.172.0");
+    expect(fetchLatestVersion).toHaveBeenCalledTimes(1);
+
+    // Explicit refresh invalidates cached latest version too.
+    await controller.status({ refresh: true });
+    const refreshed = await controller.installation({ action: "check" });
+    expect(refreshed.latestVersion).toBe("0.173.0");
+    expect(fetchLatestVersion).toHaveBeenCalledTimes(2);
+  });
 });

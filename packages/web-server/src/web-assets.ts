@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { BOOT_RECOVERY_SCRIPT } from "./boot-recovery.ts";
 import {
   checkExternalClientDependencies,
   readExternalClientAssets,
@@ -350,6 +351,7 @@ export class WebAssets {
     const head: string[] = [
       '<base href="./">',
       "<style>:root{color-scheme:light}body{background-color:#fff;--dsh-boot-bg:#fff}@media(prefers-color-scheme:dark){:root{color-scheme:dark}body{background-color:#151517;--dsh-boot-bg:#151517}}</style>",
+      scriptTag(BOOT_RECOVERY_SCRIPT),
     ];
     for (const [name, value] of Object.entries(this.options.globals))
       head.push(globalScript(name, value));

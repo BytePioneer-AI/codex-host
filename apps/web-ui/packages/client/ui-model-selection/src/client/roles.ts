@@ -198,8 +198,10 @@ export function roleModelSelection(
 ): ModelSelection | undefined {
   const models = group?.models ?? [];
   const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
+  const catalogModel =
+    roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey);
   const model =
-    (roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey)) ??
+    catalogModel ??
     (roleModelKey === undefined ? undefined : { id: roleModelKey, reasoning: undefined }) ??
     models.find((m) => m.id === remembered?.model) ??
     models[0];
@@ -207,7 +209,8 @@ export function roleModelSelection(
   const efforts = model.reasoning?.efforts ?? [];
   const roleThinking =
     role.thinkingOptionId !== undefined &&
-    (efforts.length === 0 || efforts.some((option) => option.id === role.thinkingOptionId))
+    ((catalogModel === undefined && roleModelKey !== undefined) ||
+      efforts.some((option) => option.id === role.thinkingOptionId))
       ? role.thinkingOptionId
       : undefined;
   const reasoningEffort =

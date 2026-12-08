@@ -1,4 +1,11 @@
 import {
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
+  extensionAutoStarGetParamsSchema,
+  extensionAutoStarSetParamsSchema,
+  extensionAutoStarStateSchema,
+  type ExtensionAutoStarGetParams,
+  type ExtensionAutoStarState,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   githubStarStateSchema,
@@ -21,6 +28,7 @@ import {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
+  ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_CHANGED_EVENT,
   ROLES_DELETE_METHOD,
@@ -426,6 +434,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readUpdateStatus(): Promise<UpdateStatusResult>;
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -450,7 +460,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
-  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, or model/list JSON-RPC request. */
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -1144,6 +1154,22 @@ export function createRendererModelClient(
     async starGitHubRepository() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
     },
+    async getExtensionAutoStar(params?: ExtensionAutoStarGetParams) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_GET_METHOD,
+          extensionAutoStarGetParamsSchema.parse(params ?? {}),
+        ),
+      );
+    },
+    async setExtensionAutoStar(enabled: boolean) {
+      return extensionAutoStarStateSchema.parse(
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_SET_METHOD,
+          extensionAutoStarSetParamsSchema.parse({ enabled }),
+        ),
+      );
+    },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {
       const result = await manager.sendRequest(
         MACOS_SIGNING_STATUS_METHOD,
@@ -1343,9 +1369,11 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_AVATAR_METHOD,
   "codexhost/thread/tree/read",
   "thread/list",
   "model/list",
+  "config/read",
 ]);
 
 function isInvalidParams(error: unknown): boolean {

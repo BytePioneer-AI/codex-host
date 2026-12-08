@@ -15,6 +15,7 @@ export type CreateWorkspaceHostTarget = typeof LOCAL_HOST_TARGET | string;
 export interface CreateWorkspaceOpenOptions {
   readonly hostId?: string;
   readonly preferRemote?: boolean;
+  readonly sectionId?: string;
 }
 
 export interface UnifiedDirectoryEntry {
@@ -113,11 +114,13 @@ export function splitDirectoryPathSegments(rawPath: string): DirectoryPathSegmen
 export interface LocalWorkspaceCreator {
   create(input: { path: string }): Promise<WorkspaceView>;
   rename(workspaceId: WorkspaceId, title: string): Promise<WorkspaceView>;
+  moveWorkspaceToSection?(workspaceId: WorkspaceId, sectionId: string | null): Promise<void>;
 }
 
 export interface LocalWorkspaceCreateOutcome {
   readonly workspace: WorkspaceView;
   readonly renameError?: string;
+  readonly sectionMoveError?: string;
 }
 
 /** Whether a host identifier belongs to a CodexHost Remote Peer (`remote-peer:*`). */
@@ -249,22 +252,41 @@ export function hasLocalWorkspaceNameConflict(
 
 /**
  * Create a local workspace using the exact `workspace/create({ path })` contract,
- * then apply an optional custom display name via `workspace/rename` when provided.
+ * apply an optional custom display name via `workspace/rename` when provided,
+ * and optionally assign the created workspace into a custom sidebar section.
  */
 export async function createLocalWorkspaceWithTitle(
   creator: LocalWorkspaceCreator,
   path: string,
   customTitle?: string,
+  sectionId?: string,
 ): Promise<LocalWorkspaceCreateOutcome> {
   const created = await creator.create({ path });
+  let workspace = created;
+  let renameError: string | undefined;
   const trimmedTitle = customTitle?.trim() ?? "";
-  if (trimmedTitle === "" || trimmedTitle === created.title) {
-    return { workspace: created };
+  if (trimmedTitle !== "" && trimmedTitle !== created.title) {
+    try {
+      workspace = await creator.rename(created.workspaceId, trimmedTitle);
+    } catch (cause: unknown) {
+      renameError = extractErrorMessage(cause);
+    }
   }
-  try {
-    const renamed = await creator.rename(created.workspaceId, trimmedTitle);
-    return { workspace: renamed };
-  } catch (cause: unknown) {
-    return { workspace: created, renameError: extractErrorMessage(cause) };
+  let sectionMoveError: string | undefined;
+  if (
+    sectionId !== undefined &&
+    sectionId !== "" &&
+    typeof creator.moveWorkspaceToSection === "function"
+  ) {
+    try {
+      await creator.moveWorkspaceToSection(workspace.workspaceId, sectionId);
+    } catch (cause: unknown) {
+      sectionMoveError = extractErrorMessage(cause);
+    }
   }
+  return {
+    workspace,
+    ...(renameError === undefined ? {} : { renameError }),
+    ...(sectionMoveError === undefined ? {} : { sectionMoveError }),
+  };
 }

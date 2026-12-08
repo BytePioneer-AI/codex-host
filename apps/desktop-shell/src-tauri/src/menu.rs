@@ -6,41 +6,96 @@
 //! live Web page, plus a few native window actions (close, quit) that the shell
 //! handles directly.
 
+use std::cell::RefCell;
+use std::sync::mpsc;
+
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::{NSString, ns_string};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager};
 
 use crate::tray::quit;
 use crate::{MAIN, set_visible};
 
-/// Accelerated menu items with their key bindings, so recording a shortcut can
-/// take the keys away from the native menu and give them back afterwards.
-struct MenuAccelerators(Vec<(MenuItem<Wry>, &'static str)>);
+/// A native menu item's original key equivalent, saved while recording a shortcut.
+struct SavedKey {
+    item: Retained<NSMenuItem>,
+    key: Retained<NSString>,
+    modifiers: NSEventModifierFlags,
+}
 
-/// Remove (`suppressed`) or restore the native menu accelerators. Idempotent; a failed
-/// suppression rolls back so the menu is never left half-disabled.
-pub(crate) fn set_accelerators_suppressed(app: &AppHandle, suppressed: bool) -> Result<(), String> {
-    let Some(items) = app.try_state::<MenuAccelerators>() else {
-        return if suppressed {
-            Err("Menu accelerators are not available".into())
-        } else {
-            Ok(())
-        };
-    };
-    let mut error = None;
-    for (item, accelerator) in &items.0 {
-        if let Err(err) = item.set_accelerator(if suppressed { None } else { Some(*accelerator) }) {
-            error = Some(err.to_string());
+thread_local! {
+    /// Saved key equivalents while suppressed; AppKit objects stay on the main thread.
+    static SUPPRESSED: RefCell<Option<Vec<SavedKey>>> = const { RefCell::new(None) };
+}
+
+/// Clear every key equivalent in `menu` and its submenus, returning the originals.
+fn suppress_menu(menu: &NSMenu) -> Vec<SavedKey> {
+    let mut saved = Vec::new();
+    for item in menu.itemArray().iter() {
+        let key = item.keyEquivalent();
+        if !key.is_empty() {
+            let modifiers = item.keyEquivalentModifierMask();
+            item.setKeyEquivalent(ns_string!(""));
+            item.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
+            saved.push(SavedKey {
+                item: item.clone(),
+                key,
+                modifiers,
+            });
+        }
+        if let Some(submenu) = item.submenu() {
+            saved.extend(suppress_menu(&submenu));
         }
     }
-    if let Some(error) = error {
+    saved
+}
+
+fn restore_keys(saved: Vec<SavedKey>) {
+    for entry in saved {
+        entry.item.setKeyEquivalent(&entry.key);
+        entry.item.setKeyEquivalentModifierMask(entry.modifiers);
+    }
+}
+
+fn update_suppression(menu: Option<&NSMenu>, suppressed: bool) -> Result<(), String> {
+    SUPPRESSED.with_borrow_mut(|state| {
         if suppressed {
-            for (item, accelerator) in &items.0 {
-                let _ = item.set_accelerator(Some(*accelerator));
+            if state.is_none() {
+                let menu = menu.ok_or("Main menu is not available")?;
+                *state = Some(suppress_menu(menu));
             }
+        } else if let Some(saved) = state.take() {
+            restore_keys(saved);
         }
-        return Err(error);
+        Ok(())
+    })
+}
+
+fn set_suppressed_on_main_thread(mtm: MainThreadMarker, suppressed: bool) -> Result<(), String> {
+    let menu = if suppressed {
+        NSApplication::sharedApplication(mtm).mainMenu()
+    } else {
+        None
+    };
+    update_suppression(menu.as_deref(), suppressed)
+}
+
+/// Remove or restore native menu key equivalents while recording a shortcut.
+pub(crate) fn set_accelerators_suppressed(app: &AppHandle, suppressed: bool) -> Result<(), String> {
+    if let Some(mtm) = MainThreadMarker::new() {
+        return set_suppressed_on_main_thread(mtm, suppressed);
     }
-    Ok(())
+    let (sender, receiver) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let result = MainThreadMarker::new()
+            .ok_or_else(|| "Menu operation did not run on the main thread".to_string())
+            .and_then(|mtm| set_suppressed_on_main_thread(mtm, suppressed));
+        let _ = sender.send(result);
+    })
+    .map_err(|err| err.to_string())?;
+    receiver.recv().map_err(|err| err.to_string())?
 }
 
 /// Run JavaScript in the live main window. A no-op when the window is still on
@@ -64,13 +119,8 @@ fn menu_command(app: &AppHandle, command_id: &str) {
 /// Build and install the macOS application menu bar, localized by `locale`.
 pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     let label = |zh: &'static str, en: &'static str| if locale.starts_with("zh") { zh } else { en };
-    let accelerators = std::cell::RefCell::new(Vec::new());
     let item = |id: &'static str, text: &'static str, accelerator: Option<&'static str>| {
-        let item = MenuItem::with_id(app, id, text, true, accelerator)?;
-        if let Some(accelerator) = accelerator {
-            accelerators.borrow_mut().push((item.clone(), accelerator));
-        }
-        Ok::<_, tauri::Error>(item)
+        MenuItem::with_id(app, id, text, true, accelerator)
     };
 
     // Application menu (macOS shows this as the app name).
@@ -222,6 +272,56 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
     });
 
     app.set_menu(menu)?;
-    app.manage(MenuAccelerators(accelerators.into_inner()));
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suppresses_and_restores_nested_menu_keys() {
+        // SAFETY: These detached menu objects are never shown or shared with AppKit's UI.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let menu = NSMenu::new(mtm);
+        let submenu = NSMenu::new(mtm);
+        let close = NSMenuItem::new(mtm);
+        let hide = NSMenuItem::new(mtm);
+        let nested = NSMenuItem::new(mtm);
+        let empty = NSMenuItem::new(mtm);
+        let parent = NSMenuItem::new(mtm);
+        let command = NSEventModifierFlags::Command;
+        let option = command | NSEventModifierFlags::Option;
+        for (item, key, modifiers) in [
+            (&close, ns_string!("w"), command),
+            (&hide, ns_string!("h"), option),
+            (&nested, ns_string!("n"), command),
+        ] {
+            item.setKeyEquivalent(key);
+            item.setKeyEquivalentModifierMask(modifiers);
+        }
+        empty.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
+        submenu.addItem(&nested);
+        parent.setSubmenu(Some(&submenu));
+        for item in [&close, &hide, &parent, &empty] {
+            menu.addItem(item);
+        }
+        update_suppression(Some(&menu), true).unwrap();
+        update_suppression(Some(&menu), true).unwrap();
+        for item in [&close, &hide, &nested, &empty] {
+            assert!(item.keyEquivalent().is_empty());
+            assert!(item.keyEquivalentModifierMask().is_empty());
+        }
+        update_suppression(None, false).unwrap();
+        update_suppression(None, false).unwrap();
+        for (item, key, modifiers) in [
+            (&close, "w", command),
+            (&hide, "h", option),
+            (&nested, "n", command),
+            (&empty, "", NSEventModifierFlags::empty()),
+        ] {
+            assert_eq!(item.keyEquivalent().to_string(), key);
+            assert_eq!(item.keyEquivalentModifierMask(), modifiers);
+        }
+    }
 }

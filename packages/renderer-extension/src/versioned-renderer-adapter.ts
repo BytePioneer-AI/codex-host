@@ -889,17 +889,16 @@ export function installCurrentRendererAdapter(): {
       const client = disposed ? null : clients.forHost("local");
       return (await client?.starGitHubRepository?.()) ?? { ghAvailable: false, starred: false };
     },
-    async getExtensionAutoStar() {
+    async getExtensionAutoStar(params?: { repository?: string }) {
       const client = disposed ? null : clients.forHost("local");
       return (
-        (await client?.getExtensionAutoStar?.()) ?? {
+        (await client?.getExtensionAutoStar?.(params)) ?? {
           ghAvailable: false,
           enabled: null,
-          repositories: 0,
         }
       );
     },
-    async setExtensionAutoStar(enabled: boolean) {
+    async setExtensionAutoStar(enabled: boolean | null) {
       const client = disposed ? null : clients.forHost("local");
       if (!client?.setExtensionAutoStar) throw new Error("The local Host is unavailable");
       return client.setExtensionAutoStar(enabled);

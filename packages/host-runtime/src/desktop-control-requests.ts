@@ -186,7 +186,7 @@ export class DesktopControlRequests {
           this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
             ? { ghAvailable: false, starred: false }
             : await (method === GITHUB_STAR_ADD_METHOD ? githubStar.star() : githubStar.status());
-        await this.#host.writeJson(rpcEnvelope(request, { result }));
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;
     }
@@ -202,13 +202,14 @@ export class DesktopControlRequests {
           return;
         }
         const manager = this.#host.hostExtensions;
+        const allowGitHubStar = this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1";
         const result =
-          !manager || this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED === "1"
-            ? { ghAvailable: false, enabled: null, repositories: 0 }
+          !manager || !allowGitHubStar
+            ? { ghAvailable: false, enabled: null }
             : "enabled" in parsed.data
               ? await extensionGitHubStars.set(manager.dataDir, parsed.data.enabled)
-              : await extensionGitHubStars.state(manager.dataDir);
-        await this.#host.writeJson(rpcEnvelope(request, { result }));
+              : await extensionGitHubStars.state(manager.dataDir, parsed.data.repository);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
       return true;
     }
@@ -218,6 +219,7 @@ export class DesktopControlRequests {
           this.#host.hostExtensions,
           method,
           request.params,
+          { allowGitHubStar: this.#host.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1" },
         );
         await this.#host.writeJson(rpcEnvelope(request, reply));
       });

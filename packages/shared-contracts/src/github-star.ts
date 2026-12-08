@@ -6,17 +6,26 @@ export const githubStarParamsSchema = z.object({}).strict();
 export const githubStarStateSchema = z.object({ ghAvailable: z.boolean(), starred: z.boolean() });
 export type GitHubStarState = z.infer<typeof githubStarStateSchema>;
 
-/** Reads whether installed Host extensions get their GitHub repositories starred automatically. */
+/** Reads plugin GitHub star preference, local `gh` availability, and optional target repo status. */
 export const EXTENSION_AUTO_STAR_GET_METHOD = "codexhost/githubStar/extensions/get";
-/** Records the user's choice; turning it on also stars the repositories already installed. */
+/** Saves the user's plugin GitHub star preference (`null` = ask on install, `true` = always, `false` = off). */
 export const EXTENSION_AUTO_STAR_SET_METHOD = "codexhost/githubStar/extensions/set";
-export const extensionAutoStarGetParamsSchema = z.object({}).strict();
-export const extensionAutoStarSetParamsSchema = z.object({ enabled: z.boolean() }).strict();
+export const extensionAutoStarGetParamsSchema = z
+  .object({
+    /** Optional `owner/repo` or GitHub URL to check whether the user already starred it. */
+    repository: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+export const extensionAutoStarSetParamsSchema = z
+  .object({ enabled: z.boolean().nullable() })
+  .strict();
 export const extensionAutoStarStateSchema = z.object({
   ghAvailable: z.boolean(),
-  /** `null` until the user has answered the one-time prompt. */
+  /** `null` = ask on install; `true` = always auto-star; `false` = off. */
   enabled: z.boolean().nullable(),
-  /** Installed extensions whose GitHub repository can be starred. */
-  repositories: z.number().int().min(0),
+  /** Present when a valid target repository was checked while in ask mode. */
+  alreadyStarred: z.boolean().optional(),
 });
+export type ExtensionAutoStarGetParams = z.infer<typeof extensionAutoStarGetParamsSchema>;
+export type ExtensionAutoStarSetParams = z.infer<typeof extensionAutoStarSetParamsSchema>;
 export type ExtensionAutoStarState = z.infer<typeof extensionAutoStarStateSchema>;

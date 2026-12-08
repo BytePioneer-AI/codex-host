@@ -1,24 +1,34 @@
-import type { ExtensionAutoStarState } from "@codexhost/shared-contracts";
-import dialogCss from "./extension-auto-star-dialog.css";
-import { createRendererSettingsIcon } from "./icons.js";
-import {
-  rendererSettingsMessages,
-  type RendererSettingsLocale,
-  type RendererSettingsMessages,
-} from "./localization.js";
-import { createPreferenceItem, createPreferenceSwitch, preferenceId } from "./preference-ui.js";
+import type {
+  ExtensionAutoStarGetParams,
+  ExtensionAutoStarState,
+} from "@codexhost/shared-contracts";
+import type { RendererSettingsMessages } from "./localization.js";
+import { preferenceId } from "./preference-ui.js";
 import { runBoundedRendererUpdateRequest } from "./update-request.js";
 
-export const EXTENSION_AUTO_STAR_DIALOG_ATTRIBUTE = "data-codexhost-extension-auto-star-dialog";
+export type ExtensionAutoStarMode = "ask" | "always" | "off";
 
 export interface ExtensionAutoStarClient {
-  getExtensionAutoStar?(): Promise<ExtensionAutoStarState>;
-  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean | null): Promise<ExtensionAutoStarState>;
+}
+
+const MODES: readonly { readonly mode: ExtensionAutoStarMode; readonly enabled: boolean | null }[] =
+  [
+    { mode: "ask", enabled: null },
+    { mode: "always", enabled: true },
+    { mode: "off", enabled: false },
+  ];
+
+export function extensionAutoStarModeFromEnabled(enabled: boolean | null): ExtensionAutoStarMode {
+  if (enabled === true) return "always";
+  if (enabled === false) return "off";
+  return "ask";
 }
 
 /**
- * The About page row that turns automatic plugin stars on or off. It stays hidden until the
- * Host confirms the local `gh` login can star, the same condition as the Star button.
+ * The About page row that controls whether installing plugins stars their GitHub repositories.
+ * Stays hidden until the Host confirms the local `gh` login is available.
  */
 export function createExtensionAutoStarGroup(
   document: Document,
@@ -29,6 +39,7 @@ export function createExtensionAutoStarGroup(
   const read = client?.getExtensionAutoStar?.bind(client);
   const save = client?.setExtensionAutoStar?.bind(client);
   if (!read || !save) return null;
+
   const text = messages.extensionAutoStar;
   // Same section shape as the About page's links list below it.
   const group = document.createElement("section");
@@ -39,198 +50,121 @@ export function createExtensionAutoStarGroup(
   heading.id = preferenceId("extension-auto-star-title");
   heading.textContent = text.group;
   group.setAttribute("aria-labelledby", heading.id);
+
   const card = document.createElement("div");
   card.className = "settings-about-links-card";
   group.append(heading, card);
-  const switchId = preferenceId("extension-auto-star");
-  const { item, description } = createPreferenceItem(document, {
-    title: text.title,
-    description: text.description,
-    controlId: switchId,
-  });
-  const toggle = createPreferenceSwitch(document, switchId, description.id);
-  item.append(toggle);
-  card.append(item);
 
-  const show = (state: ExtensionAutoStarState) => {
-    toggle.checked = state.enabled === true;
-    group.hidden = !state.ghAvailable;
+  const item = document.createElement("div");
+  item.className =
+    "flex min-h-[60px] flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-settings-divider px-4 py-3 first:border-t-0";
+
+  const copy = document.createElement("div");
+  copy.className = "flex min-w-0 flex-1 flex-col gap-0.5";
+  const title = document.createElement("div");
+  title.id = preferenceId("extension-auto-star-row-title");
+  title.className = "text-[13px] leading-5 font-medium text-settings-text";
+  title.textContent = text.title;
+  const description = document.createElement("div");
+  description.id = preferenceId("extension-auto-star-description");
+  description.className =
+    "text-xs leading-[18px] text-settings-muted data-[invalid=true]:text-settings-danger";
+  description.textContent = text.description;
+  copy.append(title, description);
+
+  const control = document.createElement("div");
+  control.setAttribute("role", "radiogroup");
+  control.setAttribute("aria-labelledby", title.id);
+  control.setAttribute("aria-describedby", description.id);
+  control.setAttribute("aria-label", text.modeGroupLabel);
+  control.className =
+    "inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-settings-border bg-settings-surface p-0.5";
+
+  let currentMode: ExtensionAutoStarMode = "ask";
+  let saving = false;
+
+  const buttons = new Map<ExtensionAutoStarMode, HTMLButtonElement>();
+  const applyMode = (mode: ExtensionAutoStarMode) => {
+    currentMode = mode;
+    for (const [candidate, button] of buttons) {
+      const active = candidate === mode;
+      button.setAttribute("aria-checked", active ? "true" : "false");
+      button.dataset.state = active ? "active" : "inactive";
+      button.tabIndex = active ? 0 : -1;
+    }
   };
-  void runBoundedRendererUpdateRequest(read, signal)
-    .then((state) => {
-      if (!signal.aborted) show(state);
-    })
-    .catch(() => {});
+  const setDisabled = (disabled: boolean) => {
+    saving = disabled;
+    for (const button of buttons.values()) button.disabled = disabled;
+  };
 
-  toggle.addEventListener("change", async () => {
-    const enabled = toggle.checked;
-    toggle.disabled = true;
+  const selectMode = async (mode: ExtensionAutoStarMode, enabled: boolean | null) => {
+    if (saving || mode === currentMode) return;
+    const previousMode = currentMode;
+    applyMode(mode);
+    setDisabled(true);
     description.dataset.invalid = "false";
     description.textContent = text.description;
     const state = await runBoundedRendererUpdateRequest(() => save(enabled), signal).catch(
       () => null,
     );
     if (signal.aborted) return;
-    toggle.disabled = false;
+    setDisabled(false);
     if (state) {
       show(state);
       return;
     }
-    toggle.checked = !enabled;
+    applyMode(previousMode);
     description.dataset.invalid = "true";
     description.textContent = text.saveFailed;
-  });
+  };
+
+  for (let index = 0; index < MODES.length; index += 1) {
+    const entry = MODES[index]!;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "radio");
+    button.dataset.mode = entry.mode;
+    button.textContent = text.modes[entry.mode];
+    button.className = [
+      "cursor-pointer rounded-md border-0 bg-transparent px-2.5 py-1 text-xs leading-5 font-medium whitespace-nowrap",
+      "text-settings-muted transition-colors hover:text-settings-text",
+      "disabled:cursor-wait disabled:opacity-60",
+      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-settings-focus",
+      "data-[state=active]:bg-settings-panel data-[state=active]:text-settings-text data-[state=active]:shadow-[0_1px_2px_rgb(0_0_0/0.12)]",
+    ].join(" ");
+    button.addEventListener("click", () => {
+      void selectMode(entry.mode, entry.enabled);
+    });
+    button.addEventListener("keydown", (event) => {
+      if (saving) return;
+      let delta = 0;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") delta = 1;
+      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") delta = -1;
+      if (delta === 0) return;
+      event.preventDefault();
+      const next = MODES[(index + delta + MODES.length) % MODES.length]!;
+      buttons.get(next.mode)?.focus();
+      void selectMode(next.mode, next.enabled);
+    });
+    buttons.set(entry.mode, button);
+    control.append(button);
+  }
+
+  applyMode("ask");
+  item.append(copy, control);
+  card.append(item);
+
+  const show = (state: ExtensionAutoStarState) => {
+    applyMode(extensionAutoStarModeFromEnabled(state.enabled));
+    group.hidden = !state.ghAvailable;
+  };
+
+  void runBoundedRendererUpdateRequest(() => read(), signal)
+    .then((state) => {
+      if (!signal.aborted) show(state);
+    })
+    .catch(() => {});
+
   return group;
-}
-
-export interface ExtensionAutoStarPromptOptions {
-  readonly state: ExtensionAutoStarState;
-  readonly locale: RendererSettingsLocale;
-  readonly ownerDocument?: Document;
-  readonly colorScheme?: "light" | "dark" | "inherit";
-  /** Escape counts as "Not now". A failed save can be retried. */
-  onAnswer(enabled: boolean): void | Promise<unknown>;
-}
-
-export interface ExtensionAutoStarPromptHandle {
-  readonly root: HTMLElement;
-  setColorScheme(colorScheme: "light" | "dark" | "inherit"): void;
-  /** Removes the dialog without answering. */
-  dispose(): void;
-}
-
-/** Whether the one-time question should be asked for this Host state. */
-export function shouldPromptExtensionAutoStar(state: ExtensionAutoStarState | null): boolean {
-  return state !== null && state.ghAvailable && state.enabled === null;
-}
-
-/** The one-time question asked after an update, in the same top-layer shell as the announcement. */
-export function openExtensionAutoStarPrompt(
-  options: ExtensionAutoStarPromptOptions,
-): ExtensionAutoStarPromptHandle | null {
-  const ownerDocument = options.ownerDocument ?? document;
-  if (!ownerDocument.body) return null;
-  ownerDocument.querySelector(`[${EXTENSION_AUTO_STAR_DIALOG_ATTRIBUTE}]`)?.remove();
-  const text = rendererSettingsMessages(options.locale).extensionAutoStar;
-
-  const root = ownerDocument.createElement("div");
-  root.setAttribute(EXTENSION_AUTO_STAR_DIALOG_ATTRIBUTE, "v1");
-  root.lang = options.locale;
-  root.style.colorScheme = options.colorScheme ?? "inherit";
-  const shadow = root.attachShadow({ mode: "open" });
-  const style = ownerDocument.createElement("style");
-  style.textContent = dialogCss;
-
-  const dialog = ownerDocument.createElement("dialog");
-  dialog.className = "auto-star-dialog";
-  dialog.tabIndex = -1;
-  dialog.setAttribute("aria-modal", "true");
-  const titleId = "codexhost-extension-auto-star-title";
-  const bodyId = "codexhost-extension-auto-star-body";
-  dialog.setAttribute("aria-labelledby", titleId);
-  dialog.setAttribute("aria-describedby", bodyId);
-
-  const mark = ownerDocument.createElement("span");
-  mark.className = "auto-star__mark";
-  mark.setAttribute("aria-hidden", "true");
-  mark.append(createRendererSettingsIcon("star", 20));
-  const title = ownerDocument.createElement("h2");
-  title.className = "auto-star__title";
-  title.id = titleId;
-  title.textContent = text.promptTitle;
-
-  const body = ownerDocument.createElement("div");
-  body.className = "auto-star__body";
-  body.id = bodyId;
-  const paragraph = (value: string, className?: string) => {
-    const element = ownerDocument.createElement("p");
-    if (className) element.className = className;
-    element.textContent = value;
-    return element;
-  };
-  body.append(paragraph(text.promptBody));
-  if (options.state.repositories > 0)
-    body.append(paragraph(text.promptExisting(options.state.repositories)));
-  body.append(paragraph(text.promptHint, "auto-star__hint"));
-  const error = paragraph(text.saveFailed, "auto-star__error");
-  error.setAttribute("role", "alert");
-  error.hidden = true;
-  body.append(error);
-
-  const footer = ownerDocument.createElement("footer");
-  footer.className = "auto-star__footer";
-  const decline = ownerDocument.createElement("button");
-  decline.type = "button";
-  decline.className = "auto-star__button";
-  decline.textContent = text.decline;
-  const accept = ownerDocument.createElement("button");
-  accept.type = "button";
-  accept.className = "auto-star__button auto-star__button--primary";
-  accept.textContent = text.accept;
-  footer.append(decline, accept);
-
-  dialog.append(mark, title, body, footer);
-  shadow.append(style, dialog);
-
-  let closed = false;
-  let saving = false;
-  const close = (): void => {
-    if (closed) return;
-    closed = true;
-    ownerDocument.removeEventListener("keydown", onDocumentKeyDown, true);
-    if (dialog.open) {
-      try {
-        dialog.close();
-      } catch {
-        // Already detached.
-      }
-    }
-    root.remove();
-  };
-  const answer = async (enabled: boolean): Promise<void> => {
-    if (closed || saving) return;
-    saving = true;
-    decline.disabled = true;
-    accept.disabled = true;
-    error.hidden = true;
-    try {
-      await options.onAnswer(enabled);
-      if (closed) return;
-      close();
-    } catch {
-      if (closed) return;
-      saving = false;
-      decline.disabled = false;
-      accept.disabled = false;
-      error.hidden = false;
-    }
-  };
-  const onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    void answer(false);
-  };
-  decline.addEventListener("click", () => void answer(false));
-  accept.addEventListener("click", () => void answer(true));
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    void answer(false);
-  });
-  ownerDocument.addEventListener("keydown", onDocumentKeyDown, true);
-
-  ownerDocument.body.append(root);
-  if (typeof dialog.showModal === "function") dialog.showModal();
-  else dialog.setAttribute("open", "");
-  accept.focus({ preventScroll: true });
-
-  return {
-    root,
-    setColorScheme(colorScheme) {
-      root.style.colorScheme = colorScheme;
-    },
-    dispose() {
-      close();
-    },
-  };
 }

@@ -34,11 +34,6 @@ export interface WebSettingsPages {
       onClose?: () => void;
     },
   ): WebReleaseAnnouncementControl | null;
-  promptExtensionAutoStar?(options: {
-    locale: string;
-    colorScheme: "light" | "dark";
-    onClose?: () => void;
-  }): Promise<WebReleaseAnnouncementControl | null>;
 }
 
 export interface HostSettingsSource<T> {

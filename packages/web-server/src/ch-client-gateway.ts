@@ -191,7 +191,7 @@ export async function serveChClientGateway(
           input.method === EXTENSION_AUTO_STAR_SET_METHOD) &&
         !localOwner
       ) {
-        await reply(200, { result: { ghAvailable: false, enabled: null, repositories: 0 } });
+        await reply(200, { result: { ghAvailable: false, enabled: null } });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

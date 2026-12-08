@@ -1,31 +1,72 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { openExtensionAutoStarPrompt } from "../../src/settings/extension-auto-star.js";
+import { createExtensionAutoStarGroup } from "../../src/settings/extension-auto-star.js";
+import { rendererSettingsMessages } from "../../src/settings/localization.js";
 
 afterEach(() => document.body.replaceChildren());
 
-it("keeps the prompt open on save failure and closes after retry", async () => {
+it("stays hidden when gh is unavailable", async () => {
+  const controller = new AbortController();
+  const group = createExtensionAutoStarGroup(
+    document,
+    rendererSettingsMessages("en"),
+    {
+      getExtensionAutoStar: vi.fn().mockResolvedValue({ ghAvailable: false, enabled: null }),
+      setExtensionAutoStar: vi.fn(),
+    },
+    controller.signal,
+  )!;
+  document.body.append(group);
+  await vi.waitFor(() => expect(group.hidden).toBe(true));
+});
+
+it("switches between ask, always, and off modes and rolls back on save failure", async () => {
+  const controller = new AbortController();
   let rejectSave!: (error: Error) => void;
-  const onAnswer = vi
+  const setExtensionAutoStar = vi
     .fn()
+    .mockResolvedValueOnce({ ghAvailable: true, enabled: true })
     .mockImplementationOnce(() => new Promise((_, reject) => (rejectSave = reject)))
-    .mockResolvedValueOnce(undefined);
-  const handle = openExtensionAutoStarPrompt({
-    state: { ghAvailable: true, enabled: null, repositories: 1 },
-    locale: "en",
-    onAnswer,
-  })!;
-  const buttons = handle.root.shadowRoot!.querySelectorAll("button");
-  buttons[1]!.click();
-  expect([...buttons].every((button) => button.disabled)).toBe(true);
+    .mockResolvedValueOnce({ ghAvailable: true, enabled: null });
+  const group = createExtensionAutoStarGroup(
+    document,
+    rendererSettingsMessages("en"),
+    {
+      getExtensionAutoStar: vi.fn().mockResolvedValue({ ghAvailable: true, enabled: null }),
+      setExtensionAutoStar,
+    },
+    controller.signal,
+  )!;
+  document.body.append(group);
+
+  await vi.waitFor(() => expect(group.hidden).toBe(false));
+  const ask = group.querySelector<HTMLButtonElement>('[data-mode="ask"]')!;
+  const always = group.querySelector<HTMLButtonElement>('[data-mode="always"]')!;
+  const off = group.querySelector<HTMLButtonElement>('[data-mode="off"]')!;
+  expect(ask.getAttribute("aria-checked")).toBe("true");
+
+  always.click();
+  await vi.waitFor(() => {
+    expect(always.getAttribute("aria-checked")).toBe("true");
+    expect(always.disabled).toBe(false);
+  });
+  expect(setExtensionAutoStar).toHaveBeenCalledWith(true);
+
+  off.click();
+  await vi.waitFor(() => expect(off.disabled).toBe(true));
   rejectSave(new Error("offline"));
-  await vi.waitFor(() =>
-    expect(handle.root.shadowRoot!.querySelector('[role="alert"]')?.textContent).toBe(
+  await vi.waitFor(() => {
+    expect(always.getAttribute("aria-checked")).toBe("true");
+    expect(off.disabled).toBe(false);
+    expect(group.querySelector('[data-invalid="true"]')?.textContent).toBe(
       "Couldn't save. Try again.",
-    ),
-  );
-  expect(handle.root.isConnected).toBe(true);
-  expect([...buttons].every((button) => !button.disabled)).toBe(true);
-  buttons[1]!.click();
-  await vi.waitFor(() => expect(handle.root.isConnected).toBe(false));
+    );
+  });
+
+  ask.click();
+  await vi.waitFor(() => {
+    expect(ask.getAttribute("aria-checked")).toBe("true");
+    expect(ask.disabled).toBe(false);
+  });
+  expect(setExtensionAutoStar).toHaveBeenCalledWith(null);
 });

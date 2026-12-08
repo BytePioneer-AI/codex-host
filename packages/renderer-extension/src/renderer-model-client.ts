@@ -1,7 +1,10 @@
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
+  extensionAutoStarGetParamsSchema,
+  extensionAutoStarSetParamsSchema,
   extensionAutoStarStateSchema,
+  type ExtensionAutoStarGetParams,
   type ExtensionAutoStarState,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
@@ -431,8 +434,8 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   readUpdateStatus(): Promise<UpdateStatusResult>;
   getGitHubStarStatus?(): Promise<GitHubStarState>;
   starGitHubRepository?(): Promise<GitHubStarState>;
-  getExtensionAutoStar?(): Promise<ExtensionAutoStarState>;
-  setExtensionAutoStar?(enabled: boolean): Promise<ExtensionAutoStarState>;
+  getExtensionAutoStar?(params?: ExtensionAutoStarGetParams): Promise<ExtensionAutoStarState>;
+  setExtensionAutoStar?(enabled: boolean | null): Promise<ExtensionAutoStarState>;
   getMacOsSigningStatus?(): Promise<MacOsLocalSigningStatus | null>;
   setupMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
   removeMacOsSigning?(): Promise<MacOsLocalSigningStatus>;
@@ -1151,14 +1154,20 @@ export function createRendererModelClient(
     async starGitHubRepository() {
       return githubStarStateSchema.parse(await manager.sendRequest(GITHUB_STAR_ADD_METHOD, {}));
     },
-    async getExtensionAutoStar() {
+    async getExtensionAutoStar(params?: ExtensionAutoStarGetParams) {
       return extensionAutoStarStateSchema.parse(
-        await manager.sendRequest(EXTENSION_AUTO_STAR_GET_METHOD, {}),
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_GET_METHOD,
+          extensionAutoStarGetParamsSchema.parse(params ?? {}),
+        ),
       );
     },
-    async setExtensionAutoStar(enabled: boolean) {
+    async setExtensionAutoStar(enabled: boolean | null) {
       return extensionAutoStarStateSchema.parse(
-        await manager.sendRequest(EXTENSION_AUTO_STAR_SET_METHOD, { enabled }),
+        await manager.sendRequest(
+          EXTENSION_AUTO_STAR_SET_METHOD,
+          extensionAutoStarSetParamsSchema.parse({ enabled }),
+        ),
       );
     },
     async getMacOsSigningStatus(): Promise<MacOsLocalSigningStatus | null> {

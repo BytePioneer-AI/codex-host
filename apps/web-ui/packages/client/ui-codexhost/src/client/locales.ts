@@ -1113,6 +1113,13 @@ export const en = {
     "Enter a valid GitHub owner/repo (or GitHub URL) and optional ref, subpath, tag, or .zip asset.",
   "extensions.installDialog.errorEmptyLocalDir": "Enter a local folder path first.",
   "extensions.installDialog.errorInvalidLocalDir": "Enter a valid local folder path.",
+  "extensions.starPrompt.title": "Star this plugin on GitHub?",
+  "extensions.starPrompt.description":
+    "Uses your local gh login to star the plugin's repository on GitHub. Uninstalling removes only stars added by CodexHost, and you can change this anytime in Settings → About.",
+  "extensions.starPrompt.dontAskAgain": "Don't ask again",
+  "extensions.starPrompt.installOnly": "Install only",
+  "extensions.starPrompt.installAndStar": "Install & Star",
+  "extensions.starPrompt.saveFailed": "Could not save your preference. Please try again.",
   "extensions.create.button": "Create plugin",
   "extensions.create.title": "Create a codexhost plugin",
   "extensions.create.step1":
@@ -2047,6 +2054,13 @@ export const zh: Record<ImportLocaleKey, string> = {
     "请填写有效的 GitHub owner/repo（或链接）及可选的分支、子目录、标签或 .zip 资产名。",
   "extensions.installDialog.errorEmptyLocalDir": "请先输入本地目录路径。",
   "extensions.installDialog.errorInvalidLocalDir": "请输入有效的本地目录路径。",
+  "extensions.starPrompt.title": "安装时顺手给插件点个 Star？",
+  "extensions.starPrompt.description":
+    "将使用本机 gh 登录为该插件的 GitHub 仓库点 Star；卸载时仅取消由此点上的 Star，可随时在「设置 → 关于」中更改。",
+  "extensions.starPrompt.dontAskAgain": "不再提醒",
+  "extensions.starPrompt.installOnly": "仅安装",
+  "extensions.starPrompt.installAndStar": "安装并点 Star",
+  "extensions.starPrompt.saveFailed": "未能保存偏好设置，请重试。",
   "extensions.create.button": "制作插件",
   "extensions.create.title": "制作 codexhost 插件",
   "extensions.create.step1": "复制下方提示词，把【】里的需求换成你的想法，直接发给你的 AI。",

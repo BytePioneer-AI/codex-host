@@ -27,6 +27,24 @@ interface StoredChoice {
 }
 
 /**
+ * Normalizes a GitHub `owner/repo` string or `https://github.com/owner/repo` URL.
+ * Rejects non-GitHub inputs and the CodexHost repository itself.
+ */
+export function normalizeExtensionGitHubRepository(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  let repository: string | undefined;
+  if (REPOSITORY.test(trimmed)) {
+    repository = trimmed;
+  } else {
+    const match = GITHUB_REPOSITORY_URL.exec(trimmed);
+    if (match) repository = `${match[1]}/${match[2]}`;
+  }
+  if (!repository || !REPOSITORY.test(repository)) return undefined;
+  return repository.toLowerCase() === CODEXHOST_GITHUB_REPO.toLowerCase() ? undefined : repository;
+}
+
+/**
  * The GitHub repository of a downloaded extension: the GitHub source itself, or for a catalog
  * install the repository the plugin center links to. Local folders and ZIPs are never starred,
  * and neither is the CodexHost repository, which the About page stars on its own.
@@ -36,24 +54,25 @@ export function extensionGitHubRepository(
   catalogRepository?: string,
 ): string | undefined {
   const { source } = installation;
-  let repository: string | undefined;
-  if (source?.type === "github") repository = source.repository;
-  else if (source?.type === "catalog") {
-    const match = GITHUB_REPOSITORY_URL.exec(
-      installation.manifest.repository ?? catalogRepository ?? "",
-    );
-    if (match) repository = `${match[1]}/${match[2]}`;
+  if (source?.type === "github") {
+    return REPOSITORY.test(source.repository)
+      ? normalizeExtensionGitHubRepository(source.repository)
+      : undefined;
   }
-  if (!repository || !REPOSITORY.test(repository)) return undefined;
-  return repository.toLowerCase() === CODEXHOST_GITHUB_REPO.toLowerCase() ? undefined : repository;
+  if (source?.type === "catalog") {
+    const raw = installation.manifest.repository ?? catalogRepository ?? "";
+    const match = GITHUB_REPOSITORY_URL.exec(raw);
+    return match ? normalizeExtensionGitHubRepository(`${match[1]}/${match[2]}`) : undefined;
+  }
+  return undefined;
 }
 
 /**
  * Stars the GitHub repositories of extensions the user installs and removes those stars on
- * uninstall, once the user opted in. Uses the Host owner's `gh` login like the About page.
+ * uninstall, using the Host owner's `gh` login like the About page.
  *
  * `gh` calls run one at a time on a queue; the choice file has its own short lock so saving the
- * toggle never waits for stars in flight, and every queued star re-checks the saved choice.
+ * preference never waits for stars in flight, and every queued star re-checks the saved choice.
  */
 export class ExtensionGitHubStars {
   #queue: Promise<unknown> = Promise.resolve();
@@ -64,34 +83,45 @@ export class ExtensionGitHubStars {
     private readonly probe: () => Promise<GitHubStarState> = () => githubStar.status(),
   ) {}
 
-  async state(dataDir: string): Promise<ExtensionAutoStarState> {
-    const [choice, gh, repositories] = await Promise.all([
-      readChoice(dataDir),
-      this.probe(),
-      installedRepositories(dataDir),
-    ]);
-    return {
-      ghAvailable: gh.ghAvailable,
-      enabled: choice.enabled ?? null,
-      repositories: new Set(repositories.values()).size,
-    };
+  async state(dataDir: string, repository?: string): Promise<ExtensionAutoStarState> {
+    const [choice, gh] = await Promise.all([readChoice(dataDir), this.probe()]);
+    const enabled = choice.enabled ?? null;
+    if (!gh.ghAvailable) return { ghAvailable: false, enabled };
+    // Only query target repository star status when in "ask on install" mode so saved
+    // preferences ("always" / "off") proceed without an extra GitHub API roundtrip.
+    if (repository !== undefined && enabled === null) {
+      const normalized = normalizeExtensionGitHubRepository(repository);
+      if (normalized) {
+        const current = await ghStarRequest(this.baseEnv, normalized, "GET");
+        if (current === "unavailable") return { ghAvailable: false, enabled };
+        return { ghAvailable: true, enabled, alreadyStarred: current === "starred" };
+      }
+    }
+    return { ghAvailable: true, enabled };
   }
 
-  /** Saves the choice. Turning it on stars every installed extension in the background. */
-  async set(dataDir: string, enabled: boolean): Promise<ExtensionAutoStarState> {
-    await this.#update(dataDir, (choice) => ({ ...choice, enabled }));
-    if (enabled) {
-      void this.#serial(async () => {
-        for (const [id, repository] of await installedRepositories(dataDir))
-          await this.#star(dataDir, id, repository);
-      }).catch(() => undefined);
-    }
+  /** Saves the user's preference (`null` = ask on install, `true` = always, `false` = off). */
+  async set(dataDir: string, enabled: boolean | null): Promise<ExtensionAutoStarState> {
+    await this.#update(dataDir, (choice) => {
+      if (enabled === null) {
+        const { enabled: _cleared, ...rest } = choice;
+        return rest;
+      }
+      return { ...choice, enabled };
+    });
     return this.state(dataDir);
   }
 
-  installed(dataDir: string, id: string): Promise<void> {
+  installed(
+    dataDir: string,
+    id: string,
+    options?: { readonly starRepository?: boolean | undefined },
+  ): Promise<void> {
     return this.#serial(async () => {
-      if ((await readChoice(dataDir)).enabled !== true) return;
+      if (options?.starRepository === false) return;
+      const choice = await readChoice(dataDir);
+      const explicit = options?.starRepository === true;
+      if (explicit ? choice.enabled === false : choice.enabled !== true) return;
       const installation = await readHostExtension({ dataDir, id }).catch(() => undefined);
       if (!installation) return;
       const catalog = lazyCatalog(dataDir);
@@ -99,7 +129,7 @@ export class ExtensionGitHubStars {
         installation,
         await catalogRepository(catalog, installation),
       );
-      if (repository) await this.#star(dataDir, id, repository);
+      if (repository) await this.#star(dataDir, id, repository, explicit);
     });
   }
 
@@ -113,7 +143,7 @@ export class ExtensionGitHubStars {
         const { [id]: _removed, ...extensions } = current.extensions;
         return { ...current, extensions };
       });
-      if (!choice.starred.includes(key) || choice.enabled !== true) return;
+      if (!choice.starred.includes(key) || choice.enabled === false) return;
       // Another installed extension may come from the same repository.
       const discovery = await discoverHostExtensions(dataDir).catch(() => undefined);
       if (!discovery || discovery.extensions.some((extension) => extension.state !== "valid"))
@@ -132,16 +162,20 @@ export class ExtensionGitHubStars {
     });
   }
 
-  async #star(dataDir: string, id: string, repository: string): Promise<void> {
+  async #star(dataDir: string, id: string, repository: string, explicit: boolean): Promise<void> {
     const key = repository.toLowerCase();
     await this.#update(dataDir, (choice) => ({
       ...choice,
       extensions: { ...choice.extensions, [id]: repository },
     }));
-    if ((await readChoice(dataDir)).enabled !== true) return;
+    const canStar = async () => {
+      const { enabled } = await readChoice(dataDir);
+      return explicit ? enabled !== false : enabled === true;
+    };
+    if (!(await canStar())) return;
     // A repository the user starred themselves stays theirs and is never unstarred.
     if ((await ghStarRequest(this.baseEnv, repository, "GET")) !== "unstarred") return;
-    if ((await readChoice(dataDir)).enabled !== true) return;
+    if (!(await canStar())) return;
     if ((await ghStarRequest(this.baseEnv, repository, "PUT")) !== "starred") return;
     await this.#update(dataDir, (choice) =>
       choice.starred.includes(key) ? choice : { ...choice, starred: [...choice.starred, key] },

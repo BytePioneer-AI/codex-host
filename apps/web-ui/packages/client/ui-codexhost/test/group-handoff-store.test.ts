@@ -322,6 +322,12 @@ describe("GroupStore handoff state protection", () => {
       hasMore: false;
       memberContextPercents?: Record<string, number>;
     }) => void;
+    let resolveRefetchedGet!: (value: {
+      room: GroupRoom | null;
+      messages: [];
+      hasMore: false;
+      memberContextPercents?: Record<string, number>;
+    }) => void;
     let getCount = 0;
     vi.spyOn(groupsApi, "get").mockImplementation(() => {
       getCount += 1;
@@ -338,13 +344,8 @@ describe("GroupStore handoff state protection", () => {
           resolveStaleGet = resolve;
         });
       }
-      return Promise.resolve({
-        room: makeRoom({
-          rosterVersion: 3,
-          members: [{ ...room.members[0]!, threadId: "thread-new" }],
-        }),
-        messages: [],
-        hasMore: false,
+      return new Promise((resolve) => {
+        resolveRefetchedGet = resolve;
       });
     });
     vi.spyOn(groupsApi, "list").mockResolvedValue({ rooms: [room] });
@@ -381,6 +382,18 @@ describe("GroupStore handoff state protection", () => {
       memberContextPercents: { "member-1": 68 },
     });
     await inFlightBeforeHandoff;
+    // Before the follow-up refetch resolves, stale response itself must not restore 68%.
+    expect(getCount).toBe(3);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+
+    resolveRefetchedGet({
+      room: makeRoom({
+        rosterVersion: 3,
+        members: [{ ...room.members[0]!, threadId: "thread-new" }],
+      }),
+      messages: [],
+      hasMore: false,
+    });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
 
@@ -424,6 +437,8 @@ describe("GroupStore handoff state protection", () => {
     let getMode: "older" | "inFlight" | "fresh" = "older";
     let getCalls = 0;
 
+    let nextRosterVersion = 2;
+    let latestReboundRoom = room;
     vi.spyOn(groupsApi, "get").mockImplementation(() => {
       getCalls += 1;
       if (getMode === "older") {
@@ -437,22 +452,27 @@ describe("GroupStore handoff state protection", () => {
         });
       }
       return Promise.resolve({
-        room,
+        room: latestReboundRoom,
         messages: [msg20],
         hasMore: false,
         memberContextPercents: { "member-1": 65 },
       });
     });
     vi.spyOn(groupsApi, "list").mockResolvedValue({ rooms: [room] });
-    vi.spyOn(groupsApi, "rebindMember").mockResolvedValue({
-      room: makeRoom({
-        rosterVersion: 3,
+    vi.spyOn(groupsApi, "rebindMember").mockImplementation(async (params) => {
+      nextRosterVersion += 1;
+      const updatedMember = { ...room.members[0]!, threadId: params.threadId };
+      latestReboundRoom = makeRoom({
+        rosterVersion: nextRosterVersion,
         lastSeq: 20,
-        members: [{ ...room.members[0]!, threadId: "thread-rebound" }],
-      }),
-      member: { ...room.members[0]!, threadId: "thread-rebound" },
-      previousThreadId: "thread-old",
-      awakened: false,
+        members: [updatedMember],
+      });
+      return {
+        room: latestReboundRoom,
+        member: updatedMember,
+        previousThreadId: "thread-old",
+        awakened: false,
+      };
     });
 
     const store = createStore();
@@ -500,7 +520,8 @@ describe("GroupStore handoff state protection", () => {
     });
     await inFlightBeforeRebind;
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // The follow-up stale reload runs with getMode="fresh", updating to 65% (never the stale 82%).
+    // The follow-up stale reload runs with getMode="fresh", updating to 65% on thread-rebound-2 (never stale 82%).
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-rebound-2");
     expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toEqual({
       "member-1": 65,
     });
@@ -592,6 +613,94 @@ describe("GroupStore handoff state protection", () => {
 
     await store.loadOlderMessages(room.roomId);
     expect(store.store.getSnapshot().memberContextPercentsByRoom[room.roomId]).toBeUndefined();
+    store.dispose();
+  });
+
+  it("invalidates in-flight groups/list when groups/get observes a rebound seat and rejects deleted-room writebacks", async () => {
+    const staleRoom = makeRoom({ rosterVersion: 2, lastSeq: 10 });
+    const reboundRoom = makeRoom({
+      rosterVersion: 3,
+      lastSeq: 10,
+      members: [{ ...staleRoom.members[0]!, threadId: "thread-b" }],
+    });
+
+    let resolveStaleList!: (value: { rooms: GroupRoom[] }) => void;
+    let listCallCount = 0;
+    vi.spyOn(groupsApi, "list").mockImplementation(() => {
+      listCallCount += 1;
+      if (listCallCount === 1) {
+        return new Promise((resolve) => {
+          resolveStaleList = resolve;
+        });
+      }
+      return Promise.resolve({ rooms: [reboundRoom] });
+    });
+
+    let resolveInFlightGet!: (value: {
+      room: GroupRoom | null;
+      messages: [];
+      hasMore: false;
+      memberContextPercents?: Record<string, number>;
+    }) => void;
+    let getMode: "rebound" | "gated" = "rebound";
+    let getCallCount = 0;
+    vi.spyOn(groupsApi, "get").mockImplementation(() => {
+      getCallCount += 1;
+      if (getMode === "rebound") {
+        return Promise.resolve({
+          room: reboundRoom,
+          messages: [],
+          hasMore: false,
+          memberContextPercents: { "member-1": 65 },
+        });
+      }
+      return new Promise((resolve) => {
+        resolveInFlightGet = resolve;
+      });
+    });
+    vi.spyOn(groupsApi, "delete").mockResolvedValue({ deleted: true });
+
+    const store = createStore();
+    store.store.update((draft) => {
+      draft.rooms = [staleRoom];
+      draft.listStatus = "ready";
+      draft.activeRoomId = staleRoom.roomId;
+    });
+
+    // 1. In-flight groups/list started before groups/get discovered the rebound seat.
+    const inFlightList = store.refreshRooms();
+    await store.loadRoom(staleRoom.roomId);
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-b");
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[staleRoom.roomId]).toEqual({
+      "member-1": 65,
+    });
+
+    resolveStaleList({ rooms: [staleRoom] });
+    await inFlightList;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-b");
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[staleRoom.roomId]).toEqual({
+      "member-1": 65,
+    });
+
+    // 2. Deleting a room rejects in-flight groups/get writeback and suppresses stale refetch scheduling.
+    getMode = "gated";
+    const inFlightGetBeforeDelete = store.loadRoom(staleRoom.roomId);
+    // Mark roomStale via a second non-reuse loadRoom call while inFlightGetBeforeDelete is pending.
+    void store.loadRoom(staleRoom.roomId);
+    const callsAtDelete = getCallCount;
+    await store.deleteRoom(staleRoom.roomId);
+    resolveInFlightGet({
+      room: reboundRoom,
+      messages: [],
+      hasMore: false,
+      memberContextPercents: { "member-1": 68 },
+    });
+    await inFlightGetBeforeDelete;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getCallCount).toBe(callsAtDelete);
+    expect(store.store.getSnapshot().rooms).toEqual([]);
+    expect(store.store.getSnapshot().memberContextPercentsByRoom[staleRoom.roomId]).toBeUndefined();
     store.dispose();
   });
 });

@@ -558,7 +558,7 @@
   padding: 0 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
-  color: var(--dsw-alias-state-warn-primary);
+  color: color-mix(in srgb, var(--dsw-alias-state-warn-label) 55%, var(--dsw-alias-label-primary));
   font-size: 10px;
   line-height: 16px;
   font-weight: 600;

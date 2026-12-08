@@ -87,6 +87,13 @@ export type GroupRoomStore = Pick<
   | "writeGroupMemory"
 >;
 
+export interface GroupAutoHandoffGuard {
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly bindingGeneration: number;
+  readonly stopGeneration: number;
+}
+
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
@@ -108,6 +115,8 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     threadId: string;
     harnessId: HarnessId;
     contextPercent: number;
+    bindingGeneration: number;
+    stopGeneration: number;
   }) => Promise<{ newThreadId: string } | null>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
@@ -547,6 +556,7 @@ export class GroupRoomHost {
           if (rooms.size === 0) this.#memberRoomsByThread.delete(oldThreadId);
         }
         this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, oldThreadId));
+        this.#lastNotifiedHighContextPercent.delete(roomThreadKey(room.roomId, oldThreadId));
       }
     }
     if (nextThreads.size > 0) {
@@ -574,12 +584,16 @@ export class GroupRoomHost {
           if (rooms.size === 0) this.#memberRoomsByThread.delete(threadId);
         }
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, threadId));
+        this.#lastNotifiedHighContextPercent.delete(roomThreadKey(roomId, threadId));
       }
       this.#roomMemberThreads.delete(roomId);
     }
     const prefix = `${roomId}\0`;
     for (const key of this.#compactedRoomThreads.keys()) {
       if (key.startsWith(prefix)) this.#compactedRoomThreads.delete(key);
+    }
+    for (const key of this.#lastNotifiedHighContextPercent.keys()) {
+      if (key.startsWith(prefix)) this.#lastNotifiedHighContextPercent.delete(key);
     }
     this.#excludeUnresolvedCompaction(roomId);
   }
@@ -649,23 +663,35 @@ export class GroupRoomHost {
     }
   }
 
+  #deleteNotifiedHighContextPercentForThread(threadId: string): void {
+    const suffix = `\0${threadId}`;
+    for (const key of this.#lastNotifiedHighContextPercent.keys()) {
+      if (key.endsWith(suffix)) this.#lastNotifiedHighContextPercent.delete(key);
+    }
+  }
+
   #notifyMemberUsageChanged(threadId: string): void {
     if (this.#closed) return;
     const rooms = this.#memberRoomsByThread.get(threadId);
     if (!rooms || rooms.size === 0) {
-      this.#lastNotifiedHighContextPercent.delete(threadId);
+      this.#deleteNotifiedHighContextPercentForThread(threadId);
       return;
     }
-    const pct = this.options.memberContextPercent?.(threadId);
+    const rawPct = this.options.memberContextPercent?.(threadId);
+    const pct =
+      typeof rawPct === "number" && Number.isFinite(rawPct)
+        ? Math.max(0, Math.min(100, Math.round(rawPct)))
+        : undefined;
     const waterlineValue =
       pct !== undefined && pct >= DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT ? pct : undefined;
-    if (this.#lastNotifiedHighContextPercent.get(threadId) === waterlineValue) return;
-    if (waterlineValue === undefined) {
-      this.#lastNotifiedHighContextPercent.delete(threadId);
-    } else {
-      this.#lastNotifiedHighContextPercent.set(threadId, waterlineValue);
-    }
     for (const roomId of rooms) {
+      const key = roomThreadKey(roomId, threadId);
+      if (this.#lastNotifiedHighContextPercent.get(key) === waterlineValue) continue;
+      if (waterlineValue === undefined) {
+        this.#lastNotifiedHighContextPercent.delete(key);
+      } else {
+        this.#lastNotifiedHighContextPercent.set(key, waterlineValue);
+      }
       this.options.changed(roomId);
     }
   }
@@ -865,8 +891,17 @@ export class GroupRoomHost {
         for (const member of room.members) {
           if (member.status === "removed") continue;
           const pct = this.options.memberContextPercent(member.threadId);
+          const key = roomThreadKey(roomId, member.threadId);
           if (typeof pct === "number" && Number.isFinite(pct)) {
-            memberContextPercents[member.memberId] = Math.max(0, Math.min(100, Math.round(pct)));
+            const rounded = Math.max(0, Math.min(100, Math.round(pct)));
+            memberContextPercents[member.memberId] = rounded;
+            if (rounded >= DEFAULT_GROUP_CONTEXT_WATERLINE_PERCENT) {
+              this.#lastNotifiedHighContextPercent.set(key, rounded);
+            } else {
+              this.#lastNotifiedHighContextPercent.delete(key);
+            }
+          } else {
+            this.#lastNotifiedHighContextPercent.delete(key);
           }
         }
       }
@@ -1415,6 +1450,21 @@ export class GroupRoomHost {
     return this.#rebind(input);
   }
 
+  #isAutoHandoffGuardValid(guard: GroupAutoHandoffGuard, room?: GroupRoom): boolean {
+    if (
+      this.#closed ||
+      this.#stoppingRooms.has(guard.roomId) ||
+      this.#stopGeneration(guard.roomId) !== guard.stopGeneration ||
+      this.#memberBindingGeneration(guard.roomId, guard.memberId) !== guard.bindingGeneration
+    ) {
+      return false;
+    }
+    if (room && room.roomId === guard.roomId && room.relayPaused) {
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Pause group wake dispatch on `sourceThreadId` while verifying handoff preconditions and
    * creating the target Thread, returning a release function to invoke in `finally`:
@@ -1427,6 +1477,7 @@ export class GroupRoomHost {
     sourceThreadId: HostThreadId;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
     rebindGroupMembers: boolean;
+    autoHandoffGuard?: GroupAutoHandoffGuard | undefined;
   }): Promise<() => void> {
     if (this.#closed) return () => {};
     let released = false;
@@ -1464,6 +1515,15 @@ export class GroupRoomHost {
           if (member.threadId !== input.sourceThreadId) {
             throw invalid(
               "This group member's session changed before handoff started. Refresh and try again.",
+            );
+          }
+          if (
+            input.autoHandoffGuard &&
+            !this.#isAutoHandoffGuardValid(input.autoHandoffGuard, room)
+          ) {
+            throw new DelegationControlError(
+              "CONFLICT",
+              "Automatic handoff was cancelled because the group was stopped or the member binding changed.",
             );
           }
           if (
@@ -1517,6 +1577,7 @@ export class GroupRoomHost {
     sourceThreadId: HostThreadId;
     targetThread: { threadId: HostThreadId; harnessId: HarnessId };
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
+    autoHandoffGuard?: GroupAutoHandoffGuard | undefined;
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
     failures: ThreadHandoffGroupRebindFailure[];
@@ -1646,6 +1707,28 @@ export class GroupRoomHost {
               return { ok: false };
             }
             if (
+              input.autoHandoffGuard &&
+              !this.#isAutoHandoffGuardValid(input.autoHandoffGuard, room)
+            ) {
+              if (
+                input.autoHandoffGuard.roomId === room.roomId ||
+                (isExpectedRoom && expected.memberId === candidate.memberId)
+              ) {
+                return {
+                  ok: false,
+                  failure: {
+                    roomId: room.roomId,
+                    roomTitle: room.title,
+                    memberId: member.memberId,
+                    displayName: member.displayName,
+                    message:
+                      "Automatic handoff was cancelled because the group was stopped or the member binding changed.",
+                  },
+                };
+              }
+              return { ok: false };
+            }
+            if (
               room.members.some(
                 (m) => m.status !== "removed" && m.threadId === input.targetThread.threadId,
               )
@@ -1699,7 +1782,9 @@ export class GroupRoomHost {
             validateGroupRoster(room);
             const saved = await this.#save(room);
             this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
-            this.#lastNotifiedHighContextPercent.delete(previousThreadId);
+            this.#lastNotifiedHighContextPercent.delete(
+              roomThreadKey(saved.roomId, previousThreadId),
+            );
             this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
             this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
@@ -1813,7 +1898,7 @@ export class GroupRoomHost {
       validateGroupRoster(room);
       const saved = await this.#save(room);
       this.#bumpMemberBindingGeneration(room.roomId, member.memberId);
-      this.#lastNotifiedHighContextPercent.delete(previousThreadId);
+      this.#lastNotifiedHighContextPercent.delete(roomThreadKey(room.roomId, previousThreadId));
       this.#invalidateStickyForRoomMember(room.roomId, member.memberId, previousThreadId);
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, previousThreadId));
       this.#compactedRoomThreads.delete(roomThreadKey(room.roomId, member.threadId));
@@ -1862,6 +1947,16 @@ export class GroupRoomHost {
           "FORBIDDEN",
           "The calling Thread is not a member of this room",
         );
+      const activeFlight = member ? this.#flights.get(member.threadId) : undefined;
+      if (
+        activeFlight?.autoHandoffDistill ||
+        (member && this.#autoHandoffDistillingThreads.has(member.threadId))
+      ) {
+        throw new DelegationControlError(
+          "FORBIDDEN",
+          "Group members cannot post messages during an automatic handoff maintenance turn",
+        );
+      }
       const targets = handles
         .filter((handle) => handle !== "all")
         .map((handle) => {
@@ -2782,6 +2877,15 @@ export class GroupRoomHost {
     if (!flight) {
       if (!this.#maybeCompleteStickyReply(threadId, turnId, finalText, details)) {
         this.threadIdle(threadId);
+        this.#notifyMemberUsageChanged(threadId);
+        const status = details?.status;
+        if (
+          !this.#closed &&
+          (status === undefined || status === "completed") &&
+          (this.#pending.get(threadId)?.size ?? 0) === 0
+        ) {
+          void this.#maybeTriggerAutoHandoff(threadId);
+        }
       }
       return;
     }
@@ -3148,6 +3252,8 @@ export class GroupRoomHost {
           threadId,
           harnessId: info.harnessId,
           contextPercent: info.contextPercent,
+          bindingGeneration,
+          stopGeneration,
         });
       } finally {
         this.#autoHandoffExecutingThreads.delete(threadId);

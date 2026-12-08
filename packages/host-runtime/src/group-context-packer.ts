@@ -797,6 +797,7 @@ export function buildGroupAutoHandoffDistillContext(
   const includeRules = isFirstWake || options?.forceRules === true;
   const rosterChanged = member.lastRosterVersion !== room.rosterVersion;
   const closeTag = "</codexhost_group>";
+  const emptyMessagesSection = "<messages></messages>\n";
   const distillInstruction =
     `Your session context has reached ${pct}% (waterline ${waterline}%), and Host is about to automatically hand off this seat to a fresh session as soon as this turn finishes. ` +
     `${GROUP_AUTO_HANDOFF_DISTILL_PROMPT} ` +
@@ -804,10 +805,16 @@ export function buildGroupAutoHandoffDistillContext(
   const distillBlock = `<auto_handoff_distill percent="${pct}" threshold="${waterline}">\n${escape(distillInstruction)}\n</auto_handoff_distill>\n`;
 
   let basePrefix = header(room, member, includeRules, rosterChanged);
-  if (bytes(basePrefix) + bytes(distillBlock) + bytes(closeTag) > GROUP_CONTEXT_MAX_BYTES) {
+  if (
+    bytes(basePrefix) + bytes(emptyMessagesSection) + bytes(distillBlock) + bytes(closeTag) >
+    GROUP_CONTEXT_MAX_BYTES
+  ) {
     basePrefix = header(room, member, false, rosterChanged);
   }
-  if (bytes(basePrefix) + bytes(distillBlock) + bytes(closeTag) > GROUP_CONTEXT_MAX_BYTES) {
+  if (
+    bytes(basePrefix) + bytes(emptyMessagesSection) + bytes(distillBlock) + bytes(closeTag) >
+    GROUP_CONTEXT_MAX_BYTES
+  ) {
     basePrefix = header(room, member, false, false);
   }
   const includeMemory =
@@ -816,10 +823,14 @@ export function buildGroupAutoHandoffDistillContext(
       (isFirstWake || member.lastMemoryVersion !== room.memoryVersion));
   const maxMemoryBudget = Math.max(
     0,
-    GROUP_CONTEXT_MAX_BYTES - bytes(basePrefix) - bytes(distillBlock) - bytes(closeTag),
+    GROUP_CONTEXT_MAX_BYTES -
+      bytes(basePrefix) -
+      bytes(emptyMessagesSection) -
+      bytes(distillBlock) -
+      bytes(closeTag),
   );
   const memorySection = memoryBlock(room, options?.memory, includeMemory, maxMemoryBudget);
-  const context = `${basePrefix}${memorySection}${distillBlock}${closeTag}`;
+  const context = `${basePrefix}${memorySection}${emptyMessagesSection}${distillBlock}${closeTag}`;
   if (bytes(context) > GROUP_CONTEXT_MAX_BYTES) {
     throw new Error("Group auto-handoff distill context exceeds the context budget");
   }

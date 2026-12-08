@@ -949,6 +949,12 @@ it("builds buildGroupAutoHandoffDistillContext with room header, memory instruct
   expect(context).toContain(`reply with only ${GROUP_NO_REPLY_MARKER}`);
   expect(context.endsWith("</codexhost_group>")).toBe(true);
   expect(Buffer.byteLength(context, "utf8")).toBeLessThanOrEqual(GROUP_CONTEXT_MAX_BYTES);
+  expect(parseGroupContextMessage(context)).toEqual({
+    roomTitle: 'Room "<&>',
+    you: "Worker",
+    messages: [],
+    hasOmittedEarlier: false,
+  });
 
   // Near-full roster + oversized memory still stays strictly within GROUP_CONTEXT_MAX_BYTES.
   const firstWakeSelf = groupMember("self", { displayName: "Self", lastRosterVersion: 0 });

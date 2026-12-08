@@ -623,6 +623,12 @@ export class GroupStore {
     const op = groupsApi
       .get({ roomId, limit: MESSAGE_PAGE_LIMIT })
       .then(({ room, messages, hasMore, memberContextPercents }) => {
+        if (this.deletedRoomIds.has(roomId)) {
+          this.store.update((draft) => {
+            if (draft.loadingRoomId === roomId) draft.loadingRoomId = null;
+          });
+          return;
+        }
         const epochMatches = (this.roomEpoch.get(roomId) ?? 0) === reqRoomEpoch;
         if (!epochMatches) {
           this.roomStale.add(roomId);
@@ -632,7 +638,7 @@ export class GroupStore {
         this.touchMessageRoom(roomId);
         const allowTailTrim = this.canTrimRoomTail(roomId);
         this.store.update((draft) => {
-          if (epochMatches) {
+          if (epochMatches && !this.deletedRoomIds.has(roomId)) {
             applyRoomContextPercents(draft, roomId, memberContextPercents);
           }
           const prev = draft.messagesByRoom[roomId];
@@ -699,7 +705,9 @@ export class GroupStore {
         this.roomInflight.delete(roomId);
         if (this.roomStale.has(roomId)) {
           this.roomStale.delete(roomId);
-          void this.loadRoom(roomId).catch(() => undefined);
+          if (!this.deletedRoomIds.has(roomId)) {
+            void this.loadRoom(roomId).catch(() => undefined);
+          }
         }
       });
     this.roomInflight.set(roomId, op);
@@ -728,12 +736,13 @@ export class GroupStore {
         limit: MESSAGE_PAGE_LIMIT,
         beforeSeq: earliestSeq,
       });
+      if (this.deletedRoomIds.has(roomId)) return;
       if ((this.messageWindowGen.get(roomId) ?? 0) !== windowGen) return;
       const epochMatches = (this.roomEpoch.get(roomId) ?? 0) === reqRoomEpoch;
       if (room !== null) this.upsertRoom(room);
       this.touchMessageRoom(roomId);
       this.store.update((draft) => {
-        if (epochMatches) {
+        if (epochMatches && !this.deletedRoomIds.has(roomId)) {
           applyRoomContextPercents(draft, roomId, memberContextPercents);
         }
         draft.messagesByRoom = {
@@ -943,6 +952,7 @@ export class GroupStore {
 
   async rebindMember(params: GroupsRebindMemberParams): Promise<GroupsRebindMemberResult> {
     const result = await groupsApi.rebindMember(params);
+    this.listEpoch += 1;
     this.roomEpoch.set(params.roomId, (this.roomEpoch.get(params.roomId) ?? 0) + 1);
     this.upsertRoom(result.room);
     this.store.update((draft) => {
@@ -1625,6 +1635,7 @@ export class GroupStore {
     const merged = mergeRoomSnapshot(existing, room);
     const reboundMemberIds = collectReboundMemberIds(existing, merged);
     if (reboundMemberIds.size > 0) {
+      this.listEpoch += 1;
       this.roomEpoch.set(merged.roomId, (this.roomEpoch.get(merged.roomId) ?? 0) + 1);
     }
     this.trackGroupMemberActivity(current, [merged]);
@@ -1666,6 +1677,8 @@ export class GroupStore {
 
   private removeRoomLocal(roomId: string): void {
     this.deletedRoomIds.add(roomId);
+    this.roomStale.delete(roomId);
+    this.roomEpoch.set(roomId, (this.roomEpoch.get(roomId) ?? 0) + 1);
     this.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);
     this.notifiedLeaderErrorSeqByRoom.delete(roomId);

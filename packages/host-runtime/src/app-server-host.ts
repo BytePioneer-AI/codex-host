@@ -101,7 +101,11 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
-import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
+import {
+  GroupRoomHost,
+  extractGroupTurnCompletion,
+  type GroupAutoHandoffGuard,
+} from "./group-room-host.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
 import {
@@ -8585,7 +8589,10 @@ export class AppServerHost {
     );
   }
 
-  async #performThreadHandoff(params: ThreadHandoffParams): Promise<
+  async #performThreadHandoff(
+    params: ThreadHandoffParams,
+    autoHandoffGuard?: GroupAutoHandoffGuard,
+  ): Promise<
     | {
         ok: true;
         result: ThreadHandoffResult;
@@ -8608,6 +8615,7 @@ export class AppServerHost {
           sourceThreadId: params.sourceThreadId,
           expectedGroupMember: params.expectedGroupMember,
           rebindGroupMembers: shouldRebindGroups,
+          ...(autoHandoffGuard ? { autoHandoffGuard } : {}),
         });
       } catch (error) {
         const rawMessage = error instanceof Error ? error.message : String(error);
@@ -8647,6 +8655,7 @@ export class AppServerHost {
               harnessId: execution.result.handoff.targetHarnessId,
             },
             expectedGroupMember: params.expectedGroupMember,
+            ...(autoHandoffGuard ? { autoHandoffGuard } : {}),
           });
           reboundGroups = rebindOutcome.reboundGroups;
           rebindFailures = rebindOutcome.failures;
@@ -8694,6 +8703,8 @@ export class AppServerHost {
     threadId: string;
     harnessId: HarnessId;
     contextPercent: number;
+    bindingGeneration?: number;
+    stopGeneration?: number;
   }): Promise<{ newThreadId: string } | null> {
     const parsedParams = threadHandoffParamsSchema.safeParse({
       sourceThreadId: input.threadId,
@@ -8702,7 +8713,16 @@ export class AppServerHost {
       expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
     });
     if (!parsedParams.success) return null;
-    const outcome = await this.#performThreadHandoff(parsedParams.data);
+    const autoHandoffGuard: GroupAutoHandoffGuard | undefined =
+      input.bindingGeneration !== undefined && input.stopGeneration !== undefined
+        ? {
+            roomId: input.roomId,
+            memberId: input.memberId,
+            bindingGeneration: input.bindingGeneration,
+            stopGeneration: input.stopGeneration,
+          }
+        : undefined;
+    const outcome = await this.#performThreadHandoff(parsedParams.data, autoHandoffGuard);
     if (!outcome.ok) {
       this.#diagnose(
         new Error(
@@ -11618,7 +11638,10 @@ export class AppServerHost {
       this.#externalRuntime.get(threadId)?.latestUsage,
     );
     if (externalPercent !== undefined) return externalPercent;
-    return resolveContextUsagePercent(this.#observedSessionUsage.peek(threadId));
+    return (
+      resolveContextUsagePercent(this.#observedSessionUsage.peek(threadId)) ??
+      resolveContextUsagePercent(this.#observedSessionUsage.peekHistory(threadId))
+    );
   }
 
   async #notifyThreadUsage(thread: ExternalThread): Promise<void> {

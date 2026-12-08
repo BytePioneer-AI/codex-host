@@ -462,10 +462,23 @@ it("peek() returns in-memory live or history usage synchronously with zero I/O a
 
     observe({ sessionId: "s1", usage: { contextUsagePercent: 63 } }, 1000);
     expect(bridge.peek("s1")).toEqual({ contextUsagePercent: 63 });
+    expect(bridge.peekHistory("s1")).toEqual({ contextUsagePercent: 48 });
     expect(read).toHaveBeenCalledTimes(1);
+
+    // When live snapshot lacks context percentage/window, peekHistory() preserves historical percent without mixing snapshots.
+    read.mockResolvedValueOnce({
+      usage: { contextUsedTokens: 68_000, contextWindowTokens: 100_000 },
+      requests: [],
+      complete: true,
+    });
+    await bridge.read("s2");
+    observe({ sessionId: "s2", usage: { inputTokens: 1200, outputTokens: 300 } }, 2000);
+    expect(resolveContextUsagePercent(bridge.peek("s2"))).toBeUndefined();
+    expect(resolveContextUsagePercent(bridge.peekHistory("s2"))).toBe(68);
   } finally {
     await bridge.close();
     expect(bridge.peek("s1")).toBeNull();
+    expect(bridge.peekHistory("s1")).toBeNull();
   }
 });
 

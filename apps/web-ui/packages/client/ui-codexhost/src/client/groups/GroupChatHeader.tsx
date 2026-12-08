@@ -27,6 +27,7 @@ import {
   IconEllipsisOutlineRegular,
   IconPanelLeftOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   IconSettingsOutlineRegular,
   IconTrashOutlineRegular,
   Menu,
@@ -47,6 +48,7 @@ import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvat
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import {
   GroupMemberHandoffModal,
+  type GroupMemberHandoffPendingRebind,
   type GroupMemberHandoffSubmitInput,
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
@@ -74,20 +76,6 @@ export interface GroupChatHeaderProps {
   readonly sharedMemoryActive?: boolean | undefined;
   readonly onOpenSharedMemory?: (() => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
-}
-
-function FreshSessionIcon(): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M13 8A5 5 0 1 1 11.5 4.4M13 2.5v2.75h-2.75"
-        stroke="currentColor"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 function HandoffSwapIcon(): ReactNode {
@@ -138,16 +126,16 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [removingBusy, setRemovingBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
+  const [handoffInitialPendingRebind, setHandoffInitialPendingRebind] =
+    useState<GroupMemberHandoffPendingRebind | null>(null);
+  const handoffModalOpenRef = useRef(false);
+  handoffModalOpenRef.current = handoffMemberSnapshot !== null;
   const memberHandoffBusyRef = useRef<Set<string>>(new Set());
   const [memberHandoffBusyKeys, setMemberHandoffBusyKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const handoffOpSeqRef = useRef(0);
-  const activeHandoffOpRef = useRef<{
-    readonly id: number;
-    readonly roomId: string;
-    readonly memberId: string;
-  } | null>(null);
+  const activeHandoffOpSeqBySeatRef = useRef<Map<string, number>>(new Map());
   const [jumpHint, setJumpHint] = useState<string | null>(null);
   const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
@@ -190,7 +178,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     if (!roomChanged) return;
     setJumpHint(null);
     setHandoffMemberSnapshot(null);
-    activeHandoffOpRef.current = null;
+    setHandoffInitialPendingRebind(null);
   }, [room.roomId]);
 
   useEffect(() => {
@@ -312,13 +300,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
 
   const closeHandoffModalFor = (targetRoomId: string, targetMemberId: string): void => {
     if (activeRoomIdRef.current !== targetRoomId) return;
-    setHandoffMemberSnapshot((prev) => (prev?.memberId === targetMemberId ? null : prev));
-    if (
-      activeHandoffOpRef.current?.roomId === targetRoomId &&
-      activeHandoffOpRef.current.memberId === targetMemberId
-    ) {
-      activeHandoffOpRef.current = null;
-    }
+    setHandoffMemberSnapshot((prev) => {
+      if (prev?.memberId !== targetMemberId) return prev;
+      setHandoffInitialPendingRebind(null);
+      return null;
+    });
+    activeHandoffOpSeqBySeatRef.current.delete(`${targetRoomId}:${targetMemberId}`);
   };
 
   const handleSubmitMemberHandoff = async (
@@ -327,26 +314,33 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     if (onHandoffMember === undefined) {
       throw new Error("Member handoff is unavailable.");
     }
+    const seatKey = `${input.roomId}:${input.member.memberId}`;
     const opId = ++handoffOpSeqRef.current;
-    activeHandoffOpRef.current = {
-      id: opId,
-      roomId: input.roomId,
-      memberId: input.member.memberId,
-    };
-    const result = await onHandoffMember(input);
-    const isStillCurrent =
-      mountedRef.current &&
-      activeRoomIdRef.current === input.roomId &&
-      activeHandoffOpRef.current?.id === opId;
-    if (result.rebound && isStillCurrent) {
-      setJumpHint(
-        translateRef.current("member.handoffSucceeded", {
+    activeHandoffOpSeqBySeatRef.current.set(seatKey, opId);
+    try {
+      const result = await onHandoffMember(input);
+      const isLatestForSeat = activeHandoffOpSeqBySeatRef.current.get(seatKey) === opId;
+      if (isLatestForSeat) {
+        activeHandoffOpSeqBySeatRef.current.delete(seatKey);
+      }
+      if (result.rebound && isLatestForSeat) {
+        const successMessage = translateRef.current("member.handoffSucceeded", {
           name: input.member.displayName,
           harness: input.targetHarnessLabel,
-        }),
-      );
+        });
+        if (mountedRef.current && activeRoomIdRef.current === input.roomId) {
+          setJumpHint(successMessage);
+        } else {
+          groupStore.showNotice(successMessage);
+        }
+      }
+      return result;
+    } catch (error: unknown) {
+      if (activeHandoffOpSeqBySeatRef.current.get(seatKey) === opId) {
+        activeHandoffOpSeqBySeatRef.current.delete(seatKey);
+      }
+      throw error;
     }
-    return result;
   };
 
   const handleFreshMemberHandoff = async (member: GroupMember): Promise<void> => {
@@ -365,13 +359,28 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         targetHarnessLabel: harnessDisplayLabel,
       });
       if (!result.rebound) {
-        const message = translateRef.current("member.handoffRebindPartialNotice", {
-          message: result.rebindError ?? "",
-        });
-        if (mountedRef.current && activeRoomIdRef.current === targetRoomId) {
-          setJumpHint(message);
+        const errorMessage =
+          result.rebindError ?? "Group seat was not updated after creating the target session.";
+        if (
+          mountedRef.current &&
+          activeRoomIdRef.current === targetRoomId &&
+          !handoffModalOpenRef.current
+        ) {
+          setHandoffInitialPendingRebind({
+            targetSessionId: result.targetSessionId,
+            targetHarnessLabel: harnessDisplayLabel,
+            errorMessage,
+          });
+          setHandoffMemberSnapshot(member);
         } else {
-          groupStore.showNotice(message);
+          const message = translateRef.current("member.handoffRebindPartialNotice", {
+            message: result.rebindError ?? errorMessage,
+          });
+          if (mountedRef.current && activeRoomIdRef.current === targetRoomId) {
+            setJumpHint(message);
+          } else {
+            groupStore.showNotice(message);
+          }
         }
       }
     } catch (err: unknown) {
@@ -726,7 +735,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 )}
                 {canHandoffMember && (
                   <MenuItemButton
-                    icon={<FreshSessionIcon />}
+                    icon={<IconRefreshOutlineRegular size={13} />}
                     disabled={isMemberHandoffBusy}
                     onSelect={() => {
                       void handleFreshMemberHandoff(member);
@@ -745,7 +754,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     disabled={isMemberHandoffBusy}
                     onSelect={() => {
                       setOpenMemberMenuId(null);
-                      activeHandoffOpRef.current = null;
+                      activeHandoffOpSeqBySeatRef.current.delete(
+                        `${room.roomId}:${member.memberId}`,
+                      );
+                      setHandoffInitialPendingRebind(null);
                       setHandoffMemberSnapshot(member);
                     }}
                   >
@@ -916,6 +928,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           roomId={room.roomId}
           member={handoffMember}
           otherGroupTargets={otherHandoffGroupTargets}
+          initialPendingRebind={handoffInitialPendingRebind}
           loadModelCatalog={loadModelCatalog}
           onSubmit={handleSubmitMemberHandoff}
           onRetryRebind={async (targetSessionId, targetHarnessLabel) => {

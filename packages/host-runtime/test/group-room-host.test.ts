@@ -7802,8 +7802,16 @@ it("forwards memberContextPercent into drain context and groups/get without pers
     });
 
     // Persisted room metadata on disk must never store volatile contextPercent.
-    const persisted = await fixture.mappingStore.getGroupRoom(room.roomId);
-    expect(persisted?.members.every((m) => !("contextPercent" in m))).toBe(true);
+    const rawPersisted = JSON.parse(
+      readFileSync(
+        path.join(fixture.mappingStoreDirectory, "groups", `${room.roomId}.json`),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
+    expect(rawPersisted).not.toHaveProperty("memberContextPercents");
+    expect(rawPersisted).not.toHaveProperty("contextPercent");
+    const rawMembers = rawPersisted.members as Array<Record<string, unknown>>;
+    expect(rawMembers.every((m) => !("contextPercent" in m))).toBe(true);
 
     // Waking Beta surfaces Alpha's high-context status under <activity> without Beta's <context_budget>.
     await host.post({
@@ -8018,6 +8026,8 @@ it("proactively runs silent distill turn and automatic same-harness handoff at >
       threadId: oldThreadId,
       harnessId: "pi",
       contextPercent: 64,
+      bindingGeneration: 0,
+      stopGeneration: 0,
     });
 
     await vi.waitFor(async () => {
@@ -8564,4 +8574,165 @@ it("wires AppServerHost #autoHandoffGroupMember end-to-end when an external memb
     ).toBe(true);
     expect(latest.messages.some((m) => m.content.includes("Forgot no reply marker"))).toBe(false);
   });
+});
+
+it("emits changed(roomId) when dropping below 60% after groups/get already returned >=60% without spamming below waterline", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const contextPercentByThread = new Map<string, number>();
+  const changedRooms: string[] = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-get-drop-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async () => `turn-get-drop-${++seqTurn}`,
+    activeTurn: () => undefined,
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    changed: (roomId) => changedRooms.push(roomId),
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    // Pre-existing high usage before groups/get (no memberUsageChanged event yet).
+    contextPercentByThread.set(alpha.threadId, 64);
+    changedRooms.length = 0;
+
+    const fetched = await host.get({ roomId: room.roomId });
+    expect(fetched.memberContextPercents).toEqual({ [alpha.memberId]: 64 });
+
+    // Compaction drops usage to 45% -> client must be notified to clear the 64% badge.
+    contextPercentByThread.set(alpha.threadId, 45);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([room.roomId]);
+
+    // Further below-waterline updates remain deduplicated.
+    contextPercentByThread.set(alpha.threadId, 50);
+    host.memberUsageChanged(alpha.threadId);
+    expect(changedRooms).toEqual([room.roomId]);
+  } finally {
+    await host.close();
+  }
+});
+
+it("checks auto-distill after normal 1:1 turn completion, blocks postFromCli during maintenance, and aborts auto-rebind on stop()", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const contextPercentByThread = new Map<string, number>();
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const handoffGate = Promise.withResolvers<void>();
+  let handoffOutcome: { rebound: boolean; newThreadId?: string } | null = null;
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-direct-guard-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-dg-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    memberContextPercent: (threadId) => contextPercentByThread.get(threadId),
+    autoHandoffMember: async (input) => {
+      await handoffGate.promise;
+      const newThreadId = hostThreadIdSchema.parse(`thread-dg-new-${++seqTurn}-${input.harnessId}`);
+      const outcome = await host.rebindThreadsForHandoff({
+        sourceThreadId: hostThreadIdSchema.parse(input.threadId),
+        targetThread: { threadId: newThreadId, harnessId: input.harnessId },
+        expectedGroupMember: { roomId: input.roomId, memberId: input.memberId },
+        autoHandoffGuard: {
+          roomId: input.roomId,
+          memberId: input.memberId,
+          bindingGeneration: input.bindingGeneration,
+          stopGeneration: input.stopGeneration,
+        },
+      });
+      handoffOutcome = {
+        rebound: outcome.reboundGroups.length > 0,
+        newThreadId,
+      };
+      return outcome.reboundGroups.length > 0 ? { newThreadId } : null;
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    const alpha = room.members[0]!;
+    const oldThreadId = alpha.threadId;
+
+    // 1. Direct 1:1 turn failing at >=60% (no sticky reply) must NOT start auto-distill.
+    host.clearStickyReply(oldThreadId);
+    contextPercentByThread.set(oldThreadId, 70);
+    host.turnCompleted(oldThreadId, "direct-fail-1", () => undefined, { status: "failed" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(delivered).toHaveLength(0);
+
+    // 2. Normal 1:1 turn completing at >=60% (with sticky detached) starts auto-distill.
+    host.turnCompleted(oldThreadId, "direct-ok-1", () => "Direct 1:1 answer");
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(delivered[0]!.context).toContain('<auto_handoff_distill percent="70" threshold="60">');
+
+    // 3. During maintenance flight, postFromCli must reject while updateMemoryFromCli still succeeds.
+    await expect(
+      host.postFromCli(
+        { roomId: room.roomId, content: "accidental post during distill" },
+        [],
+        oldThreadId,
+      ),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(
+      host.updateMemoryFromCli(
+        { roomId: room.roomId, content: "Saved handoff progress." },
+        oldThreadId,
+      ),
+    ).resolves.toMatchObject({ memoryVersion: 1 });
+    expect(
+      (await host.read({ roomId: room.roomId })).messages.some((m) =>
+        m.content.includes("accidental post"),
+      ),
+    ).toBe(false);
+
+    // 4. Complete distill turn -> autoHandoffMember waits on handoffGate -> user calls stop() -> rebind MUST abort.
+    activeTurns.delete(oldThreadId);
+    host.turnCompleted(oldThreadId, delivered[0]!.turnId, () => GROUP_NO_REPLY_MARKER);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await host.stop({ roomId: room.roomId });
+    handoffGate.resolve();
+    await vi.waitFor(() => expect(handoffOutcome).not.toBeNull());
+    expect(handoffOutcome?.rebound).toBe(false);
+
+    const afterStop = await host.get({ roomId: room.roomId });
+    expect(afterStop.room?.members[0]?.threadId).toBe(oldThreadId);
+    expect(afterStop.room?.relayPaused).toBe(true);
+    expect(afterStop.messages.some((m) => m.content.includes("automatically handed off"))).toBe(
+      false,
+    );
+  } finally {
+    await host.close();
+  }
 });

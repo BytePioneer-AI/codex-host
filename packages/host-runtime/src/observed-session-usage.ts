@@ -157,6 +157,11 @@ export class ObservedSessionUsage {
     return state?.live ?? state?.history ?? null;
   }
 
+  peekHistory(sessionId: string): HostUsage | null {
+    if (this.#abort.signal.aborted) return null;
+    return this.#states.get(sessionId)?.history ?? null;
+  }
+
   async read(sessionId: string): Promise<HostUsage | null> {
     if (this.#abort.signal.aborted) return null;
     let pending = this.#pending.get(sessionId);

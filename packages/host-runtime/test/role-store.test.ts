@@ -40,6 +40,7 @@ it("seeds four editable defaults once, bound to an installed Harness", async () 
   const groupLead = roles.find(({ slug }) => slug === "group-lead")!;
   expect(groupLead.instructions).toContain("60%");
   expect(groupLead.instructions).toContain("delegate start --role");
+  expect(groupLead.instructions).toContain('group memory update <roomId> --content "..."');
   await store.save({ ...lead, name: "Coordinator" });
   expect(await store.delete("reviewer")).toBe(true);
   expect(await store.delete("reviewer")).toBe(false);
@@ -123,12 +124,9 @@ it("recovers from corrupted .initialized.json without resurrecting deleted legac
     locale: "zh-CN",
   });
   const recoveredRoles = await recovered.list();
-  expect(recoveredRoles.map(({ slug }) => slug)).toEqual([
-    "frontend-designer",
-    "group-lead",
-    "lead",
-  ]);
+  expect(recoveredRoles.map(({ slug }) => slug)).toEqual(["frontend-designer", "lead"]);
   expect(await recovered.get("reviewer")).toBeNull();
+  expect(await recovered.get("group-lead")).toBeNull();
 
   // Existing user-customized group-lead.md is preserved untouched during a v1 -> v2 upgrade.
   const customHome = await home();

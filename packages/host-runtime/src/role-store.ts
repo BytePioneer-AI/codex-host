@@ -278,7 +278,7 @@ const DEFAULT_ROLES: readonly DefaultRoleTemplate[] = [
      - **强依赖未完成修改**：明确标为串行排队，待前序改动提交并沉淀文档后，再开启新会话衔接。
 
 4. **文档优先与 60% 上下文水位交接**
-   - 要求所有持久性技术决定、跨模块接口契约、改动文件路径与未完待办写入项目文档和/或群共享记忆（\`"$CODEXHOST_CLI_PATH" group memory update <roomId>\`）。
+   - 要求所有持久性技术决定、跨模块接口契约、改动文件路径与未完待办写入项目文档和/或群共享记忆（\`"$CODEXHOST_CLI_PATH" group memory update <roomId> --content "..."\` 或 \`--content-file <path>\`）。
    - 只要你自身收到 \`<context_budget>\` 警告，或 \`<activity>\` 中有队友出现 \`>= 60%\` / \`handoff recommended\`：立即要求先把进度、决定、文件清单与待办落盘到项目文档与 \`<memory>\`，再建议切换新会话交接（UI 成员菜单支持一键“交接至新会话”），绝不往接近饱和的会话里继续堆重任务。
 
 5. **群内降噪与按需拉取**
@@ -304,7 +304,7 @@ You are the dedicated dispatcher in this Group Chat: **decompose, route, synthes
      - **Strictly depends on unfinished edits**: mark it serial and start a fresh session once the prior change is committed and documented.
 
 4. **Doc-First & 60% Context Waterline Handoff**
-   - Require durable decisions, cross-module contracts, changed file paths, and open todos to be persisted into project docs and/or shared room memory (\`"$CODEXHOST_CLI_PATH" group memory update <roomId>\`).
+   - Require durable decisions, cross-module contracts, changed file paths, and open todos to be persisted into project docs and/or shared room memory (\`"$CODEXHOST_CLI_PATH" group memory update <roomId> --content "..."\` or \`--content-file <path>\`).
    - Whenever you receive \`<context_budget>\` or any teammate shows \`>= 60%\` / \`handoff recommended\` in \`<activity>\`, have them persist progress to project docs and \`<memory>\` first and recommend a fresh-session handoff rather than piling heavy new work into a saturated session.
 
 5. **Noise Control & On-Demand Pull**
@@ -596,6 +596,13 @@ export class RoleStore {
         if (typeof record.formatVersion === "number" && record.formatVersion > 2) {
           return { seededSlugs: new Set(), needsWrite: false, futureVersion: true };
         }
+        if (record.formatVersion === 1) {
+          return {
+            seededSlugs: new Set(LEGACY_SEEDED_SLUGS),
+            needsWrite: true,
+            futureVersion: false,
+          };
+        }
         if (record.formatVersion === 2 && Array.isArray(record.seededSlugs)) {
           const seededSlugs = new Set(
             record.seededSlugs.filter((slug): slug is string => typeof slug === "string"),
@@ -605,8 +612,8 @@ export class RoleStore {
         }
       }
       return {
-        seededSlugs: new Set(LEGACY_SEEDED_SLUGS),
-        needsWrite: true,
+        seededSlugs: new Set(DEFAULT_ROLES.map((role) => role.slug)),
+        needsWrite: false,
         futureVersion: false,
       };
     } catch (error) {
@@ -614,8 +621,8 @@ export class RoleStore {
         return { seededSlugs: new Set(), needsWrite: true, futureVersion: false };
       }
       return {
-        seededSlugs: new Set(LEGACY_SEEDED_SLUGS),
-        needsWrite: true,
+        seededSlugs: new Set(DEFAULT_ROLES.map((role) => role.slug)),
+        needsWrite: false,
         futureVersion: false,
       };
     }

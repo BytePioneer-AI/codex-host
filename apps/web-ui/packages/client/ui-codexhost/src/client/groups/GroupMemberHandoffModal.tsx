@@ -29,10 +29,17 @@ export interface GroupMemberHandoffSubmitResult {
   readonly rebindError?: string;
 }
 
+export interface GroupMemberHandoffPendingRebind {
+  readonly targetSessionId: string;
+  readonly targetHarnessLabel: string;
+  readonly errorMessage: string;
+}
+
 export interface GroupMemberHandoffModalProps {
   readonly roomId: string;
   readonly member: GroupMember | null;
   readonly otherGroupTargets?: readonly string[] | undefined;
+  readonly initialPendingRebind?: GroupMemberHandoffPendingRebind | null | undefined;
   readonly loadModelCatalog: () => Promise<ModelCatalog>;
   readonly onSubmit: (
     input: GroupMemberHandoffSubmitInput,
@@ -102,6 +109,7 @@ export function GroupMemberHandoffModal({
   roomId,
   member,
   otherGroupTargets,
+  initialPendingRebind = null,
   loadModelCatalog,
   onSubmit,
   onRetryRebind,
@@ -163,11 +171,14 @@ export function GroupMemberHandoffModal({
   useEffect(() => {
     if (!open) return;
     setSubmitError(null);
-    setPendingRebind(null);
+    setPendingRebind(initialPendingRebind);
     setRetryingRebind(false);
     setModelQuery("");
+    if (initialPendingRebind !== null) {
+      return undefined;
+    }
     return loadCatalog();
-  }, [open, loadCatalog]);
+  }, [open, loadCatalog, initialPendingRebind]);
 
   const harnesses = useMemo(() => orderedHarnesses(catalog), [catalog]);
   const selectedGroup = useMemo(

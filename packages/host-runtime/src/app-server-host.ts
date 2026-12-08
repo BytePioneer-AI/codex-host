@@ -26,6 +26,8 @@ import {
   threadArchiveConfirmParamsSchema,
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
+import { CodexEngineController } from "./codex-engine.js";
+import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
@@ -577,6 +579,10 @@ export interface AppServerHostOptions {
   accountControl?: CodexAccountControl;
   /** Shared by all Desktop/Remote Control sessions belonging to one Host. */
   officialRuntimeScope?: OfficialRuntimeScope;
+  /** Shared official Codex startup/re-detection controller from prepareLocalCodex. */
+  codexRuntimeControl?: OfficialCodexRuntimeControl;
+  /** Shared Codex engine status/install controller across Host sessions. */
+  codexEngine?: CodexEngineController;
   onCreateRequestRoute?: (observation: CreateRequestRouteObservation) => void;
   onRequestRoute?: (observation: RequestRouteObservation) => void;
   updateCoordinator?: HostUpdateCoordinator;
@@ -1192,6 +1198,7 @@ export class AppServerHost {
   #officialRuntime: OfficialRuntimeClient;
   #officialRuntimeScope: OfficialRuntimeScope;
   #ownsOfficialRuntimeScope: boolean;
+  #codexEngine: CodexEngineController;
   #accountControl: CodexAccountControl;
   #nativeAccountObserver: NativeAccountObserver | undefined;
   #externalAdapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -1380,6 +1387,14 @@ export class AppServerHost {
           ),
       });
     this.#asyncQuestions = this.#officialRuntimeScope.asyncQuestions;
+    this.#codexEngine =
+      options.codexEngine ??
+      new CodexEngineController({
+        officialRuntimeScope: this.#officialRuntimeScope,
+        environment: () => this.#options.environment ?? process.env,
+        stockCodexPath: () => this.#options.stockCodexPath,
+        ...(options.codexRuntimeControl ? { runtimeControl: options.codexRuntimeControl } : {}),
+      });
     this.#client = new ClientChannelHost({
       events: this.clientEvents,
       diagnoseNativeTitle: (event) =>
@@ -2041,6 +2056,7 @@ export class AppServerHost {
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
       externalAdapters: this.#externalAdapters,
+      codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
       listLoadedSessions: () => [
         ...this.#externalRuntime.idleRelease.list(),
@@ -3216,6 +3232,7 @@ export class AppServerHost {
         request.method === IDLE_RELEASE_SETTINGS_METHOD ||
         request.method === USAGE_STATISTICS_METHOD ||
         // Settings requests from Web clients; the shared service owns these handlers too.
+        request.method.startsWith("codexhost/codex/") ||
         request.method.startsWith("codexhost/account/") ||
         request.method.startsWith("codexhost/update/") ||
         request.method === GITHUB_STAR_STATUS_METHOD ||

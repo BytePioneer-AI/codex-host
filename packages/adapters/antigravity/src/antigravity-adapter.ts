@@ -98,6 +98,7 @@ import {
   parseAntigravityModels,
   parseAntigravityAcpModelCatalog,
   readAcpEffectiveModelState,
+  recoverAntigravityStoredThinkingOption,
   resolveAntigravityAcpModelSelection,
   splitAntigravityModelAndEffort,
 } from "./model-catalog.js";
@@ -2380,6 +2381,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
+  readonly recoverStoredThinkingOption = recoverAntigravityStoredThinkingOption;
   readonly sessionImport: AntigravitySessionImport;
   readonly usageStatistics: ReturnType<typeof createAntigravityUsageStatistics>;
   readonly #environment: NodeJS.ProcessEnv;

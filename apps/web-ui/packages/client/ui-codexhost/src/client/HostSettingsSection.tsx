@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./HostSettingsSection.module.css";
+import { sharedCliInstallationCache, type CliInstallationCache } from "./cli-installation-cache.ts";
 import { subscribeHostExtensionEvents } from "./host-extensions-events";
 
 export interface WebReleaseAnnouncementControl {
@@ -21,6 +22,7 @@ export interface WebSettingsPages {
       locale: string;
       colorScheme: "light" | "dark";
       subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+      installationCache?: CliInstallationCache;
     },
   ): () => void;
   focusConnectionsAgent?(agentKey: string): void;
@@ -277,6 +279,7 @@ export function HostSettingsSection({
         const unmount = pages.mount(pageId, container, {
           locale: activeLocale,
           colorScheme: activeScheme,
+          installationCache: sharedCliInstallationCache,
           subscribeInspectionChanged: (listener) =>
             subscribeHostExtensionEvents({
               document,

@@ -27,6 +27,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
+import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { OfficialCodexRuntimeControl } from "./native-account-host.js";
 import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import { readThreadCatalog } from "./thread-catalog.js";
@@ -6726,6 +6727,7 @@ export class AppServerHost {
         );
       } finally {
         if (params.data.refresh) {
+          this.#codexEngine.invalidate();
           this.#memberHarnessInspector?.invalidate(params.data.harnessId);
           this.clientEvents.harnessInspectionChanged(params.data.harnessId);
         }
@@ -6764,6 +6766,7 @@ export class AppServerHost {
       return;
     } finally {
       if (params.data.refresh) {
+        invalidateHarnessInstallationCache(params.data.harnessId);
         this.#memberHarnessInspector?.invalidate(params.data.harnessId);
         this.clientEvents.harnessInspectionChanged(params.data.harnessId);
       }

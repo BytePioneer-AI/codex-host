@@ -38,6 +38,8 @@ export function createConnectionVersions(
 ): {
   get(hostId: string, agent: ExternalRendererAgent, name: string): HarnessVersionPanel | undefined;
   isUpdating(hostId: string, agent: ExternalRendererAgent): boolean;
+  invalidateAll(): void;
+  recheck(hostId: string, agent: ExternalRendererAgent): void;
 } {
   const panels = new Map<string, HarnessVersionPanel>();
   const installation = diagnostics?.installation?.bind(diagnostics);
@@ -48,6 +50,20 @@ export function createConnectionVersions(
   return {
     isUpdating(hostId, agent) {
       return Boolean(sessions?.get(sessionKey(hostId, agent))?.updating);
+    },
+    invalidateAll() {
+      if (!sessions) return;
+      for (const session of sessions.values()) {
+        session.invalidate();
+      }
+    },
+    recheck(hostId, agent) {
+      if (signal.aborted || !sessions) return;
+      const key = sessionKey(hostId, agent);
+      const session = sessions.get(key);
+      if (session && panels.has(key)) {
+        void session.check({ force: true });
+      }
     },
     get(hostId, agent, name) {
       if (!installation || signal.aborted) return undefined;
@@ -60,7 +76,23 @@ export function createConnectionVersions(
             : installation(hostId, agent, action, confirmedVersion);
         let session = sessions?.get(key);
         if (!session) {
-          session = createHarnessVersionSession({ run });
+          session = createHarnessVersionSession(
+            { run },
+            hostId === "local"
+              ? {
+                  readCached: () => diagnostics?.installationCache?.getHarness(agent),
+                  onStateChange: (state, checkedAt) => {
+                    diagnostics?.installationCache?.setHarness(agent, state, {
+                      checkedAt,
+                      pluginName: name,
+                    });
+                  },
+                  onInvalidate: () => {
+                    diagnostics?.installationCache?.invalidateHarness(agent);
+                  },
+                }
+              : undefined,
+          );
           sessions?.set(key, session);
         }
         panel = createHarnessVersionPanel(

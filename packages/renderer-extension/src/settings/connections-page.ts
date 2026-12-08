@@ -35,6 +35,7 @@ import {
 } from "./codex-engine-panel.js";
 import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
+import type { CliInstallationCache } from "./cli-installation-cache.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
@@ -92,6 +93,7 @@ export interface RendererConnectionDiagnostics {
     action: "check" | "install" | "update",
     confirmedVersion?: string,
   ): Promise<CodexInstallationState>;
+  readonly installationCache?: CliInstallationCache | undefined;
   getLaunchSettings?(hostId: string, agent: ExternalRendererAgent): Promise<HarnessLaunchSettings>;
   setLaunchSettings?(
     hostId: string,
@@ -855,7 +857,24 @@ export function createConnectionsSettingsPage(
               createRendererSettingsIcon("diagnose", 16),
               messages.connectionRefresh,
             );
-            render(diagnostics.snapshot());
+            diagnostics.installationCache?.invalidateAll();
+            versions.invalidateAll();
+            codexVersions.invalidateAll();
+            const refreshedSnapshot = diagnostics.snapshot();
+            render(refreshedSnapshot);
+            const activeHost = refreshedSnapshot.hosts.find(
+              (host) => host.hostId === selectedHostId,
+            );
+            if (activeHost) {
+              for (const agent of activeHost.agents) {
+                if (agent.availability !== "notInstalled" && agent.availability !== "checking") {
+                  versions.recheck(activeHost.hostId, agent.agent);
+                }
+              }
+              if (activeHost.codex && !activeHost.codex.legacyFallback) {
+                codexVersions.recheck(activeHost.hostId);
+              }
+            }
           },
           failure(error) {
             pending = false;
@@ -922,9 +941,10 @@ export function createConnectionsSettingsPage(
           codexVersionPanel,
           () => {
             if (currentDiagnostics?.refreshCodex) {
+              codexVersionPanel?.invalidate();
               void currentDiagnostics
                 .refreshCodex(hostId)
-                .then(() => codexVersionPanel?.check())
+                .then(() => codexVersionPanel?.check({ force: true }))
                 .catch(() => undefined);
             } else {
               runRefresh();

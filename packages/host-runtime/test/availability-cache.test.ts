@@ -713,3 +713,42 @@ describe("Cold Thread history capabilities", () => {
     }
   });
 });
+
+it("fences queued and in-flight probes when a Harness leaves the execution directory", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "codexhost-retire-probes-"));
+  const file = path.join(directory, "availability.json");
+  const cache = new HarnessAvailabilityCache(file);
+  const events: string[] = [];
+  const stop = cache.subscribe((id) => events.push(id));
+  const blocking = Promise.withResolvers<HarnessInspection>();
+  try {
+    const current = cache.inspect({ harnessId: "retired", refresh: true }, () => blocking.promise);
+    const others = [1, 2, 3].map((i) =>
+      cache.inspect({ harnessId: `other-${i}`, cwd: "/elsewhere" }, () => blocking.promise),
+    );
+    const queued = cache.inspect({ harnessId: "retired", cwd: "/queued" }, async () => {
+      throw new Error("queued probe ran");
+    });
+    const retired = Promise.allSettled([current, queued]);
+    await setImmediate();
+    await cache.invalidate("retired");
+    blocking.resolve(readyInspection());
+    expect(
+      (await retired).map((value) =>
+        value.status === "rejected" ? String(value.reason) : value.value,
+      ),
+    ).toEqual([
+      "Error: Harness availability check was invalidated",
+      "Error: Harness availability check was invalidated",
+    ]);
+    await Promise.all(others);
+    expect(await cache.get("retired")).toBeUndefined();
+    expect(events).toEqual([]);
+  } finally {
+    stop();
+    await cache.flush();
+    await rm(file, { force: true });
+    const { rmdir } = await import("node:fs/promises");
+    await rmdir(directory);
+  }
+});

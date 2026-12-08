@@ -21,13 +21,20 @@ it("delivers Harness inspection invalidations alongside extension events on one 
     const epoch = "63cbd3b0-4157-4c33-b92f-de0014d3415b";
     const frames = [
       { type: "harness-inspection-changed", harnessId: "pi", cursor: { epoch, sequence: 1 } },
-      { type: "extensions-changed", revision: 2, cursor: { epoch, sequence: 2 } },
+      {
+        type: "harness-inspection-changed",
+        harnessId: "pi",
+        directoryChanged: true,
+        cursor: { epoch, sequence: 2 },
+      },
+      { type: "extensions-changed", revision: 2, cursor: { epoch, sequence: 3 } },
     ];
     stream!.enqueue(
       new TextEncoder().encode(frames.map((frame) => JSON.stringify(frame) + "\n").join("")),
     );
     await vi.waitFor(() => {
       expect(onHarnessInspectionChanged).toHaveBeenCalledWith("pi");
+      expect(onHarnessInspectionChanged).toHaveBeenCalledWith("pi", true);
       expect(onExtensionsChanged).toHaveBeenCalledWith(2);
     });
   } finally {

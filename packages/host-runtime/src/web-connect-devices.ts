@@ -12,16 +12,26 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const LONG_RUNNING_TIMEOUT_MS = 120_000;
+const SSH_INTERACTIVE_TIMEOUT_MS = 165_000;
+const SSH_INSTALL_TIMEOUT_MS = 315_000;
 const LONG_RUNNING_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Set([
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/test",
   "codexhost/remote-peers/syncMesh",
   "codexhost/remote-peers/syncLinks",
   "codexhost/remote-peers/enableRelay",
+]);
+const SSH_INTERACTIVE_METHODS: ReadonlySet<WebConnectDevicesAllowedMethod> = new Set([
   "codexhost/remote-peers/ssh/test",
   "codexhost/remote-peers/ssh/add",
-  "codexhost/remote-peers/ssh/install",
 ]);
+
+export function timeoutMsForMethod(method: WebConnectDevicesAllowedMethod): number {
+  if (method === "codexhost/remote-peers/ssh/install") return SSH_INSTALL_TIMEOUT_MS;
+  if (SSH_INTERACTIVE_METHODS.has(method)) return SSH_INTERACTIVE_TIMEOUT_MS;
+  if (LONG_RUNNING_METHODS.has(method)) return LONG_RUNNING_TIMEOUT_MS;
+  return DEFAULT_TIMEOUT_MS;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -114,9 +124,7 @@ export async function forwardWebConnectDevicesRequest(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs =
-    options.timeoutMs ??
-    (LONG_RUNNING_METHODS.has(method) ? LONG_RUNNING_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs ?? timeoutMsForMethod(method);
   const url = new URL(`/api/${method}`, endpoint.origin);
 
   let response: Response;
@@ -187,7 +195,7 @@ export async function forwardWebConnectDevicesRequest(
   if (result.ok === true) {
     return webConnectDevicesRequestResultSchema.parse({
       status: "ok",
-      value: result.value,
+      value: result.value === undefined ? null : result.value,
     });
   }
 

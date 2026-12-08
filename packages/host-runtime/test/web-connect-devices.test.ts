@@ -10,6 +10,7 @@ import {
 import {
   forwardWebConnectDevicesRequest,
   handleWebConnectDevicesRequest,
+  timeoutMsForMethod,
 } from "../src/web-connect-devices.js";
 
 const tempDirs: string[] = [];
@@ -168,6 +169,14 @@ describe("web-connect-devices local forwarding", () => {
           );
           return;
         }
+        if (body.method === "codexhost/autostartSet") {
+          response.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              result: { ok: true },
+            }),
+          );
+          return;
+        }
         response.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({
             result: { ok: true, value: { peers: [] } },
@@ -222,7 +231,15 @@ describe("web-connect-devices local forwarding", () => {
         result: { status: "ok", value: { peers: [] } },
       });
 
-      expect(received).toHaveLength(3);
+      const emptyValueReply = await handleWebConnectDevicesRequest(
+        { method: "codexhost/autostartSet", args: { enabled: true } },
+        { CODEXHOST_DATA_DIR: dataDir },
+      );
+      expect(emptyValueReply).toEqual({
+        result: { status: "ok", value: null },
+      });
+
+      expect(received).toHaveLength(4);
       expect(received[0]).toMatchObject({
         path: "/api/codexhost/accessTokenGet",
         auth: `Bearer ${secretToken}`,
@@ -235,9 +252,18 @@ describe("web-connect-devices local forwarding", () => {
         path: "/api/codexhost/remote-peers/list",
         auth: `Bearer ${secretToken}`,
       });
+      expect(received[3]).toMatchObject({
+        path: "/api/codexhost/autostartSet",
+        auth: `Bearer ${secretToken}`,
+      });
       expect(WEB_CONNECT_DEVICES_METHOD).toBe("codexhost/web/connect-devices/request");
       expect(WEB_CONNECT_DEVICES_ALLOWED_METHODS).toContain("codexhost/accessTokenGet");
       expect(WEB_CONNECT_DEVICES_ALLOWED_METHODS).toContain("codexhost/remote-peers/list");
+      expect(timeoutMsForMethod("codexhost/accessTokenGet")).toBe(15_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/syncMesh")).toBe(120_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/ssh/test")).toBeGreaterThan(150_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/ssh/add")).toBeGreaterThan(150_000);
+      expect(timeoutMsForMethod("codexhost/remote-peers/ssh/install")).toBeGreaterThan(300_000);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));

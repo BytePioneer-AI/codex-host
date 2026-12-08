@@ -421,4 +421,23 @@ describe("MappingStore Group Rooms", () => {
     expect(Object.hasOwn(cachedMessages.messages[0]!, "sourceTurnId")).toBe(false);
     expect(() => jsonValueSchema.parse(cachedMessages)).not.toThrow();
   });
+
+  it("batch-reads requested seqs in ascending order within a single log load", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    const messages = [1, 2, 3, 4, 5, 6].map((seq) => sampleMessage(roomId, seq));
+    for (const msg of messages) {
+      await store.appendGroupMessage(msg);
+    }
+
+    await expect(
+      store.readGroupMessages(roomId, { seqs: [5, 2, 5, 99, 0, -1, 3] }),
+    ).resolves.toEqual({
+      messages: [messages[1], messages[2], messages[4]],
+      hasMore: false,
+    });
+    await expect(store.readGroupMessages(roomId, { seqs: [] })).resolves.toEqual({
+      messages: [],
+      hasMore: false,
+    });
+  });
 });

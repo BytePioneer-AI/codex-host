@@ -670,9 +670,12 @@ export function isDirectIsolatedGroupMessageWithoutReplyLookup(
     msg.senderType === "user" &&
     msg.mentionedMemberIds.length === 0 &&
     msg.mentionAll !== true &&
-    (room.unmentionedPolicy === "all" ||
-      (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
-      (room.unmentionedPolicy === "last_speaker" && room.lastSpeakerMemberId === member.memberId));
+    (msg.routedMemberIds !== undefined
+      ? msg.routedMemberIds.includes(member.memberId)
+      : room.unmentionedPolicy === "all" ||
+        (room.unmentionedPolicy === "none" && room.unmentionedMemberId === member.memberId) ||
+        (room.unmentionedPolicy === "last_speaker" &&
+          room.lastSpeakerMemberId === member.memberId));
   const unmentionedWorkerHandbackToLeader =
     isLeader &&
     msg.senderType === "agent" &&
@@ -681,6 +684,18 @@ export function isDirectIsolatedGroupMessageWithoutReplyLookup(
     msg.hopCount > 0;
 
   return mentionedSelf || unmentionedUserHit || unmentionedWorkerHandbackToLeader;
+}
+
+function resolveIsolatedReplyParent(
+  msg: GroupMessage,
+  resolvedTargets: ReadonlyMap<number, GroupMessage>,
+): GroupMessage | undefined {
+  if (msg.replyToSeq === undefined || msg.replyToSeq >= msg.seq) return undefined;
+  const parent = resolvedTargets.get(msg.replyToSeq);
+  if (parent === undefined || parent.seq >= msg.seq || parent.senderType === "system") {
+    return undefined;
+  }
+  return parent;
 }
 
 /**
@@ -708,12 +723,8 @@ export function classifyIsolatedGroupMessages(
 
   for (const msg of unread) {
     const directWithoutReply = isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg);
-    const replyTarget =
-      msg.replyToSeq !== undefined ? resolvedTargets.get(msg.replyToSeq) : undefined;
-    const repliesToSelf =
-      replyTarget !== undefined &&
-      replyTarget.senderType !== "system" &&
-      isSelfGroupMessage(replyTarget, member);
+    const replyTarget = resolveIsolatedReplyParent(msg, resolvedTargets);
+    const repliesToSelf = replyTarget !== undefined && isSelfGroupMessage(replyTarget, member);
 
     if (directWithoutReply || repliesToSelf) {
       directUnread.push(msg);
@@ -723,14 +734,8 @@ export function classifyIsolatedGroupMessages(
 
   const attachedParentBySeq = new Map<number, GroupMessage>();
   for (const msg of directUnread) {
-    if (msg.replyToSeq === undefined) continue;
-    const parent = resolvedTargets.get(msg.replyToSeq);
-    if (
-      parent === undefined ||
-      parent.senderType === "system" ||
-      directSeqs.has(parent.seq) ||
-      isSelfGroupMessage(parent, member)
-    ) {
+    const parent = resolveIsolatedReplyParent(msg, resolvedTargets);
+    if (parent === undefined || directSeqs.has(parent.seq) || isSelfGroupMessage(parent, member)) {
       continue;
     }
     attachedParentBySeq.set(parent.seq, parent);
@@ -782,7 +787,9 @@ function formatOtherActivityParticipants(room: GroupRoom, run: readonly GroupMes
   };
   for (const msg of run) {
     push(messageSenderLabel(msg));
-    for (const targetId of msg.mentionedMemberIds) {
+    const targetIds =
+      msg.mentionedMemberIds.length > 0 ? msg.mentionedMemberIds : (msg.routedMemberIds ?? []);
+    for (const targetId of targetIds) {
       const name = memberNames.get(targetId);
       if (name) push(name);
     }

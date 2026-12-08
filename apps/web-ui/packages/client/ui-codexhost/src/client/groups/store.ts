@@ -695,6 +695,9 @@ export class GroupStore {
 
   async updateRoom(params: GroupsUpdateParams): Promise<GroupRoom> {
     const { room } = await groupsApi.update(params);
+    if (this.deletedRoomIds.has(params.roomId)) return room;
+    this.listEpoch += 1;
+    this.roomEpoch.set(params.roomId, (this.roomEpoch.get(params.roomId) ?? 0) + 1);
     this.upsertRoom(room);
     return room;
   }

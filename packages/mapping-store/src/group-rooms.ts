@@ -17,6 +17,7 @@ export interface ReadGroupMessagesOptions {
   toSeq?: number;
   beforeSeq?: number;
   limit?: number;
+  seqs?: readonly number[];
 }
 
 export interface GroupRoomsCacheOptions {
@@ -334,9 +335,42 @@ export class GroupRooms {
 
   async readMessages(
     roomId: string,
-    { fromSeq = 1, toSeq = Infinity, beforeSeq = Infinity, limit }: ReadGroupMessagesOptions = {},
+    {
+      fromSeq = 1,
+      toSeq = Infinity,
+      beforeSeq = Infinity,
+      limit,
+      seqs,
+    }: ReadGroupMessagesOptions = {},
   ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
     const file = this.messageFile(roomId);
+    if (seqs !== undefined) {
+      const requestedSeqs = [...new Set(seqs)]
+        .filter(
+          (seq) =>
+            Number.isInteger(seq) && seq >= 1 && seq >= fromSeq && seq <= toSeq && seq < beforeSeq,
+        )
+        .sort((a, b) => a - b);
+      if (requestedSeqs.length === 0) return { messages: [], hasMore: false };
+      const { messages } = await this.loadMessageLog(roomId, file);
+      if (messages.length === 0) return { messages: [], hasMore: false };
+      const matched: GroupMessage[] = [];
+      for (const seq of requestedSeqs) {
+        const index = lowerBoundSeq(messages, seq);
+        const candidate = messages[index];
+        if (candidate !== undefined && candidate.seq === seq) {
+          matched.push(structuredClone(candidate));
+        }
+      }
+      if (limit !== undefined && matched.length > limit) {
+        const clampedLimit = Math.max(0, limit);
+        return {
+          messages: matched.slice(matched.length - clampedLimit),
+          hasMore: true,
+        };
+      }
+      return { messages: matched, hasMore: false };
+    }
     const { messages } = await this.loadMessageLog(roomId, file);
     if (messages.length === 0) return { messages: [], hasMore: false };
     const start = lowerBoundSeq(messages, fromSeq);

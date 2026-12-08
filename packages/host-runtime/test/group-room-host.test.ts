@@ -8125,3 +8125,280 @@ it("prioritizes direct-message replyToSeq lookups over >8 newer unread side-chat
     host.close();
   }
 });
+
+it("preserves send-time last_speaker routing, batch-fetches >8 direct parents, and retries/degrades on transient parent read errors", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const baseStore = fixture.mappingStore;
+  const readCalls: Array<Parameters<typeof baseStore.readGroupMessages>[1]> = [];
+  let failParentBatchCount = 0;
+  const store: GroupRoomStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: (roomId) => baseStore.getGroupRoom(roomId),
+    saveGroupRoom: (room) => baseStore.saveGroupRoom(room),
+    deleteGroupRoom: (roomId) => baseStore.deleteGroupRoom(roomId),
+    appendGroupMessage: (message) => baseStore.appendGroupMessage(message),
+    readGroupMessages: async (roomId, opts) => {
+      readCalls.push(opts);
+      if (opts?.seqs && failParentBatchCount > 0) {
+        failParentBatchCount -= 1;
+        throw new Error("transient parent read EIO");
+      }
+      return baseStore.readGroupMessages(roomId, opts);
+    },
+    readGroupMemory: (roomId) => baseStore.readGroupMemory(roomId),
+    writeGroupMemory: (roomId, content) => baseStore.writeGroupMemory(roomId, content),
+  };
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const diagnosed: unknown[] = [];
+  let seqTurn = 0;
+
+  const host = new GroupRoomHost({
+    store,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-iso-edge-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-iso-edge-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    transientRetryDelaysMs: [10],
+    changed: () => {},
+    diagnose: (error) => {
+      diagnosed.push(error);
+    },
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "isolated",
+      unmentionedPolicy: "last_speaker",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // 1. Seed 10 older messages (seq 1..10): Alpha gets woken by seq 10 so Alpha.lastDeliveredSeq === 10
+    // and room.lastSpeakerMemberId becomes Alpha after Alpha replies.
+    const parentSeqs: number[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      const posted = await host.post({
+        roomId: room.roomId,
+        content: `Parent topic #${i}`,
+        targetMemberIds: i === 10 ? [alpha!.memberId] : [lead!.memberId],
+      });
+      parentSeqs.push(posted.message.seq);
+    }
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(1),
+    );
+    const alphaTurn1 = delivered.find((d) => d.threadId === alpha!.threadId)!;
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn1.turnId, () => "Alpha initial reply");
+    await vi.waitFor(async () =>
+      expect((await store.getGroupRoom(room.roomId))?.lastSpeakerMemberId).toBe(alpha!.memberId),
+    );
+
+    // 2. Keep Alpha busy while user posts an unmentioned last_speaker message (resolved to Alpha at send time)
+    // plus an explicit targetMemberIds: [] message, AND then Beta speaks so lastSpeakerMemberId changes to Beta!
+    activeTurns.set(alpha!.threadId, "alpha-busy-turn");
+    await host.post({
+      roomId: room.roomId,
+      content: "Unmentioned follow-up intended for Alpha",
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: "Explicit empty target message",
+      targetMemberIds: [],
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Beta", beta!.memberId)} take over`,
+    });
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(1),
+    );
+    const betaTurn1 = delivered.find((d) => d.threadId === beta!.threadId)!;
+    expect(betaTurn1.context).not.toContain("Unmentioned follow-up intended for Alpha");
+    expect(betaTurn1.context).not.toContain("Explicit empty target message");
+    activeTurns.delete(beta!.threadId);
+    host.turnCompleted(beta!.threadId, betaTurn1.turnId, () => "Beta now last speaker");
+    await vi.waitFor(async () =>
+      expect((await store.getGroupRoom(room.roomId))?.lastSpeakerMemberId).toBe(beta!.memberId),
+    );
+
+    // Alpha releases busy turn and still receives its send-time last_speaker message (not lost to Beta).
+    activeTurns.delete(alpha!.threadId);
+    host.threadIdle(alpha!.threadId);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(2),
+    );
+    const alphaTurn2 = delivered.filter((d) => d.threadId === alpha!.threadId)[1]!;
+    expect(alphaTurn2.context).toContain("Unmentioned follow-up intended for Alpha");
+    expect(alphaTurn2.context).not.toContain("Explicit empty target message");
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn2.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 3. Accumulate 9 direct replies to Alpha referencing 9 distinct pre-cursor parents, and inject
+    // a single transient parent-batch error -> retries once and batch-fetches all 9 parents in one call.
+    activeTurns.set(alpha!.threadId, "alpha-busy-2");
+    for (let i = 0; i < 9; i += 1) {
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} review #${i + 1}`,
+        replyToSeq: parentSeqs[i],
+      });
+    }
+    readCalls.length = 0;
+    failParentBatchCount = 1;
+    activeTurns.delete(alpha!.threadId);
+    host.threadIdle(alpha!.threadId);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(3),
+    );
+    const alphaTurn3 = delivered.filter((d) => d.threadId === alpha!.threadId)[2]!;
+    for (let i = 1; i <= 9; i += 1) {
+      expect(alphaTurn3.context).toContain(`Parent topic #${i}</msg>`);
+    }
+    const batchCalls = readCalls.filter((opts) => opts?.seqs !== undefined);
+    expect(batchCalls).toHaveLength(2);
+    expect(batchCalls[1]!.seqs).toHaveLength(9);
+    expect(diagnosed).toHaveLength(1);
+    activeTurns.delete(alpha!.threadId);
+    host.turnCompleted(alpha!.threadId, alphaTurn3.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // 4. Exhaust all transient retries on parent batch read -> still degrades and delivers direct message.
+    activeTurns.set(alpha!.threadId, "alpha-busy-3");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} direct even without parent`,
+      replyToSeq: parentSeqs[0],
+    });
+    failParentBatchCount = 5;
+    activeTurns.delete(alpha!.threadId);
+    host.threadIdle(alpha!.threadId);
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === alpha!.threadId)).toHaveLength(4),
+    );
+    const alphaTurn4 = delivered.filter((d) => d.threadId === alpha!.threadId)[3]!;
+    expect(alphaTurn4.context).toContain("direct even without parent");
+  } finally {
+    host.close();
+  }
+});
+
+it("aborts and re-packs a pending wake when contextScope switches from shared to isolated before claimWake", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const knownThreads = new Map<
+    string,
+    {
+      threadId: ReturnType<typeof hostThreadIdSchema.parse>;
+      harnessId: ReturnType<typeof harnessIdSchema.parse>;
+    }
+  >();
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  let seqTurn = 0;
+  let resumeStarted!: () => void;
+  const resumeStartedPromise = new Promise<void>((resolve) => {
+    resumeStarted = resolve;
+  });
+  let releaseResume!: () => void;
+  const releaseResumePromise = new Promise<void>((resolve) => {
+    releaseResume = resolve;
+  });
+  let pauseFirstBetaStart = true;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async (threadId) => knownThreads.get(threadId) ?? null,
+    createThread: async ({ harnessId }) => {
+      const threadId = hostThreadIdSchema.parse(`thread-scope-race-${++seqTurn}-${harnessId}`);
+      knownThreads.set(threadId, { threadId, harnessId });
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (pauseFirstBetaStart && context.includes("check beta")) {
+        pauseFirstBetaStart = false;
+        resumeStarted();
+        await releaseResumePromise;
+      }
+      if (!claimWake()) return null;
+      const turnId = `turn-scope-race-${++seqTurn}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      contextScope: "shared",
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "b", displayName: "Beta" },
+      ],
+    });
+    const [_lead, alpha, beta] = room.members;
+
+    // Post a side-chat message to Alpha and a direct message to Beta while room is shared.
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} secret alpha work`,
+    });
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Beta", beta!.memberId)} check beta`,
+    });
+
+    // Wait until Beta's first startTurn is paused before claimWake() (with shared context packed).
+    await resumeStartedPromise;
+    await host.update({ roomId: room.roomId, contextScope: "isolated" });
+    releaseResume();
+
+    // Beta must NOT receive Alpha's side-chat from the stale shared payload; it must re-pack in isolated mode.
+    await vi.waitFor(() =>
+      expect(delivered.filter((d) => d.threadId === beta!.threadId)).toHaveLength(1),
+    );
+    const betaTurn = delivered.find((d) => d.threadId === beta!.threadId)!;
+    expect(betaTurn.context).toContain("check beta");
+    expect(betaTurn.context).toContain("Leader mode (isolated context)");
+    expect(betaTurn.context).not.toContain("secret alpha work");
+  } finally {
+    host.close();
+  }
+});

@@ -253,6 +253,7 @@ export const groupMessageSchema = z.object({
   content: z.string(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
+  routedMemberIds: z.array(groupMemberIdSchema).optional(),
   mentionAll: z.boolean().optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),

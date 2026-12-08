@@ -1108,3 +1108,61 @@ it("gives the leader direct messages + worker handbacks and folds side-conversat
     GROUP_CONTEXT_MAX_BYTES,
   );
 });
+
+it("uses send-time routedMemberIds for unmentioned/explicit-empty messages and ignores future replyToSeq targets", () => {
+  const lead = groupMember("lead", { displayName: "Architect" });
+  const alpha = groupMember("alpha", { displayName: "Alpha" });
+  const beta = groupMember("beta", { displayName: "Beta" });
+  const room = groupRoom([lead, alpha, beta], {
+    leaderMemberId: lead.memberId,
+    unmentionedPolicy: "last_speaker",
+    lastSpeakerMemberId: beta.memberId,
+    contextScope: "isolated",
+  });
+
+  const messages = [
+    // Sent when Alpha was last_speaker, even though room.lastSpeakerMemberId is now Beta.
+    groupMessage(room.roomId, 1, "Continue Alpha's task", {
+      routedMemberIds: [alpha.memberId],
+    }),
+    // Sent with explicit targetMemberIds: [] -> must NOT fall back to lastSpeakerMemberId (Beta).
+    groupMessage(room.roomId, 2, "Explicit empty targets", {
+      routedMemberIds: [],
+    }),
+    // Points to a later seq (seq 4) -> must NOT match as a reply parent or repliesToSelf.
+    groupMessage(room.roomId, 3, "Future reply pointer", {
+      routedMemberIds: [],
+      replyToSeq: 4,
+    }),
+    // Later message authored by Alpha (seq 4) referenced by seq 3.
+    groupMessage(room.roomId, 4, "Alpha later post", {
+      senderType: "agent",
+      senderMemberId: alpha.memberId,
+      senderHandle: "alpha",
+      senderName: "Alpha",
+      senderThreadId: alpha.threadId,
+      hopCount: 1,
+    }),
+  ];
+
+  const alphaClassified = classifyIsolatedGroupMessages(room, alpha, messages);
+  expect(alphaClassified.directUnread.map((m) => m.seq)).toEqual([1]);
+  expect(alphaClassified.attachedParents).toEqual([]);
+
+  const betaClassified = classifyIsolatedGroupMessages(room, beta, messages);
+  expect(betaClassified.directUnread).toEqual([]);
+  expect(betaClassified.attachedParents).toEqual([]);
+
+  // Direct message with future replyToSeq must not attach the later message as its parent either.
+  const leadFutureReply = classifyIsolatedGroupMessages(room, lead, [
+    groupMessage(room.roomId, 5, "@Architect check this", {
+      mentionedMemberIds: [lead.memberId],
+      replyToSeq: 6,
+    }),
+    groupMessage(room.roomId, 6, "Side note written after seq 5", {
+      mentionedMemberIds: [beta.memberId],
+    }),
+  ]);
+  expect(leadFutureReply.directUnread.map((m) => m.seq)).toEqual([5]);
+  expect(leadFutureReply.attachedParents).toEqual([]);
+});

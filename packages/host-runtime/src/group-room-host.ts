@@ -332,6 +332,7 @@ export class GroupRoomHost {
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
+  readonly #contextScopeGenerations = new Map<string, number>();
   readonly #roomCurrentEpochs = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
@@ -371,6 +372,7 @@ export class GroupRoomHost {
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
     this.#stopGenerations.clear();
+    this.#contextScopeGenerations.clear();
     this.#roomCurrentEpochs.clear();
     this.#relayBudgets.clear();
     this.#memberBindingGenerations.clear();
@@ -1102,6 +1104,7 @@ export class GroupRoomHost {
       const room = await this.#room(roomId);
       const previousLeaderId = room.leaderMemberId;
       const previousContextScope = room.contextScope ?? "shared";
+      const previousEffectiveScope = resolveGroupContextScope(room);
       let leaderRosterBumped = false;
       const explicitUnmentionedChange =
         patch.unmentionedMemberId !== undefined || patch.unmentionedPolicy !== undefined;
@@ -1214,6 +1217,13 @@ export class GroupRoomHost {
         }
         throw error;
       }
+      const nextEffectiveScope = resolveGroupContextScope(saved);
+      if (
+        nextEffectiveScope !== previousEffectiveScope ||
+        (nextEffectiveScope === "isolated" && saved.leaderMemberId !== previousLeaderId)
+      ) {
+        this.#bumpContextScopeGeneration(roomId);
+      }
       const maxAgentHops = resolveGroupMaxAgentHops(saved);
       if (interruptsRelays) {
         this.#interruptRelays(roomId);
@@ -1235,6 +1245,14 @@ export class GroupRoomHost {
 
   #stopGeneration(roomId: string): number {
     return this.#stopGenerations.get(roomId) ?? 0;
+  }
+
+  #contextScopeGeneration(roomId: string): number {
+    return this.#contextScopeGenerations.get(roomId) ?? 0;
+  }
+
+  #bumpContextScopeGeneration(roomId: string): void {
+    this.#contextScopeGenerations.set(roomId, this.#contextScopeGeneration(roomId) + 1);
   }
 
   stop({ roomId }: GroupsStopParams): Promise<GroupsStopResult> {
@@ -1274,6 +1292,7 @@ export class GroupRoomHost {
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
       this.#stopGenerations.delete(roomId);
+      this.#contextScopeGenerations.delete(roomId);
       this.#roomCurrentEpochs.delete(roomId);
       this.#invalidateStickyForRoom(roomId);
       this.#purgeRoomRelayBudgets(roomId);
@@ -1320,6 +1339,7 @@ export class GroupRoomHost {
       const rosterChanged = Object.entries(normalizedPatch).some(
         ([key, value]) => key !== "showInSidebar" && value !== member[key as keyof GroupMember],
       );
+      const previousEffectiveScope = resolveGroupContextScope(room);
       Object.assign(member, normalizedPatch);
       if (member.status === "removed" && room.unmentionedMemberId === memberId) {
         delete room.unmentionedMemberId;
@@ -1344,6 +1364,9 @@ export class GroupRoomHost {
       }
       validateGroupRoster(room);
       const saved = await this.#save(room);
+      if (resolveGroupContextScope(saved) !== previousEffectiveScope) {
+        this.#bumpContextScopeGeneration(roomId);
+      }
       if (!wasRemoved && member.status === "removed") {
         this.#bumpMemberBindingGeneration(roomId, memberId);
         this.#compactedRoomThreads.delete(roomThreadKey(roomId, member.threadId));
@@ -1973,6 +1996,9 @@ export class GroupRoomHost {
       content,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
+      ...(!sender && !mentionAll && mentioned.length === 0
+        ? { routedMemberIds: targets.map((m) => m.memberId) }
+        : {}),
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
@@ -2304,7 +2330,6 @@ export class GroupRoomHost {
           for (const msg of messages) {
             replyTargetsBySeq.set(msg.seq, msg);
           }
-          const maxMissingReplyFetch = 8;
           const missingReplySeqs: number[] = [];
           const seenMissing = new Set<number>();
           const unreadCandidates: GroupMessage[] = [];
@@ -2322,8 +2347,8 @@ export class GroupRoomHost {
           }
           const pushMissingReplySeq = (msg: GroupMessage) => {
             if (
-              missingReplySeqs.length < maxMissingReplyFetch &&
               msg.replyToSeq !== undefined &&
+              msg.replyToSeq < msg.seq &&
               !replyTargetsBySeq!.has(msg.replyToSeq) &&
               !seenMissing.has(msg.replyToSeq)
             ) {
@@ -2331,27 +2356,39 @@ export class GroupRoomHost {
               missingReplySeqs.push(msg.replyToSeq);
             }
           };
-          // Pass 1: prioritize direct messages so side-chat replyToSeq pointers cannot starve them.
+          // Collect direct-message parents first, then any remaining reply parents, and fetch all
+          // missing parents in one batch so the context byte budget determines what fits.
           for (const msg of unreadCandidates) {
-            if (missingReplySeqs.length >= maxMissingReplyFetch) break;
             if (isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg)) {
               pushMissingReplySeq(msg);
             }
           }
-          // Pass 2: use remaining cap for unmentioned messages that may reply to member's earlier posts.
           for (const msg of unreadCandidates) {
-            if (missingReplySeqs.length >= maxMissingReplyFetch) break;
             if (!isDirectIsolatedGroupMessageWithoutReplyLookup(room, member, msg)) {
               pushMissingReplySeq(msg);
             }
           }
-          for (const seq of missingReplySeqs) {
-            const { messages: parentMessages } = await this.options.store.readGroupMessages(
-              wake.roomId,
-              { fromSeq: seq, toSeq: seq },
-            );
-            for (const parent of parentMessages) {
-              replyTargetsBySeq.set(parent.seq, parent);
+          if (missingReplySeqs.length > 0) {
+            try {
+              const { messages: parentMessages } = await this.options.store.readGroupMessages(
+                wake.roomId,
+                { seqs: missingReplySeqs },
+              );
+              for (const parent of parentMessages) {
+                replyTargetsBySeq.set(parent.seq, parent);
+              }
+            } catch (error) {
+              this.options.diagnose(error);
+              const transientDelays =
+                this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+              const transientAttempt = this.#transientRetryAttempt(threadId, key);
+              const retryDelayMs =
+                !this.#closed && isRetryableStartTurnError(error, false)
+                  ? transientDelays[transientAttempt]
+                  : undefined;
+              if (retryDelayMs !== undefined) {
+                return { kind: "retry" as const, retryDelayMs, transientAttempt };
+              }
             }
           }
           directUnreadForSuperseded = classifyIsolatedGroupMessages(
@@ -2403,6 +2440,7 @@ export class GroupRoomHost {
             memoryContent = undefined;
           }
         }
+        const contextScopeGeneration = this.#contextScopeGeneration(wake.roomId);
         const bindingGeneration = this.#memberBindingGeneration(wake.roomId, wake.memberId);
         const compactionKey = roomThreadKey(wake.roomId, threadId);
         const compactedToken = this.#compactedRoomThreads.get(compactionKey) ?? 0;
@@ -2431,10 +2469,12 @@ export class GroupRoomHost {
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
         return {
+          kind: "ready" as const,
           room: activeRoom,
           member: activeMember,
           context: packed.context,
           imagePaths: packed.imagePaths,
+          contextScopeGeneration,
           bindingGeneration,
           compactedToken,
           memoryDelivered,
@@ -2444,10 +2484,23 @@ export class GroupRoomHost {
         if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
         continue;
       }
+      if (prepared.kind === "retry") {
+        if (
+          !this.#closed &&
+          this.#pending.get(threadId)?.size &&
+          !this.#handoffPausedThreads.has(threadId)
+        ) {
+          this.#recordTransientRetryAttempt(threadId, key, prepared.transientAttempt + 1);
+          this.#scheduleRetry(threadId, prepared.retryDelayMs);
+        }
+        return;
+      }
       if (wakes.get(key) !== wake || this.#closed) continue;
+      if (this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration) continue;
       if (this.#handoffPausedThreads.has(threadId)) return;
       // Claim only at the native send boundary. New posts can cancel or coalesce until then.
       let claimed = false;
+      let staleContextScope = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
       const flight: Flight = {
         wake: { ...wake },
@@ -2468,6 +2521,10 @@ export class GroupRoomHost {
           (wake.hop > 0 && this.#pausingRelayRooms.has(wake.roomId)) ||
           wakes.get(key) !== wake
         ) {
+          return false;
+        }
+        if (this.#contextScopeGeneration(wake.roomId) !== prepared.contextScopeGeneration) {
+          staleContextScope = true;
           return false;
         }
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
@@ -2568,6 +2625,7 @@ export class GroupRoomHost {
           return;
         }
         if (error instanceof GroupWakeSuperseded) {
+          if (staleContextScope) continue;
           if (!flight.turnId && wakes.get(key) === wake) {
             wakes.delete(key);
             this.#clearTransientRetryForWake(threadId, key);

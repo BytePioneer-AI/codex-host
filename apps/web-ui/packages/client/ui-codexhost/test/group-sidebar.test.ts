@@ -1589,6 +1589,56 @@ describe("GroupStore leader selection queue", () => {
     expect(store.store.getSnapshot().rooms[0]?.leaderMemberId).toBe("m-b");
   });
 
+  it("prevents a slower concurrent refreshRooms snapshot from overwriting a newly saved contextScope via updateRoom", async () => {
+    const room1: GroupRoom = {
+      ...makeRoom("room-1", "Room 1", [
+        { memberId: "m-a", threadId: "t-a" },
+        { memberId: "m-b", threadId: "t-b" },
+      ]),
+      leaderMemberId: "m-a",
+      contextScope: "shared",
+    };
+    const updatedRoom1: GroupRoom = {
+      ...room1,
+      contextScope: "isolated",
+      rosterVersion: room1.rosterVersion + 1,
+    };
+    const store = makeGroupStore([room1]);
+
+    let listCallCount = 0;
+    let resolveSlowList: ((value: { rooms: GroupRoom[] }) => void) | undefined;
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/list") {
+        listCallCount += 1;
+        if (listCallCount === 1) {
+          return new Promise((resolve) => {
+            resolveSlowList = resolve as (value: { rooms: GroupRoom[] }) => void;
+          });
+        }
+        return { rooms: [updatedRoom1] } as never;
+      }
+      if (method === "codexhost/groups/update") {
+        return { room: updatedRoom1 } as never;
+      }
+      return {} as never;
+    });
+
+    const slowListPromise = store.refreshRooms();
+    expect(listCallCount).toBe(1);
+
+    await store.updateRoom({ roomId: "room-1", contextScope: "isolated" });
+    expect(store.store.getSnapshot().rooms[0]?.contextScope).toBe("isolated");
+
+    resolveSlowList?.({ rooms: [room1] });
+    await slowListPromise;
+    expect(store.store.getSnapshot().rooms[0]?.contextScope).toBe("isolated");
+    expect(store.store.getSnapshot().rooms[0]?.rosterVersion).toBe(updatedRoom1.rosterVersion);
+
+    await flush();
+    expect(listCallCount).toBe(2);
+    expect(store.store.getSnapshot().rooms[0]?.contextScope).toBe("isolated");
+  });
+
   it("coalesces burst handleGroupsChanged pushes, preserves room references on unchanged refreshes, trims tail on panel hide, and deduplicates reuseInflight loads", async () => {
     vi.useFakeTimers();
     try {

@@ -49,6 +49,11 @@ describe("shortcut modal visibility", () => {
     (fixture) => {
       const menu = document.createElement("div");
       menu.setAttribute("role", "menu");
+      // Layout-less jsdom has no client rects, so without a stub the final
+      // `checkVisibility`/rect fallback would mark every element hidden and mask a
+      // missing hidden/inert/popover exclusion. Stub it to `true` so each fixture is
+      // excluded by its exclusion branch alone, and the test fails if that branch is removed.
+      Object.defineProperty(menu, "checkVisibility", { value: () => true });
       if (fixture === "hidden menu") menu.hidden = true;
       if (fixture === "closed popover") menu.setAttribute("popover", "manual");
       if (fixture === "inert subtree") {

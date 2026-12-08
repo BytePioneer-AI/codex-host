@@ -49,12 +49,12 @@
 
 <table>
 <tr>
-<td width="160" align="center"><a href="https://vibeapi.cc/sign-up?aff=AOYp"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
-<td>感谢 <b>VibeAPI</b> 赞助本项目！面向开发者与团队提供 Codex、Claude 等主流 AI 模型统一接入，坚持自建可溯源号池，SLA 稳定性 99.9%、缓存命中率 95%+，支持 7×24 人工技术支持与企业对公开票。<a href="https://vibeapi.cc/sign-up?aff=AOYp">前往了解 VibeAPI →</a></td>
+<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/vibeapi?src=zh"><img src="../imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
+<td>感谢 <b>VibeAPI</b> 赞助本项目！面向开发者与团队提供 Codex、Claude 等主流 AI 模型统一接入，坚持自建可溯源号池，SLA 稳定性 99.9%、缓存命中率 95%+，支持 7×24 人工技术支持与企业对公开票。<a href="https://ext-stats.chost.dev/go/vibeapi?src=zh">前往了解 VibeAPI →</a></td>
 </tr>
 <tr>
-<td width="160" align="center"><a href="https://mtnapi.com/r/chosde"><img src="../imgs/sponsors/mtnapi.png" alt="千山算力 API" width="145" /></a></td>
-<td>感谢 <b>千山算力</b> 赞助本项目！千山算力是一家稳定、低价的 AI 服务中转商，GPT 模型最低倍率 0.06x，支持 gpt 2.6 最新生图模型，价格最低 0.05/张，每周四限时活动，不定期开展福利，每日签到领鸡蛋，支持开票，欢迎广大用户接入。新用户注册提交工单，或者加入 QQ 群，可申请 1.00 测试额度。<a href="https://mtnapi.com/r/chosde">注册使用 →</a></td>
+<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/mtnapi?src=zh"><img src="../imgs/sponsors/mtnapi.png" alt="千山算力 API" width="145" /></a></td>
+<td>感谢 <b>千山算力</b> 赞助本项目！千山算力是一家稳定、低价的 AI 服务中转商，GPT 模型最低倍率 0.06x，支持 gpt 2.6 最新生图模型，价格最低 0.05/张，每周四限时活动，不定期开展福利，每日签到领鸡蛋，支持开票，欢迎广大用户接入。新用户注册提交工单，或者加入 QQ 群，可申请 1.00 测试额度。<a href="https://ext-stats.chost.dev/go/mtnapi?src=zh">注册使用 →</a></td>
 </tr>
 </table>
 

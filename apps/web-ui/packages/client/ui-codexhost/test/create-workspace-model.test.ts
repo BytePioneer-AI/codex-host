@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, expect, it } from "vitest";
 import type { DirectoryListing } from "@deepseek-ai/dsh-api-remotes/client";
 import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { RemotePeerListDirsResult } from "@codexhost/shared-contracts";
@@ -58,68 +57,61 @@ describe("resolveInitialHostTarget", () => {
   const peers = [offlineHome, usVps, disabledPeer];
 
   it("defaults to local when no host or preferRemote is given", () => {
-    assert.equal(resolveInitialHostTarget({}, peers), LOCAL_HOST_TARGET);
-    assert.equal(resolveInitialHostTarget({ hostId: "local" }, peers), LOCAL_HOST_TARGET);
+    expect(resolveInitialHostTarget({}, peers)).toBe(LOCAL_HOST_TARGET);
+    expect(resolveInitialHostTarget({ hostId: "local" }, peers)).toBe(LOCAL_HOST_TARGET);
   });
 
   it("preserves an explicit connected or offline remote peer so offline hosts show status instead of a false empty error", () => {
-    assert.equal(
-      resolveInitialHostTarget({ hostId: "remote-peer:us-vps" }, peers),
+    expect(resolveInitialHostTarget({ hostId: "remote-peer:us-vps" }, peers)).toBe(
       "remote-peer:us-vps",
     );
-    assert.equal(
-      resolveInitialHostTarget({ hostId: "remote-peer:home" }, peers),
+    expect(resolveInitialHostTarget({ hostId: "remote-peer:home" }, peers)).toBe(
       "remote-peer:home",
     );
-    assert.equal(
-      resolveInitialHostTarget({ hostId: "remote-peer:disabled-box" }, peers),
+    expect(resolveInitialHostTarget({ hostId: "remote-peer:disabled-box" }, peers)).toBe(
       "remote-peer:disabled-box",
     );
   });
 
   it("falls back to local for unknown peers and non-peer remote hosts (e.g. remote-control / SSH-managed)", () => {
-    assert.equal(
-      resolveInitialHostTarget({ hostId: "remote-peer:missing" }, peers),
+    expect(resolveInitialHostTarget({ hostId: "remote-peer:missing" }, peers)).toBe(
       LOCAL_HOST_TARGET,
     );
-    assert.equal(
-      resolveInitialHostTarget({ hostId: "remote-control:lab-1" }, peers),
+    expect(resolveInitialHostTarget({ hostId: "remote-control:lab-1" }, peers)).toBe(
       LOCAL_HOST_TARGET,
     );
   });
 
   it("picks the first connected enabled peer when preferRemote is set without an explicit host", () => {
-    assert.equal(resolveInitialHostTarget({ preferRemote: true }, peers), "remote-peer:us-vps");
-    assert.equal(
-      resolveInitialHostTarget({ preferRemote: true }, [offlineHome]),
+    expect(resolveInitialHostTarget({ preferRemote: true }, peers)).toBe("remote-peer:us-vps");
+    expect(resolveInitialHostTarget({ preferRemote: true }, [offlineHome])).toBe(
       "remote-peer:home",
     );
-    assert.equal(
-      resolveInitialHostTarget({ preferRemote: true }, [disabledPeer]),
+    expect(resolveInitialHostTarget({ preferRemote: true }, [disabledPeer])).toBe(
       LOCAL_HOST_TARGET,
     );
-    assert.equal(resolveInitialHostTarget({ preferRemote: true }, []), LOCAL_HOST_TARGET);
+    expect(resolveInitialHostTarget({ preferRemote: true }, [])).toBe(LOCAL_HOST_TARGET);
   });
 });
 
 describe("folderBasename", () => {
   it("extracts folder names across POSIX, Windows, trailing slashes, and roots", () => {
-    assert.equal(folderBasename("/Users/alice/work/codexhost"), "codexhost");
-    assert.equal(folderBasename("/Users/alice/work/codexhost///"), "codexhost");
-    assert.equal(folderBasename("/"), "/");
-    assert.equal(folderBasename("C:\\Users\\alice\\demo\\"), "demo");
-    assert.equal(folderBasename("C:\\"), "C:\\");
-    assert.equal(folderBasename("   "), "");
+    expect(folderBasename("/Users/alice/work/codexhost")).toBe("codexhost");
+    expect(folderBasename("/Users/alice/work/codexhost///")).toBe("codexhost");
+    expect(folderBasename("/")).toBe("/");
+    expect(folderBasename("C:\\Users\\alice\\demo\\")).toBe("demo");
+    expect(folderBasename("C:\\")).toBe("C:\\");
+    expect(folderBasename("   ")).toBe("");
   });
 });
 
 describe("splitDirectoryPathSegments", () => {
   it("splits POSIX root and nested paths without collapsing home directories", () => {
-    assert.deepEqual(splitDirectoryPathSegments("/"), {
+    expect(splitDirectoryPathSegments("/")).toEqual({
       separator: "/",
       segments: [{ name: "/", path: "/" }],
     });
-    assert.deepEqual(splitDirectoryPathSegments("/root/srv/"), {
+    expect(splitDirectoryPathSegments("/root/srv/")).toEqual({
       separator: "/",
       segments: [
         { name: "/", path: "/" },
@@ -127,7 +119,7 @@ describe("splitDirectoryPathSegments", () => {
         { name: "srv", path: "/root/srv" },
       ],
     });
-    assert.deepEqual(splitDirectoryPathSegments("/Users/demo/projects/app"), {
+    expect(splitDirectoryPathSegments("/Users/demo/projects/app")).toEqual({
       separator: "/",
       segments: [
         { name: "/", path: "/" },
@@ -140,11 +132,11 @@ describe("splitDirectoryPathSegments", () => {
   });
 
   it("splits Windows drive roots, nested drive paths, and UNC paths cleanly", () => {
-    assert.deepEqual(splitDirectoryPathSegments("C:\\"), {
+    expect(splitDirectoryPathSegments("C:\\")).toEqual({
       separator: "\\",
       segments: [{ name: "C:", path: "C:\\" }],
     });
-    assert.deepEqual(splitDirectoryPathSegments("C:\\Users\\demo\\projects\\"), {
+    expect(splitDirectoryPathSegments("C:\\Users\\demo\\projects\\")).toEqual({
       separator: "\\",
       segments: [
         { name: "C:", path: "C:\\" },
@@ -153,7 +145,7 @@ describe("splitDirectoryPathSegments", () => {
         { name: "projects", path: "C:\\Users\\demo\\projects" },
       ],
     });
-    assert.deepEqual(splitDirectoryPathSegments("\\\\fileserver\\share\\team\\repo"), {
+    expect(splitDirectoryPathSegments("\\\\fileserver\\share\\team\\repo")).toEqual({
       separator: "\\",
       segments: [
         { name: "\\\\fileserver\\share", path: "\\\\fileserver\\share" },
@@ -164,7 +156,7 @@ describe("splitDirectoryPathSegments", () => {
   });
 
   it("handles blank paths safely", () => {
-    assert.deepEqual(splitDirectoryPathSegments("   "), {
+    expect(splitDirectoryPathSegments("   ")).toEqual({
       separator: "/",
       segments: [],
     });
@@ -189,7 +181,7 @@ describe("directory listing normalization", () => {
       truncated: false,
     };
 
-    assert.deepEqual(normalizeLocalDirectoryListing(local), {
+    expect(normalizeLocalDirectoryListing(local)).toEqual({
       path: "/Users/alice/work",
       parentPath: "/Users/alice",
       homeDir: "/Users/alice",
@@ -209,7 +201,7 @@ describe("directory listing normalization", () => {
       entries: [{ name: "api", path: "/srv/apps/api" }],
     };
 
-    assert.deepEqual(normalizeRemoteDirectoryListing(remote), {
+    expect(normalizeRemoteDirectoryListing(remote)).toEqual({
       path: "/srv/apps",
       parentPath: "/srv",
       homeDir: "/root",
@@ -230,10 +222,10 @@ describe("local custom title creation and conflict detection", () => {
       }),
     ];
 
-    assert.equal(hasLocalWorkspaceNameConflict(workspaces, "Core", "/work/other"), true);
-    assert.equal(hasLocalWorkspaceNameConflict(workspaces, "Core", "/work/core"), false);
-    assert.equal(hasLocalWorkspaceNameConflict(workspaces, "RemoteApp", "/work/other"), false);
-    assert.equal(hasLocalWorkspaceNameConflict(workspaces, "   ", "/work/other"), false);
+    expect(hasLocalWorkspaceNameConflict(workspaces, "Core", "/work/other")).toBe(true);
+    expect(hasLocalWorkspaceNameConflict(workspaces, "Core", "/work/core")).toBe(false);
+    expect(hasLocalWorkspaceNameConflict(workspaces, "RemoteApp", "/work/other")).toBe(false);
+    expect(hasLocalWorkspaceNameConflict(workspaces, "   ", "/work/other")).toBe(false);
   });
 
   it("calls workspace/create with only { path } and skips rename when custom title is blank or unchanged", async () => {
@@ -242,7 +234,7 @@ describe("local custom title creation and conflict detection", () => {
     const outcome = await createLocalWorkspaceWithTitle(
       {
         create: async (input) => {
-          assert.deepEqual(Object.keys(input), ["path"]);
+          expect(Object.keys(input)).toEqual(["path"]);
           calls.push(`create:${input.path}`);
           return created;
         },
@@ -255,9 +247,9 @@ describe("local custom title creation and conflict detection", () => {
       "   ",
     );
 
-    assert.deepEqual(calls, ["create:/work/demo"]);
-    assert.equal(outcome.workspace.title, "demo");
-    assert.equal(outcome.renameError, undefined);
+    expect(calls).toEqual(["create:/work/demo"]);
+    expect(outcome.workspace.title).toBe("demo");
+    expect(outcome.renameError).toBeUndefined();
   });
 
   it("applies custom local title via workspace/rename after workspace/create succeeds", async () => {
@@ -278,9 +270,9 @@ describe("local custom title creation and conflict detection", () => {
       " My Demo ",
     );
 
-    assert.deepEqual(calls, ["create:/work/demo", "rename:ws-new:My Demo"]);
-    assert.equal(outcome.workspace.title, "My Demo");
-    assert.equal(outcome.renameError, undefined);
+    expect(calls).toEqual(["create:/work/demo", "rename:ws-new:My Demo"]);
+    expect(outcome.workspace.title).toBe("My Demo");
+    expect(outcome.renameError).toBeUndefined();
   });
 
   it("surfaces rename errors without losing the created workspace", async () => {
@@ -296,9 +288,9 @@ describe("local custom title creation and conflict detection", () => {
       "Duplicate",
     );
 
-    assert.equal(outcome.workspace.workspaceId, "ws-new");
-    assert.equal(outcome.renameError, "Name already exists");
-    assert.equal(extractErrorMessage({ rpcError: { message: "Oops" } }), "Oops");
+    expect(outcome.workspace.workspaceId).toBe("ws-new");
+    expect(outcome.renameError).toBe("Name already exists");
+    expect(extractErrorMessage({ rpcError: { message: "Oops" } })).toBe("Oops");
   });
 
   it("moves a created local workspace into the requested custom section", async () => {
@@ -323,14 +315,14 @@ describe("local custom title creation and conflict detection", () => {
       "sec-research",
     );
 
-    assert.deepEqual(calls, [
+    expect(calls).toEqual([
       "create:/work/demo",
       "rename:ws-sec:Custom Demo",
       "move:ws-sec:sec-research",
     ]);
-    assert.equal(outcome.workspace.title, "Custom Demo");
-    assert.equal(outcome.renameError, undefined);
-    assert.equal(outcome.sectionMoveError, undefined);
+    expect(outcome.workspace.title).toBe("Custom Demo");
+    expect(outcome.renameError).toBeUndefined();
+    expect(outcome.sectionMoveError).toBeUndefined();
   });
 
   it("surfaces section move errors without losing the created workspace", async () => {
@@ -348,8 +340,8 @@ describe("local custom title creation and conflict detection", () => {
       "sec-removed",
     );
 
-    assert.equal(outcome.workspace.workspaceId, "ws-sec");
-    assert.equal(outcome.renameError, undefined);
-    assert.equal(outcome.sectionMoveError, "Section removed");
+    expect(outcome.workspace.workspaceId).toBe("ws-sec");
+    expect(outcome.renameError).toBeUndefined();
+    expect(outcome.sectionMoveError).toBe("Section removed");
   });
 });

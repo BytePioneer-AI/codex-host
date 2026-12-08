@@ -312,6 +312,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     (room.remote === undefined || room.remote.filePreview === true);
 
   const members = visibleRoomMembers(room);
+  const pendingWakeMemberIds = useMemo(
+    () => new Set((room.pendingWakes ?? []).map((wake) => wake.memberId)),
+    [room.pendingWakes],
+  );
   const delegatedThreads = useMemo(
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
@@ -835,6 +839,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               muted: css.statusMuted,
             }[runtime.status];
             const statusLabel = t(`member.status.${runtime.status}`);
+            const hasPendingWake = pendingWakeMemberIds.has(member.memberId);
+            const pendingWakeTooltipSuffix = hasPendingWake
+              ? ` · ${t("member.pendingWakeTooltip")}`
+              : "";
             const pendingRemote = isUnindexedRemoteThread(member);
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
@@ -883,7 +891,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 <Tooltip
                   label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
                     name: member.displayName,
-                  })} · ${statusLabel}${subsessionTooltipSuffix}`}
+                  })} · ${statusLabel}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
                   side="bottom"
                 >
                   <button
@@ -920,6 +928,14 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                         {t("member.leaderBadge")}
                       </span>
                     )}
+                    {hasPendingWake && (
+                      <span
+                        className={css.memberPendingBadge}
+                        data-group-member-pending={member.memberId}
+                      >
+                        {t("member.pendingWakeBadge")}
+                      </span>
+                    )}
                     <span className={clsx(css.statusDot, statusClass)} aria-label={statusLabel} />
                   </button>
                 </Tooltip>
@@ -954,6 +970,23 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   >
                     {t("member.openThread")}
                   </MenuItemButton>
+                  {hasPendingWake && (
+                    <MenuItemButton
+                      onSelect={() => {
+                        setOpenMemberMenuId(null);
+                        void groupStore
+                          .cancelWake({ roomId: room.roomId, memberId: member.memberId })
+                          .catch((err: unknown) => {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            setJumpHint(
+                              translateRef.current("member.cancelPendingFailed", { message: msg }),
+                            );
+                          });
+                      }}
+                    >
+                      {t("member.cancelPendingWake")}
+                    </MenuItemButton>
+                  )}
                   {senderFilterOptions.length > 0 && (
                     <MenuItemButton
                       icon={<FilterFunnelIcon size={13} />}

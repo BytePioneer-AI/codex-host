@@ -6,6 +6,8 @@ mod instance;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod linux_file_drop;
+#[cfg(target_os = "macos")]
+mod menu;
 mod navigation;
 mod notifications;
 mod preview_window;
@@ -847,6 +849,22 @@ async fn window_zoom_set(
     apply_zoom_update(window, &shell, |controller| controller.resolve_set(percent)).await
 }
 
+#[tauri::command]
+fn shortcut_recording_set(
+    window: tauri::WebviewWindow,
+    shell: State<'_, Shell>,
+    active: bool,
+) -> Result<(), String> {
+    require_live_web_window(&window, &shell)?;
+    #[cfg(target_os = "macos")]
+    return menu::set_accelerators_suppressed(window.app_handle(), active);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = active;
+        Ok(())
+    }
+}
+
 fn authorize_web_command(
     page: &Page,
     last_login: Option<&Url>,
@@ -1197,6 +1215,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_zoom_get,
             window_zoom_step,
             window_zoom_set,
+            shortcut_recording_set,
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
@@ -1225,6 +1244,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 return;
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Destroyed)
+                && let Err(error) = menu::set_accelerators_suppressed(window.app_handle(), false)
+            {
+                eprintln!("CodexHost: could not restore menu accelerators: {error}");
             }
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
@@ -1318,6 +1343,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started)
                     {
                         return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
+                        eprintln!("CodexHost: could not restore menu accelerators: {error}");
                     }
                     let recovery = {
                         let shell = page_load_app.state::<Shell>();
@@ -1418,6 +1447,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             tray::install(&app_handle, &locale)?;
+            #[cfg(target_os = "macos")]
+            menu::install(&app_handle, &locale)?;
             let ready = ShellReady::publish(&launcher.data_dir)?;
             app.manage(ready);
             let worker_app = app_handle.clone();

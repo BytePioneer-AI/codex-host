@@ -12,6 +12,7 @@ import {
 import clsx from "clsx";
 import {
   resolveGroupMemoryMaxBytes,
+  stripGroupMentionLinks,
   type AgentRole,
   type GroupCreateMemberInput,
   type GroupMessage,
@@ -69,6 +70,7 @@ import {
 } from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
+import { GroupQueueDock } from "./GroupQueueDock.tsx";
 import {
   GroupTimeline,
   type GroupOpenFileHandler,
@@ -80,6 +82,12 @@ import {
   type GroupLiveObserverTarget,
   type GroupLiveStopToken,
 } from "./live-observer.ts";
+import {
+  buildEditedQueuedMessage,
+  deriveGroupPendingDeliveries,
+  EMPTY_GROUP_ROOM_QUEUE,
+  evaluateGroupMessageWaitState,
+} from "./message-queue.ts";
 import { applyInitialGroupPageWidths, GroupWidthControls } from "./GroupWidthControls.tsx";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import {
@@ -355,6 +363,30 @@ export function GroupChatPage({
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
+  const sessionListRef = useRef(sessionList);
+  sessionListRef.current = sessionList;
+  const sessionStatusesRef = useRef(sessionStatuses);
+  sessionStatusesRef.current = sessionStatuses;
+  const [cancellingWakeKeys, setCancellingWakeKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const subscribeRoomQueue = useCallback(
+    (fn: () => void) =>
+      activeRoomId === null ? noopUnsubscribe : groupStore.messageQueue.subscribe(activeRoomId, fn),
+    [groupStore, activeRoomId],
+  );
+  const getRoomQueueSnapshot = useCallback(
+    () =>
+      activeRoomId === null
+        ? EMPTY_GROUP_ROOM_QUEUE
+        : groupStore.messageQueue.getSnapshot(activeRoomId),
+    [groupStore, activeRoomId],
+  );
+  const queueSnapshot = useSyncExternalStore(
+    subscribeRoomQueue,
+    getRoomQueueSnapshot,
+    getRoomQueueSnapshot,
+  );
   const stoppingMemberIdsRef = useRef(stoppingMemberIds);
   stoppingMemberIdsRef.current = stoppingMemberIds;
   const translateRef = useRef(t);
@@ -891,19 +923,297 @@ export function GroupChatPage({
     [groupStore],
   );
 
+  const remotePeerOffline =
+    room === undefined ? false : isRemoteGroupPeerOffline(room, workspacesSnapshot);
+
+  const pendingDeliveries = useMemo(
+    () =>
+      room === undefined
+        ? []
+        : deriveGroupPendingDeliveries({
+            room,
+            messages,
+            sessionList,
+            sessionStatuses,
+          }),
+    [room, messages, sessionList, sessionStatuses],
+  );
+
+  const cancellingMemberIds = useMemo(() => {
+    if (room === undefined || cancellingWakeKeys.size === 0) return undefined;
+    const prefix = `${room.roomId}:`;
+    const active = new Set<string>();
+    for (const key of cancellingWakeKeys) {
+      if (key.startsWith(prefix)) active.add(key.slice(prefix.length));
+    }
+    return active.size > 0 ? active : undefined;
+  }, [room, cancellingWakeKeys]);
+
+  const dispatchQueuedItem = useCallback(
+    (targetRoomId: string, itemId: string): Promise<boolean> =>
+      groupStore.messageQueue.dispatchItem(
+        targetRoomId,
+        itemId,
+        async (item) => {
+          await groupStore.postMessage({
+            roomId: targetRoomId,
+            content: item.content,
+            ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}),
+            ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
+          });
+        },
+        (error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          return translateRef.current("composer.postFailed", { message: msg });
+        },
+      ),
+    [groupStore],
+  );
+
+  useEffect(() => {
+    if (room === undefined) return;
+    groupStore.messageQueue.reconcileAwakenedBarrier(
+      room.roomId,
+      room,
+      sessionList,
+      sessionStatuses,
+    );
+  }, [room, sessionList, sessionStatuses, queueSnapshot.awakenedVersion, groupStore]);
+
+  const recentlyAwakenedMemberIds = useMemo(() => {
+    if (room === undefined) return undefined;
+    const base = groupStore.messageQueue.getRecentlyAwakenedMemberIds(room.roomId);
+    const sendingItem = queueSnapshot.items.find((item) => item.sending === true);
+    if (sendingItem === undefined) return base;
+    const sendingEval = evaluateGroupMessageWaitState({
+      room,
+      content: sendingItem.content,
+      sessionList,
+      sessionStatuses,
+    });
+    if (sendingEval.target.members.length === 0) return base;
+    const combined = new Set<string>(base);
+    for (const member of sendingEval.target.members) {
+      combined.add(member.memberId);
+    }
+    return combined;
+  }, [
+    room,
+    queueSnapshot.items,
+    queueSnapshot.awakenedVersion,
+    sessionList,
+    sessionStatuses,
+    groupStore,
+  ]);
+  const recentlyAwakenedRef = useRef(recentlyAwakenedMemberIds);
+  recentlyAwakenedRef.current = recentlyAwakenedMemberIds;
+
+  useEffect(() => {
+    if (room === undefined || remotePeerOffline || stoppingRoomId === room.roomId) return;
+    if (queueSnapshot.paused || queueSnapshot.dispatching || queueSnapshot.items.length === 0)
+      return;
+    const head = queueSnapshot.items[0]!;
+    if (head.sending || head.error || queueSnapshot.editingId === head.id) return;
+    const evaluation = evaluateGroupMessageWaitState({
+      room,
+      content: head.content,
+      sessionList,
+      sessionStatuses,
+      recentlyAwakenedMemberIds,
+    });
+    if (evaluation.shouldQueue) return;
+    void dispatchQueuedItem(room.roomId, head.id);
+  }, [
+    room,
+    remotePeerOffline,
+    stoppingRoomId,
+    queueSnapshot,
+    sessionList,
+    sessionStatuses,
+    recentlyAwakenedMemberIds,
+    dispatchQueuedItem,
+  ]);
+
   const handleSend = useCallback(
     async (payload: GroupComposerSendPayload): Promise<void> => {
       const currentRoomId = payload.roomId ?? roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
+      const targetRoom =
+        roomRef.current?.roomId === currentRoomId
+          ? roomRef.current
+          : groupStore.store.getSnapshot().rooms.find((item) => item.roomId === currentRoomId);
+      if (targetRoom !== undefined) {
+        const evaluation = evaluateGroupMessageWaitState({
+          room: targetRoom,
+          content: payload.content,
+          sessionList: sessionListRef.current,
+          sessionStatuses: sessionStatusesRef.current,
+          recentlyAwakenedMemberIds:
+            roomRef.current?.roomId === currentRoomId
+              ? recentlyAwakenedRef.current
+              : groupStore.messageQueue.getRecentlyAwakenedMemberIds(currentRoomId),
+        });
+        if (evaluation.shouldQueue) {
+          const bodyContent = payload.bodyContent ?? payload.content;
+          const fallbackText = stripGroupMentionLinks(bodyContent);
+          groupStore.messageQueue.enqueue(currentRoomId, {
+            draft: payload.draft ?? { text: fallbackText, spans: [] },
+            content: payload.content,
+            bodyContent,
+            ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
+            ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
+            ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+          });
+          groupStore.messageQueue.resumeRoom(currentRoomId);
+          return;
+        }
+      }
       await groupStore.postMessage({
         roomId: currentRoomId,
         content: payload.content,
         ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
       });
+      groupStore.messageQueue.resumeRoom(currentRoomId);
     },
     [groupStore],
   );
+
+  const willQueueForContent = useCallback(
+    (content: string): boolean => {
+      if (room === undefined) return false;
+      return evaluateGroupMessageWaitState({
+        room,
+        content,
+        sessionList,
+        sessionStatuses,
+        recentlyAwakenedMemberIds,
+      }).shouldQueue;
+    },
+    [room, sessionList, sessionStatuses, recentlyAwakenedMemberIds],
+  );
+
+  const handleCancelPendingMembers = useCallback(
+    (memberIds: readonly string[]): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined || memberIds.length === 0) return;
+      const uniqueIds = [...new Set(memberIds)];
+      const keys = uniqueIds.map((id) => `${currentRoomId}:${id}`);
+      setCancellingWakeKeys((prev) => {
+        const next = new Set(prev);
+        for (const key of keys) next.add(key);
+        return next;
+      });
+      const params =
+        uniqueIds.length === 1
+          ? { roomId: currentRoomId, memberId: uniqueIds[0]! }
+          : { roomId: currentRoomId, memberIds: uniqueIds };
+      void groupStore
+        .cancelWake(params)
+        .catch((error: unknown) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          groupStore.showNotice(
+            translateRef.current("member.cancelPendingFailed", { message: msg }),
+          );
+        })
+        .finally(() => {
+          setCancellingWakeKeys((prev) => {
+            let changed = false;
+            const next = new Set(prev);
+            for (const key of keys) {
+              if (next.delete(key)) changed = true;
+            }
+            return changed ? next : prev;
+          });
+        });
+    },
+    [groupStore],
+  );
+
+  const handleCancelPendingMember = useCallback(
+    (memberId: string): void => {
+      handleCancelPendingMembers([memberId]);
+    },
+    [handleCancelPendingMembers],
+  );
+
+  const handleStartQueueEdit = useCallback(
+    (itemId: string): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        groupStore.messageQueue.setEditingId(currentRoomId, itemId);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleCancelQueueEdit = useCallback((): void => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      groupStore.messageQueue.setEditingId(currentRoomId, null);
+    }
+  }, [groupStore]);
+
+  const handleSaveQueueEdit = useCallback(
+    (itemId: string, nextText: string): void => {
+      const currentRoom = roomRef.current;
+      if (currentRoom === undefined) return;
+      const item = groupStore.messageQueue
+        .getSnapshot(currentRoom.roomId)
+        .items.find((entry) => entry.id === itemId);
+      if (item === undefined) return;
+      const rebuilt = buildEditedQueuedMessage(item, nextText, currentRoom.members);
+      groupStore.messageQueue.updateItem(currentRoom.roomId, itemId, rebuilt);
+    },
+    [groupStore],
+  );
+
+  const handleRemoveQueueItem = useCallback(
+    (itemId: string): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        groupStore.messageQueue.removeItem(currentRoomId, itemId);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleMoveQueueItem = useCallback(
+    (itemId: string, direction: "up" | "down"): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        groupStore.messageQueue.moveItem(currentRoomId, itemId, direction);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleReorderQueue = useCallback(
+    (orderedIds: readonly string[]): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        groupStore.messageQueue.reorder(currentRoomId, orderedIds);
+      }
+    },
+    [groupStore],
+  );
+
+  const handleRetryQueuedItem = useCallback(
+    (itemId: string): void => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId !== undefined) {
+        void dispatchQueuedItem(currentRoomId, itemId);
+      }
+    },
+    [dispatchQueuedItem],
+  );
+
+  const handleResumeQueue = useCallback((): void => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      groupStore.messageQueue.resumeRoom(currentRoomId);
+    }
+  }, [groupStore]);
 
   const handleChangePolicy = useCallback(
     async (patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">) => {
@@ -1066,6 +1376,9 @@ export function GroupChatPage({
               }
             }
             setStoppingRoomId(roomAtStart);
+            if (groupStore.messageQueue.getSnapshot(roomAtStart).items.length > 0) {
+              groupStore.messageQueue.pauseRoom(roomAtStart);
+            }
             if (targetsToCancel.length > 0) {
               setStoppingMemberIds((prev) => {
                 const next = new Set(prev);
@@ -1233,7 +1546,6 @@ export function GroupChatPage({
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
-  const remotePeerOffline = isRemoteGroupPeerOffline(room, workspacesSnapshot);
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
 
@@ -1386,6 +1698,34 @@ export function GroupChatPage({
               }
               runningCount={liveTargets.length}
               stoppingAll={allTargetsStopping}
+              willQueueForContent={willQueueForContent}
+              queueDock={
+                <GroupQueueDock
+                  room={room}
+                  pendingDeliveries={pendingDeliveries}
+                  items={queueSnapshot.items}
+                  dispatching={queueSnapshot.dispatching}
+                  paused={queueSnapshot.paused}
+                  remotePeerOffline={remotePeerOffline}
+                  editingId={queueSnapshot.editingId}
+                  cancellingMemberIds={cancellingMemberIds}
+                  sessionList={sessionList}
+                  sessionStatuses={sessionStatuses}
+                  recentlyAwakenedMemberIds={recentlyAwakenedMemberIds}
+                  onCancelPendingMember={handleCancelPendingMember}
+                  onCancelPendingMembers={handleCancelPendingMembers}
+                  onResumeQueue={handleResumeQueue}
+                  onStartEdit={handleStartQueueEdit}
+                  onCancelEdit={handleCancelQueueEdit}
+                  onSaveEdit={handleSaveQueueEdit}
+                  onRemove={handleRemoveQueueItem}
+                  onMove={handleMoveQueueItem}
+                  onReorder={handleReorderQueue}
+                  onRetry={handleRetryQueuedItem}
+                  onJumpThread={handleJumpThread}
+                  t={t}
+                />
+              }
               onStopAll={handleStopAll}
               onClearReply={handleClearReply}
               onRevealAnnotation={handleRevealAnnotation}

@@ -1,6 +1,6 @@
 [package]
 name = "codexhost-shell"
-version = "0.38.0"
+version = "0.39.0"
 edition = "2024"
 rust-version = "1.97.1"
 publish = false
@@ -33,7 +33,7 @@ url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSImage", "NSMenu", "NSMenuItem"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

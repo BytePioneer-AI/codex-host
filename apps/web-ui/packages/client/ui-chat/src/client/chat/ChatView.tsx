@@ -232,6 +232,7 @@ export function ChatView({
   openLinkInSidebar,
   useBrowserAvailable,
   resolveLink,
+  retryOpen,
   loadOlder,
   loadThrough,
   loadImage,
@@ -612,8 +613,20 @@ export function ChatView({
               <div className={css.hint}>{t("chat.loadingHistory")}</div>
             )}
             {openState === "error" && openError !== null && (
-              <div className={css.openError}>
-                {t("chat.loadError", { message: openError.message, code: openError.code })}
+              <div className={css.openError} role="alert">
+                <span className={css.openErrorText}>
+                  {t("chat.loadError", { message: openError.message, code: openError.code })}
+                </span>
+                {retryOpen !== undefined && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={css.openErrorAction}
+                    onClick={retryOpen}
+                  >
+                    {t("retry")}
+                  </Button>
+                )}
               </div>
             )}
             {hasMore && (

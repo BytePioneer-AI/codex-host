@@ -1,5 +1,6 @@
 import {
   GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
@@ -21,6 +22,8 @@ import {
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
   groupsAddMemberResultSchema,
+  groupsCancelWakeParamsSchema,
+  groupsCancelWakeResultSchema,
   groupsCreateParamsSchema,
   groupsCreateResultSchema,
   groupsDeleteParamsSchema,
@@ -555,6 +558,43 @@ export class WebGroups {
           }),
         );
         result = { room: fallback.room, clearedPendingMemberIds: [] };
+      }
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              room: projectRemoteRoom(peer, result.room),
+              clearedPendingMemberIds: result.clearedPendingMemberIds,
+            };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_CANCEL_WAKE_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsCancelWakeParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      let result: z.infer<typeof groupsCancelWakeResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_CANCEL_WAKE_METHOD, {
+          roomId: nativeRoomId,
+          ...(parsed.memberId !== undefined ? { memberId: parsed.memberId } : {}),
+          ...(parsed.memberIds !== undefined ? { memberIds: parsed.memberIds } : {}),
+        });
+        result = groupsCancelWakeResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        throw new RpcError(
+          "groups/unsupported",
+          peer !== undefined
+            ? "Remote peer does not support cancelling queued wakes; update the remote host."
+            : "Local host does not support cancelling queued wakes; update codexhost.",
+        );
       }
       const projected =
         peer === undefined

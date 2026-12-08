@@ -43,6 +43,7 @@ import {
   canUseGroupWorkbenchMode,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
+  isRemoteGroupPeerOffline,
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
@@ -64,6 +65,7 @@ export interface GroupChatHeaderProps {
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly groupStore: GroupStore;
   readonly harnessLabelOf?: ((harnessId: string) => string) | undefined;
+  readonly remotePeerOffline?: boolean | undefined;
   readonly onOpenAddMember: () => void;
   readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   readonly onHandoffMember?:
@@ -128,6 +130,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   sessionStatuses,
   groupStore,
   harnessLabelOf = defaultHarnessLabelOf,
+  remotePeerOffline,
   onOpenAddMember,
   loadModelCatalog,
   onHandoffMember,
@@ -212,6 +215,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
   const leaderModeSupported = canConfigureGroupLeaderMode(room);
+  const addMemberDisabled = remotePeerOffline ?? isRemoteGroupPeerOffline(room);
+  const addMemberDisabledReason =
+    addMemberDisabled && room.remote !== undefined
+      ? t("header.addMemberRemoteOffline", { host: room.remote.displayName })
+      : undefined;
   const effectiveLeaderMemberId =
     pendingLeaderId !== undefined ? (pendingLeaderId ?? undefined) : room.leaderMemberId;
   const leaderError =
@@ -483,19 +491,21 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </Tooltip>
           )}
 
-          {room.remote === undefined && (
-            <Tooltip label={t("header.addMember")} side="bottom">
+          <Tooltip label={addMemberDisabledReason ?? t("header.addMember")} side="bottom">
+            <span className={css.headerActionTooltipWrap}>
               <button
                 type="button"
                 className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
                 aria-label={t("header.addMember")}
+                disabled={addMemberDisabled}
+                data-group-header-add-member=""
                 onClick={onOpenAddMember}
               >
                 <IconPlusOutlineRegular size={13} />
                 <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
               </button>
-            </Tooltip>
-          )}
+            </span>
+          </Tooltip>
 
           <GroupSettingsPopover
             open={settingsOpen}
@@ -510,7 +520,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             groupStore={groupStore}
             harnessLabelOf={harnessLabelOf}
             memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
-            canAddMembers={room.remote === undefined}
+            canAddMembers
+            addMemberDisabled={addMemberDisabled}
+            addMemberDisabledReason={addMemberDisabledReason}
             onOpenAddMember={onOpenAddMember}
             onJumpMemberThread={handleJumpMemberThread}
             onRequestRemoveMember={(member) => {

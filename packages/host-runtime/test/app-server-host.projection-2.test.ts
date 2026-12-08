@@ -1321,6 +1321,14 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({
+      method: "config/read",
+      params: { includeLayers: false },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
     await expect(inspection).resolves.toMatchObject({
       harnessId: "codex",
       inspection: {
@@ -1368,6 +1376,14 @@ describe("AppServerHost HarnessAdapter projection", () => {
           ],
         },
       })}\n`,
+    );
+    const validationConfig = await readJsonLine(fixture.official.stdin);
+    expect(validationConfig).toMatchObject({
+      method: "config/read",
+      params: { includeLayers: false, cwd: "/synthetic" },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: validationConfig.id, result: { config: {}, origins: {} } })}\n`,
     );
     const threadStart = await readJsonLine(fixture.official.stdin);
     expect(threadStart).toMatchObject({
@@ -1432,6 +1448,14 @@ describe("AppServerHost HarnessAdapter projection", () => {
         id: modelList.id,
         result: { data: [{ model: "gpt-5.6-luna", isDefault: true }] },
       })}\n`,
+    );
+    const configRead = await readJsonLine(fixture.official.stdin);
+    expect(configRead).toMatchObject({
+      method: "config/read",
+      params: { includeLayers: false, cwd: "/synthetic" },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: configRead.id, result: { config: {}, origins: {} } })}\n`,
     );
     await answerOfficialParentCwd(fixture);
     const threadStart = await readJsonLine(fixture.official.stdin);

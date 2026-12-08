@@ -3,6 +3,7 @@
  * Mirrors `ui-model-selection/src/client/roles.ts` JSON `client-request` envelope format.
  */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
+import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CREATE_METHOD,
@@ -26,7 +27,9 @@ import {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   GROUPS_WAIT_METHOD,
+  ROLES_LIST_METHOD,
   harnessInspectionSchema,
+  type AgentRole,
   type HarnessPermissionMode,
   type GroupAttachment,
   type GroupsAddMemberParams,
@@ -73,6 +76,7 @@ import {
   type GroupsUpdateResult,
   type GroupsWaitParams,
   type GroupsWaitResult,
+  type RolesListResult,
 } from "@codexhost/shared-contracts";
 
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
@@ -124,7 +128,9 @@ async function groupCall<TResult>(
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
-  const subpath = method.replace(/^codexhost\//u, "");
+  const url = method.startsWith("codexhost/")
+    ? `api/codexhost/${method.slice("codexhost/".length)}`
+    : `api/${method}`;
   const timeoutMs = options?.timeoutMs;
   const controller =
     timeoutMs !== undefined && typeof AbortController === "function"
@@ -139,7 +145,7 @@ async function groupCall<TResult>(
           controller.abort();
         }, timeoutMs);
   try {
-    const response = await fetch(`api/codexhost/${subpath}`, {
+    const response = await fetch(url, {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
@@ -373,15 +379,58 @@ export const groupsApi = {
     harnessId: string,
     cwd: string,
     refresh: boolean,
+    hostId?: string,
   ): Promise<readonly HarnessPermissionMode[] | undefined> {
     const inspection = harnessInspectionSchema.parse(
       await groupCall(
         "codexhost/harness/inspect",
-        { harnessId, ...(cwd ? { cwd } : {}), ...(refresh ? { refresh: true } : {}) },
+        {
+          harnessId,
+          ...(cwd ? { cwd } : {}),
+          ...(refresh ? { refresh: true } : {}),
+          ...(hostId ? { hostId } : {}),
+        },
         READ_CALL_OPTIONS,
       ),
     );
     return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
+  },
+  async loadModelCatalog(
+    hostId: string,
+    options?: { readonly refresh?: boolean; readonly harnessId?: string },
+  ): Promise<ModelCatalog> {
+    try {
+      return await groupCall<ModelCatalog>(
+        "session/modelCatalog",
+        {
+          hostId,
+          ...(options?.refresh === true ? { refresh: true } : {}),
+          ...(options?.harnessId ? { harnessId: options.harnessId } : {}),
+        },
+        READ_CALL_OPTIONS,
+      );
+    } catch (error) {
+      if (error instanceof GroupRequestError && error.code === "host/no-harness") {
+        return {
+          groups: [],
+          routableProviders: [],
+          failures: [],
+          notInstalled: [],
+        };
+      }
+      throw error;
+    }
+  },
+  async listRoles(hostId: string, locale?: string): Promise<readonly AgentRole[]> {
+    const result = await groupCall<RolesListResult>(
+      ROLES_LIST_METHOD,
+      {
+        hostId,
+        ...(locale ? { locale } : {}),
+      },
+      READ_CALL_OPTIONS,
+    );
+    return result.roles;
   },
   inspectCwd(params: GroupsInspectCwdParams): Promise<GroupsInspectCwdResult> {
     return groupCall<GroupsInspectCwdResult>(GROUPS_INSPECT_CWD_METHOD, params, READ_CALL_OPTIONS);

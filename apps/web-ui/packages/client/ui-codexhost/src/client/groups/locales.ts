@@ -1,5 +1,10 @@
 /** Bilingual copy for Multi-Harness Group Chat surfaces (sidebar, modal, chat page, return pill). */
-import type { MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  MarkdownLabels,
+  ResponseAnnotationLabels,
+  ResponseAnnotationTrayLabels,
+  SelectionActionsLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 
 export const en = {
@@ -47,6 +52,7 @@ export const en = {
   "notFound.title": "Group chat not found",
   "notFound.body": "This group chat may have been dissolved.",
   "header.addMember": "Add member",
+  "header.addMemberRemoteOffline": "Remote host {host} is offline — reconnect to add members",
   "header.memory": "Memory",
   "header.memoryTooltip": "Shared room memory (v{version})",
   "header.pauseRelay": "Pause relay",
@@ -351,9 +357,15 @@ export const en = {
   "editor.tab.existing": "Existing Threads",
   "editor.searchPlaceholder": "Search…",
   "editor.rolesEmpty": "No Custom Roles yet. You can add plain Harnesses or existing Threads.",
+  "editor.remoteRolesLoading": "Loading remote Roles…",
   "editor.harnessesEmpty": "No available Harnesses detected.",
+  "editor.remoteHarnessesLoading": "Loading remote Harnesses…",
+  "editor.remoteHarnessesFailed": "Couldn’t load remote Harnesses. {message}",
   "editor.existingEmpty": "No existing local Threads found.",
   "editor.existingNoMatch": "No matching local Threads found.",
+  "editor.remoteExistingEmpty": "No existing Threads found on {host}.",
+  "editor.remoteExistingNoMatch": "No matching Threads found on {host}.",
+  "editor.remoteOfflineBanner": "Remote host {host} is offline. Reconnect to add members.",
   "editor.existingSearching": "Searching earlier Threads…",
   "editor.existingLoadMore": "Load earlier Threads",
   "editor.existingLoadingMore": "Loading…",
@@ -364,6 +376,7 @@ export const en = {
   "editor.harnessCaptionModels": "{count} models available",
   "editor.harnessCaptionReady": "Ready to add",
   "editor.modelDefault": "Default model",
+  "editor.modelDefaultNamed": "Default ({model})",
   "editor.modelAria": "Model for {harness}",
   "editor.thinkingDefault": "Default effort",
   "editor.permissionAria": "Permissions for {name}",
@@ -518,6 +531,27 @@ export const en = {
   "workbench.liveLeadSynthesizing": "{names} reported · {lead} synthesizing summary…",
   "workbench.liveWillReportToLead": "Results will hand off to {lead} for summary",
   "workbench.liveDetailsToggle": "Details",
+  "selection.addToChat": "Add to chat",
+  "selection.comment": "Add comment",
+  "selection.commentPlaceholder": "Add a comment…",
+  "selection.commentSubmit": "Add",
+  "selection.commentUnavailable": "Could not add the comment. Try again in a moment.",
+  "annotation.label": "Annotation {index}",
+  "annotation.chipLabel": "{index}.",
+  "annotation.title": "Annotation {index}: {excerpt}",
+  "annotation.remove": "Remove annotation {index}",
+  "annotation.removeAction": "Remove",
+  "annotation.save": "Save",
+  "annotation.selectedText": "Selected text:",
+  "annotation.userComment": "Your comment:",
+  "annotation.rail": "Selected text attached to this message",
+  "annotation.trayCount": "Comments ({count})",
+  "annotation.clearAll": "Clear all",
+  "annotation.emptyComment": "Quote only · click to add a note",
+  "annotation.editHint": "Edit annotation {index}",
+  "annotation.revealHint": "Reveal annotation {index} in response",
+  "annotation.revealUnavailable":
+    "That earlier message isn’t loaded yet. Load earlier messages to jump to it.",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -565,6 +599,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "notFound.title": "未找到该群聊",
   "notFound.body": "该群聊可能已被解散。",
   "header.addMember": "添加成员",
+  "header.addMemberRemoteOffline": "远程主机「{host}」已离线，重新连接后可添加成员",
   "header.memory": "共享记忆",
   "header.memoryTooltip": "群聊共享记忆（v{version}）",
   "header.pauseRelay": "暂停接力",
@@ -858,9 +893,15 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.tab.existing": "已有会话",
   "editor.searchPlaceholder": "搜索…",
   "editor.rolesEmpty": "暂无自定义角色，可直接添加原生 Harness 或已有会话。",
+  "editor.remoteRolesLoading": "正在加载远程角色…",
   "editor.harnessesEmpty": "未检测到可用 Harness。",
+  "editor.remoteHarnessesLoading": "正在加载远程 Harness…",
+  "editor.remoteHarnessesFailed": "无法加载远程 Harness。{message}",
   "editor.existingEmpty": "暂无可用的已有本机会话。",
   "editor.existingNoMatch": "没有找到匹配的本机会话。",
+  "editor.remoteExistingEmpty": "「{host}」暂无可用的已有会话。",
+  "editor.remoteExistingNoMatch": "在「{host}」中没有找到匹配的会话。",
+  "editor.remoteOfflineBanner": "远程主机「{host}」已离线，请重新连接后再添加成员。",
   "editor.existingSearching": "正在搜索历史会话…",
   "editor.existingLoadMore": "加载更多历史会话",
   "editor.existingLoadingMore": "正在加载…",
@@ -871,6 +912,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.harnessCaptionModels": "{count} 个可选模型",
   "editor.harnessCaptionReady": "可直接添加",
   "editor.modelDefault": "默认模型",
+  "editor.modelDefaultNamed": "默认（{model}）",
   "editor.modelAria": "{harness} 模型",
   "editor.thinkingDefault": "默认思考强度",
   "editor.permissionAria": "{name} 的权限",
@@ -1020,6 +1062,26 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "workbench.liveLeadSynthesizing": "{names} 已回报 · {lead} 正在汇总整理汇报单…",
   "workbench.liveWillReportToLead": "完成后将自动转交 {lead} 汇总汇报",
   "workbench.liveDetailsToggle": "详情",
+  "selection.addToChat": "添加到对话",
+  "selection.comment": "添加批注",
+  "selection.commentPlaceholder": "写下你的批注…",
+  "selection.commentSubmit": "添加",
+  "selection.commentUnavailable": "当前无法添加批注，请稍后重试。",
+  "annotation.label": "批注 {index}",
+  "annotation.chipLabel": "{index}.",
+  "annotation.title": "批注 {index}：{excerpt}",
+  "annotation.remove": "移除批注 {index}",
+  "annotation.removeAction": "移除",
+  "annotation.save": "保存",
+  "annotation.selectedText": "选中文字：",
+  "annotation.userComment": "你的批注：",
+  "annotation.rail": "已附加的选中文字",
+  "annotation.trayCount": "{count} 条批注",
+  "annotation.clearAll": "清空全部",
+  "annotation.emptyComment": "仅引用原文 · 点击补充批注",
+  "annotation.editHint": "点击原地编辑批注 {index}",
+  "annotation.revealHint": "定位原文 {index}",
+  "annotation.revealUnavailable": "该批注对应的历史消息尚未加载，可先加载更早消息。",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {
@@ -1047,5 +1109,45 @@ export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): Markdown
       source: t("markdown.mermaid.source"),
       failed: t("markdown.mermaid.failed"),
     },
+  };
+}
+
+export function groupSelectionLabels(t: TranslateNS<"codexhostGroups">): SelectionActionsLabels {
+  return {
+    addToChat: t("selection.addToChat"),
+    comment: t("selection.comment"),
+    placeholder: t("selection.commentPlaceholder"),
+    submit: t("selection.commentSubmit"),
+    cancel: t("cancel"),
+    unavailable: t("selection.commentUnavailable"),
+  };
+}
+
+export function groupAnnotationLabels(t: TranslateNS<"codexhostGroups">): ResponseAnnotationLabels {
+  return {
+    label: (index) => t("annotation.label", { index: String(index) }),
+    railLabel: (index) => t("annotation.chipLabel", { index: String(index) }),
+    railTitle: (index, excerpt) => t("annotation.title", { index: String(index), excerpt }),
+    remove: (index) => t("annotation.remove", { index: String(index) }),
+    selectedText: t("annotation.selectedText"),
+    userComment: t("annotation.userComment"),
+    editPlaceholder: t("selection.commentPlaceholder"),
+    save: t("annotation.save"),
+    cancel: t("cancel"),
+    removeAction: t("annotation.removeAction"),
+  };
+}
+
+export function groupAnnotationTrayLabels(
+  t: TranslateNS<"codexhostGroups">,
+): ResponseAnnotationTrayLabels {
+  return {
+    regionAria: t("annotation.rail"),
+    count: (count) => t("annotation.trayCount", { count: String(count) }),
+    clearAll: t("annotation.clearAll"),
+    emptyComment: t("annotation.emptyComment"),
+    editHint: (index) => t("annotation.editHint", { index: String(index) }),
+    revealHint: (index) => t("annotation.revealHint", { index: String(index) }),
+    remove: (index) => t("annotation.remove", { index: String(index) }),
   };
 }

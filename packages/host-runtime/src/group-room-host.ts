@@ -3542,6 +3542,10 @@ export class GroupRoomHost {
         }
       }
     }
+    const triggerSeq =
+      sender && sameFlightRoomAndMember && wake?.triggerSeq !== undefined
+        ? wake.triggerSeq
+        : undefined;
     const message = await this.#append(room, {
       senderType,
       content,
@@ -3556,6 +3560,7 @@ export class GroupRoomHost {
       hopCount: hop,
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
+      ...(triggerSeq !== undefined ? { triggerSeq } : {}),
       ...(sender
         ? {
             senderMemberId: sender.memberId,

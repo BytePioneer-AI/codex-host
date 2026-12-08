@@ -57,6 +57,8 @@ export interface GroupSettingsPopoverProps {
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly memberSidebarVisibilitySupported: boolean;
   readonly canAddMembers: boolean;
+  readonly addMemberDisabled?: boolean | undefined;
+  readonly addMemberDisabledReason?: string | undefined;
   readonly onOpenAddMember: () => void;
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
@@ -81,6 +83,8 @@ export function GroupSettingsPopover({
   harnessLabelOf,
   memberSidebarVisibilitySupported,
   canAddMembers,
+  addMemberDisabled = false,
+  addMemberDisabledReason,
   onOpenAddMember,
   onJumpMemberThread,
   onRequestRemoveMember,
@@ -736,18 +740,29 @@ export function GroupSettingsPopover({
                   {t("settings.members.countSummary", { count: String(members.length) })}
                 </span>
                 {canAddMembers && (
-                  <button
-                    type="button"
-                    className={css.addMemberBtn}
-                    data-group-members-add=""
-                    onClick={() => {
-                      handleClose();
-                      onOpenAddMember();
-                    }}
+                  <Tooltip
+                    label={addMemberDisabledReason ?? t("settings.members.add")}
+                    side="bottom"
+                    align="end"
+                    disabled={!addMemberDisabled || !addMemberDisabledReason}
                   >
-                    <IconPlusOutlineRegular size={12} />
-                    <span>{t("settings.members.add")}</span>
-                  </button>
+                    <span className={css.addMemberBtnWrap}>
+                      <button
+                        type="button"
+                        className={css.addMemberBtn}
+                        data-group-members-add=""
+                        disabled={addMemberDisabled}
+                        onClick={() => {
+                          if (addMemberDisabled) return;
+                          handleClose();
+                          onOpenAddMember();
+                        }}
+                      >
+                        <IconPlusOutlineRegular size={12} />
+                        <span>{t("settings.members.add")}</span>
+                      </button>
+                    </span>
+                  </Tooltip>
                 )}
               </div>
 
@@ -764,7 +779,10 @@ export function GroupSettingsPopover({
                   hideHeader
                   memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
                   canAddMembers={canAddMembers}
+                  addMemberDisabled={addMemberDisabled}
+                  addMemberDisabledReason={addMemberDisabledReason}
                   onOpenAddMember={() => {
+                    if (addMemberDisabled) return;
                     handleClose();
                     onOpenAddMember();
                   }}

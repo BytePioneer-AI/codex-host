@@ -7,6 +7,8 @@ import {
   type DroppedFolderResolveParams,
   codexAccountListResultSchema,
   codexAccountUsageResultSchema,
+  CODEX_INSTALLATION_METHOD,
+  codexInstallationStateSchema,
   DELEGATION_HOST_HARNESSES_METHOD,
   DELEGATION_REMOTE_HOSTS_METHOD,
   delegationHostHarnessesResultSchema,
@@ -29,6 +31,7 @@ import {
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
   remotePeerTestResultSchema,
+  remotePeerUpgradeResultSchema,
   remotePeerWorkspaceMutationResultSchema,
   updateCheckResultSchema,
   VOICE_CONFIG_GET_METHOD,
@@ -57,6 +60,7 @@ import {
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
   type RemotePeerUpdateParams,
+  type RemotePeerUpgradeParams,
   type ThreadCommandExecuteResult,
   type ThreadHandoffExpectedGroupMember,
   type ThreadHandoffGroupRebindFailure,
@@ -134,13 +138,16 @@ async function callHostRpc(
   signal: AbortSignal,
   failureMessage: string,
 ): Promise<unknown> {
-  const response = await fetch("api/ch/v1/rpc", {
+  const init: RequestInit & { priority?: "high" | "low" | "auto" } = {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ method, params }),
     signal,
-  });
+    // Keep background status/quota/CLI polling below user-driven navigation and script loads on HTTP/1.1.
+    priority: "low",
+  };
+  const response = await fetch("api/ch/v1/rpc", init);
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const reply = (await response.json()) as {
     result?: unknown;
@@ -203,6 +210,15 @@ export const opsStripApi = {
         { harnessId, action: "check" },
         signal,
         "Harness installation check failed",
+      ),
+    ),
+  checkCodexInstallation: async (signal: AbortSignal) =>
+    codexInstallationStateSchema.parse(
+      await callHostRpc(
+        CODEX_INSTALLATION_METHOD,
+        { action: "check" },
+        signal,
+        "Codex installation check failed",
       ),
     ),
 };
@@ -661,8 +677,20 @@ function parseRemotePeerAddResult(value: unknown): {
 }
 
 export const remotePeersApi = {
-  list: async () =>
-    parseRemotePeerListResultWithSsh(await call<unknown>(REMOTE_PEERS_METHODS.list, {})),
+  list: async (options?: { refreshLatest?: boolean }) =>
+    parseRemotePeerListResultWithSsh(
+      await call<unknown>(
+        REMOTE_PEERS_METHODS.list,
+        options?.refreshLatest ? { refreshLatest: true } : {},
+      ),
+    ),
+  upgrade: async (input: RemotePeerUpgradeParams) =>
+    remotePeerUpgradeResultSchema.parse(
+      await call<unknown>(
+        REMOTE_PEERS_METHODS.upgrade,
+        input as unknown as Record<string, unknown>,
+      ),
+    ),
   add: async (input: RemotePeerAddParams) =>
     parseRemotePeerAddResult(await call<unknown>(REMOTE_PEERS_METHODS.add, input)),
   update: async (input: RemotePeerUpdateParams) =>

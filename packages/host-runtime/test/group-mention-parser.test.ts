@@ -1,5 +1,6 @@
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
+  composeAnnotatedMessage,
   formatGroupMemberMentionLink,
   stripGroupMentionLinks,
 } from "@codexhost/shared-contracts";
@@ -175,5 +176,57 @@ it("treats structured mentions targeting removed members as explicitly addressed
     memberIds: [],
     mentionAll: false,
     addressed: true,
+  });
+});
+
+it("ignores mentions inside <response-annotations> and routes only from the user request body", () => {
+  const alice = groupMember("alice", { displayName: "Alice" });
+  const bob = groupMember("bob", { displayName: "Bob" });
+  const aliceLink = formatGroupMemberMentionLink("Alice", alice.memberId);
+  const bobLink = formatGroupMemberMentionLink("Bob", bob.memberId);
+
+  const annotatedWithExplicitBob = composeAnnotatedMessage(
+    [
+      {
+        text: `Earlier quote mentioning ${aliceLink} and ${formatGroupMemberMentionLink("all", GROUP_MEMBER_MENTION_ALL_TARGET)}`,
+        annotation: `Note referencing ${aliceLink}`,
+        from: "Alice",
+        seq: 3,
+      },
+    ],
+    `${bobLink} please take a look`,
+  );
+  expect(
+    parseGroupMentions({
+      content: annotatedWithExplicitBob,
+      senderType: "user",
+      members: [alice, bob],
+    }),
+  ).toEqual({
+    memberIds: [bob.memberId],
+    mentionAll: false,
+    addressed: true,
+  });
+
+  const annotatedWithoutBodyMention = composeAnnotatedMessage(
+    [
+      {
+        text: `Quoted ${aliceLink} output`,
+        from: "Alice",
+        seq: 4,
+      },
+    ],
+    "Please summarize this",
+  );
+  expect(
+    parseGroupMentions({
+      content: annotatedWithoutBodyMention,
+      senderType: "user",
+      members: [alice, bob],
+    }),
+  ).toEqual({
+    memberIds: [],
+    mentionAll: false,
+    addressed: false,
   });
 });

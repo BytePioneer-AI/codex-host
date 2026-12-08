@@ -124,7 +124,7 @@ interface DesktopSurfacesRuntime {
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
   mountSettingsSurface?(
-    kind: "extensions",
+    kind: "extensions" | "mobile-web" | "session-import",
     shadowRoot: ShadowRoot,
     adapter: unknown,
   ): DesktopSettingsSurfaceHandle;
@@ -784,6 +784,34 @@ export function installDesktopSurfacesLifecycle(
               ...(row.isDefault === true ? { isDefault: true } : {}),
               ...(thinkingOptions.length > 0 ? { supportsThinking: true, thinkingOptions } : {}),
             });
+          }
+          const configRaw = await withTimeout(
+            client.sendDesktopSurfaceRequest<{
+              config?: { model?: unknown } | null;
+            }>("config/read", { includeLayers: false }),
+            HARNESS_CATALOG_DISCOVERY_TIMEOUT_MS,
+          ).catch(() => undefined);
+          const configuredModel =
+            typeof configRaw?.config?.model === "string" && configRaw.config.model.trim().length > 0
+              ? configRaw.config.model.trim()
+              : undefined;
+          if (configuredModel !== undefined) {
+            let matched = false;
+            for (const model of models) {
+              if (model.id === configuredModel) {
+                model.isDefault = true;
+                matched = true;
+              } else if (model.isDefault) {
+                delete model.isDefault;
+              }
+            }
+            if (!matched) {
+              models.unshift({
+                id: configuredModel,
+                label: configuredModel,
+                isDefault: true,
+              });
+            }
           }
           if (models.length > 0) {
             codexEntry.models = models;

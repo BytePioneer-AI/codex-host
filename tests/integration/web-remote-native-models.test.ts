@@ -121,7 +121,7 @@ it("switches remote Codex speed tiers and skips unchanged Refs without consultin
           label: "Astra · Ultrafast",
           supportedThinkingOptionIds: ["high"],
         },
-        { ref: { id: "gpt-other" }, label: "Other" },
+        { ref: { id: "gpt-other" }, label: "Other", supportedThinkingOptionIds: ["high"] },
       ],
       defaultModel: { id: "gpt-other" },
       thinkingOptions: [{ id: "high", label: "High" }],

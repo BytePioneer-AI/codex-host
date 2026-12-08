@@ -36,6 +36,7 @@ import {
   canConfigureGroupSharedMemoryMaxBytes,
   deriveMemberRuntimeStatus,
   deriveRoomNeedsYou,
+  isRemoteGroupPeerOffline,
   visibleRoomMembers,
 } from "./derive.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
@@ -44,10 +45,19 @@ import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
-import { GroupComposer, type GroupComposerSendPayload } from "./GroupComposer.tsx";
+import type { GroupDraftAnnotation } from "./composer-drafts.ts";
+import {
+  GroupComposer,
+  type GroupComposerReplyFocusRequest,
+  type GroupComposerSendPayload,
+} from "./GroupComposer.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
-import { GroupTimeline, type GroupOpenFileHandler } from "./GroupTimeline.tsx";
+import {
+  GroupTimeline,
+  type GroupOpenFileHandler,
+  type GroupRevealAnnotationRequest,
+} from "./GroupTimeline.tsx";
 import {
   GroupLiveObserver,
   inspectSessionLatestTurn,
@@ -55,6 +65,7 @@ import {
   type GroupLiveStopToken,
 } from "./live-observer.ts";
 import { applyInitialGroupPageWidths, GroupWidthControls } from "./GroupWidthControls.tsx";
+import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
@@ -181,6 +192,11 @@ export function GroupChatPage({
     [harnessCatalog],
   );
   const getCatalogSnapshot = useCallback(() => harnessCatalog.getSnapshot(), [harnessCatalog]);
+  const subscribeWorkspaces = useCallback(
+    (fn: () => void) => workspacesList.subscribe(fn),
+    [workspacesList],
+  );
+  const getWorkspacesSnapshot = useCallback(() => workspacesList.getSnapshot(), [workspacesList]);
   const subscribePanelInfo = useCallback(
     (fn: () => void) => (panelInfo ? panelInfo.subscribe(fn) : noopUnsubscribe),
     [panelInfo],
@@ -227,6 +243,11 @@ export function GroupChatPage({
     getCatalogSnapshot,
     getCatalogSnapshot,
   );
+  const workspacesSnapshot = useSyncExternalStore(
+    subscribeWorkspaces,
+    getWorkspacesSnapshot,
+    getWorkspacesSnapshot,
+  );
   const currentPanelId = useSyncExternalStore(
     subscribePanelInfo,
     getCurrentPanelId,
@@ -255,8 +276,14 @@ export function GroupChatPage({
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [fallbackMemoryOpen, setFallbackMemoryOpen] = useState(false);
-  const [replyTarget, setReplyTarget] = useState<GroupMessage | null>(null);
   const [focusedMemberId, setFocusedMemberId] = useState<string | null>(null);
+  const [replyFocusRequest, setReplyFocusRequest] = useState<GroupComposerReplyFocusRequest | null>(
+    null,
+  );
+  const replyFocusSeqRef = useRef(0);
+  const [revealAnnotationRequest, setRevealAnnotationRequest] =
+    useState<GroupRevealAnnotationRequest | null>(null);
+  const revealAnnotationSeqRef = useRef(0);
   const [followingTail, setFollowingTail] = useState(true);
   const [stoppingMemberIds, setStoppingMemberIds] = useState<ReadonlySet<string>>(() => new Set());
   const [stoppingRoomId, setStoppingRoomId] = useState<string | null>(null);
@@ -390,8 +417,9 @@ export function GroupChatPage({
   useEffect(() => {
     if (prevLoadedRoomIdRef.current !== activeRoomId) {
       prevLoadedRoomIdRef.current = activeRoomId;
-      setReplyTarget(null);
       setFocusedMemberId(null);
+      setReplyFocusRequest(null);
+      setRevealAnnotationRequest(null);
       setAddMemberOpen(false);
       setFollowingTail(true);
       clearAllStoppingTimers();
@@ -430,8 +458,37 @@ export function GroupChatPage({
 
   const handleOpenAddMember = useCallback(() => setAddMemberOpen(true), []);
   const handleCloseAddMember = useCallback(() => setAddMemberOpen(false), []);
-  const handleClearReply = useCallback(() => setReplyTarget(null), []);
-  const handleReply = useCallback((msg: GroupMessage) => setReplyTarget(msg), []);
+  const handleClearReply = useCallback(() => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      groupStore.composerDrafts.setReplyTarget(currentRoomId, null);
+    }
+    setReplyFocusRequest(null);
+  }, [groupStore]);
+  const handleReply = useCallback(
+    (msg: GroupMessage) => {
+      const currentRoomId = roomRef.current?.roomId;
+      if (currentRoomId === undefined) return;
+      groupStore.composerDrafts.setReplyTarget(currentRoomId, msg);
+      replyFocusSeqRef.current += 1;
+      setReplyFocusRequest({
+        roomId: currentRoomId,
+        message: msg,
+        seq: replyFocusSeqRef.current,
+      });
+    },
+    [groupStore],
+  );
+  const handleRevealAnnotation = useCallback((annotation: GroupDraftAnnotation) => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId === undefined) return;
+    revealAnnotationSeqRef.current += 1;
+    setRevealAnnotationRequest({
+      roomId: currentRoomId,
+      annotation,
+      seq: revealAnnotationSeqRef.current,
+    });
+  }, []);
 
   const handleToggleWorkspaceSidebar = useMemo(
     () =>
@@ -507,9 +564,19 @@ export function GroupChatPage({
     ): Promise<void> => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
-      for (const entry of entries) {
-        await groupStore.addMember({ roomId: currentRoomId, member: entry.input });
-        onMemberAdded(entry.key);
+      let addedAny = false;
+      try {
+        for (const entry of entries) {
+          await groupStore.addMember({ roomId: currentRoomId, member: entry.input });
+          addedAny = true;
+          onMemberAdded(entry.key);
+        }
+      } finally {
+        if (addedAny) {
+          const cache = getRoomMemberConfigCache(groupStore);
+          cache.invalidate(currentRoomId);
+          cache.prefetch(currentRoomId);
+        }
       }
     },
     [groupStore],
@@ -517,7 +584,7 @@ export function GroupChatPage({
 
   const handleSend = useCallback(
     async (payload: GroupComposerSendPayload): Promise<void> => {
-      const currentRoomId = roomRef.current?.roomId;
+      const currentRoomId = payload.roomId ?? roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
       await groupStore.postMessage({
         roomId: currentRoomId,
@@ -884,6 +951,7 @@ export function GroupChatPage({
       liveTargets.every((target) => stoppingMemberIds.has(target.member.memberId)));
 
   const sharedMemorySupported = canAccessGroupSharedMemory(room);
+  const remotePeerOffline = isRemoteGroupPeerOffline(room, workspacesSnapshot);
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
   const isWorkbench = resolveGroupRoomMode(room) === "workbench";
@@ -924,6 +992,7 @@ export function GroupChatPage({
             sessionStatuses={sessionStatuses}
             groupStore={groupStore}
             harnessLabelOf={harnessLabelOf}
+            remotePeerOffline={remotePeerOffline}
             onOpenAddMember={handleOpenAddMember}
             loadModelCatalog={loadModelCatalog}
             onHandoffMember={handoffMember}
@@ -1055,6 +1124,9 @@ export function GroupChatPage({
                 harnessLabelOf={harnessLabelOf}
                 cwdOfThread={cwdOfThread}
                 groupStore={groupStore}
+                revealAnnotationRequest={
+                  revealAnnotationRequest?.roomId === room.roomId ? revealAnnotationRequest : null
+                }
                 onLoadEarlier={handleLoadEarlier}
                 onFocusMember={isWorkbench ? setFocusedMemberId : undefined}
                 onJumpThread={handleJumpThread}
@@ -1071,13 +1143,17 @@ export function GroupChatPage({
             <GroupComposer
               key={room.roomId}
               room={room}
+              draftStore={groupStore.composerDrafts}
               leaderMemberId={effectiveLeaderMemberId}
               focusedMember={focusedMember}
-              replyTarget={replyTarget}
+              replyFocusRequest={
+                replyFocusRequest?.roomId === room.roomId ? replyFocusRequest : null
+              }
               runningCount={liveTargets.length}
               stoppingAll={allTargetsStopping}
               onStopAll={handleStopAll}
               onClearReply={handleClearReply}
+              onRevealAnnotation={handleRevealAnnotation}
               onSend={handleSend}
               onChangePolicy={handleChangePolicy}
               voice={voice}

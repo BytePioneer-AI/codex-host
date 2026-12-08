@@ -20,7 +20,10 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconChevronDownOutlineRegular,
+  locateResponseAnnotation,
+  SelectionActions,
   writeClipboard,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   groupAttachmentDownloadUrl,
@@ -28,6 +31,7 @@ import {
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
+import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
   GroupAvatarStack,
   PLAIN_HARNESS_ACCENT,
@@ -51,8 +55,13 @@ import {
 } from "./GroupMessageMarkdown.tsx";
 import { GroupTimelineRow, type GroupTimelineMemberVisual } from "./GroupTimelineRow.tsx";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
-import { groupMarkdownLabels } from "./locales.ts";
+import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
 import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
+import {
+  buildAgentReplyAnnotationsMap,
+  EMPTY_GROUP_ANNOTATIONS,
+  parseGroupAnnotatedContent,
+} from "./response-annotations.tsx";
 import type { GroupStore } from "./store.ts";
 import { useGroupTailHydration } from "./tail-hydration.ts";
 import {
@@ -73,6 +82,12 @@ export {
   type GroupOpenFileOptions,
 };
 
+export interface GroupRevealAnnotationRequest {
+  readonly roomId: string;
+  readonly annotation: GroupDraftAnnotation;
+  readonly seq: number;
+}
+
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
@@ -87,6 +102,7 @@ export interface GroupTimelineProps {
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
+  readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
   readonly onLoadEarlier: () => void;
   readonly onFocusMember?: ((memberId: string) => void) | undefined;
   readonly onJumpThread: (threadId: string) => void;
@@ -207,6 +223,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   harnessLabelOf,
   cwdOfThread,
   groupStore,
+  revealAnnotationRequest = null,
   onLoadEarlier,
   onFocusMember,
   onJumpThread,
@@ -407,6 +424,25 @@ export const GroupTimeline = memo(function GroupTimeline({
   const lastFullSeqRef = useRef<number>(messages[messages.length - 1]?.seq ?? 0);
 
   const mdLabels = useMemo(() => groupMarkdownLabels(t), [t]);
+  const selectionLabels = useMemo(() => groupSelectionLabels(t), [t]);
+  const annotationLabels = useMemo(() => groupAnnotationLabels(t), [t]);
+  const replyAnnotationsBySeq = useMemo(() => buildAgentReplyAnnotationsMap(messages), [messages]);
+  const lastHandledRevealSeqRef = useRef(0);
+  const pendingRevealRef = useRef<GroupDraftAnnotation | null>(null);
+  const revealHoverTimerRef = useRef<number | null>(null);
+  const handleAddSelection = useCallback(
+    (draft: SelectionAnnotationDraft, host: Element): boolean => {
+      const from = host.getAttribute("data-selection-from")?.trim() || undefined;
+      const rawSeq = host.getAttribute("data-selection-seq");
+      const seq = rawSeq !== null && /^\d+$/u.test(rawSeq) ? Number(rawSeq) : undefined;
+      return groupStore.composerDrafts.addAnnotation(room.roomId, {
+        ...draft,
+        ...(from !== undefined ? { from } : {}),
+        ...(seq !== undefined ? { seq } : {}),
+      });
+    },
+    [groupStore, room.roomId],
+  );
   const imageLabels = useMemo(
     () => ({
       open: t("markdown.image.open"),
@@ -1476,6 +1512,121 @@ export const GroupTimeline = memo(function GroupTimeline({
     onLoadEarlier();
   }, [captureHeadAnchor, flushTailHydrationForUpwardRead, onLoadEarlier]);
 
+  const scrollToAnnotation = useCallback(
+    (annotation: GroupDraftAnnotation): boolean => {
+      const scrollEl = scrollRef.current;
+      const innerEl = innerRef.current;
+      if (scrollEl === null || innerEl === null) return false;
+      const scrollTopEdge = scrollEl.getBoundingClientRect().top;
+      let targetTop: number | null = null;
+      if (annotation.anchor !== undefined) {
+        const located = locateResponseAnnotation(innerEl, annotation.anchor, annotation.text);
+        if (located !== undefined) {
+          const rect =
+            Array.from(located.range.getClientRects()).find(
+              (candidate) => candidate.width !== 0 || candidate.height !== 0,
+            ) ??
+            (() => {
+              const fallback = located.range.getBoundingClientRect();
+              return fallback.width === 0 && fallback.height === 0 ? undefined : fallback;
+            })();
+          if (rect !== undefined) {
+            targetTop = Math.max(
+              0,
+              scrollEl.scrollTop + rect.top - scrollTopEdge - scrollEl.clientHeight * 0.3,
+            );
+          }
+        }
+      }
+      if (targetTop === null && annotation.seq !== undefined) {
+        const row = innerEl.querySelector<HTMLElement>(
+          `[data-group-msg-seq="${String(annotation.seq)}"]`,
+        );
+        if (row !== null) {
+          targetTop = Math.max(
+            0,
+            scrollEl.scrollTop +
+              row.getBoundingClientRect().top -
+              scrollTopEdge -
+              scrollEl.clientHeight * 0.25,
+          );
+        }
+      }
+      if (targetTop === null) return false;
+      pendingLiveScrollRef.current = false;
+      pendingUserScrollRef.current = false;
+      pendingRestoreAnchorRef.current = null;
+      resizeAnchorLockRef.current = null;
+      updateFollowingTail(false, { awayFromBottom: true });
+      groupStore.setFollowingTail(room.roomId, false);
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+      } else {
+        scrollEl.scrollTop = targetTop;
+      }
+      groupStore.composerDrafts.setHoveredAnnotation(room.roomId, annotation.id);
+      if (revealHoverTimerRef.current !== null) {
+        window.clearTimeout(revealHoverTimerRef.current);
+      }
+      const targetRoomId = room.roomId;
+      const targetId = annotation.id;
+      revealHoverTimerRef.current = window.setTimeout(() => {
+        revealHoverTimerRef.current = null;
+        if (groupStore.composerDrafts.getSnapshot(targetRoomId).hoveredAnnotationId === targetId) {
+          groupStore.composerDrafts.setHoveredAnnotation(targetRoomId, null);
+        }
+      }, 1_400);
+      return true;
+    },
+    [groupStore, room.roomId, updateFollowingTail],
+  );
+
+  useEffect(() => {
+    pendingRevealRef.current = null;
+    return () => {
+      if (revealHoverTimerRef.current !== null) {
+        window.clearTimeout(revealHoverTimerRef.current);
+        revealHoverTimerRef.current = null;
+      }
+    };
+  }, [room.roomId]);
+
+  useEffect(() => {
+    if (
+      revealAnnotationRequest === null ||
+      revealAnnotationRequest.roomId !== room.roomId ||
+      revealAnnotationRequest.seq === lastHandledRevealSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
+    const target = revealAnnotationRequest.annotation;
+    if (scrollToAnnotation(target)) return;
+    if (tailHydratingRef.current && (target.seq === undefined || messageBySeq.has(target.seq))) {
+      pendingRevealRef.current = target;
+      flushTailHydration();
+      return;
+    }
+    showToast(t("annotation.revealUnavailable"));
+  }, [
+    revealAnnotationRequest,
+    room.roomId,
+    scrollToAnnotation,
+    messageBySeq,
+    flushTailHydration,
+    showToast,
+    t,
+  ]);
+
+  useLayoutEffect(() => {
+    const pending = pendingRevealRef.current;
+    if (pending === null || tailHydrating) return;
+    pendingRevealRef.current = null;
+    if (!scrollToAnnotation(pending)) {
+      showToast(t("annotation.revealUnavailable"));
+    }
+  }, [tailHydrating, visibleMessages, scrollToAnnotation, showToast, t]);
+
   const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
   const [expandedDelegationState, setExpandedDelegationState] = useState<{
     readonly roomId: string;
@@ -1601,8 +1752,16 @@ export const GroupTimeline = memo(function GroupTimeline({
                       : (targetMember?.displayName ??
                         target.senderName ??
                         `#${String(msg.replyToSeq)}`);
-                const textExcerpt = target
-                  ? stripGroupMentionLinks(target.content).replace(/\s+/gu, " ").trim().slice(0, 72)
+                const parsedTarget =
+                  target !== undefined && target.senderType === "user"
+                    ? parseGroupAnnotatedContent(target.content)
+                    : null;
+                const excerptSource =
+                  parsedTarget !== null
+                    ? parsedTarget.body || parsedTarget.annotations[0]?.text || ""
+                    : (target?.content ?? "");
+                const textExcerpt = excerptSource
+                  ? stripGroupMentionLinks(excerptSource).replace(/\s+/gu, " ").trim().slice(0, 72)
                   : "";
                 const firstAttachment = target?.attachments?.[0];
                 replyToExcerpt =
@@ -1633,6 +1792,13 @@ export const GroupTimeline = memo(function GroupTimeline({
                   canOpenFiles={canOpenFiles}
                   effectiveHideLocalFileActions={effectiveHideLocalFileActions}
                   mdLabels={mdLabels}
+                  annotationLabels={annotationLabels}
+                  draftStore={groupStore.composerDrafts}
+                  replyAnnotations={
+                    msg.senderType === "agent"
+                      ? (replyAnnotationsBySeq.get(msg.seq) ?? EMPTY_GROUP_ANNOTATIONS)
+                      : EMPTY_GROUP_ANNOTATIONS
+                  }
                   imageLabels={imageLabels}
                   expandCodeLabel={expandCodeLabel}
                   collapseCodeLabel={collapseCodeLabel}
@@ -1704,6 +1870,12 @@ export const GroupTimeline = memo(function GroupTimeline({
           </div>
         )}
       </div>
+      <SelectionActions
+        key={room.roomId}
+        labels={selectionLabels}
+        onAdd={handleAddSelection}
+        container={innerRef}
+      />
       {linkMenu !== null && (
         <GroupLinkMenu
           linkMenu={linkMenu}

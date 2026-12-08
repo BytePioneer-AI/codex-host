@@ -55,6 +55,8 @@ export type RemotePeerSummaryWithSsh = RemotePeerSummary;
 
 export interface RemotePeerListResultWithSsh {
   localPlatform?: string;
+  localVersion?: string;
+  latestVersion?: string | null;
   peers: RemotePeerSummaryWithSsh[];
 }
 
@@ -249,6 +251,10 @@ export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerList
   return {
     peers,
     ...(typeof value.localPlatform === "string" ? { localPlatform: value.localPlatform } : {}),
+    ...(typeof value.localVersion === "string" ? { localVersion: value.localVersion } : {}),
+    ...(typeof value.latestVersion === "string" || value.latestVersion === null
+      ? { latestVersion: value.latestVersion }
+      : {}),
   };
 }
 

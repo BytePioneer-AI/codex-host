@@ -226,6 +226,11 @@ describe("public authenticated owner channel", () => {
         })}\n`,
       );
       if (!fails) {
+        const config = await readJsonLine(fixture.official.stdin);
+        expect(config.method).toBe("config/read");
+        fixture.official.stdout.write(
+          `${JSON.stringify({ id: config.id, result: { config: {}, origins: {} } })}\n`,
+        );
         const permission = await readJsonLine(fixture.official.stdin);
         expect(permission.method).toBe("permissionProfile/list");
         fixture.official.stdout.write(
@@ -454,6 +459,11 @@ describe("public authenticated owner channel", () => {
     expect(request.method).toBe("model/list");
     fixture.official.stdout.write(
       `${JSON.stringify({ id: request.id, result: { data: [{ model: "gpt", isDefault: true }] } })}\n`,
+    );
+    const config = await readJsonLine(fixture.official.stdin);
+    expect(config.method).toBe("config/read");
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: config.id, result: { config: {}, origins: {} } })}\n`,
     );
     await expect(codexPreferences).resolves.toMatchObject({ values: codexDefault });
     expect(fixture.adapter.sessions).toHaveLength(0);

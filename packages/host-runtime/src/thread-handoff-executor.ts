@@ -134,6 +134,7 @@ export type ThreadHandoffExecutionResult =
       result: ThreadHandoffResult;
       externalStartedThread?: JsonObject;
       officialStartedThread?: JsonObject;
+      officialStartedResult?: JsonObject;
     };
 
 export interface ExecuteThreadHandoffInput {
@@ -435,10 +436,15 @@ async function createOfficialHandoffTarget(input: {
       ...thread,
       ...(input.title ? { name: input.title } : {}),
     };
+    const officialStartedResult: JsonObject = {
+      ...(startedResult ?? {}),
+      thread: officialStartedThread,
+    };
     return {
       ok: true,
       result: threadHandoffResultSchema.parse({ threadId: parsedTargetId, handoff: metadata }),
       officialStartedThread,
+      officialStartedResult,
     };
   } catch (error) {
     await input.repository.removeThreadHandoff(newThreadId).catch((cleanupError) => {

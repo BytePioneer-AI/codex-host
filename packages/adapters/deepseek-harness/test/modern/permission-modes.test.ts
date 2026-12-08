@@ -72,6 +72,7 @@ describe("DeepSeek Harness Modern Permission Mode boundary", () => {
         {
           id: "danger-full-access",
           label: "danger-full-access",
+          dangerous: true,
           localizations: {
             en: { label: "Full access (dangerous)" },
             "zh-CN": { label: "完全访问（危险）" },

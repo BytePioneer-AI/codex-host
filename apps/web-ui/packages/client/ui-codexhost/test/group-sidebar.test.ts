@@ -1834,7 +1834,7 @@ describe("GroupStore leader selection queue", () => {
     // Active sender filter protects loaded history from loadRoom tail trimming while preserving
     // the unfiltered scroll snapshot, and clearing the filter resumes normal trimming.
     store.saveScrollState(activeId, { scrollTop: 9500, followingTail: true });
-    store.setSenderFilterActive(activeId, true);
+    const releaseFilterProtection = store.acquireSenderFilterProtection(activeId);
     store.store.update((draft) => {
       draft.messagesByRoom = {
         ...draft.messagesByRoom,
@@ -1859,7 +1859,7 @@ describe("GroupStore leader selection queue", () => {
     expect(duringFilter.at(-1)?.seq).toBe(401);
     expect(store.getScrollState(activeId)).toEqual({ scrollTop: 9500, followingTail: true });
 
-    store.setSenderFilterActive(activeId, false);
+    releaseFilterProtection();
     setGroupRpcTransport(async (method) => {
       if (method === "codexhost/groups/get") {
         return {
@@ -1875,6 +1875,78 @@ describe("GroupStore leader selection queue", () => {
     expect(afterClearFilter.length).toBe(200);
     expect(afterClearFilter[0]?.seq).toBe(203);
     expect(afterClearFilter.at(-1)?.seq).toBe(402);
+
+    store.dispose();
+  });
+
+  it("keeps sender filter tail-trim protection active until all owners for the room release", async () => {
+    const room = makeRoom("r_shared_filter", "Shared Filter Room", [
+      { memberId: "m-1", threadId: "t-1" },
+    ]);
+    const makeMsg = (roomId: string, seq: number) => ({
+      roomId,
+      seq,
+      messageId: `${roomId}-msg-${String(seq)}`,
+      senderType: "agent" as const,
+      senderMemberId: "m-1",
+      senderName: "A",
+      content: `Body ${String(seq)}`,
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    });
+
+    const store = makeGroupStore([room]);
+    store.saveScrollState(room.roomId, { scrollTop: 9500, followingTail: true });
+    store.store.update((draft) => {
+      draft.activeRoomId = room.roomId;
+      draft.messagesByRoom = {
+        [room.roomId]: Array.from({ length: 260 }, (_, i) => makeMsg(room.roomId, i + 1)),
+      };
+      draft.hasMoreByRoom = { [room.roomId]: true };
+    });
+
+    const releaseFirst = store.acquireSenderFilterProtection(room.roomId);
+    const releaseSecond = store.acquireSenderFilterProtection(room.roomId);
+
+    // Releasing one owner (even twice) must not drop protection held by the second owner.
+    releaseFirst();
+    releaseFirst();
+
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get") {
+        return {
+          room: structuredClone(room),
+          messages: [makeMsg(room.roomId, 261)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+    await store.loadRoom(room.roomId);
+    const whileSecondActive = store.store.getSnapshot().messagesByRoom[room.roomId] ?? [];
+    expect(whileSecondActive.length).toBe(261);
+    expect(whileSecondActive[0]?.seq).toBe(1);
+    expect(whileSecondActive.at(-1)?.seq).toBe(261);
+
+    // Once the last owner releases, tail trimming resumes normally.
+    releaseSecond();
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get") {
+        return {
+          room: structuredClone(room),
+          messages: [makeMsg(room.roomId, 262)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+    await store.loadRoom(room.roomId);
+    const afterAllReleased = store.store.getSnapshot().messagesByRoom[room.roomId] ?? [];
+    expect(afterAllReleased.length).toBe(200);
+    expect(afterAllReleased[0]?.seq).toBe(63);
+    expect(afterAllReleased.at(-1)?.seq).toBe(262);
+    expect(store.store.getSnapshot().hasMoreByRoom[room.roomId]).toBe(true);
 
     store.dispose();
   });

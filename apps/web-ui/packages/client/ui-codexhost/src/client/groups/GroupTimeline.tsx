@@ -738,11 +738,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;
-    const roomId = room.roomId;
-    groupStore.setSenderFilterActive(roomId, true);
-    return () => {
-      groupStore.setSenderFilterActive(roomId, false);
-    };
+    return groupStore.acquireSenderFilterProtection(room.roomId);
   }, [groupStore, room.roomId, isFilterActive]);
 
   // Persist current room scroll position on room switch or unmount (never overwrite with filtered scroll).

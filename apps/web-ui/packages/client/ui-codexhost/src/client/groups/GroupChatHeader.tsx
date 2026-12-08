@@ -270,6 +270,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           : null;
       entries.push({
         id: option.id,
+        role: "menuitemcheckbox",
         icon:
           option.kind === "user" ? (
             <UserSenderIcon />

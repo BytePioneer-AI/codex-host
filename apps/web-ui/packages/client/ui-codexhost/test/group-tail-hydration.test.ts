@@ -1196,4 +1196,204 @@ describe("useGroupTailHydration", () => {
       host.remove();
     }
   });
+
+  it("keeps upward reading state in an empty filtered view across filtered-out messages, initializes on first match, and holds store tail trimming while filtered", async () => {
+    const aliceId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const bobId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const carolId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const room: GroupRoom = {
+      roomId: "room-filter-empty",
+      title: "Filter Empty Room",
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      lastSeq: 2,
+      members: [
+        {
+          memberId: aliceId,
+          threadId: "thread-alice",
+          handle: "alice",
+          displayName: "Alice",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 2,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+        {
+          memberId: bobId,
+          threadId: "thread-bob",
+          handle: "bob",
+          displayName: "Bob",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 2,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+        {
+          memberId: carolId,
+          threadId: "thread-carol",
+          handle: "carol",
+          displayName: "Carol",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 2,
+          lastRosterVersion: 1,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    };
+
+    const makeSenderMsg = (seq: number, memberId: string, name: string): GroupMessage => ({
+      roomId: room.roomId,
+      seq,
+      messageId: `msg-${String(seq)}`,
+      senderType: "agent",
+      senderMemberId: memberId,
+      senderName: name,
+      content: `Message ${String(seq)}`,
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    });
+
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [room];
+      draft.activeRoomId = room.roomId;
+      draft.listStatus = "ready";
+    });
+    store.saveScrollState(room.roomId, { scrollTop: 3000, followingTail: true });
+
+    const t = ((key: GroupsLocaleKey) =>
+      groupsEn[key] ?? String(key)) as TranslateNS<"codexhostGroups">;
+    const onFollowingTailChange = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const renderFiltered = (
+      msgs: readonly GroupMessage[],
+      selectedSenderIds: ReadonlySet<string>,
+      hasLiveEntries = true,
+    ) =>
+      createElement(GroupTimeline, {
+        room,
+        messages: msgs,
+        hasMore: false,
+        loadingOlder: false,
+        hasLiveEntries,
+        harnessLabelOf: (id) => id,
+        groupStore: store,
+        onLoadEarlier: () => {},
+        onJumpThread: () => {},
+        onReply: () => {},
+        onFollowingTailChange,
+        selectedSenderIds,
+        t,
+      });
+
+    try {
+      const initialMsgs = [makeSenderMsg(1, bobId, "Bob"), makeSenderMsg(2, bobId, "Bob")];
+      const filterAlice = new Set([aliceId]);
+      await act(async () => {
+        root.render(renderFiltered(initialMsgs, filterAlice));
+      });
+
+      const scroller = host.querySelector<HTMLDivElement>("[data-group-timeline-scroll]")!;
+      let currentScrollHeight = 2000;
+      Object.defineProperty(scroller, "scrollHeight", {
+        get: () => currentScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scroller, "clientHeight", { value: 500, configurable: true });
+
+      // Simulate scrolling up through Alice's live streaming reply while no historical message matches Alice.
+      scroller.scrollTop = 1500;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      scroller.scrollTop = 400;
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+
+      // Filtered-out message from Bob arrives: must NOT re-initialize the view or re-enable tail follow.
+      onFollowingTailChange.mockClear();
+      const withBob3 = [...initialMsgs, makeSenderMsg(3, bobId, "Bob")];
+      await act(async () => {
+        root.render(renderFiltered(withBob3, filterAlice));
+      });
+      expect(scroller.scrollTop).toBe(400);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+      expect(onFollowingTailChange).not.toHaveBeenCalledWith(true);
+
+      // Alice's first matching historical message commits: upward reading state stays preserved.
+      const withAlice4 = [...withBob3, makeSenderMsg(4, aliceId, "Alice")];
+      await act(async () => {
+        root.render(renderFiltered(withAlice4, filterAlice, false));
+      });
+      expect(scroller.scrollTop).toBe(400);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(false);
+
+      // Switching to filter Carol (also empty initially, user stays at tail) initializes to tail on first match.
+      const filterCarol = new Set([carolId]);
+      await act(async () => {
+        root.render(renderFiltered(withAlice4, filterCarol, false));
+      });
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+      currentScrollHeight = 1400;
+      const withCarol5 = [...withAlice4, makeSenderMsg(5, carolId, "Carol")];
+      await act(async () => {
+        root.render(renderFiltered(withCarol5, filterCarol, false));
+      });
+      expect(scroller.scrollTop).toBe(1400);
+      expect(scroller.hasAttribute("data-group-following-tail")).toBe(true);
+
+      // Active filter holds inactive tail shrinking even when unfiltered scrollState has followingTail=true.
+      const manyMsgs = Array.from({ length: 120 }, (_, i) => makeSenderMsg(i + 1, bobId, "Bob"));
+      store.store.update((draft) => {
+        draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: manyMsgs };
+        draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: false };
+      });
+      await act(async () => {
+        root.render(renderFiltered(manyMsgs, filterCarol, false));
+      });
+      store.handleGroupPanelActive(false);
+      expect(store.store.getSnapshot().messagesByRoom[room.roomId]?.length).toBe(120);
+      expect(store.getScrollState(room.roomId)).toEqual({ scrollTop: 3000, followingTail: true });
+
+      // Clearing the filter restores original tail-trimming policy.
+      await act(async () => {
+        root.render(renderFiltered(manyMsgs, new Set(), false));
+      });
+      store.handleGroupPanelActive(false);
+      expect(store.store.getSnapshot().messagesByRoom[room.roomId]?.length).toBe(80);
+      expect(store.store.getSnapshot().hasMoreByRoom[room.roomId]).toBe(true);
+    } finally {
+      store.dispose();
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
 });

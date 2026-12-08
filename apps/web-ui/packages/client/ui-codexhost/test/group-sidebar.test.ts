@@ -1831,6 +1831,51 @@ describe("GroupStore leader selection queue", () => {
     expect(afterStaleOlder.at(-1)?.seq).toBe(322);
     expect(store.store.getSnapshot().hasMoreByRoom[activeId]).toBe(true);
 
+    // Active sender filter protects loaded history from loadRoom tail trimming while preserving
+    // the unfiltered scroll snapshot, and clearing the filter resumes normal trimming.
+    store.saveScrollState(activeId, { scrollTop: 9500, followingTail: true });
+    store.setSenderFilterActive(activeId, true);
+    store.store.update((draft) => {
+      draft.messagesByRoom = {
+        ...draft.messagesByRoom,
+        [activeId]: Array.from({ length: 320 }, (_, i) => makeMsg(activeId, 81 + i)),
+      };
+      draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [activeId]: true };
+    });
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get") {
+        return {
+          room: structuredClone(rooms[8]!),
+          messages: [makeMsg(activeId, 401)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+    await store.loadRoom(activeId);
+    const duringFilter = store.store.getSnapshot().messagesByRoom[activeId] ?? [];
+    expect(duringFilter.length).toBe(321);
+    expect(duringFilter[0]?.seq).toBe(81);
+    expect(duringFilter.at(-1)?.seq).toBe(401);
+    expect(store.getScrollState(activeId)).toEqual({ scrollTop: 9500, followingTail: true });
+
+    store.setSenderFilterActive(activeId, false);
+    setGroupRpcTransport(async (method) => {
+      if (method === "codexhost/groups/get") {
+        return {
+          room: structuredClone(rooms[8]!),
+          messages: [makeMsg(activeId, 402)],
+          hasMore: true,
+        } as never;
+      }
+      return {} as never;
+    });
+    await store.loadRoom(activeId);
+    const afterClearFilter = store.store.getSnapshot().messagesByRoom[activeId] ?? [];
+    expect(afterClearFilter.length).toBe(200);
+    expect(afterClearFilter[0]?.seq).toBe(203);
+    expect(afterClearFilter.at(-1)?.seq).toBe(402);
+
     store.dispose();
   });
 });

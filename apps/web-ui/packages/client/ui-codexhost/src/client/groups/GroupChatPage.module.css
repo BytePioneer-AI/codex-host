@@ -2695,7 +2695,8 @@
     inset-inline: 0;
   }
 
-  .filterMenu [role="menuitem"] {
+  .filterMenu [role="menuitem"],
+  .filterMenu [role="menuitemcheckbox"] {
     min-height: 44px;
   }
 

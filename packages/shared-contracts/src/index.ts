@@ -598,6 +598,7 @@ export {
   remotePeerListDirsResultSchema,
   remotePeerCreateDirParamsSchema,
   remotePeerCreateDirResultSchema,
+  remotePeerCreateWorkspaceBodySchema,
   remotePeerCreateWorkspaceParamsSchema,
   remotePeerRenameWorkspaceParamsSchema,
   remotePeerDeleteWorkspaceParamsSchema,

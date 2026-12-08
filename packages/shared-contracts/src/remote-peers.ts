@@ -227,6 +227,7 @@ export const remotePeerSummarySchema = z.object({
   supportsPeerPairing: z.boolean().optional(),
   supportsSshPeerPairing: z.boolean().optional(),
   supportsSelfUpdate: z.boolean().optional(),
+  supportsProjectlessWorkspaces: z.boolean().optional(),
   /** Omitted when either side's node mapping is unknown. */
   pairedBack: z.boolean().optional(),
   /** Other configured remote peerIds on this Hub present in this peer's `manifest.peerNodes`. */
@@ -634,6 +635,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** GET/POST /api/peer/v1/update are available for authenticated remote self-update. */
   selfUpdate: z.literal(1).optional(),
+  /** POST /api/peer/v1/workspaces accepts a projectless (no-folder) conversation creation. */
+  projectlessWorkspaces: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 
@@ -779,11 +782,47 @@ export const remotePeerCreateDirResultSchema = z.object({
 });
 export type RemotePeerCreateDirResult = z.infer<typeof remotePeerCreateDirResultSchema>;
 
-export const remotePeerCreateWorkspaceParamsSchema = z.object({
-  peerId: remotePeerIdSchema,
-  path: z.string().min(1).max(8192),
+/** A workspace target carries either a folder path or a projectless marker, never both. */
+function rejectProjectlessPathConflict(
+  value: { path?: string | undefined; projectless?: boolean | undefined },
+  context: z.RefinementCtx,
+): void {
+  if (value.projectless === true) {
+    if (value.path !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "A projectless workspace cannot specify a path",
+        path: ["path"],
+      });
+    }
+    return;
+  }
+  if (value.path === undefined || value.path.trim() === "") {
+    context.addIssue({
+      code: "custom",
+      message: "A workspace path is required unless projectless",
+      path: ["path"],
+    });
+  }
+}
+
+const remotePeerCreateWorkspaceTarget = {
+  path: z.string().min(1).max(8192).optional(),
   title: z.string().trim().min(1).max(255).optional(),
-});
+  /** Create a projectless (no-folder) conversation; the Peer allocates a scratch directory. */
+  projectless: z.literal(true).optional(),
+  /** Optional first-prompt hint used to name the projectless working directory. */
+  prompt: z.string().max(16_384).optional(),
+};
+
+/** Body of `POST /api/peer/v1/workspaces`; the gateway strips the client `peerId`. */
+export const remotePeerCreateWorkspaceBodySchema = z
+  .object(remotePeerCreateWorkspaceTarget)
+  .superRefine(rejectProjectlessPathConflict);
+
+export const remotePeerCreateWorkspaceParamsSchema = z
+  .object({ peerId: remotePeerIdSchema, ...remotePeerCreateWorkspaceTarget })
+  .superRefine(rejectProjectlessPathConflict);
 export type RemotePeerCreateWorkspaceParams = z.infer<typeof remotePeerCreateWorkspaceParamsSchema>;
 
 export const remotePeerRenameWorkspaceParamsSchema = z.object({

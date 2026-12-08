@@ -578,6 +578,7 @@ export class PeerHostClient {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
             supportsSelfUpdate: capabilities?.selfUpdate === 1,
+            supportsProjectlessWorkspaces: capabilities?.projectlessWorkspaces === 1,
           }
         : {}),
       ...(shareOrigins !== undefined ? { shareOrigins } : {}),
@@ -1195,8 +1196,13 @@ export class PeerHostClient {
     );
   }
 
-  createWorkspace({ path, title }: Pick<c.RemotePeerCreateWorkspaceParams, "path" | "title">) {
-    return this.workspace("POST", { path, title });
+  createWorkspace({
+    path,
+    title,
+    projectless,
+    prompt,
+  }: Pick<c.RemotePeerCreateWorkspaceParams, "path" | "title" | "projectless" | "prompt">) {
+    return this.workspace("POST", { path, title, projectless, prompt });
   }
 
   renameWorkspace({

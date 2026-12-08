@@ -8,6 +8,7 @@ import {
   peerDelegationHostSummarySchema,
   remotePeerAddParamsSchema,
   remotePeerColorSchema,
+  remotePeerCreateWorkspaceParamsSchema,
   remotePeerIntroduceParamsSchema,
   remotePeerIntroduceResultSchema,
   remotePeerManifestSchema,
@@ -250,5 +251,69 @@ describe("remote peer host colors", () => {
         projects: [],
       }).nodeId,
     ).toBe("node-b-uuid");
+  });
+});
+
+describe("remote peer projectless workspace creation", () => {
+  it("accepts folder-based creation with a path", () => {
+    const parsed = remotePeerCreateWorkspaceParamsSchema.parse({
+      peerId: "peer-1",
+      path: "/home/me/project",
+    });
+    expect(parsed.path).toBe("/home/me/project");
+    expect(parsed.projectless).toBeUndefined();
+  });
+
+  it("accepts projectless creation without a path", () => {
+    const parsed = remotePeerCreateWorkspaceParamsSchema.parse({
+      peerId: "peer-1",
+      projectless: true,
+      prompt: "fix the login bug",
+      title: "Login bug",
+    });
+    expect(parsed.projectless).toBe(true);
+    expect(parsed.path).toBeUndefined();
+  });
+
+  it("rejects a missing path when not projectless", () => {
+    expect(() => remotePeerCreateWorkspaceParamsSchema.parse({ peerId: "peer-1" })).toThrow();
+  });
+
+  it("rejects projectless together with a path", () => {
+    expect(() =>
+      remotePeerCreateWorkspaceParamsSchema.parse({
+        peerId: "peer-1",
+        projectless: true,
+        path: "/home/me/project",
+      }),
+    ).toThrow();
+  });
+
+  it("advertises the projectlessWorkspaces capability and summary flag", () => {
+    const manifest = remotePeerManifestSchema.parse({
+      version: "0.39.0",
+      platform: "darwin",
+      hostname: "node-b",
+      epoch: "epoch-1",
+      projects: [],
+      capabilities: { projectlessWorkspaces: 1 },
+    });
+    expect(manifest.capabilities?.projectlessWorkspaces).toBe(1);
+
+    const summary = remotePeerSummarySchema.parse({
+      peerId: "peer-1",
+      hostId: "remote-peer:peer-1",
+      name: "Mac Studio",
+      origin: "https://peer.r.chost.dev",
+      transportKind: "relay",
+      encrypted: true,
+      enabled: true,
+      state: "connected",
+      supportsProjectlessWorkspaces: true,
+      projectCount: 0,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(summary.supportsProjectlessWorkspaces).toBe(true);
   });
 });

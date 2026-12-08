@@ -6,6 +6,8 @@ import { packageMetadata as protocolCore } from "@codexhost/protocol-core";
 import { packageMetadata as sharedContracts } from "@codexhost/shared-contracts";
 import { packageMetadata as updateManager } from "@codexhost/update-manager";
 
+export { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+export type { ProjectlessWorkspace } from "./projectless-workspace.js";
 export { loadHarnessPlugins } from "./harness-plugin-loader.js";
 export type {
   LoadHarnessPluginsOptions,

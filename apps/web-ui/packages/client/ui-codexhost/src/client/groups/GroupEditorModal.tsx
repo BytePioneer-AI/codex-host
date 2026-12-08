@@ -1364,20 +1364,7 @@ function GroupEditorModalContent({
                 const permissionUnavailable =
                   chosenPermission !== "" && selectedPermissionMode === undefined;
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
-                const hasPermissionControl = showPermission || showPermissionRetry;
                 const showWorktree = item.kind !== "existing" && canUseWorktree;
-                const harnessControlCount =
-                  item.kind === "harness"
-                    ? (hasModelSelect ? 1 : 0) +
-                      (hasThinkingSelect ? 1 : 0) +
-                      (hasPermissionControl ? 1 : 0)
-                    : 0;
-                const hasRoleSecondaryRow =
-                  item.kind === "role" && (hasPermissionControl || showWorktree);
-                const isCompactCard =
-                  (item.kind === "harness" && harnessControlCount === 0 && !showWorktree) ||
-                  (item.kind === "role" && !hasRoleSecondaryRow) ||
-                  item.kind === "existing";
 
                 const permissionControlNode = showPermission ? (
                   <SelectField<"" | HarnessPermissionModeId>
@@ -1385,11 +1372,15 @@ function GroupEditorModalContent({
                     showSelectedDescription={false}
                     className={clsx(
                       css.compactSelect,
+                      css.compactSelectPermission,
                       isDangerousPermission && css.compactSelectDangerous,
                     )}
                     leadingIcon={
                       isDangerousPermission ? (
-                        <PermissionIconFullAccessRegular size={12} />
+                        <PermissionIconFullAccessRegular
+                          size={12}
+                          className={css.permissionDangerIcon}
+                        />
                       ) : undefined
                     }
                     ariaLabel={t("editor.permissionAria", {
@@ -1408,7 +1399,14 @@ function GroupEditorModalContent({
                           value: permission.id,
                           label,
                           ...(isDangerousPermissionMode(permission)
-                            ? { icon: <PermissionIconFullAccessRegular size={13} /> }
+                            ? {
+                                icon: (
+                                  <PermissionIconFullAccessRegular
+                                    size={13}
+                                    className={css.permissionDangerIcon}
+                                  />
+                                ),
+                              }
                             : {}),
                           ...(description !== undefined ? { description } : {}),
                         };
@@ -1445,6 +1443,63 @@ function GroupEditorModalContent({
                   </Button>
                 ) : null;
 
+                const paramEntries: Array<{ readonly key: string; readonly node: ReactNode }> = [];
+                if (item.kind === "harness" && hasModelSelect && harnessGroup) {
+                  paramEntries.push({
+                    key: "model",
+                    node: (
+                      <SelectField
+                        size="sm"
+                        className={clsx(css.compactSelect, css.compactSelectModel)}
+                        ariaLabel={t("editor.modelAria", { harness: harnessGroup.name })}
+                        value={chosenModel}
+                        options={[
+                          { value: "", label: t("editor.modelDefault") },
+                          ...harnessGroup.models.map((m) => ({ value: m.id, label: m.name })),
+                        ]}
+                        onChange={(nextModel) =>
+                          updateHarnessModel(item.key, harnessGroup, nextModel)
+                        }
+                      />
+                    ),
+                  });
+                }
+                if (item.kind === "harness" && hasThinkingSelect && harnessGroup) {
+                  paramEntries.push({
+                    key: "thinking",
+                    node: (
+                      <SelectField
+                        size="sm"
+                        className={clsx(css.compactSelect, css.compactSelectThinking)}
+                        ariaLabel={t("editor.thinkingAria", { harness: harnessGroup.name })}
+                        value={chosenThinking}
+                        options={[
+                          { value: "", label: t("editor.thinkingDefault") },
+                          ...thinkingEfforts.map((effort) => ({
+                            value: effort.id,
+                            label: effort.name,
+                          })),
+                        ]}
+                        onChange={(nextThinking) =>
+                          updateDraft(item.key, {
+                            thinkingOptionId: nextThinking.length > 0 ? nextThinking : undefined,
+                          })
+                        }
+                      />
+                    ),
+                  });
+                }
+                if (permissionControlNode !== null) {
+                  paramEntries.push({
+                    key: "permission",
+                    node: permissionControlNode,
+                  });
+                }
+
+                const hasSecondaryRow = paramEntries.length > 0;
+                const isCompactCard = !hasSecondaryRow;
+                const showHeadControls = showWorktree || (mode === "create" && leaderModeEnabled);
+
                 return (
                   <div
                     key={item.key}
@@ -1460,77 +1515,109 @@ function GroupEditorModalContent({
                     >
                       {item.kind === "harness" ? (
                         <span className={css.selectedHarnessTile} aria-hidden="true">
-                          <RoleHarnessIcon harnessId={item.harnessId ?? "codex"} size={15} />
+                          <RoleHarnessIcon harnessId={item.harnessId ?? "codex"} size={14} />
                         </span>
                       ) : (
                         <RoleBezelAvatar
                           avatar={item.roleAvatar}
                           accentColor={item.roleAccent}
                           harnessId={item.harnessId}
-                          size={26}
-                          className={css.softAvatarRing}
+                          size={20}
+                          className={clsx(css.softAvatarRing, css.selectedAvatarRing)}
                         />
                       )}
 
-                      <input
-                        type="text"
-                        className={css.selectedNameInput}
-                        aria-label={t("member.displayNameLabel")}
-                        placeholder={t("member.displayNamePlaceholder")}
-                        value={item.displayName}
-                        onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
-                        onCompositionStart={ime.onCompositionStart}
-                        onCompositionEnd={ime.onCompositionEnd}
-                        onBlur={ime.onBlur}
-                      />
-
-                      {item.kind !== "harness" && (
-                        <div className={css.headMeta}>
-                          <span className={css.headMetaHarness}>
-                            <RoleHarnessIcon
-                              harnessId={item.harnessId ?? "codex"}
-                              size={11}
-                              className={css.metaHarnessIcon}
-                            />
-                            <span className={css.metaText}>{item.harnessLabel}</span>
+                      <div className={css.selectedIdentity}>
+                        <div className={css.selectedNameWrap}>
+                          <span className={css.selectedNameSizer} aria-hidden="true">
+                            {item.displayName || t("member.displayNamePlaceholder")}
                           </span>
-                          {item.kind === "role" && item.roleModelLabel && (
-                            <span className={css.metaSubtleTag} title={item.roleModelLabel}>
-                              {item.roleModelLabel}
+                          <input
+                            type="text"
+                            size={1}
+                            className={css.selectedNameInput}
+                            aria-label={t("member.displayNameLabel")}
+                            placeholder={t("member.displayNamePlaceholder")}
+                            value={item.displayName}
+                            onChange={(e) => updateDraft(item.key, { displayName: e.target.value })}
+                            onCompositionStart={ime.onCompositionStart}
+                            onCompositionEnd={ime.onCompositionEnd}
+                            onBlur={ime.onBlur}
+                          />
+                        </div>
+
+                        {item.kind !== "harness" && (
+                          <div className={css.headMeta}>
+                            <span className={css.headMetaHarness} title={item.harnessLabel}>
+                              <RoleHarnessIcon
+                                harnessId={item.harnessId ?? "codex"}
+                                size={11}
+                                className={css.metaHarnessIcon}
+                              />
+                              <span className={css.metaText}>{item.harnessLabel}</span>
                             </span>
+                            {item.kind === "role" && item.roleModelLabel && (
+                              <span className={css.metaSubtleTag} title={item.roleModelLabel}>
+                                {item.roleModelLabel}
+                              </span>
+                            )}
+                            {item.kind === "existing" && item.workspaceLabel && (
+                              <span className={css.metaSubtleTag} title={item.workspaceLabel}>
+                                {item.workspaceLabel}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {showHeadControls && (
+                        <div className={css.headControls}>
+                          {showWorktree && (
+                            <label
+                              className={clsx(
+                                css.worktreeControl,
+                                item.worktree && css.worktreeControlActive,
+                              )}
+                            >
+                              <span className={css.worktreeLabel}>{t("editor.worktree")}</span>
+                              <Switch
+                                className={css.worktreeSwitch}
+                                checked={item.worktree}
+                                label={t("editor.worktree")}
+                                onChange={(checked) => updateDraft(item.key, { worktree: checked })}
+                              />
+                            </label>
                           )}
-                          {item.kind === "existing" && item.workspaceLabel && (
-                            <span className={css.metaSubtleTag} title={item.workspaceLabel}>
-                              {item.workspaceLabel}
-                            </span>
+
+                          {mode === "create" && leaderModeEnabled && (
+                            <label
+                              className={clsx(
+                                css.leaderPickBtn,
+                                isLeader && css.leaderPickBtnActive,
+                              )}
+                              data-group-leader-pick={item.key}
+                            >
+                              <input
+                                type="radio"
+                                name={leaderRadioGroupName}
+                                className={css.leaderRadioInput}
+                                checked={isLeader}
+                                disabled={submitting}
+                                onChange={() => setLeaderDraftKey(item.key)}
+                              />
+                              <span
+                                className={clsx(
+                                  css.leaderRadioDot,
+                                  isLeader && css.leaderRadioDotChecked,
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {isLeader ? t("editor.leaderBadge") : t("editor.setAsLeader")}
+                              </span>
+                            </label>
                           )}
                         </div>
-                      )}
-
-                      {mode === "create" && leaderModeEnabled && (
-                        <label
-                          className={clsx(css.leaderPickBtn, isLeader && css.leaderPickBtnActive)}
-                          data-group-leader-pick={item.key}
-                        >
-                          <input
-                            type="radio"
-                            name={leaderRadioGroupName}
-                            className={css.leaderRadioInput}
-                            checked={isLeader}
-                            disabled={submitting}
-                            onChange={() => setLeaderDraftKey(item.key)}
-                          />
-                          <span
-                            className={clsx(
-                              css.leaderRadioDot,
-                              isLeader && css.leaderRadioDotChecked,
-                            )}
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {isLeader ? t("editor.leaderBadge") : t("editor.setAsLeader")}
-                          </span>
-                        </label>
                       )}
 
                       <button
@@ -1545,89 +1632,14 @@ function GroupEditorModalContent({
                       </button>
                     </div>
 
-                    {item.kind === "harness" && harnessControlCount > 0 && (
-                      <div
-                        className={clsx(
-                          css.harnessConfigGrid,
-                          harnessControlCount === 2 && css.harnessConfigCols2,
-                          harnessControlCount === 3 && css.harnessConfigCols3,
-                        )}
-                      >
-                        {hasModelSelect && harnessGroup && (
-                          <SelectField
-                            size="sm"
-                            className={css.compactSelect}
-                            ariaLabel={t("editor.modelAria", { harness: harnessGroup.name })}
-                            value={chosenModel}
-                            options={[
-                              { value: "", label: t("editor.modelDefault") },
-                              ...harnessGroup.models.map((m) => ({ value: m.id, label: m.name })),
-                            ]}
-                            onChange={(nextModel) =>
-                              updateHarnessModel(item.key, harnessGroup, nextModel)
-                            }
-                          />
-                        )}
-                        {hasThinkingSelect && harnessGroup && (
-                          <SelectField
-                            size="sm"
-                            className={css.compactSelect}
-                            ariaLabel={t("editor.thinkingAria", { harness: harnessGroup.name })}
-                            value={chosenThinking}
-                            options={[
-                              { value: "", label: t("editor.thinkingDefault") },
-                              ...thinkingEfforts.map((effort) => ({
-                                value: effort.id,
-                                label: effort.name,
-                              })),
-                            ]}
-                            onChange={(nextThinking) =>
-                              updateDraft(item.key, {
-                                thinkingOptionId:
-                                  nextThinking.length > 0 ? nextThinking : undefined,
-                              })
-                            }
-                          />
-                        )}
-                        {permissionControlNode}
-                      </div>
-                    )}
-
-                    {item.kind === "harness" && showWorktree && (
-                      <div className={css.selectedMetaRow}>
-                        {item.harnessLabel &&
-                          item.displayName.trim().toLowerCase() !==
-                            item.harnessLabel.trim().toLowerCase() && (
-                            <div className={css.selectedMetaCaption}>
-                              <span className={css.metaText}>{item.harnessLabel}</span>
-                            </div>
-                          )}
-                        <div className={css.worktreeControl}>
-                          <span className={css.worktreeLabel}>{t("editor.worktree")}</span>
-                          <Switch
-                            checked={item.worktree}
-                            label={t("editor.worktree")}
-                            onChange={(checked) => updateDraft(item.key, { worktree: checked })}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {hasRoleSecondaryRow && (
-                      <div className={css.roleControlsRow}>
-                        {permissionControlNode && (
-                          <div className={css.rolePermissionSlot}>{permissionControlNode}</div>
-                        )}
-                        {showWorktree && (
-                          <div className={css.worktreeControl}>
-                            <span className={css.worktreeLabel}>{t("editor.worktree")}</span>
-                            <Switch
-                              checked={item.worktree}
-                              label={t("editor.worktree")}
-                              onChange={(checked) => updateDraft(item.key, { worktree: checked })}
-                            />
-                          </div>
-                        )}
+                    {hasSecondaryRow && (
+                      <div className={css.inlineParamsBar}>
+                        {paramEntries.map((entry, idx) => (
+                          <span key={entry.key} className={css.inlineParamItem}>
+                            {idx > 0 && <span className={css.paramDivider} aria-hidden="true" />}
+                            {entry.node}
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>

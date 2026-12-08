@@ -3,25 +3,25 @@
 
 .island {
   --csp-bg: #ffffff;
-  --csp-ring: rgb(15 23 42 / 6.5%);
+  --csp-ring: rgb(15 23 42 / 7.5%);
   --csp-shadow:
-    0 1px 2px rgb(15 23 42 / 3.5%), 0 8px 24px -4px rgb(15 23 42 / 7%),
-    0 18px 40px -10px rgb(15 23 42 / 5.5%);
+    0 1px 2px rgb(15 23 42 / 3%), 0 8px 24px -4px rgb(15 23 42 / 6.5%),
+    0 16px 36px -12px rgb(15 23 42 / 5%);
 
   position: absolute;
   top: 50px;
-  right: var(--csp-right, 16px);
+  right: var(--csp-right, 14px);
   z-index: 20;
-  width: var(--csp-width, 292px);
+  width: var(--csp-width, 300px);
   max-height: calc(100% - 68px);
   display: flex;
   flex-direction: column;
   padding: 14px 0;
   border: 0;
-  border-radius: 18px;
+  border-radius: 22px;
   background: var(--csp-bg);
   box-shadow:
-    0 0 0 0.5px var(--csp-ring),
+    0 0 0 1px var(--csp-ring),
     var(--csp-shadow);
   color: var(--dsw-alias-label-primary);
   box-sizing: border-box;
@@ -218,6 +218,10 @@
   transition: color 140ms ease;
 }
 
+.itemIconCrisp {
+  color: var(--dsw-alias-label-primary);
+}
+
 .itemBtn:hover:not(:disabled) .itemIcon {
   color: var(--dsw-alias-label-primary);
 }
@@ -236,6 +240,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.itemLabelPrimary {
+  color: var(--dsw-alias-label-primary);
 }
 
 .itemMultilineLabel {
@@ -264,6 +272,26 @@
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.diffStats {
+  flex: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diffStatAdd {
+  color: var(--dsw-alias-file-diff-added-marker, #16a34a);
+}
+
+.diffStatDel {
+  color: var(--dsw-alias-file-diff-deleted-marker, #dc2626);
 }
 
 .overflowRow {
@@ -328,6 +356,12 @@
 .islandCompact .itemTrailing {
   font-size: 11px;
   line-height: 15px;
+}
+
+.islandCompact .diffStats {
+  gap: 4px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .islandCompact .overflowRow {

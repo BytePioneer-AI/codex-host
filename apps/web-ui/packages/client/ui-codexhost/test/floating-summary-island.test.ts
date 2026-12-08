@@ -250,8 +250,8 @@ describe("buildSummaryIslandSections & deriveGitChangesSummary", () => {
         staged: [],
         unstaged: [],
         conflicted: [],
-        stagedTotals: { additions: 0, deletions: 0 },
-        unstagedTotals: { additions: 0, deletions: 0 },
+        stagedTotals: { additions: 120, deletions: 18 },
+        unstagedTotals: { additions: 11059, deletions: 2005 },
         canWrite: true,
       },
     };
@@ -263,6 +263,8 @@ describe("buildSummaryIslandSections & deriveGitChangesSummary", () => {
       branch: "feat/floating-summary-island",
       label: "codex-host · feat/floating-summary-island",
       changeCount: 3,
+      additions: 11179,
+      deletions: 2023,
     });
 
     const sections = buildSummaryIslandSections({
@@ -318,7 +320,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
     expect(computeSummaryIslandLayout(390)).toEqual({
       visible: true,
       mode: "overlay",
-      width: 292,
+      width: 300,
       right: 10,
       shiftReserve: 0,
       compact: false,
@@ -338,7 +340,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
     expect(computeSummaryIslandLayout(960)).toEqual({
       visible: true,
       mode: "overlay",
-      width: 292,
+      width: 300,
       right: 14,
       shiftReserve: 0,
       compact: false,
@@ -348,7 +350,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
     expect(computeSummaryIslandLayout(1160, 900)).toEqual({
       visible: true,
       mode: "shift",
-      width: 292,
+      width: 300,
       right: 14,
       shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
       compact: false,
@@ -358,7 +360,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
     expect(computeSummaryIslandLayout(1458, 920)).toEqual({
       visible: true,
       mode: "shift",
-      width: 292,
+      width: 300,
       right: 14,
       shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
       compact: false,
@@ -369,7 +371,7 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
     expect(desktop).toEqual({
       visible: true,
       mode: "gutter",
-      width: 292,
+      width: 300,
       right: 14,
       shiftReserve: 0,
       compact: false,

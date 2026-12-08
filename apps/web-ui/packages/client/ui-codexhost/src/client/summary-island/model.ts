@@ -11,18 +11,18 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type { GitSessionState } from "../git/git-store.ts";
 
-/** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel. */
-export const SUMMARY_ISLAND_MAX_WIDTH = 292;
+/** Full desktop width (px) of the floating island matching Codex Desktop's SummaryPanel (`300px`). */
+export const SUMMARY_ISLAND_MAX_WIDTH = 300;
 
 /** Standard inset (px) from the right edge of the conversation/group pane. */
 export const SUMMARY_ISLAND_RIGHT_INSET = 14;
 
 /**
  * Right-edge padding reserve (px) applied to the centered chat column in `shift` mode.
- * Shifting the content box by 308px moves the centered column left by 154px — matching
- * Codex Desktop's `-(308 + panelWidth - 300) / 2` shift so the 292px island never covers text.
+ * Shifting the content box by 316px moves the centered column left by 158px — matching
+ * Codex Desktop's shift so the 300px island never covers text.
  */
-export const SUMMARY_ISLAND_SHIFT_RESERVE = 308;
+export const SUMMARY_ISLAND_SHIFT_RESERVE = 316;
 
 /**
  * Minimum main-pane width (px) to activate `shift` mode (smoothly shifting the centered chat
@@ -190,6 +190,8 @@ export interface SummaryIslandChangesSectionData {
   readonly branch?: string | undefined;
   readonly label: string;
   readonly changeCount: number;
+  readonly additions: number;
+  readonly deletions: number;
 }
 
 export type SummaryIslandSection =
@@ -535,12 +537,25 @@ export function deriveGitChangesSummary(
   const branch = rawBranch || detachedSha || undefined;
   const label = branch !== undefined ? `${repoName} · ${branch}` : repoName;
 
+  const additions = Math.max(
+    0,
+    (gitState.status?.stagedTotals?.additions ?? 0) +
+      (gitState.status?.unstagedTotals?.additions ?? 0),
+  );
+  const deletions = Math.max(
+    0,
+    (gitState.status?.stagedTotals?.deletions ?? 0) +
+      (gitState.status?.unstagedTotals?.deletions ?? 0),
+  );
+
   return {
     kind: "changes",
     repoName,
     ...(branch !== undefined ? { branch } : {}),
     label,
     changeCount: Math.max(0, changeCount),
+    additions,
+    deletions,
   };
 }
 

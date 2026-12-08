@@ -334,8 +334,8 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: true,
     });
 
-    // User-widened chat column (tight gutter = 130px < 192px) -> overlay Popover
-    expect(computeSummaryIslandLayout(1160, 900)).toEqual({
+    // Narrow desktop / split pane (< 1020px) -> overlay Popover
+    expect(computeSummaryIslandLayout(960)).toEqual({
       visible: true,
       mode: "overlay",
       width: 292,
@@ -344,9 +344,8 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: false,
     });
 
-    // 1440px laptop with ~280px left sidebar -> 1160px main, 742px chat (gutter 209px) -> shift mode
-    const laptop = computeSummaryIslandLayout(1160, 742);
-    expect(laptop).toEqual({
+    // 1440px laptop with ~280px left sidebar -> 1160px main (even with widened 900px chat) -> shift mode
+    expect(computeSummaryIslandLayout(1160, 900)).toEqual({
       visible: true,
       mode: "shift",
       width: 292,
@@ -355,8 +354,18 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
       compact: false,
     });
 
-    // Wide desktop monitor (gutter = 360px >= 340px) -> gutter mode with zero shift
-    const desktop = computeSummaryIslandLayout(1640, 920);
+    // 1458px window with sidebar collapsed (same width as Codex Desktop screenshot) -> shift mode
+    expect(computeSummaryIslandLayout(1458, 920)).toEqual({
+      visible: true,
+      mode: "shift",
+      width: 292,
+      right: 14,
+      shiftReserve: SUMMARY_ISLAND_SHIFT_RESERVE,
+      compact: false,
+    });
+
+    // Wide desktop monitor (gutter = 420px >= 400px) -> gutter mode with zero shift
+    const desktop = computeSummaryIslandLayout(1760, 920);
     expect(desktop).toEqual({
       visible: true,
       mode: "gutter",
@@ -368,9 +377,9 @@ describe("computeSummaryIslandLayout & resolveSummaryIslandState", () => {
   });
 
   it("decouples narrow overlay popover state from persisted wide-screen pinned preference", () => {
-    const overlay = computeSummaryIslandLayout(1160, 900);
+    const overlay = computeSummaryIslandLayout(960);
     const shift = computeSummaryIslandLayout(1160, 742);
-    const gutter = computeSummaryIslandLayout(1640, 920);
+    const gutter = computeSummaryIslandLayout(1760, 920);
 
     // Narrow overlay stays closed by default even when wide-screen pinned preference is open
     expect(resolveSummaryIslandState(overlay, true, false, false)).toEqual({

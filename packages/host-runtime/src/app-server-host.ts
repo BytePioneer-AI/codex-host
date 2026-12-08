@@ -198,6 +198,7 @@ import {
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
   HARNESS_MODEL_LABEL_MAX_LENGTH,
+  harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
@@ -4611,13 +4612,44 @@ export class AppServerHost {
       }
       return selections;
     });
+    const configResponse = await this.#requestOfficial("config/read", {
+      includeLayers: false,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+    }).catch(() => undefined);
+    const configuredModelId =
+      isRecord(configResponse) &&
+      !isRecord(configResponse.error) &&
+      isRecord(configResponse.result) &&
+      isRecord(configResponse.result.config) &&
+      typeof configResponse.result.config.model === "string" &&
+      configResponse.result.config.model.trim().length > 0
+        ? configResponse.result.config.model.trim()
+        : undefined;
+    const configuredRefResult =
+      configuredModelId !== undefined
+        ? harnessModelRefSchema.safeParse({ id: configuredModelId })
+        : undefined;
+    const configuredRef = configuredRefResult?.success ? configuredRefResult.data : undefined;
+    if (
+      configuredRef &&
+      !models.some((candidate) => sameHarnessModelRef(candidate.ref, configuredRef))
+    ) {
+      const boundedLabel = configuredRef.id
+        .slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH)
+        .replace(/[\uD800-\uDBFF]$/u, "");
+      models.unshift({
+        ref: configuredRef,
+        label: boundedLabel.trim() ? boundedLabel : "Codex",
+      });
+    }
     const defaultEntry = data.find(
       (candidate) => isRecord(candidate) && candidate.isDefault === true,
     );
     const defaultModel =
-      isRecord(defaultEntry) && typeof defaultEntry.model === "string"
+      configuredRef ??
+      (isRecord(defaultEntry) && typeof defaultEntry.model === "string"
         ? officialCodexModelRef(defaultEntry.model)
-        : undefined;
+        : undefined);
     return {
       harnessId: input.harnessId,
       inspection: {

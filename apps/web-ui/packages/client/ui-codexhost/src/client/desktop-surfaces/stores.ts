@@ -8,6 +8,7 @@ import type {
   SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import {
+  isKnownHarnessDefaultModel,
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
   ROLES_LIKE_METHOD,
@@ -169,9 +170,15 @@ function buildModelCatalog(harnesses: readonly DesktopHarnessOption[]): ModelCat
       notInstalled.push({ id: item.id, name: item.name });
       continue;
     }
+    const defaultModel = item.models?.find((model) => model.isDefault);
+    const hasKnownDefault =
+      defaultModel !== undefined && isKnownHarnessDefaultModel(item.id, defaultModel.id);
     groups.push({
       id: item.id,
       name: item.name,
+      ...(hasKnownDefault
+        ? { defaultModelId: defaultModel.id, defaultModelLabel: defaultModel.label }
+        : {}),
       models: (item.models ?? []).map((model) => {
         const efforts = (model.thinkingOptions ?? []).map((option) => ({
           id: option.id,

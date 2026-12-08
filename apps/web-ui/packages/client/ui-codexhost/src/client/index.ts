@@ -89,12 +89,8 @@ import { VoiceSettingsRow } from "./VoiceSettingsRow.tsx";
 import { ImportIcon } from "./ImportIcon.tsx";
 import { registerMediaPreview } from "./MediaPreview.tsx";
 import { chatFileMentions } from "./file-mentions.ts";
-import {
-  DocumentDownload,
-  DocumentDownloadAction,
-  type DocumentDownloadActionFace,
-  type DocumentDownloadFace,
-} from "./DocumentDownload.tsx";
+import { DocumentDownloadAction, type DocumentDownloadActionFace } from "./DocumentDownload.tsx";
+import { DocumentOpenWith, type DocumentOpenWithFace } from "./DocumentOpenWith.tsx";
 import { DownloadTray, type DownloadTrayFace } from "./DownloadTray.tsx";
 import { WorkspaceDownloadManager } from "./workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
@@ -317,19 +313,20 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "sidebar.right.tab.document.actions",
-        id: "codexhost-download",
+        id: "codexhost-open-with",
         locale: NS,
-        inject: (): DocumentDownloadFace => ({
+        inject: (): DocumentOpenWithFace => ({
           downloads,
-          revealFolder: (sessionId: string, path: string) =>
+          listApplications: (path, signal) =>
+            ctx.remote.session.workspacePathApplications({ path }, signal),
+          openPath: ({ sessionId, ...request }) =>
             ctx.remote.session.openWorkspacePath({
               sessionId: sessionId as SessionId,
-              path,
-              action: "reveal",
+              ...request,
             }),
         }),
       },
-      DocumentDownload,
+      DocumentOpenWith,
     ),
   );
   ctx.slots.inject("sidebar.right.tab.document.unpreviewable", () =>

@@ -1,3 +1,4 @@
+import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   projectHarnessId as resolveProjectHarnessId,
   registerProjectHarnessDefault,
@@ -231,8 +232,13 @@ export class ChSessions {
     displayEntries?: () => Promise<HarnessDisplayEntries>,
     private readonly preferences?: WebHarnessPreferences,
     harnesses?: ReadonlySet<string>,
-    private readonly openFile?: (path: unknown, action?: "reveal") => Promise<{ opened: true }>,
+    private readonly openFile?: (
+      path: unknown,
+      action?: "reveal",
+      application?: string,
+    ) => Promise<{ opened: true }>,
     fileSearchCache?: WorkspaceFileSearchCache,
+    private readonly fileApplications?: (path: unknown) => Promise<WorkspaceFileApplication[]>,
   ) {
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoot(id),
@@ -3303,7 +3309,12 @@ export class ChSessions {
         ),
       };
     });
-    rpc.register("session/workspacePathApplications", () => ({ applications: [] }));
+    rpc.register("session/workspacePathApplications", async (args, context) => {
+      // Like opening, the list describes the Host desktop; relayed callers do not see it.
+      if (context.relay || !this.fileApplications) return [];
+      const { path } = requestOf<{ path: unknown }>(args);
+      return this.fileApplications(path);
+    });
     rpc.register("session/openWorkspacePath", async (args, context) => {
       if (context.relay)
         throw new RpcError(
@@ -3336,17 +3347,15 @@ export class ChSessions {
           "Opening Host files requires a known local session.",
         );
       }
-      if (
-        (request.action !== undefined && request.action !== "reveal") ||
-        request.application !== undefined
-      )
-        throw new RpcError(
-          "session/open-unavailable",
-          "Only the system default application is supported.",
-        );
+      if (request.action !== undefined && request.action !== "reveal")
+        throw new RpcError("session/open-unavailable", "Unsupported open action.");
       if (!this.openFile)
         throw new RpcError("session/open-unavailable", "The native launcher is unavailable.");
-      return this.openFile(request.path, request.action);
+      return this.openFile(
+        request.path,
+        request.action,
+        request.action === "reveal" ? undefined : request.application,
+      );
     });
     for (const [method, archived] of [
       ["workspace/archiveSession", true],

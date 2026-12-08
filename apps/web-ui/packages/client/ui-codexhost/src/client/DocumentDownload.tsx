@@ -4,8 +4,6 @@ import {
   IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
-  IconFolderOpenOutlineRegular,
-  Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -23,19 +21,13 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export interface DocumentDownloadFace {
   readonly downloads: WorkspaceDownloadManager;
-  readonly revealFolder: (
-    sessionId: string,
-    path: string,
-  ) => Promise<
-    { readonly ok: true } | { readonly ok: false; readonly error: { readonly message: string } }
-  >;
 }
 
 export interface DocumentDownloadActionFace {
   readonly downloads: WorkspaceDownloadManager;
 }
 
-function useFileDownloadState(
+export function useFileDownloadState(
   downloads: WorkspaceDownloadManager,
   sessionId: string,
   filePath: string,
@@ -98,33 +90,19 @@ function ProgressRing({ percent }: { readonly percent: number | null }): ReactNo
   );
 }
 
-/** Reveals the file's containing folder locally and downloads the original bytes with live progress. */
+/** Downloads the original bytes with live progress. */
 export function DocumentDownload({
   filePath,
   sessionId,
-  absolutePath,
   sizeBytes,
   downloads,
-  revealFolder,
   t,
 }: PropsRuntime<"sidebar.right.tab.document.actions"> &
   PropsLocale<"codexhostImport"> &
   DocumentDownloadFace): ReactNode {
-  const [opening, setOpening] = useState(false);
-  const [toast, setToast] = useState<{ seq: number; text: string } | null>(null);
-  const showToast = (text: string) => {
-    setToast((prev) => ({ seq: (prev?.seq ?? 0) + 1, text }));
-  };
-  const openFolderFailedLabel = t("file.openFolder.failed");
-  const showError = (message?: string) => {
-    showToast(message ? `${openFolderFailedLabel} ${message}` : openFolderFailedLabel);
-  };
-
   const { item, recentlyDone } = useFileDownloadState(downloads, sessionId, filePath);
   const active = item !== undefined && isActiveDownloadPhase(item.phase);
   const pct = item ? progressPercent(item) : null;
-  const isRemoteSession =
-    sessionId.startsWith("web-remote:") || sessionId.startsWith("remote-control:");
 
   let tooltipLabel = t("file.download");
   if (active && item) {
@@ -152,31 +130,6 @@ export function DocumentDownload({
 
   return (
     <>
-      {absolutePath !== undefined && !isRemoteSession && (
-        <Tooltip label={t("file.openFolder")} side="bottom" delayMs={500}>
-          <button
-            type="button"
-            className={css.tool}
-            aria-label={t("file.openFolder")}
-            disabled={opening}
-            onClick={() => {
-              setOpening(true);
-              void (async () => {
-                try {
-                  const result = await revealFolder(sessionId, absolutePath);
-                  if (!result.ok) showError(result.error.message);
-                } catch (error) {
-                  showError(error instanceof Error ? error.message : undefined);
-                } finally {
-                  setOpening(false);
-                }
-              })();
-            }}
-          >
-            <IconFolderOpenOutlineRegular />
-          </button>
-        </Tooltip>
-      )}
       <Tooltip label={tooltipLabel} side="bottom" delayMs={500}>
         <button
           type="button"
@@ -212,7 +165,6 @@ export function DocumentDownload({
           )}
         </button>
       </Tooltip>
-      {toast && <Toast key={toast.seq} text={toast.text} onDone={() => setToast(null)} />}
     </>
   );
 }

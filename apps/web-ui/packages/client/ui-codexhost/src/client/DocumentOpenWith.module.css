@@ -96,8 +96,9 @@
 
 /* Touch: each half and the folder button get a full 44px target. */
 @media (pointer: coarse) {
+  /* border-box: 46px leaves the inner buttons a full 44px between the 1px borders. */
   .split {
-    height: 44px;
+    height: 46px;
     border-radius: 12px;
   }
 

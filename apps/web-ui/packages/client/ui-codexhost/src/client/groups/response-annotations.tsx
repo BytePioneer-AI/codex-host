@@ -30,7 +30,7 @@ export function groupAnswerKey(seq: number): string {
 export function parseGroupAnnotatedContent(content: string): ParsedAnnotatedMessage {
   const split = splitAnnotatedMessage(content);
   if (split.annotations.length > 0) {
-    return { annotations: split.annotations, body: split.body.trim() };
+    return { annotations: split.annotations, body: split.body };
   }
   const parsed = parseAnnotatedMessage(content);
   if (parsed.annotations.length > 0) {
@@ -44,31 +44,51 @@ export function parseGroupAnnotatedContent(content: string): ParsedAnnotatedMess
  * settled Agent message in the timeline.
  *
  * Resolution order:
- * 1. The triggering message referenced by `msg.triggerSeq` when it is a user
- *    message carrying annotations.
- * 2. Fallback: the nearest preceding user message with annotations (covers
- *    legacy messages without `triggerSeq` and merged multi-message wakes).
+ * 1. The triggering user message referenced by `msg.triggerSeq` when it carries
+ *    annotations, or the triggering agent message's resolved annotation context
+ *    for agent-to-agent relays.
+ * 2. Fallback for messages with `triggerSeq`: the nearest user message with
+ *    annotations at or before `msg.triggerSeq` (covers coalesced multi-message
+ *    wakes without leaking annotations posted after `triggerSeq`).
+ * 3. Fallback for legacy messages without `triggerSeq`: the nearest preceding
+ *    user message with annotations.
  */
 export function buildAgentReplyAnnotationsMap(
   messages: readonly GroupMessage[],
 ): ReadonlyMap<number, readonly ResponseAnnotation[]> {
   const userAnnotationsBySeq = new Map<number, readonly ResponseAnnotation[]>();
+  const annotatedUserMessages: Array<{
+    readonly seq: number;
+    readonly annotations: readonly ResponseAnnotation[];
+  }> = [];
   const resolvedByAgentSeq = new Map<number, readonly ResponseAnnotation[]>();
   let latestUserAnnotations: readonly ResponseAnnotation[] = EMPTY_GROUP_ANNOTATIONS;
+
+  const latestUserAnnotationsAtOrBefore = (seq: number): readonly ResponseAnnotation[] => {
+    for (let i = annotatedUserMessages.length - 1; i >= 0; i -= 1) {
+      const entry = annotatedUserMessages[i]!;
+      if (entry.seq <= seq) return entry.annotations;
+    }
+    return EMPTY_GROUP_ANNOTATIONS;
+  };
 
   for (const msg of messages) {
     if (msg.senderType === "user") {
       const { annotations } = parseGroupAnnotatedContent(msg.content);
       if (annotations.length > 0) {
         userAnnotationsBySeq.set(msg.seq, annotations);
+        annotatedUserMessages.push({ seq: msg.seq, annotations });
         latestUserAnnotations = annotations;
       }
       continue;
     }
     if (msg.senderType !== "agent") continue;
-    const triggered =
-      msg.triggerSeq !== undefined ? userAnnotationsBySeq.get(msg.triggerSeq) : undefined;
-    const resolved = triggered ?? latestUserAnnotations;
+    const resolved =
+      msg.triggerSeq !== undefined
+        ? (userAnnotationsBySeq.get(msg.triggerSeq) ??
+          resolvedByAgentSeq.get(msg.triggerSeq) ??
+          latestUserAnnotationsAtOrBefore(msg.triggerSeq))
+        : latestUserAnnotations;
     if (resolved.length > 0) {
       resolvedByAgentSeq.set(msg.seq, resolved);
     }

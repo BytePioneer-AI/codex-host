@@ -794,7 +794,7 @@ export class RemoteSessions {
         );
         return;
       } catch (error) {
-        if (attempt >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
+        if (attempt + 1 >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
           throw error;
       }
     }

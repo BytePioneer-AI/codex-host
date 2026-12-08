@@ -6996,6 +6996,11 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   let peerRevision = 1;
   let concurrentEdit:
     ((newThread: { lastHarness?: string; byHarness: Record<string, unknown> }) => void) | undefined;
+  // Every write loses to another client's edit, so no expectedRevision is ever current.
+  let everyWriteConflicts = false;
+  // Preference writes the Host sent, and how many of them the Peer rejected as stale.
+  let preferenceWrites = 0;
+  let revisionConflicts = 0;
   const inspections: Record<string, unknown> = {
     codex: {
       status: "ready",
@@ -7064,14 +7069,16 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
       if (method === "codexhost/harness/preferences/patch") {
         if (!peerPreferenceSupported)
           throw new RpcError("host/method-unavailable", "Method not found");
+        preferenceWrites += 1;
         // One-shot: an edit made by another client between the read and this write.
         const edit = concurrentEdit;
         concurrentEdit = undefined;
-        if (edit !== undefined) {
-          edit(peerNewThread);
+        if (everyWriteConflicts || edit !== undefined) {
+          edit?.(peerNewThread);
           peerRevision += 1;
         }
         if (args.expectedRevision !== undefined && args.expectedRevision !== peerRevision) {
+          revisionConflicts += 1;
           throw new RpcError("host/rejected", "Preferences changed elsewhere", {
             hostCode: -32091,
           });
@@ -7128,8 +7135,24 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
     onReset: (e, full) => peerProvider.onReset?.(hostId, e, full),
   });
   peerProvider.source = (h) => (h === hostId ? source : undefined);
+  const events = new EventHub("remote-peer-prefs");
+  const emitted: string[] = [];
+  await events.handler(
+    {},
+    {
+      id: "observer",
+      closed: false,
+      push: (frame) => {
+        const { type, event } = frame as { type?: string; event?: string };
+        if (type === "emit" && event !== undefined) emitted.push(event);
+      },
+      end() {},
+      fail() {},
+      onClose() {},
+    },
+  );
   const remote = new RemoteSessions(
-    new EventHub("remote-peer-prefs"),
+    events,
     async (op) => {
       if (op.kind === "hosts")
         return [
@@ -7252,4 +7275,27 @@ it("remembers Harness/Model chosen in a Peer project draft as that Peer's new-th
   assert.deepEqual(legacy.selection, { provider: "codex", model: "group/pool" });
   await select(fourth, { provider: "deepseek-harness", model: "hose/sol" });
   assert.equal(patches.length, 6, "write-back was attempted against the older Peer");
+
+  // Every write keeps losing to another client's edit. The retry stops after the configured
+  // attempts: one write plus one retry, then the conflict surfaces instead of looping.
+  peerPreferenceSupported = true;
+  everyWriteConflicts = true;
+  preferenceWrites = 0;
+  revisionConflicts = 0;
+  emitted.length = 0;
+  const persisted = structuredClone(peerNewThread);
+  await select(fourth, {
+    provider: "deepseek-harness",
+    model: "hose/terra",
+    reasoningEffort: "high",
+  });
+  assert.equal(preferenceWrites, 2, "one write plus a single retry, never a third write");
+  assert.equal(revisionConflicts, 2);
+  // Browsers hear about the failure, not a success that never landed.
+  assert.deepEqual(
+    emitted.filter((event) => event.startsWith("codexhost/preferences")),
+    ["codexhost/preferences-error"],
+  );
+  // Rejected writes are not applied, so the Peer keeps its previous default.
+  assert.deepEqual(peerNewThread, persisted);
 });

@@ -305,8 +305,16 @@ describe("summary island preference persistence", () => {
 });
 
 describe("computeSummaryIslandLayout", () => {
-  it("hides below phone/narrow width and adapts across tight-gutter, laptop, and wide desktop widths", () => {
-    expect(computeSummaryIslandLayout(700).visible).toBe(false);
+  it("stays available at any positive viewport width and adapts across narrow, tight-gutter, laptop, and wide desktop widths", () => {
+    expect(computeSummaryIslandLayout(0).visible).toBe(false);
+
+    // Narrow / mobile viewport -> clamped floating card without horizontal overflow
+    expect(computeSummaryIslandLayout(390)).toEqual({
+      visible: true,
+      width: 268,
+      right: 10,
+      compact: false,
+    });
 
     // Widened chat column or medium laptop window -> falls back to top-right floating popover width
     expect(computeSummaryIslandLayout(1160, 900)).toEqual({

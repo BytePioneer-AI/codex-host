@@ -84,6 +84,8 @@ export class WebHarnessPreferences {
       configuration: snapshot.values.newThread?.byHarness[harnessId],
     };
   }
+  /** The Model default and the default Harness land in one operation, so one revision check
+   * covers both and a rejected write saves neither. */
   async remember(
     harnessId: string,
     configuration: {
@@ -96,11 +98,11 @@ export class WebHarnessPreferences {
     const id = harnessIdSchema.parse(harnessId);
     const operation = harnessPreferenceOperationSchema.parse({
       kind: "newThread",
+      lastHarness: id,
       harnessId: id,
       configuration,
     });
     await this.patch([operation], false, expectedRevision);
-    await this.patch([{ kind: "newThread", lastHarness: id }]);
   }
   async decorate<
     T extends {

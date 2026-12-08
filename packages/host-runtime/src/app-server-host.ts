@@ -80,6 +80,8 @@ import {
   restoreHarnessCommandMentions,
   LOADED_SESSIONS_METHOD,
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
+  EXTENSION_AUTO_STAR_GET_METHOD,
+  EXTENSION_AUTO_STAR_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
   GITHUB_STAR_STATUS_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
@@ -3286,6 +3288,8 @@ export class AppServerHost {
         request.method.startsWith("codexhost/update/") ||
         request.method === GITHUB_STAR_STATUS_METHOD ||
         request.method === GITHUB_STAR_ADD_METHOD ||
+        request.method === EXTENSION_AUTO_STAR_GET_METHOD ||
+        request.method === EXTENSION_AUTO_STAR_SET_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_GET_METHOD ||
         request.method === RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD ||
         isModelPriceOverridesMethod(request.method) ||

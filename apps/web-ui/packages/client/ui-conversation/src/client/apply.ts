@@ -459,6 +459,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
         children: {
           "conversation.header": { kind: "single", scope: "session-maybe" },
           "conversation.header.notice": { kind: "list", scope: "session-maybe" },
+          "conversation.overlay": { kind: "list", scope: "session-maybe" },
         },
       },
       ConversationRoot,

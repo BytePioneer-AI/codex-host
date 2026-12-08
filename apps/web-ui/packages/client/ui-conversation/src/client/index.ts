@@ -137,6 +137,7 @@ export type {
   ConversationContentInputProps,
   ConversationContentProps,
   ConversationInjected,
+  ConversationOverlayOwnerProps,
   ConversationSessionHeaderInjected,
   ConversationSessionHeaderSlotProps,
   ConversationSessionInjected,

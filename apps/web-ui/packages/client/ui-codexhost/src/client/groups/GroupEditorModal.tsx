@@ -162,11 +162,10 @@ function roleModelDisplayName(
   return matched?.name ?? trimmed;
 }
 
-function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  if (chosenModel.length > 0) {
-    return group.models.find((m) => m.id === chosenModel)?.reasoning?.efforts ?? [];
-  }
-  return group.models.find((m) => (m.reasoning?.efforts.length ?? 0) > 0)?.reasoning?.efforts ?? [];
+export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
+  const target =
+    chosenModel.length > 0 ? group.models.find((m) => m.id === chosenModel) : group.models[0];
+  return target?.reasoning?.efforts ?? [];
 }
 
 export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {

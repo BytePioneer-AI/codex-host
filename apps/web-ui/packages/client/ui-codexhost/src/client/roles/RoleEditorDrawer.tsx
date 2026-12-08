@@ -49,6 +49,17 @@ export type RoleEditorTarget =
   | { readonly mode: "create"; readonly seed?: Partial<SaveAgentRoleInput> }
   | { readonly mode: "edit"; readonly role: AgentRole };
 
+export function resolveRoleThinkingEfforts(
+  availableModels: ModelProviderGroup["models"],
+  model: string,
+) {
+  const target =
+    model.length > 0
+      ? availableModels.find((candidate) => candidate.id === model)
+      : availableModels[0];
+  return target?.reasoning?.efforts ?? [];
+}
+
 export interface RoleEditorDrawerProps {
   readonly target: RoleEditorTarget | null;
   /** Live Role from the store in edit mode (`null` means deleted on disk). */
@@ -341,17 +352,10 @@ export function RoleEditorDrawer({
   );
   const modelUnavailable =
     model.length > 0 && !availableModels.some((candidate) => candidate.id === model);
-  const thinkingEfforts = useMemo(() => {
-    const direct = selectedModel?.reasoning?.efforts ?? [];
-    if (direct.length > 0) return direct;
-    if (model.length === 0) {
-      return (
-        availableModels.find((candidate) => (candidate.reasoning?.efforts.length ?? 0) > 0)
-          ?.reasoning?.efforts ?? []
-      );
-    }
-    return [];
-  }, [availableModels, model, selectedModel]);
+  const thinkingEfforts = useMemo(
+    () => resolveRoleThinkingEfforts(availableModels, model),
+    [availableModels, model],
+  );
   const showThinking = thinkingEfforts.length > 0 || thinkingOptionId.length > 0;
 
   if (!open || target === null) return null;

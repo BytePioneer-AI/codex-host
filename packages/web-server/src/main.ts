@@ -53,6 +53,7 @@ import { isHostExtensionHttpPath, serveHostExtensionHttp } from "./host-extensio
 import {
   downloadWorkspaceFile,
   issueWorkspaceDownloadTicket,
+  listWorkspaceFileApplications,
   openWorkspaceFile,
   WorkspaceDownloadTickets,
 } from "./workspace-file-actions.ts";
@@ -402,8 +403,9 @@ const sessions = new ChSessions(
   displayEntries,
   preferences,
   enabledHarnesses,
-  (path, action) => openWorkspaceFile(launcher, path, action),
+  (path, action, application) => openWorkspaceFile(launcher, path, action, application),
   sharedWorkspaceSearchCache,
+  (path) => listWorkspaceFileApplications(launcher, path),
 );
 // The right Sidebar's DSH backend runs in this process; a failure disables the
 // panel without taking Web down.
@@ -717,6 +719,8 @@ const groups = new WebGroups(chHost, events, {
   peer: (hostId) => peerManager.groupPeer(hostId),
   subscribe: (listener) => peerManager.onGroupChange(listener),
 });
+sessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
+remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
 groups.register(rpc);
 displaySettings.register(rpc);
 settings.register(rpc);

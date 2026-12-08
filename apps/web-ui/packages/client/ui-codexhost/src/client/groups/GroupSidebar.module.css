@@ -263,6 +263,35 @@
   );
 }
 
+:global(body[data-codexhost-wallpaper]) .row {
+  --dsh-row-surface: transparent;
+  --dsh-group-avatar-ring: var(--dsw-alias-border-l2);
+  background: var(--dsh-row-surface);
+}
+
+:global(body[data-codexhost-wallpaper]) .row:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+}
+
+:global(body[data-codexhost-wallpaper]) .row.selected {
+  --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+}
+
+:global(body[data-codexhost-wallpaper])
+  .row.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+}
+
+@media (hover: hover) {
+  :global(body[data-codexhost-wallpaper]) .row:hover {
+    --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  }
+
+  :global(body[data-codexhost-wallpaper]) .row.selected:hover {
+    --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  }
+}
+
 .avatarSlot {
   display: inline-flex;
   align-items: center;

@@ -18,6 +18,7 @@ import {
   type HarnessThinkingOption,
   type HarnessThinkingOptionId,
   type HostThreadId,
+  sameHarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
 
@@ -246,7 +247,8 @@ export async function updateGroupMemberConfig(
   access: Pick<
     GroupMemberConfigAccess,
     "isBusy" | "selectModel" | "selectThinking" | "selectPermissionMode"
-  >,
+  > &
+    Partial<Pick<GroupMemberConfigAccess, "inspectThread">>,
 ): Promise<GroupsUpdateMemberConfigResult> {
   const member = room.members.find(
     (candidate) => candidate.memberId === params.memberId && candidate.status !== "removed",
@@ -261,6 +263,15 @@ export async function updateGroupMemberConfig(
     );
   }
 
+  let previousModel: HarnessModelRef | undefined;
+  if (params.model !== undefined && params.thinkingOptionId !== undefined && access.inspectThread) {
+    try {
+      previousModel = (await access.inspectThread(member))?.effectiveModel;
+    } catch {
+      previousModel = undefined;
+    }
+  }
+
   let configuration: HarnessConfigurationState = {};
   if (params.model !== undefined) {
     configuration = mergeConfigurationState(
@@ -268,8 +279,17 @@ export async function updateGroupMemberConfig(
       await access.selectModel(member.threadId, params.model),
     );
   }
+  const switchedModel =
+    params.model !== undefined &&
+    previousModel !== undefined &&
+    !sameHarnessModelRef(previousModel, params.model);
+  const modelRejectsThinking =
+    switchedModel &&
+    configuration.availableThinkingOptions !== undefined &&
+    !configuration.availableThinkingOptions.some((option) => option.id === params.thinkingOptionId);
   if (
     params.thinkingOptionId !== undefined &&
+    !modelRejectsThinking &&
     (params.model === undefined ||
       params.thinkingOptionId !== configuration.effectiveThinkingOptionId)
   ) {

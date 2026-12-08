@@ -381,7 +381,7 @@ pub fn open_latest_codexhost_release() -> Result<(), PlatformError> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn configure_external_command(command: &mut Command) {
+pub(crate) fn configure_external_command(command: &mut Command) {
     remove_codexhost_environment(command, std::env::vars_os().map(|(name, _)| name));
     command
         .stdin(Stdio::null())

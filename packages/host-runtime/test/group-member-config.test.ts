@@ -291,6 +291,130 @@ describe("group-member-config", () => {
     expect(idleAccess.selectPermissionMode).toHaveBeenCalledTimes(1);
   });
 
+  it("skips selectThinking when selectModel returns incompatible availableThinkingOptions, while preserving direct thinking-only updates", async () => {
+    const room = makeRoom();
+    const selectThinking = vi.fn(async (_threadId: string, thinkingOptionId: string) => ({
+      effectiveThinkingOptionId: thinkingOptionId as never,
+    }));
+    const access: GroupMemberConfigAccess = {
+      inspectThread: vi.fn(async () => ({
+        effectiveModel: { id: "gemini-2.5-pro" as never },
+      })),
+      inspectHarness: vi.fn(),
+      isBusy: () => false,
+      selectModel: vi.fn(async (_threadId, model) => ({
+        effectiveModel: model,
+        availableThinkingOptions: [],
+      })),
+      selectThinking,
+      selectPermissionMode: vi.fn(),
+    };
+
+    const updated = await updateGroupMemberConfig(
+      room,
+      {
+        roomId: ROOM_ID,
+        memberId: MEMBER_CODEX_ID,
+        model: { id: "orchestrator-neon" as never },
+        thinkingOptionId: "high" as never,
+      },
+      access,
+    );
+
+    expect(updated.configuration).toEqual({
+      effectiveModel: { id: "orchestrator-neon" },
+      availableThinkingOptions: [],
+    });
+    expect(selectThinking).not.toHaveBeenCalled();
+
+    // Explicit thinking-only update without model switch still calls selectThinking.
+    await updateGroupMemberConfig(
+      room,
+      {
+        roomId: ROOM_ID,
+        memberId: MEMBER_CODEX_ID,
+        thinkingOptionId: "high" as never,
+      },
+      access,
+    );
+    expect(selectThinking).toHaveBeenCalledTimes(1);
+  });
+
+  it("still forwards selectThinking errors when RPC passes the unchanged model with an unsupported thinkingOptionId", async () => {
+    const room = makeRoom();
+    const selectThinking = vi.fn(async () => {
+      throw new Error("Thinking option 'high' is not supported for orchestrator-neon");
+    });
+    const access: GroupMemberConfigAccess = {
+      inspectThread: vi.fn(async () => ({
+        effectiveModel: { id: "orchestrator-neon" as never },
+      })),
+      inspectHarness: vi.fn(),
+      isBusy: () => false,
+      selectModel: vi.fn(async (_threadId, model) => ({
+        effectiveModel: model,
+        availableThinkingOptions: [],
+      })),
+      selectThinking,
+      selectPermissionMode: vi.fn(),
+    };
+
+    await expect(
+      updateGroupMemberConfig(
+        room,
+        {
+          roomId: ROOM_ID,
+          memberId: MEMBER_CODEX_ID,
+          model: { id: "orchestrator-neon" as never },
+          thinkingOptionId: "high" as never,
+        },
+        access,
+      ),
+    ).rejects.toThrow("Thinking option 'high' is not supported for orchestrator-neon");
+    expect(selectThinking).toHaveBeenCalledTimes(1);
+    expect(selectThinking).toHaveBeenCalledWith("thread-codex-1", "high");
+  });
+
+  it("does not skip selectThinking when inspectThread fails or omits effectiveModel", async () => {
+    const room = makeRoom();
+    const selectThinking = vi.fn(async () => {
+      throw new Error("Thinking option 'high' is not supported for orchestrator-neon");
+    });
+    for (const inspectThread of [
+      vi.fn(async () => ({})),
+      vi.fn(async () => {
+        throw new Error("inspect unavailable");
+      }),
+    ]) {
+      selectThinking.mockClear();
+      const access: GroupMemberConfigAccess = {
+        inspectThread,
+        inspectHarness: vi.fn(),
+        isBusy: () => false,
+        selectModel: vi.fn(async (_threadId, model) => ({
+          effectiveModel: model,
+          availableThinkingOptions: [],
+        })),
+        selectThinking,
+        selectPermissionMode: vi.fn(),
+      };
+      await expect(
+        updateGroupMemberConfig(
+          room,
+          {
+            roomId: ROOM_ID,
+            memberId: MEMBER_CODEX_ID,
+            model: { id: "orchestrator-neon" as never },
+            thinkingOptionId: "high" as never,
+          },
+          access,
+        ),
+      ).rejects.toThrow("Thinking option 'high' is not supported for orchestrator-neon");
+      expect(selectThinking).toHaveBeenCalledTimes(1);
+      expect(selectThinking).toHaveBeenCalledWith("thread-codex-1", "high");
+    }
+  });
+
   it("caches ready Harness inspections within TTL, coalesces concurrent calls, skips errors, and invalidates by harness", async () => {
     let clock = 1_000;
     let calls = 0;

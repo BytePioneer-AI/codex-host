@@ -375,9 +375,100 @@ describe("Delegation settings page", () => {
     expect(zhPage?.icon).toBe("delegation");
   });
 
-  it("renders only codex + local ready harnesses and performs zero inspectHarness calls on mount", async () => {
-    const { diagnostics } = makeDiagnostics(baseSnapshot());
-    const inspectHarness = vi.fn();
+  it("renders only codex + local ready harnesses, preloads catalogs with bounded concurrency, and displays known vs black-box default labels", async () => {
+    const snapshot: RendererConnectionSnapshot = {
+      adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      hosts: [
+        {
+          hostId: "local",
+          active: true,
+          agents: [
+            {
+              agent: "claude-code",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("claude-code"),
+            },
+            {
+              agent: "pi",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("pi"),
+            },
+            {
+              agent: "antigravity",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("antigravity"),
+            },
+            {
+              agent: "deepseek-harness",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("deepseek-harness"),
+            },
+            {
+              agent: "opencode",
+              availability: "notInstalled",
+              error: { code: "notInstalled", message: "not installed", retryable: false },
+              plugin: pluginDescriptor("opencode"),
+            },
+          ],
+        },
+      ],
+    };
+    const { diagnostics } = makeDiagnostics(snapshot);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const inspectHarness = vi.fn(async ({ harnessId }: { harnessId: string }) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      if (harnessId === "codex") {
+        return readyInspection({
+          models: [
+            { id: "gpt-5.4", label: "GPT-5.4", supportedThinking: ["low", "high"] },
+            { id: "gpt-5.4-mini", label: "GPT-5.4 Mini", supportedThinking: ["low"] },
+          ],
+          defaultModelId: "gpt-5.4",
+          thinkingOptions: [
+            { id: "low", label: "低" },
+            { id: "high", label: "高" },
+          ],
+          selectThinkingOption: true,
+        });
+      }
+      if (harnessId === "claude-code") {
+        return readyInspection({
+          models: [
+            { id: "default", label: "Default (recommended)" },
+            { id: "sonnet-4-6", label: "Sonnet 4.6" },
+          ],
+          defaultModelId: "default",
+          selectThinkingOption: false,
+        });
+      }
+      if (harnessId === "pi") {
+        return readyInspection({
+          models: [{ id: "cpa/gpt-5.4", label: "cpa / gpt-5.4" }],
+          defaultModelId: "cpa/gpt-5.4",
+          selectThinkingOption: false,
+        });
+      }
+      if (harnessId === "antigravity") {
+        return readyInspection({
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon" }],
+          defaultModelId: "gemini-4-neon",
+          selectThinkingOption: false,
+        });
+      }
+      return readyInspection({
+        models: [{ id: "deepseek-official/deepseek-v4-pro", label: "DeepSeek / DeepSeek-V4-Pro" }],
+        defaultModelId: "deepseek-official/deepseek-v4-pro",
+        selectThinkingOption: false,
+      });
+    });
     const getHarnessPreferences = vi.fn(async () => preferenceSnapshot({}));
     const client: RendererDelegationClient = {
       getHarnessPreferences,
@@ -401,23 +492,62 @@ describe("Delegation settings page", () => {
       runLatest: (op, handlers) => scope.runLatest(op, handlers),
     });
 
-    await vi.waitFor(() => expect(getHarnessPreferences).toHaveBeenCalledTimes(1));
-    expect(inspectHarness).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(5));
+    expect(maxInFlight).toBeLessThanOrEqual(2);
 
     const rows = descendants(content).filter((el) =>
       el.classList.contains("settings-delegation__row"),
     );
-    expect(rows.map((row) => row.dataset.harnessId)).toEqual(["codex", "claude-code", "grok"]);
+    expect(rows.map((row) => row.dataset.harnessId)).toEqual([
+      "codex",
+      "pi",
+      "claude-code",
+      "deepseek-harness",
+      "antigravity",
+    ]);
 
+    // Known concrete defaults show "跟随 Agent 默认（模型名）" while keeping value "".
     const codexRow = rowFor(content, "codex");
-    expect(selectOptionLabels(selectIn(codexRow, "model"))).toEqual(["跟随 Agent 默认"]);
-    expect(textOf(codexRow)).toContain("跟随 Agent 默认");
+    const codexSelect = selectIn(codexRow, "model");
+    expect(codexSelect.value).toBe("");
+    expect(codexSelect.disabled).toBe(false);
+    expect(selectOptionLabels(codexSelect)).toEqual([
+      "跟随 Agent 默认（GPT-5.4）",
+      "GPT-5.4",
+      "GPT-5.4 Mini",
+    ]);
+    expect(textOf(codexRow)).toContain("跟随 Agent 默认（GPT-5.4）");
+    expect(codexRow.classList.contains("is-overridden")).toBe(false);
+
+    const piSelect = selectIn(rowFor(content, "pi"), "model");
+    expect(piSelect.value).toBe("");
+    expect(selectOptionLabels(piSelect)).toEqual([
+      "跟随 Agent 默认（cpa / gpt-5.4）",
+      "cpa / gpt-5.4",
+    ]);
+
+    const dsSelect = selectIn(rowFor(content, "deepseek-harness"), "model");
+    expect(dsSelect.value).toBe("");
+    expect(selectOptionLabels(dsSelect)).toEqual([
+      "跟随 Agent 默认（DeepSeek / DeepSeek-V4-Pro）",
+      "DeepSeek / DeepSeek-V4-Pro",
+    ]);
+
+    // Placeholder "default" (Claude Code) and black-box (Antigravity) stay plain "跟随 Agent 默认".
+    const claudeSelect = selectIn(rowFor(content, "claude-code"), "model");
+    expect(selectOptionLabels(claudeSelect)).toEqual([
+      "跟随 Agent 默认",
+      "Default (recommended)",
+      "Sonnet 4.6",
+    ]);
+    const agySelect = selectIn(rowFor(content, "antigravity"), "model");
+    expect(selectOptionLabels(agySelect)).toEqual(["跟随 Agent 默认", "Gemini 4 Neon"]);
 
     cleanup?.();
     scope.dispose();
   });
 
-  it("loads catalog on demand when interacting with a dropdown, hides thinking when unsupported, and clears incompatible thinking on model switch", async () => {
+  it("loads catalog cleanly, hides thinking when unsupported, clears incompatible thinking on switch, and never solidifies default on reset", async () => {
     const { diagnostics } = makeDiagnostics(baseSnapshot());
     const base = officialCodexModelRef("gpt-5.4");
     const fast = officialCodexModelRef("gpt-5.4", "priority");
@@ -447,6 +577,13 @@ describe("Delegation settings page", () => {
             { id: "high", label: "高" },
           ],
           selectThinkingOption: true,
+        });
+      }
+      if (harnessId === "claude-code") {
+        return readyInspection({
+          models: [{ id: "default", label: "Default" }],
+          defaultModelId: "default",
+          selectThinkingOption: false,
         });
       }
       return readyInspection({
@@ -500,30 +637,23 @@ describe("Delegation settings page", () => {
       (el) =>
         el.classList.contains("settings-delegation__lane") && el.dataset.harnessId === "codex",
     );
-    await vi.waitFor(() => expect(selectOptionLabels(codexModel)).toContain("gpt-5.4 · Fast"));
-    expect(codexModel.value).toBe(harnessModelRefKey(fast));
-    expect(textOf(codexRow)).toContain("当前生效：gpt-5.4 · Fast");
-    expect(textOf(codexLane)).toContain("gpt-5.4 · Fast");
-    expect(textOf(rowFor(content, "grok"))).toContain(`当前生效：${native.id}`);
-    expect(inspectHarness).not.toHaveBeenCalled();
-
-    codexModel.dispatch("focus");
-    codexModel.dispatch("mousedown");
     await vi.waitFor(() =>
       expect(selectOptionLabels(codexModel)).toEqual([
-        "跟随 Agent 默认",
+        "跟随 Agent 默认（GPT-5.4）",
         "GPT-5.4",
         "GPT-5.4 Mini",
         "GPT-5.4 · Fast",
       ]),
     );
+    expect(codexModel.value).toBe(harnessModelRefKey(fast));
     expect(textOf(codexRow)).toContain("当前生效：GPT-5.4 · Fast");
     expect(textOf(codexLane)).toContain("GPT-5.4 · Fast");
-    expect(inspectHarness).toHaveBeenCalledTimes(1);
-    expect(inspectHarness).toHaveBeenCalledWith({
-      harnessId: harnessIdSchema.parse("codex"),
-      credentialAccess: "allow",
-    });
+    expect(inspectHarness).toHaveBeenCalledWith(
+      {
+        harnessId: harnessIdSchema.parse("codex"),
+      },
+      expect.objectContaining({ priority: "interactive" }),
+    );
     expect(codexThinking.parent?.hidden).toBe(false);
     expect(selectOptionLabels(codexThinking)).toEqual(["默认强度", "低", "高"]);
 
@@ -546,7 +676,6 @@ describe("Delegation settings page", () => {
       ],
     });
     expect(textOf(codexRow)).toContain("GPT-5.4 · 高");
-
     expect(textOf(codexLane)).toContain("GPT-5.4 · 高");
 
     // Switching to gpt-5.4-mini (only supports "low") drops incompatible "high" thinking automatically.
@@ -565,7 +694,7 @@ describe("Delegation settings page", () => {
     });
     expect(selectOptionLabels(codexThinking)).toEqual(["默认强度", "低"]);
 
-    // Clicking Reset writes configuration: null and restores "跟随 Agent 默认".
+    // Clicking Reset writes configuration: null (never solidifying defaultModel) and restores named default label.
     const resetButton = descendants(codexRow).find((el) => el.dataset.delegationAction === "reset");
     if (!resetButton) throw new Error("Expected reset button");
     resetButton.dispatch("click");
@@ -574,19 +703,124 @@ describe("Delegation settings page", () => {
       scope: "external",
       operations: [{ kind: "delegation", harnessId: "codex", configuration: null }],
     });
-    expect(textOf(codexRow)).toContain("跟随 Agent 默认");
+    expect(codexModel.value).toBe("");
+    expect(textOf(codexRow)).toContain("跟随 Agent 默认（GPT-5.4）");
 
-    // Grok has selectThinkingOption: false -> hides thinking dropdown after on-demand inspect.
+    // Grok has selectThinkingOption: false -> hides thinking dropdown and displays known default model.
     const grokRow = rowFor(content, "grok");
     const grokModel = selectIn(grokRow, "model");
     const grokThinking = selectIn(grokRow, "thinking");
-    grokModel.dispatch("focus");
     await vi.waitFor(() =>
-      expect(selectOptionLabels(grokModel)).toEqual(["跟随 Agent 默认", "Grok 4", "Grok Preview"]),
+      expect(selectOptionLabels(grokModel)).toEqual([
+        "跟随 Agent 默认（Grok 4）",
+        "Grok 4",
+        "Grok Preview",
+      ]),
     );
     expect(grokModel.value).toBe(native.id);
-    expect(textOf(rowFor(content, "grok"))).toContain("当前生效：Grok Preview");
+    expect(textOf(grokRow)).toContain("当前生效：Grok Preview");
     expect(grokThinking.parent?.hidden).toBe(true);
+
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("never stays stuck loading on hung/timed-out or empty inspect, blocks frozen native popup while loading, and recovers cleanly on retry", async () => {
+    const { diagnostics } = makeDiagnostics(baseSnapshot());
+    const hungCodex = deferred<HarnessInspection>();
+    const pendingClaude = deferred<HarnessInspection>();
+    let codexCalls = 0;
+
+    const inspectHarness = vi.fn(({ harnessId }: { harnessId: string }) => {
+      if (harnessId === "codex") {
+        codexCalls += 1;
+        if (codexCalls === 1) return hungCodex.promise;
+        return Promise.resolve(
+          readyInspection({
+            models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+            defaultModelId: "gpt-5.4",
+            selectThinkingOption: false,
+          }),
+        );
+      }
+      if (harnessId === "claude-code") {
+        return pendingClaude.promise;
+      }
+      return Promise.resolve(
+        readyInspection({
+          models: [],
+          selectThinkingOption: false,
+        }),
+      );
+    });
+
+    const client: RendererDelegationClient = {
+      getHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      patchHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      subscribeHarnessPreferences: vi.fn(() => () => {}),
+      inspectHarness,
+    };
+
+    const doc = new FakeDocument();
+    const content = doc.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const page = createDelegationSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      () => client,
+      createAgentGroupPreferenceStore(null),
+      { catalogLoadTimeoutMs: 40 },
+    );
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+
+    const codexRow = rowFor(content, "codex");
+    const codexModel = selectIn(codexRow, "model");
+    // While loading, select is disabled and mousedown prevents opening a frozen native menu.
+    expect(codexModel.disabled).toBe(true);
+    expect(codexModel.attributes.get("aria-busy")).toBe("true");
+    const preventDefault = vi.fn();
+    codexModel.dispatch("mousedown", { type: "mousedown", preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+
+    // After timeout elapses, Codex exits loading into a clear retryable error state.
+    await vi.waitFor(() => expect(textOf(codexRow)).toContain("Could not load models."));
+    expect(codexModel.disabled).toBe(false);
+    expect(codexModel.attributes.get("aria-busy")).toBe("false");
+    expect(selectOptionLabels(codexModel)).toEqual(["Follow Agent default"]);
+
+    // Empty-model catalog (grok) also exits loading cleanly with no infinite spinner.
+    const grokRow = rowFor(content, "grok");
+    await vi.waitFor(() => {
+      const grokModel = selectIn(grokRow, "model");
+      expect(grokModel.disabled).toBe(false);
+      expect(selectOptionLabels(grokModel)).toEqual(["Follow Agent default"]);
+    });
+
+    // Clicking Retry recovers Codex and shows English named default "Follow Agent default (GPT-5.4)".
+    const retryBtn = descendants(codexRow).find((el) =>
+      el.classList.contains("settings-delegation__retry-link"),
+    );
+    if (!retryBtn) throw new Error("Expected retry button");
+    retryBtn.dispatch("click");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(codexModel)).toEqual(["Follow Agent default (GPT-5.4)", "GPT-5.4"]),
+    );
+    expect(codexModel.disabled).toBe(false);
+
+    // Late resolution of the timed-out first attempt must not overwrite the recovered catalog.
+    hungCodex.resolve(
+      readyInspection({
+        models: [{ id: "stale-model", label: "Stale Model" }],
+        defaultModelId: "stale-model",
+        selectThinkingOption: false,
+      }),
+    );
+    await Promise.resolve();
+    expect(selectOptionLabels(codexModel)).toEqual(["Follow Agent default (GPT-5.4)", "GPT-5.4"]);
 
     cleanup?.();
     scope.dispose();
@@ -597,18 +831,34 @@ describe("Delegation settings page", () => {
     const subscription: { listener: (() => void) | null } = { listener: null };
     let remoteState: Record<string, HarnessDelegationDefault> = {};
 
-    const pendingCodex = deferred<HarnessInspection>();
-    const inspectHarness = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("temporary failure"))
-      .mockResolvedValueOnce(
-        readyInspection({
-          models: [{ id: "sonnet-4-6", label: "Sonnet 4.6" }],
-          defaultModelId: "sonnet-4-6",
-          selectThinkingOption: false,
-        }),
-      )
-      .mockImplementationOnce(() => pendingCodex.promise);
+    const pendingGrok = deferred<HarnessInspection>();
+    let claudeCalls = 0;
+    const inspectHarness = vi.fn(({ harnessId }: { harnessId: string }) => {
+      if (harnessId === "codex") {
+        return Promise.resolve(
+          readyInspection({
+            models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+            defaultModelId: "gpt-5.4",
+            selectThinkingOption: false,
+          }),
+        );
+      }
+      if (harnessId === "claude-code") {
+        claudeCalls += 1;
+        if (claudeCalls === 1) return Promise.reject(new Error("temporary failure"));
+        return Promise.resolve(
+          readyInspection({
+            models: [
+              { id: "default", label: "Default" },
+              { id: "sonnet-4-6", label: "Sonnet 4.6" },
+            ],
+            defaultModelId: "default",
+            selectThinkingOption: false,
+          }),
+        );
+      }
+      return pendingGrok.promise;
+    });
 
     const client: RendererDelegationClient = {
       getHarnessPreferences: vi.fn(async () => preferenceSnapshot(remoteState)),
@@ -644,12 +894,10 @@ describe("Delegation settings page", () => {
     if (!subscription.listener) throw new Error("Expected a preference subscription");
     subscription.listener();
     const claudeRow = rowFor(content, "claude-code");
-    await vi.waitFor(() => expect(textOf(claudeRow)).toContain("sonnet-4-6"));
-
-    // First inspect fails -> inline Retry button reloads and resolves model label.
-    const claudeModel = selectIn(claudeRow, "model");
-    claudeModel.dispatch("focus");
     await vi.waitFor(() => expect(textOf(claudeRow)).toContain("Could not load models."));
+    expect(textOf(claudeRow)).toContain("sonnet-4-6");
+
+    // Inline Retry button reloads and resolves model label.
     const retryBtn = descendants(claudeRow).find((el) =>
       el.classList.contains("settings-delegation__retry-link"),
     );
@@ -657,24 +905,205 @@ describe("Delegation settings page", () => {
     retryBtn.dispatch("click");
     await vi.waitFor(() => expect(textOf(claudeRow)).toContain("Sonnet 4.6"));
 
-    // Start codex inspect, then unmount before it resolves -> late resolution is ignored cleanly.
-    const codexRow = rowFor(content, "codex");
-    selectIn(codexRow, "model").dispatch("focus");
+    // Unmount while grok inspect is still pending -> late resolution is ignored cleanly.
+    const grokRow = rowFor(content, "grok");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
+        "Follow Agent default",
+        "Loading models…",
+      ]),
+    );
     cleanup?.();
     scope.dispose();
     expect(subscription.listener).toBeNull();
 
-    pendingCodex.resolve(
+    pendingGrok.resolve(
       readyInspection({
-        models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+        models: [{ id: "grok-4", label: "Grok 4" }],
+        defaultModelId: "grok-4",
         selectThinkingOption: false,
       }),
     );
     await Promise.resolve();
-    expect(selectOptionLabels(selectIn(codexRow, "model"))).toEqual([
+    expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
       "Follow Agent default",
       "Loading models…",
     ]);
+  });
+
+  it("omits credentialAccess during background preload and grants it only on explicit user interaction or retry", async () => {
+    const snapshot: RendererConnectionSnapshot = {
+      adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      hosts: [
+        {
+          hostId: "local",
+          active: true,
+          agents: [
+            {
+              agent: "claude-code",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("claude-code"),
+            },
+            {
+              agent: "zcode",
+              availability: "unavailable",
+              error: {
+                code: "credentialAccessRequired",
+                message: "Keychain authorization required",
+                retryable: false,
+              },
+              plugin: pluginDescriptor("zcode"),
+            },
+            {
+              agent: "grok",
+              availability: "ready",
+              error: null,
+              plugin: pluginDescriptor("grok"),
+            },
+          ],
+        },
+      ],
+    };
+    const { diagnostics } = makeDiagnostics(snapshot);
+    const pendingCodex = deferred<HarnessInspection>();
+    const pendingClaude = deferred<HarnessInspection>();
+    const inspectHarness = vi.fn(
+      async ({
+        harnessId,
+        credentialAccess,
+      }: {
+        harnessId: string;
+        credentialAccess?: "allow" | "retry";
+      }): Promise<HarnessInspection> => {
+        if (harnessId === "codex") return pendingCodex.promise;
+        if (harnessId === "claude-code") return pendingClaude.promise;
+        if (harnessId === "zcode") {
+          if (credentialAccess === "retry") {
+            return readyInspection({
+              models: [{ id: "glm-5", label: "Z.AI / GLM-5" }],
+              defaultModelId: "glm-5",
+              selectThinkingOption: false,
+            });
+          }
+          return {
+            status: "unavailable",
+            error: {
+              code: "credentialAccessRequired",
+              message: "Keychain authorization required",
+              retryable: false,
+            },
+          };
+        }
+        return readyInspection({
+          models: [{ id: "grok-4", label: "Grok 4" }],
+          defaultModelId: "grok-4",
+          selectThinkingOption: false,
+        });
+      },
+    );
+
+    const client: RendererDelegationClient = {
+      getHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      patchHarnessPreferences: vi.fn(async () => preferenceSnapshot({})),
+      subscribeHarnessPreferences: vi.fn(() => () => {}),
+      inspectHarness,
+    };
+
+    const doc = new FakeDocument();
+    const content = doc.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const page = createDelegationSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      () => client,
+      createAgentGroupPreferenceStore(null),
+    );
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+
+    // Concurrency=2 starts codex + claude-code in background preload; neither sends credentialAccess.
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("codex") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("claude-code") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Explicit focus on queued grok triggers immediate load with credentialAccess: "allow".
+    const grokRow = rowFor(content, "grok");
+    selectIn(grokRow, "model").dispatch("focus");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(grokRow, "model"))).toEqual([
+        "Follow Agent default (Grok 4)",
+        "Grok 4",
+      ]),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      {
+        harnessId: harnessIdSchema.parse("grok"),
+        credentialAccess: "allow",
+      },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Completing claude-code drains zcode in background preload without credentialAccess.
+    pendingClaude.resolve(
+      readyInspection({
+        models: [{ id: "default", label: "Default" }],
+        defaultModelId: "default",
+        selectThinkingOption: false,
+      }),
+    );
+    const zcodeRow = rowFor(content, "zcode");
+    await vi.waitFor(() => expect(textOf(zcodeRow)).toContain("Could not load models."));
+    expect(inspectHarness).toHaveBeenCalledWith(
+      { harnessId: harnessIdSchema.parse("zcode") },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    // Explicit Retry on zcode sends credentialAccess: "retry" and loads models.
+    const retryBtn = descendants(zcodeRow).find((el) =>
+      el.classList.contains("settings-delegation__retry-link"),
+    );
+    if (!retryBtn) throw new Error("Expected retry button");
+    retryBtn.dispatch("click");
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(zcodeRow, "model"))).toEqual([
+        "Follow Agent default (Z.AI / GLM-5)",
+        "Z.AI / GLM-5",
+      ]),
+    );
+    expect(inspectHarness).toHaveBeenCalledWith(
+      {
+        harnessId: harnessIdSchema.parse("zcode"),
+        credentialAccess: "retry",
+      },
+      expect.objectContaining({ priority: "interactive" }),
+    );
+
+    pendingCodex.resolve(
+      readyInspection({
+        models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+        defaultModelId: "gpt-5.4",
+        selectThinkingOption: false,
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(selectOptionLabels(selectIn(rowFor(content, "codex"), "model"))).toEqual([
+        "Follow Agent default (GPT-5.4)",
+        "GPT-5.4",
+      ]),
+    );
+
+    cleanup?.();
+    scope.dispose();
   });
 
   it("copies and cycles the # delegation quick-start example", async () => {

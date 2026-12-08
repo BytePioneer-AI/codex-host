@@ -552,6 +552,17 @@ export const en = {
   "annotation.revealHint": "Reveal annotation {index} in response",
   "annotation.revealUnavailable":
     "That earlier message isn’t loaded yet. Load earlier messages to jump to it.",
+  "summaryIsland.regionLabel": "Group overview",
+  "summaryIsland.toggleOpen": "Show summary panel",
+  "summaryIsland.toggleClose": "Hide summary panel",
+  "summaryIsland.memoryTitle": "Shared memory",
+  "summaryIsland.memoryEmpty": "Open shared memory",
+  "summaryIsland.subsessionsTitle": "Subsessions",
+  "summaryIsland.subsessionRunning": "Running",
+  "summaryIsland.subsessionNeedsYou": "Needs input",
+  "summaryIsland.changesTitle": "Changes",
+  "summaryIsland.changesCountOne": "{count} file",
+  "summaryIsland.changesCount": "{count} files",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -1082,6 +1093,17 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "annotation.editHint": "点击原地编辑批注 {index}",
   "annotation.revealHint": "定位原文 {index}",
   "annotation.revealUnavailable": "该批注对应的历史消息尚未加载，可先加载更早消息。",
+  "summaryIsland.regionLabel": "群聊速览",
+  "summaryIsland.toggleOpen": "显示速览浮岛",
+  "summaryIsland.toggleClose": "隐藏速览浮岛",
+  "summaryIsland.memoryTitle": "共享记忆",
+  "summaryIsland.memoryEmpty": "查看或记录共享记忆",
+  "summaryIsland.subsessionsTitle": "子会话",
+  "summaryIsland.subsessionRunning": "运行中",
+  "summaryIsland.subsessionNeedsYou": "待确认",
+  "summaryIsland.changesTitle": "更改",
+  "summaryIsland.changesCountOne": "{count} 个文件",
+  "summaryIsland.changesCount": "{count} 个文件",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

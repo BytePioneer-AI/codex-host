@@ -123,6 +123,12 @@ export interface ISessions {
    * @param workspaceId - read on until the page reaches a Session of this Workspace.
    */
   loadMore(workspaceId?: WorkspaceId): Promise<void>;
+  /**
+   * Load one bounded batch of unloaded descendants for an expanded parent Session.
+   * @param parentSessionId - parent Session whose descendants to paginate.
+   * @param limit - optional batch size cap (defaults to 25).
+   */
+  loadMoreChildren?(parentSessionId: SessionId, limit?: number): Promise<void>;
   /** Read one direct-link identity without walking the catalog and publish it into `list` before resolving. */
   loadSummary(sessionId: SessionId): Promise<void>;
   /**

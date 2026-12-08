@@ -25,6 +25,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
+    threadTreeDescendantCount?: number | null;
     archiveForkParent: string | null;
     remoteHost: {
       hostId: string;
@@ -65,6 +66,8 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
 /** One Session row, with optional display-tree lineage in sidebar lists. */
 export interface SessionNode {
   tree?: ThreadTreeInfo<SessionNode>;
+  /** Authoritative unarchived recursive descendant count from server-side full lineage. */
+  serverDescendantCount?: number;
   remote?: WorkspaceView["remote"];
   id: SessionId;
   reference?: ThreadReference | undefined;
@@ -498,9 +501,19 @@ function sessionNode(
   statuses: SessionStatuses,
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  includeServerDescendantCount: boolean,
 ): SessionNode {
   const activity = sessionActivity(s, list, statuses);
   const isArchived = archived.has(s.id);
+  const rawServerCount = s.projectionValues?.threadTreeDescendantCount;
+  const serverDescendantCount =
+    includeServerDescendantCount &&
+    !isArchived &&
+    typeof rawServerCount === "number" &&
+    Number.isFinite(rawServerCount) &&
+    rawServerCount > 0
+      ? Math.floor(rawServerCount)
+      : undefined;
   return {
     id: s.id,
     reference: threadReferenceOf(s),
@@ -513,6 +526,7 @@ function sessionNode(
     pinned: !isArchived && pinned.has(s.id),
     archived: isArchived,
     updatedAt: s.updatedAt,
+    ...(serverDescendantCount === undefined ? {} : { serverDescendantCount }),
   };
 }
 
@@ -545,13 +559,16 @@ export function deriveThreadForest(
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds);
   const pinned = new Set(rowState.pinnedSessionIds);
+  const includeServerDescendantCount = rowState.archivedFilter !== "only";
   const rows = visibleSessionIds(
     list,
     rowState.archivedSessionIds,
     rowState.archivedFilter,
   ).flatMap((id) => {
     const summary = list.byId[id];
-    return summary === undefined ? [] : [sessionNode(summary, list, statuses, pinned, archived)];
+    return summary === undefined
+      ? []
+      : [sessionNode(summary, list, statuses, pinned, archived, includeServerDescendantCount)];
   });
   const forest = buildThreadTree(rows, (row) => {
     if (rowState.sectionedSessionIds?.has(row.id)) return null;

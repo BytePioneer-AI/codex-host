@@ -20,7 +20,9 @@ export const webServerCall: WebServerCall = async (method, args) => {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       type: "client-request",
-      rpcId: crypto.randomUUID(),
+      rpcId: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
       method,
       payload: { args },
     }),

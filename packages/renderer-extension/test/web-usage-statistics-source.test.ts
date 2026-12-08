@@ -1,8 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createWebUsageStatisticsSource } from "../src/web-usage-statistics-source.js";
+import { createWebUsageStatisticsSource, webServerCall } from "../src/web-usage-statistics-source.js";
 
 describe("web usage statistics transport", () => {
+  it("sends a request when randomUUID is unavailable", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
+      ok: true,
+      json: async () => ({ result: { ok: true, value: "ok" } }),
+    }));
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(7) });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(webServerCall("method", {})).resolves.toBe("ok");
+      const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string);
+      expect(body.rpcId).toMatch(/^[0-9a-f]{32}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers enabled paired computers and forwards their usage reads through the Web server", async () => {
     const local = vi.fn(async () => ({ machine: "local" }));
     const call = vi.fn(async (method: string, args: Record<string, unknown>) =>

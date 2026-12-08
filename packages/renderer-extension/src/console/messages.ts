@@ -107,6 +107,7 @@ const ENGLISH = {
     readingStart: "Reading local sessions…",
     failed: "Could not read {harness}: {message}",
     hostFailed: "Could not read {host}; its usage is not included: {message}",
+    hostsFailed: "Could not load the machine list. Refresh to retry.",
     restartHost:
       "The running Host does not match this console. Restart codexhost to see usage statistics.",
     empty: "No usage in this range.",
@@ -311,6 +312,7 @@ const CHINESE: ConsoleMessages = {
     readingStart: "正在读取本地会话…",
     failed: "无法读取 {harness}：{message}",
     hostFailed: "无法读取 {host}，未计入其用量：{message}",
+    hostsFailed: "无法读取机器列表，请刷新重试。",
     restartHost: "正在运行的 Host 与控制台版本不一致，请重启 codexhost 后再查看用量统计。",
     empty: "该时间范围内没有用量。",
     loading: "正在加载…",

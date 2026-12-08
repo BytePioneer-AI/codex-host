@@ -22,8 +22,8 @@ export function mergeUsageStatistics(
   const totals = emptyTotals();
   for (const result of results) addTotals(totals, result.totals);
 
-  const sessions = mergeSessions(results.flatMap((result) => result.sessions));
-  const recent = results.some((result) => result.recentSessions !== undefined)
+  const sessions = mergeSessions(results.map((result) => result.sessions));
+  const recent = results.every((result) => result.recentSessions !== undefined)
     ? results
         .flatMap((result) => result.recentSessions ?? [])
         .sort((left, right) => right.lastAtMs - left.lastAtMs)
@@ -145,12 +145,11 @@ function sumRows<T extends Totals>(rows: readonly T[], key: (row: T) => string):
 }
 
 /** The union of the top sessions by cost and by tokens, as one Host ranks its own. */
-function mergeSessions(all: readonly UsageStatisticsSession[]): UsageStatisticsSession[] {
-  const unique = uniqueBy(all, (session) => `${session.harness}\u0000${session.sessionId}`);
+function mergeSessions(machines: readonly (readonly UsageStatisticsSession[])[]): UsageStatisticsSession[] {
+  const unique = machines.flatMap((sessions) =>
+    uniqueBy(sessions, (session) => `${session.harness}\u0000${session.sessionId}`),
+  );
   const top = (value: (session: UsageStatisticsSession) => number) =>
     [...unique].sort((left, right) => value(right) - value(left)).slice(0, SESSIONS_PER_MEASURE);
-  return uniqueBy(
-    [...top((session) => session.costUsd), ...top(tokensWithoutCache)],
-    (session) => `${session.harness}\u0000${session.sessionId}`,
-  );
+  return [...new Set([...top((session) => session.costUsd), ...top(tokensWithoutCache)])];
 }

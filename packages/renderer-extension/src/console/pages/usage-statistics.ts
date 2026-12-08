@@ -322,27 +322,38 @@ export function createUsageStatisticsPage(
         const options = usageHostOptions(offeredHosts, hostLabels, view.hostId);
         // One machine is not a choice: the console, and a Desktop without remote Hosts, stay clean.
         hostCombo.element.hidden = options.length < 2;
-        // The empty value keeps the native button style for the local machine; a remote selection
-        // carries the accent, so another machine's numbers are never mistaken for this one's.
-        hostCombo.update(options, view.hostId === LOCAL_USAGE_HOST_ID ? "" : view.hostId);
+        hostCombo.update(options, view.hostId, view.hostId !== LOCAL_USAGE_HOST_ID);
       };
-      /** The combined view waits for the machine list so it never first shows one machine's sum. */
+      /** The combined view waits until its machine list has been read. */
       let awaitingHosts = usageHosts !== undefined && view.hostId === ALL_USAGE_HOSTS;
+      let hostsFailed = false;
+      let hostsGeneration = 0;
       const offerHosts = (): void => {
-        if (!usageHosts) return;
-        const offered = (hosts: readonly RendererUsageStatisticsHost[] | undefined): void => {
-          if (context.signal.aborted) return;
-          const before = usageHostIds(offeredHosts, view.hostId).join("\n");
-          if (hosts !== undefined) offeredHosts = hosts;
-          hostOptions();
-          // The combined view covers every offered machine: a new or gone one changes its sum.
-          if (awaitingHosts || usageHostIds(offeredHosts, view.hostId).join("\n") !== before) {
+        if (!usageHosts) {
+          load();
+          return;
+        }
+        const generation = ++hostsGeneration;
+        void usageHosts().then(
+          (hosts) => {
+            if (context.signal.aborted || generation !== hostsGeneration) return;
+            const before = usageHostIds(offeredHosts, view.hostId).join("\n");
+            offeredHosts = hosts;
+            hostsFailed = false;
             awaitingHosts = false;
-            void refreshHarnessNames();
+            hostOptions();
+            if (usageHostIds(offeredHosts, view.hostId).join("\n") !== before) {
+              void refreshHarnessNames();
+            }
             load();
-          }
-        };
-        void usageHosts().then(offered, () => offered(undefined));
+          },
+          () => {
+            if (context.signal.aborted || generation !== hostsGeneration) return;
+            hostsFailed = true;
+            awaitingHosts = false;
+            load();
+          },
+        );
       };
       hostOptions();
 
@@ -362,7 +373,6 @@ export function createUsageStatisticsPage(
       refresh.addEventListener("click", () => {
         // A remote Host appears when its connection does; refresh also re-offers the machines.
         offerHosts();
-        load();
       });
       const auto = new ComboBox(document, {
         label: messages.autoRefresh,
@@ -1365,8 +1375,8 @@ export function createUsageStatisticsPage(
         window.clearTimeout(poll);
         if (context.signal.aborted) return;
         // Keep asking while the first read is under way; the Host answers from what it has.
-        if (result && !result.reading.complete) poll = window.setTimeout(load, POLL_MS);
-        else if (view.autoRefreshMs > 0) poll = window.setTimeout(load, view.autoRefreshMs);
+        if (result && !result.reading.complete) poll = window.setTimeout(offerHosts, POLL_MS);
+        else if (view.autoRefreshMs > 0) poll = window.setTimeout(offerHosts, view.autoRefreshMs);
       }
 
       /**
@@ -1403,6 +1413,7 @@ export function createUsageStatisticsPage(
         result: UsageStatisticsResult;
         hostFailures: { hostId: string; message: string }[];
       }> {
+        if (view.hostId === ALL_USAGE_HOSTS && hostsFailed) throw new Error(messages.hostsFailed);
         const hostIds = usageHostIds(offeredHosts, view.hostId);
         const settled = await Promise.allSettled(
           hostIds.map((hostId) => request(USAGE_STATISTICS_METHOD, requested, hostId)),
@@ -1443,6 +1454,7 @@ export function createUsageStatisticsPage(
       }
 
       function load(): void {
+        if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
         window.clearTimeout(poll);
         const requested = params();
         void context.runLatest(() => readUsage(requested), {
@@ -1468,11 +1480,8 @@ export function createUsageStatisticsPage(
 
       context.content.replaceChildren(header, prices.element, filters, notices, body);
       render();
+      void refreshHarnessNames();
       offerHosts();
-      if (!awaitingHosts) {
-        void refreshHarnessNames();
-        load();
-      }
       return () => {
         window.clearTimeout(poll);
         window.clearInterval(clock);

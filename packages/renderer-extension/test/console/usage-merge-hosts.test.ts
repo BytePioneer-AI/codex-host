@@ -115,6 +115,14 @@ describe("usage statistics across machines", () => {
     });
   });
 
+  it("keeps same-id sessions on different machines and preserves unknown recency", () => {
+    const local = machine({ sessions: [session("same", 3, 10)], recentSessions: [] });
+    const peer = machine({ sessions: [session("same", 2, 20)] });
+    const merged = mergeUsageStatistics([local, peer]);
+    expect(merged?.sessions.map((row) => row.costUsd)).toEqual([3, 2]);
+    expect(merged?.recentSessions).toBeUndefined();
+  });
+
   it("has no result without machines and returns a single machine unchanged", () => {
     const only = machine({ totals: totals(1, 1) });
     expect(mergeUsageStatistics([])).toBeNull();

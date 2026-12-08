@@ -1,4 +1,4 @@
-import type { ExecFileOptions } from "node:child_process";
+import type { ChildProcess, ExecFileOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,11 +10,14 @@ import { closeClaudeProcessGroup, DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS } from "../sr
 import { ClaudeSdkTransport, type ClaudeSdkTransportOptions } from "../src/sdk-transport.js";
 import { FakeQuery } from "./fake-sdk-query.js";
 
-type TaskkillCallback = (
-  error: NodeJS.ErrnoException | null,
-  stdout: string,
-  stderr: string,
-) => void;
+/** What `execFile` reports on failure: `code` is the numeric exit code, or a string errno. */
+type ExecFileError = Error & {
+  code?: number | string | null;
+  killed?: boolean;
+  signal?: NodeJS.Signals | null;
+};
+
+type TaskkillCallback = (error: ExecFileError | null, stdout: string, stderr: string) => void;
 
 const mocked = vi.hoisted(() => ({
   children: [] as FakeChild[],
@@ -65,7 +68,7 @@ function exitFakeChild(child: FakeChild, code = 1): void {
   child.emit("exit", code, null);
 }
 
-function accessDenied(): NodeJS.ErrnoException {
+function accessDenied(): ExecFileError {
   return Object.assign(new Error("Command failed"), { code: 5, killed: false, signal: null });
 }
 
@@ -82,7 +85,14 @@ function holdTaskkill(): TaskkillCallback[] {
 
 function closeGroup(child: FakeChild, timeoutMs = 1_000, retry = false) {
   const exited = Promise.withResolvers<void>();
-  return { closing: closeClaudeProcessGroup(child, timeoutMs, retry, exited.promise), exited };
+  // The fence only reads `pid`, `exitCode`, and `signalCode`, which the fake child carries.
+  const closing = closeClaudeProcessGroup(
+    child as unknown as ChildProcess,
+    timeoutMs,
+    retry,
+    exited.promise,
+  );
+  return { closing, exited };
 }
 
 /** Settled state of one close, read while other closes are still pending. */
@@ -211,8 +221,11 @@ describe("Claude Code Windows process-tree close", () => {
         "",
         "ERROR: Access is denied. Authorization: Bearer fixture-bearer-token API_KEY=fixture-api-key",
       );
-      const error = await closing.catch((reason: Error) => reason);
+      const error: unknown = await closing.catch((reason: unknown) => reason);
       expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) {
+        throw new Error("Expected the close to reject with an Error");
+      }
       expect(error.message).toBe(
         "Claude process tree did not stop: taskkill failed (code=5, killed=false, stderr=ERROR: Access is denied. Authorization: [redacted] [redacted] API_KEY=[redacted])",
       );
@@ -380,14 +393,25 @@ describe("Claude Code Windows process-tree close", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(transport.hasBackgroundTasks()).toBe(true);
 
-      await expect(transport.close()).resolves.toBeUndefined();
+      vi.useFakeTimers();
+      const closing = transport.close();
+      const state = track(closing);
+      // The background stop gets at most a quarter of the budget; the tree kill keeps the rest.
+      await vi.advanceTimersByTimeAsync(99);
+      expect(mocked.execFile).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(mocked.execFile).toHaveBeenCalledOnce();
       const [file, args, options] = mocked.execFile.mock.calls[0]!;
       expect(file).toBe("C:\\Windows\\System32\\taskkill.exe");
       expect(args).toEqual(["/PID", "1202", "/T", "/F"]);
-      // The background stop gets at most a quarter of the budget; the tree kill keeps the rest.
-      expect(options.timeout).toBeGreaterThanOrEqual(150);
+      expect(options.timeout).toBeGreaterThanOrEqual(200);
       expect(options.timeout).toBeLessThanOrEqual(300);
+
+      // A slow tree enumeration is awaited even though the root's exit arrives with it.
+      await vi.advanceTimersByTimeAsync(99);
+      expect(state.status).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(closing).resolves.toBeUndefined();
     });
   });
 

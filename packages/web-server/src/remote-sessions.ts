@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
   harnessModelRefFromKey,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -3428,8 +3429,59 @@ export class RemoteSessions {
     throw new RpcError("remote/offline", "Remote peer catalog is unavailable");
   }
 
+  private requirePeerSource(hostId: string): PeerThreadSource {
+    if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
+    if (!hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const peer = this.peerEndpoint(hostId);
+    if (peer !== undefined && peer.state !== "connected") {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const host = this.hosts.get(hostId);
+    if (peer === undefined && host !== undefined && !host.online) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const source = this.peers?.source(hostId);
+    if (!source) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    return source;
+  }
+
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
+      if (method === "session/modelCatalog") {
+        const catalogReq = requestOf<{
+          hostId?: unknown;
+          refresh?: unknown;
+          harnessId?: unknown;
+        }>(args);
+        if (catalogReq.hostId !== undefined) {
+          if (typeof catalogReq.hostId !== "string" || catalogReq.hostId.trim().length === 0) {
+            throw new RpcError("remote/invalid-request", "Invalid remote hostId.");
+          }
+          if (catalogReq.hostId === "local") return next();
+          const source = this.requirePeerSource(catalogReq.hostId);
+          return source.catalog.models(
+            catalogReq.refresh === true,
+            typeof catalogReq.harnessId === "string" ? catalogReq.harnessId : undefined,
+          );
+        }
+      }
+      if (method === "codexhost/harness/inspect" && args.hostId !== undefined) {
+        const rawHostId = args.hostId;
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const params = harnessInspectParamsSchema.safeParse(rest);
+        if (!params.success) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const source = this.requirePeerSource(rawHostId);
+        return source.catalog.inspect(params.data.harnessId, params.data.cwd, params.data.refresh);
+      }
       if (method === "session/create") {
         const request = requestOf<{ workspaceId?: string; cwd?: string; sessionId?: string }>(args);
         if (

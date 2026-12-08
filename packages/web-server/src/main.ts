@@ -663,7 +663,9 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-const roles = new WebRoles(chHost, events);
+const roles = new WebRoles(chHost, events, {
+  peer: (hostId) => peerManager.groupPeer(hostId),
+});
 roles.register(rpc);
 new WebGit(
   {

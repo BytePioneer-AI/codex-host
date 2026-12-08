@@ -343,6 +343,20 @@
   outline-offset: 1px;
 }
 
+.headerActionTooltipWrap {
+  display: inline-flex;
+}
+
+.headerActionBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.headerActionBtn:disabled:hover {
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* Subtle bordered primary action matching native toolbar restraint */
 .headerPrimaryBtn {
   border-color: var(--dsw-alias-border-l2);
@@ -350,9 +364,15 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.headerPrimaryBtn:hover {
+.headerPrimaryBtn:hover:not(:disabled) {
   border-color: var(--dsw-alias-border-l3);
   background: var(--dsw-alias-interactive-bg-hover-solid);
+  color: var(--dsw-alias-label-primary);
+}
+
+.headerPrimaryBtn:disabled:hover {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
 }
 

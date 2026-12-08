@@ -52,6 +52,8 @@ export interface GroupMemberManagementProps {
   readonly hideHeader?: boolean | undefined;
   readonly memberSidebarVisibilitySupported: boolean;
   readonly canAddMembers: boolean;
+  readonly addMemberDisabled?: boolean | undefined;
+  readonly addMemberDisabledReason?: string | undefined;
   readonly onOpenAddMember: () => void;
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
@@ -215,6 +217,8 @@ export function GroupMemberManagement({
   hideHeader = false,
   memberSidebarVisibilitySupported,
   canAddMembers,
+  addMemberDisabled = false,
+  addMemberDisabledReason,
   onOpenAddMember,
   onJumpMemberThread,
   onRequestRemoveMember,
@@ -503,6 +507,8 @@ export function GroupMemberManagement({
               type="button"
               className={css.addMemberBtn}
               data-group-members-add=""
+              disabled={addMemberDisabled}
+              title={addMemberDisabled ? addMemberDisabledReason : undefined}
               onClick={onOpenAddMember}
             >
               <IconPlusOutlineRegular size={12} />

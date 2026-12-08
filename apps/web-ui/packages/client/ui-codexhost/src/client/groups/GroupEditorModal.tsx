@@ -15,6 +15,7 @@ import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   harnessThinkingOptionIdSchema,
   localizeHarnessPresentation,
+  resolveRemotePeerColor,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
@@ -45,7 +46,12 @@ import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { groupsApi } from "./api.ts";
-import { resolveGroupEditorWorktreeState, type GroupEditorCwdInspection } from "./derive.ts";
+import {
+  isRemoteGroupPeerOffline,
+  remoteSessionHostIdOf,
+  resolveGroupEditorWorktreeState,
+  type GroupEditorCwdInspection,
+} from "./derive.ts";
 import {
   findHighestPermissionModeId,
   isDangerousPermissionMode,
@@ -238,7 +244,14 @@ function GroupEditorModalContent({
     getSessionsSnapshot,
   );
 
-  const isRemoteRoom = mode === "add-member" && existingRoom?.remote !== undefined;
+  const remoteHost = mode === "add-member" ? existingRoom?.remote : undefined;
+  const isRemoteRoom = remoteHost !== undefined;
+  const remoteHostId = remoteHost?.hostId;
+  const remoteHostDisplayName = remoteHost?.displayName ?? "";
+  const remotePeerOffline =
+    isRemoteRoom && existingRoom !== undefined
+      ? isRemoteGroupPeerOffline(existingRoom, workspacesSnapshot)
+      : false;
 
   const [title, setTitle] = useState("");
   const [defaultCwd, setDefaultCwd] = useState("");
@@ -252,6 +265,18 @@ function GroupEditorModalContent({
   const [tab, setTab] = useState<PickerTab>("roles");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
+  const [remoteCatalogState, setRemoteCatalogState] = useState<{
+    readonly hostId: string | undefined;
+    readonly status: "idle" | "loading" | "ready" | "error";
+    readonly value: ModelCatalog | null;
+    readonly error: string | null;
+  }>({ hostId: undefined, status: "idle", value: null, error: null });
+  const [remoteRolesState, setRemoteRolesState] = useState<{
+    readonly hostId: string | undefined;
+    readonly status: "idle" | "loading" | "ready";
+    readonly roles: readonly AgentRole[];
+  }>({ hostId: undefined, status: "idle", roles: [] });
+  const [remoteCatalogReloadSeq, setRemoteCatalogReloadSeq] = useState(0);
   const effectiveCwd =
     (mode === "add-member" ? existingRoom?.defaultCwd : defaultCwd)?.trim() ?? "";
   const permissionHarnessIds = selected.flatMap(({ kind, harnessId }) =>
@@ -260,6 +285,7 @@ function GroupEditorModalContent({
   const { permissionModes, retryPermissions } = useGroupMemberPermissionModes(
     effectiveCwd,
     permissionHarnessIds,
+    remoteHostId,
   );
   useEffect(() => {
     setSelected((prev) => {
@@ -281,6 +307,7 @@ function GroupEditorModalContent({
   }>({ query: "", loading: false, items: [] });
   const requestedSummaryIdsRef = useRef(new Set<string>());
   const userTouchedWorkspaceRef = useRef(false);
+  const userTouchedTabRef = useRef(false);
   const ime = useImeGuard(`${String(open)}:${mode}:${existingRoom?.roomId ?? ""}`);
 
   const localWorkspaces = useMemo(
@@ -294,14 +321,18 @@ function GroupEditorModalContent({
   // Reset form each time modal opens.
   useEffect(() => {
     if (!open) return;
-    void loadRoles().catch(() => undefined);
+    userTouchedTabRef.current = false;
+    setRemoteCatalogReloadSeq(0);
+    if (!isRemoteRoom) {
+      void loadRoles().catch(() => undefined);
+    }
     setTitle("");
     setDefaultCwd(
       mode === "add-member" && existingRoom
         ? existingRoom.defaultCwd
         : defaultLocalCwd(workspacesSnapshot, sessionsSnapshot),
     );
-    setTab(roleState.roles.length > 0 ? "roles" : "harnesses");
+    setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
     setSelected([]);
     setLeaderModeEnabled(false);
@@ -314,7 +345,73 @@ function GroupEditorModalContent({
     requestedSummaryIdsRef.current.clear();
     userTouchedWorkspaceRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open transition
-  }, [open, mode, existingRoom?.roomId]);
+  }, [open, mode, existingRoom?.roomId, remoteHostId]);
+
+  // Load target remote Peer's Harness & Model catalog when adding members to a remote room.
+  useEffect(() => {
+    if (!open || !isRemoteRoom || !remoteHostId) {
+      setRemoteCatalogState({ hostId: undefined, status: "idle", value: null, error: null });
+      return;
+    }
+    let cancelled = false;
+    setRemoteCatalogState({ hostId: remoteHostId, status: "loading", value: null, error: null });
+    void groupsApi
+      .loadModelCatalog(remoteHostId, remoteCatalogReloadSeq > 0 ? { refresh: true } : undefined)
+      .then((catalog) => {
+        if (!cancelled) {
+          setRemoteCatalogState({
+            hostId: remoteHostId,
+            status: "ready",
+            value: catalog,
+            error: null,
+          });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setRemoteCatalogState({
+            hostId: remoteHostId,
+            status: "error",
+            value: null,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isRemoteRoom, remoteHostId, remoteCatalogReloadSeq]);
+
+  // Load target remote Peer's Roles list; degrade gracefully to empty when unsupported or unavailable.
+  useEffect(() => {
+    if (!open || !isRemoteRoom || !remoteHostId) {
+      setRemoteRolesState({ hostId: undefined, status: "idle", roles: [] });
+      return;
+    }
+    let cancelled = false;
+    setRemoteRolesState({ hostId: remoteHostId, status: "loading", roles: [] });
+    const locale =
+      typeof document !== "undefined" ? document.documentElement.lang || undefined : undefined;
+    void groupsApi
+      .listRoles(remoteHostId, locale)
+      .then((roles) => {
+        if (cancelled) return;
+        setRemoteRolesState({ hostId: remoteHostId, status: "ready", roles });
+        if (roles.length === 0 && !userTouchedTabRef.current) {
+          setTab("harnesses");
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRemoteRolesState({ hostId: remoteHostId, status: "ready", roles: [] });
+        if (!userTouchedTabRef.current) {
+          setTab("harnesses");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isRemoteRoom, remoteHostId]);
 
   // Fill default workspace if workspaces load slightly after open (unless the user already chose one).
   useEffect(() => {
@@ -419,7 +516,32 @@ function GroupEditorModalContent({
     return set;
   }, [existingRoom]);
 
-  const harnesses: readonly ModelProviderGroup[] = catalogState.value?.groups ?? [];
+  const effectiveCatalog: ModelCatalog | null = isRemoteRoom
+    ? remoteCatalogState.hostId === remoteHostId
+      ? remoteCatalogState.value
+      : null
+    : catalogState.value;
+
+  const effectiveRoles: readonly AgentRole[] = isRemoteRoom
+    ? remoteRolesState.hostId === remoteHostId
+      ? remoteRolesState.roles
+      : []
+    : roleState.roles;
+
+  const remoteRolesLoading =
+    isRemoteRoom &&
+    (remoteRolesState.hostId !== remoteHostId || remoteRolesState.status === "loading");
+  const remoteHarnessesLoading =
+    isRemoteRoom &&
+    (remoteCatalogState.hostId !== remoteHostId || remoteCatalogState.status === "loading");
+  const remoteHarnessesError =
+    isRemoteRoom &&
+    remoteCatalogState.hostId === remoteHostId &&
+    remoteCatalogState.status === "error"
+      ? remoteCatalogState.error
+      : null;
+
+  const harnesses: readonly ModelProviderGroup[] = effectiveCatalog?.groups ?? [];
   const harnessById = useMemo(() => {
     const map = new Map<string, ModelProviderGroup>();
     for (const group of harnesses) map.set(group.id, group);
@@ -430,7 +552,7 @@ function GroupEditorModalContent({
 
   const filteredRoles = useMemo(
     () =>
-      roleState.roles.filter((role) => {
+      effectiveRoles.filter((role) => {
         if (!query) return true;
         return (
           role.name.toLowerCase().includes(query) ||
@@ -438,7 +560,7 @@ function GroupEditorModalContent({
           role.harnessId.toLowerCase().includes(query)
         );
       }),
-    [roleState.roles, query],
+    [effectiveRoles, query],
   );
 
   const filteredHarnesses = useMemo(
@@ -468,7 +590,11 @@ function GroupEditorModalContent({
             const byId = sessionsList.getSnapshot().byId;
             for (const hit of items) {
               const sid = String(hit.sessionId);
-              if (sid.startsWith("web-remote:")) continue;
+              if (isRemoteRoom) {
+                if (remoteSessionHostIdOf(sid) !== remoteHostId) continue;
+              } else if (sid.startsWith("web-remote:")) {
+                continue;
+              }
               if (byId[hit.sessionId] !== undefined || requestedSummaryIdsRef.current.has(sid)) {
                 continue;
               }
@@ -486,11 +612,23 @@ function GroupEditorModalContent({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, tab, search, searchSessions, loadSessionSummary, sessionsList]);
+  }, [
+    open,
+    tab,
+    search,
+    searchSessions,
+    loadSessionSummary,
+    sessionsList,
+    isRemoteRoom,
+    remoteHostId,
+  ]);
 
   const { existingThreads, hasMoreExisting, totalLocalExisting } = useMemo(() => {
+    const targetWorkspaces = isRemoteRoom
+      ? workspacesSnapshot.items.filter((item) => item.remote?.hostId === remoteHostId)
+      : localWorkspaces;
     const workspaceNameBySession = new Map<string, string>();
-    for (const ws of localWorkspaces) {
+    for (const ws of targetWorkspaces) {
       const label = ws.title || workspaceTitleOf(ws.path ?? "") || ws.path || "";
       for (const sid of ws.sessionIds) workspaceNameBySession.set(sid, label);
     }
@@ -506,9 +644,17 @@ function GroupEditorModalContent({
     const toRow = (id: SessionId) => {
       const summary = sessionsSnapshot.byId[id];
       if (!summary || summary.blank || archived.has(id)) return null;
-      if (summary.projectionValues?.remoteHost) return null;
-      if (String(id).startsWith("web-remote:")) return null;
-      const label = summary.displayTitle || String(id);
+      const sid = String(id);
+      if (isRemoteRoom) {
+        if (sid.startsWith("web-remote:draft-")) return null;
+        const summaryHostId =
+          summary.projectionValues?.remoteHost?.hostId ?? remoteSessionHostIdOf(sid);
+        if (summaryHostId !== remoteHostId) return null;
+      } else {
+        if (summary.projectionValues?.remoteHost) return null;
+        if (sid.startsWith("web-remote:")) return null;
+      }
+      const label = summary.displayTitle || sid;
       const wsName =
         workspaceNameBySession.get(id) ?? (summary.cwd ? workspaceTitleOf(summary.cwd) : "");
       const harness = summary.projectionValues?.harnessIdentity;
@@ -518,8 +664,7 @@ function GroupEditorModalContent({
         title: label,
         workspaceLabel: wsName,
         harnessId: harness?.id ?? "codex",
-        harnessLabel:
-          harness?.name ?? harnessDisplayName(catalogState.value, harness?.id ?? "codex"),
+        harnessLabel: harness?.name ?? harnessDisplayName(effectiveCatalog, harness?.id ?? "codex"),
         roleSnapshot: roleSnap,
         updatedAt: summary.updatedAt,
         snippet: snippetById.get(id),
@@ -557,7 +702,12 @@ function GroupEditorModalContent({
     const merged = [...localMatched];
     for (const hit of activeHits) {
       if (seen.has(hit.sessionId) || archived.has(hit.sessionId)) continue;
-      if (String(hit.sessionId).startsWith("web-remote:")) continue;
+      const sid = String(hit.sessionId);
+      if (isRemoteRoom) {
+        if (remoteSessionHostIdOf(sid) !== remoteHostId) continue;
+      } else if (sid.startsWith("web-remote:")) {
+        continue;
+      }
       const row = toRow(hit.sessionId);
       if (row) {
         seen.add(hit.sessionId);
@@ -566,10 +716,10 @@ function GroupEditorModalContent({
         seen.add(hit.sessionId);
         merged.push({
           id: hit.sessionId,
-          title: hit.snippet.trim() || String(hit.sessionId),
+          title: hit.snippet.trim() || sid,
           workspaceLabel: "",
           harnessId: "codex",
-          harnessLabel: harnessDisplayName(catalogState.value, "codex"),
+          harnessLabel: harnessDisplayName(effectiveCatalog, "codex"),
           roleSnapshot: undefined,
           updatedAt: 0,
           snippet: hit.snippet.trim() || undefined,
@@ -582,12 +732,15 @@ function GroupEditorModalContent({
       hasMoreExisting: false,
     };
   }, [
+    isRemoteRoom,
+    remoteHostId,
     localWorkspaces,
+    workspacesSnapshot.items,
     workspacesSnapshot.archivedSessionIds,
     sessionsSnapshot.ids,
     sessionsSnapshot.byId,
     sessionsSnapshot.hasMore,
-    catalogState.value,
+    effectiveCatalog,
     query,
     remoteHits,
     existingVisibleLimit,
@@ -651,9 +804,9 @@ function GroupEditorModalContent({
           roleSlug: role.slug,
           roleAvatar: role.avatar,
           roleAccent: role.accentColor,
-          roleModelLabel: roleModelDisplayName(catalogState.value, role.harnessId, role.model),
+          roleModelLabel: roleModelDisplayName(effectiveCatalog, role.harnessId, role.model),
           harnessId: role.harnessId,
-          harnessLabel: harnessDisplayName(catalogState.value, role.harnessId),
+          harnessLabel: harnessDisplayName(effectiveCatalog, role.harnessId),
           defaultName: displayName,
           displayName,
           ...(highestPermissionModeId ? { permissionModeId: highestPermissionModeId } : {}),
@@ -796,7 +949,7 @@ function GroupEditorModalContent({
   );
 
   const handleSubmit = async (): Promise<void> => {
-    if (submitting) return;
+    if (submitting || remotePeerOffline) return;
     if (selected.length === 0) {
       setError(t("editor.membersRequired"));
       return;
@@ -855,7 +1008,7 @@ function GroupEditorModalContent({
   };
 
   const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
-  const canSubmit = !submitting && selected.length > 0;
+  const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline;
   const worktreeNotice = useMemo(() => {
     switch (worktreeState.noticeKind) {
       case "projectless":
@@ -912,7 +1065,19 @@ function GroupEditorModalContent({
     >
       {/* Header */}
       <div className={css.header}>
-        <h2 className={css.title}>{modalTitle}</h2>
+        <div className={css.headerTitleGroup}>
+          <h2 className={css.title}>{modalTitle}</h2>
+          {remoteHost !== undefined && (
+            <span
+              className={css.remoteHostPill}
+              data-color={resolveRemotePeerColor(remoteHost.hostId, remoteHost.color)}
+              title={remoteHost.displayName}
+            >
+              <span className={css.remoteHostPillDot} aria-hidden="true" />
+              <span className={css.remoteHostPillName}>{remoteHost.displayName}</span>
+            </span>
+          )}
+        </div>
         <button
           type="button"
           className={css.closeButton}
@@ -1024,6 +1189,13 @@ function GroupEditorModalContent({
         </div>
       )}
 
+      {remotePeerOffline && (
+        <div className={css.errorBanner} role="alert" data-group-editor-remote-offline="">
+          <IconWarningOutlineRegular size={14} className={css.errorIcon} />
+          <span>{t("editor.remoteOfflineBanner", { host: remoteHostDisplayName })}</span>
+        </div>
+      )}
+
       {error !== null && (
         <div className={css.errorBanner} role="alert">
           <IconWarningOutlineRegular size={14} className={css.errorIcon} />
@@ -1044,7 +1216,10 @@ function GroupEditorModalContent({
                   role="tab"
                   aria-selected={tab === key}
                   className={clsx(css.tab, tab === key && css.tabActive)}
-                  onClick={() => setTab(key)}
+                  onClick={() => {
+                    userTouchedTabRef.current = true;
+                    setTab(key);
+                  }}
                 >
                   {t(`editor.tab.${key}`)}
                 </button>
@@ -1068,7 +1243,9 @@ function GroupEditorModalContent({
           <div className={css.pickerList}>
             {tab === "roles" &&
               (filteredRoles.length === 0 ? (
-                <div className={css.pickerEmpty}>{t("editor.rolesEmpty")}</div>
+                <div className={css.pickerEmpty}>
+                  {remoteRolesLoading ? t("editor.remoteRolesLoading") : t("editor.rolesEmpty")}
+                </div>
               ) : (
                 filteredRoles.map((role) => {
                   const count = roleCounts.get(role.slug) ?? 0;
@@ -1090,6 +1267,7 @@ function GroupEditorModalContent({
                     >
                       <RoleBezelAvatar
                         avatar={role.avatar}
+                        hostId={remoteHostId}
                         accentColor={role.accentColor}
                         harnessId={role.harnessId}
                         size={28}
@@ -1101,7 +1279,7 @@ function GroupEditorModalContent({
                           <span className={css.pickerName}>{role.name}</span>
                           <span className={css.harnessPill}>
                             <RoleHarnessIcon harnessId={role.harnessId} size={11} />
-                            <span>{harnessDisplayName(catalogState.value, role.harnessId)}</span>
+                            <span>{harnessDisplayName(effectiveCatalog, role.harnessId)}</span>
                           </span>
                         </div>
                         {role.description && (
@@ -1125,7 +1303,27 @@ function GroupEditorModalContent({
 
             {tab === "harnesses" &&
               (filteredHarnesses.length === 0 ? (
-                <div className={css.pickerEmpty}>{t("editor.harnessesEmpty")}</div>
+                <div className={css.pickerEmpty}>
+                  {remoteHarnessesLoading ? (
+                    t("editor.remoteHarnessesLoading")
+                  ) : remoteHarnessesError !== null ? (
+                    <div className={css.pickerEmptyStack}>
+                      <span>
+                        {t("editor.remoteHarnessesFailed", { message: remoteHarnessesError })}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={remotePeerOffline}
+                        onClick={() => setRemoteCatalogReloadSeq((seq) => seq + 1)}
+                      >
+                        {t("retry")}
+                      </Button>
+                    </div>
+                  ) : (
+                    t("editor.harnessesEmpty")
+                  )}
+                </div>
               ) : (
                 filteredHarnesses.map((group) => {
                   const count = harnessCounts.get(group.id) ?? 0;
@@ -1180,8 +1378,12 @@ function GroupEditorModalContent({
                   {remoteHits.loading
                     ? t("editor.existingSearching")
                     : query.length > 0
-                      ? t("editor.existingNoMatch")
-                      : t("editor.existingEmpty")}
+                      ? isRemoteRoom
+                        ? t("editor.remoteExistingNoMatch", { host: remoteHostDisplayName })
+                        : t("editor.existingNoMatch")
+                      : isRemoteRoom
+                        ? t("editor.remoteExistingEmpty", { host: remoteHostDisplayName })
+                        : t("editor.existingEmpty")}
                 </div>
               ) : (
                 <>
@@ -1211,6 +1413,7 @@ function GroupEditorModalContent({
                       >
                         <RoleBezelAvatar
                           avatar={thread.roleSnapshot?.avatar}
+                          hostId={remoteHostId}
                           accentColor={thread.roleSnapshot?.accentColor}
                           harnessId={thread.harnessId}
                           size={26}
@@ -1520,6 +1723,7 @@ function GroupEditorModalContent({
                       ) : (
                         <RoleBezelAvatar
                           avatar={item.roleAvatar}
+                          hostId={remoteHostId}
                           accentColor={item.roleAccent}
                           harnessId={item.harnessId}
                           size={20}

@@ -808,8 +808,12 @@ export class TurnProjector {
       this.log.append("step/end", { turn: this.turn, step: tool.step });
   }
 
-  /** Close the Turn, optionally carrying the source's final reply identity. */
-  finish(outcome: TurnOutcomeShape, finalAnswerItemId?: string | null): void {
+  /** Close the Turn, optionally carrying every source-confirmed final reply identity. */
+  finish(
+    outcome: TurnOutcomeShape,
+    finalAnswerItemId?: string | null,
+    finalAssistantItemIds?: readonly string[],
+  ): void {
     if (this.finished) return;
     // Settle tools the Harness never completed so the client does not show them running forever.
     for (const tool of [...this.tools.values()]) {
@@ -836,17 +840,33 @@ export class TurnProjector {
           : outcome.status === "failed"
             ? { kind: "error", error: { message: outcome.error.message, code: outcome.error.code } }
             : { kind: "unknown" };
+    const finalAssistantSteps =
+      finalAssistantItemIds === undefined
+        ? undefined
+        : [
+            ...new Set(
+              finalAssistantItemIds.flatMap((itemId) => {
+                const step = this.narration.get(itemId)?.step;
+                return step === undefined ? [] : [step];
+              }),
+            ),
+          ];
+    const inferredFinalAssistantStep =
+      finalAnswerItemId === undefined
+        ? null
+        : finalAnswerItemId === null
+          ? null
+          : (this.narration.get(finalAnswerItemId)?.step ?? null);
+    const finalAssistantStep = finalAssistantSteps?.length
+      ? finalAssistantSteps.at(-1)
+      : inferredFinalAssistantStep;
     this.log.append("turn/end", {
       turn: this.turn,
       reason,
-      ...(finalAnswerItemId === undefined
+      ...(finalAnswerItemId === undefined && finalAssistantSteps === undefined
         ? {}
-        : {
-            finalAssistantStep:
-              finalAnswerItemId === null
-                ? null
-                : (this.narration.get(finalAnswerItemId)?.step ?? null),
-          }),
+        : { finalAssistantStep }),
+      ...(finalAssistantSteps === undefined ? {} : { finalAssistantSteps }),
     });
   }
 

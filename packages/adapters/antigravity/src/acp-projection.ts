@@ -663,6 +663,7 @@ export function projectReplayedEventsToTurns(params: {
     { turnId: HostTurnId; turn: HostTurnSnapshot; tracker: AntigravityToolTracker } | undefined;
   let userRun = false;
   let textItem: HostItemSnapshot | undefined;
+  let reply: HostItemSnapshot | undefined;
   let sequence = 0;
   let nativeTurnIndex: number | undefined;
   const begin = (boundary?: number, wakeStep?: number) => {
@@ -696,6 +697,7 @@ export function projectReplayedEventsToTurns(params: {
       emit(event) {
         if (event.type === "item.started") {
           textItem = undefined;
+          reply = undefined;
           positions.set(event.item.itemId, turn.items.length);
           turn.items.push({ item: event.item, outcome: succeeded });
         } else if (event.type === "item.completed") {
@@ -705,6 +707,7 @@ export function projectReplayedEventsToTurns(params: {
       },
     });
     textItem = undefined;
+    reply = undefined;
     nativeTurnIndex = boundary;
     active = { turnId, turn, tracker };
     return active;
@@ -726,7 +729,13 @@ export function projectReplayedEventsToTurns(params: {
         : Math.max(turn.completedAtMs, turn.startedAtMs, ms);
   };
   for (const [eventIndex, event] of params.events.entries()) {
-    if (event.type === "history.autonomous") {
+    if (event.type === "history.reply-boundary") {
+      if (reply?.item.type === "agentMessage" && reply.item.text.trim()) {
+        reply.item.phase = "final_answer";
+      }
+      textItem = undefined;
+      reply = undefined;
+    } else if (event.type === "history.autonomous") {
       const started = begin(undefined, event.stepIndex);
       observeTurnTime(started.turn, event, eventIndex);
       userRun = false;
@@ -762,6 +771,7 @@ export function projectReplayedEventsToTurns(params: {
         };
         turn.items.push(textItem);
       }
+      if (type === "agentMessage") reply = textItem;
     } else if (event.type === "tool.call" || event.type === "tool.update") {
       const current = active ?? begin();
       observeTurnTime(current.turn, event, eventIndex);

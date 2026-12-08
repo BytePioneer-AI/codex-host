@@ -342,18 +342,27 @@ export class GroupDispatchTracker {
   #prune(roomId: string, map: Map<string, GroupDispatchRecord>): void {
     const settled = this.#settledOrder.get(roomId);
     if (!settled || settled.size <= MAX_TERMINAL_RECORDS_PER_ROOM) return;
-    let excess = settled.size - MAX_TERMINAL_RECORDS_PER_ROOM;
+    // Drop stale or non-terminal ids first so the retention window count is accurate.
     for (const id of settled) {
-      if (excess <= 0) break;
       const record = map.get(id);
       if (!record || !isTerminalDispatchStatus(record.status)) {
         settled.delete(id);
-        continue;
       }
+    }
+    if (settled.size <= MAX_TERMINAL_RECORDS_PER_ROOM) {
+      if (settled.size === 0) this.#settledOrder.delete(roomId);
+      return;
+    }
+    // Always protect the newest MAX_TERMINAL_RECORDS_PER_ROOM settled records.
+    // Older records outside that window stay only while actively waited on.
+    const cutoff = settled.size - MAX_TERMINAL_RECORDS_PER_ROOM;
+    let index = 0;
+    for (const id of settled) {
+      if (index >= cutoff) break;
+      index++;
       if (this.hasActiveWaiter(roomId, id)) continue;
       map.delete(id);
       settled.delete(id);
-      excess--;
     }
     if (settled.size === 0) this.#settledOrder.delete(roomId);
   }

@@ -1539,9 +1539,10 @@ export const GroupTimeline = memo(function GroupTimeline({
         }
       }
       if (targetTop === null && annotation.seq !== undefined) {
-        const row = innerEl.querySelector<HTMLElement>(
-          `[data-group-msg-seq="${String(annotation.seq)}"]`,
-        );
+        const seqAttr = String(annotation.seq);
+        const row =
+          innerEl.querySelector<HTMLElement>(`[data-group-internal-msg-seq="${seqAttr}"]`) ??
+          innerEl.querySelector<HTMLElement>(`[data-group-msg-seq="${seqAttr}"]`);
         if (row !== null) {
           targetTop = Math.max(
             0,
@@ -1591,42 +1592,6 @@ export const GroupTimeline = memo(function GroupTimeline({
     };
   }, [room.roomId]);
 
-  useEffect(() => {
-    if (
-      revealAnnotationRequest === null ||
-      revealAnnotationRequest.roomId !== room.roomId ||
-      revealAnnotationRequest.seq === lastHandledRevealSeqRef.current
-    ) {
-      return;
-    }
-    lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
-    const target = revealAnnotationRequest.annotation;
-    if (scrollToAnnotation(target)) return;
-    if (tailHydratingRef.current && (target.seq === undefined || messageBySeq.has(target.seq))) {
-      pendingRevealRef.current = target;
-      flushTailHydration();
-      return;
-    }
-    showToast(t("annotation.revealUnavailable"));
-  }, [
-    revealAnnotationRequest,
-    room.roomId,
-    scrollToAnnotation,
-    messageBySeq,
-    flushTailHydration,
-    showToast,
-    t,
-  ]);
-
-  useLayoutEffect(() => {
-    const pending = pendingRevealRef.current;
-    if (pending === null || tailHydrating) return;
-    pendingRevealRef.current = null;
-    if (!scrollToAnnotation(pending)) {
-      showToast(t("annotation.revealUnavailable"));
-    }
-  }, [tailHydrating, visibleMessages, scrollToAnnotation, showToast, t]);
-
   const effectiveHasLiveEntries = hasLiveEntries ?? (liveEntries?.length ?? 0) > 0;
   const [expandedDelegationState, setExpandedDelegationState] = useState<{
     readonly roomId: string;
@@ -1650,11 +1615,69 @@ export const GroupTimeline = memo(function GroupTimeline({
     },
     [room.roomId],
   );
+  const expandDelegationMessage = useCallback(
+    (messageId: string) => {
+      const targetRoomId = room.roomId;
+      setExpandedDelegationState((prev) => {
+        const current = prev.roomId === targetRoomId ? prev.anchorMessageIds : new Set<string>();
+        if (current.has(messageId)) return prev;
+        const next = new Set(current);
+        next.add(messageId);
+        return { roomId: targetRoomId, anchorMessageIds: next };
+      });
+    },
+    [room.roomId],
+  );
   const timelineItems = useMemo(
     () => buildWorkbenchTimelineItems(visibleMessages, collapseInternalDelegations),
     [visibleMessages, collapseInternalDelegations],
   );
   const fullMessages = allMessages ?? messages;
+
+  useEffect(() => {
+    if (
+      revealAnnotationRequest === null ||
+      revealAnnotationRequest.roomId !== room.roomId ||
+      revealAnnotationRequest.seq === lastHandledRevealSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledRevealSeqRef.current = revealAnnotationRequest.seq;
+    const target = revealAnnotationRequest.annotation;
+    if (scrollToAnnotation(target)) return;
+    const targetMessage = target.seq !== undefined ? messageBySeq.get(target.seq) : undefined;
+    if (collapseInternalDelegations && targetMessage?.channel === "internal") {
+      pendingRevealRef.current = target;
+      expandDelegationMessage(targetMessage.messageId);
+      if (tailHydratingRef.current) flushTailHydration();
+      return;
+    }
+    if (tailHydratingRef.current && (target.seq === undefined || targetMessage !== undefined)) {
+      pendingRevealRef.current = target;
+      flushTailHydration();
+      return;
+    }
+    showToast(t("annotation.revealUnavailable"));
+  }, [
+    revealAnnotationRequest,
+    room.roomId,
+    collapseInternalDelegations,
+    expandDelegationMessage,
+    scrollToAnnotation,
+    messageBySeq,
+    flushTailHydration,
+    showToast,
+    t,
+  ]);
+
+  useLayoutEffect(() => {
+    const pending = pendingRevealRef.current;
+    if (pending === null || tailHydrating) return;
+    pendingRevealRef.current = null;
+    if (!scrollToAnnotation(pending)) {
+      showToast(t("annotation.revealUnavailable"));
+    }
+  }, [tailHydrating, visibleMessages, expandedDelegationState, scrollToAnnotation, showToast, t]);
 
   return (
     <>

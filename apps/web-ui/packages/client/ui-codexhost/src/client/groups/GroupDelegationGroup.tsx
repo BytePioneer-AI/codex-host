@@ -21,6 +21,7 @@ import { type MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import { deriveLiveDelegationAssignments } from "./delegation-state.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { AgentMessageMarkdown, type GroupLinkMenuState } from "./GroupMessageMarkdown.tsx";
+import { groupAnswerKey } from "./response-annotations.tsx";
 import { formatWorkDuration } from "./live-activity.ts";
 import type {
   GroupLiveMemberEntry,
@@ -584,7 +585,10 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
                 </div>
 
                 {entry.dispatchMsg && (
-                  <div className={css.delegationSection}>
+                  <div
+                    className={css.delegationSection}
+                    data-group-internal-msg-seq={entry.dispatchMsg.seq}
+                  >
                     <span className={css.delegationSectionLabel}>
                       {t("workbench.delegationTaskLabel")}
                     </span>
@@ -599,7 +603,13 @@ export const GroupDelegationGroup = memo(function GroupDelegationGroup({
                     <span className={css.delegationSectionLabel}>
                       {t("workbench.delegationReportLabel", { lead: leadName })}
                     </span>
-                    <div className={css.delegationReportBody}>
+                    <div
+                      className={css.delegationReportBody}
+                      data-group-internal-msg-seq={entry.reportMsg.seq}
+                      data-selection-answer={groupAnswerKey(entry.reportMsg.seq)}
+                      data-selection-from={entry.targetName}
+                      data-selection-seq={String(entry.reportMsg.seq)}
+                    >
                       <AgentMessageMarkdown
                         content={entry.reportMsg.content}
                         defaultCwd={room.defaultCwd}

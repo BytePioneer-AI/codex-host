@@ -237,7 +237,6 @@ export async function createResetGroupMemberThread(
       `Cannot reset member @${member.handle}: isolated worktree directory is missing (${member.worktree.path}). Restore the worktree or rebind the member before resetting.`,
     );
   }
-  const preferredCwd = member.worktree?.path ?? room.defaultCwd;
   const roleSlug = member.roleSlug ?? member.roleSnapshot?.slug;
   const role = roleSlug ? ((await threads.getRole(roleSlug)) ?? undefined) : undefined;
   if (roleSlug && !role) {
@@ -266,6 +265,9 @@ export async function createResetGroupMemberThread(
       );
     }
   }
+
+  const inspectedCwd = inspected?.cwd?.trim() || undefined;
+  const preferredCwd = member.worktree?.path ?? inspectedCwd ?? room.defaultCwd;
 
   const inspectedModel = inspected?.effectiveModel
     ? formatRoleModel(inspected.effectiveModel)

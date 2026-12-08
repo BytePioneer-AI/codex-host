@@ -1059,7 +1059,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
-            groupWorkbenchMode: true,
+            groupWorkbenchMode: chHost.realtime?.groupWorkbenchModeSupported?.() === true,
             selfUpdate: Boolean(chHost.realtime),
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),

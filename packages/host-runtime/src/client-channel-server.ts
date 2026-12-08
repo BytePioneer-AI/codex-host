@@ -58,6 +58,8 @@ export async function startClientChannelServer(options: {
   shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
+  /** Advertises `capabilities.groupWorkbenchMode=1` (defaults to `true` on current Hosts). */
+  groupWorkbenchMode?: boolean;
   /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
   peerWatchNudge?: (params: unknown) => Promise<{ result: JsonValue }> | { result: JsonValue };
   nativeSession?: (streams: RemoteAppServerSessionStreams) => RemoteAppServerSession;
@@ -252,6 +254,7 @@ export async function startClientChannelServer(options: {
     `host-${process.pid}-${options.target.clientEvents.epoch}.json`,
   );
   const temporary = `${descriptorPath}.${randomBytes(8).toString("hex")}.tmp`;
+  const groupWorkbenchMode = options.groupWorkbenchMode !== false;
   const descriptor = {
     version: 1 as const,
     ...(options.owner ? { owner: options.owner } : {}),
@@ -260,12 +263,13 @@ export async function startClientChannelServer(options: {
     token,
     startedAt: Date.now(),
     epoch: options.target.clientEvents.epoch,
-    ...(followNativeThread || options.peerDelegation || options.nativeSession
+    ...(followNativeThread || options.peerDelegation || options.nativeSession || groupWorkbenchMode
       ? {
           capabilities: {
             ...(followNativeThread ? { nativeThreadFollow: 1 as const } : {}),
             ...(options.peerDelegation ? { peerDelegation: 1 as const } : {}),
             ...(options.nativeSession ? { threadReferenceContext: 1 as const } : {}),
+            ...(groupWorkbenchMode ? { groupWorkbenchMode: 1 as const } : {}),
           },
         }
       : {}),

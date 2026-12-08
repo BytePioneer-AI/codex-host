@@ -20,6 +20,7 @@ import {
   RUNTIME_STATUS_METHOD,
   REMOTE_UPDATE_METHOD,
   remoteUpdateParamsSchema,
+  groupWaitRequestTimeoutMs,
   harnessInstallationRequestTimeoutMs,
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
@@ -2644,6 +2645,8 @@ export class AppServerHost {
       return requestDesktopRemoteConnections(this.#options.environment ?? process.env, params);
     }
     if (method === REMOTE_SSH_SETUP_METHOD) timeoutMs = Math.max(timeoutMs, 330_000);
+    const waitTimeout = groupWaitRequestTimeoutMs(method, params);
+    if (waitTimeout !== undefined) timeoutMs = Math.max(timeoutMs, waitTimeout);
     const installationTimeout = harnessInstallationRequestTimeoutMs(method, params);
     if (installationTimeout !== undefined) timeoutMs = Math.max(timeoutMs, installationTimeout);
     return this.#handleControlRequest(method, params, timeoutMs);

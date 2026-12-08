@@ -7,7 +7,10 @@ import {
   type JsonObject,
   type JsonRpcId,
 } from "@codexhost/protocol-core";
-import { harnessInstallationRequestTimeoutMs } from "@codexhost/shared-contracts";
+import {
+  groupWaitRequestTimeoutMs,
+  harnessInstallationRequestTimeoutMs,
+} from "@codexhost/shared-contracts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -66,7 +69,9 @@ export class StreamThreadPeer implements SharedThreadPeer {
             ),
           );
         },
-        harnessInstallationRequestTimeoutMs(method, params) ?? DEFAULT_REQUEST_TIMEOUT_MS,
+        groupWaitRequestTimeoutMs(method, params) ??
+          harnessInstallationRequestTimeoutMs(method, params) ??
+          DEFAULT_REQUEST_TIMEOUT_MS,
       );
       this.#pending.set(id, { resolve, reject, timer });
     });

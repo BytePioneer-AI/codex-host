@@ -20,6 +20,7 @@ import {
   harnessModelRefSchema,
   sameHarnessModelRef,
   restoreHarnessCommandMentions,
+  groupWaitRequestTimeoutMs,
   harnessInstallationRequestTimeoutMs,
   jsonValueSchema,
   nativeCodexGoalInvocation,
@@ -420,7 +421,8 @@ export class ClientChannelHost {
         await this.#host.submit(
           method,
           params,
-          harnessInstallationRequestTimeoutMs(method, params),
+          groupWaitRequestTimeoutMs(method, params) ??
+            harnessInstallationRequestTimeoutMs(method, params),
         ),
       );
     const nativeChannel = this.#native;

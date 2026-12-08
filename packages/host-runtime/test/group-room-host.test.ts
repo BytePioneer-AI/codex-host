@@ -71,6 +71,7 @@ import {
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
 import { codexhostDataDirectory } from "../src/external-clients.js";
+import { GroupDispatchTracker } from "../src/group-dispatch-queue.js";
 import { GroupWakeSuperseded, readOfficialGroupFinal } from "../src/group-native-turns.js";
 import {
   GroupRoomHost,
@@ -8454,16 +8455,21 @@ it("workbench edge hardening: preserves waited terminals, rejects unknown dispat
     });
     const [lead, alpha, beta] = room.members;
 
-    // 1. Reset preserves explicit model, thinkingOptionId, permissionModeId and valid worktree cwd.
+    // 1. Reset preserves explicit model, thinkingOptionId, permissionModeId and valid worktree cwd
+    //    distinct from room.defaultCwd.
+    const alphaWorktreeDir = path.join(fixture.mappingStoreDirectory, "alpha-worktree");
+    mkdirSync(alphaWorktreeDir, { recursive: true });
     const savedBeforeWt = (await baseStore.getGroupRoom(room.roomId))!;
     const alphaRef = savedBeforeWt.members.find((m) => m.memberId === alpha!.memberId)!;
-    alphaRef.worktree = { path: validWorktreeDir, branch: "feat/alpha" };
+    alphaRef.worktree = { path: alphaWorktreeDir, branch: "feat/alpha" };
     await baseStore.saveGroupRoom(savedBeforeWt);
 
     const resetOk = await host.resetMember({ roomId: room.roomId, memberId: alpha!.memberId });
     const resetCfg = createdConfigs.find((c) => c.threadId === resetOk.member.threadId);
+    expect(resetCfg?.cwd).toBe(alphaWorktreeDir);
+    expect(resetCfg?.cwd).not.toBe(validWorktreeDir);
     expect(resetCfg).toMatchObject({
-      cwd: validWorktreeDir,
+      cwd: alphaWorktreeDir,
       model: "gpt-5.4",
       thinkingOptionId: "high",
       permissionModeId: "read-only",
@@ -8539,7 +8545,7 @@ it("workbench edge hardening: preserves waited terminals, rejects unknown dispat
     ).toBe("Queued behind hold");
     const betaQueuedTurn = delivered[1]!;
 
-    // 5. Report append failure settles dispatch as failed so waiters don't hang until timeout.
+    // 5. Report append failure settles dispatch as failed (both public and internal paths) so waiters don't hang until timeout.
     const waitFailPromise = host.waitFromCli({
       roomId: room.roomId,
       dispatchId: dQueuedBeforeFailReset.dispatchId,
@@ -8554,6 +8560,41 @@ it("workbench edge hardening: preserves waited terminals, rejects unknown dispat
       timedOut: false,
       reason: "failed",
     });
+
+    const deliveredBeforeInternalFail = delivered.length;
+    const dInternalReportFail = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "Internal report append fails",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(deliveredBeforeInternalFail + 1));
+    const internalFailTurn = delivered[deliveredBeforeInternalFail]!;
+    const waitInternalFailPromise = host.waitFromCli(
+      {
+        roomId: room.roomId,
+        dispatchId: dInternalReportFail.dispatchId,
+        timeoutMs: 2_000,
+      },
+      lead!.threadId,
+    );
+    failNextAppendMessage = true;
+    activeTurns.delete(internalFailTurn.threadId);
+    host.turnCompleted(
+      internalFailTurn.threadId,
+      internalFailTurn.turnId,
+      () => "Internal report fails to save",
+    );
+    const waitInternalFailRes = await waitInternalFailPromise;
+    expect(waitInternalFailRes).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "failed",
+    });
+    delivered.length = deliveredBeforeInternalFail;
 
     // 6. Explicit dispatchIds rejects unknown IDs instead of returning matched: true.
     await expect(
@@ -9202,9 +9243,14 @@ it("workbench edge regressions: settlement-order pruning, timeout cancelTurn rec
         expect(res.matched).toBe(true);
       });
     }
-    // Settle dOld with no active waiter registered; it must NOT be pruned ahead of older settled records.
+    // Settle dOld with no active waiter registered; wait for settlement via statusFromCli (which does
+    // not register a waiter) before waiting by ID so an eviction regression would fail immediately.
     activeTurns.delete(oldTurn.threadId);
     host.turnCompleted(oldTurn.threadId, oldTurn.turnId, () => "Earliest finished late");
+    await vi.waitFor(async () => {
+      const status = await host.statusFromCli({ roomId: room.roomId, memberHandle: "alpha" });
+      expect(status.members[0]?.activeDispatchId).toBeUndefined();
+    });
     const dOldRes = await host.waitFromCli({
       roomId: room.roomId,
       dispatchId: dOld.dispatchId,
@@ -9483,6 +9529,497 @@ it("workbench edge regressions: settlement-order pruning, timeout cancelTurn rec
     expect(followUpAll.completedDispatches).toEqual([]);
     activeTurns.delete(leadSliceTurn.threadId);
     host.turnCompleted(leadSliceTurn.threadId, leadSliceTurn.turnId, () => "[[NO_REPLY]]");
+  } finally {
+    host.close();
+  }
+}, 15_000);
+
+it("preserves workbench invariants: active-handle lookup, Lead retention, busy currentTask, queued promote failure reports, reset cwd, and wait lastSeq", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const dir = fixture.mappingStoreDirectory;
+  const existingThreadCwd = path.join(fixture.mappingStoreDirectory, "existing-repo-b");
+  mkdirSync(existingThreadCwd, { recursive: true });
+  const store = fixture.mappingStore;
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  const createdThreads: Array<{ cwd: string; title: string; harnessId: string }> = [];
+  let seq = 0;
+  let roleDeleted = false;
+  const extThreadId = hostThreadIdSchema.parse("ext-repo-b");
+  const externalThreadCwds = new Map<string, string>([[extThreadId, existingThreadCwd]]);
+
+  const host = new GroupRoomHost({
+    store,
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    getThread: async (id) => ({ threadId: id, harnessId: "pi" }),
+    getRole: async (slug) => {
+      if (slug === "ephemeral-role") {
+        if (roleDeleted) return null;
+        return {
+          slug: "ephemeral-role",
+          name: "Ephemeral",
+          description: "",
+          harnessId: "claude-code",
+          instructions: "Follow instructions",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+        } as never;
+      }
+      return null;
+    },
+    memberConfig: {
+      inspectThread: async (member) => ({
+        cwd: externalThreadCwds.get(member.threadId),
+        live: true,
+      }),
+      inspectHarness: async () => {
+        throw new Error("unused");
+      },
+      isBusy: (threadId) => activeTurns.has(threadId),
+      selectModel: async () => {
+        throw new Error("unused");
+      },
+      selectThinking: async () => {
+        throw new Error("unused");
+      },
+      selectPermissionMode: async () => {
+        throw new Error("unused");
+      },
+    },
+    createThread: async (input) => {
+      createdThreads.push({ cwd: input.cwd, title: input.title, harnessId: input.harnessId });
+      const threadId = hostThreadIdSchema.parse(`wb-inv-thread-${++seq}`);
+      externalThreadCwds.set(threadId, input.cwd);
+      return { threadId };
+    },
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    changed: () => undefined,
+    diagnose: () => undefined,
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Workbench Invariants",
+      mode: "workbench",
+      defaultCwd: dir,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "role", roleSlug: "ephemeral-role", handle: "alpha", displayName: "Alpha" },
+        {
+          kind: "existing",
+          threadId: extThreadId,
+          handle: "extb",
+          displayName: "ExtB",
+        },
+      ],
+    });
+    const lead = room.members.find((m) => m.handle === "lead")!;
+    const alpha = room.members.find((m) => m.handle === "alpha")!;
+    const extb = room.members.find((m) => m.handle === "extb")!;
+
+    // 1. Resetting an attached existing Thread without a worktree preserves its inspected cwd.
+    const resetExt = await host.resetMember({ roomId: room.roomId, memberId: extb.memberId });
+    expect(resetExt.member.threadId).not.toBe(extb.threadId);
+    expect(createdThreads.at(-1)?.cwd).toBe(existingThreadCwd);
+
+    // 2. Ordinary user follow-up does NOT overwrite a busy member's active dispatch currentTask;
+    //    it updates currentTask once the follow-up is actually claimed after the dispatch completes.
+    const dBusy = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Active dispatch task A",
+        taskSummary: "Task A",
+        freshContext: false,
+      },
+      lead.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const turnA = delivered[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alpha.memberId)} Follow-up task B`,
+    });
+    const busySnap = await host.statusFromCli({ roomId: room.roomId, memberHandle: "alpha" });
+    expect(busySnap.members[0]?.activeDispatchId).toBe(dBusy.dispatchId);
+    expect(busySnap.members[0]?.currentTask).toBe("Task A");
+
+    const waitA = host.waitFromCli(
+      { roomId: room.roomId, dispatchId: dBusy.dispatchId, timeoutMs: 2_000 },
+      lead.threadId,
+    );
+    activeTurns.delete(turnA.threadId);
+    host.turnCompleted(turnA.threadId, turnA.turnId, () => "Done A");
+    const waitARes = await waitA;
+    // 3. waitFromCli terminal reply always has lastSeq >= latestMessage.seq.
+    expect(waitARes.matched).toBe(true);
+    expect(waitARes.latestMessage?.seq).toBeDefined();
+    expect(waitARes.lastSeq).toBeGreaterThanOrEqual(waitARes.latestMessage!.seq);
+
+    // Once follow-up B is drained and started, Alpha's currentTask switches to B.
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(2));
+    const turnB = delivered.find((d) => d.context.includes("Follow-up task B"))!;
+    expect(turnB.context).toContain("<current_task>");
+    expect(turnB.context).toContain("Follow-up task B</current_task>");
+    await vi.waitFor(async () => {
+      const snapB = await host.statusFromCli({ roomId: room.roomId, memberHandle: "alpha" });
+      expect(snapB.members[0]?.currentTask).toContain("Follow-up task B");
+    });
+
+    // 4. Queued internal dispatch failing during promotion (missing Role on freshContext reset)
+    //    appends an internal failure report and wakes Lead when Lead is not waiting.
+    const dFailPromote = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Queued fresh task whose role is deleted",
+        freshContext: true,
+      },
+      lead.threadId,
+    );
+    expect(dFailPromote.queued).toBe(true);
+    roleDeleted = true;
+    activeTurns.delete(turnB.threadId);
+    host.turnCompleted(turnB.threadId, turnB.turnId, () => "[[NO_REPLY]]");
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) =>
+            d.threadId === lead.threadId &&
+            d.context.includes("original Role") &&
+            d.context.includes("ephemeral-role"),
+        ),
+      ).toBe(true),
+    );
+    const leadFailNotice = delivered.at(-1)!;
+    activeTurns.delete(leadFailNotice.threadId);
+    host.turnCompleted(leadFailNotice.threadId, leadFailNotice.turnId, () => "[[NO_REPLY]]");
+    const msgs = await store.readGroupMessages(room.roomId, {});
+    expect(
+      msgs.messages.some(
+        (m) =>
+          m.channel === "internal" &&
+          m.kind === "report" &&
+          m.dispatchId === dFailPromote.dispatchId &&
+          m.content.includes("ephemeral-role"),
+      ),
+    ).toBe(true);
+
+    // 5. Workbench Lead invariants: cannot clear Lead via update; removing Lead promotes active member,
+    //    and rejects removal when all remaining members are muted.
+    await expect(host.update({ roomId: room.roomId, leaderMemberId: null })).rejects.toThrow(
+      /Workbench rooms require a Lead coordinator/u,
+    );
+    await host.updateMember({ roomId: room.roomId, memberId: alpha.memberId, status: "muted" });
+    await host.updateMember({ roomId: room.roomId, memberId: extb.memberId, status: "muted" });
+    await expect(
+      host.removeMember({ roomId: room.roomId, memberId: lead.memberId }),
+    ).rejects.toThrow(/remaining members are muted/u);
+    await host.updateMember({ roomId: room.roomId, memberId: extb.memberId, status: "active" });
+    const afterLeadRemove = await host.removeMember({
+      roomId: room.roomId,
+      memberId: lead.memberId,
+    });
+    expect(afterLeadRemove.room.leaderMemberId).toBe(extb.memberId);
+    expect(afterLeadRemove.room.unmentionedMemberId).toBe(extb.memberId);
+
+    // 6. Selector by memberHandle with allowRemoved prefers newly added active seat over removed seat.
+    await host.removeMember({ roomId: room.roomId, memberId: alpha.memberId });
+    const reAdded = await host.addMember({
+      roomId: room.roomId,
+      member: { kind: "harness", harnessId: "codex", handle: "alpha", displayName: "Alpha New" },
+    });
+    const explainRes = await host.explainFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+    });
+    expect(explainRes.decisions.every((d) => d.memberId === reAdded.member.memberId)).toBe(true);
+    const statusRes = await host.statusFromCli({ roomId: room.roomId, memberHandle: "alpha" });
+    expect(statusRes.members[0]?.memberId).toBe(reAdded.member.memberId);
+
+    // 7. postFromCli rejects freshContext: true rather than ignoring it.
+    await expect(
+      host.postFromCli(
+        {
+          roomId: room.roomId,
+          content: "@alpha fresh post attempt",
+          freshContext: true,
+        },
+        ["alpha"],
+      ),
+    ).rejects.toThrow(/group post does not support freshContext/u);
+  } finally {
+    host.close();
+  }
+}, 15_000);
+
+it("preserves dispatch pruning window, normal cursor across targeted dispatches, and requester deferred callbacks", async () => {
+  // 1. Older waited terminal records must never evict a newly settled record within the 100-record window.
+  const tracker = new GroupDispatchTracker();
+  const roomId = "room-prune-window";
+  const releases: Array<() => void> = [];
+  for (let i = 1; i <= 100; i++) {
+    const id = `D-${i}`;
+    tracker.record(roomId, {
+      dispatchId: id,
+      dispatchSeq: i,
+      targetMemberId: "m-1",
+      targetHandle: "alpha",
+      targetDisplayName: "Alpha",
+      status: "running",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    releases.push(tracker.registerWaiter(roomId, id));
+    tracker.complete(roomId, id, {
+      status: "completed",
+      completedAt: "2026-01-01T00:00:01.000Z",
+    });
+  }
+  tracker.record(roomId, {
+    dispatchId: "D-101",
+    dispatchSeq: 101,
+    targetMemberId: "m-1",
+    targetHandle: "alpha",
+    targetDisplayName: "Alpha",
+    status: "running",
+    createdAt: "2026-01-01T00:00:02.000Z",
+  });
+  tracker.complete(roomId, "D-101", {
+    status: "completed",
+    completedAt: "2026-01-01T00:00:03.000Z",
+  });
+  expect(tracker.get(roomId, "D-101")?.status).toBe("completed");
+  expect(tracker.get(roomId, "D-1")?.status).toBe("completed");
+  // Releasing the waiter on the out-of-window oldest record evicts D-1 while retaining D-101.
+  releases[0]!();
+  expect(tracker.get(roomId, "D-1")).toBeUndefined();
+  expect(tracker.get(roomId, "D-101")?.status).toBe("completed");
+
+  // 2. Targeted dispatch (freshContext: false) must not advance normal lastDeliveredSeq over unread chat messages,
+  //    and non-requester waits / failed pre-registered dispatch(wait: true) must preserve and recover Lead callbacks.
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const baseStore = fixture.mappingStore;
+  let failNextGetGroupRoom = false;
+  let armFailOnNextSave = false;
+  const wrappedStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: async (id: string) => {
+      if (failNextGetGroupRoom) {
+        failNextGetGroupRoom = false;
+        throw new Error("Simulated wait room read failure");
+      }
+      return baseStore.getGroupRoom(id);
+    },
+    saveGroupRoom: async (r: Parameters<typeof baseStore.saveGroupRoom>[0]) => {
+      const saved = await baseStore.saveGroupRoom(r);
+      if (armFailOnNextSave) {
+        armFailOnNextSave = false;
+        failNextGetGroupRoom = true;
+      }
+      return saved;
+    },
+    deleteGroupRoom: (id: string) => baseStore.deleteGroupRoom(id),
+    appendGroupMessage: (m: Parameters<typeof baseStore.appendGroupMessage>[0]) =>
+      baseStore.appendGroupMessage(m),
+    readGroupMessages: (id: string, opts?: Parameters<typeof baseStore.readGroupMessages>[1]) =>
+      baseStore.readGroupMessages(id, opts),
+    readGroupMemory: (id: string) => baseStore.readGroupMemory(id),
+    writeGroupMemory: (id: string, content: string) => baseStore.writeGroupMemory(id, content),
+  };
+
+  let seq = 0;
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  const host = new GroupRoomHost({
+    store: wrappedStore,
+    getRole: async () => null,
+    getThread: async (id) => ({ threadId: id, harnessId: "pi" }),
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`cursor-cb-thread-${++seq}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      const turnId = `cursor-cb-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    // 2a. Chat room with unmentionedPolicy="none": unread normal message survives a freshContext:false dispatch.
+    const { room: chatRoom } = await host.create({
+      title: "Cursor Isolation Chat",
+      mode: "chat",
+      unmentionedPolicy: "none",
+      defaultCwd: fixture.mappingStoreDirectory,
+      members: [{ kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" }],
+    });
+    await host.post({
+      roomId: chatRoom.roomId,
+      content: "Background context message before targeted dispatch",
+    });
+    await host.dispatchFromCli({
+      roomId: chatRoom.roomId,
+      memberHandle: "alpha",
+      content: "Targeted task only",
+      freshContext: false,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const targetedTurn = delivered[0]!;
+    expect(targetedTurn.context).toContain("Targeted task only");
+    expect(targetedTurn.context).not.toContain(
+      "Background context message before targeted dispatch",
+    );
+    activeTurns.delete(targetedTurn.threadId);
+    host.turnCompleted(targetedTurn.threadId, targetedTurn.turnId, () => "Targeted done");
+    await vi.waitFor(async () => {
+      const st = await host.statusFromCli({ roomId: chatRoom.roomId, memberHandle: "alpha" });
+      expect(st.members[0]?.activeDispatchId).toBeUndefined();
+      expect(st.members[0]?.runtimeState).toBe("idle");
+    });
+
+    const chatAlpha = chatRoom.members[0]!;
+    const normalPost = await host.post({
+      roomId: chatRoom.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", chatAlpha.memberId)} Now summarize earlier background context`,
+    });
+    expect(normalPost.awakenedMemberIds).toEqual([chatAlpha.memberId]);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+    const normalTurn = delivered[1]!;
+    expect(normalTurn.context).toContain("Background context message before targeted dispatch");
+    expect(normalTurn.context).toContain("Now summarize earlier background context");
+    expect(normalTurn.context).not.toContain("Targeted task only");
+    activeTurns.delete(normalTurn.threadId);
+    host.turnCompleted(normalTurn.threadId, normalTurn.turnId, () => "[[NO_REPLY]]");
+
+    // 2b. Workbench: non-requester wait does not consume Lead's deferred callback, and failed
+    //     pre-registered dispatchFromCli(wait: true) recovers the unconsumed callback for Lead.
+    const { room: wbRoom } = await host.create({
+      title: "Deferred Callback Recovery",
+      mode: "workbench",
+      defaultCwd: fixture.mappingStoreDirectory,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "worker1", displayName: "Worker One" },
+        { kind: "harness", harnessId: "pi", handle: "worker2", displayName: "Worker Two" },
+      ],
+    });
+    const [wbLead] = wbRoom.members;
+
+    // 2b-i. Non-requester wait must not delete requester's deferred callback when Lead's batch wait fails.
+    const d1 = await host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker1",
+        content: "Task one",
+        freshContext: false,
+      },
+      wbLead!.threadId,
+    );
+    const d2 = await host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker2",
+        content: "Task two",
+        freshContext: false,
+      },
+      wbLead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(4));
+    const w1Turn = delivered.find((d) => d.context.includes("Task one"))!;
+    const w2Turn = delivered.find((d) => d.context.includes("Task two"))!;
+
+    const leadBatchWait = host.waitFromCli(
+      {
+        roomId: wbRoom.roomId,
+        all: true,
+        dispatchIds: [d1.dispatchId, d2.dispatchId],
+        timeoutMs: 120,
+      },
+      wbLead!.threadId,
+    );
+    // Let leadBatchWait register its waiter before d1 completes.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Complete d1 while Lead is waiting on both d1 and d2: d1's callback is deferred for Lead.
+    activeTurns.delete(w1Turn.threadId);
+    host.turnCompleted(w1Turn.threadId, w1Turn.turnId, () => "Worker1 report preserved");
+    // A non-requester (user) waits on d1 and receives its result; this must NOT delete Lead's deferred callback.
+    const userRes = await host.waitFromCli({
+      roomId: wbRoom.roomId,
+      dispatchId: d1.dispatchId,
+      timeoutMs: 2_000,
+    });
+    expect(userRes.matched).toBe(true);
+    expect(userRes.latestMessage?.content).toBe("Worker1 report preserved");
+
+    // Lead's batch wait fails before delivering d1 -> Lead must still recover d1's deferred callback.
+    failNextGetGroupRoom = true;
+    await expect(leadBatchWait).rejects.toThrow(/Simulated wait room read failure/u);
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) => d.threadId === wbLead!.threadId && d.context.includes("Worker1 report preserved"),
+        ),
+      ).toBe(true),
+    );
+    const leadRecovered1 = delivered.at(-1)!;
+    activeTurns.delete(leadRecovered1.threadId);
+    host.turnCompleted(leadRecovered1.threadId, leadRecovered1.turnId, () => "[[NO_REPLY]]");
+    // Finish d2 cleanly and drain its Lead callback.
+    activeTurns.delete(w2Turn.threadId);
+    host.turnCompleted(w2Turn.threadId, w2Turn.turnId, () => "Worker2 done");
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) => d.threadId === wbLead!.threadId && d.context.includes("Worker2 done"),
+        ),
+      ).toBe(true),
+    );
+    const leadW2 = delivered.at(-1)!;
+    activeTurns.delete(leadW2.threadId);
+    host.turnCompleted(leadW2.threadId, leadW2.turnId, () => "[[NO_REPLY]]");
+
+    // 2b-ii. Pre-registered dispatchFromCli(wait: true) recovers deferred callback when waitFromCli fails.
+    const beforePreCount = delivered.length;
+    const preWaitCall = host.dispatchFromCli(
+      {
+        roomId: wbRoom.roomId,
+        memberHandle: "worker1",
+        content: "Pre-waiter failure recovery task",
+        freshContext: false,
+        wait: true,
+        timeoutMs: 2_000,
+      },
+      wbLead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(beforePreCount));
+    const preWorkerTurn = delivered[beforePreCount]!;
+    // Arm failure right after turnCompleted persists the report so waitFromCli's next room read fails.
+    armFailOnNextSave = true;
+    activeTurns.delete(preWorkerTurn.threadId);
+    host.turnCompleted(preWorkerTurn.threadId, preWorkerTurn.turnId, () => "Recovered report body");
+    await expect(preWaitCall).rejects.toThrow(/Simulated wait room read failure/u);
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) => d.threadId === wbLead!.threadId && d.context.includes("Recovered report body"),
+        ),
+      ).toBe(true),
+    );
   } finally {
     host.close();
   }

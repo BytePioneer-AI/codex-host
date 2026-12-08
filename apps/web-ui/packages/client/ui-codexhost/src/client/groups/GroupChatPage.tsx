@@ -935,13 +935,28 @@ export function GroupChatPage({
   const loadingOlder = state.loadingOlderRoomId === room.roomId;
   const timelineVisible = !(state.roomError !== null && messages.length === 0) && !loadingRoom;
   const hasLiveEntries = liveMeta.roomId === room.roomId && liveMeta.hasEntries;
+  const isWorkbench = resolveGroupRoomMode(room) === "workbench";
+  const effectiveLeaderMemberId =
+    state.pendingLeaderByRoom[room.roomId] !== undefined
+      ? state.pendingLeaderByRoom[room.roomId]!
+      : (room.leaderMemberId ?? null);
+  const focusedMember =
+    isWorkbench && focusedMemberId !== null
+      ? room.members.find((m) => m.memberId === focusedMemberId && m.status !== "removed")
+      : undefined;
   const needsYouItems = deriveRoomNeedsYou(room, sessionList, sessionStatuses);
-  const liveNeedsYouMemberIds = new Set(
-    liveMeta.roomId === room.roomId ? liveMeta.needsYouMemberIds : [],
+  const rawLiveNeedsYouMemberIds =
+    liveMeta.roomId === room.roomId ? liveMeta.needsYouMemberIds : [];
+  // When Workbench focuses a single seat, GroupLiveStack only displays that seat;
+  // keep top Needs You banners visible for other blocked seats so they are never hidden.
+  const visibleLiveNeedsYouMemberIds = new Set(
+    focusedMember !== undefined
+      ? rawLiveNeedsYouMemberIds.filter((id) => id === focusedMember.memberId)
+      : rawLiveNeedsYouMemberIds,
   );
   const topNeedsYouItems =
     timelineVisible && followingTail
-      ? needsYouItems.filter((item) => !liveNeedsYouMemberIds.has(item.member.memberId))
+      ? needsYouItems.filter((item) => !visibleLiveNeedsYouMemberIds.has(item.member.memberId))
       : needsYouItems;
 
   const stopRoomError = state.stopErrorByRoom[room.roomId] ?? null;
@@ -954,15 +969,6 @@ export function GroupChatPage({
   const remotePeerOffline = isRemoteGroupPeerOffline(room, workspacesSnapshot);
   const effectiveSharedMemoryActive = isSharedMemorySidebarActive || fallbackMemoryOpen;
   const effectiveMemoryMaxBytes = resolveGroupMemoryMaxBytes(room);
-  const isWorkbench = resolveGroupRoomMode(room) === "workbench";
-  const effectiveLeaderMemberId =
-    state.pendingLeaderByRoom[room.roomId] !== undefined
-      ? state.pendingLeaderByRoom[room.roomId]!
-      : (room.leaderMemberId ?? null);
-  const focusedMember =
-    isWorkbench && focusedMemberId !== null
-      ? room.members.find((m) => m.memberId === focusedMemberId && m.status !== "removed")
-      : undefined;
   const displayedMessages =
     focusedMember === undefined
       ? messages

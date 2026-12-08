@@ -312,10 +312,11 @@ it("confirms Host Runtime peerDelegation capability before advertising or servin
   const clientDir = join(root, "client-hosts");
   const events = new ClientChannelEvents();
 
-  // Start an older/non-delegation ClientChannelServer WITHOUT the `peerDelegation` option.
+  // Start an older/non-delegation ClientChannelServer WITHOUT `peerDelegation` or `groupWorkbenchMode`.
   const oldChannel = await startClientChannelServer({
     directory: clientDir,
     environment: { ...process.env, CODEXHOST_DATA_DIR: root },
+    groupWorkbenchMode: false,
     target: {
       clientEvents: events,
       handleClientRequest: async () => ({ error: { code: -32601, message: "Unsupported" } }),
@@ -332,6 +333,7 @@ it("confirms Host Runtime peerDelegation capability before advertising or servin
   });
 
   assert.equal(chHost.realtime?.peerDelegationSupported?.(), false);
+  assert.equal(chHost.realtime?.groupWorkbenchModeSupported?.(), false);
   const ws = new Workspaces(new DataDir(join(root, "web")), root, true);
   const rpc = new RpcRegistry();
   const manifest = await peerEndpoint(
@@ -342,7 +344,10 @@ it("confirms Host Runtime peerDelegation capability before advertising or servin
     rpc,
     events.epoch,
     "0.26.1",
-    { delegation: chHost.realtime?.peerDelegationSupported?.() === true },
+    {
+      delegation: chHost.realtime?.peerDelegationSupported?.() === true,
+      groupWorkbenchMode: chHost.realtime?.groupWorkbenchModeSupported?.() === true,
+    },
   );
   assert.equal((manifest as { capabilities?: { delegation?: number } }).capabilities, undefined);
 

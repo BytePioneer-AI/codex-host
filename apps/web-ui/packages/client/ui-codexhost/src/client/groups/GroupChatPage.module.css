@@ -1389,7 +1389,11 @@
 }
 
 .workbenchLiveWorkerName {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
@@ -2681,7 +2685,12 @@
 }
 
 @media (pointer: coarse) {
-  .freshContextBtn {
+  .freshContextBtn,
+  .workbenchLiveTickerBtn,
+  .delegationTrigger,
+  .delegationJumpBtn,
+  .seatFilterThreadBtn,
+  .seatFilterClearBtn {
     min-height: 44px;
   }
 

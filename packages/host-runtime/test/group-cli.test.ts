@@ -928,7 +928,8 @@ it("supports workbench CLI commands: dispatch (--fresh --wait), status, wait, ex
       const latestDev = groupsGetResultSchema
         .parse(current.result)
         .room?.members.find((m) => m.handle === "dev");
-      expect(latestDev?.lastDeliveredSeq).toBe(2);
+      expect(latestDev?.lastRosterVersion).toBeGreaterThan(0);
+      expect(latestDev?.lastDeliveredSeq).toBe(1);
       expect(fixture.adapter.sessions.length).toBeGreaterThan(beforeSessionCount);
     });
     const activeSession = fixture.adapter.sessions.at(-1)!;

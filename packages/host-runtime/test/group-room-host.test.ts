@@ -8830,6 +8830,10 @@ it("workbench review regressions: stop cancels in-flight startTurn, user waiter 
     },
     activeTurn: (threadId) => activeTurns.get(threadId),
     cancelTurn: async (threadId, turnId) => {
+      expect(turnId).toBeDefined();
+      if (turnId === undefined) {
+        throw new Error(`Expected cancelTurn to receive a defined turnId for ${threadId}`);
+      }
       cancelledTurns.push({ threadId, turnId });
       if (activeTurns.get(threadId) === turnId) activeTurns.delete(threadId);
       return true;
@@ -8946,8 +8950,9 @@ it("workbench review regressions: stop cancels in-flight startTurn, user waiter 
     );
     await afterClaimEnteredPromise;
     const stopPromise = host.stop({ roomId: room.roomId });
-    // Let startTurn resolve and produce turnId while stop() is awaiting startSettled.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Wait until stop() has persisted relayPaused=true, captured its snapshot, and released the room lock.
+    const snappedDuringStop = await host.get({ roomId: room.roomId });
+    expect(snappedDuringStop.room?.relayPaused).toBe(true);
     releaseAfterClaim?.();
     const stopRes = await stopPromise;
     expect(stopRes.cancelledMemberIds).toContain(alpha!.memberId);
@@ -9067,3 +9072,418 @@ it("records triggerSeq on agent replies without setting replyToSeq so annotation
   expect(reply.triggerSeq).toBe(posted.message.seq);
   expect(reply.replyToSeq).toBeUndefined();
 });
+
+it("workbench edge regressions: settlement-order pruning, timeout cancelTurn recovery, cancelActiveTurns=false cursor, save-failure callback recovery, failed-waiter callback recovery, and sliced wait --all consumption", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const activeTurns = new Map<string, string>();
+  const delivered: Array<{ threadId: string; turnId: string; context: string }> = [];
+  const cancelledTurns: Array<{ threadId: string; turnId: string }> = [];
+  let seq = 0;
+  let failNextSaveRoom = false;
+  let failNextGetRoom = false;
+  let armFailGetRoomOnReportDispatchId: string | undefined;
+  let startTurnHook:
+    | ((threadId: string, context: string, claimWake: () => boolean) => Promise<string | null>)
+    | undefined;
+
+  const baseStore = fixture.mappingStore;
+  const wrappedStore = {
+    listGroupRooms: () => baseStore.listGroupRooms(),
+    getGroupRoom: async (roomId: string) => {
+      if (failNextGetRoom) {
+        failNextGetRoom = false;
+        throw new Error("simulated getGroupRoom failure");
+      }
+      return baseStore.getGroupRoom(roomId);
+    },
+    saveGroupRoom: async (room: Parameters<typeof baseStore.saveGroupRoom>[0]) => {
+      if (failNextSaveRoom) {
+        failNextSaveRoom = false;
+        throw new Error("simulated saveGroupRoom failure");
+      }
+      return baseStore.saveGroupRoom(room);
+    },
+    deleteGroupRoom: (roomId: string) => baseStore.deleteGroupRoom(roomId),
+    appendGroupMessage: async (message: Parameters<typeof baseStore.appendGroupMessage>[0]) => {
+      const result = await baseStore.appendGroupMessage(message);
+      if (
+        armFailGetRoomOnReportDispatchId !== undefined &&
+        message.kind === "report" &&
+        message.dispatchId === armFailGetRoomOnReportDispatchId
+      ) {
+        armFailGetRoomOnReportDispatchId = undefined;
+        failNextGetRoom = true;
+      }
+      return result;
+    },
+    readGroupMessages: (
+      roomId: string,
+      options?: Parameters<typeof baseStore.readGroupMessages>[1],
+    ) => baseStore.readGroupMessages(roomId, options),
+    readGroupMemory: (roomId: string) => baseStore.readGroupMemory(roomId),
+    writeGroupMemory: (roomId: string, content: string) =>
+      baseStore.writeGroupMemory(roomId, content),
+  };
+
+  const host = new GroupRoomHost({
+    store: wrappedStore,
+    getRole: async () => null,
+    getThread: async (id) => ({ threadId: id, harnessId: "pi" }),
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`wb-edge-thread-${++seq}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (startTurnHook) {
+        return startTurnHook(threadId, context, claimWake);
+      }
+      if (!claimWake()) return null;
+      const turnId = `wb-edge-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    cancelTurn: async (threadId, turnId) => {
+      expect(turnId).toBeDefined();
+      if (turnId === undefined) throw new Error(`missing turnId for ${threadId}`);
+      cancelledTurns.push({ threadId, turnId });
+      if (activeTurns.get(threadId) === turnId) activeTurns.delete(threadId);
+      return true;
+    },
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  try {
+    const { room } = await host.create({
+      title: "Workbench Edge Regressions",
+      mode: "workbench",
+      defaultCwd: fixture.mappingStoreDirectory,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+        { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+        { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+      ],
+    });
+    const [lead, alpha, beta] = room.members;
+
+    // 1. Settlement-order pruning preserves a long-running earliest dispatch that settles after 100+ later dispatches.
+    const dOld = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Long running earliest dispatch",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    const oldTurn = delivered[0]!;
+    for (let i = 0; i < 105; i++) {
+      const d = await host.dispatchFromCli({
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: `Quick job ${i}`,
+        freshContext: false,
+      });
+      await vi.waitFor(() => expect(delivered).toHaveLength(2 + i));
+      const t = delivered[1 + i]!;
+      activeTurns.delete(t.threadId);
+      host.turnCompleted(t.threadId, t.turnId, () => "[[NO_REPLY]]");
+      await vi.waitFor(async () => {
+        const res = await host.waitFromCli({
+          roomId: room.roomId,
+          dispatchId: d.dispatchId,
+          timeoutMs: 2_000,
+        });
+        expect(res.matched).toBe(true);
+      });
+    }
+    // Settle dOld with no active waiter registered; it must NOT be pruned ahead of older settled records.
+    activeTurns.delete(oldTurn.threadId);
+    host.turnCompleted(oldTurn.threadId, oldTurn.turnId, () => "Earliest finished late");
+    const dOldRes = await host.waitFromCli({
+      roomId: room.roomId,
+      dispatchId: dOld.dispatchId,
+      timeoutMs: 2_000,
+    });
+    expect(dOldRes).toMatchObject({ matched: true, reason: "completed" });
+    expect(dOldRes.latestMessage?.content).toBe("Earliest finished late");
+    // Drain Lead callback from dOld.
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) => d.threadId === lead!.threadId && d.context.includes("Earliest finished late"),
+        ),
+      ).toBe(true),
+    );
+    const dOldLead = delivered.at(-1)!;
+    activeTurns.delete(dOldLead.threadId);
+    host.turnCompleted(dOldLead.threadId, dOldLead.turnId, () => "[[NO_REPLY]]");
+
+    // 2. stop() cancels a turn whose turn/started exposed activeTurn before startTurn RPC timed out,
+    //    and reports cancelFailedMemberIds when startTurn timed out with unknown turn identity.
+    let resolveTimeoutEntered!: () => void;
+    const timeoutEntered = new Promise<void>((resolve) => {
+      resolveTimeoutEntered = resolve;
+    });
+    let triggerStartTimeout!: () => void;
+    startTurnHook = async (threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      activeTurns.set(threadId, "codex-started-before-timeout");
+      resolveTimeoutEntered();
+      await new Promise<void>((resolve) => {
+        triggerStartTimeout = resolve;
+      });
+      throw new Error("turn/start RPC timed out");
+    };
+    await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Timeout with observed turnId",
+      freshContext: false,
+    });
+    await timeoutEntered;
+    const stopObservedPromise = host.stop({ roomId: room.roomId });
+    const snappedObs = await host.get({ roomId: room.roomId });
+    expect(snappedObs.room?.relayPaused).toBe(true);
+    triggerStartTimeout();
+    const stopObserved = await stopObservedPromise;
+    expect(stopObserved.cancelledMemberIds).toContain(alpha!.memberId);
+    expect(cancelledTurns.at(-1)).toEqual({
+      threadId: alpha!.threadId,
+      turnId: "codex-started-before-timeout",
+    });
+
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    let resolveUnknownEntered!: () => void;
+    const unknownEntered = new Promise<void>((resolve) => {
+      resolveUnknownEntered = resolve;
+    });
+    let triggerUnknownTimeout!: () => void;
+    startTurnHook = async (_threadId, _context, claimWake) => {
+      if (!claimWake()) return null;
+      resolveUnknownEntered();
+      await new Promise<void>((resolve) => {
+        triggerUnknownTimeout = resolve;
+      });
+      throw new Error("turn/start timed out before turn/started");
+    };
+    await host.dispatchFromCli({
+      roomId: room.roomId,
+      memberHandle: "alpha",
+      content: "Timeout with unknown turnId",
+      freshContext: false,
+    });
+    await unknownEntered;
+    const stopUnknownPromise = host.stop({ roomId: room.roomId });
+    const snappedUnknown = await host.get({ roomId: room.roomId });
+    expect(snappedUnknown.room?.relayPaused).toBe(true);
+    triggerUnknownTimeout();
+    const stopUnknown = await stopUnknownPromise;
+    expect(stopUnknown.cancelledMemberIds).not.toContain(alpha!.memberId);
+    expect(stopUnknown.cancelFailedMemberIds).toContain(alpha!.memberId);
+    startTurnHook = undefined;
+
+    // 3. stop({ cancelActiveTurns: false }) preserves cursor advancement for claimed turns kept running.
+    await host.update({ roomId: room.roomId, relayPaused: false });
+    let resolveKeepEntered!: () => void;
+    const keepEntered = new Promise<void>((resolve) => {
+      resolveKeepEntered = resolve;
+    });
+    let releaseKeepStart!: () => void;
+    startTurnHook = async (threadId, context, claimWake) => {
+      if (!claimWake()) return null;
+      resolveKeepEntered();
+      await new Promise<void>((resolve) => {
+        releaseKeepStart = resolve;
+      });
+      const turnId = `wb-edge-turn-${++seq}`;
+      activeTurns.set(threadId, turnId);
+      delivered.push({ threadId, turnId, context });
+      return turnId;
+    };
+    const msg1 = await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} First message kept running`,
+    });
+    await keepEntered;
+    await host.stop({ roomId: room.roomId, cancelActiveTurns: false });
+    releaseKeepStart();
+    await vi.waitFor(async () => {
+      const latestRoom = await baseStore.getGroupRoom(room.roomId);
+      const leadSeat = latestRoom!.members.find((m) => m.memberId === lead!.memberId)!;
+      expect(leadSeat.lastDeliveredSeq).toBeGreaterThanOrEqual(msg1.message.seq);
+    });
+    startTurnHook = undefined;
+    const keptTurn = delivered.at(-1)!;
+    activeTurns.delete(keptTurn.threadId);
+    host.turnCompleted(keptTurn.threadId, keptTurn.turnId, () => "[[NO_REPLY]]");
+    const deliveredBeforeMsg2 = delivered.length;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} Second message only`,
+    });
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeMsg2 + 1));
+    const msg2Turn = delivered.at(-1)!;
+    expect(msg2Turn.context).toContain("Second message only");
+    expect(msg2Turn.context).not.toContain("First message kept running");
+    activeTurns.delete(msg2Turn.threadId);
+    host.turnCompleted(msg2Turn.threadId, msg2Turn.turnId, () => "[[NO_REPLY]]");
+
+    // 4. Worker failure with a transient saveGroupRoom error still schedules Lead callback and keeps failed status.
+    const deliveredBeforeSaveFail = delivered.length;
+    const dSaveFail = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Worker fails while save throws",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeSaveFail + 1));
+    const saveFailTurn = delivered.at(-1)!;
+    activeTurns.delete(saveFailTurn.threadId);
+    failNextSaveRoom = true;
+    host.turnCompleted(saveFailTurn.threadId, saveFailTurn.turnId, () => undefined, {
+      status: "failed",
+      errorMessage: "worker exploded",
+    });
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeSaveFail + 2));
+    const saveFailLead = delivered.at(-1)!;
+    expect(saveFailLead.threadId).toBe(lead!.threadId);
+    expect(saveFailLead.context).toContain(dSaveFail.dispatchId);
+    expect(saveFailLead.context).toContain("worker exploded");
+    const stSaveFail = await host.statusFromCli({ roomId: room.roomId });
+    expect(
+      stSaveFail.activeDispatches?.find((d) => d.dispatchId === dSaveFail.dispatchId)?.status,
+    ).toBe("failed");
+    activeTurns.delete(saveFailLead.threadId);
+    host.turnCompleted(saveFailLead.threadId, saveFailLead.turnId, () => "[[NO_REPLY]]");
+
+    // 5. Failed requester waiter restores Lead callback for already-completed A instead of swallowing it.
+    const deliveredBeforeWaitFail = delivered.length;
+    const dWaitA = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Batch A completes before wait errors",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    const dWaitB = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "Batch B stays running",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeWaitFail + 2));
+    const turnWaitA = delivered[deliveredBeforeWaitFail]!;
+    const turnWaitB = delivered[deliveredBeforeWaitFail + 1]!;
+    const failingWait = host.waitFromCli(
+      {
+        roomId: room.roomId,
+        dispatchIds: [dWaitA.dispatchId, dWaitB.dispatchId],
+        timeoutMs: 2_000,
+      },
+      lead!.threadId,
+    );
+    // Let initial wait check run, then fail waitFromCli's getGroupRoom triggered right after A's report appends.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    activeTurns.delete(turnWaitA.threadId);
+    armFailGetRoomOnReportDispatchId = dWaitA.dispatchId;
+    host.turnCompleted(
+      turnWaitA.threadId,
+      turnWaitA.turnId,
+      () => "Report A must survive wait error",
+    );
+    await expect(failingWait).rejects.toThrow("simulated getGroupRoom failure");
+    await vi.waitFor(() =>
+      expect(
+        delivered.some(
+          (d) =>
+            d.threadId === lead!.threadId && d.context.includes("Report A must survive wait error"),
+        ),
+      ).toBe(true),
+    );
+    const recoveredLeadA = delivered.at(-1)!;
+    activeTurns.delete(recoveredLeadA.threadId);
+    host.turnCompleted(recoveredLeadA.threadId, recoveredLeadA.turnId, () => "[[NO_REPLY]]");
+    activeTurns.delete(turnWaitB.threadId);
+    host.turnCompleted(turnWaitB.threadId, turnWaitB.turnId, () => "[[NO_REPLY]]");
+    await vi.waitFor(async () => {
+      const resB = await host.waitFromCli({
+        roomId: room.roomId,
+        dispatchId: dWaitB.dispatchId,
+        timeoutMs: 2_000,
+      });
+      expect(resB.matched).toBe(true);
+    });
+
+    // 6. Sliced wait --all marks already-terminal dispatches returned on slice timeout as consumed
+    //    so a subsequent wait --all in the same Lead turn does not re-collect them.
+    const deliveredBeforeSlice = delivered.length;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} Run sliced batch`,
+    });
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeSlice + 1));
+    const leadSliceTurn = delivered.at(-1)!;
+    const dSliceA = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "alpha",
+        content: "Slice A finishes in slice 1",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    const dSliceB = await host.dispatchFromCli(
+      {
+        roomId: room.roomId,
+        memberHandle: "beta",
+        content: "Slice B finishes in slice 2",
+        freshContext: false,
+      },
+      lead!.threadId,
+    );
+    await vi.waitFor(() => expect(delivered.length).toBe(deliveredBeforeSlice + 3));
+    const turnSliceA = delivered[deliveredBeforeSlice + 1]!;
+    const turnSliceB = delivered[deliveredBeforeSlice + 2]!;
+    activeTurns.delete(turnSliceA.threadId);
+    host.turnCompleted(turnSliceA.threadId, turnSliceA.turnId, () => "Slice A output");
+    const slice1 = await host.waitFromCli(
+      { roomId: room.roomId, all: true, timeoutMs: 30 },
+      lead!.threadId,
+    );
+    expect(slice1.timedOut).toBe(true);
+    expect(
+      slice1.completedDispatches?.find((r) => r.dispatchId === dSliceA.dispatchId)?.status,
+    ).toBe("completed");
+    activeTurns.delete(turnSliceB.threadId);
+    host.turnCompleted(turnSliceB.threadId, turnSliceB.turnId, () => "Slice B output");
+    const slice2 = await host.waitFromCli(
+      { roomId: room.roomId, dispatchIds: [dSliceB.dispatchId], timeoutMs: 2_000 },
+      lead!.threadId,
+    );
+    expect(slice2.matched).toBe(true);
+    // Calling wait --all again in the same Lead turn must NOT re-collect dSliceA or dSliceB.
+    const followUpAll = await host.waitFromCli(
+      { roomId: room.roomId, all: true, timeoutMs: 200 },
+      lead!.threadId,
+    );
+    expect(followUpAll.completedDispatches).toEqual([]);
+    activeTurns.delete(leadSliceTurn.threadId);
+    host.turnCompleted(leadSliceTurn.threadId, leadSliceTurn.turnId, () => "[[NO_REPLY]]");
+  } finally {
+    host.close();
+  }
+}, 15_000);

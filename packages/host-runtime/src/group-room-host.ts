@@ -169,6 +169,8 @@ interface Flight {
   previousDeliveredSeq: number;
   startedAtMs: number;
   turnId?: string;
+  observedTurnId?: string;
+  startOutcomeUnknown?: boolean;
   startSettled?: Promise<void>;
   interrupted?: boolean;
   early: Map<string, EarlyTurnCompletion>;
@@ -180,6 +182,19 @@ interface Flight {
   consumedDispatchIds: Set<string>;
   unawaitedReports: Array<{ readonly dispatchId: string; readonly seq: number }>;
 }
+interface DeferredRequesterCallback {
+  readonly roomId: string;
+  readonly dispatchId: string;
+  readonly requesterMemberId: string;
+  readonly requesterThreadId: string;
+  readonly requesterDisplayName: string;
+  readonly senderMemberId: string;
+  readonly epoch: number;
+  readonly hop: number;
+  readonly relayGeneration: number;
+  readonly triggerSeq: number;
+}
+const dispatchCallbackKey = (roomId: string, dispatchId: string) => `${roomId}:${dispatchId}`;
 interface StickyReplyTarget {
   readonly roomId: string;
   readonly memberId: string;
@@ -406,6 +421,8 @@ export class GroupRoomHost {
   readonly #pausingRelayRooms = new Set<string>();
   readonly #relayGenerations = new Map<string, number>();
   readonly #stopGenerations = new Map<string, number>();
+  readonly #cancelGenerations = new Map<string, number>();
+  readonly #deferredRequesterCallbacks = new Map<string, DeferredRequesterCallback>();
   readonly #roomCurrentEpochs = new Map<string, number>();
   readonly #relayBudgets = new Map<string, number>();
   readonly #memberBindingGenerations = new Map<string, number>();
@@ -452,6 +469,8 @@ export class GroupRoomHost {
     this.#pausingRelayRooms.clear();
     this.#relayGenerations.clear();
     this.#stopGenerations.clear();
+    this.#cancelGenerations.clear();
+    this.#deferredRequesterCallbacks.clear();
     this.#roomCurrentEpochs.clear();
     this.#relayBudgets.clear();
     this.#memberBindingGenerations.clear();
@@ -1508,6 +1527,17 @@ export class GroupRoomHost {
     return this.#stopGenerations.get(roomId) ?? 0;
   }
 
+  #cancelGeneration(roomId: string): number {
+    return this.#cancelGenerations.get(roomId) ?? 0;
+  }
+
+  #clearDeferredCallbacksForRoom(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of [...this.#deferredRequesterCallbacks.keys()]) {
+      if (key.startsWith(prefix)) this.#deferredRequesterCallbacks.delete(key);
+    }
+  }
+
   async stop({ roomId, cancelActiveTurns }: GroupsStopParams): Promise<GroupsStopResult> {
     const locked = await this.#lock(roomId, async () => {
       const room = await this.#room(roomId);
@@ -1522,10 +1552,15 @@ export class GroupRoomHost {
         throw error;
       }
       const clearedMemberIds = new Set<string>();
+      const willCancelActiveTurns = cancelActiveTurns !== false && Boolean(this.options.cancelTurn);
       this.#stopGenerations.set(roomId, this.#stopGeneration(roomId) + 1);
+      if (willCancelActiveTurns) {
+        this.#cancelGenerations.set(roomId, this.#cancelGeneration(roomId) + 1);
+      }
       this.#relayGenerations.set(roomId, this.#relayGeneration(roomId) + 1);
       this.#invalidateStickyForRoom(roomId, saved.members);
       this.#purgeRoomRelayBudgets(roomId);
+      this.#clearDeferredCallbacksForRoom(roomId);
       this.#clearPending(roomId, (wake) => {
         clearedMemberIds.add(wake.memberId);
         return true;
@@ -1540,7 +1575,7 @@ export class GroupRoomHost {
         readonly turnId?: string;
         readonly pendingFlight?: Flight;
       }> = [];
-      if (cancelActiveTurns !== false && this.options.cancelTurn) {
+      if (willCancelActiveTurns) {
         for (const member of saved.members) {
           if (member.status === "removed") continue;
           const flight = this.#flights.get(member.threadId);
@@ -1556,9 +1591,11 @@ export class GroupRoomHost {
                 turnId: flight.turnId,
               });
             } else {
+              const activeTurnAtStop = this.options.activeTurn(member.threadId) ?? undefined;
               activeTargets.push({
                 memberId: member.memberId,
                 threadId: member.threadId,
+                ...(activeTurnAtStop !== undefined ? { turnId: activeTurnAtStop } : {}),
                 pendingFlight: flight,
               });
             }
@@ -1598,7 +1635,14 @@ export class GroupRoomHost {
           let resolvedTurnId = target.turnId;
           if (target.pendingFlight !== undefined) {
             await target.pendingFlight.startSettled;
-            resolvedTurnId = target.pendingFlight.turnId;
+            resolvedTurnId =
+              target.pendingFlight.turnId ?? target.pendingFlight.observedTurnId ?? target.turnId;
+            if (resolvedTurnId === undefined) {
+              if (target.pendingFlight.startOutcomeUnknown) {
+                cancelFailedMemberIds.push(target.memberId);
+              }
+              return;
+            }
           }
           if (resolvedTurnId === undefined) return;
           const ok = await this.options.cancelTurn!(target.threadId, resolvedTurnId);
@@ -1627,6 +1671,8 @@ export class GroupRoomHost {
       this.#clearPromotionRetriesForRoom(roomId);
       this.#relayGenerations.delete(roomId);
       this.#stopGenerations.delete(roomId);
+      this.#cancelGenerations.delete(roomId);
+      this.#clearDeferredCallbacksForRoom(roomId);
       this.#roomCurrentEpochs.delete(roomId);
       this.#invalidateStickyForRoom(roomId);
       this.#purgeRoomRelayBudgets(roomId);
@@ -2467,9 +2513,15 @@ export class GroupRoomHost {
     });
 
     const releaseWaiter = initial.releaseWaiter;
+    const deliveredConsumedIds = new Set<string>();
 
     const markDispatchesConsumed = (ids: readonly string[]) => {
-      if (!initial.callerThreadId || ids.length === 0) return;
+      if (ids.length === 0) return;
+      for (const id of ids) {
+        deliveredConsumedIds.add(id);
+        this.#deferredRequesterCallbacks.delete(dispatchCallbackKey(input.roomId, id));
+      }
+      if (!initial.callerThreadId) return;
       const callerFlight = this.#flights.get(initial.callerThreadId);
       if (!callerFlight || callerFlight.wake.roomId !== input.roomId) return;
       for (const id of ids) {
@@ -2603,6 +2655,11 @@ export class GroupRoomHost {
               if (!targetMember) continue;
               const snap = this.#toMemberStatusSnapshot(room, targetMember);
               if (snap.runtimeState === "blocked") {
+                markDispatchesConsumed(
+                  records
+                    .filter((item) => isTerminalDispatchStatus(item.status))
+                    .map((item) => item.dispatchId),
+                );
                 return {
                   roomId: room.roomId,
                   matched: true,
@@ -2858,6 +2915,13 @@ export class GroupRoomHost {
                     const trackedRecords = initial.targetDispatchIds
                       ?.map((id) => this.#dispatches.get(input.roomId, id))
                       .filter((rec): rec is GroupDispatchRecord => rec !== undefined);
+                    if (trackedRecords && trackedRecords.length > 0) {
+                      markDispatchesConsumed(
+                        trackedRecords
+                          .filter((rec) => isTerminalDispatchStatus(rec.status))
+                          .map((rec) => rec.dispatchId),
+                      );
+                    }
                     finish({
                       roomId: input.roomId,
                       matched: false,
@@ -2893,6 +2957,25 @@ export class GroupRoomHost {
       });
     } finally {
       releaseWaiter();
+      if (initial.callerMemberId && initial.targetDispatchIds && !this.#closed) {
+        const unconsumedCallbacks: DeferredRequesterCallback[] = [];
+        for (const id of initial.targetDispatchIds) {
+          if (deliveredConsumedIds.has(id)) continue;
+          const key = dispatchCallbackKey(input.roomId, id);
+          const pending = this.#deferredRequesterCallbacks.get(key);
+          if (
+            pending &&
+            pending.requesterMemberId === initial.callerMemberId &&
+            !this.#dispatches.hasActiveRequesterWaiter(input.roomId, id, initial.callerMemberId)
+          ) {
+            this.#deferredRequesterCallbacks.delete(key);
+            unconsumedCallbacks.push(pending);
+          }
+        }
+        if (unconsumedCallbacks.length > 0) {
+          void this.#flushDeferredRequesterCallbacks(input.roomId, unconsumedCallbacks);
+        }
+      }
     }
   }
 
@@ -4244,6 +4327,7 @@ export class GroupRoomHost {
         bindingGeneration: number;
         compactedToken: number;
         memoryDelivered: boolean;
+        deliveredSeq: number;
       } | null;
       try {
         prepared = await this.#lock(wake.roomId, async () => {
@@ -4415,6 +4499,7 @@ export class GroupRoomHost {
             return null;
           }
           const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
+          const maxReadSeq = messages.reduce((max, msg) => Math.max(max, msg.seq), 0);
           return {
             room: activeRoom,
             member: activeMember,
@@ -4423,6 +4508,7 @@ export class GroupRoomHost {
             bindingGeneration,
             compactedToken,
             memoryDelivered,
+            deliveredSeq: Math.max(activeRoom.lastSeq, maxReadSeq),
           };
         });
       } catch (error) {
@@ -4455,6 +4541,8 @@ export class GroupRoomHost {
       let claimed = false;
       let droppedInClaim = false;
       let claimedStopGeneration = this.#stopGeneration(wake.roomId);
+      let claimedCancelGeneration = this.#cancelGeneration(wake.roomId);
+      let turnBeforeClaim: string | undefined;
       const { deferredFollowUp: wakeDeferredFollowUp, ...wakeWithoutDeferred } = wake;
       let resolveStartSettled!: () => void;
       const startSettled = new Promise<void>((resolve) => {
@@ -4497,6 +4585,8 @@ export class GroupRoomHost {
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
+        claimedCancelGeneration = this.#cancelGeneration(wake.roomId);
+        turnBeforeClaim = this.options.activeTurn(threadId) ?? undefined;
         flight.stopGeneration = claimedStopGeneration;
         if (wake.hop === 0) {
           flight.wake.relayGeneration = this.#relayGeneration(wake.roomId);
@@ -4541,7 +4631,8 @@ export class GroupRoomHost {
         }
         await this.#lock(wake.roomId, async () => {
           if (
-            this.#stopGeneration(wake.roomId) !== claimedStopGeneration ||
+            flight.interrupted ||
+            this.#cancelGeneration(wake.roomId) !== claimedCancelGeneration ||
             this.#memberBindingGeneration(wake.roomId, wake.memberId) !== prepared.bindingGeneration
           ) {
             return;
@@ -4552,10 +4643,13 @@ export class GroupRoomHost {
               m.memberId === wake.memberId && m.threadId === threadId && m.status !== "removed",
           );
           if (!room || !member) return;
+          if (prepared.deliveredSeq > room.lastSeq) {
+            room.lastSeq = prepared.deliveredSeq;
+          }
           member.lastDeliveredSeq =
             wake.dispatch !== undefined
               ? Math.max(member.lastDeliveredSeq, wake.dispatch.dispatchSeq)
-              : prepared.room.lastSeq;
+              : Math.max(member.lastDeliveredSeq, prepared.deliveredSeq);
           member.lastRosterVersion = prepared.room.rosterVersion;
           if (prepared.memoryDelivered) {
             member.lastMemoryVersion = prepared.room.memoryVersion;
@@ -4571,6 +4665,22 @@ export class GroupRoomHost {
           }
         });
       } catch (error) {
+        if (claimed && !flight.turnId) {
+          const confirmedNotStarted =
+            error instanceof GroupWakeSuperseded ||
+            (error instanceof DelegationControlError &&
+              (error.code === "THREAD_BUSY" ||
+                error.details?.notStarted === true ||
+                NON_RETRYABLE_START_ERROR_CODES.has(error.code)));
+          if (!confirmedNotStarted) {
+            const observed = this.options.activeTurn(threadId) ?? undefined;
+            if (observed !== undefined && observed !== turnBeforeClaim) {
+              flight.observedTurnId = observed;
+            } else {
+              flight.startOutcomeUnknown = true;
+            }
+          }
+        }
         resolveStartSettled();
         if (
           !flight.turnId &&
@@ -4929,7 +5039,12 @@ export class GroupRoomHost {
         const pendingReports = flight.unawaitedReports.filter(
           (entry) => !flight.consumedDispatchIds.has(entry.dispatchId),
         );
-        if (pendingReports.length > 0 && !this.#closed) {
+        if (
+          pendingReports.length > 0 &&
+          !this.#closed &&
+          !this.#stoppingRooms.has(flight.wake.roomId) &&
+          this.#relayValid(flight.wake.roomId, flight.wake.relayGeneration)
+        ) {
           const latestSeq = Math.max(...pendingReports.map((entry) => entry.seq));
           this.#enqueue(threadId, {
             roomId: flight.wake.roomId,
@@ -5288,9 +5403,6 @@ export class GroupRoomHost {
       durationMs,
     });
     markPublished?.(reportMessage);
-    const hadActiveRequesterWaiter =
-      requester !== undefined &&
-      this.#dispatches.hasActiveRequesterWaiter(roomId, dispatch.dispatchId, requester.memberId);
     if (status === "completed") {
       this.#dispatches.complete(roomId, dispatch.dispatchId, now(), durationMs, reportMessage);
     } else {
@@ -5302,44 +5414,131 @@ export class GroupRoomHost {
         ...(error !== undefined ? { error } : {}),
       });
     }
-    const saved = await this.#save(room);
-    this.#notifyWaiters(roomId);
-    if (
-      requester &&
-      !hadActiveRequesterWaiter &&
-      !this.#dispatches.hasActiveRequesterWaiter(roomId, dispatch.dispatchId, requester.memberId)
-    ) {
+    let saved = room;
+    try {
+      saved = await this.#save(room);
+    } catch (saveError) {
+      this.options.diagnose(saveError);
+    }
+    if (requester) {
       const requesterFlight = this.#flights.get(requester.threadId);
       if (
         requesterFlight &&
         requesterFlight.wake.roomId === roomId &&
         requesterFlight.cliDispatchedIds.has(dispatch.dispatchId)
       ) {
-        requesterFlight.unawaitedReports.push({
-          dispatchId: dispatch.dispatchId,
-          seq: reportMessage.seq,
-        });
-      } else if (
-        !saved.relayPaused &&
-        saved.allowAgentMentions &&
-        this.#relayValid(roomId, flight.wake.relayGeneration) &&
-        !this.options.isBlocked?.(requester.threadId)
-      ) {
-        this.#recordDecision(roomId, {
-          seq: reportMessage.seq,
-          memberId: requester.memberId,
-          displayName: requester.displayName,
-          action: "awakened",
-          reasonCode: "dispatch_report_callback",
-        });
-        this.#enqueue(requester.threadId, {
+        if (
+          !requesterFlight.unawaitedReports.some(
+            (entry) => entry.dispatchId === dispatch.dispatchId,
+          )
+        ) {
+          requesterFlight.unawaitedReports.push({
+            dispatchId: dispatch.dispatchId,
+            seq: reportMessage.seq,
+          });
+        }
+      } else {
+        const callbackCandidate: DeferredRequesterCallback = {
           roomId,
-          memberId: requester.memberId,
+          dispatchId: dispatch.dispatchId,
+          requesterMemberId: requester.memberId,
+          requesterThreadId: requester.threadId,
+          requesterDisplayName: requester.displayName,
           senderMemberId: sender.memberId,
           epoch: flight.wake.epoch,
           hop: flight.wake.hop + 1,
           relayGeneration: flight.wake.relayGeneration,
           triggerSeq: reportMessage.seq,
+        };
+        if (
+          this.#dispatches.hasActiveRequesterWaiter(roomId, dispatch.dispatchId, requester.memberId)
+        ) {
+          this.#deferredRequesterCallbacks.set(
+            dispatchCallbackKey(roomId, dispatch.dispatchId),
+            callbackCandidate,
+          );
+        } else {
+          this.#scheduleRequesterReportCallback(saved, callbackCandidate);
+        }
+      }
+    }
+    this.#notifyWaiters(roomId);
+  }
+
+  #scheduleRequesterReportCallback(room: GroupRoom, callback: DeferredRequesterCallback): void {
+    if (
+      this.#closed ||
+      room.relayPaused ||
+      !room.allowAgentMentions ||
+      !this.#relayValid(callback.roomId, callback.relayGeneration) ||
+      this.options.isBlocked?.(callback.requesterThreadId)
+    ) {
+      return;
+    }
+    this.#recordDecision(callback.roomId, {
+      seq: callback.triggerSeq,
+      memberId: callback.requesterMemberId,
+      displayName: callback.requesterDisplayName,
+      action: "awakened",
+      reasonCode: "dispatch_report_callback",
+    });
+    this.#enqueue(callback.requesterThreadId, {
+      roomId: callback.roomId,
+      memberId: callback.requesterMemberId,
+      senderMemberId: callback.senderMemberId,
+      epoch: callback.epoch,
+      hop: callback.hop,
+      relayGeneration: callback.relayGeneration,
+      triggerSeq: callback.triggerSeq,
+    });
+  }
+
+  async #flushDeferredRequesterCallbacks(
+    roomId: string,
+    callbacks: readonly DeferredRequesterCallback[],
+  ): Promise<void> {
+    if (this.#closed || callbacks.length === 0) return;
+    let room: GroupRoom | null = null;
+    let readFailed = false;
+    try {
+      room = await this.options.store.getGroupRoom(roomId);
+    } catch (error) {
+      readFailed = true;
+      this.options.diagnose(error);
+    }
+    if (!readFailed && !room) return;
+    for (const callback of callbacks) {
+      if (this.#closed) return;
+      if (room) {
+        const requester = room.members.find(
+          (m) => m.memberId === callback.requesterMemberId && m.status === "active",
+        );
+        if (!requester) continue;
+        this.#scheduleRequesterReportCallback(room, {
+          ...callback,
+          requesterThreadId: requester.threadId,
+          requesterDisplayName: requester.displayName,
+        });
+      } else if (
+        !this.#stoppingRooms.has(roomId) &&
+        this.#relayValid(roomId, callback.relayGeneration) &&
+        !this.options.isBlocked?.(callback.requesterThreadId)
+      ) {
+        this.#recordDecision(callback.roomId, {
+          seq: callback.triggerSeq,
+          memberId: callback.requesterMemberId,
+          displayName: callback.requesterDisplayName,
+          action: "awakened",
+          reasonCode: "dispatch_report_callback",
+        });
+        this.#enqueue(callback.requesterThreadId, {
+          roomId: callback.roomId,
+          memberId: callback.requesterMemberId,
+          senderMemberId: callback.senderMemberId,
+          epoch: callback.epoch,
+          hop: callback.hop,
+          relayGeneration: callback.relayGeneration,
+          triggerSeq: callback.triggerSeq,
         });
       }
     }

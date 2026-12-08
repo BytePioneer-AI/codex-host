@@ -1148,6 +1148,74 @@ it("supports workbench CLI commands: dispatch (--fresh --wait), status, wait, ex
       ),
     ).toEqual(["D-1", "D-2"]);
 
+    // Multi-slice wait --all computes merged reason priority across all settled dispatches
+    // so a later slice's room_stopped does not override an earlier slice's failed dispatch.
+    let failedStopCalls = 0;
+    const failedThenStoppedOut = await runGroupCli({
+      command: "wait",
+      arguments: [room.roomId, "--all", "--timeout-ms", "400000", "--format", "json"],
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async () => {
+        failedStopCalls += 1;
+        if (failedStopCalls === 1) {
+          return {
+            roomId: room.roomId,
+            matched: false,
+            timedOut: true,
+            reason: "timeout",
+            lastSeq: 22,
+            completedDispatches: [
+              {
+                dispatchId: "D-10",
+                dispatchSeq: 21,
+                targetMemberId: dev.memberId,
+                targetHandle: "dev",
+                targetDisplayName: "Dev",
+                status: "failed",
+                createdAt: nowIso,
+                completedAt: nowIso,
+                error: "first worker failed",
+              },
+              {
+                dispatchId: "D-11",
+                dispatchSeq: 22,
+                targetMemberId: dev.memberId,
+                targetHandle: "dev",
+                targetDisplayName: "Dev",
+                status: "running",
+                createdAt: nowIso,
+              },
+            ],
+          };
+        }
+        return {
+          roomId: room.roomId,
+          matched: false,
+          timedOut: false,
+          reason: "room_stopped",
+          lastSeq: 23,
+          completedDispatches: [
+            {
+              dispatchId: "D-11",
+              dispatchSeq: 22,
+              targetMemberId: dev.memberId,
+              targetHandle: "dev",
+              targetDisplayName: "Dev",
+              status: "stopped",
+              createdAt: nowIso,
+              completedAt: nowIso,
+            },
+          ],
+        };
+      },
+    });
+    expect(JSON.parse(failedThenStoppedOut)).toMatchObject({
+      matched: false,
+      timedOut: false,
+      reason: "failed",
+    });
+
     // Single failed dispatch without latestMessage still renders its error detail in text format.
     const failedTextOut = await runGroupCli({
       command: "wait",

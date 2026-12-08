@@ -51,12 +51,14 @@ const requesterRoomAllWaiterKey = (roomId: string, requesterMemberId: string) =>
  */
 export class GroupDispatchTracker {
   readonly #records = new Map<string, Map<string, GroupDispatchRecord>>();
+  readonly #settledOrder = new Map<string, Set<string>>();
   readonly #queues = new Map<string, QueuedMemberDispatch[]>();
   readonly #activeWaiters = new Map<string, number>();
   readonly #requesterWaiters = new Map<string, number>();
 
   clear(): void {
     this.#records.clear();
+    this.#settledOrder.clear();
     this.#queues.clear();
     this.#activeWaiters.clear();
     this.#requesterWaiters.clear();
@@ -69,6 +71,9 @@ export class GroupDispatchTracker {
       this.#records.set(roomId, map);
     }
     map.set(entry.dispatchId, entry);
+    if (isTerminalDispatchStatus(entry.status)) {
+      this.#recordSettled(roomId, entry.dispatchId);
+    }
     this.#prune(roomId, map);
     return entry;
   }
@@ -94,10 +99,18 @@ export class GroupDispatchTracker {
   }
 
   listActiveAndRecent(roomId: string, limit = 30): GroupDispatchRecord[] {
-    const all = this.list(roomId);
-    const active = all.filter((item) => !isTerminalDispatchStatus(item.status));
-    const terminal = all.filter((item) => isTerminalDispatchStatus(item.status));
-    const recentTerminal = terminal.slice(Math.max(0, terminal.length - limit));
+    const map = this.#records.get(roomId);
+    if (!map || map.size === 0) return [];
+    const active: GroupDispatchRecord[] = [];
+    for (const item of map.values()) {
+      if (!isTerminalDispatchStatus(item.status)) active.push(item);
+    }
+    const settledIds = [...(this.#settledOrder.get(roomId) ?? [])];
+    const recentTerminal: GroupDispatchRecord[] = [];
+    for (const id of settledIds.slice(Math.max(0, settledIds.length - limit))) {
+      const rec = map.get(id);
+      if (rec && isTerminalDispatchStatus(rec.status)) recentTerminal.push(rec);
+    }
     return [...active, ...recentTerminal].sort((a, b) => a.dispatchSeq - b.dispatchSeq);
   }
 
@@ -123,6 +136,9 @@ export class GroupDispatchTracker {
     if (isTerminalDispatchStatus(current.status)) return current;
     const next: GroupDispatchRecord = { ...current, ...patch };
     map.set(dispatchId, next);
+    if (isTerminalDispatchStatus(next.status)) {
+      this.#recordSettled(roomId, dispatchId);
+    }
     this.#prune(roomId, map);
     return next;
   }
@@ -202,6 +218,7 @@ export class GroupDispatchTracker {
     }
     const map = this.#records.get(roomId);
     if (map) {
+      let settledAny = false;
       for (const record of map.values()) {
         if (record.targetMemberId === memberId && !isTerminalDispatchStatus(record.status)) {
           clearedIds.push(record.dispatchId);
@@ -210,8 +227,11 @@ export class GroupDispatchTracker {
             status: terminalStatus,
             completedAt,
           });
+          this.#recordSettled(roomId, record.dispatchId);
+          settledAny = true;
         }
       }
+      if (settledAny) this.#prune(roomId, map);
     }
     return [...new Set(clearedIds)];
   }
@@ -233,6 +253,7 @@ export class GroupDispatchTracker {
     }
     const map = this.#records.get(roomId);
     if (map) {
+      let settledAny = false;
       for (const record of map.values()) {
         if (!isTerminalDispatchStatus(record.status)) {
           clearedMemberIds.add(record.targetMemberId);
@@ -241,14 +262,18 @@ export class GroupDispatchTracker {
             status: "stopped",
             completedAt,
           });
+          this.#recordSettled(roomId, record.dispatchId);
+          settledAny = true;
         }
       }
+      if (settledAny) this.#prune(roomId, map);
     }
     return [...clearedMemberIds];
   }
 
   deleteRoom(roomId: string): void {
     this.#records.delete(roomId);
+    this.#settledOrder.delete(roomId);
     const prefix = `${roomId}:`;
     for (const key of [...this.#queues.keys()]) {
       if (key.startsWith(prefix)) this.#queues.delete(key);
@@ -304,19 +329,32 @@ export class GroupDispatchTracker {
     );
   }
 
-  #prune(roomId: string, map: Map<string, GroupDispatchRecord>): void {
-    let terminalCount = 0;
-    for (const record of map.values()) {
-      if (isTerminalDispatchStatus(record.status)) terminalCount += 1;
+  #recordSettled(roomId: string, dispatchId: string): void {
+    let settled = this.#settledOrder.get(roomId);
+    if (!settled) {
+      settled = new Set();
+      this.#settledOrder.set(roomId, settled);
     }
-    if (terminalCount <= MAX_TERMINAL_RECORDS_PER_ROOM) return;
-    let excess = terminalCount - MAX_TERMINAL_RECORDS_PER_ROOM;
-    for (const [id, record] of map) {
+    settled.delete(dispatchId);
+    settled.add(dispatchId);
+  }
+
+  #prune(roomId: string, map: Map<string, GroupDispatchRecord>): void {
+    const settled = this.#settledOrder.get(roomId);
+    if (!settled || settled.size <= MAX_TERMINAL_RECORDS_PER_ROOM) return;
+    let excess = settled.size - MAX_TERMINAL_RECORDS_PER_ROOM;
+    for (const id of settled) {
       if (excess <= 0) break;
-      if (!isTerminalDispatchStatus(record.status)) continue;
+      const record = map.get(id);
+      if (!record || !isTerminalDispatchStatus(record.status)) {
+        settled.delete(id);
+        continue;
+      }
       if (this.hasActiveWaiter(roomId, id)) continue;
       map.delete(id);
+      settled.delete(id);
       excess--;
     }
+    if (settled.size === 0) this.#settledOrder.delete(roomId);
   }
 }

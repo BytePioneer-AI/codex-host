@@ -243,7 +243,7 @@ export async function createResetGroupMemberThread(
   if (roleSlug && !role) {
     throw new DelegationControlError(
       "ROLE_NOT_FOUND",
-      `Cannot reset member @${member.handle}: original Role "${roleSlug}" no longer exists. Restore the Role or rebind the member before resetting.`,
+      `Cannot reset member @${member.handle}: original Role "${roleSlug}" no longer exists. Restore the Role before resetting, or remove and re-add the member with another Role or Harness.`,
     );
   }
   const inheritRoleDefaults = role && role.harnessId === member.harnessId;

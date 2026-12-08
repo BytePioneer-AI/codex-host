@@ -446,6 +446,21 @@ async function waitGroupInSlices(
     if (!trackedOrder.includes(id)) trackedOrder.push(id);
   };
 
+  const resolveMergedTerminalOutcome = (merged: readonly GroupDispatchRecord[]) => {
+    const anyCompleted = merged.some((rec) => rec.status === "completed");
+    const latestReply = [...merged].reverse().find((rec) => rec.reply !== undefined)?.reply;
+    const reason: GroupsWaitResult["reason"] = anyCompleted
+      ? "completed"
+      : merged.some((rec) => rec.status === "failed")
+        ? "failed"
+        : merged.some((rec) => rec.status === "removed")
+          ? "member_removed"
+          : merged.some((rec) => rec.status === "rebound")
+            ? "member_rebound"
+            : "room_stopped";
+    return { anyCompleted, latestReply, reason };
+  };
+
   const mergeBatchResult = (result: GroupsWaitResult): GroupsWaitResult => {
     if (settledDispatches.size === 0) return result;
     const mergedById = new Map<string, GroupDispatchRecord>(settledDispatches);
@@ -464,19 +479,12 @@ async function waitGroupInSlices(
         completedDispatches: merged,
       };
     }
-    const anyCompleted = merged.some((rec) => rec.status === "completed");
-    const latestReply = [...merged].reverse().find((rec) => rec.reply !== undefined)?.reply;
-    if (anyCompleted) {
-      return {
-        ...result,
-        matched: true,
-        reason: "completed",
-        ...(latestReply ? { latestMessage: latestReply } : {}),
-        completedDispatches: merged,
-      };
-    }
+    const { anyCompleted, latestReply, reason } = resolveMergedTerminalOutcome(merged);
     return {
       ...result,
+      matched: anyCompleted,
+      timedOut: false,
+      reason,
       ...(latestReply ? { latestMessage: latestReply } : {}),
       completedDispatches: merged,
     };
@@ -516,17 +524,7 @@ async function waitGroupInSlices(
           const rec = settledDispatches.get(id);
           if (rec) merged.push(rec);
         }
-        const anyCompleted = merged.some((rec) => rec.status === "completed");
-        const latestReply = [...merged].reverse().find((rec) => rec.reply !== undefined)?.reply;
-        const reason = anyCompleted
-          ? "completed"
-          : merged.some((rec) => rec.status === "failed")
-            ? "failed"
-            : merged.some((rec) => rec.status === "removed")
-              ? "member_removed"
-              : merged.some((rec) => rec.status === "rebound")
-                ? "member_rebound"
-                : "room_stopped";
+        const { anyCompleted, latestReply, reason } = resolveMergedTerminalOutcome(merged);
         return {
           ...result,
           matched: anyCompleted,

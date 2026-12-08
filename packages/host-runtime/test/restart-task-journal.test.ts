@@ -19,6 +19,7 @@ import {
   groupsCreateResultSchema,
   harnessIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   parseThreadWatchNotice,
   type GroupMessage,
   type GroupRoom,
@@ -2220,6 +2221,8 @@ describe("AppServerHost restart task continuity", () => {
       }),
     );
 
+    const startEntered = Promise.withResolvers<void>();
+    const allowStartFail = Promise.withResolvers<void>();
     const scope = new OfficialRuntimeScope({
       permanentHome: path.join(dataDir, ".codex"),
       diagnosticOutput: new PassThrough(),
@@ -2231,6 +2234,8 @@ describe("AppServerHost restart task continuity", () => {
         return {
           closed: closed.promise,
           start: async () => {
+            startEntered.resolve();
+            await allowStartFail.promise;
             closed.resolve({ code: 1, signal: null });
             throw new Error("codex binary unavailable");
           },
@@ -2266,6 +2271,9 @@ describe("AppServerHost restart task continuity", () => {
       await scope.close();
     });
 
+    await startEntered.promise;
+    await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === true);
+    allowStartFail.resolve();
     await waitUntil(() => delegationApi?.isRestartResuming?.(officialThreadId) === false);
     expect(existsSync(path.join(journalDir, `${sfId}.json`))).toBe(true);
   });
@@ -2363,6 +2371,12 @@ describe("AppServerHost restart task continuity", () => {
       readFileSync(path.join(journalDir, `${officialSfId}.json`), "utf8"),
     );
     expect(persistedOfficial.owner.pid).toBe(999_999_993);
+    expect(persistedOfficial.record.threadId).toBe("proxy-official-1");
+    const persistedExternal = JSON.parse(
+      readFileSync(path.join(journalDir, `${externalSfId}.json`), "utf8"),
+    );
+    expect(persistedExternal.owner.pid).toBe(999_999_993);
+    expect(persistedExternal.record.threadId).toBe("proxy-external-1");
   });
 
   it("persists standalone-flight immediately on client-channel official turn/start and resumes on restart", async () => {
@@ -2520,7 +2534,7 @@ describe("AppServerHost restart task continuity", () => {
       }),
     });
     cleanups.push(async () => {
-      await stopFixture(second);
+      await closeFixture(second);
       await secondScope.scope.close();
     });
 
@@ -2911,6 +2925,8 @@ describe("DelegationWatchService integration with RestartTaskJournal", () => {
     );
     await beforeWatch.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
     beforeWatch.close();
+    read.mockClear();
+    send.mockClear();
 
     // After restart: child initially reads as interrupted before recovery starts the new Turn.
     threads.child = { status: "interrupted", turnId: "turn-1" };
@@ -2965,5 +2981,711 @@ describe("DelegationWatchService integration with RestartTaskJournal", () => {
     expect(parseThreadWatchNotice(sent[0]!.message)).toEqual([
       { threadId: "child", label: "child", outcome: "completed" },
     ]);
+  });
+
+  it("waits for whenRestartAdoptionSettled before observing local watches", async () => {
+    vi.useFakeTimers();
+    const watchStore = memoryWatchStore();
+    const read = vi.fn(async () => ({
+      threadId: "child",
+      harnessId: "pi" as const,
+      status: "completed" as const,
+      turn: { turnId: "turn-1", status: "completed" as const },
+      progress: [],
+      result: { availability: "available" as const },
+    }));
+    const send = vi.fn(async (input: ThreadSendInput) => ({
+      threadId: input.threadId,
+      turnId: "notify-1",
+      harnessId: "codex" as const,
+      status: "running" as const,
+      next: { read: "read", wait: "wait" },
+    }));
+
+    const beforeWatch = new DelegationWatchService(
+      { read, send },
+      { store: watchStore, pollIntervalMs: 500, restoreGraceMs: 60_000 },
+    );
+    await beforeWatch.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    beforeWatch.close();
+    read.mockClear();
+    send.mockClear();
+
+    const adoptionSettled = Promise.withResolvers<void>();
+    let resuming = false;
+    const registry = new DelegationControlRegistry({
+      watchStore,
+      watchOptions: { pollIntervalMs: 500 },
+    });
+    cleanups.push(() => registry.close());
+    registry.register({
+      listHarnesses: async () => ({ harnesses: ["pi"] }),
+      inspect: async () => {
+        throw new Error("unused");
+      },
+      start: async () => {
+        throw new Error("unused");
+      },
+      send,
+      cancel: async () => {
+        throw new Error("unused");
+      },
+      read,
+      wait: async () => {
+        throw new Error("unused");
+      },
+      answer: async () => {
+        throw new Error("unused");
+      },
+      list: async () => ({ threads: [], nextCursor: null }),
+      canHandleStart: () => false,
+      ownsThread: (id) => id === "child" || id === "parent",
+      isRestartResuming: (id) => id === "child" && resuming,
+      whenRestartAdoptionSettled: () => adoptionSettled.promise,
+    });
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(read).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+
+    resuming = true;
+    adoptionSettled.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("CodeRabbit PR #1840 regression coverage", () => {
+  it("keeps live owner records across wall-clock shifts, deduplicates formal+claim, and restores claims on save failure", async () => {
+    const dataDir = tempDirectory();
+    const dir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const store = new FileRestartTaskJournalStore(dir);
+
+    // 1. Live owner with a skewed wall-clock `boot` value (>5s difference) must NOT be adopted.
+    const skewedId = standaloneFlightRecordId("skewed-live");
+    await store.save({
+      id: skewedId,
+      kind: "standalone-flight",
+      threadId: "skewed-live",
+      harnessId: "pi",
+      isOfficial: false,
+      cwd: "/work",
+      turnId: "turn-live",
+      startedAtMs: 1_000,
+      resumeAttemptCount: 0,
+    });
+    const skewedRaw = JSON.parse(readFileSync(path.join(dir, `${skewedId}.json`), "utf8"));
+    skewedRaw.owner.boot = skewedRaw.owner.boot - 3_600;
+    writeFileSync(path.join(dir, `${skewedId}.json`), JSON.stringify(skewedRaw));
+    expect(await store.adopt()).toEqual([]);
+
+    // 2. Formal file + dead leftover claim for the same task ID: adopt once and keep newer formal state.
+    const dupId = standaloneFlightRecordId("dup-task");
+    writeFileSync(
+      path.join(dir, `${dupId}.json`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_999_999, boot: 1 },
+        record: {
+          id: dupId,
+          kind: "standalone-flight",
+          threadId: "dup-task",
+          harnessId: "pi",
+          isOfficial: false,
+          cwd: "/work",
+          turnId: "turn-newer",
+          startedAtMs: 5_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+    writeFileSync(
+      path.join(dir, `${dupId}.json.claim-999999998.abcd`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_999_998, boot: 1 },
+        record: {
+          id: dupId,
+          kind: "standalone-flight",
+          threadId: "dup-task",
+          harnessId: "pi",
+          isOfficial: false,
+          cwd: "/work",
+          turnId: "turn-stale",
+          startedAtMs: 1_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+    const adoptedDup = await store.adopt();
+    expect(adoptedDup).toHaveLength(1);
+    expect((adoptedDup[0] as StandaloneFlightRecord).turnId).toBe("turn-newer");
+    expect(readdirSync(dir).some((name) => name.startsWith(`${dupId}.json.claim-`))).toBe(false);
+
+    // 3. save() failure during adopt() restores the original file so the same store can retry later.
+    const retryId = standaloneFlightRecordId("retry-save");
+    writeFileSync(
+      path.join(dir, `${retryId}.json`),
+      JSON.stringify({
+        formatVersion: 1,
+        owner: { pid: 999_999_997, boot: 1 },
+        record: {
+          id: retryId,
+          kind: "standalone-flight",
+          threadId: "retry-save",
+          harnessId: "pi",
+          isOfficial: false,
+          cwd: "/work",
+          turnId: "turn-retry",
+          startedAtMs: 6_000,
+          resumeAttemptCount: 0,
+        },
+      }),
+    );
+    const flakyStore = new FileRestartTaskJournalStore(dir);
+    let failNextSave = true;
+    const origSave = flakyStore.save.bind(flakyStore);
+    flakyStore.save = async (record) => {
+      if (failNextSave) {
+        failNextSave = false;
+        throw new Error("ENOSPC");
+      }
+      return origSave(record);
+    };
+    const firstTry = await flakyStore.adopt();
+    expect(firstTry).toEqual([]);
+    expect(existsSync(path.join(dir, `${retryId}.json`))).toBe(true);
+    const secondTry = await flakyStore.adopt();
+    expect(secondTry.map((r) => r.id)).toEqual([retryId]);
+  });
+
+  it("handles group stop mid-inspection, commentaryFallback recovery, missing triggerSeq, coalesced resume flags, and failed #complete", async () => {
+    const nowIso = new Date().toISOString();
+    const mkRoom = (roomId: string, lastSeq = 0): GroupRoom => ({
+      roomId,
+      title: roomId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastSeq,
+      humanEpoch: 1,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      allowAgentMentions: true,
+      relayPaused: false,
+      members: [
+        {
+          memberId: "m1",
+          handle: "alice",
+          displayName: "Alice",
+          threadId: "t-alice",
+          harnessId: "codex",
+          status: "active",
+          joinedAt: nowIso,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m2",
+          handle: "bob",
+          displayName: "Bob",
+          threadId: "t-bob",
+          harnessId: "codex",
+          status: "active",
+          joinedAt: nowIso,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+        {
+          memberId: "m3",
+          handle: "carol",
+          displayName: "Carol",
+          threadId: "t-carol",
+          harnessId: "codex",
+          status: "active",
+          joinedAt: nowIso,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+        },
+      ],
+    });
+
+    const rooms = new Map<string, GroupRoom>([
+      ["room-stop", mkRoom("room-stop", 1)],
+      ["room-commentary", mkRoom("room-commentary", 1)],
+      ["room-relay", mkRoom("room-relay", 1)],
+      ["room-rebind", mkRoom("room-rebind", 2)],
+    ]);
+    const messagesByRoom = new Map<string, GroupMessage[]>([
+      [
+        "room-rebind",
+        [
+          {
+            roomId: "room-rebind",
+            seq: 1,
+            messageId: "m-1",
+            senderType: "user",
+            content: "msg 1",
+            mentionedMemberIds: ["m1"],
+            hopCount: 0,
+            createdAt: nowIso,
+          },
+          {
+            roomId: "room-rebind",
+            seq: 2,
+            messageId: "m-2",
+            senderType: "user",
+            content: "msg 2",
+            mentionedMemberIds: ["m1"],
+            hopCount: 0,
+            createdAt: nowIso,
+          },
+        ],
+      ],
+    ]);
+    let failNextAppend = false;
+    const store: GroupRoomStore = {
+      listGroupRooms: async () => [...rooms.values()].map((r) => structuredClone(r)),
+      getGroupRoom: async (roomId) => {
+        const room = rooms.get(roomId);
+        return room ? structuredClone(room) : null;
+      },
+      saveGroupRoom: async (room) => {
+        const clone = structuredClone(room);
+        rooms.set(room.roomId, clone);
+        return structuredClone(clone);
+      },
+      deleteGroupRoom: async (roomId) => {
+        rooms.delete(roomId);
+      },
+      appendGroupMessage: async (msg) => {
+        if (failNextAppend) {
+          failNextAppend = false;
+          throw new Error("disk error on append");
+        }
+        const list = messagesByRoom.get(msg.roomId) ?? [];
+        list.push(structuredClone(msg));
+        messagesByRoom.set(msg.roomId, list);
+        return structuredClone(msg);
+      },
+      readGroupMessages: async (roomId, options) => {
+        const list = messagesByRoom.get(roomId) ?? [];
+        const fromSeq = options?.fromSeq ?? 1;
+        const toSeq = options?.toSeq;
+        return {
+          messages: list
+            .filter((m) => m.seq >= fromSeq && (toSeq === undefined || m.seq <= toSeq))
+            .map((m) => structuredClone(m)),
+          hasMore: false,
+        };
+      },
+      readGroupMemory: async () => "",
+      writeGroupMemory: async () => undefined,
+    };
+
+    const memStore = memoryJournalStore();
+    const journal = new RestartTaskJournal({ store: memStore });
+    const inspectGate = Promise.withResolvers<void>();
+    const inspectStarted = Promise.withResolvers<void>();
+    const startGate = Promise.withResolvers<void>();
+    const startEntered = Promise.withResolvers<void>();
+    let turnCounter = 0;
+
+    const host = new GroupRoomHost({
+      store,
+      restartJournal: journal,
+      getThread: async (threadId) => ({ threadId, harnessId: "codex", cwd: "/synthetic" }),
+      createThread: async () => ({ threadId: "t-rebind-1", harnessId: "codex", cwd: "/synthetic" }),
+      activeTurn: () => null,
+      changed: () => undefined,
+      diagnose: () => undefined,
+      inspectTurnOutcome: async (_threadId, _harnessId, turnId) => {
+        if (turnId === "turn-stop") {
+          inspectStarted.resolve();
+          await inspectGate.promise;
+          return { status: "interrupted" };
+        }
+        if (turnId === "turn-commentary") {
+          return { status: "completed", commentaryFallback: "Handing off to @bob" };
+        }
+        return { status: "interrupted" };
+      },
+      startTurn: async (threadId, _context, claimWake) => {
+        if (threadId === "t-carol") {
+          startEntered.resolve();
+          await startGate.promise;
+        }
+        if (!claimWake()) return null;
+        return `new-turn-${++turnCounter}`;
+      },
+    });
+    cleanups.push(() => host.close());
+
+    memStore.records.set(groupFlightRecordId("room-stop", "m1"), {
+      id: groupFlightRecordId("room-stop", "m1"),
+      kind: "group-flight",
+      roomId: "room-stop",
+      memberId: "m1",
+      threadId: "t-alice",
+      harnessId: "codex",
+      turnId: "turn-stop",
+      previousDeliveredSeq: 0,
+      wake: { roomId: "room-stop", memberId: "m1", epoch: 1, hop: 0, relayGeneration: 0 },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+    });
+    memStore.records.set(groupFlightRecordId("room-commentary", "m1"), {
+      id: groupFlightRecordId("room-commentary", "m1"),
+      kind: "group-flight",
+      roomId: "room-commentary",
+      memberId: "m1",
+      threadId: "t-alice",
+      harnessId: "codex",
+      turnId: "turn-commentary",
+      previousDeliveredSeq: 0,
+      wake: { roomId: "room-commentary", memberId: "m1", epoch: 1, hop: 0, relayGeneration: 0 },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+    });
+    memStore.records.set(groupFlightRecordId("room-relay", "m3"), {
+      id: groupFlightRecordId("room-relay", "m3"),
+      kind: "group-flight",
+      roomId: "room-relay",
+      memberId: "m3",
+      threadId: "t-carol",
+      harnessId: "codex",
+      turnId: "turn-relay",
+      previousDeliveredSeq: 0,
+      wake: { roomId: "room-relay", memberId: "m3", epoch: 1, hop: 1, relayGeneration: 0 },
+      startedAtMs: Date.now() - 1_000,
+      resumeAttemptCount: 0,
+    });
+
+    const adopted = await journal.adopt();
+    const recovering = host.recoverRestartedTasks({
+      groupFlights: adopted.groupFlights,
+      groupPending: adopted.groupPending,
+    });
+
+    await inspectStarted.promise;
+    await host.stop({ roomId: "room-stop" });
+    inspectGate.resolve();
+
+    // Coalesce a new wake on t-carol while startTurn is waiting to claim; resuming flag stays true until replacement finishes.
+    await startEntered.promise;
+    await host.post({ roomId: "room-relay", content: "@carol extra follow-up" });
+    expect(journal.isResuming("t-carol")).toBe(true);
+    startGate.resolve();
+    await recovering;
+    await journal.flush();
+
+    expect(memStore.records.has(groupFlightRecordId("room-stop", "m1"))).toBe(false);
+    expect(
+      messagesByRoom
+        .get("room-commentary")
+        ?.some((m) => m.content.includes("Handing off to") && m.mentionedMemberIds.includes("m2")),
+    ).toBe(true);
+    await waitUntil(() => !journal.isResuming("t-carol"));
+
+    // Rebind without triggerSeq saves deliveredSeq as triggerSeq on group-flight,
+    // and failed #complete retains group-flight in journal.
+    const createdRebind = await host.create({
+      title: "rebind",
+      members: [
+        {
+          handle: "alice",
+          displayName: "Alice",
+          harnessId: "codex",
+          cwd: "/synthetic",
+        },
+      ],
+    });
+    const rebindRoomId = createdRebind.room.roomId;
+    const rebindMemberId = createdRebind.room.members[0]!.memberId;
+    await host.post({ roomId: rebindRoomId, content: "msg 1" });
+    await host.post({ roomId: rebindRoomId, content: "msg 2" });
+    await host.rebindMember({
+      roomId: rebindRoomId,
+      memberId: rebindMemberId,
+      threadId: "t-rebind-2",
+      redeliverFrom: 1,
+    });
+    await waitUntil(() => {
+      const rec = memStore.records.get(groupFlightRecordId(rebindRoomId, rebindMemberId)) as
+        GroupFlightRecord | undefined;
+      return Boolean(rec?.turnId);
+    });
+    const rebindFlight = memStore.records.get(
+      groupFlightRecordId(rebindRoomId, rebindMemberId),
+    ) as GroupFlightRecord;
+    expect(rebindFlight.wake.triggerSeq).toBe(2);
+
+    failNextAppend = true;
+    host.turnCompleted("t-rebind-2", rebindFlight.turnId!, () => "reply that failed to persist");
+    await new Promise((r) => setTimeout(r, 30));
+    await journal.flush();
+    expect(memStore.records.has(groupFlightRecordId(rebindRoomId, rebindMemberId))).toBe(true);
+  });
+
+  it("does not block Host startup when inflight-tasks is a regular file (ENOTDIR)", async () => {
+    const dataDir = tempDirectory();
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(path.join(dataDir, "inflight-tasks"), "not a directory");
+    const fixture = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", createRestartablePiAdapter().adapter]]),
+    });
+    cleanups.push(() => stopFixture(fixture));
+    const threadId = await startPiThread(fixture);
+    expect(typeof threadId).toBe("string");
+  });
+
+  it("keeps active official standalone-flight when turn/interrupt targets a stale turnId or is rejected", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const officialThreadId = "official-interrupt-guard";
+    const sfId = standaloneFlightRecordId(officialThreadId);
+    const fixture = createFixture({
+      mappingStoreDirectory: dataDir,
+      createOfficialConnection: () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const closed = Promise.withResolvers<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>();
+        let buf = "";
+        stdin.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          let nl: number;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const msg = JSON.parse(buf.slice(0, nl)) as JsonObject;
+            buf = buf.slice(nl + 1);
+            if (msg.method === "initialize") {
+              stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+            } else if (msg.method === "turn/start") {
+              stdout.write(
+                `${JSON.stringify({ id: msg.id, result: { turn: { id: "turn-B", status: "inProgress" } } })}\n`,
+              );
+            } else if (msg.method === "turn/interrupt") {
+              stdout.write(
+                `${JSON.stringify({ id: msg.id, error: { code: -32000, message: "already finished" } })}\n`,
+              );
+            }
+          }
+        });
+        const finish = () => {
+          stdin.end();
+          stdout.end();
+          closed.resolve({ code: 0, signal: null });
+        };
+        return {
+          stdin,
+          stdout,
+          stderr,
+          closed: closed.promise,
+          close: finish,
+          stopProcess: async () => finish(),
+        };
+      },
+    });
+    cleanups.push(() => stopFixture(fixture));
+    await fixture.ready;
+
+    writeRequest(fixture.desktopInput, {
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "test", version: "1.0" }, capabilities: {} },
+    });
+    await fixture.collector.waitFor((m) => m.id === 1);
+
+    writeRequest(fixture.desktopInput, {
+      id: 2,
+      method: "turn/start",
+      params: { threadId: officialThreadId, cwd: "/work", input: [{ type: "text", text: "go" }] },
+    });
+    await fixture.collector.waitFor((m) => m.id === 2);
+    await waitUntil(() => {
+      try {
+        const parsed = JSON.parse(readFileSync(path.join(journalDir, `${sfId}.json`), "utf8"));
+        return parsed.record.turnId === "turn-B";
+      } catch {
+        return false;
+      }
+    });
+
+    writeRequest(fixture.desktopInput, {
+      id: 3,
+      method: "turn/interrupt",
+      params: { threadId: officialThreadId, turnId: "turn-A" },
+    });
+    const interruptReply = await fixture.collector.waitFor((m) => m.id === 3);
+    expect(interruptReply.id).toBe(3);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(existsSync(path.join(journalDir, `${sfId}.json`))).toBe(true);
+  });
+
+  it("reconciles submitted external queue items on restart and pauses outcome-unknown entries without resending", async () => {
+    const dataDir = tempDirectory();
+    const journalDir = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir });
+    const boot = Math.round(Date.now() / 1_000 - process.uptime());
+    const pi = createRestartablePiAdapter();
+    const first = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", pi.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_201,
+        boot,
+      }),
+    });
+    cleanups.push(() => stopFixture(first));
+
+    const threadId = await startPiThread(first);
+    const session1 = pi.adapter.sessions[0]!;
+    await startPiTurn(first, threadId);
+
+    writeRequest(first.desktopInput, {
+      id: 50,
+      method: "thread/queue/add",
+      params: {
+        threadId,
+        clientUserMessageId: "c-q1",
+        input: [{ type: "text", text: "Q1 already sent" }],
+      },
+    });
+    const q1Reply = await first.collector.waitFor((m) => m.id === 50);
+    const q1Id = ((q1Reply.result as JsonObject).queuedSubmission as JsonObject).id as string;
+    writeRequest(first.desktopInput, {
+      id: 51,
+      method: "thread/queue/add",
+      params: {
+        threadId,
+        clientUserMessageId: "c-q2",
+        input: [{ type: "text", text: "Q2 still waiting" }],
+      },
+    });
+    await first.collector.waitFor((m) => m.id === 51);
+
+    first.host.close();
+    await first.running;
+
+    // Simulate Host crashed right after Q1 was submitted as turn-q1 and accepted by Harness,
+    // before Q1 was deleted from standalone-queued.
+    const q1File = path.join(journalDir, `${standaloneQueuedRecordId(threadId, q1Id)}.json`);
+    const q1Json = JSON.parse(readFileSync(q1File, "utf8"));
+    const acceptedQ1TurnId = hostTurnIdSchema.parse("turn-q1-accepted");
+    q1Json.record.submittedTurnId = acceptedQ1TurnId;
+    writeFileSync(q1File, JSON.stringify(q1Json));
+    rmSync(path.join(journalDir, `${standaloneFlightRecordId(threadId)}.json`), { force: true });
+
+    const mappingStore = new MappingStore({ directory: dataDir });
+    await mappingStore.initialize();
+    await mappingStore.upsertTurnMappings(hostThreadIdSchema.parse(threadId), [
+      {
+        hostTurnId: acceptedQ1TurnId,
+        nativeTurnRef: {
+          harnessId: harnessIdSchema.parse("pi"),
+          nativeSessionId: session1.initialState.nativeRef.nativeSessionId,
+          nativeTurnKey: "native-q1",
+          formatVersion: 1,
+        },
+      },
+    ]);
+    await mappingStore.close();
+
+    const pi2 = createRestartablePiAdapter();
+    pi2.setSnapshot(session1.initialState.nativeRef.nativeSessionId, {
+      turns: [
+        {
+          nativeTurnRef: {
+            harnessId: "pi",
+            nativeSessionId: session1.initialState.nativeRef.nativeSessionId,
+            nativeTurnKey: "native-q1",
+            formatVersion: 1,
+          },
+          input: [{ type: "text", text: "Q1 already sent" }],
+          items: [],
+          outcome: { status: "succeeded" },
+        },
+      ],
+    });
+    const second = createFixture({
+      mappingStoreDirectory: dataDir,
+      externalAdapters: new Map([["pi", pi2.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir, undefined, {
+        pid: 999_202,
+        boot,
+      }),
+    });
+    cleanups.push(() => stopFixture(second));
+
+    await waitUntil(() => pi2.reopenedSessions.length >= 1);
+    const reopened = pi2.reopenedSessions.at(-1)!;
+    await waitUntil(() => reopened.startedTurns.length >= 1);
+    expect(reopened.startedTurns).toHaveLength(1);
+    expect(reopened.startedTurns[0]?.input).toEqual([{ type: "text", text: "Q2 still waiting" }]);
+
+    // Also verify outcome-unknown submitted item pauses queue without auto-sending.
+    const dataDir2 = tempDirectory();
+    const journalDir2 = defaultRestartTaskJournalDirectory({ CODEXHOST_DATA_DIR: dataDir2 });
+    const piUnknown1 = createRestartablePiAdapter();
+    const unknownFirst = createFixture({
+      mappingStoreDirectory: dataDir2,
+      externalAdapters: new Map([["pi", piUnknown1.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir2, undefined, {
+        pid: 999_203,
+        boot,
+      }),
+    });
+    cleanups.push(() => stopFixture(unknownFirst));
+    const unknownThreadId = await startPiThread(unknownFirst);
+    const unknownSession = piUnknown1.adapter.sessions[0]!;
+    await startPiTurn(unknownFirst, unknownThreadId);
+    writeRequest(unknownFirst.desktopInput, {
+      id: 60,
+      method: "thread/queue/add",
+      params: { threadId: unknownThreadId, input: [{ type: "text", text: "Q-unknown" }] },
+    });
+    const quReply = await unknownFirst.collector.waitFor((m) => m.id === 60);
+    const quId = ((quReply.result as JsonObject).queuedSubmission as JsonObject).id as string;
+    await closeFixture(unknownFirst);
+
+    const quFile = path.join(
+      journalDir2,
+      `${standaloneQueuedRecordId(unknownThreadId, quId)}.json`,
+    );
+    const quJson = JSON.parse(readFileSync(quFile, "utf8"));
+    quJson.record.submittedTurnId = "turn-never-confirmed";
+    writeFileSync(quFile, JSON.stringify(quJson));
+    rmSync(path.join(journalDir2, `${standaloneFlightRecordId(unknownThreadId)}.json`), {
+      force: true,
+    });
+
+    const pi3 = createRestartablePiAdapter();
+    pi3.setSnapshot(unknownSession.initialState.nativeRef.nativeSessionId, { turns: [] });
+    const third = createFixture({
+      mappingStoreDirectory: dataDir2,
+      externalAdapters: new Map([["pi", pi3.adapter]]),
+      restartTaskStore: new FileRestartTaskJournalStore(journalDir2, undefined, {
+        pid: 999_204,
+        boot,
+      }),
+    });
+    cleanups.push(() => stopFixture(third));
+
+    await waitUntil(() => pi3.reopenedSessions.length >= 1);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(pi3.reopenedSessions.at(-1)!.startedTurns).toHaveLength(0);
+    writeRequest(third.desktopInput, {
+      id: 61,
+      method: "thread/queue/list",
+      params: { threadId: unknownThreadId },
+    });
+    const listReply = await third.collector.waitFor((m) => m.id === 61);
+    expect(((listReply.result as JsonObject).data as JsonObject[]).length).toBe(1);
   });
 });

@@ -514,6 +514,7 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   findDelegationByRequest?(requestId: string): Promise<PersistedDelegationLookup | null>;
   onThreadIdle?(listener: (threadId: string) => void): () => void;
   isRestartResuming?(threadId: string): boolean;
+  whenRestartAdoptionSettled?(): Promise<void>;
   onRestartResumed?(listener: (threadId: string) => void): () => void;
   canHandleStart(input: DelegationStartInput): boolean | Promise<boolean>;
   ownsThread(threadId: string): boolean | Promise<boolean>;

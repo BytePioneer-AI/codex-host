@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readFileSync, readlinkSync } from "node:fs";
+import { link, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -29,6 +31,8 @@ export interface StandaloneFlightRecord {
   waitingForInteraction?: boolean;
 }
 
+export type PersistedExternalQueuePausedReason = "interrupted" | "outcome-unknown" | "failed";
+
 export interface StandaloneQueuedRecord {
   id: string;
   kind: "standalone-queued";
@@ -42,6 +46,9 @@ export interface StandaloneQueuedRecord {
   presentationInput?: JsonObject[] | null;
   sourceHostId?: string | null;
   queueIndex?: number;
+  submittedTurnId?: string;
+  pausedReason?: PersistedExternalQueuePausedReason;
+  automaticStartBlocked?: boolean;
   enqueuedAtMs: number;
 }
 
@@ -101,6 +108,9 @@ export interface RestartTaskJournalStore {
 interface Owner {
   pid: number;
   boot: number;
+  host?: string;
+  bootId?: string;
+  pidNs?: string;
 }
 
 interface JournalFile {
@@ -111,11 +121,54 @@ interface JournalFile {
 
 const RECORD_SUFFIX = ".json";
 const CLAIM_MARKER = ".claim-";
-const BOOT_TOLERANCE_SECONDS = 5;
 const RECORD_ID = /^[A-Za-z0-9_-]{1,128}$/u;
+const PAUSED_REASONS = new Set<string>(["interrupted", "outcome-unknown", "failed"]);
 
 const sha256Prefix = (value: string) =>
   createHash("sha256").update(value, "utf8").digest("hex").slice(0, 32);
+
+function readProcessHostIdentity(): {
+  host: string;
+  bootId: string | undefined;
+  pidNs: string | undefined;
+} {
+  const host = os.hostname();
+  let bootId: string | undefined;
+  let pidNs: string | undefined;
+  if (process.platform === "linux") {
+    try {
+      bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || undefined;
+    } catch {
+      bootId = undefined;
+    }
+    try {
+      pidNs = readlinkSync("/proc/self/ns/pid") || undefined;
+    } catch {
+      pidNs = undefined;
+    }
+  } else if (process.platform === "darwin") {
+    try {
+      bootId =
+        execFileSync("sysctl", ["-n", "kern.bootsessionuuid"], {
+          encoding: "utf8",
+          timeout: 1_000,
+        }).trim() || undefined;
+    } catch {
+      bootId = undefined;
+    }
+  }
+  return { host, bootId, pidNs };
+}
+
+const PROCESS_HOST_IDENTITY = readProcessHostIdentity();
+
+function ownerNamespaceTag(owner: Owner): string {
+  return sha256Prefix(`${owner.host ?? ""}\0${owner.pidNs ?? ""}`).slice(0, 10);
+}
+
+function ownerBootTag(owner: Owner): string {
+  return owner.bootId ? sha256Prefix(owner.bootId).slice(0, 10) : "noboot";
+}
 
 export function standaloneFlightRecordId(threadId: string): string {
   return `sf-${sha256Prefix(threadId)}`;
@@ -138,20 +191,45 @@ export function defaultRestartTaskJournalDirectory(environment: NodeJS.ProcessEn
 }
 
 function currentOwner(): Owner {
-  return { pid: process.pid, boot: Math.round(Date.now() / 1_000 - os.uptime()) };
+  return {
+    pid: process.pid,
+    boot: Math.round(Date.now() / 1_000 - os.uptime()),
+    host: PROCESS_HOST_IDENTITY.host,
+    ...(PROCESS_HOST_IDENTITY.bootId !== undefined ? { bootId: PROCESS_HOST_IDENTITY.bootId } : {}),
+    ...(PROCESS_HOST_IDENTITY.pidNs !== undefined ? { pidNs: PROCESS_HOST_IDENTITY.pidNs } : {}),
+  };
 }
 
 function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
+function sameHostAndPidNamespace(owner: Owner, self: Owner): boolean {
+  if (owner.host !== undefined && self.host !== undefined && owner.host !== self.host) {
+    return false;
+  }
+  if (owner.pidNs !== undefined && self.pidNs !== undefined && owner.pidNs !== self.pidNs) {
+    return false;
+  }
+  if (owner.host !== undefined && owner.pidNs !== self.pidNs) {
+    return false;
+  }
+  return true;
+}
+
 function ownerAlive(owner: Owner, self: Owner): boolean {
-  if (Math.abs(owner.boot - self.boot) > BOOT_TOLERANCE_SECONDS) return false;
+  if (!sameHostAndPidNamespace(owner, self)) {
+    return true;
+  }
+  if (owner.bootId !== undefined && self.bootId !== undefined && owner.bootId !== self.bootId) {
+    return false;
+  }
   return owner.pid === self.pid || processAlive(owner.pid);
 }
 
@@ -225,6 +303,10 @@ function isValidRecord(value: unknown): value is RestartTaskRecord {
           value.sourceHostId === null ||
           typeof value.sourceHostId === "string") &&
         optionalNonNegativeInt(value.queueIndex) &&
+        optionalString(value.submittedTurnId) &&
+        (value.pausedReason === undefined ||
+          (typeof value.pausedReason === "string" && PAUSED_REASONS.has(value.pausedReason))) &&
+        optionalBoolean(value.automaticStartBlocked) &&
         Number.isFinite(value.enqueuedAtMs)
       );
     case "group-flight":
@@ -261,7 +343,11 @@ function parseJournalFile(text: string): JournalFile {
     value?.formatVersion !== 1 ||
     !owner ||
     !Number.isSafeInteger(owner.pid) ||
+    owner.pid <= 0 ||
     !Number.isFinite(owner.boot) ||
+    !optionalString(owner.host) ||
+    !optionalString(owner.bootId) ||
+    !optionalString(owner.pidNs) ||
     !isValidRecord(value.record)
   ) {
     throw new Error("unrecognized inflight task record");
@@ -297,18 +383,77 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
-    const adopted: RestartTaskRecord[] = [];
+    const groups = new Map<string, { formal?: string; claims: string[] }>();
+    const ensureGroup = (id: string) => {
+      let group = groups.get(id);
+      if (!group) {
+        group = { claims: [] };
+        groups.set(id, group);
+      }
+      return group;
+    };
     for (const name of names) {
       const claimAt = name.indexOf(CLAIM_MARKER);
-      const isRecord = claimAt < 0 && name.endsWith(RECORD_SUFFIX);
-      const claimer =
-        claimAt >= 0 ? Number(name.slice(claimAt + CLAIM_MARKER.length).split(".")[0]) : NaN;
-      if (!isRecord && !(Number.isSafeInteger(claimer) && !processAlive(claimer))) continue;
-      const record = await this.#adoptFile(name, filter).catch((error: unknown) => {
-        this.#diagnose(error);
-        return undefined;
-      });
-      if (record) adopted.push(record);
+      if (claimAt < 0) {
+        if (!name.endsWith(RECORD_SUFFIX)) continue;
+        const id = name.slice(0, -RECORD_SUFFIX.length);
+        if (RECORD_ID.test(id)) ensureGroup(id).formal = name;
+        continue;
+      }
+      if (name.endsWith(".invalid")) continue;
+      const prefix = name.slice(0, claimAt);
+      if (!prefix.endsWith(RECORD_SUFFIX)) continue;
+      const id = prefix.slice(0, -RECORD_SUFFIX.length);
+      if (RECORD_ID.test(id)) ensureGroup(id).claims.push(name);
+    }
+
+    const adopted: RestartTaskRecord[] = [];
+    for (const [id, group] of groups) {
+      const deadClaims = group.claims.filter((claimName) => this.#isClaimerDead(claimName));
+      if (group.formal !== undefined) {
+        const result = await this.#adoptFile(group.formal, true, filter).catch((error: unknown) => {
+          this.#diagnose(error);
+          return { outcome: "errored" as const };
+        });
+        if (result.outcome === "adopted") {
+          adopted.push(result.record);
+        }
+        // Only remove leftover dead claims when the formal file was confirmed valid
+        // (live, filtered, or newly adopted), never if the formal file was corrupt.
+        if (result.outcome !== "errored") {
+          await Promise.all(
+            deadClaims.map((claimName) =>
+              rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined),
+            ),
+          );
+        }
+        continue;
+      }
+
+      if (deadClaims.length === 0) continue;
+      let adoptedId = false;
+      for (const claimName of deadClaims) {
+        if (adoptedId) {
+          await rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined);
+          continue;
+        }
+        const formalExists = await stat(this.#recordPath(id))
+          .then(() => true)
+          .catch(() => false);
+        if (formalExists) {
+          // A formal record appeared concurrently; treat this dead claim as a post-save leftover.
+          await rm(path.join(this.#directory, claimName), { force: true }).catch(() => undefined);
+          continue;
+        }
+        const result = await this.#adoptFile(claimName, false, filter).catch((error: unknown) => {
+          this.#diagnose(error);
+          return { outcome: "errored" as const };
+        });
+        if (result.outcome === "adopted") {
+          adopted.push(result.record);
+          adoptedId = true;
+        }
+      }
     }
     return adopted;
   }
@@ -360,10 +505,31 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
     return false;
   }
 
+  #isClaimerDead(claimName: string): boolean {
+    const claimAt = claimName.indexOf(CLAIM_MARKER);
+    if (claimAt < 0) return false;
+    const tag = claimName.slice(claimAt + CLAIM_MARKER.length).split(".")[0] ?? "";
+    const parts = tag.split("-");
+    const claimerPid = Number(parts[0]);
+    if (!Number.isSafeInteger(claimerPid) || claimerPid <= 0) return false;
+    if (parts.length >= 3) {
+      const nsTag = parts[1];
+      const bootTag = parts[2];
+      if (nsTag !== ownerNamespaceTag(this.#owner)) return false;
+      const selfBootTag = ownerBootTag(this.#owner);
+      if (bootTag !== "noboot" && selfBootTag !== "noboot" && bootTag !== selfBootTag) {
+        return true;
+      }
+      return claimerPid !== this.#owner.pid && !processAlive(claimerPid);
+    }
+    return claimerPid !== this.#owner.pid && !processAlive(claimerPid);
+  }
+
   async #adoptFile(
     name: string,
+    isFormal: boolean,
     filter?: (record: RestartTaskRecord) => boolean,
-  ): Promise<RestartTaskRecord | undefined> {
+  ): Promise<{ outcome: "adopted"; record: RestartTaskRecord } | { outcome: "skipped" }> {
     const source = path.join(this.#directory, name);
     let text: string;
     let parsed: JournalFile;
@@ -371,17 +537,17 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
       text = await readFile(source, "utf8");
       parsed = parseJournalFile(text);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { outcome: "skipped" };
       await rename(source, `${source}.${Date.now()}.invalid`).catch(() => undefined);
       throw new Error(`Set aside unreadable inflight task record ${name}: ${String(error)}`);
     }
-    if (name.endsWith(RECORD_SUFFIX) && ownerAlive(parsed.owner, this.#owner)) return undefined;
-    if (filter && !filter(parsed.record)) return undefined;
-    const claim = `${this.#recordPath(parsed.record.id)}${CLAIM_MARKER}${this.#owner.pid}.${randomBytes(4).toString("hex")}`;
+    if (isFormal && ownerAlive(parsed.owner, this.#owner)) return { outcome: "skipped" };
+    if (filter && !filter(parsed.record)) return { outcome: "skipped" };
+    const claim = `${this.#recordPath(parsed.record.id)}${CLAIM_MARKER}${this.#owner.pid}-${ownerNamespaceTag(this.#owner)}-${ownerBootTag(this.#owner)}.${randomBytes(4).toString("hex")}`;
     try {
       await rename(source, claim);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { outcome: "skipped" };
       throw error;
     }
     if ((await readFile(claim, "utf8").catch(() => undefined)) !== text) {
@@ -389,11 +555,33 @@ export class FileRestartTaskJournalStore implements RestartTaskJournalStore {
         if (error.code !== "EEXIST") throw error;
       });
       await rm(claim, { force: true });
-      return undefined;
+      return { outcome: "skipped" };
     }
-    await this.save(parsed.record);
+    if (!isFormal) {
+      const formalAppeared = await stat(this.#recordPath(parsed.record.id))
+        .then(() => true)
+        .catch(() => false);
+      if (formalAppeared) {
+        await rm(claim, { force: true }).catch(() => undefined);
+        return { outcome: "skipped" };
+      }
+    }
+    try {
+      await this.save(parsed.record);
+    } catch (error) {
+      // Restore the original source without clobbering any newer formal record so adoption can retry.
+      await link(claim, source)
+        .then(() => rm(claim, { force: true }))
+        .catch((linkError: NodeJS.ErrnoException) => {
+          if (linkError.code === "EEXIST") {
+            return rm(claim, { force: true }).catch(() => undefined);
+          }
+          return undefined;
+        });
+      throw error;
+    }
     await rm(claim, { force: true });
-    return parsed.record;
+    return { outcome: "adopted", record: parsed.record };
   }
 
   #recordPath(id: string): string {
@@ -418,6 +606,7 @@ export class RestartTaskJournal {
   readonly #groupFlights = new Map<string, GroupFlightRecord>();
   readonly #groupPending = new Map<string, GroupPendingRecord>();
   readonly #queuedIdsByThread = new Map<string, Set<string>>();
+  readonly #queuedRecordsById = new Map<string, StandaloneQueuedRecord>();
   readonly #queuedTimestamps = new Map<string, number>();
   readonly #pendingResumes = new Map<string, number>();
   #closed = false;
@@ -477,6 +666,7 @@ export class RestartTaskJournal {
           this.#queuedIdsByThread.set(record.threadId, ids);
         }
         ids.add(record.id);
+        this.#queuedRecordsById.set(record.id, structuredClone(record));
         this.#queuedTimestamps.set(record.id, record.enqueuedAtMs);
       } else if (record.kind === "group-flight") {
         empty.groupFlights.push(record);
@@ -543,8 +733,12 @@ export class RestartTaskJournal {
     this.#saveToStore(updated);
   }
 
-  removeStandaloneFlight(threadId: string): void {
+  removeStandaloneFlight(threadId: string, expectedTurnId?: string): void {
     if (this.#closed) return;
+    if (expectedTurnId !== undefined) {
+      const existing = this.#standaloneFlights.get(threadId);
+      if (!existing || existing.turnId !== expectedTurnId) return;
+    }
     this.#standaloneFlights.delete(threadId);
     this.#removeFromStore(standaloneFlightRecordId(threadId));
   }
@@ -554,7 +748,9 @@ export class RestartTaskJournal {
     harnessId: string;
     isOfficial: boolean;
     cwd: string;
-    paused: boolean;
+    paused?: boolean;
+    pausedReason?: PersistedExternalQueuePausedReason | null | undefined;
+    automaticStartBlockedIds?: ReadonlySet<string> | undefined;
     items: ReadonlyArray<{
       id: string;
       clientUserMessageId: string;
@@ -565,14 +761,21 @@ export class RestartTaskJournal {
   }): void {
     if (this.#closed) return;
     const previousIds = this.#queuedIdsByThread.get(input.threadId) ?? new Set<string>();
-    if (input.paused || input.items.length === 0) {
+    if (input.items.length === 0) {
       for (const id of previousIds) {
         this.#queuedTimestamps.delete(id);
+        this.#queuedRecordsById.delete(id);
         this.#removeFromStore(id);
       }
       this.#queuedIdsByThread.delete(input.threadId);
       return;
     }
+    const pausedReason =
+      input.pausedReason !== undefined
+        ? input.pausedReason
+        : input.paused
+          ? ("interrupted" as const)
+          : null;
     const nextIds = new Set<string>();
     const now = this.#now();
     input.items.forEach((item, queueIndex) => {
@@ -580,6 +783,8 @@ export class RestartTaskJournal {
       nextIds.add(id);
       const enqueuedAtMs = this.#queuedTimestamps.get(id) ?? now;
       this.#queuedTimestamps.set(id, enqueuedAtMs);
+      const previous = this.#queuedRecordsById.get(id);
+      const automaticStartBlocked = input.automaticStartBlockedIds?.has(item.id) === true;
       const record: StandaloneQueuedRecord = {
         id,
         kind: "standalone-queued",
@@ -594,18 +799,51 @@ export class RestartTaskJournal {
           ? { presentationInput: structuredClone(item.presentationInput) }
           : {}),
         ...(item.sourceHostId !== null ? { sourceHostId: item.sourceHostId } : {}),
+        ...(previous?.submittedTurnId !== undefined
+          ? { submittedTurnId: previous.submittedTurnId }
+          : {}),
+        ...(pausedReason !== null ? { pausedReason } : {}),
+        ...(automaticStartBlocked ? { automaticStartBlocked: true } : {}),
         queueIndex,
         enqueuedAtMs,
       };
+      this.#queuedRecordsById.set(id, record);
       this.#saveToStore(record);
     });
     for (const oldId of previousIds) {
       if (!nextIds.has(oldId)) {
         this.#queuedTimestamps.delete(oldId);
+        this.#queuedRecordsById.delete(oldId);
         this.#removeFromStore(oldId);
       }
     }
     this.#queuedIdsByThread.set(input.threadId, nextIds);
+  }
+
+  async markStandaloneQueuedSubmitted(
+    threadId: string,
+    itemId: string,
+    turnId: string,
+  ): Promise<void> {
+    if (this.#closed) return;
+    const id = standaloneQueuedRecordId(threadId, itemId);
+    const existing = this.#queuedRecordsById.get(id);
+    if (!existing) return;
+    const updated: StandaloneQueuedRecord = { ...existing, submittedTurnId: turnId };
+    this.#queuedRecordsById.set(id, updated);
+    const write = this.#saveToStore(updated);
+    if (write) await write;
+  }
+
+  clearStandaloneQueuedSubmitted(threadId: string, itemId: string, turnId: string): void {
+    if (this.#closed) return;
+    const id = standaloneQueuedRecordId(threadId, itemId);
+    const existing = this.#queuedRecordsById.get(id);
+    if (!existing || existing.submittedTurnId !== turnId) return;
+    const updated: StandaloneQueuedRecord = { ...existing };
+    delete updated.submittedTurnId;
+    this.#queuedRecordsById.set(id, updated);
+    this.#saveToStore(updated);
   }
 
   removeStandaloneQueued(threadId: string): void {
@@ -614,6 +852,7 @@ export class RestartTaskJournal {
     if (!previousIds) return;
     for (const id of previousIds) {
       this.#queuedTimestamps.delete(id);
+      this.#queuedRecordsById.delete(id);
       this.#removeFromStore(id);
     }
     this.#queuedIdsByThread.delete(threadId);
@@ -750,15 +989,27 @@ export class RestartTaskJournal {
     }
   }
 
-  cancelByThread(threadId: string): void {
+  cancelByThread(threadId: string, expectedTurnId?: string): void {
     if (this.#closed) return;
-    this.#pendingResumes.delete(threadId);
-    this.removeStandaloneFlight(threadId);
+    let removedAny = expectedTurnId === undefined;
+    const standalone = this.#standaloneFlights.get(threadId);
+    if (
+      expectedTurnId === undefined ||
+      (standalone !== undefined && standalone.turnId === expectedTurnId)
+    ) {
+      this.#standaloneFlights.delete(threadId);
+      this.#removeFromStore(standaloneFlightRecordId(threadId));
+      removedAny = true;
+    }
     for (const [key, flight] of this.#groupFlights) {
-      if (flight.threadId === threadId) {
-        this.#groupFlights.delete(key);
-        this.#removeFromStore(flight.id);
-      }
+      if (flight.threadId !== threadId) continue;
+      if (expectedTurnId !== undefined && flight.turnId !== expectedTurnId) continue;
+      this.#groupFlights.delete(key);
+      this.#removeFromStore(flight.id);
+      removedAny = true;
+    }
+    if (removedAny) {
+      this.#pendingResumes.delete(threadId);
     }
   }
 
@@ -769,6 +1020,7 @@ export class RestartTaskJournal {
     this.#groupFlights.clear();
     this.#groupPending.clear();
     this.#queuedIdsByThread.clear();
+    this.#queuedRecordsById.clear();
     this.#queuedTimestamps.clear();
     this.#pendingResumes.clear();
   }
@@ -777,10 +1029,10 @@ export class RestartTaskJournal {
     await Promise.allSettled([...this.#writesById.values()]);
   }
 
-  #saveToStore(record: RestartTaskRecord): void {
+  #saveToStore(record: RestartTaskRecord): Promise<void> | undefined {
     const store = this.#store;
-    if (!store) return;
-    this.#enqueueWrite(record.id, () => store.save(structuredClone(record)));
+    if (!store) return undefined;
+    return this.#enqueueWrite(record.id, () => store.save(structuredClone(record)));
   }
 
   #removeFromStore(id: string): void {
@@ -789,7 +1041,7 @@ export class RestartTaskJournal {
     this.#enqueueWrite(id, () => store.remove(id));
   }
 
-  #enqueueWrite(id: string, operation: () => Promise<void>): void {
+  #enqueueWrite(id: string, operation: () => Promise<void>): Promise<void> {
     const previous = this.#writesById.get(id) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
@@ -799,5 +1051,6 @@ export class RestartTaskJournal {
     void next.finally(() => {
       if (this.#writesById.get(id) === next) this.#writesById.delete(id);
     });
+    return next;
   }
 }

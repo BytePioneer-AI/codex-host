@@ -194,6 +194,13 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
         [...this.#registrations].some(
           (registration) => registration.isRestartResuming?.(threadId) === true,
         ),
+      waitForRestartAdoption: async () => {
+        await Promise.all(
+          [...this.#registrations].map((registration) =>
+            registration.whenRestartAdoptionSettled?.().catch(() => undefined),
+          ),
+        );
+      },
     });
   }
 

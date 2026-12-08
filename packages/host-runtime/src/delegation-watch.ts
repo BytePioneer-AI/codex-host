@@ -268,6 +268,7 @@ export class DelegationWatchService {
   readonly #clientEvents: ClientEventSink | undefined;
   readonly #restoreGraceMs: number;
   readonly #isAutoResuming: ((threadId: string) => boolean) | undefined;
+  readonly #waitForRestartAdoption: (() => Promise<void>) | undefined;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
   readonly #resumedAfterRestart = new Set<string>();
@@ -295,6 +296,7 @@ export class DelegationWatchService {
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
       isAutoResuming?: (threadId: string) => boolean;
+      waitForRestartAdoption?: () => Promise<void>;
     } = {},
   ) {
     this.#api = api;
@@ -309,6 +311,7 @@ export class DelegationWatchService {
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
     this.#isAutoResuming = options.isAutoResuming;
+    this.#waitForRestartAdoption = options.waitForRestartAdoption;
     this.#ready = this.#store ? this.#restore(this.#store) : Promise.resolve();
   }
 
@@ -977,6 +980,14 @@ export class DelegationWatchService {
     | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
     | undefined
   > {
+    if (this.#waitForRestartAdoption) {
+      try {
+        await raceWithAbort(this.#waitForRestartAdoption(), this.#closeAbort.signal);
+      } catch {
+        return undefined;
+      }
+      if (this.#closed) return undefined;
+    }
     if (this.#isAutoResuming?.(watch.threadId)) {
       return undefined;
     }

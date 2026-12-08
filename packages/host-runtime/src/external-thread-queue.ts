@@ -191,6 +191,14 @@ export class ExternalThreadQueue {
     return item !== undefined && !this.#automaticStartBlocked.has(item.id);
   }
 
+  blockedItemIds(threadId: string): Set<string> {
+    const blocked = new Set<string>();
+    for (const item of this.#states.get(threadId)?.items ?? []) {
+      if (this.#automaticStartBlocked.has(item.id)) blocked.add(item.id);
+    }
+    return blocked;
+  }
+
   /** Unknown delivery stays visible until the user explicitly sends or removes this entry. */
   preventAutomaticStart(threadId: string, itemId: string): void {
     if (this.#states.get(threadId)?.items.some((item) => item.id === itemId))
@@ -248,14 +256,27 @@ export class ExternalThreadQueue {
     );
   }
 
-  restorePersisted(threadId: string, items: readonly ExternalQueuedSubmission[]): void {
+  restorePersisted(
+    threadId: string,
+    items: readonly ExternalQueuedSubmission[],
+    options?: {
+      pausedReason?: ExternalQueuePausedReason | null;
+      blockedItemIds?: ReadonlySet<string>;
+    },
+  ): void {
     if (items.length === 0) return;
     const state = this.#state(threadId);
+    if (options?.pausedReason !== undefined && options.pausedReason !== null) {
+      state.pausedReason = options.pausedReason;
+    }
     for (const item of items) {
       if (state.items.length >= MAX_QUEUED_SUBMISSIONS) break;
       if (state.items.some((existing) => existing.id === item.id)) continue;
       const clone = structuredClone(item);
       state.items.push(clone);
+      if (options?.blockedItemIds?.has(clone.id)) {
+        this.#automaticStartBlocked.add(clone.id);
+      }
       if (clone.clientUserMessageId) {
         this.#receipts.set(this.#receiptKey(threadId, clone.clientUserMessageId), clone);
         if (this.#receipts.size > 256) {

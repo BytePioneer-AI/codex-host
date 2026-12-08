@@ -268,8 +268,13 @@ export async function updateGroupMemberConfig(
       await access.selectModel(member.threadId, params.model),
     );
   }
+  const modelRejectsThinking =
+    params.model !== undefined &&
+    configuration.availableThinkingOptions !== undefined &&
+    !configuration.availableThinkingOptions.some((option) => option.id === params.thinkingOptionId);
   if (
     params.thinkingOptionId !== undefined &&
+    !modelRejectsThinking &&
     (params.model === undefined ||
       params.thinkingOptionId !== configuration.effectiveThinkingOptionId)
   ) {

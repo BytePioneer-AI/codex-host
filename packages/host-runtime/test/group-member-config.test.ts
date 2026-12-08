@@ -291,6 +291,53 @@ describe("group-member-config", () => {
     expect(idleAccess.selectPermissionMode).toHaveBeenCalledTimes(1);
   });
 
+  it("skips selectThinking when selectModel returns incompatible availableThinkingOptions, while preserving direct thinking-only updates", async () => {
+    const room = makeRoom();
+    const selectThinking = vi.fn(async (_threadId: string, thinkingOptionId: string) => ({
+      effectiveThinkingOptionId: thinkingOptionId as never,
+    }));
+    const access: GroupMemberConfigAccess = {
+      inspectThread: vi.fn(),
+      inspectHarness: vi.fn(),
+      isBusy: () => false,
+      selectModel: vi.fn(async (_threadId, model) => ({
+        effectiveModel: model,
+        availableThinkingOptions: [],
+      })),
+      selectThinking,
+      selectPermissionMode: vi.fn(),
+    };
+
+    const updated = await updateGroupMemberConfig(
+      room,
+      {
+        roomId: ROOM_ID,
+        memberId: MEMBER_CODEX_ID,
+        model: { id: "orchestrator-neon" as never },
+        thinkingOptionId: "high" as never,
+      },
+      access,
+    );
+
+    expect(updated.configuration).toEqual({
+      effectiveModel: { id: "orchestrator-neon" },
+      availableThinkingOptions: [],
+    });
+    expect(selectThinking).not.toHaveBeenCalled();
+
+    // Explicit thinking-only update without model switch still calls selectThinking.
+    await updateGroupMemberConfig(
+      room,
+      {
+        roomId: ROOM_ID,
+        memberId: MEMBER_CODEX_ID,
+        thinkingOptionId: "high" as never,
+      },
+      access,
+    );
+    expect(selectThinking).toHaveBeenCalledTimes(1);
+  });
+
   it("caches ready Harness inspections within TTL, coalesces concurrent calls, skips errors, and invalidates by harness", async () => {
     let clock = 1_000;
     let calls = 0;

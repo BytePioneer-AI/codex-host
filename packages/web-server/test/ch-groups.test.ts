@@ -1743,6 +1743,54 @@ it("forwards remote groups/member/add for new harness, role, and unwrapped exist
   assert.equal(offlineRes.ok, false);
   if (!offlineRes.ok) assert.equal(offlineRes.error.code, "remote/offline");
   assert.equal(forwarded.length, 3);
+  groups.close();
+});
 
+it("legacy groups/member/config/update skips thinking/select when model/select reports incompatible availableThinkingOptions", async () => {
+  const calls: string[] = [];
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+        calls.push(method);
+        if (method === GROUPS_UPDATE_MEMBER_CONFIG_METHOD) {
+          throw Object.assign(new Error("Unknown Group Room method"), { code: -32601 });
+        }
+        if (method === GROUPS_GET_METHOD) {
+          return { room: ROOM, messages: [], hasMore: false } as T;
+        }
+        if (method === "codexhost/thread/model/select") {
+          return {
+            effectiveModel: params.model,
+            availableThinkingOptions: [],
+          } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+    { emit: () => undefined },
+  );
+  groups.register(rpc);
+  const res = await rpc.dispatch(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+    args: {
+      roomId: ROOM_ID,
+      memberId: MEMBER_ID,
+      model: { id: "orchestrator-neon" },
+      thinkingOptionId: "high",
+    },
+  });
+  assert.equal(res.ok, true, res.ok ? undefined : res.error.message);
+  assert.ok(!calls.includes("codexhost/thread/thinking/select"));
+  if (res.ok) {
+    assert.deepEqual(res.value, {
+      roomId: ROOM_ID,
+      memberId: MEMBER_ID,
+      threadId: "thread-1",
+      configuration: {
+        effectiveModel: { id: "orchestrator-neon" },
+        availableThinkingOptions: [],
+      },
+    });
+  }
   groups.close();
 });

@@ -36,7 +36,13 @@ async function fixture(t: TestContext, native = false) {
     effectiveThinkingOptionId: "auto",
   });
   let savedConfiguration = structuredClone(configuration);
-  const behavior = {
+  const behavior: {
+    rejectModel: boolean;
+    rejectThinking: boolean;
+    rejectModelSave: boolean;
+    modelId: string;
+    availableThinkingOptions?: Array<{ id: string; label: string }>;
+  } = {
     rejectModel: false,
     rejectThinking: false,
     rejectModelSave: false,
@@ -53,6 +59,16 @@ async function fixture(t: TestContext, native = false) {
       configuration = harnessModelSelectionStateSchema.parse({
         ...configuration,
         effectiveModel: unchanged ? configuration.effectiveModel : { id: behavior.modelId },
+        ...(behavior.availableThinkingOptions !== undefined
+          ? {
+              availableThinkingOptions: behavior.availableThinkingOptions,
+              effectiveThinkingOptionId: behavior.availableThinkingOptions.some(
+                ({ id }) => id === configuration.effectiveThinkingOptionId,
+              )
+                ? configuration.effectiveThinkingOptionId
+                : undefined,
+            }
+          : {}),
       });
       if (behavior.rejectModelSave) {
         throw new RpcError("model/save-failed", "Model was applied but could not be saved");
@@ -313,4 +329,125 @@ it("retains the confirmed Model when the subsequent Thinking selection fails", a
     f.selections().map((frame) => frame.value),
     [expectedSelection("confirmed-model")],
   );
+});
+
+it("skips redundant thinking/select after switching to a Model that reports incompatible availableThinkingOptions", async (t) => {
+  const f = await fixture(t);
+  f.behavior.modelId = "orchestrator-neon";
+  f.behavior.availableThinkingOptions = [];
+  f.behavior.rejectThinking = true;
+  const before = f.host.requests.length;
+  const switched = await f.select("high", "orchestrator-neon");
+  assert.equal(switched.ok, true);
+  assert.deepEqual(
+    f.host.requests.slice(before).map(({ method }) => method),
+    ["codexhost/thread/inspect", "codexhost/thread/model/select"],
+  );
+  assert.deepEqual(f.selections().at(-1)?.value, {
+    lastUsed: { provider: "fake", model: "orchestrator-neon" },
+    next: { provider: "fake", model: "orchestrator-neon" },
+  });
+
+  // Explicit thinking change without switching models still calls thinking/select and surfaces errors.
+  const sameModel = await f.select("high", "orchestrator-neon");
+  assert.equal(sameModel.ok, false);
+});
+
+it("strips unsupported reasoningEffort when selecting a non-thinking Model on a draft and in preferences", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-draft-thinking-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const remembered: Array<Record<string, unknown>> = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect") {
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            {
+              ref: { id: "gemini-3.1-pro" },
+              label: "Gemini 3.1 Pro",
+              supportedThinkingOptionIds: ["low", "high"],
+            },
+            { ref: { id: "orchestrator-neon" }, label: "Orchestrator (Neon)" },
+          ],
+          defaultModel: { id: "gemini-3.1-pro" },
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    if (method === "codexhost/harness/preferences/patch") {
+      remembered.push(params);
+      return { scope: "external", revision: remembered.length, values: { favorites: {} } } as T;
+    }
+    if (method === "codexhost/harness/preferences/get") {
+      return { scope: "external", revision: 0, values: { favorites: {} } } as T;
+    }
+    return request<T>(method, params);
+  };
+  const { WebHarnessPreferences } = await import("../src/harness-preferences.ts");
+  const events = new EventHub(root);
+  const preferences = new WebHarnessPreferences(host, events);
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    events,
+    undefined,
+    undefined,
+    undefined,
+    preferences,
+  );
+  t.after(async () => {
+    await preferences.close();
+    await sessions.close();
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new Streams());
+  const created = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(created.ok);
+  const { sessionId } = created.value as { sessionId: string };
+
+  const selected = await rpc.dispatch("session/selectModel", {
+    args: {
+      request: {
+        sessionId,
+        provider: "fake",
+        model: "orchestrator-neon",
+        reasoningEffort: "high",
+      },
+    },
+  });
+  assert.ok(selected.ok);
+
+  const projections = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId } },
+  });
+  assert.ok(projections.ok);
+  assert.deepEqual(
+    (projections.value as { values: { modelSelection: { next: unknown } } }).values.modelSelection
+      .next,
+    { provider: "fake", model: "orchestrator-neon" },
+  );
+  const patchOp = (
+    remembered.find(
+      (p) =>
+        Array.isArray(p.operations) &&
+        (p.operations[0] as { configuration?: unknown })?.configuration !== undefined,
+    )?.operations as Array<{ configuration?: { thinkingOptionId?: string } }>
+  )?.[0]?.configuration;
+  assert.equal(patchOp?.thinkingOptionId, undefined);
 });

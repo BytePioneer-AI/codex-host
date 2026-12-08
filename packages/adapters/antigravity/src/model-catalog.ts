@@ -412,6 +412,7 @@ export function parseAntigravityAcpModelCatalog(
     ...(thoughtOption && thinkingOptions.some(({ id }) => id === thoughtOption.currentValue)
       ? { defaultThinkingOptionId: thoughtOption.currentValue }
       : {}),
+    ...(modelOption || thoughtOption ? { thinkingOptionsScope: "activeModel" as const } : {}),
   });
 }
 

@@ -184,11 +184,11 @@ function buildModelOptions(
   return options;
 }
 
-function resolveThinkingOptionsForSnapshot(
+export function resolveThinkingOptionsForSnapshot(
   snapshot: GroupMemberConfigSnapshot | undefined,
 ): readonly HarnessThinkingOption[] {
   if (!snapshot) return [];
-  if (snapshot.availableThinkingOptions && snapshot.availableThinkingOptions.length > 0) {
+  if (snapshot.availableThinkingOptions !== undefined) {
     return snapshot.availableThinkingOptions;
   }
   const catalog = snapshot.catalog;
@@ -198,7 +198,7 @@ function resolveThinkingOptionsForSnapshot(
     const allowed = new Set(matched.supportedThinkingOptionIds);
     return catalog.thinkingOptions.filter((opt) => allowed.has(opt.id));
   }
-  return catalog.thinkingOptions;
+  return catalog.thinkingOptionsScope === "activeModel" ? catalog.thinkingOptions : [];
 }
 
 function normalizePathCompare(p: string | undefined): string {

@@ -17,6 +17,7 @@ import {
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
+  catalogModelForRef,
   clientThreadSectionsSchema,
   type ClientThreadSections,
   clientThreadSectionMoveSchema,
@@ -159,6 +160,20 @@ function requestedRoleSlug(value: unknown): string | null | undefined {
   const parsed = roleSlugSchema.safeParse(value);
   if (!parsed.success) throw new RpcError("session/role-invalid", "Choose a valid Agent Role.");
   return parsed.data;
+}
+
+function modelSupportsThinkingOption(
+  inspection: Extract<HarnessInspection, { status: "ready" }>,
+  model: HarnessModelRef,
+  thinkingOptionId: string,
+): boolean {
+  const catalogModel = catalogModelForRef(inspection.catalog, model);
+  if (!catalogModel) return true;
+  if (!inspection.capabilities.configuration.selectThinkingOption) return false;
+  if (catalogModel.supportedThinkingOptionIds !== undefined) {
+    return catalogModel.supportedThinkingOptionIds.some((id) => id === thinkingOptionId);
+  }
+  return inspection.catalog.thinkingOptionsScope === "activeModel";
 }
 
 export class ChSessions {
@@ -1683,8 +1698,8 @@ export class ChSessions {
       throw new RpcError("session/role-not-found", "This Agent Role no longer exists.", {
         roleSlug: slug,
       });
-    const fallback = (await this.catalog.models(false, undefined, preferences, role.harnessId))
-      .default;
+    const catalog = await this.catalog.models(false, undefined, preferences, role.harnessId);
+    const fallback = catalog.default;
     if (fallback?.provider !== role.harnessId)
       throw new RpcError(
         "host/no-harness",
@@ -1692,8 +1707,18 @@ export class ChSessions {
         { harnessId: role.harnessId },
       );
     const model = role.model ? roleModelToSelectionKey(role.model) : fallback.model;
+    const catalogModel = catalog.groups
+      .find((group) => group.id === role.harnessId)
+      ?.models.find((candidate) => candidate.id === model);
+    const roleThinking =
+      role.thinkingOptionId !== undefined &&
+      (catalogModel === undefined ||
+        (catalogModel.reasoning?.efforts.some((option) => option.id === role.thinkingOptionId) ??
+          false))
+        ? role.thinkingOptionId
+        : undefined;
     const reasoningEffort =
-      role.thinkingOptionId ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
+      roleThinking ?? (model === fallback.model ? fallback.reasoningEffort : undefined);
     return { provider: role.harnessId, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
   }
   /** Materialize a source-neutral draft without reading or writing global defaults. */
@@ -2500,11 +2525,12 @@ export class ChSessions {
         if (draft.creating || draft.started)
           throw new RpcError("session/busy", "Draft creation is in progress.");
         const before = draft.selection;
+        let inspection: HarnessInspection | undefined;
         if (before.provider !== request.provider) {
           const config = await this.preferences
             ?.configuration(request.provider)
             .catch(() => undefined);
-          const inspection = await this.catalog.inspect(request.provider, draft.cwd);
+          inspection = await this.catalog.inspect(request.provider, draft.cwd);
           if (draft.creating || draft.started || draft.selection !== before)
             throw new RpcError("session/busy", "Draft selection changed.");
           const permissionModeId = draftPermissionMode(
@@ -2515,9 +2541,27 @@ export class ChSessions {
           delete draft.codexPlanMode;
           delete draft.permissionModeId;
           if (permissionModeId) draft.permissionModeId = permissionModeId;
+        } else if (request.reasoningEffort) {
+          inspection = await this.catalog
+            .inspect(request.provider, draft.cwd)
+            .catch(() => undefined);
+          if (draft.creating || draft.started || draft.selection !== before)
+            throw new RpcError("session/busy", "Draft selection changed.");
         }
+        const reasoningEffort =
+          request.reasoningEffort &&
+          (!inspection ||
+            inspection.status !== "ready" ||
+            modelSupportsThinkingOption(inspection, model, request.reasoningEffort))
+            ? request.reasoningEffort
+            : undefined;
+        const nextSelection: ModelSelection = {
+          provider: request.provider,
+          model: request.model,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+        };
         const hadRole = draft.roleSlug !== undefined;
-        draft.selection = request;
+        draft.selection = nextSelection;
         draft.explicitSelection = true;
         if (typeof roleSlug === "string") draft.roleSlug = roleSlug;
         else if (roleSlug === null || before.provider !== request.provider) delete draft.roleSlug;
@@ -2527,7 +2571,7 @@ export class ChSessions {
           await this.preferences
             ?.remember(request.provider, {
               model,
-              thinkingOptionId: request.reasoningEffort,
+              thinkingOptionId: nextSelection.reasoningEffort,
               permissionModeId: draft.permissionModeId,
             })
             .catch(() =>
@@ -2579,9 +2623,10 @@ export class ChSessions {
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };
+      const switchedModel = !sameHarnessModelRef(owner.effectiveModel, model);
       // Unchanged native settings may not emit a confirmation notification.
       const configuration = publish(
-        owner.owner === "codex" && sameHarnessModelRef(owner.effectiveModel, model)
+        owner.owner === "codex" && !switchedModel
           ? {
               effectiveModel: owner.effectiveModel,
               effectiveThinkingOptionId: owner.effectiveThinkingOptionId,
@@ -2591,8 +2636,15 @@ export class ChSessions {
               model,
             }),
       );
+      const modelRejectsThinking =
+        switchedModel &&
+        configuration.availableThinkingOptions !== undefined &&
+        !configuration.availableThinkingOptions.some(
+          (option) => option.id === request.reasoningEffort,
+        );
       if (
         request.reasoningEffort &&
+        !modelRejectsThinking &&
         request.reasoningEffort !== configuration.effectiveThinkingOptionId
       )
         publish({
@@ -3516,10 +3568,19 @@ export class ChSessions {
         if (draft.creating || draft.started || draft.selection.provider !== harnessId)
           throw new RpcError("session/busy", "Draft selection changed.");
         draft.permissionModeId = modeId;
+        const modelRef = harnessModelRefFromKey(draft.selection.model);
+        if (
+          draft.selection.reasoningEffort &&
+          inspection.status === "ready" &&
+          !modelSupportsThinkingOption(inspection, modelRef, draft.selection.reasoningEffort)
+        ) {
+          const { reasoningEffort: _cleared, ...rest } = draft.selection;
+          draft.selection = rest;
+        }
         if (!draft.roleSlug)
           await this.preferences
             ?.remember(harnessId, {
-              model: harnessModelRefFromKey(draft.selection.model),
+              model: modelRef,
               thinkingOptionId: draft.selection.reasoningEffort,
               permissionModeId: modeId,
             })

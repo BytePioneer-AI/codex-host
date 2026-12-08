@@ -878,8 +878,15 @@ export class WebGroups {
             ),
           );
         }
+        const modelRejectsThinking =
+          parsed.model !== undefined &&
+          configuration.availableThinkingOptions !== undefined &&
+          !configuration.availableThinkingOptions.some(
+            (option) => option.id === parsed.thinkingOptionId,
+          );
         if (
           parsed.thinkingOptionId !== undefined &&
+          !modelRejectsThinking &&
           (parsed.model === undefined ||
             parsed.thinkingOptionId !== configuration.effectiveThinkingOptionId)
         ) {

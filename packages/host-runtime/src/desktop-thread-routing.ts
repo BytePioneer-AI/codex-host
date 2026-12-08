@@ -99,6 +99,11 @@ export interface DesktopThreadRoutingHost {
     resolution: ExternalThreadLocation | ExternalThreadResolution | ExternalThreadColdRead,
   ): Promise<boolean>;
   forwardOfficialRequest(request: JsonRpcRequest, frame: Buffer<ArrayBufferLike>): Promise<void>;
+  archiveOfficialThread(
+    request: JsonRpcRequest,
+    frame: Buffer<ArrayBufferLike>,
+    threadId: string,
+  ): Promise<void>;
   startExternalThread(
     request: JsonRpcRequest,
     harnessId: ExternalHarnessId,
@@ -427,7 +432,11 @@ export class DesktopThreadRouting {
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, location)) return true;
       if (location.kind === "official") {
-        await this.#host.forwardOfficialRequest(request, frame);
+        if (request.method === "thread/archive" && typeof threadId === "string") {
+          await this.#host.archiveOfficialThread(request, frame, threadId);
+        } else {
+          await this.#host.forwardOfficialRequest(request, frame);
+        }
         return true;
       }
       if (location.kind === "external") {

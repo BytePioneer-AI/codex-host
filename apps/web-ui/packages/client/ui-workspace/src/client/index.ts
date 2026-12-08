@@ -504,6 +504,7 @@ export function apply(ctx: Context): void {
     stopActivity = false,
   ): Promise<void> => {
     await uiWorkspace.archiveSession(sessionId, { stopActivity });
+    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
     let failedChildren = 0;
     for (const child of children) {
       if (workspaces.list.getSnapshot().archivedSessionIds.includes(child)) continue;
@@ -516,7 +517,11 @@ export function apply(ctx: Context): void {
         failedChildren++;
       }
     }
-    notify({ kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren });
+    notify(
+      archived
+        ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
+        : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
+    );
   };
   const requestArchive = (sessionId: SessionId, children: readonly SessionId[]): void => {
     const list = sessions.list.getSnapshot();

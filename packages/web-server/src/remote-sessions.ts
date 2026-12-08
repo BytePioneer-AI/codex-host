@@ -2999,29 +2999,64 @@ export class RemoteSessions {
       throw error;
     }
   }
+  private isArchiveDeletedReply(reply: unknown): boolean {
+    return (
+      typeof reply === "object" &&
+      reply !== null &&
+      "deleted" in reply &&
+      (reply as { deleted?: unknown }).deleted === true
+    );
+  }
+  private forgetDeletedPeerThread(
+    hostId: string,
+    threadId: string,
+    source?: PeerThreadSource,
+  ): boolean {
+    const id = remoteSessionId(hostId, threadId);
+    const existing = this.entries.get(id);
+    if (existing) {
+      if (existing.view) {
+        this.unfollowedSince.delete(existing.view);
+        existing.view.retire();
+      }
+      this.entries.delete(id);
+    }
+    const peerSource = source ?? this.peers?.source(hostId);
+    peerSource?.discard(threadId);
+    peerSource?.forgetDeleted(threadId);
+    const removedArchived = this.peerArchivedIds.get(hostId)?.delete(threadId) ?? false;
+    if (this.dropPeerPinnedThreads(hostId, [threadId])) this.syncPins();
+    this.events.emit("api-session/removed", id);
+    return removedArchived;
+  }
   private async archivePeer(
     source: PeerThreadSource,
     hostId: string,
     threadId: string,
     epoch: string,
     archived: boolean,
-  ): Promise<void> {
+  ): Promise<{ deletedRoot: boolean }> {
     const peerArchived = this.peerArchivedIds.get(hostId) ?? new Set<string>();
     const updated: string[] = [];
+    const deleted: string[] = [];
     const setMemberArchived = async (memberId: string) => {
-      await this.invoke({
+      const reply = await this.invoke({
         kind: "archive",
         hostId,
         threadId: memberId,
         epoch,
         archived,
       });
-      updated.push(memberId);
+      if (archived && this.isArchiveDeletedReply(reply)) {
+        deleted.push(memberId);
+      } else {
+        updated.push(memberId);
+      }
     };
     try {
       await source.tree.archive(threadId, archived, peerArchived, setMemberArchived);
     } catch (error) {
-      if (updated.length === 0 && isMethodUnavailableError(error)) {
+      if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
       } else {
         throw error;
@@ -3035,11 +3070,17 @@ export class RemoteSessions {
         if (memberEntry) memberEntry.archived = archived;
       }
       this.peerArchivedIds.set(hostId, peerArchived);
-      if (updated.length > 0) {
+      for (const memberId of deleted) {
+        this.forgetDeletedPeerThread(hostId, memberId, source);
+      }
+      if (updated.length > 0 || deleted.length > 0) {
         this.syncArchives();
-        if (archived && this.dropPeerPinnedThreads(hostId, updated)) this.syncPins();
+        if (archived && updated.length > 0 && this.dropPeerPinnedThreads(hostId, updated)) {
+          this.syncPins();
+        }
       }
     }
+    return { deletedRoot: deleted.includes(threadId) };
   }
   private loadQueue(id: string, entry: Entry): void {
     const { view, epoch } = entry;
@@ -4161,17 +4202,28 @@ export class RemoteSessions {
     }
     const peerSource =
       operation.kind === "archive" ? this.peers?.source(entry.identity.hostId) : undefined;
+    const usedArchivePeer = Boolean(
+      operation.kind === "archive" && peerSource && request.scope !== "single",
+    );
+    let deletedArchiveRoot = false;
     try {
       if (operation.kind === "archive" && peerSource && request.scope !== "single") {
-        await this.archivePeer(
+        ({ deletedRoot: deletedArchiveRoot } = await this.archivePeer(
           peerSource,
           entry.identity.hostId,
           entry.identity.threadId,
           entry.epoch,
           operation.archived,
-        );
+        ));
       } else {
-        await this.invoke(operation);
+        const reply = await this.invoke(operation);
+        if (
+          operation.kind === "archive" &&
+          operation.archived &&
+          this.isArchiveDeletedReply(reply)
+        ) {
+          deletedArchiveRoot = true;
+        }
       }
     } finally {
       if (operation.kind === "archive") {
@@ -4184,6 +4236,16 @@ export class RemoteSessions {
       }
     }
     if (operation.kind === "archive") {
+      if (deletedArchiveRoot) {
+        if (!usedArchivePeer) {
+          this.forgetDeletedPeerThread(entry.identity.hostId, entry.identity.threadId, peerSource);
+        }
+        const archivedSessionIds = this.syncArchives();
+        if (method === "workspace/archiveSession" || method === "workspace/unarchiveSession") {
+          return { archivedSessionIds };
+        }
+        return { accepted: true };
+      }
       // Keep the confirmed row for undo even after it leaves the active catalog.
       entry.archived = operation.archived;
       if (peerSource) {

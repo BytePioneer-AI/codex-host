@@ -1654,6 +1654,19 @@ describe("Renderer Composer DOM behavior", () => {
       draftThinkingOptionForModel(catalog, plainModel, harnessThinkingOptionIdSchema.parse("max")),
     ).toBe("off");
     expect(draftThinkingOptionForModel(catalog, reasoningModel, undefined)).toBe("high");
+    const preferred = harnessModelCatalogSchema.parse({
+      ...catalog,
+      defaultThinkingOptionId: undefined,
+      models: [
+        {
+          ref: reasoningModel,
+          label: "Reasoning",
+          supportedThinkingOptionIds: ["max", "off", "high"],
+        },
+        ...catalog.models.slice(1),
+      ],
+    });
+    expect(draftThinkingOptionForModel(preferred, reasoningModel, undefined)).toBe("max");
   });
 
   it("retains the previous Thinking option only for Models without thinking selection", () => {

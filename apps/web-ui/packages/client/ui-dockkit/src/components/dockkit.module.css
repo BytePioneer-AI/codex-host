@@ -269,6 +269,8 @@
      lights) can widen it per pane; the fallback is the design's own 10px. */
   padding: 10px 6px 0 var(--dsh-dockkit-strip-inline-start, 10px);
   touch-action: pan-x pinch-zoom;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* The chips. Shrinks to nothing before any control after it moves; chips keep
@@ -638,6 +640,8 @@
   padding: 12px;
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* The drop hint is a scrim and, over it, one box pair per landing region.

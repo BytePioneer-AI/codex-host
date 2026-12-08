@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
+  harnessInspectParamsSchema,
   hostThreadIdSchema,
   REMOTE_PEER_HOST_ID_PREFIX,
   remotePeerColorSchema,
@@ -2998,29 +2999,64 @@ export class RemoteSessions {
       throw error;
     }
   }
+  private isArchiveDeletedReply(reply: unknown): boolean {
+    return (
+      typeof reply === "object" &&
+      reply !== null &&
+      "deleted" in reply &&
+      (reply as { deleted?: unknown }).deleted === true
+    );
+  }
+  private forgetDeletedPeerThread(
+    hostId: string,
+    threadId: string,
+    source?: PeerThreadSource,
+  ): boolean {
+    const id = remoteSessionId(hostId, threadId);
+    const existing = this.entries.get(id);
+    if (existing) {
+      if (existing.view) {
+        this.unfollowedSince.delete(existing.view);
+        existing.view.retire();
+      }
+      this.entries.delete(id);
+    }
+    const peerSource = source ?? this.peers?.source(hostId);
+    peerSource?.discard(threadId);
+    peerSource?.forgetDeleted(threadId);
+    const removedArchived = this.peerArchivedIds.get(hostId)?.delete(threadId) ?? false;
+    if (this.dropPeerPinnedThreads(hostId, [threadId])) this.syncPins();
+    this.events.emit("api-session/removed", id);
+    return removedArchived;
+  }
   private async archivePeer(
     source: PeerThreadSource,
     hostId: string,
     threadId: string,
     epoch: string,
     archived: boolean,
-  ): Promise<void> {
+  ): Promise<{ deletedRoot: boolean }> {
     const peerArchived = this.peerArchivedIds.get(hostId) ?? new Set<string>();
     const updated: string[] = [];
+    const deleted: string[] = [];
     const setMemberArchived = async (memberId: string) => {
-      await this.invoke({
+      const reply = await this.invoke({
         kind: "archive",
         hostId,
         threadId: memberId,
         epoch,
         archived,
       });
-      updated.push(memberId);
+      if (archived && this.isArchiveDeletedReply(reply)) {
+        deleted.push(memberId);
+      } else {
+        updated.push(memberId);
+      }
     };
     try {
       await source.tree.archive(threadId, archived, peerArchived, setMemberArchived);
     } catch (error) {
-      if (updated.length === 0 && isMethodUnavailableError(error)) {
+      if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
       } else {
         throw error;
@@ -3034,11 +3070,17 @@ export class RemoteSessions {
         if (memberEntry) memberEntry.archived = archived;
       }
       this.peerArchivedIds.set(hostId, peerArchived);
-      if (updated.length > 0) {
+      for (const memberId of deleted) {
+        this.forgetDeletedPeerThread(hostId, memberId, source);
+      }
+      if (updated.length > 0 || deleted.length > 0) {
         this.syncArchives();
-        if (archived && this.dropPeerPinnedThreads(hostId, updated)) this.syncPins();
+        if (archived && updated.length > 0 && this.dropPeerPinnedThreads(hostId, updated)) {
+          this.syncPins();
+        }
       }
     }
+    return { deletedRoot: deleted.includes(threadId) };
   }
   private loadQueue(id: string, entry: Entry): void {
     const { view, epoch } = entry;
@@ -3377,8 +3419,59 @@ export class RemoteSessions {
     throw new RpcError("remote/offline", "Remote peer catalog is unavailable");
   }
 
+  private requirePeerSource(hostId: string): PeerThreadSource {
+    if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
+    if (!hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const peer = this.peerEndpoint(hostId);
+    if (peer !== undefined && peer.state !== "connected") {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const host = this.hosts.get(hostId);
+    if (peer === undefined && host !== undefined && !host.online) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    const source = this.peers?.source(hostId);
+    if (!source) {
+      throw new RpcError("remote/offline", "Remote peer is offline.");
+    }
+    return source;
+  }
+
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
+      if (method === "session/modelCatalog") {
+        const catalogReq = requestOf<{
+          hostId?: unknown;
+          refresh?: unknown;
+          harnessId?: unknown;
+        }>(args);
+        if (catalogReq.hostId !== undefined) {
+          if (typeof catalogReq.hostId !== "string" || catalogReq.hostId.trim().length === 0) {
+            throw new RpcError("remote/invalid-request", "Invalid remote hostId.");
+          }
+          if (catalogReq.hostId === "local") return next();
+          const source = this.requirePeerSource(catalogReq.hostId);
+          return source.catalog.models(
+            catalogReq.refresh === true,
+            typeof catalogReq.harnessId === "string" ? catalogReq.harnessId : undefined,
+          );
+        }
+      }
+      if (method === "codexhost/harness/inspect" && args.hostId !== undefined) {
+        const rawHostId = args.hostId;
+        if (typeof rawHostId !== "string" || rawHostId.trim().length === 0) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const { hostId: _omitted, ...rest } = args;
+        const params = harnessInspectParamsSchema.safeParse(rest);
+        if (!params.success) {
+          throw new RpcError("harness/invalid", "Invalid Harness inspection request");
+        }
+        const source = this.requirePeerSource(rawHostId);
+        return source.catalog.inspect(params.data.harnessId, params.data.cwd, params.data.refresh);
+      }
       if (method === "session/create") {
         const request = requestOf<{ workspaceId?: string; cwd?: string; sessionId?: string }>(args);
         if (
@@ -4109,17 +4202,28 @@ export class RemoteSessions {
     }
     const peerSource =
       operation.kind === "archive" ? this.peers?.source(entry.identity.hostId) : undefined;
+    const usedArchivePeer = Boolean(
+      operation.kind === "archive" && peerSource && request.scope !== "single",
+    );
+    let deletedArchiveRoot = false;
     try {
       if (operation.kind === "archive" && peerSource && request.scope !== "single") {
-        await this.archivePeer(
+        ({ deletedRoot: deletedArchiveRoot } = await this.archivePeer(
           peerSource,
           entry.identity.hostId,
           entry.identity.threadId,
           entry.epoch,
           operation.archived,
-        );
+        ));
       } else {
-        await this.invoke(operation);
+        const reply = await this.invoke(operation);
+        if (
+          operation.kind === "archive" &&
+          operation.archived &&
+          this.isArchiveDeletedReply(reply)
+        ) {
+          deletedArchiveRoot = true;
+        }
       }
     } finally {
       if (operation.kind === "archive") {
@@ -4132,6 +4236,16 @@ export class RemoteSessions {
       }
     }
     if (operation.kind === "archive") {
+      if (deletedArchiveRoot) {
+        if (!usedArchivePeer) {
+          this.forgetDeletedPeerThread(entry.identity.hostId, entry.identity.threadId, peerSource);
+        }
+        const archivedSessionIds = this.syncArchives();
+        if (method === "workspace/archiveSession" || method === "workspace/unarchiveSession") {
+          return { archivedSessionIds };
+        }
+        return { accepted: true };
+      }
       // Keep the confirmed row for undo even after it leaves the active catalog.
       entry.archived = operation.archived;
       if (peerSource) {

@@ -2,9 +2,11 @@
 import { useRef, useState } from "react";
 import {
   Button,
+  IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconNewChatOutlineRegular,
   IconProjectAddOutlineRegular,
+  IconTrashOutlineRegular,
   Menu,
   Modal,
   Tooltip,
@@ -39,10 +41,12 @@ type ManageProps = PropsLocale<"workspace"> & InjectFace<ThreadSectionManageInje
 export function ThreadSectionActions({
   section,
   request,
+  onAddProject,
   t,
 }: Pick<ManageProps, "t"> & {
   section: WorkspaceThreadSection;
   request: (request: ThreadSectionManageRequest) => void;
+  onAddProject?: (sectionId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const label = t("actions.section.aria", { name: section.name });
@@ -51,11 +55,30 @@ export function ThreadSectionActions({
       open={open}
       onClose={() => setOpen(false)}
       items={[
-        { id: "rename", label: t("section.rename.title") },
-        { id: "delete", label: t("section.delete.title") },
+        ...(onAddProject
+          ? [
+              {
+                id: "add-project",
+                label: t("section.addProject"),
+                icon: <IconProjectAddOutlineRegular />,
+              },
+              { type: "separator" as const, id: "add-project-separator" },
+            ]
+          : []),
+        { id: "rename", label: t("section.rename.title"), icon: <IconEditOutlineRegular /> },
+        {
+          id: "delete",
+          label: t("section.delete.title"),
+          icon: <IconTrashOutlineRegular />,
+          danger: true,
+        },
       ]}
       onSelect={(id) => {
         setOpen(false);
+        if (id === "add-project") {
+          onAddProject?.(section.id);
+          return;
+        }
         if (id === "rename" || id === "delete") request({ mode: id, section });
       }}
       align="end"
@@ -77,73 +100,31 @@ export function ThreadSectionActions({
   );
 }
 
-/** What the section heading's New button starts inside its section. */
-export type SectionStartKind = "session" | "project";
-
-/** A section heading's New button: start a conversation or add a project straight into it. */
-export interface SectionNewActions {
-  start: (sectionId: string, kind: SectionStartKind) => void;
-  /** Adding a project needs a directory-picking occupant and section moves for projects. */
-  canAddProject: boolean;
-}
-
 /**
- * The New button beside a section's "..." menu, mirroring a project's New
- * session button: one button whose menu offers a new conversation or a new
- * project, both placed in this section.
+ * Direct quick-action button beside a custom section's "..." menu, mirroring a
+ * project row's New session button: starts a new projectless conversation
+ * targeted at this section with a single click.
  */
-export function ThreadSectionNewMenu({
+export function ThreadSectionNewSessionButton({
   section,
-  actions,
+  onStart,
   t,
 }: Pick<ManageProps, "t"> & {
   section: WorkspaceThreadSection;
-  actions: SectionNewActions;
+  onStart: (sectionId: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const label = t("section.new.aria", { name: section.name });
+  const ariaLabel = t("actions.newSession.aria", { name: section.name });
   return (
-    <Menu
-      open={open}
-      onClose={() => setOpen(false)}
-      items={[
-        {
-          id: "session",
-          label: t("section.new.session"),
-          icon: <IconNewChatOutlineRegular />,
-        },
-        ...(actions.canAddProject
-          ? [
-              {
-                id: "project",
-                label: t("section.new.project"),
-                icon: <IconProjectAddOutlineRegular />,
-              },
-            ]
-          : []),
-      ]}
-      onSelect={(id) => {
-        setOpen(false);
-        if (id === "session" || id === "project") actions.start(section.id, id);
-      }}
-      align="end"
-      dense
-      portal
-      anchor={
-        <Tooltip label={label} portal delayMs={500} disabled={open}>
-          <button
-            type="button"
-            className={`${css.iconButton} ${css.sectionNewMenuButton}`}
-            aria-label={label}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <IconNewChatOutlineRegular size={16} />
-          </button>
-        </Tooltip>
-      }
-    />
+    <Tooltip label={t("actions.newSession")} portal delayMs={500}>
+      <button
+        type="button"
+        className={`${css.iconButton} ${css.sectionNewSessionButton}`}
+        aria-label={ariaLabel}
+        onClick={() => onStart(section.id)}
+      >
+        <IconNewChatOutlineRegular size={16} />
+      </button>
+    </Tooltip>
   );
 }
 

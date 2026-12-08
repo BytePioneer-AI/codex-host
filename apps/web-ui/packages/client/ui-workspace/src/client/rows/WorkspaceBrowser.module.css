@@ -755,8 +755,8 @@
     min-width: 36px;
     min-height: 36px;
   }
-  .root:not(.rail) .sectionNewMenuButton,
-  .rail .sectionNewMenuButton {
+  .root:not(.rail) .sectionNewSessionButton,
+  .rail .sectionNewSessionButton {
     width: 44px;
     height: 44px;
     min-width: 44px;
@@ -798,8 +798,8 @@
   min-height: 36px;
 }
 
-:global([data-phone-drawer]) .root:not(.rail) .sectionNewMenuButton,
-:global([data-phone-drawer]) .rail .sectionNewMenuButton {
+:global([data-phone-drawer]) .root:not(.rail) .sectionNewSessionButton,
+:global([data-phone-drawer]) .rail .sectionNewSessionButton {
   width: 44px;
   height: 44px;
   min-width: 44px;

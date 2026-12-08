@@ -27,6 +27,7 @@ import type {
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
+import { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
 import {
   createLatestLeaderQueue,
@@ -323,6 +324,7 @@ export class GroupStore {
     });
   readonly memberPrefixes: SnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>> =
     createSnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>>(new Map());
+  readonly composerDrafts: GroupComposerDraftStore = new GroupComposerDraftStore();
 
   private listInflight: Promise<readonly GroupRoom[]> | undefined;
   private listStale = false;
@@ -377,6 +379,7 @@ export class GroupStore {
     }
     this.pendingChangedAll = false;
     this.pendingChangedRoomIds.clear();
+    this.composerDrafts.dispose();
   }
 
   getScrollState(roomId: string): GroupScrollState | undefined {
@@ -1577,6 +1580,7 @@ export class GroupStore {
     this.scrollStateByRoom.delete(roomId);
     this.followingTailByRoom.delete(roomId);
     this.messageWindowGen.delete(roomId);
+    this.composerDrafts.clearRoom(roomId);
     this.syncSidebarRooms(next);
     this.syncSidebarMeta();
   }

@@ -71,7 +71,164 @@ export interface RendererSettingsLanguageControl {
   setSelection(selection: RendererSettingsWritableLanguageSelection): Promise<void>;
 }
 
+export interface CodexEngineMessages {
+  readonly statusReady: string;
+  readonly statusNotInstalled: string;
+  readonly statusOutdated: string;
+  readonly statusOutdatedShort: string;
+  readonly statusAuthRequired: string;
+  readonly statusError: string;
+  readonly sourceLabel: string;
+  readonly executableLabel: string;
+  readonly currentVersionLabel: string;
+  readonly latestVersionLabel: string;
+  readonly minimumVersionLabel: string;
+  readonly sourceDesktop: string;
+  readonly sourceCliNpm: string;
+  readonly sourceCliHomebrew: string;
+  readonly sourceCliOther: string;
+  readonly sourceNone: string;
+  readonly recheck: string;
+  readonly rechecking: string;
+  readonly installAction: string;
+  readonly installing: string;
+  readonly updateAction: string;
+  readonly updating: string;
+  readonly upToDate: string;
+  readonly updated: string;
+  readonly desktopManagedNote: string;
+  readonly homebrewManualNote: string;
+  readonly otherManualNote: string;
+  readonly outdatedTitle: string;
+  readonly outdatedDescription: string;
+  readonly authRequiredTitle: string;
+  readonly authRequiredDescription: string;
+  readonly activeWorkBlocked: string;
+  readonly npmUnavailable: string;
+  readonly legacyReadOnlyNote: string;
+  readonly manualCommandsTitle: string;
+  readonly copyCommand: string;
+  readonly npmInstallTerminal: string;
+  readonly homebrewInstallTerminal: string;
+  readonly npmUpdateTerminal: string;
+  readonly homebrewUpdateTerminal: string;
+  readonly loginTerminal: string;
+  readonly versionCardTitle: string;
+  readonly desktopVersionCardTitle: string;
+  readonly versionNote: string;
+  readonly notInstalledDescription: string;
+}
+
+const codexEngineEnglish: CodexEngineMessages = Object.freeze({
+  statusReady: "Ready",
+  statusNotInstalled: "Not installed",
+  statusOutdated: "Outdated (< {minimum})",
+  statusOutdatedShort: "Outdated",
+  statusAuthRequired: "Login required",
+  statusError: "Error",
+  sourceLabel: "Source",
+  executableLabel: "Executable",
+  currentVersionLabel: "Current version",
+  latestVersionLabel: "Latest version",
+  minimumVersionLabel: "Minimum required",
+  sourceDesktop: "Codex Desktop bundled",
+  sourceCliNpm: "Codex CLI (npm)",
+  sourceCliHomebrew: "Codex CLI (Homebrew)",
+  sourceCliOther: "Codex CLI",
+  sourceNone: "Not detected",
+  recheck: "Check again",
+  rechecking: "Checking…",
+  installAction: "Install via npm",
+  installing: "Installing…",
+  updateAction: "Update",
+  updating: "Updating…",
+  upToDate: "Up to date",
+  updated: "Codex CLI updated and reloaded.",
+  desktopManagedNote: "Updated with Codex Desktop. Automatic npm updates are disabled.",
+  homebrewManualNote:
+    "Installed via Homebrew. Upgrade manually with Homebrew instead of overwriting with npm.",
+  otherManualNote:
+    "Automatic npm update is unavailable for this installation. Upgrade manually using its original installer.",
+  outdatedTitle: "Codex CLI version is too old",
+  outdatedDescription: "Detected {version}, but CodexHost requires Codex CLI {minimum} or newer.",
+  authRequiredTitle: "Codex login required",
+  authRequiredDescription:
+    "Run codex login in a terminal or sign in via Codex Desktop, then click Check again.",
+  activeWorkBlocked:
+    "An official Codex task is currently running. Wait for it to finish before installing or updating.",
+  npmUnavailable:
+    "npm was not detected on this Host. Install Node.js/npm first or use a manual command below.",
+  legacyReadOnlyNote:
+    "This remote Host uses an older protocol version and only supports read-only Codex status inspection.",
+  manualCommandsTitle: "Manual commands",
+  copyCommand: "Copy command",
+  npmInstallTerminal: "npm (recommended)",
+  homebrewInstallTerminal: "Homebrew (macOS)",
+  npmUpdateTerminal: "npm upgrade",
+  homebrewUpdateTerminal: "Homebrew upgrade",
+  loginTerminal: "Terminal login",
+  versionCardTitle: "Codex CLI version",
+  desktopVersionCardTitle: "Codex version",
+  versionNote:
+    "Checks the latest @openai/codex release on npm. Updates reload an idle official backend without restarting CodexHost.",
+  notInstalledDescription:
+    "Codex was not detected on this Host. Install @openai/codex CLI to use Codex without Codex Desktop.",
+});
+
+const codexEngineChinese: CodexEngineMessages = Object.freeze({
+  statusReady: "正常",
+  statusNotInstalled: "未安装",
+  statusOutdated: "版本过低 (< {minimum})",
+  statusOutdatedShort: "版本过低",
+  statusAuthRequired: "需要登录",
+  statusError: "异常",
+  sourceLabel: "来源",
+  executableLabel: "可执行文件",
+  currentVersionLabel: "当前版本",
+  latestVersionLabel: "最新版本",
+  minimumVersionLabel: "最低支持版本",
+  sourceDesktop: "Codex Desktop 内置",
+  sourceCliNpm: "Codex CLI (npm)",
+  sourceCliHomebrew: "Codex CLI (Homebrew)",
+  sourceCliOther: "Codex CLI",
+  sourceNone: "未检测到",
+  recheck: "重新检测",
+  rechecking: "正在检测…",
+  installAction: "一键安装",
+  installing: "正在安装…",
+  updateAction: "更新",
+  updating: "正在更新…",
+  upToDate: "已是最新",
+  updated: "Codex CLI 已更新并生效。",
+  desktopManagedNote: "随 Codex Desktop 更新，已禁用 npm 自动更新。",
+  homebrewManualNote: "当前通过 Homebrew 安装，请使用 Homebrew 手动升级，避免被 npm 覆盖。",
+  otherManualNote: "当前安装渠道不支持自动 npm 更新，请使用原安装方式手动升级。",
+  outdatedTitle: "Codex CLI 版本过低",
+  outdatedDescription: "检测到版本 {version}，CodexHost 需要 {minimum} 或更高版本。",
+  authRequiredTitle: "需要登录 Codex",
+  authRequiredDescription:
+    "请在终端运行 codex login 或通过 Codex Desktop 登录，然后点击「重新检测」。",
+  activeWorkBlocked:
+    "当前有官方 Codex 任务正在运行，为避免中断任务已拒绝更新，请等待任务完成后重试。",
+  npmUnavailable: "当前 Host 未检测到 npm，请先安装 Node.js/npm 或使用下方手动命令安装。",
+  legacyReadOnlyNote: "当前远程 Host 协议版本较旧，仅支持只读查看 Codex 状态。",
+  manualCommandsTitle: "手动命令",
+  copyCommand: "复制命令",
+  npmInstallTerminal: "npm（推荐）",
+  homebrewInstallTerminal: "Homebrew（macOS）",
+  npmUpdateTerminal: "npm 升级",
+  homebrewUpdateTerminal: "Homebrew 升级",
+  loginTerminal: "终端登录",
+  versionCardTitle: "Codex CLI 版本",
+  desktopVersionCardTitle: "Codex 版本",
+  versionNote:
+    "检查 npm 上的最新 @openai/codex 版本。更新完成后会在空闲时安全重载官方引擎，无需重启 CodexHost。",
+  notInstalledDescription:
+    "当前 Host 未检测到 Codex。无需安装 Codex Desktop，通过 npm 安装 @openai/codex CLI 即可使用。",
+});
+
 export interface RendererSettingsMessages {
+  readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
@@ -134,38 +291,6 @@ export interface RendererSettingsMessages {
   readonly inDevelopment: string;
   readonly notAvailable: string;
   readonly runtimeCapabilityNotInstalled: string;
-  readonly sessionImportHarness: string;
-  readonly sessionImportSelectHost: string;
-  readonly sessionImportDescription: string;
-  readonly sessionImportAvailabilityNote: string;
-  readonly sessionImportRefresh: string;
-  readonly sessionImportRefreshing: string;
-  readonly sessionImportUnavailable: string;
-  readonly sessionImportEmpty: string;
-  readonly sessionImportSearch: string;
-  readonly sessionImportSearchPlaceholder: string;
-  readonly sessionImportNoMatches: string;
-  readonly sessionImportPageSize: string;
-  readonly sessionImportPrevious: string;
-  readonly sessionImportNext: string;
-  readonly sessionImportPageSummary: string;
-  readonly sessionImportLoadFailed: string;
-  readonly sessionImportFailed: string;
-  readonly sessionImportUntitled: string;
-  readonly sessionImportUpdatedAt: string;
-  readonly sessionImportSessionId: string;
-  readonly sessionImportRunning: string;
-  readonly sessionImportRunningHint: string;
-  readonly sessionImportAction: string;
-  readonly sessionImportImporting: string;
-  readonly sessionImportImported: string;
-  readonly sessionImportImportedInCodex: string;
-  readonly sessionImportOpenFailed: string;
-  readonly sessionImportCopyProjectPath: string;
-  readonly sessionImportPathCopied: string;
-  readonly sessionImportPathCopyFailed: string;
-  readonly sessionImportRetryOpen: string;
-  readonly sessionImportRetrying: string;
   readonly connectionsDescription: string;
   readonly accountsDescription: string;
   readonly accountColumnAccount: string;
@@ -397,6 +522,7 @@ export interface RendererSettingsMessages {
 }
 
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
+  codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
@@ -472,44 +598,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   inDevelopment: "In development",
   notAvailable: "Not available",
   runtimeCapabilityNotInstalled: "This runtime capability is not installed yet.",
-  sessionImportHarness: "Harness",
-  sessionImportSelectHost: "Select the Host to import sessions from",
-  sessionImportDescription:
-    "Sessions keep their original project path. If a folder is not in the Codex sidebar, add it as a project first. Original history remains managed by the Harness.",
-  sessionImportAvailabilityNote:
-    "Available Harnesses come from the selected Host. If activity is unknown, close the session in its native client before importing to avoid concurrent writes.",
-  sessionImportRefresh: "Refresh",
-  sessionImportRefreshing: "Loading sessions from the selected Host...",
-  sessionImportUnavailable:
-    "Session import is unavailable for this Harness or the selected Host protocol. Update the Host/plugin or choose another Harness.",
-  sessionImportEmpty: "No sessions are available to import on the selected Host.",
-  sessionImportSearch: "Search",
-  sessionImportSearchPlaceholder: "Search titles, session IDs or project paths",
-  sessionImportNoMatches: "No sessions match your search.",
-  sessionImportPageSize: "Per page",
-  sessionImportPrevious: "Previous",
-  sessionImportNext: "Next",
-  sessionImportPageSummary: "Page {page} of {pages} · {total} sessions",
-  sessionImportLoadFailed:
-    "Sessions could not be loaded from the selected Host. Check directory access or duplicate session IDs, then retry.",
-  sessionImportFailed: "The session could not be imported.",
-  sessionImportUntitled: "Untitled session",
-  sessionImportUpdatedAt: "Updated",
-  sessionImportSessionId: "Session ID",
-  sessionImportRunning: "Running",
-  sessionImportRunningHint:
-    "Close this session in its native client before importing, then refresh.",
-  sessionImportAction: "Import and open",
-  sessionImportImporting: "Importing...",
-  sessionImportImported: "Session imported",
-  sessionImportImportedInCodex: "Session imported. View it in Codex.",
-  sessionImportOpenFailed:
-    "The Codex sidebar has not shown it yet. Make sure the folder below is added as a project, then try opening it again.",
-  sessionImportCopyProjectPath: "Copy project path",
-  sessionImportPathCopied: "Copied",
-  sessionImportPathCopyFailed: "Copy failed",
-  sessionImportRetryOpen: "Try opening again",
-  sessionImportRetrying: "Opening...",
   connectionsDescription:
     "View runtime status by Host. Select an item to inspect details or complete its setup.",
   accountsDescription:
@@ -791,6 +879,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 });
 
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
+  codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,
@@ -863,41 +952,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   inDevelopment: "开发中",
   notAvailable: "暂不可用",
   runtimeCapabilityNotInstalled: "运行时尚未安装该项能力，因此暂不可用。",
-  sessionImportHarness: "Harness",
-  sessionImportSelectHost: "请选择要导入会话的 Host",
-  sessionImportDescription:
-    "会话将保留原始项目路径；若该文件夹尚未出现在 Codex 侧栏，请先将其添加为项目。原始历史仍由 Harness 管理。",
-  sessionImportAvailabilityNote:
-    "可选 Harness 来自当前 Host。运行状态未知时，请先在原生客户端关闭该会话再导入，避免同时写入。",
-  sessionImportRefresh: "刷新",
-  sessionImportRefreshing: "正在读取当前 Host 上的会话……",
-  sessionImportUnavailable:
-    "该 Harness 或当前 Host 协议暂不支持会话导入，请更新 Host/插件或选择其他 Harness。",
-  sessionImportEmpty: "当前 Host 上没有可导入的会话。",
-  sessionImportSearch: "搜索",
-  sessionImportSearchPlaceholder: "搜索标题、会话 ID 或项目路径",
-  sessionImportNoMatches: "没有匹配的会话。",
-  sessionImportPageSize: "每页",
-  sessionImportPrevious: "上一页",
-  sessionImportNext: "下一页",
-  sessionImportPageSummary: "第 {page} / {pages} 页 · 共 {total} 条",
-  sessionImportLoadFailed: "无法读取当前 Host 上的会话，请检查目录访问权限或重复的会话 ID 后重试。",
-  sessionImportFailed: "无法导入该会话。",
-  sessionImportUntitled: "未命名会话",
-  sessionImportUpdatedAt: "更新时间",
-  sessionImportSessionId: "会话 ID",
-  sessionImportRunning: "运行中",
-  sessionImportRunningHint: "请先在原生客户端关闭该会话，再刷新并导入。",
-  sessionImportAction: "导入并打开",
-  sessionImportImporting: "正在导入……",
-  sessionImportImported: "会话已导入",
-  sessionImportImportedInCodex: "导入成功，请在 Codex 中查看。",
-  sessionImportOpenFailed: "Codex 侧栏尚未显示该会话。请确认以下文件夹已添加为项目，然后重试打开。",
-  sessionImportCopyProjectPath: "复制项目路径",
-  sessionImportPathCopied: "已复制",
-  sessionImportPathCopyFailed: "复制失败",
-  sessionImportRetryOpen: "重试打开",
-  sessionImportRetrying: "正在打开……",
   connectionsDescription: "按 Host 查看运行时状态。选择一项，在右侧检查详情或完成配置。",
   accountsDescription: "查看已登录的 Agent 账号、实时配额与凭据导入状态。",
   accountConnected: "账号",

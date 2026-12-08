@@ -47,7 +47,7 @@ export class AntigravityTransportError extends Error {
       case "unsupported":
         return "unsupported";
       case "unavailable":
-        return "nativeFailure";
+        return "unavailable";
     }
   }
 }

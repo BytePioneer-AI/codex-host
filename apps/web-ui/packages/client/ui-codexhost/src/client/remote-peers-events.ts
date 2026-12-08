@@ -3,6 +3,7 @@
 export const OPEN_REMOTE_PEERS_SETTINGS_EVENT = "codexhost:open-remote-peers-settings";
 export const OPEN_ADD_REMOTE_WORKSPACE_EVENT = "codexhost:open-add-remote-workspace";
 export const REMOTE_PEERS_UPDATED_EVENT = "codexhost:remote-peers-updated";
+export const REMOTE_PEERS_SERVER_CHANGED_EVENT = "codexhost:remote-peers-server-changed";
 export const REMOTE_WORKSPACE_CREATED_EVENT = "codexhost:remote-workspace-created";
 export const APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT =
   "codexhost:apply-host-scope-workspace-selection";
@@ -11,6 +12,8 @@ const HOST_SCOPE_FILTER_STORAGE_KEY = "codexhost.sidebar.hostScopeFilter.v1";
 
 export interface OpenAddRemoteWorkspaceDetail {
   hostId?: string;
+  preferRemote?: boolean;
+  sectionId?: string;
 }
 
 export interface RemoteWorkspaceCreatedDetail {
@@ -49,6 +52,11 @@ export function dispatchRemotePeersUpdated(detail?: RemotePeersUpdatedDetail): v
       detail === undefined ? undefined : { detail },
     ),
   );
+}
+
+export function dispatchRemotePeersServerChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(REMOTE_PEERS_SERVER_CHANGED_EVENT));
 }
 
 export function dispatchRemoteWorkspaceCreated(detail: RemoteWorkspaceCreatedDetail): void {

@@ -37,6 +37,19 @@ export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
 type PeerRoleAvatarPath = `/role-avatars/custom/${string}`;
 
+export type PeerSelfUpdateCallResult =
+  | { kind: "ok"; data: c.RemotePeerSelfUpdateResponse }
+  | { kind: "legacy-not-found" }
+  | {
+      kind: "confirm-running-tasks";
+      runningTaskCount: number;
+      currentVersion?: string;
+      targetVersion?: string;
+    }
+  | { kind: "busy"; message: string }
+  | { kind: "unsupported"; message: string; code?: string }
+  | { kind: "failed"; message: string };
+
 export interface PeerFetchInit {
   method?: string;
   headers?: Record<string, string>;
@@ -564,6 +577,7 @@ export class PeerHostClient {
         ? {
             supportsPeerPairing: capabilities?.peerPairing === 1,
             supportsSshPeerPairing: capabilities?.sshPeerPairing === 1,
+            supportsSelfUpdate: capabilities?.selfUpdate === 1,
           }
         : {}),
       ...(shareOrigins !== undefined ? { shareOrigins } : {}),
@@ -1050,6 +1064,119 @@ export class PeerHostClient {
       throw new RpcError("remote/read-failed", "Remote peer returned an invalid pairing result");
     }
     return result.data;
+  }
+
+  /**
+   * Trigger Path A native self-update on the remote peer (`POST /api/peer/v1/update`).
+   * Preserves HTTP 404 (legacy peer), 409 (`running-tasks` / `busy`), and 422 (`unsupported`)
+   * so callers can branch cleanly into Path B (SSH fallback) or Path C (graceful degradation).
+   */
+  async triggerSelfUpdate(
+    params: c.RemotePeerSelfUpdateRequest = {},
+    signal?: AbortSignal,
+  ): Promise<PeerSelfUpdateCallResult> {
+    if (!this.record.enabled || !this.isHttpReady) {
+      return { kind: "failed", message: "Remote peer is not connected" };
+    }
+    const body = c.remotePeerSelfUpdateRequestSchema.parse(params);
+    // Exceed the peer's combined check (30s) + start (60s) budget so Hub does not time out prematurely.
+    const timeoutSignal = AbortSignal.timeout(95_000);
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, this.life.signal, timeoutSignal])
+      : AbortSignal.any([this.life.signal, timeoutSignal]);
+    try {
+      const targetOrigin = resolvePeerHttpOrigin(this.record, this.managedLoopbackPort);
+      const response = await peerOutboundFetch(`${targetOrigin}/api/peer/v1/update`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          authorization: `Bearer ${this.record.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: combinedSignal,
+        ...this.outboundFetchOptions(),
+      });
+      const payload = (await response.json().catch(() => undefined)) as
+        Record<string, unknown> | undefined;
+      if (response.status === 404) {
+        return { kind: "legacy-not-found" };
+      }
+      if (response.status === 401 || response.status === 403) {
+        return { kind: "failed", message: "Remote peer rejected the access token" };
+      }
+      if (response.status === 409) {
+        const code = typeof payload?.code === "string" ? payload.code : undefined;
+        if (code === "running-tasks") {
+          const count =
+            typeof payload?.runningTaskCount === "number" &&
+            Number.isInteger(payload.runningTaskCount) &&
+            payload.runningTaskCount > 0
+              ? payload.runningTaskCount
+              : 1;
+          return {
+            kind: "confirm-running-tasks",
+            runningTaskCount: count,
+            ...(typeof payload?.currentVersion === "string"
+              ? { currentVersion: payload.currentVersion }
+              : {}),
+            ...(typeof payload?.targetVersion === "string"
+              ? { targetVersion: payload.targetVersion }
+              : {}),
+          };
+        }
+        return {
+          kind: "busy",
+          message:
+            typeof payload?.error === "string"
+              ? payload.error
+              : "An update operation is already in progress on the remote peer",
+        };
+      }
+      if (response.status === 422 || response.status === 501 || response.status === 503) {
+        return {
+          kind: "unsupported",
+          message:
+            typeof payload?.error === "string"
+              ? payload.error
+              : "Remote peer does not support automatic updates",
+          ...(typeof payload?.code === "string" ? { code: payload.code } : {}),
+        };
+      }
+      if (!response.ok) {
+        const errorText =
+          typeof payload?.error === "string"
+            ? payload.error
+            : `Remote peer returned HTTP ${String(response.status)}`;
+        return { kind: "failed", message: errorText };
+      }
+      const parsed = c.remotePeerSelfUpdateResponseSchema.safeParse(payload);
+      if (!parsed.success) {
+        return { kind: "failed", message: "Remote peer returned an invalid update response" };
+      }
+      return { kind: "ok", data: parsed.data };
+    } catch (error) {
+      return {
+        kind: "failed",
+        message: peerRequestFailureMessage(error, "Could not reach remote peer update endpoint"),
+      };
+    }
+  }
+
+  /** Poll live self-update progress on the remote peer (`GET /api/peer/v1/update`). */
+  async readSelfUpdateStatus(
+    signal?: AbortSignal,
+  ): Promise<c.RemotePeerSelfUpdateStatusResponse | undefined> {
+    if (!this.record.enabled || !this.isHttpReady) return undefined;
+    const response = await peerFetch(this.record, "/api/peer/v1/update", {
+      method: "GET",
+      timeoutMs: 8_000,
+      signal: signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal,
+      ...this.outboundFetchOptions(),
+    });
+    const payload = await response.json().catch(() => undefined);
+    const parsed = c.remotePeerSelfUpdateStatusResponseSchema.safeParse(payload);
+    return parsed.success ? parsed.data : undefined;
   }
 
   async listDirs(path?: string) {

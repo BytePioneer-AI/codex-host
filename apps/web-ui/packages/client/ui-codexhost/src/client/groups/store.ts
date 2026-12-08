@@ -14,6 +14,7 @@ import type {
   GroupMessage,
   GroupRoom,
   GroupsAddMemberParams,
+  GroupsCancelWakeParams,
   GroupsCreateParams,
   GroupsPostMessageParams,
   GroupsReadMemoryResult,
@@ -29,6 +30,7 @@ import type {
 import { GroupRequestError, groupsApi } from "./api.ts";
 import { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
+import { GroupMessageQueueStore } from "./message-queue.ts";
 import {
   createLatestLeaderQueue,
   type LatestLeaderQueue,
@@ -325,6 +327,7 @@ export class GroupStore {
   readonly memberPrefixes: SnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>> =
     createSnapshotStore<ReadonlyMap<string, SessionGroupPrefixInfo>>(new Map());
   readonly composerDrafts: GroupComposerDraftStore = new GroupComposerDraftStore();
+  readonly messageQueue: GroupMessageQueueStore = new GroupMessageQueueStore();
 
   private listInflight: Promise<readonly GroupRoom[]> | undefined;
   private listStale = false;
@@ -381,6 +384,7 @@ export class GroupStore {
     this.pendingChangedAll = false;
     this.pendingChangedRoomIds.clear();
     this.composerDrafts.dispose();
+    this.messageQueue.dispose();
   }
 
   getScrollState(roomId: string): GroupScrollState | undefined {
@@ -740,6 +744,9 @@ export class GroupStore {
   }
 
   async stopRoom(roomId: string): Promise<GroupRoom> {
+    if (this.messageQueue.getSnapshot(roomId).items.length > 0) {
+      this.messageQueue.pauseRoom(roomId);
+    }
     try {
       let room: GroupRoom;
       try {
@@ -773,6 +780,12 @@ export class GroupStore {
       this.setStopError(roomId, message);
       throw error;
     }
+  }
+
+  async cancelWake(params: GroupsCancelWakeParams): Promise<readonly string[]> {
+    const { room, clearedPendingMemberIds } = await groupsApi.cancelWake(params);
+    this.upsertRoom(room);
+    return clearedPendingMemberIds;
   }
 
   /**
@@ -1005,6 +1018,13 @@ export class GroupStore {
   async postMessage(params: GroupsPostMessageParams): Promise<GroupMessage> {
     const { room, message, awakenedMemberIds } = await groupsApi.postMessage(params);
     if (awakenedMemberIds.length > 0) {
+      const pendingSet = new Set((room.pendingWakes ?? []).map((wake) => wake.memberId));
+      const immediateAwakenedIds = awakenedMemberIds.filter(
+        (memberId) => !pendingSet.has(memberId),
+      );
+      if (immediateAwakenedIds.length > 0) {
+        this.messageQueue.markMembersAwakened(room.roomId, immediateAwakenedIds);
+      }
       const awakenedSet = new Set(awakenedMemberIds);
       const threadIds = room.members
         .filter((member) => awakenedSet.has(member.memberId))
@@ -1607,6 +1627,7 @@ export class GroupStore {
     this.senderFilterOwnersByRoom.delete(roomId);
     this.messageWindowGen.delete(roomId);
     this.composerDrafts.clearRoom(roomId);
+    this.messageQueue.clearRoom(roomId);
     this.syncSidebarRooms(next);
     this.syncSidebarMeta();
   }

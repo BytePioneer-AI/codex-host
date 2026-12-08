@@ -52,6 +52,23 @@ export function sameHarnessModelRef(
   return left?.id === right?.id && left?.serviceTier === right?.serviceTier;
 }
 
+const BLACKBOX_DEFAULT_MODEL_HARNESS_IDS = new Set<string>(["antigravity"]);
+
+/**
+ * Whether a Harness's pre-session default model is concrete and reliably matches
+ * what a new Thread created without an explicit model will use.
+ */
+export function isKnownHarnessDefaultModel(
+  harnessId: string,
+  modelId: string | undefined,
+): boolean {
+  if (BLACKBOX_DEFAULT_MODEL_HARNESS_IDS.has(harnessId)) return false;
+  const trimmed = modelId?.trim();
+  if (!trimmed) return false;
+  const baseId = trimmed.split("\u001f", 1)[0]?.trim() ?? "";
+  return baseId.length > 0 && baseId.toLowerCase() !== "default";
+}
+
 /** String key for UI controls that cannot carry a Ref object. */
 export function harnessModelRefKey(ref: HarnessModelRef): string {
   return ref.serviceTier === undefined ? ref.id : `${ref.id}\u001f${ref.serviceTier}`;

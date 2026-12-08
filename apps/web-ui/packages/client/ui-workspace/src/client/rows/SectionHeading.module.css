@@ -82,6 +82,7 @@
 
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 @media (hover: none), (pointer: coarse) {

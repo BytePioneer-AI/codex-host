@@ -223,6 +223,7 @@ export {
   harnessModelRefIdSchema,
   harnessModelRefSchema,
   harnessModelServiceTierSchema,
+  isKnownHarnessDefaultModel,
   sameHarnessModelRef,
   harnessModelRefKey,
   harnessModelRefFromKey,

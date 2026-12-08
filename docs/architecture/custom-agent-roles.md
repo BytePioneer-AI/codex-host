@@ -60,7 +60,7 @@
 ## 跨 Harness 委派与 `@role` 改写
 
 - **CLI 委派**：`codexhost delegate start --role <slug> --task ...` 在 Host 端解析角色对应的 Harness、Model、Thinking 与完整 Markdown 指令并创建子 Thread；未知 slug 返回 `ROLE_NOT_FOUND`。优先级为 `CLI 显式参数 > 角色配置 > delegation.byHarness > Harness 原生默认`。
-- **`@role` 提及**：输入框 `@` 菜单将 **角色 / Roles** 置顶，选中后插入 `[@Name](subagent://codexhost-role/<slug>)`。Host 在 `delegation-mention-rewrite.ts` 中将其改写为轻量委派提示（包含角色简介与 `delegate start --role <slug>` 指令），避免把角色长提示词塞入父会话上下文；子会话被拉起时再由 Host 注入完整 Markdown 指令。
+- **`@role` / `#role` 提及**：Web UI 输入框 `@` / `#` 菜单与 Codex Desktop 输入框 `#` 菜单均将 **角色 / Roles** 置顶于 **委派 Agent** 之上（仅本地 Host 展示，无角色时不展示空分组），选中后插入 `[@Name](subagent://codexhost-role/<slug>)`（Desktop 优先写入原生 `agentMention` chip）。Host 在 `delegation-mention-rewrite.ts` 中将其改写为轻量委派提示（包含角色简介与 `delegate start --role <slug>` 指令），避免把角色长提示词塞入父会话上下文；子会话被拉起时再由 Host 注入完整 Markdown 指令。
 
 ## 头像资源与 Web UI
 

@@ -21,6 +21,7 @@ import {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   HOST_EXTENSIONS_RPC,
+  ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_CHANGED_EVENT,
   ROLES_DELETE_METHOD,
@@ -78,9 +79,15 @@ import {
   desktopShellOpenParamsSchema,
   desktopShellOpenResultSchema,
   type DesktopShellOpenResult,
+  WEB_CONNECT_DEVICES_METHOD,
+  webConnectDevicesRequestParamsSchema,
+  webConnectDevicesRequestResultSchema,
+  type WebConnectDevicesRequestParams,
+  type WebConnectDevicesRequestResult,
   WEB_OPEN_METHOD,
   webOpenParamsSchema,
   webOpenResultSchema,
+  type WebOpenParams,
   type WebOpenResult,
   consoleOpenParamsSchema,
   consoleOpenResultSchema,
@@ -428,7 +435,10 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   ): Promise<ReleaseAnnouncementGetResult | null>;
   acknowledgeReleaseAnnouncement?(input: ReleaseAnnouncementAcknowledgeParams): Promise<void>;
   openConsole?(): Promise<ConsoleOpenResult>;
-  openWeb?(): Promise<WebOpenResult>;
+  openWeb?(input?: WebOpenParams): Promise<WebOpenResult>;
+  requestWebConnectDevices?(
+    input: WebConnectDevicesRequestParams,
+  ): Promise<WebConnectDevicesRequestResult>;
   openDesktopShell?(): Promise<DesktopShellOpenResult>;
   inspectCodexAccountUsage?(input: CodexAccountUsageParams): Promise<CodexAccountUsageResult>;
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
@@ -441,7 +451,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   listCodexAccounts(): Promise<CodexAccountListResult>;
   refreshCodexAccounts(): Promise<CodexAccountListResult>;
   subscribeCodexAccounts?(listener: (state: CodexAccountChanged) => void): () => void;
-  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, or model/list JSON-RPC request. */
+  /** Send a strictly allowlisted Group Chat, Role, thread/list, thread/tree/read, model/list, or config/read JSON-RPC request. */
   sendDesktopSurfaceRequest?<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
@@ -1169,9 +1179,23 @@ export function createRendererModelClient(
       const params = releaseAnnouncementAcknowledgeParamsSchema.parse(input);
       await manager.sendRequest(RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD, params);
     },
-    async openWeb(): Promise<WebOpenResult> {
-      const result = await manager.sendRequest(WEB_OPEN_METHOD, webOpenParamsSchema.parse({}));
-      return webOpenResultSchema.parse(result);
+    async openWeb(input: WebOpenParams = {}): Promise<WebOpenResult> {
+      const params = webOpenParamsSchema.parse(input);
+      try {
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, params);
+        return webOpenResultSchema.parse(result);
+      } catch (error) {
+        if (params.backgroundOnly === undefined || !isInvalidParams(error)) throw error;
+        const result = await manager.sendRequest(WEB_OPEN_METHOD, {});
+        return webOpenResultSchema.parse(result);
+      }
+    },
+    async requestWebConnectDevices(
+      input: WebConnectDevicesRequestParams,
+    ): Promise<WebConnectDevicesRequestResult> {
+      const params = webConnectDevicesRequestParamsSchema.parse(input);
+      const result = await manager.sendRequest(WEB_CONNECT_DEVICES_METHOD, params);
+      return webConnectDevicesRequestResultSchema.parse(result);
     },
     async openDesktopShell(): Promise<DesktopShellOpenResult> {
       const result = await manager.sendRequest(
@@ -1320,9 +1344,11 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_DELETE_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_LIKE_METHOD,
+  ROLES_AVATAR_METHOD,
   "codexhost/thread/tree/read",
   "thread/list",
   "model/list",
+  "config/read",
 ]);
 
 function isInvalidParams(error: unknown): boolean {

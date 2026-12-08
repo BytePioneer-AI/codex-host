@@ -21,7 +21,8 @@ import {
   type RemotePeerTestResult,
   type RemotePeerUpdateParams,
 } from "@codexhost/shared-contracts";
-import { ApiError, remotePeersApi } from "./api.ts";
+import { ApiError } from "./api.ts";
+import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { PeerColorPicker } from "./PeerColorPicker.tsx";
 import {
   dispatchRemotePeersUpdated,
@@ -114,6 +115,7 @@ export function AddPeerModal({
   onOpenShareTab: () => void;
   t: RemotePeersTranslate;
 }): ReactNode {
+  const { remotePeers: peersApi } = useConnectDevicesAdapter();
   const [connectionTab, setConnectionTab] = useState<AddConnectionTab>("standard");
   const [mode, setMode] = useState<AddMode>("link");
   const [connectionUrl, setConnectionUrl] = useState("");
@@ -189,7 +191,7 @@ export function AddPeerModal({
     if (!isSshTab || sshConfigLoadedRef.current) return;
     sshConfigLoadedRef.current = true;
     let cancelled = false;
-    void remotePeersApi
+    void peersApi
       .listSshConfigHosts()
       .then((result) => {
         if (!cancelled && mountedRef.current) {
@@ -202,7 +204,7 @@ export function AddPeerModal({
     return () => {
       cancelled = true;
     };
-  }, [isSshTab]);
+  }, [isSshTab, peersApi]);
 
   const tabControlId = useId();
   const linkId = useId();
@@ -356,29 +358,32 @@ export function AddPeerModal({
     };
   };
 
-  const runProbe = useCallback(async (params: RemotePeerTestParams): Promise<void> => {
-    const seq = ++testSeqRef.current;
-    setTesting(true);
-    setFormError(null);
-    setTestResult(null);
-    setSelectedProjectIds(null);
-    setProjectsExpanded(false);
-    try {
-      const result = await remotePeersApi.test(params);
-      if (seq !== testSeqRef.current || !mountedRef.current) return;
-      setTestResult(result);
-      if (result.ok && result.projects !== undefined && result.projects.length > 0) {
-        setSelectedProjectIds(new Set(result.projects.map((project) => project.id)));
+  const runProbe = useCallback(
+    async (params: RemotePeerTestParams): Promise<void> => {
+      const seq = ++testSeqRef.current;
+      setTesting(true);
+      setFormError(null);
+      setTestResult(null);
+      setSelectedProjectIds(null);
+      setProjectsExpanded(false);
+      try {
+        const result = await peersApi.test(params);
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        setTestResult(result);
+        if (result.ok && result.projects !== undefined && result.projects.length > 0) {
+          setSelectedProjectIds(new Set(result.projects.map((project) => project.id)));
+        }
+      } catch (cause) {
+        if (seq !== testSeqRef.current || !mountedRef.current) return;
+        setTestResult({ ok: false, error: errorMessageOf(cause) });
+      } finally {
+        if (seq === testSeqRef.current && mountedRef.current) {
+          setTesting(false);
+        }
       }
-    } catch (cause) {
-      if (seq !== testSeqRef.current || !mountedRef.current) return;
-      setTestResult({ ok: false, error: errorMessageOf(cause) });
-    } finally {
-      if (seq === testSeqRef.current && mountedRef.current) {
-        setTesting(false);
-      }
-    }
-  }, []);
+    },
+    [peersApi],
+  );
 
   useEffect(() => {
     if (isSshTab || mode !== "link" || adding) return;
@@ -409,7 +414,7 @@ export function AddPeerModal({
       setSshTestResult(null);
       setSshSetupStep(null);
       try {
-        const result = await remotePeersApi.testSsh(built.params);
+        const result = await peersApi.testSsh(built.params);
         if (seq !== testSeqRef.current || !mountedRef.current) return;
         if (isSshCodexhostInstallRequired(result.errorCode)) {
           setSshSetupStep({
@@ -479,7 +484,7 @@ export function AddPeerModal({
         phase: "installing",
       });
       try {
-        const result = await remotePeersApi.installSsh(built.params);
+        const result = await peersApi.installSsh(built.params);
         if (seq !== testSeqRef.current || !mountedRef.current) return;
         if (!result.ok) {
           setSshSetupStep({
@@ -514,7 +519,7 @@ export function AddPeerModal({
 
     if (current.intent === "add") {
       try {
-        await remotePeersApi.addSsh(built.params);
+        await peersApi.addSsh(built.params);
         if (seq !== testSeqRef.current || !mountedRef.current) return;
         setSshPassword("");
         dispatchRemotePeersUpdated();
@@ -535,7 +540,7 @@ export function AddPeerModal({
     }
 
     try {
-      const testRes = await remotePeersApi.testSsh(built.params);
+      const testRes = await peersApi.testSsh(built.params);
       if (seq !== testSeqRef.current || !mountedRef.current) return;
       if (testRes.ok && testRes.codexhostInstalled) {
         setSshSetupStep(null);
@@ -604,7 +609,7 @@ export function AddPeerModal({
       setAdding(true);
       setFormError(null);
       try {
-        await remotePeersApi.addSsh(built.params);
+        await peersApi.addSsh(built.params);
         setSshPassword("");
         dispatchRemotePeersUpdated();
         await onAdded();
@@ -647,7 +652,7 @@ export function AddPeerModal({
     setAdding(true);
     setFormError(null);
     try {
-      const { peer, pairing } = await remotePeersApi.add(addParams);
+      const { peer, pairing } = await peersApi.add(addParams);
       if (
         probedProjects.length > 0 &&
         selectedProjectIds !== null &&
@@ -1209,6 +1214,7 @@ export function EditPeerModal({
   eventSource?: unknown;
   t: RemotePeersTranslate;
 }): ReactNode {
+  const { remotePeers: peersApi } = useConnectDevicesAdapter();
   const sshPeer = isSshPeer(peer);
   const [name, setName] = useState(peer.name);
   const [color, setColor] = useState<RemotePeerColor>(() =>
@@ -1255,7 +1261,7 @@ export function EditPeerModal({
     setSaving(true);
     setError(null);
     try {
-      const { peer: updated } = await remotePeersApi.update(payload);
+      const { peer: updated } = await peersApi.update(payload);
       dispatchRemotePeersUpdated(eventSource === undefined ? undefined : { source: eventSource });
       onSaved(updated);
     } catch (cause) {

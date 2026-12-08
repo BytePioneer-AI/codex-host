@@ -248,7 +248,9 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.
-            this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+            if (result.value.archivedSessionIds.includes(sessionId)) {
+              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+            }
             this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
           }
           return result;

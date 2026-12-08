@@ -26,6 +26,10 @@ import {
   type RemotePeerUpgradeState,
 } from "@codexhost/shared-contracts";
 import { remotePeersApi } from "./api.ts";
+import {
+  useConnectDevicesAdapter,
+  type ConnectDevicesRemotePeersApi,
+} from "./connect-devices-host-adapter.ts";
 import { PeerColorPicker, PEER_COLOR_LABEL } from "./PeerColorPicker.tsx";
 import {
   dispatchOpenAddRemoteWorkspace,
@@ -93,13 +97,17 @@ let cachedList: CachedPeerList | undefined;
 let inFlightPeers: Promise<CachedPeerList> | undefined;
 let cacheGeneration = 0;
 
-function fetchRemotePeers(force = false, refreshLatest = false): Promise<CachedPeerList> {
+function fetchRemotePeers(
+  api: Pick<ConnectDevicesRemotePeersApi, "list"> = remotePeersApi,
+  force = false,
+  refreshLatest = false,
+): Promise<CachedPeerList> {
   if (!force && inFlightPeers !== undefined) return inFlightPeers;
   if (force) {
     cacheGeneration += 1;
   }
   const generation = cacheGeneration;
-  const request = remotePeersApi
+  const request = api
     .list(refreshLatest ? { refreshLatest: true } : undefined)
     .then((result) => {
       const next: CachedPeerList = {
@@ -132,8 +140,10 @@ function updateCachedPeers(
   }
 }
 
-export function prefetchRemotePeers(): void {
-  void fetchRemotePeers().catch(() => undefined);
+export function prefetchRemotePeers(
+  api: Pick<ConnectDevicesRemotePeersApi, "list"> = remotePeersApi,
+): void {
+  void fetchRemotePeers(api).catch(() => undefined);
 }
 
 export function clearRemotePeersCache(): void {
@@ -197,10 +207,14 @@ function upgradePhaseLabel(upgrade: RemotePeerUpgradeState | undefined, t: Trans
 export function RemotePeersPanel({
   t,
   onOpenShareTab,
+  onWebNotRunning,
 }: {
   t: Translate;
   onOpenShareTab?: () => void;
+  onWebNotRunning?: () => void;
 }): ReactNode {
+  const adapter = useConnectDevicesAdapter();
+  const peersApi = adapter.remotePeers;
   const [view, setView] = useState<ListView>(() =>
     cachedList !== undefined
       ? {
@@ -288,7 +302,7 @@ export function RemotePeersPanel({
       const showSpinner = mode === "background";
       if (showSpinner) setRefreshing(true);
       try {
-        const result = await fetchRemotePeers(force, refreshLatest);
+        const result = await fetchRemotePeers(peersApi, force, refreshLatest);
         if (seq !== loadSeqRef.current) return;
         setView({
           kind: "ready",
@@ -299,6 +313,10 @@ export function RemotePeersPanel({
         });
       } catch (cause) {
         if (seq !== loadSeqRef.current) return;
+        if (adapter.isWebNotRunningError(cause)) {
+          onWebNotRunning?.();
+          return;
+        }
         if (mode === "initial") {
           setView({ kind: "failed", message: messageOf(cause) });
         }
@@ -306,7 +324,7 @@ export function RemotePeersPanel({
         if (seq === loadSeqRef.current) setRefreshing(false);
       }
     },
-    [],
+    [adapter, onWebNotRunning, peersApi],
   );
 
   useEffect(() => {
@@ -441,7 +459,7 @@ export function RemotePeersPanel({
       peers.map((item) => (item.peerId === peer.peerId ? optimistic : item));
     commitLocalPeersUpdate(replaceOptimistic);
     try {
-      const { peer: updated } = await remotePeersApi.update({
+      const { peer: updated } = await peersApi.update({
         peerId: peer.peerId,
         color,
       });
@@ -464,7 +482,7 @@ export function RemotePeersPanel({
     setActionError(null);
     setTogglingIds((prev) => new Set(prev).add(peer.peerId));
     try {
-      const { peer: updated } = await remotePeersApi.update({
+      const { peer: updated } = await peersApi.update({
         peerId: peer.peerId,
         enabled,
       });
@@ -487,7 +505,7 @@ export function RemotePeersPanel({
     setActionError(null);
     setReconnectingIds((prev) => new Set(prev).add(peer.peerId));
     try {
-      const { peer: updated } = await remotePeersApi.reconnect(peer.peerId);
+      const { peer: updated } = await peersApi.reconnect(peer.peerId);
       const replacePeer = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.map((item) => (item.peerId === updated.peerId ? updated : item));
       commitLocalPeersUpdate(replacePeer);
@@ -507,7 +525,7 @@ export function RemotePeersPanel({
     setActionError(null);
     setPairingIds((prev) => new Set(prev).add(peer.peerId));
     try {
-      const report = await remotePeersApi.syncMesh({
+      const report = await peersApi.syncMesh({
         peerIds: [peer.peerId],
         includeSelf: true,
         includeMesh: false,
@@ -535,7 +553,7 @@ export function RemotePeersPanel({
     setRemoveBusy(true);
     setRemoveError(null);
     try {
-      await remotePeersApi.remove(removedPeerId);
+      await peersApi.remove(removedPeerId);
       const filterRemoved = (peers: RemotePeerSummaryWithSsh[]): RemotePeerSummaryWithSsh[] =>
         peers.filter((item) => item.peerId !== removedPeerId);
       commitLocalPeersUpdate(filterRemoved);
@@ -557,7 +575,7 @@ export function RemotePeersPanel({
     setActionNotice(null);
     setUpgradingIds((prev) => new Set(prev).add(peer.peerId));
     try {
-      const result = await remotePeersApi.upgrade({
+      const result = await peersApi.upgrade({
         peerId: peer.peerId,
         ...(confirmRunningTasks ? { confirmRunningTasks: true } : {}),
       });
@@ -964,16 +982,18 @@ export function RemotePeersPanel({
                         />
                       </div>
                       <div className={css.menuColorDivider} role="separator" />
-                      <MenuItemButton
-                        icon={<IconPlusOutlineRegular size={14} />}
-                        disabled={!connected || toggling}
-                        onSelect={() => {
-                          setOpenMenuPeerId(null);
-                          dispatchOpenAddRemoteWorkspace(peer.hostId);
-                        }}
-                      >
-                        {t("remotePeers.action.addWorkspace")}
-                      </MenuItemButton>
+                      {adapter.canAddRemoteWorkspace && (
+                        <MenuItemButton
+                          icon={<IconPlusOutlineRegular size={14} />}
+                          disabled={!connected || toggling}
+                          onSelect={() => {
+                            setOpenMenuPeerId(null);
+                            dispatchOpenAddRemoteWorkspace(peer.hostId);
+                          }}
+                        >
+                          {t("remotePeers.action.addWorkspace")}
+                        </MenuItemButton>
+                      )}
                       {outdated && latestVersion && (
                         <MenuItemButton
                           icon={<UpgradeArrowIcon size={14} />}

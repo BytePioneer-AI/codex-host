@@ -7754,3 +7754,28 @@ it("tracks transient retry budgets per wake when two rooms share the same member
     host.close();
   }
 });
+
+it("records triggerSeq on agent replies without setting replyToSeq so annotation directives resolve to the triggering user message", async () => {
+  const { create, post, read, started, answer } = await setup();
+  const room = await create([
+    { kind: "harness", harnessId: "pi", handle: "pi", displayName: "Pi" },
+  ]);
+  const member = room.members[0]!;
+  const posted = await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Pi", member.memberId)} please address annotation 1`,
+  );
+  expect(posted.message.seq).toBe(1);
+
+  const turnId = await started(member.threadId);
+  await answer(turnId, 0, 'Addressed :codex-annotation{index="1"}.');
+
+  await vi.waitFor(async () => {
+    const messages = await read(room.roomId);
+    expect(messages.some((m) => m.senderType === "agent")).toBe(true);
+  });
+  const messages = await read(room.roomId);
+  const reply = messages.find((m) => m.senderType === "agent")!;
+  expect(reply.triggerSeq).toBe(posted.message.seq);
+  expect(reply.replyToSeq).toBeUndefined();
+});

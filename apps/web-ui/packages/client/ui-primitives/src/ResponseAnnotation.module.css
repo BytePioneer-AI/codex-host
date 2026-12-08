@@ -36,7 +36,20 @@
 .chipNumber {
   flex: none;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
+}
+
+.chipSource {
+  flex: none;
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .chipText {
@@ -112,10 +125,33 @@
   gap: 2px;
 }
 
+.cardHeadingRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .cardHeading {
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px;
   font-weight: 500;
+}
+
+.cardSource {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
 }
 
 .cardText {
@@ -357,6 +393,18 @@
 
 .trayBody {
   min-width: 0;
+}
+
+.traySource {
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .trayQuote,

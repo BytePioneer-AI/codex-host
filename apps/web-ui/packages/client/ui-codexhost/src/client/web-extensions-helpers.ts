@@ -188,6 +188,8 @@ export function sortModeLabel(mode: HostExtensionMarketplaceSortMode, t: Transla
       return t("extensions.sort.recommended");
     case "downloads":
       return t("extensions.sort.downloads");
+    case "likes":
+      return t("extensions.sort.likes");
     case "newest":
       return t("extensions.sort.newest");
     case "updated":
@@ -367,8 +369,9 @@ export function resolveScreenshotUrls(
 export function selectFeaturedCatalogEntries(
   entries: readonly HostExtensionCatalogEntry[],
   limit = HOST_EXTENSION_FEATURED_LIMIT,
+  host: "web" | "desktop" = "web",
 ): readonly HostExtensionCatalogEntry[] {
-  return selectFeaturedHostExtensions(entries, { host: "web", limit });
+  return selectFeaturedHostExtensions(entries, { host, limit });
 }
 
 export function hasHostCatalogUpdate(
@@ -653,14 +656,24 @@ export function parseHostGitHubSource(input: {
   return checked.success ? checked.data : null;
 }
 
-export function formatManagementError(error: unknown, t: Translate): string {
-  if (isHostExtensionAuthDisabledError(error)) {
+export function formatManagementError(
+  error: unknown,
+  t: Translate,
+  classifyError?: (
+    cause: unknown,
+  ) => "auth-disabled" | "unavailable" | "revision-conflict" | "other",
+): string {
+  const kind = classifyError?.(error);
+  if (kind === "auth-disabled" || (!classifyError && isHostExtensionAuthDisabledError(error))) {
     return t("extensions.authDisabled");
   }
-  if (isHostExtensionUnavailableError(error)) {
+  if (kind === "unavailable" || (!classifyError && isHostExtensionUnavailableError(error))) {
     return t("extensions.unavailable");
   }
-  if (isHostExtensionRevisionConflictError(error)) {
+  if (
+    kind === "revision-conflict" ||
+    (!classifyError && isHostExtensionRevisionConflictError(error))
+  ) {
     return t("extensions.error.stale");
   }
   if (error instanceof HostExtensionRpcError) {
@@ -670,6 +683,38 @@ export function formatManagementError(error: unknown, t: Translate): string {
     error instanceof Error ? error.message : String(error),
     t,
   );
+}
+
+/**
+ * Copy text via the async Clipboard API, falling back to `execCommand` on plain HTTP origins
+ * where `navigator.clipboard` is unavailable.
+ */
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (error) {
+      if (typeof window !== "undefined" && window.isSecureContext) throw error;
+    }
+  }
+  if (typeof document === "undefined" || document.body === null) {
+    throw new Error("Clipboard unavailable");
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    if (!document.execCommand("copy")) throw new Error("Clipboard copy rejected");
+  } finally {
+    textarea.remove();
+  }
 }
 
 export function fieldDefaultValue(field: DesktopExtensionSettingField): JsonValue {

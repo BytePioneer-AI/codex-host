@@ -117,13 +117,16 @@ import { inspectImage, readImageFile, WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
 import { WebRoles } from "./roles.ts";
-import { WebGroups } from "./groups.ts";
+import { remoteGroupRoomId, WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
 import {
+  GROUP_ATTACHMENT_DOWNLOAD_PATH,
   GROUP_ATTACHMENT_IMAGE_PATH,
   GROUP_ATTACHMENT_UPLOAD_PATH,
+  serveGroupAttachmentDownload,
   serveGroupAttachmentImage,
   serveGroupAttachmentUpload,
+  type RemoteGroupAttachmentsProxy,
 } from "./group-attachments-http.ts";
 import {
   PEER_ROLE_AVATAR_PREFIX,
@@ -587,6 +590,7 @@ const peerManager = new PeerHostManager(
         onNotification: broadcastNotification,
         hasListeners: hasNotificationListeners,
         sessionId: (threadId) => remoteSessionId(hostId, threadId),
+        roomId: (roomId) => remoteGroupRoomId(hostId, roomId),
       });
       const peerWatchNudge = attachPeerWatchNudge({
         hostId,
@@ -659,7 +663,8 @@ streams.setFallback((endpoint, args, sink) => {
   return dsh ? dsh.stream(endpoint, args, sink) : false;
 });
 preferences.register(rpc);
-new WebRoles(chHost, events).register(rpc);
+const roles = new WebRoles(chHost, events);
+roles.register(rpc);
 new WebGit(
   {
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
@@ -667,6 +672,22 @@ new WebGit(
   },
   { dataDir: data },
 ).register(rpc);
+const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
+  peerClient: (hostId) => peerManager.client(hostId),
+  uploadGroupAttachment: (peer, roomId, chunks, name, imageMediaType, contentLength) =>
+    peerAttachments.uploadGroupAttachment(
+      peer,
+      roomId,
+      chunks,
+      name,
+      imageMediaType,
+      contentLength,
+    ),
+  serveGroupImage: (peer, attachmentId, request, response) =>
+    peerAttachments.serveGroupImage(peer, attachmentId, request, response),
+  serveGroupDownload: (peer, attachmentId, name, request, response) =>
+    peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
+};
 const groups = new WebGroups(chHost, events, {
   peers: () => peerManager.groupPeers(),
   peer: (hostId) => peerManager.groupPeer(hostId),
@@ -942,7 +963,14 @@ const server = createWebServer((request, response) => {
         });
         return;
       }
-      if (peerRoute === "uploads" || peerRoute === "prompt" || peerRoute === "file") {
+      if (
+        peerRoute === "uploads" ||
+        peerRoute === "prompt" ||
+        peerRoute === "file" ||
+        peerRoute === "group-attachments/upload" ||
+        peerRoute === "group-attachments/image" ||
+        peerRoute === "group-attachments/download"
+      ) {
         if (!peerAttachmentsAvailable) {
           await sendPeerJson(404, { error: "Peer attachments unavailable" });
           return;
@@ -993,6 +1021,7 @@ const server = createWebServer((request, response) => {
           SERVER_VERSION,
           {
             attachments: peerAttachmentsAvailable,
+            groupAttachments: peerAttachmentsAvailable,
             workspaceFiles: peerWorkspaceFilesAvailable,
             officePreview: peerWorkspaceFilesAvailable,
             delegation: peerDelegationAvailable,
@@ -1067,7 +1096,7 @@ const server = createWebServer((request, response) => {
         return;
       }
       if (pathname === GROUP_ATTACHMENT_UPLOAD_PATH) {
-        await serveGroupAttachmentUpload(files, request, response);
+        await serveGroupAttachmentUpload(files, request, response, remoteGroupAttachments);
         return;
       }
       if (pathname === "/api/workspace-file/download-ticket") {
@@ -1175,8 +1204,18 @@ const server = createWebServer((request, response) => {
       );
       return;
     }
-    if (request.method === "GET" && pathname === GROUP_ATTACHMENT_IMAGE_PATH) {
-      serveGroupAttachmentImage(images, request, response);
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      pathname === GROUP_ATTACHMENT_IMAGE_PATH
+    ) {
+      await serveGroupAttachmentImage(images, request, response, remoteGroupAttachments);
+      return;
+    }
+    if (
+      (request.method === "GET" || request.method === "HEAD") &&
+      pathname === GROUP_ATTACHMENT_DOWNLOAD_PATH
+    ) {
+      await serveGroupAttachmentDownload(files, images, request, response, remoteGroupAttachments);
       return;
     }
     if (pathname.startsWith(PEER_ROLE_AVATAR_PREFIX)) {
@@ -1417,6 +1456,7 @@ function shutdown(exitCode = 0): Promise<void> {
       sharedWorkspaceSearchCache.close();
       remoteSessions.close();
       await preferences?.close();
+      roles.close();
       groups.close();
       displaySettings.close();
     } catch (error) {

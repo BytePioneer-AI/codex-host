@@ -25,12 +25,13 @@ import {
   resolvePeerProxyUrl,
   type PeerOutboundFetchInit,
 } from "./peer-outbound-proxy.ts";
-import { peerRequestError, readPeerJson } from "./peer-request-error.ts";
+import { peerRequestError, peerRequestFailureMessage, readPeerJson } from "./peer-request-error.ts";
 import { RpcError } from "./transport.ts";
 import { CUSTOM_ROLE_AVATAR_FILE } from "./role-avatars-http.ts";
 
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MANIFEST_REFRESH_INTERVAL_MS = 30_000;
+export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
 
 export type PeerFetchPath = `/api/${"ch" | "peer"}/v1/${string}` | "/api/codexhost/relaySet";
@@ -279,6 +280,18 @@ async function pinnedPeerGetJson(
       resolve(value);
     };
 
+    // `AbortSignal.timeout()` rejects with a code-less DOMException, so a probe that never gets an
+    // answer would otherwise collapse to the generic fallback message. Tag our own deadline with
+    // the ETIMEDOUT code a socket timeout uses, and forward caller aborts or socket errors as-is.
+    const transportFailure = (err: unknown): RpcError => {
+      if (timeoutSignal.aborted && !options.signal?.aborted) {
+        return peerRequestError(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }));
+      }
+      if (signal.aborted) return peerRequestError(signal.reason);
+      if (err instanceof Error) return peerRequestError(err);
+      return new RpcError("remote/offline", "Remote peer is unreachable");
+    };
+
     const req = openPeerHttpRequest(url, {
       method: "GET",
       headers: {
@@ -290,8 +303,8 @@ async function pinnedPeerGetJson(
       signal,
     });
 
-    req.on("error", () => {
-      fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+    req.on("error", (err) => {
+      fail(transportFailure(err));
     });
 
     req.once("upgrade", (_res, socket) => {
@@ -320,11 +333,14 @@ async function pinnedPeerGetJson(
         }
         chunks.push(buf);
       });
-      res.on("error", () => {
-        fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+      res.on("error", (err) => {
+        fail(transportFailure(err));
       });
       res.on("aborted", () => {
-        fail(new RpcError("remote/offline", "Remote peer is unreachable"));
+        // `aborted` fires before `error` on a mid-response socket teardown, so settling here with a
+        // synthesized error would discard the cause the socket already recorded on `res.errored`
+        // (ECONNRESET, EHOSTUNREACH, ...) and hide it from probe().
+        fail(transportFailure(res.errored ?? undefined));
       });
       res.on("end", () => {
         const rawText = Buffer.concat(chunks, totalBytes).toString("utf8");
@@ -758,7 +774,7 @@ export class PeerHostClient {
       const message =
         this.state === "auth-error"
           ? "Remote peer rejected the access token"
-          : "Remote peer manifest unavailable";
+          : peerRequestFailureMessage(e, "Remote peer manifest unavailable");
       this.lastError = message;
       this.setStreamOffline();
       this.initialConnection.resolve(undefined);
@@ -828,6 +844,8 @@ export class PeerHostClient {
         const query = new URLSearchParams({
           [c.THREAD_SECTION_CAPABILITY]: "1",
           [c.GROUP_ROOMS_CAPABILITY]: "1",
+          [c.AGENT_ROLES_CAPABILITY]: "1",
+          [c.GROUP_TURN_NOTIFICATIONS_CAPABILITY]: "1",
         });
         if (this.cursor) {
           query.set("epoch", this.cursor.epoch);
@@ -932,7 +950,7 @@ export class PeerHostClient {
       this.changed(this.hostId);
       if (this.state === "auth-error" && this.stopOnAuthError) return;
       await sleep(delay, undefined, { signal: this.life.signal }).catch(() => {});
-      delay = Math.min(delay * 2, 30000);
+      delay = Math.min(delay * 2, DEFAULT_MAX_RECONNECT_DELAY_MS);
     }
   }
 

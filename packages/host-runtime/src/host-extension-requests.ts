@@ -37,6 +37,7 @@ const SAFE_EXACT_MESSAGES = new Set([
   "Extension package files are missing",
   "Expected an absolute local path without dot segments",
   "Local package path must not traverse symlinks or special files",
+  "Extension like request failed",
 ]);
 
 const SAFE_MESSAGE_PREFIXES = [
@@ -46,6 +47,7 @@ const SAFE_MESSAGE_PREFIXES = [
   "Extension package size limit exceeded:",
   "Extension file exceeds size limit:",
   "Invalid image signature:",
+  "Extension like failed:",
 ];
 
 const SAFE_EXTENSION_LIMIT_PATTERN = /^At most \d+ Host extensions are supported$/u;
@@ -95,6 +97,8 @@ async function dispatch(
       return manager.catalogIcon(params(method, input));
     case RPC.catalogScreenshot:
       return manager.catalogScreenshot(params(method, input));
+    case RPC.like:
+      return manager.like(params(method, input));
     case RPC.install:
     case RPC.update: {
       const { source } = params(method, input);

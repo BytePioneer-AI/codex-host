@@ -7,10 +7,7 @@ import {
   type JsonValue,
 } from "@codexhost/shared-contracts";
 import { Button, SelectField, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
-import {
-  hostExtensionsApi,
-  isHostExtensionRevisionConflictError,
-} from "./web-native-extension-management-api.ts";
+import { webExtensionsTransport, type ExtensionsTransport } from "./extensions-host-adapter.ts";
 import {
   buildDefaultSettings,
   formatManagementError,
@@ -33,6 +30,10 @@ interface Props {
   schema: readonly DesktopExtensionSettingField[];
   locale: ExtensionLocale;
   t: Translate;
+  transport?:
+    Pick<ExtensionsTransport, "settingsGet" | "settingsSet" | "classifyError"> | undefined;
+  onSettingsSaved?:
+    ((extensionId: string, values: JsonObject, revision: number) => void) | undefined;
 }
 
 export function WebExtensionSettingsForm({
@@ -41,6 +42,8 @@ export function WebExtensionSettingsForm({
   schema,
   locale,
   t,
+  transport = webExtensionsTransport,
+  onSettingsSaved,
 }: Props): ReactNode {
   const [phase, setPhase] = useState<"loading" | "ready" | "failed">("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -58,6 +61,8 @@ export function WebExtensionSettingsForm({
   const writeVersionRef = useRef(0);
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSettingsSavedRef = useRef(onSettingsSaved);
+  onSettingsSavedRef.current = onSettingsSaved;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -87,7 +92,7 @@ export function WebExtensionSettingsForm({
       setPhase("loading");
       setLoadError(null);
       setSaveStatus({ kind: "idle" });
-      void hostExtensionsApi.settingsGet({ id: extensionId }, signal).then(
+      void transport.settingsGet({ id: extensionId }, signal).then(
         (result) => {
           if (signal?.aborted || !mountedRef.current) return;
           settingsRevisionRef.current = result.settingsRevision;
@@ -99,12 +104,12 @@ export function WebExtensionSettingsForm({
         },
         (cause: unknown) => {
           if (signal?.aborted || !mountedRef.current) return;
-          setLoadError(formatManagementError(cause, t));
+          setLoadError(formatManagementError(cause, t, transport.classifyError));
           setPhase("failed");
         },
       );
     },
-    [extensionId, schema, syncDraftsFromValues, t],
+    [extensionId, schema, syncDraftsFromValues, t, transport],
   );
 
   useEffect(() => {
@@ -122,13 +127,14 @@ export function WebExtensionSettingsForm({
         const sentVersion = writeVersionRef.current;
         pendingRef.current = null;
         try {
-          const saved = await hostExtensionsApi.settingsSet({
+          const saved = await transport.settingsSet({
             id: extensionId,
             expectedSettingsRevision: settingsRevisionRef.current,
             values: nextToSave,
           });
           if (!mountedRef.current) return;
           settingsRevisionRef.current = saved.settingsRevision;
+          onSettingsSavedRef.current?.(extensionId, saved.values, saved.settingsRevision);
           const isLatest = sentVersion === writeVersionRef.current && pendingRef.current === null;
           if (isLatest) {
             const merged = mergeSettingsWithDefaults(schema, saved.values);
@@ -145,14 +151,14 @@ export function WebExtensionSettingsForm({
           }
         } catch (cause: unknown) {
           if (!mountedRef.current) return;
-          if (isHostExtensionRevisionConflictError(cause)) {
+          if (transport.classifyError(cause) === "revision-conflict") {
             pendingRef.current = null;
             setSaveStatus({
               kind: "conflict",
               message: t("extensions.settings.conflict"),
             });
             try {
-              const latest = await hostExtensionsApi.settingsGet({ id: extensionId });
+              const latest = await transport.settingsGet({ id: extensionId });
               if (!mountedRef.current) return;
               settingsRevisionRef.current = latest.settingsRevision;
               const merged = mergeSettingsWithDefaults(schema, latest.values);
@@ -169,7 +175,7 @@ export function WebExtensionSettingsForm({
             setSaveStatus({
               kind: "error",
               message: t("extensions.settings.saveFailed", {
-                message: formatManagementError(cause, t),
+                message: formatManagementError(cause, t, transport.classifyError),
               }),
             });
           }
@@ -178,7 +184,7 @@ export function WebExtensionSettingsForm({
     } finally {
       drainingRef.current = false;
     }
-  }, [extensionId, schema, syncDraftsFromValues, t]);
+  }, [extensionId, schema, syncDraftsFromValues, t, transport]);
 
   const enqueueSave = useCallback(
     (nextValues: JsonObject) => {

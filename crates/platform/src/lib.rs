@@ -126,7 +126,8 @@ pub use macos_native_harness_broker::{
 #[cfg(target_os = "macos")]
 pub use macos_native_harness_broker::{
     NativeHarnessBrokerInstallOutcome, NativeHarnessBrokerStatus, inspect_native_harness_broker,
-    install_native_harness_broker, stop_native_harness_broker, uninstall_native_harness_broker,
+    install_native_harness_broker, prepare_native_harness_broker, stop_native_harness_broker,
+    uninstall_native_harness_broker,
 };
 pub use macos_shell_path::user_shell_path;
 #[cfg(target_os = "macos")]

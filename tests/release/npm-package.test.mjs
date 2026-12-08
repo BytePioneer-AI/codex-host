@@ -614,8 +614,10 @@ describe("npm package release", () => {
     expect(source).toContain('runNativeBroker("uninstall"');
     expect(source).toContain('userArguments[0] === "delegate"');
     expect(source).toContain('userArguments[0] === "thread"');
+    expect(source).toContain('userArguments[0] === "role"');
     expect(source).toContain('userArguments[0] === "client"');
     expect(source).toContain('userArguments[0] === "events"');
+    expect(source).toContain("codexhost role list|check ...");
     expect(source).toContain('userArguments[0] === "console"');
     expect(source).toContain('[consoleServer, userArguments[0] === "update" ? "update" : "open"]');
     expect(source).toContain('"--codexhost-delegation-cli"');
@@ -675,6 +677,8 @@ describe("npm package release", () => {
     ["host", "-h"],
     ["host", "help"],
     ["project", "list", "--query", "bat"],
+    ["role", "list", "--format", "json"],
+    ["role", "check", "architect"],
     ["thread", "file", "thread-id", "--path", "outputs/result.png"],
   ])("routes discovery, file reads and help through the npm CLI: %j", async (...args) => {
     const { result, calls } = await runGeneratedWrapperLifecycle("darwin", args, [0]);
@@ -759,6 +763,7 @@ describe("npm package release", () => {
   ];
   const brokerHarnessArguments = [
     [],
+    ["--harness", "antigravity"],
     ["--harness", "codebuddy"],
     ["--harness", "workbuddy"],
     ["--harness", "workbuddy-cn"],
@@ -771,7 +776,7 @@ describe("npm package release", () => {
       const { result, calls } = await runGeneratedWrapperLifecycle(
         "darwin",
         ["remote", command],
-        [0, 0, 0, 0, 0, 0],
+        [0, ...brokerHarnessArguments.map(() => 0)],
       );
 
       expect(result.status, result.stderr).toBe(0);
@@ -789,7 +794,7 @@ describe("npm package release", () => {
     );
 
     expect(result.status).toBe(5);
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(1 + brokerHarnessArguments.length);
   });
 
   it("reports a macOS broker status failure after remote status succeeds", async () => {
@@ -800,7 +805,7 @@ describe("npm package release", () => {
     );
 
     expect(result.status).toBe(9);
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(1 + brokerHarnessArguments.length);
     expect(calls.slice(1).map((call) => call.args)).toEqual(
       brokerHarnessArguments.map((harness) => ["broker", "status", ...harness, ...brokerTail]),
     );

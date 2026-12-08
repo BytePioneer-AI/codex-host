@@ -458,6 +458,24 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.menuItemCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menuItemSub {
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .menuDivider {
   height: 1px;
   margin: 4px 6px;
@@ -817,7 +835,10 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  overflow: hidden;
+  min-height: 20px;
+  margin: -2px -2px -2px 0;
+  padding: 2px 2px 2px 0;
+  overflow: visible;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 17px;
@@ -861,6 +882,168 @@
   flex: none;
   color: var(--dsw-alias-label-secondary);
   font-weight: 500;
+}
+
+@keyframes likeHeartPop {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.28);
+  }
+  72% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes likeFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 3px) scale(0.9);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -6px) scale(1);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -12px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -17px) scale(0.96);
+  }
+}
+
+.metaLikeSegment {
+  flex: none;
+  overflow: visible;
+}
+
+.likeAnchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.likeFloatBadge {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 1px);
+  z-index: 6;
+  pointer-events: none;
+  user-select: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #d43f5e;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: likeFloatUp 920ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+:global(body[data-ds-dark-theme]) .likeFloatBadge {
+  color: #f4728c;
+}
+
+.metaLikeStatic {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.likeInlineBtn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  height: 20px;
+  margin: -2px -5px;
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.likeInlineBtn:hover:not([aria-disabled="true"]) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.likeInlineBtn:hover:not([aria-disabled="true"]) .likeHeart {
+  color: #d43f5e;
+}
+
+.likeInlineBtn:active:not([aria-disabled="true"]) {
+  transform: scale(0.93);
+}
+
+.likeInlineBtnActive {
+  color: var(--dsw-alias-label-primary);
+}
+
+.likeInlineBtnActive .likeHeart {
+  color: #d43f5e;
+}
+
+:global(body[data-ds-dark-theme]) .likeInlineBtn:hover:not([aria-disabled="true"]) .likeHeart,
+:global(body[data-ds-dark-theme]) .likeInlineBtnActive .likeHeart {
+  color: #f4728c;
+}
+
+.likeInlineBtnMaxed {
+  cursor: default;
+}
+
+.likeInlineBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+.likeHeart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 140ms ease;
+}
+
+.likeHeartPop {
+  animation: likeHeartPop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.likeCount {
+  line-height: 1;
+}
+
+@media (pointer: coarse) {
+  .likeInlineBtn::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
 }
 
 .metaVersionUpgrade {
@@ -1192,7 +1375,7 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
 }
 
-.capBadge[data-platform="desktop"] {
+.capBadge[data-incompatible="true"] {
   color: var(--dsw-alias-state-warn-label);
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
@@ -1565,10 +1748,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .featuredCard {
+  .featuredCard,
+  .likeInlineBtn,
+  .likeHeart {
     transition: none;
   }
 
+  .likeHeartPop,
+  .likeFloatBadge,
   .skeletonBar,
   .skeletonIcon,
   .skeletonBtn {

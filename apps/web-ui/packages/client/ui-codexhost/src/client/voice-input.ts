@@ -1,10 +1,36 @@
-import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {
   VoiceAudioFormat,
   VoiceErrorCode,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
 import { convertAudioBlobToPcm16Wav, isWavMimeType } from "./voice-wav.ts";
+
+/** Cursor or end-of-draft range captured before asynchronous transcription. */
+export interface VoiceInsertionSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly draftRev: number;
+}
+
+/** Minimal composer action surface required by {@link VoiceInput}. */
+export interface VoiceComposerActions {
+  captureInsertion(placement?: "end"): VoiceInsertionSpan;
+  insertText(text: string, span: VoiceInsertionSpan): boolean;
+  persistDraft(): void;
+  submit(): void;
+}
+
+export const GROUP_VOICE_KEY_PREFIX = "group:";
+
+export function groupVoiceKey(roomId: string): string {
+  return `${GROUP_VOICE_KEY_PREFIX}${roomId}`;
+}
+
+export function roomIdFromGroupVoiceKey(key: string): string | undefined {
+  return key.startsWith(GROUP_VOICE_KEY_PREFIX)
+    ? key.slice(GROUP_VOICE_KEY_PREFIX.length)
+    : undefined;
+}
 
 /** Service codes plus browser-side recording failures; the view localizes them. */
 export type VoiceInputError =
@@ -66,7 +92,7 @@ export interface VoiceInputOptions {
 const IDLE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });
 
 interface SessionBindingEntry {
-  actions: InputActions;
+  actions: VoiceComposerActions;
   locked: boolean;
   available: boolean;
   tokens: Set<symbol>;
@@ -75,8 +101,8 @@ interface SessionBindingEntry {
 interface SessionVoiceEntry {
   state: VoiceInputState;
   insertion?: {
-    actions: InputActions;
-    span: ReturnType<InputActions["captureInsertion"]>;
+    actions: VoiceComposerActions;
+    span: VoiceInsertionSpan;
   };
   audio?: Blob;
   abort?: AbortController;
@@ -234,7 +260,12 @@ export class VoiceInput {
    * from {@link syncBinding} prevents transient `locked`/`available` updates from
    * disrupting an active recording or invalidating an in-flight transcription.
    */
-  bind(sessionId: string, actions: InputActions, locked = false, available = true): () => void {
+  bind(
+    sessionId: string,
+    actions: VoiceComposerActions,
+    locked = false,
+    available = true,
+  ): () => void {
     let binding = this.bindings.get(sessionId);
     if (!binding) {
       binding = { actions, locked, available, tokens: new Set() };
@@ -267,7 +298,12 @@ export class VoiceInput {
   }
 
   /** Update transient composer flags without changing the Session's mount identity. */
-  syncBinding(sessionId: string, actions: InputActions, locked: boolean, available: boolean): void {
+  syncBinding(
+    sessionId: string,
+    actions: VoiceComposerActions,
+    locked: boolean,
+    available: boolean,
+  ): void {
     const binding = this.bindings.get(sessionId);
     if (!binding) return;
     binding.actions = actions;

@@ -161,6 +161,9 @@ export const hostExtensionsApi = {
     signal?: AbortSignal,
   ) => callHostExtensionsRpc(HOST_EXTENSIONS_RPC.catalog, params, signal),
 
+  like: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.like>) =>
+    callHostExtensionsRpc(HOST_EXTENSIONS_RPC.like, params),
+
   install: (params: HostExtensionsRpcParams<typeof HOST_EXTENSIONS_RPC.install>) =>
     callHostExtensionsRpc(HOST_EXTENSIONS_RPC.install, params),
 

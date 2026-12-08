@@ -612,11 +612,17 @@ impl ObservedProcessTree {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn observe_descendants(&mut self) -> Result<Vec<ProcessSnapshot>, PlatformError> {
+        let scan = self.collect_linux_scan(false)?;
+        self.observe_linux_scan_with_clock(scan, std::time::Instant::now, false)
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn observe_linux_scan(
         &mut self,
         scan: super::linux_process_observation::ProcessScan,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_linux_scan_with_clock(scan, std::time::Instant::now)
+        self.observe_linux_scan_with_clock(scan, std::time::Instant::now, true)
     }
 
     #[cfg(test)]
@@ -626,7 +632,7 @@ impl ObservedProcessTree {
         scan: super::linux_process_observation::ProcessScan,
         now: std::time::Instant,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_linux_scan_with_clock(scan, || now)
+        self.observe_linux_scan_with_clock(scan, || now, true)
     }
 
     #[cfg(target_os = "linux")]
@@ -634,6 +640,7 @@ impl ObservedProcessTree {
         &mut self,
         mut scan: super::linux_process_observation::ProcessScan,
         clock: impl FnOnce() -> std::time::Instant,
+        include_group_members: bool,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let desktop_only = self.desktop_instance_id.is_some();
         if desktop_only {
@@ -692,7 +699,7 @@ impl ObservedProcessTree {
         self.known.retain(|p| !scan.replaced.contains(&p.id));
         self.known_instances
             .retain(|id, _| !scan.replaced.contains(id));
-        let owned = self.observe_frame(&scan.snapshots, |roots| {
+        let owned = self.observe_frame(&scan.snapshots, include_group_members, |roots| {
             if !desktop_only {
                 return scan.descendants(roots, &scan.snapshots);
             }
@@ -1041,12 +1048,18 @@ impl ObservedProcessTree {
         &mut self,
         snapshots: &[ProcessSnapshot],
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
-        self.observe_frame(snapshots, |roots| descendant_snapshots(roots, snapshots))
+        self.observe_frame(
+            snapshots,
+            #[cfg(target_os = "linux")]
+            true,
+            |roots| descendant_snapshots(roots, snapshots),
+        )
     }
 
     fn observe_frame(
         &mut self,
         snapshots: &[ProcessSnapshot],
+        #[cfg(target_os = "linux")] include_group_members: bool,
         descendants_of: impl FnOnce(&[u32]) -> Vec<ProcessSnapshot>,
     ) -> Result<Vec<ProcessSnapshot>, PlatformError> {
         let current_root = snapshots.iter().find(|process| process.id == self.root.id);
@@ -1099,6 +1112,11 @@ impl ObservedProcessTree {
         let mut observed = self
             .process_group_id
             .map_or_else(Vec::new, |process_group_id| {
+                // Retention only needs proven descendants; cleanup must also check the group.
+                #[cfg(target_os = "linux")]
+                if !include_group_members {
+                    return Vec::new();
+                }
                 snapshots
                     .iter()
                     .filter(|process| {

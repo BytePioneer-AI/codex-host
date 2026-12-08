@@ -111,6 +111,44 @@ describe("Kimi Code History & Diff", () => {
   });
 
   describe("parseKimiWireLog", () => {
+    it("does not project a pending notification as an empty ended turn", async () => {
+      const records = [
+        {
+          type: "turn.prompt",
+          turnId: 0,
+          promptId: "user",
+          input: [{ type: "text", text: "Run a task" }],
+        },
+        { type: "turn.ended", turnId: 0, reason: "completed" },
+        {
+          type: "turn.prompt",
+          turnId: 1,
+          promptId: "notification",
+          trigger: "notify",
+          origin: { kind: "task", taskId: "background-1" },
+          input: [{ type: "text", text: "Background task finished" }],
+        },
+        { type: "turn.cancel", turnId: 1 },
+        { type: "prompt.completed", promptId: "user", reason: "completed" },
+      ];
+      const wire = records.map((record) => JSON.stringify(record)).join("\n");
+      const pending = await parseKimiWireLog(wire, "notification-session");
+      expect(pending.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual(["turn:0"]);
+
+      const completed = await parseKimiWireLog(
+        `${wire}\n${JSON.stringify({
+          type: "context.append_loop_event",
+          event: { type: "content.part", part: { type: "text", text: "The task is done." } },
+        })}\n${JSON.stringify({ type: "turn.ended", turnId: 1, reason: "completed" })}`,
+        "notification-session",
+      );
+      expect(completed.at(-1)).toMatchObject({
+        nativeTurnRef: { nativeTurnKey: "turn:1" },
+        items: [{ item: { type: "agentMessage", text: "The task is done." } }],
+        outcome: { status: "succeeded" },
+      });
+    });
+
     it("parses completed turn with tool calls, text and file diff", async () => {
       const mainHomeDir = path.join(tempDir, "main");
       await mkdir(path.join(mainHomeDir, "file-history"), { recursive: true });

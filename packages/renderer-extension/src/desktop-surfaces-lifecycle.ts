@@ -15,6 +15,7 @@ import {
   writeRendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { mountRendererRailTooltip } from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
 
 export const ROLES_TRIGGER_ATTRIBUTE = "data-codexhost-roles-trigger";
@@ -82,6 +83,7 @@ interface DesktopSurfacesAdapter {
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
   listThreads(): Promise<
     readonly {
       readonly id: string;
@@ -89,6 +91,9 @@ interface DesktopSurfacesAdapter {
       readonly cwd: string;
       readonly updatedAt: number;
       readonly running: boolean;
+      readonly parentThreadId?: string | undefined;
+      readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+      readonly failed?: boolean | undefined;
     }[]
   >;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
@@ -99,6 +104,11 @@ interface DesktopSurfacesAdapter {
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+}
+
+interface DesktopSettingsSurfaceHandle {
+  hasOpenOverlay(): boolean;
+  unmount(): void;
 }
 
 interface DesktopSurfacesRuntime {
@@ -113,6 +123,11 @@ interface DesktopSurfacesRuntime {
     adapter: DesktopSurfacesAdapter,
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
+  mountSettingsSurface?(
+    kind: "extensions",
+    shadowRoot: ShadowRoot,
+    adapter: unknown,
+  ): DesktopSettingsSurfaceHandle;
   resolveRoleAvatarUrl?(avatar: string): string;
 }
 
@@ -139,7 +154,7 @@ export interface DesktopSurfacesLifecycleControl {
   close(): void;
   setLocale(locale: RendererSettingsLocale): void;
   refresh(): boolean;
-  syncHarnessCatalogClient(): void;
+  syncLocalHostClient(): void;
   dispose(): void;
 }
 
@@ -256,7 +271,6 @@ function createRolesRailTrigger(
   const button = doc.createElement("button");
   button.type = "button";
   button.setAttribute("aria-label", label);
-  button.title = label;
   button.style.position = "relative";
   button.style.display = "inline-flex";
   button.style.alignItems = "center";
@@ -273,6 +287,7 @@ function createRolesRailTrigger(
   button.style.outlineOffset = "2px";
   button.append(createRolesSvgIcon(doc));
   root.append(button);
+  const tooltip = mountRendererRailTooltip(button, label);
 
   let selected = false;
   let hovered = false;
@@ -302,9 +317,10 @@ function createRolesRailTrigger(
     },
     setLabel(nextLabel: string): void {
       button.setAttribute("aria-label", nextLabel);
-      button.title = nextLabel;
+      tooltip.setLabel(nextLabel);
     },
     dispose(): void {
+      tooltip.dispose();
       button.removeEventListener("pointerenter", onEnter);
       button.removeEventListener("pointerleave", onLeave);
       button.removeEventListener("click", onClick);
@@ -339,7 +355,7 @@ export function installDesktopSurfacesLifecycle(
       close: () => {},
       setLocale: () => {},
       refresh: () => false,
-      syncHarnessCatalogClient: () => {},
+      syncLocalHostClient: () => {},
       dispose: () => {},
     };
   }
@@ -555,6 +571,9 @@ export function installDesktopSurfacesLifecycle(
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[]
     >;
   } | null = null;
@@ -566,21 +585,34 @@ export function installDesktopSurfacesLifecycle(
       return inFlightThreads.promise;
     }
     const work = (async () => {
+      const treeParentsPromise = sendRequest<{ parents?: Record<string, string> }>(
+        "codexhost/thread/tree/read",
+        {},
+      )
+        .then((res) =>
+          res && typeof res.parents === "object" && res.parents !== null ? res.parents : {},
+        )
+        .catch(() => ({}) as Record<string, string>);
       const result: {
         id: string;
         title: string;
         cwd: string;
         updatedAt: number;
         running: boolean;
+        parentThreadId?: string | undefined;
+        pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+        failed?: boolean | undefined;
       }[] = [];
       const seenIds = new Set<string>();
       const seenCursors = new Set<string>();
       let cursor: string | undefined;
+      let treeParents: Record<string, string> | undefined;
       for (let page = 0; page < MAX_THREAD_LIST_PAGES; page += 1) {
         const raw = await sendRequest<{
           data?: readonly Record<string, unknown>[];
           nextCursor?: string | null;
         }>("thread/list", cursor !== undefined ? { limit: 100, cursor } : { limit: 100 });
+        treeParents ??= await treeParentsPromise;
         const rows = Array.isArray(raw?.data) ? raw.data : [];
         for (const row of rows) {
           if (!row || typeof row !== "object") continue;
@@ -593,13 +625,27 @@ export function installDesktopSurfacesLifecycle(
             (typeof row.preview === "string" && row.preview.trim().slice(0, 80)) ||
             id.slice(0, 8);
           const cwd = typeof row.cwd === "string" ? row.cwd : "";
-          const status = row.status as { type?: unknown } | undefined;
+          const status = row.status as { type?: unknown; activeFlags?: unknown } | undefined;
+          const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags : [];
+          const pendingInteractionKind = activeFlags.includes("waitingOnApproval")
+            ? ("approval" as const)
+            : activeFlags.includes("waitingOnUserInput")
+              ? ("question" as const)
+              : undefined;
+          const failed = status?.type === "systemError";
+          const parentThreadId =
+            Object.hasOwn(treeParents, id) && typeof treeParents[id] === "string" && treeParents[id]
+              ? treeParents[id]
+              : undefined;
           result.push({
             id,
             title,
             cwd,
             updatedAt: normalizeTimestampMs(row.updatedAt ?? row.createdAt),
             running: status?.type === "active",
+            ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+            ...(pendingInteractionKind !== undefined ? { pendingInteractionKind } : {}),
+            ...(failed ? { failed: true } : {}),
           });
         }
         const nextCursor =
@@ -928,25 +974,55 @@ export function installDesktopSurfacesLifecycle(
   const groupChangeListeners = new Set<(event: { roomId?: string }) => void>();
   let subscribedGroupsClient: RendererModelClient | null = null;
   let unsubscribeGroupsClient: (() => void) | null = null;
+  const roleChangeListeners = new Set<() => void>();
+  let subscribedRolesClient: RendererModelClient | null = null;
+  let unsubscribeRolesClient: (() => void) | null = null;
+
+  const syncRolesClientSubscription = (client = options.getClient()): void => {
+    if (disposed) return;
+    if (
+      (roleChangeListeners.size === 0 && !options.onRolesUpdated) ||
+      !client?.sendDesktopSurfaceRequest
+    ) {
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
+      return;
+    }
+    if (client === subscribedRolesClient) return;
+    unsubscribeRolesClient?.();
+    subscribedRolesClient = client;
+    unsubscribeRolesClient =
+      client.subscribeRolesChanged?.(() => {
+        for (const listener of [...roleChangeListeners]) listener();
+        options.onRolesUpdated?.();
+      }) ?? null;
+  };
 
   const syncGroupsClientSubscription = (client = options.getClient()): void => {
     if (disposed) return;
-    if (groupChangeListeners.size === 0 || !client?.subscribeGroupsChanged) {
+    if (groupChangeListeners.size === 0 || !client?.sendDesktopSurfaceRequest) {
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
       return;
     }
-    if (client === subscribedGroupsClient && unsubscribeGroupsClient) return;
-    const reconnected = subscribedGroupsClient !== null;
+    if (client === subscribedGroupsClient) return;
     unsubscribeGroupsClient?.();
     subscribedGroupsClient = client;
-    unsubscribeGroupsClient = client.subscribeGroupsChanged((event) => {
-      for (const listener of [...groupChangeListeners]) listener(event);
-    });
-    if (reconnected) {
-      for (const listener of [...groupChangeListeners]) listener({});
-    }
+    unsubscribeGroupsClient =
+      client.subscribeGroupsChanged?.((event) => {
+        for (const listener of [...groupChangeListeners]) listener(event);
+      }) ?? null;
+    // A usable client is required before the sidebar can load its first room list.
+    for (const listener of [...groupChangeListeners]) listener({});
+  };
+
+  const syncLocalHostClient = (): void => {
+    const client = options.getClient();
+    syncGroupsClientSubscription(client);
+    syncRolesClientSubscription(client);
+    syncHarnessCatalogClient(client);
   };
 
   const sharedAdapter: DesktopSurfacesAdapter = {
@@ -978,8 +1054,9 @@ export function installDesktopSurfacesLifecycle(
       ]);
     },
     async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-      syncGroupsClientSubscription();
       const client = options.getClient();
+      syncGroupsClientSubscription(client);
+      syncRolesClientSubscription(client);
       if (!client?.sendDesktopSurfaceRequest) {
         throw new Error("Local Host client is unavailable");
       }
@@ -991,6 +1068,14 @@ export function installDesktopSurfacesLifecycle(
       return () => {
         groupChangeListeners.delete(listener);
         syncGroupsClientSubscription();
+      };
+    },
+    subscribeRolesChanged(listener) {
+      roleChangeListeners.add(listener);
+      syncRolesClientSubscription();
+      return () => {
+        roleChangeListeners.delete(listener);
+        syncRolesClientSubscription();
       };
     },
     listThreads,
@@ -1055,7 +1140,8 @@ export function installDesktopSurfacesLifecycle(
     const container = doc.createElement("div");
     container.setAttribute(DESKTOP_SURFACE_HOST_ATTRIBUTE, kind);
     container.style.position = "fixed";
-    container.style.zIndex = "2147482900";
+    // Rail pages share the Settings layer so native rail tooltips can overlap them.
+    container.style.zIndex = kind === "group-modal" ? "2147482900" : "40";
     container.style.display = "block";
     container.style.overflow = "hidden";
     container.style.background =
@@ -1123,9 +1209,7 @@ export function installDesktopSurfacesLifecycle(
       mountedAny = true;
     }
     ensureSidebarGroupsMounted();
-    const client = options.getClient();
-    syncGroupsClientSubscription(client);
-    syncHarnessCatalogClient(client);
+    syncLocalHostClient();
     if (hostContainer) syncHostBounds();
     updateSelectionState();
     return mountedAny || Boolean(sidebarHost?.isConnected);
@@ -1149,7 +1233,7 @@ export function installDesktopSurfacesLifecycle(
       for (const listener of [...localeListeners]) listener(locale);
     },
     refresh,
-    syncHarnessCatalogClient,
+    syncLocalHostClient,
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -1172,6 +1256,7 @@ export function installDesktopSurfacesLifecycle(
       schemeListeners.clear();
       showGroupsListeners.clear();
       groupChangeListeners.clear();
+      roleChangeListeners.clear();
       harnessCatalogListeners.clear();
       harnessCatalogClient = null;
       cachedHarnesses = null;
@@ -1179,6 +1264,9 @@ export function installDesktopSurfacesLifecycle(
       unsubscribeGroupsClient?.();
       unsubscribeGroupsClient = null;
       subscribedGroupsClient = null;
+      unsubscribeRolesClient?.();
+      unsubscribeRolesClient = null;
+      subscribedRolesClient = null;
     },
   };
 }

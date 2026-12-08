@@ -19,6 +19,7 @@ export const DESKTOP_EXTENSION_SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
 
 export const DESKTOP_EXTENSION_ASSET_MAX_BYTES = 16 * 1024 * 1024;
 export const DESKTOP_EXTENSION_SETTINGS_MAX_BYTES = 1024 * 1024;
+export const EXTENSION_LIKES_MAX_PER_EXTENSION = 5;
 
 export const desktopExtensionIdSchema = installedPluginIdSchema;
 export const desktopExtensionSlotSchema = z.enum([
@@ -297,6 +298,7 @@ export const desktopExtensionCatalogEntrySchema = z.strictObject({
   repository: desktopExtensionHttpUrlSchema,
   stars: z.number().int().min(0).optional(),
   downloads: z.number().int().min(0).optional(),
+  likes: z.number().int().min(0).optional(),
   categories: categoriesSchema.optional(),
   trustTier: desktopExtensionTrustTierSchema.default("community"),
   icon: desktopExtensionHttpUrlSchema.optional(),

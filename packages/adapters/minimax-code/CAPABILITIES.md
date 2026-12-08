@@ -23,12 +23,12 @@
 | A6 | 取消 | 必做 | P0 | 支持 | `src/session.ts` | 原生流式输出中取消，收到一次 `cancelled`。同一 ACP Session 的下一 Prompt 成功，具有独立 Ref，事件只含下一 Turn 的输出 | Fixture 覆盖取消时缺少关联证据并省略 Ref |
 | A7 | 只读快照 | 必做 | P0 | 支持 | `src/history.ts` | 真实即时及重新加载后的快照一致。WAL Fixture 验证冷读前后目录清单一致 | 冷数据库无 sidecar 时使用 immutable 读。有已验证的活动 WAL/SHM 时使用 SQLite 只读连接。只有 `-wal` 时也按普通只读方式打开 |
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/history.ts`、`src/session.ts` | 原生实时、冷读和恢复 Ref 一致。Fixture 覆盖竞争写入、压缩后历史和抑制回放 | |
-| A9 | 错误与并发 | 必做 | P0 | 支持 | `src/native.ts`、`src/session.ts` | 原生 loopback HTTP 错误保留 `nativeFailure`。实机流式输出期间重叠开始返回 `sessionBusy`，关闭后开始返回 `invalidState`。Fixture 覆盖重复响应及不确定身份 | 未穷举原生迟到更新与取消的所有交错 |
+| A9 | 错误与并发 | 必做 | P0 | 支持 | `src/native.ts`、`src/session.ts`、`src/history.ts` | 原生 loopback HTTP 错误保留 `nativeFailure`。ACP 错误消息经凭据脱敏后保留具体原因。Fixture 覆盖首个输出前连续失败、当前进程唯一 ingress 归属、其他进程归属、缺少归属和歧义时省略 Ref。实机流式输出期间重叠开始返回 `sessionBusy`，关闭后开始返回 `invalidState` | 未穷举原生迟到更新与取消的所有交错 |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/session.ts`、`src/acp-transport.ts` | 真实 Loader 关闭并重新打开插件，随后原生恢复 | |
 | B1 | 切换 Model | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 隔离的 Anthropic 格式 `magpie` Provider 通过真实 Loader 枚举 `custom_provider:magpie/auto~MiniMax-M4`，原生确认从 `custom_provider:magpie/auto~MiniMax-M3.1-Flash` 切换到该 Model | 连接页和 Session 都使用 ACP 广告。兼容旧版 `m:…` 和 `0.8.3+` 的 `provider/model[#variant]`（含嵌套 Model ID）。强制思考 Model 使用原生单项，可切换 Model 优先空变体，原生拒绝时尝试唯一的已广告非空变体。隔离 ACP 检查中，M4 和 M3.1-Flash 拒绝空变体并确认 Thinking，M3 确认两种变体。`magpie` 验证未发起 Prompt，未验证认证网关推理 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 Loader 启动官方 CLI 后，隔离 `magpie` Provider 的 Model 广告 `low` 和 `high`。插件发出切换请求并收到 `high` 生效回执 | 仅在原生广告该选项时启用 |
 | B3 | 权限模式 | 原生有则必做 | P1 | 支持 | `src/configuration.ts` | 真实 `default`→`auto`→`default` 往返及原生确认 | 当前 ACP 子进程作用域 |
-| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 不支持 | `src/adapter.ts` | | 不发布无人值守策略 |
+| B4 | 无人值守执行 | 必做（支持或明确拒绝） | P1 | 支持 | `src/adapter.ts`、`src/session.ts` | `test/adapter.test.ts` 覆盖全放行创建、显式非全放行模式拒绝、原生未广告时拒绝；Windows `0.7.1` 真实 ACP 探针验证全放行下 shell 执行无审批 | `unattended-full-access` 在新建 Session 后强制选择并核对原生 `bypassPermissions`，确认不了才拒绝 |
 | B5 | Fork | 原生有则必做 | P1 | 不支持 | `src/adapter.ts` | `0.7.1` 的 `session/fork` 校验当前 Session 的工作目录，并复制当前 Session | 原生请求和实现都不接受历史检查点，无法按指定 Turn 分叉 |
 | B6 | 跨目录 Fork | 原生有则必做 | P2 | 不适用 | | | |
 | B7 | 回滚最后一轮 | 原生有则必做 | P1 | 不支持 | | | |
@@ -60,7 +60,7 @@
 
 MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列，导致下一 Prompt 被原生拒绝（`An earlier queued message has priority`）。提交答复前，插件通过本 ACP 进程观察到的请求 ID 关联原生 ingress 并等待其完成，期间继续接收 ACP 更新。原生继续 Turn 通过快照提供。冷数据库检查无法观察到完全发生于两次检查之间的 WAL 生命周期。数据根或 Session 目录验证失败时拒绝读取。
 
-两个 ACP 客户端可以向同一 Session 写入。实时 Ref 使用当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。消息按 `(session_id, msg_id)` 关联。提问按 Session 和 `request_id` 验证原生请求记录，再通过 journal 中一致的 `ask_user` 工具结果确认归属。原生响应未声明续跑时，所有证据须指向同一 Turn。`0.8.x` 声明 `continuationTurnIds` 时，逐条验证消息和提问都属于声明链，并核对各段 ingress 终态。实时 Ref 指向有原始用户输入的初始 Turn，快照保留续跑 Turn 的独立 Ref。模型替换的无 ID 提示仅实时展示。原生失败和取消缺少关联证据时保留结果并省略 Ref。`help`、`status`、`doctor`、`context`、`skills`、`usage`、`compact` 的直接 ACP 文本响应没有消息 ID 和 journal Turn。成功的直接响应仅作为临时结果发布。经 Model 执行的 Skill 仍须关联 journal。
+两个 ACP 客户端可以向同一 Session 写入。实时 Ref 使用当前 ACP 进程观察到的 `agent_message_chunk.messageId`、`agent_thought_chunk.messageId` 或 `ask_user` 完成更新中的原生 `request_id`。消息按 `(session_id, msg_id)` 关联。提问按 Session 和 `request_id` 验证原生请求记录，再通过 journal 中一致的 `ask_user` 工具结果确认归属。原生响应未声明续跑时，所有证据须指向同一 Turn。`0.8.x` 声明 `continuationTurnIds` 时，逐条验证消息和提问都属于声明链，并核对各段 ingress 终态。实时 Ref 指向有原始用户输入的初始 Turn，快照保留续跑 Turn 的独立 Ref。模型替换的无 ID 提示仅实时展示。原生失败和取消缺少关联证据时保留结果并省略 Ref。 首个输出前失败时，也可用发送前的 Turn ID 集合与当前 ACP 子进程的原生 ingress ownership 关联，要求新增归属唯一、已激活且已失败，并核对原始用户输入；其他进程、无归属和歧义时不认领。`help`、`status`、`doctor`、`context`、`skills`、`usage`、`compact` 的直接 ACP 文本响应没有消息 ID 和 journal Turn。成功的直接响应仅作为临时结果发布。经 Model 执行的 Skill 仍须关联 journal。
 
 ## 插件外改动
 
@@ -71,6 +71,7 @@ MiniMax Code `0.7.1` 可能在提问 Turn 完成前把答复留在原生队列�
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
 | Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/minimax-code` | 覆盖 ACP 版本与配置、可用性缓存、进程关闭、SQLite WAL、历史身份、命令与 Skill、用量及子会话只读历史 |
+| 首个输出前失败 | macOS arm64，官方 `0.8.4`，隔离数据根、打包插件、本地 HTTP 429 服务 | 两次连续失败均保留原生用量限制消息并返回不同的原生 Turn ref；历史恰为两个失败 Turn，关闭后恢复的 Ref 与实时一致。Host 回归测试验证历史刷新保留实时错误，优先于原生历史中的通用错误 |
 | 类型及边界 | `npx tsc -b packages/adapters/minimax-code`、`node tools/check-boundaries.mjs` | 均通过 |
 | 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 构建预装插件并验证 Host 加载 |
 | 真实原生验收 | `0.7.1`、Windows、隔离数据根、本地 HTTP loopback | 验证文本、精确身份、恢复、权限模式与 Model 切换、edit、原生失败和取消。早期组合探测的取消请求未到 loopback，独立流式探测随后验证取消、重叠开始和关闭后开始。分次探测验证真实 shell 审批、冷读与恢复的 edit patch，以及立即作答后的独立 Turn。提问 `44b61cee-78b8-4645-b5db-0297bcc48f43` 与继续 `turn_d4e72991-21a6-425d-8b38-8d632dc76ec2` 的 Ref 跨冷读和恢复一致。Model 和 Thinking 切换通过隔离配置接口验证。认证网关推理、Desktop 和多成员端到端委派尚未验收 |

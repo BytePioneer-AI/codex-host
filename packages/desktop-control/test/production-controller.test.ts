@@ -1,4 +1,5 @@
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -514,5 +515,127 @@ describe("production Desktop Controller", () => {
     expect(install).toHaveBeenCalledTimes(2);
     expect(firstClose).toHaveBeenCalledOnce();
     expect(secondClose).toHaveBeenCalledOnce();
+  });
+
+  it("wakes the monitor loop immediately when the active Session is invalidated", async () => {
+    const abort = new AbortController();
+    const snapshot = controllerSnapshot();
+    const invalidateListeners = new Set<() => void>();
+    const ensureInstalled = vi.fn(async () => {
+      abort.abort();
+      return snapshot;
+    });
+    const session: RendererCdpControlSession = {
+      snapshot,
+      ensureInstalled,
+      activateDesktop: vi.fn(async () => 1),
+      executeRenderer: vi.fn(),
+      onInvalidate: (listener) => {
+        invalidateListeners.add(listener);
+        return () => invalidateListeners.delete(listener);
+      },
+      close: vi.fn(),
+    };
+    let resolveSleep: (() => void) | undefined;
+    const sleep = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSleep = resolve;
+        }),
+    );
+
+    const run = runDesktopController(controllerOptions(), abort.signal, {
+      readRenderer: vi.fn(async () => "production renderer"),
+      install: vi.fn(async () => session),
+      startAttachmentServer: vi.fn(async () => attachmentServer()),
+      ready: vi.fn(),
+      sleep,
+      monitorIntervalMs: 60_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(sleep).toHaveBeenCalledOnce();
+    });
+    expect(ensureInstalled).not.toHaveBeenCalled();
+    for (const listener of invalidateListeners) listener();
+
+    await run;
+    expect(ensureInstalled).toHaveBeenCalledOnce();
+    resolveSleep?.();
+  });
+
+  it.each([
+    {
+      label: "discovered SSH host absent from auto-connect catalog",
+      host: { hostId: "remote-ssh-discovered:uk", state: "disconnected" },
+      steady: true,
+    },
+    {
+      label: "managed host with autoConnect disabled",
+      host: { hostId: "remote-ssh-codex-managed:prod", state: "disconnected", autoConnect: false },
+      steady: true,
+    },
+    {
+      label: "discovered SSH host with autoConnect disabled",
+      host: { hostId: "remote-ssh-discovered:uk", state: "disconnected", autoConnect: false },
+      steady: true,
+    },
+    {
+      label: "discovered SSH host with autoConnect enabled",
+      host: { hostId: "remote-ssh-discovered:uk", state: "disconnected", autoConnect: true },
+      steady: false,
+    },
+    {
+      label: "managed disconnected host without autoConnect=false",
+      host: { hostId: "remote-ssh-codex-managed:prod", state: "disconnected" },
+      steady: false,
+    },
+    { label: "connected host", host: { state: "connected" }, steady: true },
+    { label: "errored host", host: { state: "error", autoConnect: false }, steady: false },
+    { label: "connecting host", host: { state: "connecting" }, steady: false },
+    { label: "unknown host state", host: { state: "pending" }, steady: false },
+    { label: "missing host state", host: {}, steady: false },
+    { label: "malformed entry", host: null, steady: false },
+  ])("selects steady vs recovery remote polling interval for $label", async ({ host, steady }) => {
+    let currentTime = 0;
+    const abort = new AbortController();
+    const executeRenderer = vi.fn(async () => ({ result: [host] }));
+    const session: RendererCdpControlSession = {
+      snapshot: controllerSnapshot(),
+      ensureInstalled: vi.fn(async () => controllerSnapshot()),
+      activateDesktop: vi.fn(async () => 1),
+      executeRenderer: executeRenderer as RendererCdpControlSession["executeRenderer"],
+      close: vi.fn(),
+    };
+    let cycles = 0;
+    await runDesktopController(controllerOptions(), abort.signal, {
+      readRenderer: vi.fn(async () => "production renderer"),
+      install: vi.fn(async () => session),
+      startAttachmentServer: vi.fn(async () => attachmentServer()),
+      ready: vi.fn(),
+      now: () => currentTime,
+      monitorIntervalMs: 1,
+      async sleep() {
+        await setImmediate();
+        cycles += 1;
+        if (cycles === 1) {
+          expect(executeRenderer).toHaveBeenCalledTimes(1);
+          currentTime = 5_000;
+        } else if (cycles === 2) {
+          expect(executeRenderer).toHaveBeenCalledTimes(steady ? 1 : 2);
+          if (!steady) {
+            abort.abort();
+            return;
+          }
+          currentTime = 59_999;
+        } else if (cycles === 3) {
+          expect(executeRenderer).toHaveBeenCalledTimes(1);
+          currentTime = 60_000;
+        } else {
+          expect(executeRenderer).toHaveBeenCalledTimes(2);
+          abort.abort();
+        }
+      },
+    });
   });
 });

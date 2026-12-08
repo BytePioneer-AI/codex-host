@@ -517,7 +517,17 @@ export class NativeClientChannel {
         const pending = this.#unconfirmedModes.get(threadId);
         if (pending) pending.firstTurn = "started";
       }
-      if (!statusUnloaded) this.#host.events.changed(threadId, value.method);
+      if (!statusUnloaded) {
+        if (
+          value.method === "turn/completed" &&
+          typeof endedTurn === "string" &&
+          endedTurn.length > 0
+        ) {
+          this.#host.events.changed(threadId, value.method, endedTurn);
+        } else {
+          this.#host.events.changed(threadId, value.method);
+        }
+      }
       if (clearedPending) this.#host.events.changed(threadId, "serverRequest/resolved");
       if (asyncQuestionsChanged)
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
@@ -1108,6 +1118,14 @@ export class NativeClientChannel {
         this.#unconfirmedModes.set(threadId, unconfirmed);
       return unavailable(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  pendingInteractionThreadIds(): string[] {
+    const prefix = `${NATIVE_REQUEST_PREFIX}${this.#generationToken}:`;
+    const ids = new Set<string>();
+    for (const pending of this.#pending.values()) ids.add(pending.threadId);
+    for (const threadId of this.#asyncQuestions.pendingThreadIds(prefix)) ids.add(threadId);
+    return [...ids];
   }
 
   interactions(threadId: string): ClientInteraction[] {

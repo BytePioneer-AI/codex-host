@@ -1,6 +1,8 @@
-/** Clean host-agnostic adapter contract for mounting React Group Chat & Roles inside Codex Desktop. */
+/** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
+import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
 
 export type DesktopSurfaceKind = "groups" | "roles" | "group-modal";
+export type DesktopSettingsSurfaceKind = "extensions";
 
 export interface DesktopThreadSummary {
   readonly id: string;
@@ -8,6 +10,9 @@ export interface DesktopThreadSummary {
   readonly cwd: string;
   readonly updatedAt: number;
   readonly running: boolean;
+  readonly parentThreadId?: string | undefined;
+  readonly pendingInteractionKind?: "approval" | "plan-review" | "question" | undefined;
+  readonly failed?: boolean | undefined;
 }
 
 export interface DesktopHarnessOption {
@@ -58,6 +63,7 @@ export interface DesktopSurfacesAdapter {
   setShowGroupsInSidebar?(visible: boolean): Promise<void>;
   rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   subscribeGroupsChanged(listener: (event: { roomId?: string }) => void): () => void;
+  subscribeRolesChanged?(listener: () => void): () => void;
   listThreads(): Promise<readonly DesktopThreadSummary[]>;
   subscribeHarnessCatalog(listener: DesktopHarnessCatalogListener): () => void;
   getWorkspaceRoots(): readonly string[];
@@ -75,6 +81,19 @@ export interface DesktopSurfaceHandle {
   unmount(): void;
 }
 
+export interface DesktopSettingsSurfaceHandle {
+  hasOpenOverlay(): boolean;
+  unmount(): void;
+}
+
+export interface DesktopExtensionsSurfaceAdapter {
+  readonly locale: string;
+  readonly colorScheme: "light" | "dark";
+  subscribeLocale(listener: (locale: string) => void): () => void;
+  subscribeColorScheme(listener: (scheme: "light" | "dark") => void): () => void;
+  readonly extensions: ExtensionsHostAdapter;
+}
+
 export interface DesktopSurfacesRuntime {
   mount(
     kind: DesktopSurfaceKind,
@@ -87,5 +106,10 @@ export interface DesktopSurfacesRuntime {
     adapter: DesktopSurfacesAdapter,
     options?: { readonly isGroupMainActive?: () => boolean },
   ): DesktopSurfaceHandle;
+  mountSettingsSurface?(
+    kind: DesktopSettingsSurfaceKind,
+    shadowRoot: ShadowRoot,
+    adapter: DesktopExtensionsSurfaceAdapter,
+  ): DesktopSettingsSurfaceHandle;
   resolveRoleAvatarUrl?(avatar: string): string;
 }

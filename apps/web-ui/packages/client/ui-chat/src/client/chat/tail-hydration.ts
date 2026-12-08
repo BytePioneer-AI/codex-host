@@ -178,12 +178,8 @@ export interface TailFirstHydrationInput {
   readonly onBeforePrepend?: (() => void) | undefined;
   /** Hydration priority requested by scroll restore: `"end"` expands lower batches first, `"all"` releases the full window. */
   readonly hydrationPriorityRef?: MutableRefObject<HydrationPriority> | undefined;
-  /** Release the lower tail bound immediately (e.g. when the user submits new input). */
+  /** Release the lower tail bound immediately when explicitly requested by a caller. */
   readonly releaseTailBound?: boolean | undefined;
-  /** Latest committed transcript node key, used to release a bounded tail when a durable user node appends directly. */
-  readonly lastKey?: string | null | undefined;
-  /** Whether `lastKey` refers to a user node. */
-  readonly lastIsUser?: boolean | undefined;
 }
 
 export interface TailFirstHydrationResult {
@@ -201,7 +197,6 @@ interface SessionWindowState {
   readonly endIndex: number | null;
   readonly startEntryId: string | null;
   readonly savedAnchorKey: string | null;
-  readonly lastKey: string | null;
 }
 
 function realignBoundedWindow(
@@ -264,8 +259,6 @@ export function useTailFirstHydration({
   onBeforePrepend,
   hydrationPriorityRef,
   releaseTailBound = false,
-  lastKey = null,
-  lastIsUser = false,
 }: TailFirstHydrationInput): TailFirstHydrationResult {
   const hasChatViewRequest = viewRequest?.view === "chat";
   const canUseRaf = typeof requestAnimationFrame === "function";
@@ -278,7 +271,6 @@ export function useTailFirstHydration({
         endIndex: null,
         startEntryId: null,
         savedAnchorKey: null,
-        lastKey,
       };
     }
     if (!canUseRaf) {
@@ -288,7 +280,6 @@ export function useTailFirstHydration({
         endIndex: null,
         startEntryId: null,
         savedAnchorKey: null,
-        lastKey,
       };
     }
     const savedScroll = chatScroll.read();
@@ -305,7 +296,6 @@ export function useTailFirstHydration({
       endIndex,
       startEntryId: startEntry !== undefined ? entryIdentity(startEntry) : null,
       savedAnchorKey: bounded ? (savedScroll?.anchorKey ?? null) : null,
-      lastKey,
     };
   };
 
@@ -313,13 +303,6 @@ export function useTailFirstHydration({
     sessionId,
     ...computeForEntries(),
   }));
-
-  const directUserAppend =
-    state.initialized &&
-    state.endIndex !== null &&
-    lastIsUser &&
-    lastKey !== null &&
-    lastKey !== state.lastKey;
 
   let current = state;
   if (state.sessionId !== sessionId) {
@@ -335,17 +318,15 @@ export function useTailFirstHydration({
       endIndex: null,
       startEntryId: null,
       savedAnchorKey: null,
-      lastKey,
     };
     setState(current);
-  } else if ((releaseTailBound || directUserAppend) && state.endIndex !== null) {
+  } else if (releaseTailBound && state.endIndex !== null) {
     const stillBounded = state.startIndex > 0;
     current = {
       ...state,
       endIndex: null,
       startEntryId: stillBounded ? state.startEntryId : null,
       savedAnchorKey: stillBounded ? state.savedAnchorKey : null,
-      lastKey,
     };
     setState(current);
   } else if (state.initialized && (state.startIndex > 0 || state.endIndex !== null)) {
@@ -363,7 +344,6 @@ export function useTailFirstHydration({
   const effectiveEndIndex =
     hasChatViewRequest ||
     releaseTailBound ||
-    directUserAppend ||
     current.endIndex === null ||
     current.endIndex >= entries.length
       ? null

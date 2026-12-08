@@ -21,7 +21,7 @@
   border-radius: 50%;
   corner-shape: round;
   background: transparent;
-  color: color-mix(in srgb, var(--dsw-alias-label-secondary) 82%, transparent);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
     background-color 140ms ease,

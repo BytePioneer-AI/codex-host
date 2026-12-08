@@ -1,5 +1,17 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import {
+  harnessConfigurationStateSchema,
+  harnessModelCatalogSchema,
+  harnessModelRefSchema,
+  harnessPermissionModeScopeSchema,
+  harnessResolvedModelLabelSchema,
+  harnessThinkingOptionSchema,
+} from "./harness-models.js";
+import {
+  harnessPermissionModeCatalogSchema,
+  harnessPermissionModeIdSchema,
+} from "./harness-permission-modes.js";
 import { harnessIdSchema, harnessThinkingOptionIdSchema, hostThreadIdSchema } from "./ids.js";
 
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
@@ -140,6 +152,7 @@ export const groupRoomRemoteHostSchema = z.object({
   displayName: nonblankString,
   state: nonblankString.optional(),
   color: z.string().optional(),
+  attachments: z.boolean().optional(),
   filePreview: z.boolean().optional(),
   memberSidebarVisibility: z.boolean().optional(),
   sharedMemory: z.boolean().optional(),
@@ -247,6 +260,7 @@ const newThreadOptions = {
   ...optionalMemberEdits,
   model: roleModelSchema.optional(),
   thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  permissionModeId: harnessPermissionModeIdSchema.optional(),
   worktree: z.boolean().optional(),
 };
 
@@ -276,6 +290,8 @@ export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
 export const GROUPS_READ_MEMORY_METHOD = "codexhost/groups/memory/read";
 export const GROUPS_UPDATE_MEMORY_METHOD = "codexhost/groups/memory/update";
 export const GROUPS_INSPECT_CWD_METHOD = "codexhost/groups/cwd/inspect";
+export const GROUPS_INSPECT_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/inspect";
+export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/config/update";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 
 const roomIdentity = { roomId: groupRoomIdSchema };
@@ -512,6 +528,55 @@ export const groupsInspectCwdResultSchema = z.object({
   hasHeadCommit: z.boolean().optional(),
   autoInitGitSupported: z.boolean().optional(),
 });
+export const groupMemberConfigCapabilitiesSchema = z.object({
+  selectModel: z.boolean(),
+  selectThinkingOption: z.boolean(),
+  selectPermissionMode: z.boolean(),
+  permissionModeScope: harnessPermissionModeScopeSchema.default("live"),
+});
+export const groupMemberConfigSnapshotSchema = z.object({
+  memberId: groupMemberIdSchema,
+  threadId: hostThreadIdSchema,
+  harnessId: harnessIdSchema,
+  cwd: z.string().optional(),
+  effectiveModel: harnessModelRefSchema.optional(),
+  resolvedModelLabel: harnessResolvedModelLabelSchema.optional(),
+  effectiveThinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+  availableThinkingOptions: z.array(harnessThinkingOptionSchema).optional(),
+  effectivePermissionModeId: harnessPermissionModeIdSchema.optional(),
+  catalog: harnessModelCatalogSchema.optional(),
+  permissionModes: harnessPermissionModeCatalogSchema.optional(),
+  capabilities: groupMemberConfigCapabilitiesSchema.optional(),
+  running: z.boolean().optional(),
+  error: z.string().optional(),
+});
+export const groupsInspectMemberConfigParamsSchema = z.strictObject({
+  ...roomIdentity,
+  memberId: groupMemberIdSchema.optional(),
+});
+export const groupsInspectMemberConfigResultSchema = z.object({
+  ...roomIdentity,
+  members: z.array(groupMemberConfigSnapshotSchema),
+});
+export const groupsUpdateMemberConfigParamsSchema = z
+  .strictObject({
+    ...memberIdentity,
+    model: harnessModelRefSchema.optional(),
+    thinkingOptionId: harnessThinkingOptionIdSchema.optional(),
+    permissionModeId: harnessPermissionModeIdSchema.optional(),
+  })
+  .refine(
+    (value) =>
+      value.model !== undefined ||
+      value.thinkingOptionId !== undefined ||
+      value.permissionModeId !== undefined,
+    "Provide at least one configuration field to update",
+  );
+export const groupsUpdateMemberConfigResultSchema = z.object({
+  ...memberIdentity,
+  threadId: hostThreadIdSchema,
+  configuration: harnessConfigurationStateSchema,
+});
 
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
@@ -601,6 +666,12 @@ export type GroupsUpdateMemoryParams = z.infer<typeof groupsUpdateMemoryParamsSc
 export type GroupsUpdateMemoryResult = z.infer<typeof groupsUpdateMemoryResultSchema>;
 export type GroupsInspectCwdParams = z.infer<typeof groupsInspectCwdParamsSchema>;
 export type GroupsInspectCwdResult = z.infer<typeof groupsInspectCwdResultSchema>;
+export type GroupMemberConfigCapabilities = z.infer<typeof groupMemberConfigCapabilitiesSchema>;
+export type GroupMemberConfigSnapshot = z.infer<typeof groupMemberConfigSnapshotSchema>;
+export type GroupsInspectMemberConfigParams = z.infer<typeof groupsInspectMemberConfigParamsSchema>;
+export type GroupsInspectMemberConfigResult = z.infer<typeof groupsInspectMemberConfigResultSchema>;
+export type GroupsUpdateMemberConfigParams = z.infer<typeof groupsUpdateMemberConfigParamsSchema>;
+export type GroupsUpdateMemberConfigResult = z.infer<typeof groupsUpdateMemberConfigResultSchema>;
 
 export const GROUP_MEMBER_MENTION_SCHEME = "group-member://";
 export const GROUP_MEMBER_MENTION_ALL_TARGET = "all";

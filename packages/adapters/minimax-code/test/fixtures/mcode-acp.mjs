@@ -70,6 +70,7 @@ const configOptions = () => [
     options: [
       { value: "default", name: "Ask" },
       { value: "auto", name: "Auto" },
+      ...(existsSync("no-bypass") ? [] : [{ value: "bypassPermissions", name: "Full access" }]),
     ],
   },
 ];
@@ -153,7 +154,9 @@ if (process.argv.includes("--version")) {
           }),
         );
       delegationWriter
-        .prepare(`INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, ?, ?, NULL)`)
+        .prepare(
+          `INSERT INTO local_runtime_turn_ingress (session_id, turn_id, status, accepted_at_ms, completed_at_ms, accepted_sequence) VALUES (?, ?, ?, ?, ?, NULL)`,
+        )
         .run(
           childId,
           rawOutput.details.sub_turn_id,
@@ -197,6 +200,7 @@ if (process.argv.includes("--version")) {
         [`user-${key}`, "user", input],
         [messageId, "assistant", toolCalls ? "" : "answer"],
       ]) {
+        if (!id) continue;
         row.run(
           sessionId,
           id,
@@ -212,7 +216,7 @@ if (process.argv.includes("--version")) {
         );
       }
       db.prepare(
-        "INSERT INTO local_runtime_turn_ingress VALUES (?, ?, ?, unixepoch() * 1000, NULL, NULL)",
+        "INSERT INTO local_runtime_turn_ingress (session_id, turn_id, status, accepted_at_ms, completed_at_ms, accepted_sequence) VALUES (?, ?, ?, unixepoch() * 1000, NULL, NULL)",
       ).run(sessionId, key, status);
     } finally {
       db.close();
@@ -589,6 +593,37 @@ if (process.argv.includes("--version")) {
           journal("refused", "refused-output", input, undefined, "failed");
           text("refused-output", "refused");
           result(id, { stopReason: "refusal", _meta: { "minimax-code/turn": null } });
+          break;
+        }
+        if (input.startsWith("quota ")) {
+          const db = new DatabaseSync(
+            join(process.env.MINIMAX_DATA_DIR, "v2", "sqlite", "runtime-state.sqlite"),
+          );
+          const offset = db.prepare("SELECT count(*) AS n FROM local_runtime_turn_ingress").get().n;
+          const keys =
+            input === "quota ambiguous"
+              ? [`quota-${offset}`, `quota-${offset + 1}`]
+              : [`quota-${offset}`];
+          for (const key of keys) {
+            journal(key, undefined, input, undefined, "failed");
+            if (input === "quota unclaimed") continue;
+            const ownership = {
+              claimId: `turn-lease:${process.pid + (input === "quota foreign" ? 1 : 0)}:fixture.claim`,
+              turnId: key,
+              phase: "activated",
+            };
+            db.prepare(
+              "UPDATE local_runtime_turn_ingress SET input_metadata_json = ? WHERE turn_id = ?",
+            ).run(JSON.stringify({ pluginHookSession: { ownership } }), key);
+          }
+          db.close();
+          send({
+            id,
+            error: {
+              code: -32603,
+              message: "MiniMax Code Runtime failed: 429 usage limit exceeded",
+            },
+          });
           break;
         }
         if (input === "fail") {

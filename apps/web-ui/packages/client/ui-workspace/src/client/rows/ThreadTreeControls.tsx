@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { useThreadTreeView } from "./ThreadTreeView.tsx";
+import { threadChildrenOverflowKey } from "../thread-tree.ts";
 import type { SessionNode } from "../tree.ts";
 import css from "./ThreadTreeControls.module.css";
 import { threadTreeSummary } from "./thread-tree-presentation.ts";
@@ -19,29 +20,93 @@ import { ThreadTreeStylePrompt } from "./ThreadTreeStylePrompt.tsx";
 const ChildGroupContext = createContext<string | undefined>(undefined);
 export const useThreadChildGroup = () => useContext(ChildGroupContext);
 
+const DEFAULT_ROW_KEY_OF = (id: string): string => `session:${id}`;
+
 export function ThreadTreeRows({
   roots,
+  rowKeyOf = DEFAULT_ROW_KEY_OF,
   children,
 }: {
   roots: readonly SessionNode[];
+  rowKeyOf?: ((id: string) => string) | undefined;
   children: (node: SessionNode) => ReactNode;
 }) {
-  return roots.map((node) => <ThreadTreeBranch key={node.id} node={node} renderRow={children} />);
+  return roots.map((node) => (
+    <ThreadTreeBranch key={node.id} node={node} rowKeyOf={rowKeyOf} renderRow={children} />
+  ));
+}
+
+function ThreadChildrenMoreButton({
+  parentId,
+  parentRowKey,
+  depth,
+  hiddenCount,
+  onShowMore,
+  t,
+}: {
+  parentId: string;
+  parentRowKey: string;
+  depth: number;
+  hiddenCount: number;
+  onShowMore: () => void;
+  t: WorkspaceBrowserProps["t"];
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (button !== null && document.activeElement === button) {
+        button
+          .closest('[role="tree"]')
+          ?.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(parentRowKey)}"]`)
+          ?.focus({ preventScroll: true });
+      }
+    };
+  }, [parentRowKey]);
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      className={css.moreChildren}
+      data-row-key={threadChildrenOverflowKey(parentId, parentRowKey)}
+      data-thread-parent={parentId}
+      data-thread-children-more={parentId}
+      tabIndex={-1}
+      style={{ "--dsh-thread-indent": `${Math.min(depth + 1, 3) * 24}px` } as CSSProperties}
+      onClick={(event) => {
+        event.stopPropagation();
+        onShowMore();
+      }}
+    >
+      {t("threadTree.showMore", { n: hiddenCount })}
+    </button>
+  );
 }
 
 function ThreadTreeBranch({
   node,
+  rowKeyOf,
   renderRow,
 }: {
   node: SessionNode;
+  rowKeyOf: (id: string) => string;
   renderRow: (node: SessionNode) => ReactNode;
 }) {
   const groupId = useId();
-  const { expansion, stylePrompt, dismissStylePrompt, collapseStyle, setCollapseStyle, t } =
-    useThreadTreeView();
+  const {
+    expansion,
+    childWindow,
+    showMoreChildren,
+    stylePrompt,
+    dismissStylePrompt,
+    collapseStyle,
+    setCollapseStyle,
+    t,
+  } = useThreadTreeView();
   const expanded = expansion[node.id] === true;
   const depth = node.tree?.depth ?? 0;
   const children = node.tree?.children ?? [];
+  const visible = expanded && children.length > 0 ? childWindow(node.id, children) : null;
   return (
     <div className={css.branch} data-thread-branch={node.id}>
       <ChildGroupContext.Provider value={groupId}>{renderRow(node)}</ChildGroupContext.Provider>
@@ -69,7 +134,23 @@ function ThreadTreeBranch({
           className={css.children}
           style={{ "--dsh-thread-guide-indent": `${Math.min(depth, 3) * 24}px` } as CSSProperties}
         >
-          {expanded && <ThreadTreeRows roots={children}>{renderRow}</ThreadTreeRows>}
+          {visible !== null && (
+            <>
+              <ThreadTreeRows roots={visible.rows} rowKeyOf={rowKeyOf}>
+                {renderRow}
+              </ThreadTreeRows>
+              {visible.hiddenCount > 0 && (
+                <ThreadChildrenMoreButton
+                  parentId={node.id}
+                  parentRowKey={rowKeyOf(node.id)}
+                  depth={depth}
+                  hiddenCount={visible.hiddenCount}
+                  onShowMore={() => showMoreChildren(node.id)}
+                  t={t}
+                />
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

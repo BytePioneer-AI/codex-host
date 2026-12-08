@@ -5,6 +5,7 @@ import type { HostExtensionCatalogEntry } from "./host-extension-management.js";
 export const HOST_EXTENSION_MARKETPLACE_SORT_MODES = [
   "recommended",
   "downloads",
+  "likes",
   "newest",
   "updated",
 ] as const;
@@ -371,7 +372,7 @@ export interface RankHostExtensionCatalogOptions {
  * - Always keeps host-compatible entries ahead of incompatible ones when `host` is set.
  * - When a search query is active, ranks by field relevance (id/name > author/category > description > details)
  *   with recommended score as tie-breaker.
- * - Otherwise applies the selected sort mode (`recommended`, `downloads`, `newest`, `updated`),
+ * - Otherwise applies the selected sort mode (`recommended`, `downloads`, `likes`, `newest`, `updated`),
  *   optionally applying the top-6 author/slot diversity guardrail for the default All-view feed.
  */
 export function rankHostExtensionCatalogEntries(
@@ -412,6 +413,13 @@ export function rankHostExtensionCatalogEntries(
         const starsDelta = (right.stars ?? 0) - (left.stars ?? 0);
         if (starsDelta !== 0) return starsDelta;
         return left.id.localeCompare(right.id, "en");
+      }
+      case "likes": {
+        const likesDelta = (right.likes ?? 0) - (left.likes ?? 0);
+        if (likesDelta !== 0) return likesDelta;
+        const downloadsDelta = (right.downloads ?? 0) - (left.downloads ?? 0);
+        if (downloadsDelta !== 0) return downloadsDelta;
+        return compareByRecommendedScore(left, right, scores);
       }
       case "newest": {
         const leftPublished = parseTimestampMs(left.publishedAt) ?? -1;

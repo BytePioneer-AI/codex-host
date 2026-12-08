@@ -49,15 +49,25 @@ import {
 } from "./acp-transport.js";
 import { capabilities, Configuration } from "./configuration.js";
 import {
+  correlatedFailedTurn,
   correlatedTurn,
   declaredTurnChain,
   readHistory,
+  readTurnIds,
   sessionRef,
   validateKnownTurns,
   validateSessionRef,
 } from "./history.js";
 import type { Invocation } from "./installation.js";
-import { failure, HARNESS_ID, MiniMaxError, nativeError, nativeId, record } from "./native.js";
+import {
+  BYPASS_PERMISSIONS,
+  failure,
+  HARNESS_ID,
+  MiniMaxError,
+  nativeError,
+  nativeId,
+  record,
+} from "./native.js";
 import { itemId, toolItems } from "./projection.js";
 import { questionnaire, questionnaireRequestId, questionnaireResponse } from "./questionnaire.js";
 import { DELEGATION_UPDATE, MiniMaxSubagents } from "./subagents.js";
@@ -244,6 +254,19 @@ export class MiniMaxSession implements HarnessSession {
         this.#configuration.select("permissionMode", input.permissionModeId),
         false,
       );
+    if (input.executionPolicy === "unattended-full-access") {
+      if (!this.#configuration.permissionModes?.modes.some(({ id }) => id === BYPASS_PERMISSIONS))
+        throw new MiniMaxError(
+          "unsupported",
+          "MiniMax Code does not advertise bypassPermissions for unattended execution",
+        );
+      await this.#setConfiguration("permissionMode", BYPASS_PERMISSIONS, false);
+      if (this.#configuration.state.effectivePermissionModeId !== BYPASS_PERMISSIONS)
+        throw new MiniMaxError(
+          "unsupported",
+          "MiniMax Code did not confirm bypassPermissions for unattended execution",
+        );
+    }
   }
 
   #state() {
@@ -485,6 +508,13 @@ export class MiniMaxSession implements HarnessSession {
   async #run(turn: Turn, sessionId: string, prompt: TurnStartCommand["input"]): Promise<void> {
     let outcome: TurnOutcome;
     let metadata: unknown;
+    let before: Set<string> | undefined;
+    try {
+      before = readTurnIds(this.root, this.cwd, sessionId);
+    } catch (error) {
+      if (error instanceof MiniMaxError && error.code === "sessionNotFound") before = new Set();
+      // Without a verified baseline, use only the ACP message/Question identity path.
+    }
     try {
       const response = await this.#transport.rpc(
         this.#transport.connection.prompt({ sessionId, prompt }),
@@ -553,6 +583,14 @@ export class MiniMaxSession implements HarnessSession {
           if (nativeTurnRef || Date.now() >= until) break;
           await delay(50);
         } while (true);
+      } else if (outcome.status === "failed" && before && this.#transport.pid !== undefined) {
+        nativeTurnRef = correlatedFailedTurn(
+          this.root,
+          this.cwd,
+          sessionId,
+          before,
+          this.#transport.pid,
+        );
       }
     } catch (error) {
       if (outcome.status === "succeeded") outcome = { status: "failed", error: nativeError(error) };

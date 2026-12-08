@@ -10,9 +10,9 @@ import {
   type HarnessPermissionModeCatalog,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
-import { MiniMaxError, nativeId, record } from "./native.js";
+import { BYPASS_PERMISSIONS, MiniMaxError, nativeId, record } from "./native.js";
 
-const permissionIds = new Set(["default", "auto", "bypassPermissions"]);
+const permissionIds = new Set(["default", "auto", BYPASS_PERMISSIONS]);
 type ConfigId = "model" | "thinkingEffort" | "permissionMode";
 type Choice = { value: string; name: string; _meta?: unknown };
 

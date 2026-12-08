@@ -13,6 +13,7 @@ import { AnimatedRows } from "./AnimatedRows.tsx";
 import { SessionNodeItem } from "./Rows.tsx";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
 import { useThreadTreeView } from "./ThreadTreeView.tsx";
+import { useRelativeTimeNow } from "./relative-time-clock.ts";
 import browserCss from "./WorkspaceBrowser.module.css";
 import css from "./ActivityViewList.module.css";
 
@@ -83,11 +84,9 @@ export function ActivityViewList({
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
   const { rows, unreadSessionIds, unreadCount } = projection;
-  const now = Date.now();
+  const now = useRelativeTimeNow();
   const rowKeys =
-    rows.length === 0
-      ? ["empty:activity"]
-      : threadView.rows(rows).map((row) => `session:${row.id}`);
+    rows.length === 0 ? ["empty:activity"] : threadView.rowKeys(rows, (id) => `session:${id}`);
 
   return (
     <div className={clsx(browserCss.treeBody, browserCss.wide)}>

@@ -5,6 +5,16 @@ import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 
 const ROW_FADE_MS = 100;
 const ROW_GLIDE_MS = 200;
+/** Skip full-list FLIP measurement when the list is large or a batch expansion changes many rows at once. */
+export const MAX_FLIP_ANIMATED_ROWS = 80;
+export const MAX_FLIP_DELTA_ROWS = 24;
+
+export function shouldAnimateFlip(previousCount: number, nextCount: number): boolean {
+  return (
+    Math.max(previousCount, nextCount) <= MAX_FLIP_ANIMATED_ROWS &&
+    Math.abs(nextCount - previousCount) <= MAX_FLIP_DELTA_ROWS
+  );
+}
 
 interface AnimatedRowsProps {
   children: ReactNode;
@@ -83,30 +93,41 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       return null;
 
     // Scroll compensation is decoupled from the motion effects: it also runs
-    // before the first interaction and under prefers-reduced-motion, where a
-    // height change above the viewport would otherwise jump the list because
-    // native scroll anchoring is disabled for the browser's own drift.
+    // before the first interaction, under prefers-reduced-motion, and above the
+    // FLIP size threshold, where a height change above the viewport would
+    // otherwise jump the list because native scroll anchoring is disabled for
+    // the browser's own drift.
     const animate =
       this.armed &&
       typeof list.animate === "function" &&
+      shouldAnimateFlip(previous.rowKeys.length, this.props.rowKeys.length) &&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const viewport = list.getBoundingClientRect();
-    const positions = this.readPositions();
     const nextKeys = new Set(this.props.rowKeys);
+    if (!animate) {
+      const anchor = this.findViewportAnchor(list, viewport, nextKeys);
+      return {
+        positions: new Map(),
+        removed: new Map(),
+        anchorViewportTop: anchor?.viewportTop ?? 0,
+        anchorKey: anchor?.key ?? null,
+        animate: false,
+      };
+    }
+
+    const positions = this.readPositions();
     const removed = new Map<string, RowPosition>();
-    if (animate) {
-      for (const [key, row] of positions) {
-        if (nextKeys.has(key) || !intersects(row.rect, viewport)) continue;
-        const clone = row.element.cloneNode(true) as HTMLElement;
-        clone.removeAttribute("data-row-key");
-        clone.inert = true;
-        clone.style.setProperty(
-          "--dsh-workspace-indent",
-          getComputedStyle(row.element).getPropertyValue("--dsh-workspace-indent"),
-        );
-        removed.set(key, { ...row, element: clone });
-      }
+    for (const [key, row] of positions) {
+      if (nextKeys.has(key) || !intersects(row.rect, viewport)) continue;
+      const clone = row.element.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("data-row-key");
+      clone.inert = true;
+      clone.style.setProperty(
+        "--dsh-workspace-indent",
+        getComputedStyle(row.element).getPropertyValue("--dsh-workspace-indent"),
+      );
+      removed.set(key, { ...row, element: clone });
     }
     // Anchor on the first surviving row that intersects the viewport, so a row
     // clipped at the top edge can still hold its place and the scroll offset
@@ -236,6 +257,24 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     if (delta === 0) return;
     const max = list.scrollHeight - list.clientHeight;
     list.scrollTop = Math.min(Math.max(list.scrollTop + delta, 0), max);
+  }
+
+  /** Stop at the first surviving row intersecting the viewport instead of measuring every row in a large list. */
+  private findViewportAnchor(
+    list: HTMLDivElement,
+    viewport: DOMRect,
+    nextKeys: ReadonlySet<string>,
+  ): { key: string; viewportTop: number } | null {
+    const rows = list.querySelectorAll<HTMLElement>("[data-row-key]");
+    for (const element of rows) {
+      const key = element.dataset.rowKey;
+      if (key === undefined || !nextKeys.has(key) || this.movements.has(element)) continue;
+      const rect = element.getBoundingClientRect();
+      if (intersects(rect, viewport)) {
+        return { key, viewportTop: rect.top - viewport.top };
+      }
+    }
+    return null;
   }
 
   private readPositions(): Map<string, RowPosition> {

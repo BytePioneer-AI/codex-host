@@ -1,3 +1,4 @@
+import { mountRendererRailTooltip } from "../renderer-rail-tooltip.js";
 import { createRendererSettingsBrandGlyph } from "./icons.js";
 import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
@@ -132,6 +133,8 @@ export function mountRendererSettingsTrigger(
   updateBadge.style.background = UPDATE_ACCENT;
   updateBadge.style.display = "none";
   button.append(updateBadge);
+  root.append(button);
+  const tooltip = mountRendererRailTooltip(button, messages.settingsButtonTitle);
 
   let updateAvailable = false;
   let updateReadyVersion: string | null = null;
@@ -139,11 +142,13 @@ export function mountRendererSettingsTrigger(
     const suffix = updateReadyVersion
       ? messages.updateReadyTooltip.replace("{version}", updateReadyVersion)
       : messages.updateAvailable;
-    button.title = !available
-      ? messages.settingsUnavailableTitle
-      : updateAvailable
-        ? `${messages.settingsButtonTitle} · ${suffix}`
-        : messages.settingsButtonTitle;
+    tooltip.setLabel(
+      !available
+        ? messages.settingsUnavailableTitle
+        : updateAvailable
+          ? `${messages.settingsButtonTitle} · ${suffix}`
+          : messages.settingsButtonTitle,
+    );
   };
   renderTitle();
 
@@ -172,7 +177,6 @@ export function mountRendererSettingsTrigger(
   button.addEventListener("pointerenter", onPointerEnter);
   button.addEventListener("pointerleave", onPointerLeave);
   button.addEventListener("click", onClick);
-  root.append(button);
 
   return {
     root,
@@ -196,6 +200,7 @@ export function mountRendererSettingsTrigger(
       renderEmphasis();
     },
     dispose() {
+      tooltip.dispose();
       button.removeEventListener("pointerenter", onPointerEnter);
       button.removeEventListener("pointerleave", onPointerLeave);
       button.removeEventListener("click", onClick);

@@ -30,6 +30,9 @@ export interface GroupLinkMenuState {
   readonly target: MarkdownLinkMenuTarget;
   readonly threadId: string | undefined;
   readonly cwd: string | undefined;
+  readonly previewImageUrl?: string | undefined;
+  readonly downloadUrl?: string | undefined;
+  readonly downloadName?: string | undefined;
 }
 
 const INLINE_PREVIEW_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/iu;

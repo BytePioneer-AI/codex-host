@@ -208,8 +208,10 @@ export class GroupRooms {
 
   async save(room: GroupRoom): Promise<GroupRoom> {
     const parsed = normalizeGroupRoomMaxAgentHops(groupRoomSchema.parse(room));
-    const file = this.roomFile(parsed.roomId);
-    const written = await atomicWrite(file, `${JSON.stringify(parsed, null, 2)}\n`);
+    const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
+    const canonical = JSON.parse(serialized) as GroupRoom;
+    const file = this.roomFile(canonical.roomId);
+    const written = await atomicWrite(file, serialized);
     const sig = await statSignature(file);
     if (
       sig !== null &&
@@ -218,11 +220,11 @@ export class GroupRooms {
       sig.size === written.size &&
       sig.mtimeNs === written.mtimeNs
     ) {
-      this.storeRoomCache(parsed.roomId, sig, structuredClone(parsed));
+      this.storeRoomCache(canonical.roomId, sig, structuredClone(canonical));
     } else {
-      this.#roomCache.delete(parsed.roomId);
+      this.#roomCache.delete(canonical.roomId);
     }
-    return parsed;
+    return canonical;
   }
 
   async delete(roomId: string): Promise<boolean> {
@@ -260,7 +262,9 @@ export class GroupRooms {
 
   async appendMessage(message: GroupMessage): Promise<GroupMessage> {
     const parsed = groupMessageSchema.parse(message);
-    const { roomId, seq } = parsed;
+    const serialized = JSON.stringify(parsed);
+    const canonical = JSON.parse(serialized) as GroupMessage;
+    const { roomId, seq } = canonical;
     if ((await this.getCachedRoom(roomId)) === null) {
       throw new Error(`Group Room not found: ${roomId}`);
     }
@@ -271,7 +275,7 @@ export class GroupRooms {
       throw new Error(`Group message seq must be greater than ${last.seq}`);
 
     const separator = log.hasFile && !log.endsWithNewline ? "\n" : "";
-    const line = `${separator}${JSON.stringify(parsed)}\n`;
+    const line = `${separator}${serialized}\n`;
     const lineBytes = BigInt(Buffer.byteLength(line, "utf8"));
     const handle = await open(file, "a", 0o600);
     let preWriteSig: FileSignature;
@@ -305,7 +309,7 @@ export class GroupRooms {
       if (currentCached.messages.length + 1 > this.#maxCachedTotalMessages) {
         this.evictMessageCache(roomId);
       } else {
-        currentCached.messages.push(structuredClone(parsed));
+        currentCached.messages.push(structuredClone(canonical));
         currentCached.sig = nextSig;
         currentCached.endsWithNewline = true;
         this.#cachedMessageCount += 1;
@@ -316,7 +320,7 @@ export class GroupRooms {
       currentCached === undefined &&
       log.messages.length + 1 <= this.#maxCachedTotalMessages
     ) {
-      const nextMessages = [...log.messages, structuredClone(parsed)];
+      const nextMessages = [...log.messages, structuredClone(canonical)];
       this.storeMessageCache(roomId, {
         sig: nextSig,
         messages: nextMessages,
@@ -325,7 +329,7 @@ export class GroupRooms {
     } else {
       this.evictMessageCache(roomId);
     }
-    return parsed;
+    return canonical;
   }
 
   async readMessages(

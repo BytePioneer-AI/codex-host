@@ -1,8 +1,14 @@
 import { RequestError } from "@agentclientprotocol/sdk";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
-import type { HarnessError, HarnessErrorCode, HarnessResult } from "@codexhost/harness-adapter";
+import {
+  sanitizeDiagnosticTail,
+  type HarnessError,
+  type HarnessErrorCode,
+  type HarnessResult,
+} from "@codexhost/harness-adapter";
 
 export const HARNESS_ID = harnessIdSchema.parse("minimax-code");
+export const BYPASS_PERMISSIONS = "bypassPermissions";
 const SEMVER_VERSION =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
@@ -35,6 +41,7 @@ export function nativeError(error: unknown): HarnessError {
   let message = "MiniMax Code reported a native failure";
   if (error instanceof MiniMaxError) ({ code, message } = error);
   else if (error instanceof RequestError) {
+    message = sanitizeDiagnosticTail(error.message) || message;
     const data = record(error.data);
     if (
       data?.code === "local_session_busy" ||

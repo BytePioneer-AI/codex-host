@@ -242,4 +242,75 @@ describe("GroupStore handoff state protection", () => {
     expect(store.store.getSnapshot().rooms[0]?.members[0]?.threadId).toBe("thread-new");
     expect(store.sidebarStatus.getSnapshot().failedHostIds).toEqual([]);
   });
+
+  it("reports isViewingRoom only when the group panel is active for the displayed room", () => {
+    let panelActive = true;
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => panelActive,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [makeRoom({ roomId: "room-1" }), makeRoom({ roomId: "room-2" })];
+      draft.listStatus = "ready";
+    });
+    expect(store.isViewingRoom("room-1")).toBe(true);
+    expect(store.isViewingRoom("room-2")).toBe(false);
+
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-2";
+    });
+    expect(store.isViewingRoom("room-1")).toBe(false);
+    expect(store.isViewingRoom("room-2")).toBe(true);
+
+    panelActive = false;
+    expect(store.isViewingRoom("room-2")).toBe(false);
+  });
+
+  it("evaluates isViewingRoom against incoming sorted rooms during replaceRooms when activeRoomId is null", async () => {
+    const roomAInitial = makeRoom({
+      roomId: "room-a",
+      lastSeq: 1,
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+    const roomBInitial = makeRoom({
+      roomId: "room-b",
+      lastSeq: 1,
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    });
+    const roomANext = makeRoom({
+      roomId: "room-a",
+      lastSeq: 2,
+      updatedAt: "2026-06-01T10:06:00.000Z",
+    });
+    const roomBNext = makeRoom({
+      roomId: "room-b",
+      lastSeq: 3,
+      updatedAt: "2026-06-01T10:07:00.000Z",
+    });
+    vi.spyOn(groupsApi, "list").mockResolvedValueOnce({ rooms: [roomANext, roomBNext] });
+
+    const store = new GroupStore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => true,
+      markMemberSessionsRead: () => {},
+    });
+    store.store.update((draft) => {
+      draft.rooms = [roomAInitial, roomBInitial];
+      draft.listStatus = "ready";
+      draft.activeRoomId = null;
+      draft.lastReadSeqByRoom = { "room-a": 1, "room-b": 1 };
+    });
+
+    await store.refreshRooms();
+
+    const snap = store.store.getSnapshot();
+    expect(snap.rooms.map((room) => room.roomId)).toEqual(["room-b", "room-a"]);
+    // room-b became the displayed first room, so its unread is cleared; room-a moved to second and stays unread.
+    expect(snap.lastReadSeqByRoom).toEqual({ "room-a": 1, "room-b": 3 });
+  });
 });

@@ -135,7 +135,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     try {
       vi.useFakeTimers();
       client = { listHarnessPlugins, inspectHarness } as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       lifecycle.refresh();
       await vi.advanceTimersByTimeAsync(0);
 
@@ -297,7 +297,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         inspectHarness: vi.fn(() => clientBInspect.promise),
       };
       client = clientB as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(resolved).toBe(false);
       expect(latestItems.map(({ id }) => id)).toEqual(["codex"]);
 
@@ -308,7 +308,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
       // Disconnect while open resets listeners; reconnecting while closed stays lazy.
       client = null;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(resets).toBe(1);
 
       // Resolving retired clientB inspection after disconnect must not re-publish stale items.
@@ -322,7 +322,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
         inspectHarness: vi.fn(async () => ready),
       };
       client = clientC as unknown as Client;
-      lifecycle.syncHarnessCatalogClient();
+      lifecycle.syncLocalHostClient();
       expect(clientC.listHarnessPlugins).not.toHaveBeenCalled();
 
       lifecycle.open("roles");
@@ -405,6 +405,29 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(rolesHost?.style.top).toBe("46px");
     expect(rolesHost?.style.width).toBe("1122px");
     expect(rolesHost?.style.height).toBe("903px");
+    expect(Number(rolesHost?.style.zIndex)).toBeLessThan(60);
+
+    const roleButton = rolesTrigger!.querySelector("button")!;
+    roleButton.getBoundingClientRect = () => rect(8, 20, 36, 36);
+    const nativeMatches = roleButton.matches.bind(roleButton);
+    let focusVisible = false;
+    vi.spyOn(roleButton, "matches").mockImplementation((selector) =>
+      selector === ":focus-visible" ? focusVisible : nativeMatches(selector),
+    );
+    roleButton.focus();
+    expect(roleButton.hasAttribute("aria-describedby")).toBe(false);
+    roleButton.blur();
+
+    focusVisible = true;
+    roleButton.focus();
+    const tooltipId = roleButton.getAttribute("aria-describedby");
+    expect(tooltipId).toBeTruthy();
+    const tooltip = document.getElementById(tooltipId!);
+    expect(tooltip?.getAttribute("role")).toBe("tooltip");
+    expect(tooltip?.textContent).toBe("角色");
+    expect(tooltip?.hidden).toBe(false);
+    roleButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(tooltip?.hidden).toBe(true);
 
     // Clicking a native Thread row in the visible sidebar dismisses the Main-pane overlay immediately.
     nativeThread.click();
@@ -415,6 +438,16 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     capturedAdapter!.onOpenGroup?.("room-7");
     expect(lifecycle.activeKind).toBe("groups");
     expect(sidebarSetActiveSpy).toHaveBeenLastCalledWith(true);
+    const groupHost = document.querySelector<HTMLElement>(
+      `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+    );
+    expect(Number(groupHost?.style.zIndex)).toBeLessThan(60);
+
+    lifecycle.open("group-modal");
+    const modalHost = document.querySelector<HTMLElement>(
+      `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="group-modal"]`,
+    );
+    expect(Number(modalHost?.style.zIndex)).toBeGreaterThan(60);
 
     // Starting a Role thread calls client.startRoleThread, closes the surface, and opens the new Thread.
     await lifecycle.startRoleThread("reviewer");
@@ -440,7 +473,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
   });
 
-  it("rebinds group notifications after Host client replacement and paginates thread/list", async () => {
+  it("invalidates the group list on the first Host connection and after replacement", async () => {
     setupCodexDesktopDom();
     let capturedAdapter:
       Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
@@ -459,12 +492,22 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     let emit1: ((event: { roomId?: string }) => void) | undefined;
     const unsub2 = vi.fn();
     let emit2: ((event: { roomId?: string }) => void) | undefined;
-    const send2 = vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+    const send2 = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "codexhost/thread/tree/read") {
+        return { parents: { "t-2": "t-1" } };
+      }
       if (params?.cursor === "cursor-2") {
         return {
           data: [
             { id: "t-2", name: "Duplicate", cwd: "/repo/a", updatedAt: 2 },
-            { id: "t-3", name: "Third", cwd: "/repo/b", updatedAt: 3 },
+            {
+              id: "t-3",
+              name: "Third",
+              cwd: "/repo/b",
+              updatedAt: 3,
+              parentThreadId: "t-1",
+              status: { type: "active", activeFlags: ["waitingOnApproval"] },
+            },
           ],
           nextCursor: null,
         };
@@ -479,13 +522,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     });
 
     type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
-    let activeClient = {
+    const firstClient = {
       sendDesktopSurfaceRequest: vi.fn(async () => ({ data: [] })),
       subscribeGroupsChanged: vi.fn((cb: (event: { roomId?: string }) => void) => {
         emit1 = cb;
         return unsub1;
       }),
     } as unknown as Client;
+    let activeClient: Client = null;
 
     const lifecycle = installDesktopSurfacesLifecycle(window, {
       getClient: () => activeClient,
@@ -496,8 +540,14 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
 
     const received: Array<{ roomId?: string }> = [];
     const stop = capturedAdapter!.subscribeGroupsChanged((event) => received.push(event));
+    expect(received).toEqual([]);
+
+    activeClient = firstClient;
+    lifecycle.syncLocalHostClient();
+    lifecycle.refresh();
+    expect(received).toEqual([{}]);
     emit1?.({ roomId: "room-a" });
-    expect(received).toEqual([{ roomId: "room-a" }]);
+    expect(received).toEqual([{}, { roomId: "room-a" }]);
 
     // Replace the local Host client and refresh; subscription should move to the new client.
     activeClient = {
@@ -509,10 +559,10 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     } as unknown as Client;
     lifecycle.refresh();
     expect(unsub1).toHaveBeenCalledTimes(1);
-    expect(received).toEqual([{ roomId: "room-a" }, {}]);
+    expect(received).toEqual([{}, { roomId: "room-a" }, {}]);
 
     emit2?.({ roomId: "room-b" });
-    expect(received).toEqual([{ roomId: "room-a" }, {}, { roomId: "room-b" }]);
+    expect(received).toEqual([{}, { roomId: "room-a" }, {}, { roomId: "room-b" }]);
 
     // Paginate thread/list across nextCursor, deduplicate IDs, and coalesce concurrent calls.
     const [threads, concurrentThreads] = await Promise.all([
@@ -522,9 +572,13 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(concurrentThreads).toEqual(threads);
     expect(threads.map((t) => t.id)).toEqual(["t-1", "t-2", "t-3"]);
     expect(threads.map((t) => t.cwd)).toEqual(["/repo/a", "/repo/a", "/repo/b"]);
-    expect(send2).toHaveBeenCalledTimes(2);
-    expect(send2).toHaveBeenNthCalledWith(1, "thread/list", { limit: 100 });
-    expect(send2).toHaveBeenNthCalledWith(2, "thread/list", { limit: 100, cursor: "cursor-2" });
+    expect(threads[1]?.parentThreadId).toBe("t-1");
+    expect(threads[2]?.parentThreadId).toBeUndefined();
+    expect(threads[2]?.pendingInteractionKind).toBe("approval");
+    expect(send2).toHaveBeenCalledTimes(3);
+    expect(send2).toHaveBeenCalledWith("codexhost/thread/tree/read", {});
+    expect(send2).toHaveBeenCalledWith("thread/list", { limit: 100 });
+    expect(send2).toHaveBeenCalledWith("thread/list", { limit: 100, cursor: "cursor-2" });
 
     stop();
     expect(unsub2).toHaveBeenCalledTimes(1);

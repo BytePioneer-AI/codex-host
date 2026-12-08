@@ -14,16 +14,17 @@
   <strong>한국어</strong>
 </p>
 
-<h2>Codex 안에서 모든 코딩 Agent를 조율하세요.</h2>
+<h2>Codex 수준의 간결한 인터페이스, 정말 편하게 쓰는 멀티 Agent 협업 워크벤치.</h2>
 
 <p>
-  <b>Codex</b>, <b>Claude Code</b>, <b>Antigravity</b>, <b>Pi</b>, <b>Grok</b> 등 19개 이상의 코딩 Agent를 하나의 워크스페이스에 모았습니다.<br />
-  독립 데스크톱 앱을 기본 제공해 공식 Codex Desktop 없이 바로 실행되며(공식 클라이언트 확장도 지원), Web·모바일 및 여러 머신과 실시간 동기화됩니다.
+  <b>Codex</b>, <b>Claude Code</b>, <b>Antigravity</b>, <b>Grok</b>, <b>Pi</b> 등 20개 이상의 코딩 Agent를 하나의 깔끔한 인터페이스에 모았습니다 —<br />
+  크로스 Agent 병렬 위임, 멀티 Agent 그룹 채팅, 다중 머신 크로스 위임을 지원하며, 독립 데스크톱 앱과 공식 Codex 확장을 모두 제공하고 데스크톱·Web·모바일과 실시간 동기화됩니다.
 </p>
 
 <p>
   <b><a href="#다운로드-및-설치">CodexHost 다운로드</a></b> &nbsp;·&nbsp;
-  <b><a href="https://chost.dev/en">공식 사이트 →</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev/en">공식 사이트 →</a> &nbsp;·&nbsp;
+  <a href="#자주-묻는-질문">FAQ</a> &nbsp;·&nbsp;
   <a href="#微信交流群">微信交流群</a>
 </p>
 
@@ -32,7 +33,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-hero-en-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-hero-en-light.png" />
-  <img src="../imgs/readme-hero-en-light.png" alt="CodexHost 데스크톱 워크벤치 실제 화면: 사이드바 위임 트리와 Codex·Claude Code·Grok 멀티 세션 병렬 위임" width="100%" />
+  <img src="../imgs/readme-hero-en-light.png" alt="CodexHost 데스크톱 워크벤치와 모바일 실시간 동기화 화면: 멀티 Agent 그룹 채팅, 사이드바 위임 트리, Antigravity(Gemini 4 Neon)·Claude Code·Codex·Grok 병렬 위임" width="100%" />
 </picture>
 
 </div>
@@ -61,53 +62,139 @@
 
 ---
 
-## 주요 기능
+## 핵심 강점
 
 <table>
 <tr>
 
 <td width="25%" valign="top">
 
-### 경량 멀티 클라이언트 동기화
+### Codex 수준의 인터페이스
 
-가벼운 독립 앱을 기본 제공하며 공식 Codex Desktop 확장도 지원합니다.
+군더더기 없이 바로 쓸 수 있는 깔끔한 UI로 공식 Codex Desktop과 같은 쾌적한 조작감을 제공합니다.
 
-독립 앱·공식 앱·Web·모바일 4개 환경이 실시간 동기화됩니다.
-
-</td>
-
-<td width="25%" valign="top">
-
-### 진짜 Agent 협업
-
-`#`으로 병렬 네이티브 하위 세션을 위임하고 완료 결과를 자동 회수합니다.
-
-대화 도중 다른 Agent로 컨텍스트를 무손실 인계할 수 있습니다.
+경량 독립 앱과 공식 클라이언트 확장을 모두 지원하며 Web·모바일과 실시간 동기화됩니다.
 
 </td>
 
 <td width="25%" valign="top">
 
-### 다중 머신 크로스 위임
+### 크로스 Agent 위임 및 자동 회수
 
-Mac·Linux·Windows를 원클릭 양방향으로 연결해 서로 다른 머신의 Agent가 직접 작업을 위임하고 결과를 회수합니다.
+`#`으로 서로 다른 Agent에 병렬 네이티브 하위 세션을 위임하고 완료 결과를 자동 회수합니다.
 
-자리를 비워도 휴대폰으로 승인하고 이어갑니다.
+대화 도중 전체 맥락을 다른 Agent로 무손실 인계할 수 있습니다.
 
 </td>
 
 <td width="25%" valign="top">
 
-### 네이티브 최우선
+### 멀티 Agent 그룹 채팅
 
-각 Agent의 네이티브 **SDK / RPC**로 연동하며, **ACP** 사용 시에도 네이티브 API와 CLI로 기능을 보완합니다.
+Codex, Claude Code, Antigravity, Grok과 커스텀 역할을 하나의 그룹 채팅방에 모을 수 있습니다.
 
-로컬 구독과 인증을 그대로 사용하며 별도 계정이나 프록시가 없습니다.
+공유 메모리로 맥락을 맞추고 역할 경계를 나눈 뒤 `@멘션`으로 바로 릴레이합니다.
+
+</td>
+
+<td width="25%" valign="top">
+
+### 다중 머신 연동 및 크로스 위임
+
+Mac·Linux·Windows를 원클릭 양방향으로 연결해 서로 다른 머신의 서로 다른 Agent가 직접 작업을 위임하고 결과를 회수합니다.
+
+자리를 비워도 휴대폰으로 승인하고 제어할 수 있습니다.
 
 </td>
 
 </tr>
 </table>
+
+---
+
+<a id="멀티-agent-협업"></a>
+
+## 멀티 Agent 협업: 그룹 채팅 · 병렬 위임 · 무손실 인계
+
+작업마다 가장 잘 맞는 Agent에 맡기세요. 여러 Agent와 커스텀 역할을 하나의 **그룹 채팅**에 모아 공유 메모리와 `@멘션`으로 릴레이 협업하고, 입력창에서 `#`을 입력해 독립 네이티브 하위 세션을 병렬로 위임하며, 대화 중 **[크로스 Agent 무손실 인계(Handoff)](../architecture/cross-harness-handoff.md)**로 전체 맥락을 그대로 넘길 수 있습니다.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-groupchat-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-groupchat-en-light.png" />
+    <img src="../imgs/readme-feat-groupchat-en-light.png" alt="Antigravity, Claude Code, Codex, Frontend Designer 역할, Grok이 공유 메모리와 @멘션으로 협업하는 멀티 Agent 그룹 채팅 화면" width="100%" />
+  </picture>
+  <sub><b>멀티 Agent 그룹 채팅 &amp; 커스텀 역할</b> — 여러 Agent와 커스텀 역할을 한 방에 모아 공유 메모리로 맥락을 맞추고 <code>@멘션</code>으로 바로 역할을 넘깁니다.</sub>
+</p>
+
+> *"`#claude-code`에게 로그인 로직을 맡기고, `#antigravity`에게 UI와 다크 모드를 디자인하게 하며, `#grok`으로 최신 OAuth 보안 문서를 조사한 뒤 `#codex`로 코드 리뷰와 단위 테스트를 실행하세요."*
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-hash-menu-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-hash-menu-en-light.png" />
+    <img src="../imgs/readme-feat-hash-menu-en-light.png" alt="입력창에서 #을 입력해 로컬에 설치된 모든 코딩 Agent를 즉시 불러와 병렬 위임" width="100%" />
+  </picture>
+  <sub><b><code>#</code> 크로스 Agent 병렬 위임</b> — 입력창에서 <code>#</code>을 누르면 로컬에서 감지된 모든 Agent가 즉시 표시되어 병렬 하위 세션을 위임하고 결과를 자동 회수합니다.</sub>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-handoff-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-handoff-en-light.png" />
+    <img src="../imgs/readme-feat-handoff-en-light.png" alt="원클릭 크로스 Agent 컨텍스트 무손실 인계 모달" width="100%" />
+  </picture>
+  <sub><b>크로스 Agent 무손실 인계 (Handoff)</b> — 대화 도중 원하는 시점에서 대상 Agent와 모델을 선택해 전체 맥락을 그대로 이어서 작업합니다.</sub>
+</p>
+
+<details>
+<summary><b>동작 원리 보기: 병렬 위임 및 무손실 인계 흐름도</b></summary>
+
+<br />
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-diagram-teamwork-en-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-diagram-teamwork-en-light.svg" />
+    <img src="../imgs/readme-diagram-teamwork-en-light.svg" alt="멀티 Agent 병렬 위임 및 무손실 인계 흐름" width="100%" />
+  </picture>
+</p>
+
+</details>
+
+---
+
+<a id="다중-머신-연동"></a>
+
+## 다중 머신 연동 및 크로스 위임
+
+단순 원격 화면 보기를 넘어 **원클릭 양방향 연동**으로 Mac, Linux 서버, Windows PC를 하나의 메시 네트워크로 묶어 **서로 다른 머신의 서로 다른 Agent가 직접 작업을 위임**하고 결과를 자동 회수합니다.
+
+> *"내 Mac에서 전체 작업을 조율하면서 Linux 서버의 Claude Code에 빌드와 테스트를 맡기고, Windows 테스트 머신의 Grok에 호환성 검증을 위임해 두 결과를 함께 받아보세요."*
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-mesh-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-mesh-en-light.png" />
+    <img src="../imgs/readme-feat-mesh-en-light.png" alt="CodexHost 원격 호스트 및 4노드 양방향 연결 토폴로지: 로컬, Linux GPU Server, Windows Test Rig, Mac Studio 간 크로스 머신 Agent 위임" width="100%" />
+  </picture>
+  <sub><b>실시간 다중 머신 연결 토폴로지</b> — 로컬, Linux GPU Server, Windows Test Rig, Mac Studio를 원클릭 양방향으로 연결해 각 노드의 Agent가 머신을 넘나들며 협업합니다.</sub>
+</p>
+
+- **[다중 머신 연동 및 노드 간 위임](../product/multi-remote-peers.md)**: Mac, Linux 서버, Windows PC를 LAN·Tailscale·암호화 Relay로 하나의 사이드바에 묶고 양방향으로 상호 호출합니다.
+- **[QR 스캔 모바일 연결](../product/web-remote-access.md)**: 포트 포워딩 없이 접속하며, 사내 규정 준수를 위한 **[자체 호스팅 Relay](../product/self-hosted-relay.md)** 배포도 지원합니다.
+- **로컬 우선 프라이버시**: 코드, 대화 기록, 자격 증명은 모두 내 컴퓨터에 머물며 공식 서비스에 직접 연결됩니다.
+
+<details>
+<summary><b>고급: SSH 원격 및 Windows Remote Control 연결</b></summary>
+
+<br />
+
+원클릭 양방향 연동 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머신의 Agent를 제어할 수 있습니다(양쪽 모두 동일한 버전의 CodexHost 필요):
+- **macOS / Linux (SSH 원격)**: 원격 호스트에서 `codexhost remote install && codexhost remote start` 실행 — [SSH 원격 가이드 →](../platforms/remote/remote-ssh-host.md)
+- **Windows (Remote Control · 실험적)**: 공식 Remote Control 인증을 재사용하며 공용 포트를 열지 않습니다 — [Remote Control 가이드 →](../platforms/remote/remote-control-host.md)
+
+</details>
 
 ---
 
@@ -176,9 +263,9 @@ codexhost stop     # 백그라운드 서비스 종료 (npm 재설치 전 실행)
 
 ---
 
-## 하나의 호스트, 세 가지 사용 방식
+## 하나의 로컬 서비스, 모든 기기에서 실시간 동기화
 
-단일 로컬 Host가 세션, 승인, 대기열, 확장의 유일한 진실 공급원으로 상시 동작하며 상황에 따라 가장 편한 클라이언트로 즉시 전환할 수 있습니다:
+데스크톱에서 시작한 대화를 독립 앱, Web, 휴대폰에서 끊김 없이 그대로 이어갈 수 있습니다:
 
 <table>
 <tr>
@@ -205,7 +292,7 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
 
 <td width="33%" valign="top">
 
-### Web & 모바일
+### Web &amp; 모바일
 
 **어디서나 실시간으로 확인.**
 
@@ -222,7 +309,7 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
     <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-ch-desktop-en-light.png" />
     <img src="../imgs/readme-ch-desktop-en-light.png" alt="경량 CodexHost 독립 데스크톱 앱 실제 화면: 공식 Codex 클라이언트와 동일한 로컬 Host를 공유해 세션과 위임 트리를 실시간 동기화" width="100%" />
   </picture>
-  <sub>경량 CodexHost 독립 클라이언트 — 상단의 공식 Codex 클라이언트와 동일한 로컬 Host를 공유해 완전히 같은 세션, 위임 트리, 진행 상태를 실시간 동기화합니다.</sub>
+  <sub><b>경량 독립 클라이언트</b> — 공식 Codex 클라이언트와 완전히 같은 세션, 위임 트리, 진행 상태를 실시간 동기화합니다.</sub>
 </p>
 
 <p align="center">
@@ -234,6 +321,11 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
   <sub><b>모바일 실시간 제어 (Android APK / iOS PWA)</b> — 자리를 비워도 휴대폰에서 워크스페이스 위임 트리, 멀티 Agent 보고, 원탭 크로스 Agent 인계를 그대로 이어갑니다.</sub>
 </p>
 
+<details>
+<summary><b>아키텍처 개요 보기 (클라이언트 실시간 동기화 구조)</b></summary>
+
+<br />
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-diagram-arch-en-dark.svg" />
@@ -242,41 +334,7 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
   </picture>
 </p>
 
----
-
-## 멀티 Agent 협업: 위임과 무손실 인계
-
-입력창에서 `#`을 입력해 다른 Agent에게 독립적인 네이티브 하위 세션을 병렬로 맡기고, 완료 결과를 원래 세션으로 자동 회수합니다. 대화 중 **[크로스 Agent 무손실 인계(Handoff)](../architecture/cross-harness-handoff.md)**로 전체 맥락을 그대로 넘길 수도 있습니다.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-diagram-teamwork-en-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-diagram-teamwork-en-light.svg" />
-    <img src="../imgs/readme-diagram-teamwork-en-light.svg" alt="멀티 Agent 병렬 위임 및 무손실 인계 흐름" width="100%" />
-  </picture>
-</p>
-
-> `#claude-code`에게 이번 변경 사항을 독립적으로 리뷰하고 호환성 리스크를 짚어달라고 요청하세요.  
-> `#grok`에게 이 모듈의 동시성 및 엣지 케이스 위험을 점검해 달라고 요청하세요.  
-> `#antigravity`에게 프론트엔드 화면과 사용 문서를 완성해 달라고 요청하세요.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-hash-menu-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-hash-menu-en-light.png" />
-    <img src="../imgs/readme-feat-hash-menu-en-light.png" alt="입력창에서 #을 입력해 로컬에 설치된 모든 코딩 Agent(Codex, Antigravity CLI, Claude Code, DeepSeek Harness, Grok, OpenCode, Pi)를 즉시 불러와 병렬 위임" width="100%" />
-  </picture>
-  <sub>입력창에서 <code>#</code>을 누르면 로컬에서 감지된 모든 Agent(Codex, Antigravity CLI, Claude Code, DeepSeek Harness, Grok, OpenCode, Pi 등)가 즉시 표시되어 병렬 하위 세션을 위임할 수 있습니다.</sub>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-handoff-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-handoff-en-light.png" />
-    <img src="../imgs/readme-feat-handoff-en-light.png" alt="원클릭 크로스 Agent 컨텍스트 무손실 인계 모달: Codex에서 Grok 4.6으로 대화 맥락을 그대로 인계" width="100%" />
-  </picture>
-  <sub><b>크로스 Agent 무손실 인계 (Handoff)</b> — 대화 도중 원하는 시점에서 대상 Agent와 모델을 선택해 전체 맥락을 그대로 이어서 작업합니다.</sub>
-</p>
+</details>
 
 ---
 
@@ -302,7 +360,7 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
       </picture>
     </td>
     <td width="50%" valign="top">
-      <p><strong>멀티 Agent 통합 사용량 및 비용</strong><br /><sub>Codex, Grok, Claude Code, OpenCode의 비용·토큰·캐시 적중률과 일별 추이를 한눈에 집계하고 CSV로 내보내기</sub></p>
+      <p><strong>멀티 Agent 통합 사용량 및 비용</strong><br /><sub>여러 Harness의 비용·토큰·캐시 적중률과 일별 추이를 한눈에 집계하고 CSV로 내보내기</sub></p>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-usage-en-dark.png" />
         <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-usage-en-light.png" />
@@ -314,39 +372,9 @@ Tauri 기반 경량 CodexHost 네이티브 앱으로 공식 Codex Desktop 없이
 
 ---
 
-## 다중 머신 연동과 노드 간 상호 위임
-
-단순 원격 모니터링을 넘어 **원클릭 양방향 연동**으로 Mac, Linux 서버, Windows PC를 하나의 메시 네트워크로 묶어 **서로 다른 머신의 Agent가 직접 작업을 위임하고 협업**합니다. 노트북의 Codex가 코드를 작성하면 Linux 서버의 Claude Code에 빌드를 맡기고, Windows 테스트 머신의 Grok에 호환성 검증을 위임해 결과를 자동 회수할 수 있습니다.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../imgs/readme-feat-mesh-en-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="../imgs/readme-feat-mesh-en-light.png" />
-    <img src="../imgs/readme-feat-mesh-en-light.png" alt="CodexHost 원격 호스트 및 4노드 양방향 연결 토폴로지: 로컬, Linux GPU Server, Windows Test Rig, Mac Studio 간 크로스 머신 Agent 위임" width="100%" />
-  </picture>
-  <sub><b>실시간 다중 머신 연결 토폴로지</b> — 로컬, Linux GPU Server, Windows Test Rig, Mac Studio를 원클릭 양방향으로 연결해 각 노드의 Agent가 머신을 넘나들며 협업합니다.</sub>
-</p>
-
-- **[다중 머신 연동 및 노드 간 위임](../product/multi-remote-peers.md)**: Mac, Linux 서버, Windows PC를 LAN·Tailscale·암호화 Relay로 하나의 사이드바에 묶고 양방향으로 상호 호출합니다.
-- **[QR 스캔 모바일 연결](../product/web-remote-access.md)**: 포트 포워딩 없이 접속하며, 사내 규정 준수를 위한 **[자체 호스팅 Relay](../product/self-hosted-relay.md)** 배포도 지원합니다.
-- **로컬 우선 프라이버시**: 코드, 대화 기록, 자격 증명은 모두 내 컴퓨터에 머물며 공식 서비스에 직접 연결됩니다.
-
-<details>
-<summary><b>고급: SSH 원격 및 Windows Remote Control 연결</b></summary>
-
-<br />
-
-Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머신의 Agent를 제어할 수 있습니다(양쪽 모두 동일한 버전의 CodexHost 필요):
-- **macOS / Linux (SSH 원격)**: 원격 호스트에서 `codexhost remote install && codexhost remote start` 실행 — [SSH 원격 가이드 →](../platforms/remote/remote-ssh-host.md)
-- **Windows (Remote Control · 실험적)**: 공식 Remote Control 인증을 재사용하며 공용 포트를 열지 않습니다 — [Remote Control 가이드 →](../platforms/remote/remote-control-host.md)
-
-</details>
-
----
-
 ## 지원 Agent
 
-네이티브 **Codex**와 공식 SDK / RPC 및 [ACP](https://agentclientprotocol.com/)로 사전 탑재된 **19개 이상의 코딩 Agent**를 지원합니다:
+내 컴퓨터에 이미 로그인된 공식 CLI와 구독을 그대로 활용합니다 — 네이티브 **Codex**와 공식 SDK / RPC 및 [ACP](https://agentclientprotocol.com/)로 사전 탑재된 **20개 이상의 코딩 Agent**를 지원합니다:
 
 <p align="center">
   <a href="https://openai.com/codex/"><img alt="Codex" src="../imgs/badge-codex.svg" /></a>
@@ -375,6 +403,54 @@ Peer Hub 외에도 공식 Codex Desktop 원격 채널을 재사용해 원격 머
   <a href="../harnesses/capability-boundaries.md"><strong>기능 경계 문서 →</strong></a> &nbsp;·&nbsp;
   <a href="../../.agents/skills/codexhost-add-harness/SKILL.md">커스텀 Harness 추가 →</a>
 </p>
+
+---
+
+<a id="자주-묻는-질문"></a>
+
+## 자주 묻는 질문 (FAQ)
+
+<details>
+<summary><b>공식 Codex Desktop이 설치되어 있어야 사용할 수 있나요?</b></summary>
+
+아니요. CodexHost는 경량 독립 데스크톱 앱(macOS, Windows, Linux)과 Web·모바일 클라이언트를 기본 제공합니다. 이미 공식 Codex Desktop을 쓰고 있다면 설치 파일을 건드리지 않고 확장 모드로 실시간 동기화할 수도 있습니다.
+
+</details>
+
+<details>
+<summary><b>무료 오픈소스인가요? 모델 크레딧이 포함되어 있나요?</b></summary>
+
+네, LGPL-3.0 라이선스의 무료 오픈소스입니다. 별도 계정이나 크레딧 판매 없이 내 컴퓨터에 이미 로그인된 각 공식 CLI 구독을 그대로 사용합니다.
+
+</details>
+
+<details>
+<summary><b>Claude Code, Codex, Antigravity, Grok 등을 함께 쓸 수 있나요?</b></summary>
+
+네. 같은 프로젝트 트리에서 나란히 실행하거나 `#`으로 병렬 위임(결과 자동 회수), 여러 Agent와 커스텀 역할을 하나의 그룹 채팅에 모아 `@멘션`으로 협업하거나 대화 도중 무손실 인계할 수 있습니다.
+
+</details>
+
+<details>
+<summary><b>서로 다른 머신의 Agent끼리 실제로 작업을 위임할 수 있나요?</b></summary>
+
+네. Mac, Linux 서버, Windows PC를 원클릭 양방향으로 연결하면 한 머신의 Agent가 다른 머신의 서로 다른 Agent에 직접 작업을 위임하고 결과를 자동으로 회수합니다.
+
+</details>
+
+<details>
+<summary><b>코드와 인증 정보는 안전한가요?</b></summary>
+
+모든 코드, 세션, 자격 증명은 내 머신에 로컬로 저장되며 각 Agent가 공식 서비스에 직접 연결됩니다. 외부 원격 접속이 필요한 경우 자체 호스팅 Relay도 배포할 수 있습니다.
+
+</details>
+
+<details>
+<summary><b>어떤 플랫폼을 지원하나요?</b></summary>
+
+macOS, Windows, Linux 데스크톱 앱, 반응형 Web UI, 그리고 이동 중에도 승인·답장할 수 있는 Android 네이티브 APK와 iOS PWA를 지원합니다.
+
+</details>
 
 ---
 

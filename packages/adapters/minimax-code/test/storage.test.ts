@@ -1,11 +1,11 @@
-import { copyFile, mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { withHistoryDatabase } from "../src/history-storage.js";
-import { dataRoot } from "../src/installation.js";
+import { dataRoot, resolveMiniMaxCode } from "../src/installation.js";
 
 test.skipIf(process.platform === "win32")(
   "canonicalizes the real ancestor when the configured data directory does not exist",
@@ -47,6 +47,98 @@ test("opens a lone WAL read-only and reads rows not present in the main file", a
     });
   } finally {
     live.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resolves official Windows install.json with UTF-8 BOM and npmExecutable", async () => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "minimax-win-install-")));
+  try {
+    const install = join(root, ".minimax-code");
+    const runtime = join(install, "runtime", "node-v22");
+    const pkg = join(install, "releases", "0.8.4", "node_modules", "@minimax-ai", "code");
+    const nodeExe = join(runtime, "node.exe");
+    const npmCmd = join(runtime, "npm.cmd");
+    const mcodeCmd = join(install, "mcode.cmd");
+    const cliJs = join(pkg, "cli.js");
+    await Promise.all([mkdir(runtime, { recursive: true }), mkdir(pkg, { recursive: true })]);
+    await Promise.all([
+      writeFile(nodeExe, ""),
+      writeFile(npmCmd, ""),
+      writeFile(mcodeCmd, "@echo off\r\n"),
+      writeFile(cliJs, ""),
+      writeFile(
+        join(pkg, "package.json"),
+        JSON.stringify({ name: "@minimax-ai/code", bin: { mcode: "cli.js" } }),
+      ),
+      writeFile(join(install, "current"), "\uFEFF0.8.4\r\n"),
+      writeFile(
+        join(install, "install.json"),
+        `\uFEFF${JSON.stringify({
+          schemaVersion: 2,
+          product: "minimax-code",
+          packageName: "@minimax-ai/code",
+          npmExecutable: npmCmd,
+          layoutVersion: 2,
+        })}`,
+      ),
+    ]);
+
+    expect(resolveMiniMaxCode({ PATH: "" }, mcodeCmd, "win32")).toEqual({
+      executable: nodeExe,
+      args: [cliJs],
+    });
+    expect(resolveMiniMaxCode({ USERPROFILE: root, PATH: "" }, undefined, "win32")).toEqual({
+      executable: nodeExe,
+      args: [cliJs],
+    });
+
+    // Legacy receipts that record nodeExecutable directly remain supported.
+    await writeFile(
+      join(install, "install.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        product: "minimax-code",
+        packageName: "@minimax-ai/code",
+        nodeExecutable: nodeExe,
+        layoutVersion: 2,
+      }),
+    );
+    expect(resolveMiniMaxCode({ PATH: "" }, mcodeCmd, "win32")).toEqual({
+      executable: nodeExe,
+      args: [cliJs],
+    });
+
+    // Non-npm executables or missing sibling node.exe are rejected.
+    await writeFile(
+      join(install, "install.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        product: "minimax-code",
+        packageName: "@minimax-ai/code",
+        npmExecutable: join(runtime, "other.cmd"),
+        layoutVersion: 2,
+      }),
+    );
+    expect(() => resolveMiniMaxCode({ PATH: "" }, mcodeCmd, "win32")).toThrow(
+      "Cannot launch the configured MiniMax Code executable",
+    );
+
+    await writeFile(
+      join(install, "install.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        product: "minimax-code",
+        packageName: "@minimax-ai/code",
+        npmExecutable: npmCmd,
+        layoutVersion: 2,
+      }),
+    );
+    await rm(nodeExe);
+    expect(() => resolveMiniMaxCode({ PATH: "" }, mcodeCmd, "win32")).toThrow(
+      "Cannot launch the configured MiniMax Code executable",
+    );
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

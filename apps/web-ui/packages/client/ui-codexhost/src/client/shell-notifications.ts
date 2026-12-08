@@ -12,11 +12,13 @@ export interface ShellNotificationPayload {
   readonly body: string;
   readonly tag?: string;
   readonly sessionId?: string;
+  readonly roomId?: string;
   readonly kind: string;
 }
 
 export interface ShellNotificationClickPayload {
   readonly sessionId?: string;
+  readonly roomId?: string;
 }
 
 export interface ShellNotificationBridge {

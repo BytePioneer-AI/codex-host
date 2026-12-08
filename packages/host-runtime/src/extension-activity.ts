@@ -13,6 +13,7 @@ export interface ExtensionActivityMetadata {
 export interface ExtensionActivityOptions {
   readonly events: ClientChannelEvents;
   readonly snapshot: (id: string) => Promise<ClientThreadSnapshot>;
+  readonly seedActiveThreadIds?: () => Iterable<string>;
   readonly readMetadata?: (id: string) => Promise<ExtensionActivityMetadata | null>;
   readonly describeHarness?: (id: string) => Promise<Session["harness"]>;
   readonly diagnose?: (error: unknown) => void;
@@ -51,6 +52,7 @@ const ACTIVITY_METHODS =
 export class ExtensionActivity {
   readonly #events: ClientChannelEvents;
   readonly #snapshot: (id: string) => Promise<ClientThreadSnapshot>;
+  readonly #seedActiveThreadIds: (() => Iterable<string>) | undefined;
   readonly #readMetadata: ((id: string) => Promise<ExtensionActivityMetadata | null>) | undefined;
   readonly #describeHarness: (id: string) => Promise<Session["harness"]>;
   readonly #diagnose: (error: unknown) => void;
@@ -62,6 +64,10 @@ export class ExtensionActivity {
   readonly #inFlight = new Set<string>();
   readonly #metadataInFlight = new Set<string>();
   readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #seedPending = new Set<string>();
+  #seeded: Promise<void> = Promise.resolve();
+  #resolveSeeded: (() => void) | undefined;
+  #seedTimer: ReturnType<typeof setTimeout> | undefined;
   #unsubscribe: (() => void) | undefined;
   #reading = 0;
   #metadataReading = 0;
@@ -73,6 +79,7 @@ export class ExtensionActivity {
   constructor(options: ExtensionActivityOptions) {
     this.#events = options.events;
     this.#snapshot = options.snapshot;
+    this.#seedActiveThreadIds = options.seedActiveThreadIds;
     this.#readMetadata = options.readMetadata;
     this.#describeHarness = options.describeHarness ?? (async () => undefined);
     this.#diagnose = options.diagnose ?? (() => undefined);
@@ -96,6 +103,7 @@ export class ExtensionActivity {
         this.#versions.delete(id);
         this.#pending.delete(id);
         this.#metadataPending.delete(id);
+        this.#finishSeed(id);
         if (this.#entries.delete(id)) this.#revision++;
         return;
       }
@@ -107,41 +115,83 @@ export class ExtensionActivity {
         return;
       }
       if (!ACTIVITY_METHODS.test(event.method)) return;
-      if (!this.#versions.has(id) && this.#versions.size >= LIMIT) {
-        const oldest = [...this.#versions.keys()].find((key) => {
-          const entry = this.#entries.get(key);
-          return !entry?.running && !entry?.waiting;
-        });
-        if (oldest === undefined) return;
-        this.#clearRetryTimer(oldest);
-        this.#versions.delete(oldest);
-        this.#pending.delete(oldest);
-        this.#metadataPending.delete(oldest);
-        if (this.#entries.delete(oldest)) this.#revision++;
-      }
-      this.#clearRetryTimer(id);
-      const version: Version = {
-        lifetime: this.#versions.get(id)?.lifetime ?? {},
-        nativeGeneration: this.#nativeGeneration,
-        subscriptionGeneration,
-      };
-      this.#versions.set(id, version);
-      const existingPending = this.#pending.get(id);
-      const isTurnStarted = event.method === "turn/started";
-      const isTurnCompleted = event.method === "turn/completed";
-      const completed = isTurnStarted
-        ? false
-        : isTurnCompleted || existingPending?.completed === true;
-      const startedNewTurn =
-        isTurnStarted || (existingPending?.startedNewTurn === true && !isTurnCompleted);
-      this.#pending.set(id, {
-        version,
-        completed,
-        startedNewTurn,
-        attempts: 0,
-      });
+      this.#enqueue(id, event.method === "turn/completed", event.method === "turn/started");
       this.#drain();
     });
+    try {
+      for (const id of this.#seedActiveThreadIds?.() ?? []) {
+        if (!id || id.length > 1024 || this.#seedPending.has(id)) continue;
+        // A live event observed while collecting seeds already owns this Thread's request.
+        if (!this.#versions.has(id) && !this.#enqueue(id, false, false)) continue;
+        this.#seedPending.add(id);
+        if (this.#seedPending.size >= LIMIT) break;
+      }
+    } catch (error) {
+      this.#diagnose(error);
+    }
+    if (this.#seedPending.size > 0) {
+      this.#seeded = new Promise((resolve) => {
+        this.#resolveSeeded = resolve;
+      });
+    }
+    this.#drain();
+  }
+
+  /** Wait only for the initial reads, never for retries or subsequent activity. */
+  whenSeeded(timeoutMs = 250): Promise<void> {
+    if (this.#seedPending.size > 0 && !this.#seedTimer) {
+      this.#seedTimer = setTimeout(() => this.#finishSeeding(), timeoutMs);
+      this.#seedTimer.unref?.();
+    }
+    return this.#seeded;
+  }
+
+  #finishSeed(id: string): void {
+    if (this.#seedPending.delete(id) && this.#seedPending.size === 0) this.#finishSeeding();
+  }
+
+  #finishSeeding(): void {
+    if (this.#seedTimer) clearTimeout(this.#seedTimer);
+    this.#seedTimer = undefined;
+    this.#seedPending.clear();
+    this.#resolveSeeded?.();
+    this.#resolveSeeded = undefined;
+  }
+
+  #enqueue(id: string, isTurnCompleted: boolean, isTurnStarted: boolean): boolean {
+    if (!this.#versions.has(id) && this.#versions.size >= LIMIT) {
+      const oldest = [...this.#versions.keys()].find((key) => {
+        const entry = this.#entries.get(key);
+        return !entry?.running && !entry?.waiting;
+      });
+      if (oldest === undefined) return false;
+      this.#clearRetryTimer(oldest);
+      this.#versions.delete(oldest);
+      this.#pending.delete(oldest);
+      this.#metadataPending.delete(oldest);
+      this.#finishSeed(oldest);
+      if (this.#entries.delete(oldest)) this.#revision++;
+    }
+    this.#clearRetryTimer(id);
+    const version: Version = {
+      lifetime: this.#versions.get(id)?.lifetime ?? {},
+      nativeGeneration: this.#nativeGeneration,
+      subscriptionGeneration: this.#subscriptionGeneration,
+    };
+    this.#versions.set(id, version);
+    const existingPending = this.#pending.get(id);
+    const completed = isTurnStarted
+      ? false
+      : isTurnCompleted || existingPending?.completed === true;
+    const startedNewTurn =
+      isTurnStarted || (existingPending?.startedNewTurn === true && !isTurnCompleted);
+    this.#pending.set(id, {
+      version,
+      completed,
+      startedNewTurn,
+      attempts: 0,
+    });
+    return true;
   }
 
   stop(): void {
@@ -149,6 +199,7 @@ export class ExtensionActivity {
     const unsubscribe = this.#unsubscribe;
     this.#unsubscribe = undefined;
     unsubscribe?.();
+    this.#finishSeeding();
     for (const timer of this.#retryTimers.values()) clearTimeout(timer);
     this.#retryTimers.clear();
     this.#pending.clear();
@@ -367,6 +418,12 @@ export class ExtensionActivity {
         .finally(() => {
           this.#inFlight.delete(id);
           this.#reading--;
+          const superseded = this.#versions.get(id) !== request.version && this.#pending.has(id);
+          if (
+            request.version.subscriptionGeneration === this.#subscriptionGeneration &&
+            !superseded
+          )
+            this.#finishSeed(id);
           this.#drain();
           this.#drainMetadata();
         });

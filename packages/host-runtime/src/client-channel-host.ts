@@ -161,6 +161,7 @@ export interface ClientChannelHostDependencies {
   /** Reads persisted official Codex Role identity without waking a cold Thread. */
   readThreadRoleSnapshot?(threadId: string): Promise<ThreadRoleSnapshot | null>;
   onNativeTurnStart?(): void;
+  onNativeDirectInput?(threadId: string): void;
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
@@ -217,7 +218,15 @@ export class ClientChannelHost {
         this.#host.loadedThread(id)
       ) {
         this.#clientOwnedThreads.add(id);
-        this.clientEvents.changed(id, value.method);
+        const turnId =
+          value.method === "turn/completed" &&
+          isRecord(params.turn) &&
+          typeof params.turn.id === "string" &&
+          params.turn.id.length > 0
+            ? params.turn.id
+            : undefined;
+        if (turnId !== undefined) this.clientEvents.changed(id, value.method, turnId);
+        else this.clientEvents.changed(id, value.method);
       }
     }
   }
@@ -254,6 +263,10 @@ export class ClientChannelHost {
 
   hasNativeInteractions(threadId: string): boolean {
     return (this.#native?.interactions(threadId)?.length ?? 0) > 0;
+  }
+
+  pendingNativeInteractionThreadIds(): string[] {
+    return this.#native?.pendingInteractionThreadIds() ?? [];
   }
 
   nativeChannel(): NativeClientChannel {
@@ -500,6 +513,18 @@ export class ClientChannelHost {
         nativeParams = prepared.params;
       }
       if (method === "turn/start") this.#host.onNativeTurnStart?.();
+      if (
+        typeof params.threadId === "string" &&
+        (method === "turn/start" ||
+          method === "turn/steer" ||
+          method === "thread/queue/add" ||
+          method === "thread/queue/start" ||
+          method === "codexhost/thread/queue/send-now" ||
+          (method === NATIVE_CODEX_GOAL_METHOD &&
+            (params.action === "create" || params.action === "resume" || params.action === "edit")))
+      ) {
+        this.#host.onNativeDirectInput?.(params.threadId);
+      }
       const reply = normalize(await nativeChannel.request(method, nativeParams));
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);

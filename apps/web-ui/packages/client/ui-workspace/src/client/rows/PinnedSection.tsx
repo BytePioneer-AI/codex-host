@@ -9,6 +9,7 @@ import { SectionHeading } from "./SectionHeading.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
+import { RELATIVE_TIME_TICK_MS, useRelativeTimeNow } from "./relative-time-clock.ts";
 import css from "./PinnedSection.module.css";
 
 type RowProps = ComponentProps<typeof SessionNodeItem>;
@@ -48,6 +49,7 @@ export function PinnedSection({
   headingActions,
   sectionDrag,
   currentId,
+  now: suppliedNow,
   onOpen,
   onRenameRequest,
   renderSlot,
@@ -77,6 +79,8 @@ export function PinnedSection({
   revealSessionId?: RowProps["currentId"];
   onSessionRevealed: (id: SessionNode["id"]) => void;
   showHost?: boolean;
+  /** Optional shared relative-time clock; falls back to a local 30s clock when omitted. */
+  now?: number | undefined;
   /** Whether the section's rows show. */
   expanded: boolean;
   /** Fold or unfold the section. */
@@ -90,6 +94,8 @@ export function PinnedSection({
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
 }) {
+  const localNow = useRelativeTimeNow(RELATIVE_TIME_TICK_MS, suppliedNow === undefined);
+  const now = suppliedNow ?? localNow;
   if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
@@ -185,7 +191,7 @@ export function PinnedSection({
                 node={node}
                 showHost={showHost}
                 currentId={currentId}
-                now={Date.now()}
+                now={now}
                 onOpen={onOpen}
                 onRenameRequest={onRenameRequest}
                 renderSlot={renderSlot}

@@ -3,6 +3,7 @@ import {
   CLIENT_CHANNEL_METHODS,
   clientChannelEventSchema,
   DESKTOP_EXTENSION_ICON_MAX_BYTES,
+  EXTENSION_LIKES_MAX_PER_EXTENSION,
   HOST_EXTENSION_MANAGEMENT_METHODS,
   HOST_EXTENSION_PAGE_API_VERSION,
   HOST_EXTENSION_PAGE_CSS_VARIABLES,
@@ -151,7 +152,8 @@ it("normalizes an existing v1 Desktop manifest and reports future versions", () 
 });
 
 it("registers the entire RPC namespace and its invalidation event on the client channel", () => {
-  expect(HOST_EXTENSION_MANAGEMENT_METHODS).toHaveLength(16);
+  expect(HOST_EXTENSION_MANAGEMENT_METHODS).toHaveLength(17);
+  expect(EXTENSION_LIKES_MAX_PER_EXTENSION).toBe(5);
   for (const method of HOST_EXTENSION_MANAGEMENT_METHODS) {
     expect(isHostExtensionManagementMethod(method)).toBe(true);
     expect(CLIENT_CHANNEL_METHODS).toContain(method);
@@ -222,6 +224,35 @@ it("validates install sources, asset refs, settings revisions, and backend JSON"
       result: { ok: true },
     }).success,
   ).toBe(true);
+  const like = hostExtensionsRpcSchemas[HOST_EXTENSIONS_RPC.like];
+  expect(like.params.safeParse({ id: "sample" }).success).toBe(true);
+  expect(like.params.safeParse({ id: "Invalid_ID" }).success).toBe(false);
+  expect(like.params.safeParse({ id: "sample", extra: true }).success).toBe(false);
+  expect(
+    like.result.safeParse({
+      id: "sample",
+      likes: 12,
+      myLikes: 3,
+      maxLikes: EXTENSION_LIKES_MAX_PER_EXTENSION,
+    }).success,
+  ).toBe(true);
+  expect(
+    like.result.safeParse({
+      id: "sample",
+      likes: 12,
+      myLikes: 5,
+      maxLikes: EXTENSION_LIKES_MAX_PER_EXTENSION,
+      limitReached: true,
+    }).success,
+  ).toBe(true);
+  expect(
+    like.result.safeParse({
+      id: "sample",
+      likes: 12,
+      myLikes: 6,
+      maxLikes: EXTENSION_LIKES_MAX_PER_EXTENSION,
+    }).success,
+  ).toBe(false);
   expect(HOST_EXTENSION_PAGE_API_VERSION).toBe(1);
   expect(Object.values(HOST_EXTENSION_PAGE_CSS_VARIABLES)).toHaveLength(8);
   expect(WEB_EXTENSION_REGIONS).toEqual([

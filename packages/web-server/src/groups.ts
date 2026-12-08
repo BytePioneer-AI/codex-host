@@ -5,6 +5,7 @@ import {
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -12,6 +13,7 @@ import {
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
@@ -25,6 +27,8 @@ import {
   groupsGetResultSchema,
   groupsInspectCwdParamsSchema,
   groupsInspectCwdResultSchema,
+  groupsInspectMemberConfigParamsSchema,
+  groupsInspectMemberConfigResultSchema,
   groupsListParamsSchema,
   groupsListResultSchema,
   groupsPostMessageParamsSchema,
@@ -39,16 +43,24 @@ import {
   groupsRemoveMemberResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
+  groupsUpdateMemberConfigParamsSchema,
+  groupsUpdateMemberConfigResultSchema,
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemberResultSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateMemoryResultSchema,
   groupsUpdateParamsSchema,
   groupsUpdateResultSchema,
+  harnessConfigurationStateSchema,
+  harnessInspectionSchema,
   hostThreadIdSchema,
+  threadInspectionSchema,
   type GroupMember,
+  type GroupMemberConfigSnapshot,
   type GroupMessage,
   type GroupRoom,
+  type HarnessConfigurationState,
+  type HarnessInspection,
 } from "@codexhost/shared-contracts";
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
@@ -70,6 +82,7 @@ export interface RemoteGroupPeer {
   readonly state: string;
   readonly color?: string | undefined;
   readonly online: boolean;
+  readonly attachments?: boolean | undefined;
   readonly filePreview?: boolean | undefined;
   readonly memberSidebarVisibility?: boolean | undefined;
   readonly sharedMemory?: boolean | undefined;
@@ -129,6 +142,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       displayName: peer.displayName,
       state: peer.state,
       ...(peer.color !== undefined ? { color: peer.color } : {}),
+      ...(peer.attachments === true ? { attachments: true } : {}),
       ...(peer.filePreview === true ? { filePreview: true } : {}),
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
@@ -148,6 +162,50 @@ function projectRemoteMessage(hostId: string, message: GroupMessage): GroupMessa
         }
       : {}),
   };
+}
+
+function projectRemoteMemberConfigSnapshot(
+  hostId: string,
+  snapshot: GroupMemberConfigSnapshot,
+): GroupMemberConfigSnapshot {
+  return {
+    ...snapshot,
+    threadId: hostThreadIdSchema.parse(remoteSessionId(hostId, snapshot.threadId)),
+  };
+}
+
+function mergeMemberConfigurationState(
+  base: HarnessConfigurationState,
+  next: HarnessConfigurationState,
+): HarnessConfigurationState {
+  const availableThinkingOptions =
+    next.availableThinkingOptions ??
+    (next.effectiveModel !== undefined && base.effectiveModel !== undefined
+      ? undefined
+      : base.availableThinkingOptions);
+  const effectiveThinkingOptionId =
+    next.effectiveThinkingOptionId ??
+    (availableThinkingOptions === undefined ||
+    (base.effectiveThinkingOptionId !== undefined &&
+      availableThinkingOptions.some(({ id }) => id === base.effectiveThinkingOptionId))
+      ? base.effectiveThinkingOptionId
+      : undefined);
+  return harnessConfigurationStateSchema.parse({
+    ...((next.effectiveModel ?? base.effectiveModel)
+      ? { effectiveModel: next.effectiveModel ?? base.effectiveModel }
+      : {}),
+    ...((next.resolvedModelLabel ?? base.resolvedModelLabel)
+      ? { resolvedModelLabel: next.resolvedModelLabel ?? base.resolvedModelLabel }
+      : {}),
+    ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
+    ...(availableThinkingOptions ? { availableThinkingOptions } : {}),
+    ...((next.effectivePermissionModeId ?? base.effectivePermissionModeId)
+      ? {
+          effectivePermissionModeId:
+            next.effectivePermissionModeId ?? base.effectivePermissionModeId,
+        }
+      : {}),
+  });
 }
 
 function roomUpdatedAtMs(room: GroupRoom): number {
@@ -666,6 +724,199 @@ export class WebGroups {
         ...(target !== undefined ? { roomId: target.nativeRoomId } : {}),
       });
       return groupsInspectCwdResultSchema.parse(raw);
+    });
+
+    rpc.register(GROUPS_INSPECT_MEMBER_CONFIG_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsInspectMemberConfigParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      let result: z.infer<typeof groupsInspectMemberConfigResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_INSPECT_MEMBER_CONFIG_METHOD, {
+          roomId: nativeRoomId,
+          ...(parsed.memberId !== undefined ? { memberId: parsed.memberId } : {}),
+        });
+        result = groupsInspectMemberConfigResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        // Older local Hosts and remote Peers lack the group member config RPC; fall back
+        // to the standard thread + harness inspection RPCs they already support.
+        const loaded = groupsGetResultSchema.parse(
+          await targetHost.request(GROUPS_GET_METHOD, { roomId: nativeRoomId, limit: 1 }),
+        );
+        if (loaded.room === null) {
+          throw new RpcError("groups/not-found", "Group room not found.");
+        }
+        const activeMembers = loaded.room.members.filter((member) => member.status !== "removed");
+        const targets =
+          parsed.memberId !== undefined
+            ? activeMembers.filter((member) => member.memberId === parsed.memberId)
+            : activeMembers;
+        if (parsed.memberId !== undefined && targets.length === 0) {
+          throw new RpcError("groups/not-found", "Group member not found.");
+        }
+        const harnessCache = new Map<string, Promise<HarnessInspection>>();
+        const readHarness = (harnessId: string, cwd?: string): Promise<HarnessInspection> => {
+          const key = `${harnessId}\0${cwd ?? ""}`;
+          let pending = harnessCache.get(key);
+          if (!pending) {
+            pending = targetHost
+              .request("codexhost/harness/inspect", { harnessId, ...(cwd ? { cwd } : {}) })
+              .then((raw) => harnessInspectionSchema.parse(raw))
+              .catch((err): HarnessInspection => ({
+                status: "error",
+                error: {
+                  code: "unavailable",
+                  message: err instanceof Error ? err.message : String(err),
+                  retryable: true,
+                },
+              }));
+            harnessCache.set(key, pending);
+          }
+          return pending;
+        };
+        const members = await Promise.all(
+          targets.map(async (member): Promise<GroupMemberConfigSnapshot> => {
+            const [threadResult, harness] = await Promise.all([
+              targetHost
+                .request("codexhost/thread/inspect", { threadId: member.threadId })
+                .then((raw) => ({ ok: true as const, value: threadInspectionSchema.parse(raw) }))
+                .catch((err) => ({
+                  ok: false as const,
+                  message: err instanceof Error ? err.message : String(err),
+                })),
+              readHarness(member.harnessId, loaded.room?.defaultCwd),
+            ]);
+            const ready = harness.status === "ready" ? harness : undefined;
+            const thread = threadResult.ok ? threadResult.value : undefined;
+            const catalog =
+              (thread?.owner === "external" ? thread.catalog : undefined) ?? ready?.catalog;
+            const errorMsg =
+              (!threadResult.ok ? threadResult.message : undefined) ??
+              (harness.status !== "ready" ? harness.error.message : undefined);
+            return {
+              memberId: member.memberId,
+              threadId: member.threadId,
+              harnessId: member.harnessId,
+              ...(loaded.room?.defaultCwd ? { cwd: loaded.room.defaultCwd } : {}),
+              ...(thread?.effectiveModel ? { effectiveModel: thread.effectiveModel } : {}),
+              ...(thread?.resolvedModelLabel
+                ? { resolvedModelLabel: thread.resolvedModelLabel }
+                : {}),
+              ...(thread?.effectiveThinkingOptionId
+                ? { effectiveThinkingOptionId: thread.effectiveThinkingOptionId }
+                : {}),
+              ...(thread?.owner === "external" && thread.availableThinkingOptions
+                ? { availableThinkingOptions: thread.availableThinkingOptions }
+                : {}),
+              ...(thread?.effectivePermissionModeId
+                ? { effectivePermissionModeId: thread.effectivePermissionModeId }
+                : {}),
+              ...(catalog ? { catalog } : {}),
+              ...(ready?.permissionModes ? { permissionModes: ready.permissionModes } : {}),
+              ...(ready?.capabilities.configuration
+                ? { capabilities: ready.capabilities.configuration }
+                : {}),
+              ...(errorMsg ? { error: errorMsg } : {}),
+            };
+          }),
+        );
+        result = groupsInspectMemberConfigResultSchema.parse({
+          roomId: loaded.room.roomId,
+          members,
+        });
+      }
+      if (peer === undefined) return result;
+      return {
+        roomId: parsed.roomId,
+        members: result.members.map((snapshot) =>
+          projectRemoteMemberConfigSnapshot(peer.hostId, snapshot),
+        ),
+      };
+    });
+
+    rpc.register(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsUpdateMemberConfigParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const targetHost = peer?.host ?? this.host;
+      let result: z.infer<typeof groupsUpdateMemberConfigResultSchema>;
+      try {
+        const raw = await targetHost.request(GROUPS_UPDATE_MEMBER_CONFIG_METHOD, {
+          roomId: nativeRoomId,
+          memberId: parsed.memberId,
+          ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+          ...(parsed.thinkingOptionId !== undefined
+            ? { thinkingOptionId: parsed.thinkingOptionId }
+            : {}),
+          ...(parsed.permissionModeId !== undefined
+            ? { permissionModeId: parsed.permissionModeId }
+            : {}),
+        });
+        result = groupsUpdateMemberConfigResultSchema.parse(raw);
+      } catch (error) {
+        if (!isUnsupportedGroupMethodError(error)) throw error;
+        // Legacy Hosts/Peers: resolve the native member Thread and drive the standard
+        // thread selection RPCs directly.
+        const loaded = groupsGetResultSchema.parse(
+          await targetHost.request(GROUPS_GET_METHOD, { roomId: nativeRoomId, limit: 1 }),
+        );
+        const member = loaded.room?.members.find(
+          (candidate) => candidate.memberId === parsed.memberId && candidate.status !== "removed",
+        );
+        if (!member) {
+          throw new RpcError("groups/not-found", "Group member not found.");
+        }
+        let configuration: HarnessConfigurationState = {};
+        if (parsed.model !== undefined) {
+          configuration = mergeMemberConfigurationState(
+            configuration,
+            harnessConfigurationStateSchema.parse(
+              await targetHost.request("codexhost/thread/model/select", {
+                threadId: member.threadId,
+                model: parsed.model,
+              }),
+            ),
+          );
+        }
+        if (
+          parsed.thinkingOptionId !== undefined &&
+          (parsed.model === undefined ||
+            parsed.thinkingOptionId !== configuration.effectiveThinkingOptionId)
+        ) {
+          configuration = mergeMemberConfigurationState(
+            configuration,
+            harnessConfigurationStateSchema.parse(
+              await targetHost.request("codexhost/thread/thinking/select", {
+                threadId: member.threadId,
+                thinkingOptionId: parsed.thinkingOptionId,
+              }),
+            ),
+          );
+        }
+        if (parsed.permissionModeId !== undefined) {
+          configuration = mergeMemberConfigurationState(
+            configuration,
+            harnessConfigurationStateSchema.parse(
+              await targetHost.request("codexhost/thread/permission-mode/select", {
+                threadId: member.threadId,
+                permissionModeId: parsed.permissionModeId,
+              }),
+            ),
+          );
+        }
+        result = groupsUpdateMemberConfigResultSchema.parse({
+          roomId: nativeRoomId,
+          memberId: member.memberId,
+          threadId: member.threadId,
+          configuration,
+        });
+      }
+      if (peer === undefined) return result;
+      return {
+        ...result,
+        roomId: parsed.roomId,
+        threadId: hostThreadIdSchema.parse(remoteSessionId(peer.hostId, result.threadId)),
+      };
     });
   }
 

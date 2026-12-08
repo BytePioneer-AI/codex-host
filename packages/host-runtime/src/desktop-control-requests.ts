@@ -12,6 +12,7 @@ import {
   CODEX_STATUS_METHOD,
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
+  WEB_CONNECT_DEVICES_METHOD,
   WEB_OPEN_METHOD,
   CREDENTIAL_IMPORTS_METHOD,
   credentialImportsParamsSchema,
@@ -96,6 +97,7 @@ import {
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
 import type { UsageStatistics } from "./usage-statistics.js";
+import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 
 /** The Host state and handlers that Host-level Desktop control requests act on. */
 export interface DesktopControlRequestHost {
@@ -383,6 +385,13 @@ export class DesktopControlRequests {
     }
     if (request.method === WEB_OPEN_METHOD) {
       this.#host.dispatchReply(request, () => this.#host.handleWebOpen(request));
+      return true;
+    }
+    if (request.method === WEB_CONNECT_DEVICES_METHOD) {
+      this.#host.dispatchReply(request, async () => {
+        const reply = await handleWebConnectDevicesRequest(request.params, this.#host.environment);
+        await this.#host.writeJson(rpcEnvelope(request, reply));
+      });
       return true;
     }
     if (request.method === DESKTOP_SHELL_OPEN_METHOD) {

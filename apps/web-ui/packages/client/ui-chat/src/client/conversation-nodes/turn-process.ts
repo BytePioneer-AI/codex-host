@@ -154,15 +154,30 @@ function isFinalAssistant(
   return data?.finalNode !== undefined;
 }
 
+function finalAssistantAtStep(
+  turn: TurnLocation,
+  stepNumber: number,
+): Readonly<FinalAssistantChatData> | null {
+  const step = turn.steps.find((candidate) => candidate.step === stepNumber);
+  const data: Readonly<AssistantChatData> | undefined = step?.data.get("assistant-step");
+  if (
+    data?.status !== "settled" ||
+    !isFinalAssistant(data) ||
+    data.finalNode.interrupted === true ||
+    !hasAssistantReplyContent(data.blocks)
+  )
+    return null;
+  return data;
+}
+
 function latestAnswer(turn: TurnLocation): Readonly<FinalAssistantChatData> | null {
   const confirmedStep = turn.end?.data.finalAssistantStep;
   if (confirmedStep === null) return null;
-  const step =
-    confirmedStep === undefined
-      ? turn.steps.at(-1)
-      : turn.steps.find((candidate) => candidate.step === confirmedStep);
+  if (confirmedStep !== undefined) return finalAssistantAtStep(turn, confirmedStep);
+  const step = turn.steps.at(-1);
   const data: Readonly<AssistantChatData> | undefined = step?.data.get("assistant-step");
   if (
+    data?.status !== "settled" ||
     !isFinalAssistant(data) ||
     data.finalNode.interrupted === true ||
     !hasAssistantReplyContent(data.blocks)
@@ -177,13 +192,30 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
   const controlAnchorSeq = state.controlAnchorSeq ?? turn.start?.seq;
   if (controlAnchorSeq === undefined) return null;
   const answer = latestAnswer(turn);
+  const confirmedSteps = turn.end?.data.finalAssistantSteps;
+  const answerSteps =
+    confirmedSteps === undefined || confirmedSteps.length === 0
+      ? answer === null
+        ? []
+        : [answer.step]
+      : [...new Set(confirmedSteps)].flatMap((stepNumber) => {
+          const data = finalAssistantAtStep(turn, stepNumber);
+          return data === null ? [] : [data.step];
+        });
+  const answerStepSet = new Set(answerSteps);
+  let inlineReasoning = false;
+  for (const step of turn.steps) {
+    if (!answerStepSet.has(step.step)) continue;
+    const data = step.data.get("assistant-step");
+    if (data?.blocks.some((block) => block.kind === "reasoning" && block.text.trim() !== "")) {
+      inlineReasoning = true;
+      break;
+    }
+  }
   const counts = {
-    messageCount:
-      answer === null
-        ? state.messageCount
-        : [...state.messageCountByStep]
-            .filter(([step]) => step !== answer.step)
-            .reduce((total, [, count]) => total + count, 0),
+    messageCount: [...state.messageCountByStep]
+      .filter(([step]) => !answerStepSet.has(step))
+      .reduce((total, [, count]) => total + count, 0),
     toolCallCount: state.toolCallCount,
     subagentCount: state.subagentCount,
   };
@@ -194,13 +226,11 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
       processStartSeq: controlAnchorSeq,
       answerAnchorSeq: null,
       answerStep: null,
-      inlineReasoning: false,
+      answerSteps,
+      inlineReasoning,
       ...counts,
     };
   }
-  const inlineReasoning = answer.blocks.some(
-    (block) => block.kind === "reasoning" && block.text.trim() !== "",
-  );
   const earlierAssistantSeq = Math.min(
     ...[...state.assistantStartByStep].filter(([step]) => step < answer.step).map(([, seq]) => seq),
   );
@@ -216,6 +246,7 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
       (Number.isFinite(externalProcessSeq) ? externalProcessSeq : answer.finalNode.seq),
     answerAnchorSeq: answer.finalNode.seq,
     answerStep: answer.step,
+    answerSteps,
     inlineReasoning,
     ...counts,
   };

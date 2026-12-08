@@ -16,12 +16,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  composeAnnotatedMessage,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   type GroupAttachment,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
   type GroupsUpdateParams,
+  type ResponseAnnotation,
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -30,8 +32,10 @@ import {
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
+  ResponseAnnotationTray,
   Tooltip,
   type MenuEntry,
+  type ResponseAnnotationTrayItem,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   canUploadGroupAttachments,
@@ -41,10 +45,12 @@ import {
 import {
   GroupComposerDraftStore,
   MAX_GROUP_COMPOSER_ATTACHMENTS,
+  type GroupDraftAnnotation,
   type GroupPendingAttachment,
 } from "./composer-drafts.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import { groupAnnotationTrayLabels } from "./locales.ts";
 import {
   groupVoiceKey,
   type VoiceComposerActions,
@@ -98,6 +104,7 @@ export interface GroupComposerProps {
   readonly stoppingAll?: boolean | undefined;
   readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
+  readonly onRevealAnnotation?: ((annotation: GroupDraftAnnotation) => void) | undefined;
   readonly onSend: (payload: GroupComposerSendPayload) => Promise<void>;
   readonly onChangePolicy: (
     patch: Pick<GroupsUpdateParams, "unmentionedPolicy" | "unmentionedMemberId">,
@@ -304,6 +311,7 @@ export const GroupComposer = memo(function GroupComposer({
   stoppingAll = false,
   onStopAll,
   onClearReply,
+  onRevealAnnotation,
   onSend,
   onChangePolicy,
   voice,
@@ -330,6 +338,8 @@ export const GroupComposer = memo(function GroupComposer({
   const draft = draftSnapshot.draft;
   const text = draft.text;
   const attachments = draftSnapshot.attachments;
+  const annotations = draftSnapshot.annotations;
+  const hoveredAnnotationId = draftSnapshot.hoveredAnnotationId;
   const sending = draftSnapshot.sending;
   const effectiveReplyTarget = hasExternalDraftStore ? draftSnapshot.replyTarget : replyTarget;
   const [dragging, setDragging] = useState(false);
@@ -713,17 +723,30 @@ export const GroupComposer = memo(function GroupComposer({
         message: failedAttachment.error ?? "",
       })
     : (draftSnapshot.sendError ?? localError);
+  const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
+  const annotationTrayItems = useMemo<readonly ResponseAnnotationTrayItem[]>(
+    () =>
+      annotations.map((item) => ({
+        id: item.id,
+        text: item.text,
+        ...(item.annotation === undefined ? {} : { annotation: item.annotation }),
+        ...(item.from === undefined ? {} : { from: item.from }),
+        ...(item.seq === undefined ? {} : { seq: item.seq }),
+        canReveal: item.anchor !== undefined || item.seq !== undefined,
+      })),
+    [annotations],
+  );
   const readyAttachments = attachments
     .filter(
       (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
         item.status === "ready" && item.uploaded !== undefined,
     )
     .map((item) => item.uploaded);
-  const hasDraft = text.trim().length > 0 || attachments.length > 0;
+  const hasDraft = text.trim().length > 0 || attachments.length > 0 || annotations.length > 0;
   const canSend =
     !sending &&
     readyAttachments.length === attachments.length &&
-    (text.trim().length > 0 || readyAttachments.length > 0);
+    (text.trim().length > 0 || readyAttachments.length > 0 || annotations.length > 0);
   const showStopAll = onStopAll !== undefined && runningCount > 0 && !hasDraft && !sending;
   const stopAllLabel = stoppingAll
     ? t("composer.stopping")
@@ -753,8 +776,28 @@ export const GroupComposer = memo(function GroupComposer({
         .map((item) => item.uploaded);
       if (currentReadyAttachments.length !== currentAttachments.length) return;
       const currentDraft = snapshot.draft;
-      if (currentDraft.text.trim().length === 0 && currentReadyAttachments.length === 0) return;
-      const currentContent = serializeMentionDraft(currentDraft, targetMembers);
+      const currentAnnotations = snapshot.annotations;
+      if (
+        currentDraft.text.trim().length === 0 &&
+        currentReadyAttachments.length === 0 &&
+        currentAnnotations.length === 0
+      )
+        return;
+      const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
+      const currentContent =
+        currentAnnotations.length > 0
+          ? composeAnnotatedMessage(
+              currentAnnotations.map(
+                ({ text: selected, annotation, from, seq }): ResponseAnnotation => ({
+                  text: selected,
+                  ...(annotation === undefined ? {} : { annotation }),
+                  ...(from === undefined ? {} : { from }),
+                  ...(seq === undefined ? {} : { seq }),
+                }),
+              ),
+              bodyContent,
+            )
+          : bodyContent;
       const currentReplyTarget = hasExternalDraftStoreRef.current
         ? snapshot.replyTarget
         : replyTargetRef.current;
@@ -1151,6 +1194,39 @@ export const GroupComposer = memo(function GroupComposer({
               >
                 <IconCloseOutlineRegular size={12} />
               </button>
+            </div>
+          )}
+
+          {annotationTrayItems.length > 0 && (
+            <div className={css.annotationTrayWrap}>
+              <ResponseAnnotationTray
+                annotations={annotationTrayItems}
+                hoveredId={hoveredAnnotationId ?? undefined}
+                disabled={sending}
+                labels={annotationTrayLabels}
+                onHover={(id) => {
+                  draftStoreRef.current.setHoveredAnnotation(activeRoomRef.current, id);
+                }}
+                onReveal={
+                  onRevealAnnotation === undefined
+                    ? undefined
+                    : (id) => {
+                        const target = draftStoreRef.current
+                          .getSnapshot(activeRoomRef.current)
+                          .annotations.find((item) => item.id === id);
+                        if (target !== undefined) onRevealAnnotation(target);
+                      }
+                }
+                onUpdate={(id, comment) => {
+                  draftStoreRef.current.updateAnnotation(activeRoomRef.current, id, comment);
+                }}
+                onRemove={(id) => {
+                  draftStoreRef.current.removeAnnotation(activeRoomRef.current, id);
+                }}
+                onClearAll={() => {
+                  draftStoreRef.current.clearAnnotations(activeRoomRef.current);
+                }}
+              />
             </div>
           )}
 

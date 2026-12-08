@@ -128,6 +128,7 @@ export const ROLES_SAVE_METHOD = "codexhost/roles/save";
 export const ROLES_DELETE_METHOD = "codexhost/roles/delete";
 export const ROLES_CATALOG_METHOD = "codexhost/roles/catalog";
 export const ROLES_LIKE_METHOD = "codexhost/roles/like";
+export const ROLES_AVATAR_METHOD = "codexhost/roles/avatar";
 export const ROLES_CHANGED_EVENT = "codexhost/roles/changed";
 
 export const ROLE_LIKES_MAX_PER_ROLE = 5;
@@ -189,6 +190,12 @@ export const rolesLikeResultSchema = z.object({
   maxLikes: z.literal(ROLE_LIKES_MAX_PER_ROLE),
   limitReached: z.boolean().optional(),
 });
+export const rolesAvatarParamsSchema = z.object({
+  avatar: customRoleAvatarSchema,
+});
+export const rolesAvatarResultSchema = z.object({
+  dataUrl: z.string().nullable(),
+});
 
 export type RoleSlug = z.infer<typeof roleSlugSchema>;
 export type RoleAccentColor = z.infer<typeof roleAccentColorSchema>;
@@ -216,3 +223,5 @@ export type RolesCatalogParams = z.infer<typeof rolesCatalogParamsSchema>;
 export type RolesCatalogResult = z.infer<typeof rolesCatalogResultSchema>;
 export type RolesLikeParams = z.infer<typeof rolesLikeParamsSchema>;
 export type RolesLikeResult = z.infer<typeof rolesLikeResultSchema>;
+export type RolesAvatarParams = z.infer<typeof rolesAvatarParamsSchema>;
+export type RolesAvatarResult = z.infer<typeof rolesAvatarResultSchema>;

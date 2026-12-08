@@ -37,6 +37,7 @@ import {
   requestConnectionsPageFocus,
   type RendererConnectionDiagnostics,
 } from "./settings/connections-page.js";
+import type { CliInstallationCache } from "./settings/cli-installation-cache.js";
 import settingsCss from "./settings/shell.css";
 import tailwindCss from "./settings/tailwind.css";
 import { webRequestManager } from "./web-request-manager.js";
@@ -49,9 +50,11 @@ interface WebSettingsMountOptions {
   locale: string;
   colorScheme: "light" | "dark";
   subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void;
+  installationCache?: CliInstallationCache;
 }
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
+let sharedInstallationCache: CliInstallationCache | undefined;
 
 function getWebConnectionDiagnostics(
   client: RendererModelClient,
@@ -60,6 +63,7 @@ function getWebConnectionDiagnostics(
   sharedConnectionDiagnostics ??= createConsoleConnectionDiagnostics(
     client,
     subscribeInspectionChanged,
+    () => sharedInstallationCache,
   );
   return sharedConnectionDiagnostics;
 }
@@ -117,6 +121,9 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
 }
 
 function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptions): () => void {
+  if (options.installationCache) {
+    sharedInstallationCache = options.installationCache;
+  }
   if (pageId === "connections") {
     const win = window as unknown as { __codexhostPendingConnectionsFocus?: string };
     if (typeof win.__codexhostPendingConnectionsFocus === "string") {

@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ROLES_AVATAR_METHOD,
   harnessIdSchema,
   harnessThinkingOptionIdSchema,
   type SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it } from "vitest";
+import { handleRoleRequest } from "../src/roles-host.js";
 import { RoleStore } from "../src/role-store.js";
 
 const homes: string[] = [];
@@ -161,4 +163,49 @@ it("watches roles/*.md with debounce, ignores metadata/temp files, and stops on 
   } finally {
     stop();
   }
+});
+
+it("reads validated custom role avatars via codexhost/roles/avatar and rejects traversal, oversized, or spoofed files", async () => {
+  const codexhostHome = await home();
+  const avatarsDir = join(codexhostHome, "role-avatars");
+  await mkdir(avatarsDir, { recursive: true });
+
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const webpBytes = Buffer.concat([
+    Buffer.from("RIFF", "latin1"),
+    Buffer.from([0x04, 0x00, 0x00, 0x00]),
+    Buffer.from("WEBP", "latin1"),
+    Buffer.from([0x00, 0x01]),
+  ]);
+  await writeFile(join(avatarsDir, "portrait.png"), pngBytes);
+  await writeFile(join(avatarsDir, "photo.jpeg"), jpgBytes);
+  await writeFile(join(avatarsDir, "otter.webp"), webpBytes);
+  await writeFile(join(avatarsDir, "spoofed.png"), "<svg onload=alert(1)/>");
+  await writeFile(
+    join(avatarsDir, "oversized.png"),
+    Buffer.concat([pngBytes, Buffer.alloc(2 * 1024 * 1024)]),
+  );
+
+  const store = new RoleStore({ codexhostHome });
+  const rpc = (avatar: string) =>
+    handleRoleRequest({ id: 1, method: ROLES_AVATAR_METHOD, params: { avatar } }, store);
+
+  expect(await rpc("custom:portrait.png")).toMatchObject({
+    result: { dataUrl: `data:image/png;base64,${pngBytes.toString("base64")}` },
+  });
+  expect(await rpc("custom:photo.jpeg")).toMatchObject({
+    result: { dataUrl: `data:image/jpeg;base64,${jpgBytes.toString("base64")}` },
+  });
+  expect(await rpc("custom:otter.webp")).toMatchObject({
+    result: { dataUrl: `data:image/webp;base64,${webpBytes.toString("base64")}` },
+  });
+  expect(await rpc("custom:missing.png")).toMatchObject({ result: { dataUrl: null } });
+  expect(await rpc("custom:spoofed.png")).toMatchObject({ result: { dataUrl: null } });
+  expect(await rpc("custom:oversized.png")).toMatchObject({ result: { dataUrl: null } });
+
+  // Path traversal and non-custom avatars are rejected as invalid params (-32602).
+  expect(await rpc("custom:../portrait.png")).toMatchObject({ error: { code: -32602 } });
+  expect(await rpc("custom:bad.svg")).toMatchObject({ error: { code: -32602 } });
+  expect(await rpc("builtin:reviewer-otter")).toMatchObject({ error: { code: -32602 } });
 });

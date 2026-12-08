@@ -100,8 +100,17 @@
 }
 
 .triggerBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.annotationRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .triggerSender {

@@ -10,6 +10,7 @@ import {
   inspectCodexConnection,
 } from "../codex-connection-status.js";
 import type { RendererModelClient } from "../renderer-model-client.js";
+import type { CliInstallationCache } from "../settings/cli-installation-cache.js";
 import type {
   RendererConnectionCodexSnapshot,
   RendererConnectionDiagnostics,
@@ -20,6 +21,7 @@ import type {
 export function createConsoleConnectionDiagnostics(
   client: RendererModelClient,
   subscribeInspectionChanged?: (listener: (harnessId?: string) => void) => () => void,
+  getInstallationCache?: () => CliInstallationCache | undefined,
 ): RendererConnectionDiagnostics {
   let plugins: readonly HarnessPluginDescriptor[] = [];
   let directoryError: string | undefined;
@@ -151,6 +153,9 @@ export function createConsoleConnectionDiagnostics(
   const installation = client.installation?.bind(client);
   const codexInstallation = client.codexInstallation?.bind(client);
   return {
+    get installationCache() {
+      return getInstallationCache?.();
+    },
     ...(installation
       ? {
           installation: async (

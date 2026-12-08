@@ -291,38 +291,6 @@ export interface RendererSettingsMessages {
   readonly inDevelopment: string;
   readonly notAvailable: string;
   readonly runtimeCapabilityNotInstalled: string;
-  readonly sessionImportHarness: string;
-  readonly sessionImportSelectHost: string;
-  readonly sessionImportDescription: string;
-  readonly sessionImportAvailabilityNote: string;
-  readonly sessionImportRefresh: string;
-  readonly sessionImportRefreshing: string;
-  readonly sessionImportUnavailable: string;
-  readonly sessionImportEmpty: string;
-  readonly sessionImportSearch: string;
-  readonly sessionImportSearchPlaceholder: string;
-  readonly sessionImportNoMatches: string;
-  readonly sessionImportPageSize: string;
-  readonly sessionImportPrevious: string;
-  readonly sessionImportNext: string;
-  readonly sessionImportPageSummary: string;
-  readonly sessionImportLoadFailed: string;
-  readonly sessionImportFailed: string;
-  readonly sessionImportUntitled: string;
-  readonly sessionImportUpdatedAt: string;
-  readonly sessionImportSessionId: string;
-  readonly sessionImportRunning: string;
-  readonly sessionImportRunningHint: string;
-  readonly sessionImportAction: string;
-  readonly sessionImportImporting: string;
-  readonly sessionImportImported: string;
-  readonly sessionImportImportedInCodex: string;
-  readonly sessionImportOpenFailed: string;
-  readonly sessionImportCopyProjectPath: string;
-  readonly sessionImportPathCopied: string;
-  readonly sessionImportPathCopyFailed: string;
-  readonly sessionImportRetryOpen: string;
-  readonly sessionImportRetrying: string;
   readonly connectionsDescription: string;
   readonly accountsDescription: string;
   readonly accountColumnAccount: string;
@@ -642,44 +610,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   inDevelopment: "In development",
   notAvailable: "Not available",
   runtimeCapabilityNotInstalled: "This runtime capability is not installed yet.",
-  sessionImportHarness: "Harness",
-  sessionImportSelectHost: "Select the Host to import sessions from",
-  sessionImportDescription:
-    "Sessions keep their original project path. If a folder is not in the Codex sidebar, add it as a project first. Original history remains managed by the Harness.",
-  sessionImportAvailabilityNote:
-    "Available Harnesses come from the selected Host. If activity is unknown, close the session in its native client before importing to avoid concurrent writes.",
-  sessionImportRefresh: "Refresh",
-  sessionImportRefreshing: "Loading sessions from the selected Host...",
-  sessionImportUnavailable:
-    "Session import is unavailable for this Harness or the selected Host protocol. Update the Host/plugin or choose another Harness.",
-  sessionImportEmpty: "No sessions are available to import on the selected Host.",
-  sessionImportSearch: "Search",
-  sessionImportSearchPlaceholder: "Search titles, session IDs or project paths",
-  sessionImportNoMatches: "No sessions match your search.",
-  sessionImportPageSize: "Per page",
-  sessionImportPrevious: "Previous",
-  sessionImportNext: "Next",
-  sessionImportPageSummary: "Page {page} of {pages} · {total} sessions",
-  sessionImportLoadFailed:
-    "Sessions could not be loaded from the selected Host. Check directory access or duplicate session IDs, then retry.",
-  sessionImportFailed: "The session could not be imported.",
-  sessionImportUntitled: "Untitled session",
-  sessionImportUpdatedAt: "Updated",
-  sessionImportSessionId: "Session ID",
-  sessionImportRunning: "Running",
-  sessionImportRunningHint:
-    "Close this session in its native client before importing, then refresh.",
-  sessionImportAction: "Import and open",
-  sessionImportImporting: "Importing...",
-  sessionImportImported: "Session imported",
-  sessionImportImportedInCodex: "Session imported. View it in Codex.",
-  sessionImportOpenFailed:
-    "The Codex sidebar has not shown it yet. Make sure the folder below is added as a project, then try opening it again.",
-  sessionImportCopyProjectPath: "Copy project path",
-  sessionImportPathCopied: "Copied",
-  sessionImportPathCopyFailed: "Copy failed",
-  sessionImportRetryOpen: "Try opening again",
-  sessionImportRetrying: "Opening...",
   connectionsDescription:
     "View runtime status by Host. Select an item to inspect details or complete its setup.",
   accountsDescription:
@@ -1049,41 +979,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   inDevelopment: "开发中",
   notAvailable: "暂不可用",
   runtimeCapabilityNotInstalled: "运行时尚未安装该项能力，因此暂不可用。",
-  sessionImportHarness: "Harness",
-  sessionImportSelectHost: "请选择要导入会话的 Host",
-  sessionImportDescription:
-    "会话将保留原始项目路径；若该文件夹尚未出现在 Codex 侧栏，请先将其添加为项目。原始历史仍由 Harness 管理。",
-  sessionImportAvailabilityNote:
-    "可选 Harness 来自当前 Host。运行状态未知时，请先在原生客户端关闭该会话再导入，避免同时写入。",
-  sessionImportRefresh: "刷新",
-  sessionImportRefreshing: "正在读取当前 Host 上的会话……",
-  sessionImportUnavailable:
-    "该 Harness 或当前 Host 协议暂不支持会话导入，请更新 Host/插件或选择其他 Harness。",
-  sessionImportEmpty: "当前 Host 上没有可导入的会话。",
-  sessionImportSearch: "搜索",
-  sessionImportSearchPlaceholder: "搜索标题、会话 ID 或项目路径",
-  sessionImportNoMatches: "没有匹配的会话。",
-  sessionImportPageSize: "每页",
-  sessionImportPrevious: "上一页",
-  sessionImportNext: "下一页",
-  sessionImportPageSummary: "第 {page} / {pages} 页 · 共 {total} 条",
-  sessionImportLoadFailed: "无法读取当前 Host 上的会话，请检查目录访问权限或重复的会话 ID 后重试。",
-  sessionImportFailed: "无法导入该会话。",
-  sessionImportUntitled: "未命名会话",
-  sessionImportUpdatedAt: "更新时间",
-  sessionImportSessionId: "会话 ID",
-  sessionImportRunning: "运行中",
-  sessionImportRunningHint: "请先在原生客户端关闭该会话，再刷新并导入。",
-  sessionImportAction: "导入并打开",
-  sessionImportImporting: "正在导入……",
-  sessionImportImported: "会话已导入",
-  sessionImportImportedInCodex: "导入成功，请在 Codex 中查看。",
-  sessionImportOpenFailed: "Codex 侧栏尚未显示该会话。请确认以下文件夹已添加为项目，然后重试打开。",
-  sessionImportCopyProjectPath: "复制项目路径",
-  sessionImportPathCopied: "已复制",
-  sessionImportPathCopyFailed: "复制失败",
-  sessionImportRetryOpen: "重试打开",
-  sessionImportRetrying: "正在打开……",
   connectionsDescription: "按 Host 查看运行时状态。选择一项，在右侧检查详情或完成配置。",
   accountsDescription: "查看已登录的 Agent 账号、实时配额与凭据导入状态。",
   accountConnected: "账号",

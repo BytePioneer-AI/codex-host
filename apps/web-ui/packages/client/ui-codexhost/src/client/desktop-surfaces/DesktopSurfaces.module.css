@@ -48,7 +48,8 @@
   --dsw-alias-bg-base: var(--settings-bg, var(--dsw-static-neutral-bluish-950));
 }
 
-.settingsSurface :global([data-web-extensions]) {
+.settingsSurface :global([data-web-extensions]),
+.settingsSurface :global([data-connect-devices]) {
   padding-top: 0;
   padding-bottom: 24px;
 }

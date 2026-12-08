@@ -2,9 +2,19 @@ import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
   maskGroupMentionCode,
+  parseAnnotatedMessage,
+  splitAnnotatedMessage,
   splitGroupMentionSegments,
   type GroupMember,
 } from "@codexhost/shared-contracts";
+
+function stripResponseAnnotationsPrefix(content: string): string {
+  const split = splitAnnotatedMessage(content);
+  if (split.annotations.length > 0) return split.body;
+  const parsed = parseAnnotatedMessage(content);
+  if (parsed.annotations.length > 0) return parsed.body;
+  return content;
+}
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
@@ -222,7 +232,7 @@ export function parseGroupMentions(input: {
   members: readonly GroupMember[];
   senderMemberId?: string | undefined;
 }): { memberIds: string[]; mentionAll: boolean; addressed: boolean } {
-  const prose = maskGroupMentionCode(input.content);
+  const prose = maskGroupMentionCode(stripResponseAnnotationsPrefix(input.content));
   let mentionAll = false;
   let explicitAddressed = false;
 

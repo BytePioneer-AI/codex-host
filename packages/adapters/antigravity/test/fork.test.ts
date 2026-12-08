@@ -51,6 +51,8 @@ const metadataRows = {
   ).map(([start, end]) => Buffer.concat([integer(3, start), integer(4, end), integer(9, 1)])),
 };
 const homes: string[] = [];
+/** Every completed tool-free planner reply is followed by a reply boundary. */
+const boundary = { type: "history.reply-boundary" };
 afterEach(async () => {
   await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
 });
@@ -283,7 +285,9 @@ describe("native SQLite Fork", () => {
     expect(forkedHistory.events).toEqual([
       { type: "user.text", text: "run background", nativeTurnIndex: 0 },
       { type: "agent.text", text: "WAITING_IN_BG" },
-      { type: "agent.text", text: "\n\nWAKE_RESULT: AGY_WAKE_DONE" },
+      boundary,
+      { type: "agent.text", text: "WAKE_RESULT: AGY_WAKE_DONE" },
+      boundary,
     ]);
 
     // Rolling back the single Turn (containing an in-prompt wake) removes all its steps cleanly.
@@ -456,10 +460,13 @@ describe("native SQLite Fork", () => {
     expect(history.events).toEqual([
       { type: "user.text", text: "first", nativeTurnIndex: 0 },
       { type: "agent.text", text: "first reply" },
+      boundary,
       { type: "user.text", text: "second", nativeTurnIndex: 1 },
       { type: "agent.text", text: "WAKE_RESULT" },
+      boundary,
       { type: "history.autonomous", stepIndex: 3, createdAtMs: 900 },
       { type: "agent.text", text: "IDLE_REPLY" },
+      boundary,
     ]);
   });
 
@@ -544,10 +551,13 @@ describe("native SQLite Fork", () => {
       { type: "tool.call", toolCallId: "c1", name: "view_file" },
       { type: "tool.update", toolCallId: "c1", status: "completed", rawOutput: "tool output" },
       { type: "agent.text", text: "IN_PROMPT_ANSWER" },
+      boundary,
       { type: "history.autonomous", stepIndex: 1, createdAtMs: 500 },
       { type: "agent.text", text: "WAKE_A" },
+      boundary,
       { type: "history.autonomous", stepIndex: 5, createdAtMs: 2_500 },
       { type: "agent.text", text: "WAKE_B" },
+      boundary,
     ]);
   });
 
@@ -622,8 +632,10 @@ describe("native SQLite Fork", () => {
     expect(history.events).toEqual([
       { type: "user.text", text: "first", nativeTurnIndex: 0 },
       { type: "agent.text", text: "IN_PROMPT_ANSWER" },
+      boundary,
       { type: "history.autonomous", stepIndex: 2, createdAtMs: 2_500 },
       { type: "agent.text", text: "WAKE_B" },
+      boundary,
     ]);
   });
 
@@ -723,8 +735,10 @@ describe("native SQLite Fork", () => {
         rawOutput: "tool output",
       },
       { type: "agent.text", text: "IN_PROMPT_LATE_ANSWER" },
+      boundary,
       { type: "history.autonomous", stepIndex: 2, createdAtMs: 2_500 },
       { type: "agent.text", text: "WAKE_B" },
+      boundary,
     ]);
   });
 
@@ -779,6 +793,7 @@ describe("native SQLite Fork", () => {
       },
       { type: "history.autonomous", stepIndex: 3, createdAtMs: 900 },
       { type: "agent.text", text: "IDLE" },
+      boundary,
     ]);
     expect(
       await forkAntigravitySession({
@@ -824,8 +839,10 @@ describe("native SQLite Fork", () => {
     expect(history.events).toEqual([
       { type: "user.text", text: "first", nativeTurnIndex: 0 },
       { type: "agent.text", text: "FOREGROUND_RESULT" },
+      boundary,
       { type: "history.autonomous", stepIndex: 3, createdAtMs: 900 },
       { type: "agent.text", text: "IDLE" },
+      boundary,
     ]);
     expect(
       await forkAntigravitySession({
@@ -889,10 +906,13 @@ describe("native SQLite Fork", () => {
       { type: "tool.call", toolCallId: "exit-call", name: "exit_plan_mode" },
       { type: "tool.update", toolCallId: "exit-call", status: "completed" },
       { type: "agent.text", text: "USER_PLAN_RESULT" },
+      boundary,
       { type: "history.autonomous", stepIndex: 3, createdAtMs: 900 },
       { type: "agent.text", text: "IDLE_1" },
+      boundary,
       { type: "history.autonomous", stepIndex: 6, createdAtMs: 950 },
       { type: "agent.text", text: "IDLE_2" },
+      boundary,
     ]);
     // Forking to wake-3 (cutoff=6) would cut off USER_PLAN_RESULT (idx=9) and must be rejected.
     expect(

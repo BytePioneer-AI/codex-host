@@ -16,6 +16,10 @@ export interface ResponseAnnotation {
   readonly text: string;
   /** Optional user comment about the selection. */
   readonly annotation?: string;
+  /** Optional source speaker name (used by Group Chat). */
+  readonly from?: string;
+  /** Optional source message sequence number (used by Group Chat). */
+  readonly seq?: number;
 }
 
 /** Block heading; the payload below it is JSON in array order. */
@@ -53,9 +57,11 @@ export const RESPONSE_ANNOTATIONS_GUIDANCE =
  */
 export function formatResponseAnnotations(annotations: readonly ResponseAnnotation[]): string {
   if (annotations.length === 0) return "";
-  const payload = annotations.map(({ text, annotation }) => ({
+  const payload = annotations.map(({ text, annotation, from, seq }) => ({
     text,
     ...(annotation === undefined ? {} : { annotation }),
+    ...(typeof from === "string" && from.length > 0 ? { from } : {}),
+    ...(typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { seq } : {}),
   }));
   return (
     `\n${RESPONSE_ANNOTATIONS_HEADER}\n` +
@@ -171,13 +177,18 @@ function parseAnnotationJson(json: string): readonly ResponseAnnotation[] {
   const annotations: ResponseAnnotation[] = [];
   for (const entry of parsed) {
     if (!isRecord(entry)) return [];
-    const { text: value, annotation } = entry;
+    const { text: value, annotation, from, seq } = entry;
     if (typeof value !== "string" || value.length === 0) return [];
     if (annotation !== undefined && (typeof annotation !== "string" || annotation.length === 0))
+      return [];
+    if (from !== undefined && (typeof from !== "string" || from.length === 0)) return [];
+    if (seq !== undefined && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0))
       return [];
     annotations.push({
       text: value,
       ...(annotation === undefined ? {} : { annotation }),
+      ...(from === undefined ? {} : { from }),
+      ...(seq === undefined ? {} : { seq }),
     });
   }
   return annotations;

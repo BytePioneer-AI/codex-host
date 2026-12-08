@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIconSources } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
+import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import type {
   DesktopHarnessCatalogListener,
   DesktopHarnessOption,
@@ -218,6 +219,77 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
 
       unsub();
     } finally {
+      stores.dispose();
+    }
+  });
+
+  it("propagates concrete per-Harness default models on Desktop and excludes black-box defaults", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const { adapter, listeners } = makeAdapter();
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    const release = stores.retainHarnessCatalog();
+    try {
+      const listener = [...listeners][0]!;
+      const request = Promise.resolve<readonly DesktopHarnessOption[]>([
+        {
+          id: "codex",
+          name: "Codex",
+          installed: true,
+          models: [
+            { id: "gpt-5.4", label: "GPT-5.4" },
+            { id: "o3", label: "o3", isDefault: true },
+          ],
+        },
+        {
+          id: "pi",
+          name: "Pi",
+          installed: true,
+          models: [{ id: "sonnet-4", label: "Claude Sonnet 4", isDefault: true }],
+        },
+        {
+          id: "claude-code",
+          name: "Claude Code",
+          installed: true,
+          models: [
+            { id: "default", label: "Default", isDefault: true },
+            { id: "opus", label: "Claude Opus" },
+          ],
+        },
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          installed: true,
+          models: [{ id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", isDefault: true }],
+        },
+      ]);
+      listener.onRequest(request);
+      await vi.waitFor(() => {
+        expect(stores.harnessCatalog.getSnapshot().status).toBe("ready");
+      });
+
+      const groups = stores.harnessCatalog.getSnapshot().value?.groups ?? [];
+      const byId = new Map(groups.map((group) => [group.id, group]));
+      expect(byId.get("codex")).toMatchObject({
+        defaultModelId: "o3",
+        defaultModelLabel: "o3",
+      });
+      expect(byId.get("pi")).toMatchObject({
+        defaultModelId: "sonnet-4",
+        defaultModelLabel: "Claude Sonnet 4",
+      });
+      expect(byId.get("claude-code")?.defaultModelId).toBeUndefined();
+      expect(byId.get("claude-code")?.defaultModelLabel).toBeUndefined();
+      expect(byId.get("antigravity")?.defaultModelId).toBeUndefined();
+      expect(byId.get("antigravity")?.defaultModelLabel).toBeUndefined();
+
+      expect(resolveHarnessDefaultModelLabel(byId.get("codex")!)).toBe("o3");
+      expect(resolveHarnessDefaultModelLabel(byId.get("pi")!)).toBe("Claude Sonnet 4");
+      expect(resolveHarnessDefaultModelLabel(byId.get("claude-code")!)).toBeUndefined();
+      expect(resolveHarnessDefaultModelLabel(byId.get("antigravity")!)).toBeUndefined();
+    } finally {
+      release();
       stores.dispose();
     }
   });

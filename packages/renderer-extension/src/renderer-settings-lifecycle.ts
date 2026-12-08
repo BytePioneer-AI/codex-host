@@ -14,6 +14,7 @@ import {
   createDesktopExtensionPluginPagesSource,
   type RendererSettingsPluginPagesSource,
 } from "./settings/desktop-extension-settings-pages.js";
+import type { RendererMobileWebClient } from "./settings/mobile-web-page.js";
 import {
   createDefaultRendererSettingsPages,
   type RendererConnectionDiagnostics,
@@ -60,6 +61,7 @@ export interface RendererSettingsLifecycleOptions {
   getSessionImportClient?(hostId?: string): RendererSessionImportClient | null;
   getLoadedSessionsClient?(): LoadedSessionsClient | null;
   getDesktopExtensionsClient?(): RendererDesktopExtensionsClient | null;
+  getMobileWebClient?(): RendererMobileWebClient | null;
   getRemoteConnections?(): RemoteConnectionsControl | null;
   requestUsageStatistics?: RendererUsageStatisticsRequest;
   /** Machines the usage statistics page may read besides the local Host. */
@@ -267,6 +269,7 @@ export function installRendererSettingsLifecycle(
       getDesktopExtensionsClient,
       nextPluginPages,
       options.getDelegationClient ?? (() => null),
+      options.getMobileWebClient ?? options.getUpdateClient ?? (() => null),
     );
     const nextShell = installRendererSettingsShell(definitions, messages, ownerWindow.document, {
       pluginPages: nextPluginPages,

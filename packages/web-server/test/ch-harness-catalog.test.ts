@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { harnessInspectionSchema, type HarnessInspection } from "@codexhost/shared-contracts";
 import { ChHarnessCatalog } from "../src/ch-harness-catalog.ts";
+import { groupOf, type Inspection } from "../src/harnesses.ts";
 import { EventHub, RpcError } from "../src/transport.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -492,4 +493,83 @@ it("does not fail healthy Harnesses when one plugin inspection throws", async (t
   assert.deepEqual(models.failures, [
     { id: "fake", name: "CH Harness", message: "Simulated inspect failure" },
   ]);
+});
+
+it("propagates concrete defaultModel metadata in groupOf while excluding black-box defaults", () => {
+  const ready = (
+    models: Array<{ id: string; label: string }>,
+    defaultModelId?: string,
+  ): Extract<Inspection, { status: "ready" }> =>
+    harnessInspectionSchema.parse({
+      status: "ready",
+      catalog: {
+        models: models.map(({ id, label }) => ({ ref: { id }, label })),
+        ...(defaultModelId ? { defaultModel: { id: defaultModelId } } : {}),
+        thinkingOptions: [],
+      },
+      capabilities: {
+        configuration: {
+          selectModel: true,
+          selectThinkingOption: false,
+          selectPermissionMode: false,
+          permissionModeScope: "live",
+        },
+        history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+      },
+    }) as Extract<Inspection, { status: "ready" }>;
+
+  const codex = groupOf(
+    "codex",
+    "Codex",
+    ready(
+      [
+        { id: "gpt-5.4", label: "GPT-5.4" },
+        { id: "o3", label: "o3" },
+      ],
+      "o3",
+    ),
+  );
+  assert.equal(codex.defaultModelId, "o3");
+  assert.equal(codex.defaultModelLabel, "o3");
+
+  const pi = groupOf(
+    "pi",
+    "Pi",
+    ready(
+      [{ id: "anthropic/claude-sonnet-4-5", label: "Claude Sonnet 4.5" }],
+      "anthropic/claude-sonnet-4-5",
+    ),
+  );
+  assert.equal(pi.defaultModelId, "anthropic/claude-sonnet-4-5");
+  assert.equal(pi.defaultModelLabel, "Claude Sonnet 4.5");
+
+  const deepseek = groupOf(
+    "deepseek-harness",
+    "DeepSeek Harness",
+    ready([{ id: "deepseek-chat", label: "DeepSeek Chat" }], "deepseek-chat"),
+  );
+  assert.equal(deepseek.defaultModelId, "deepseek-chat");
+  assert.equal(deepseek.defaultModelLabel, "DeepSeek Chat");
+
+  const claude = groupOf(
+    "claude-code",
+    "Claude Code",
+    ready(
+      [
+        { id: "default", label: "Default (recommended)" },
+        { id: "claude-opus-4-6", label: "Claude Opus 4.6" },
+      ],
+      "default",
+    ),
+  );
+  assert.equal(claude.defaultModelId, undefined);
+  assert.equal(claude.defaultModelLabel, undefined);
+
+  const antigravity = groupOf(
+    "antigravity",
+    "Antigravity CLI",
+    ready([{ id: "gemini-3.1-pro", label: "Gemini 3.1 Pro" }], "gemini-3.1-pro"),
+  );
+  assert.equal(antigravity.defaultModelId, undefined);
+  assert.equal(antigravity.defaultModelLabel, undefined);
 });

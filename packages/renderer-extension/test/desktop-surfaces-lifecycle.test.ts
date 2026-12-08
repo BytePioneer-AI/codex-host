@@ -584,4 +584,80 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(unsub2).toHaveBeenCalledTimes(1);
     lifecycle.dispose();
   });
+
+  it("prefers Codex config/read model over model/list isDefault and falls back when unavailable", async () => {
+    setupCodexDesktopDom();
+    type Adapter = Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2];
+    type HarnessItems = Awaited<
+      Parameters<Parameters<Adapter["subscribeHarnessCatalog"]>[0]["onRequest"]>[0]
+    >;
+
+    let latestPromise: Promise<HarnessItems> | undefined;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        const unsub = adapter.subscribeHarnessCatalog({
+          onRequest(request) {
+            latestPromise = request;
+          },
+          onProgress() {},
+          onReset() {},
+        });
+        return { unmount: unsub };
+      },
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    type Client = ReturnType<Parameters<typeof installDesktopSurfacesLifecycle>[1]["getClient"]>;
+    const sendDesktopSurfaceRequest = vi.fn(async (method: string) => {
+      if (method === "model/list") {
+        return {
+          data: [
+            { model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true },
+            { model: "o3", displayName: "o3", isDefault: false },
+          ],
+        };
+      }
+      if (method === "config/read") {
+        return { config: { model: "o3" }, origins: {} };
+      }
+      return { data: [] };
+    });
+    let client: Client = { sendDesktopSurfaceRequest } as unknown as Client;
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => client,
+      getLocale: () => "en-US",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+    try {
+      lifecycle.syncLocalHostClient();
+      lifecycle.open("roles");
+      const items = await latestPromise!;
+      const codex = items.find((item) => item.id === "codex");
+      expect(codex?.models?.find((m) => m.isDefault)?.id).toBe("o3");
+      expect(codex?.models?.find((m) => m.id === "gpt-5.4")?.isDefault).toBeUndefined();
+
+      // Switch to a client where config/read fails; fallback to model/list isDefault.
+      client = {
+        sendDesktopSurfaceRequest: vi.fn(async (method: string) => {
+          if (method === "model/list") {
+            return {
+              data: [
+                { model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true },
+                { model: "o3", displayName: "o3", isDefault: false },
+              ],
+            };
+          }
+          throw new Error("config/read unsupported");
+        }),
+      } as unknown as Client;
+      lifecycle.syncLocalHostClient();
+      const fallbackItems = await latestPromise!;
+      const fallbackCodex = fallbackItems.find((item) => item.id === "codex");
+      expect(fallbackCodex?.models?.find((m) => m.isDefault)?.id).toBe("gpt-5.4");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
 });

@@ -19,7 +19,7 @@
   --ge-hairline: rgb(15 23 42 / 6%);
   --ge-rail-bg: #f6f7f9;
   --ge-card-bg: #ffffff;
-  --ge-card-hairline: rgb(15 23 42 / 5%);
+  --ge-card-hairline: rgb(15 23 42 / 7%);
   --ge-surface-soft: #f2f4f7;
   --ge-surface-soft-hover: #eaedf2;
   --ge-surface-control: rgb(15 23 42 / 4.5%);
@@ -27,10 +27,6 @@
   --ge-track-bg: rgb(15 23 42 / 4.5%);
   --ge-row-hover: rgb(15 23 42 / 4%);
   --ge-pill-bg: rgb(15 23 42 / 5%);
-  --ge-danger-text: #c2511a;
-  --ge-danger-bg: color-mix(in srgb, #e05d20 9%, transparent);
-  --ge-danger-bg-hover: color-mix(in srgb, #e05d20 14%, transparent);
-  --ge-danger-border: color-mix(in srgb, #e05d20 22%, transparent);
 }
 
 :global(body[data-ds-dark-theme]) .modal {
@@ -42,8 +38,8 @@
     inset 0 1px 0 rgb(255 255 255 / 6%);
   --ge-hairline: rgb(255 255 255 / 5.5%);
   --ge-rail-bg: #16181c;
-  --ge-card-bg: rgb(255 255 255 / 4.5%);
-  --ge-card-hairline: rgb(255 255 255 / 4%);
+  --ge-card-bg: rgb(255 255 255 / 4.2%);
+  --ge-card-hairline: rgb(255 255 255 / 6.5%);
   --ge-surface-soft: rgb(255 255 255 / 5%);
   --ge-surface-soft-hover: rgb(255 255 255 / 8%);
   --ge-surface-control: rgb(255 255 255 / 6%);
@@ -51,10 +47,6 @@
   --ge-track-bg: rgb(255 255 255 / 4.5%);
   --ge-row-hover: rgb(255 255 255 / 5%);
   --ge-pill-bg: rgb(255 255 255 / 6%);
-  --ge-danger-text: #f39360;
-  --ge-danger-bg: color-mix(in srgb, #f28048 11%, transparent);
-  --ge-danger-bg-hover: color-mix(in srgb, #f28048 16%, transparent);
-  --ge-danger-border: color-mix(in srgb, #f28048 24%, transparent);
 }
 
 /* Soften porcelain avatar borders inside the modal so rows stay airy and box-free */
@@ -80,6 +72,13 @@
   padding: 15px 18px 10px 22px;
 }
 
+.headerTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .title {
   margin: 0;
   font-size: 16px;
@@ -87,6 +86,78 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--dsw-alias-label-primary);
+}
+
+.remoteHostPill {
+  --ch-peer-dot-color: #3b76cc;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  max-width: 160px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ch-peer-dot-color) 12%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.remoteHostPill[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.remoteHostPill[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.remoteHostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.remoteHostPill[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.remoteHostPill[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.remoteHostPill[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.remoteHostPill[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="cyan"] {
+  --ch-peer-dot-color: #4dd0e1;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="green"] {
+  --ch-peer-dot-color: #5fd0a8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="amber"] {
+  --ch-peer-dot-color: #e8b55d;
+}
+:global(body[data-ds-dark-theme]) .remoteHostPill[data-color="rose"] {
+  --ch-peer-dot-color: #ee829d;
+}
+
+.remoteHostPillDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ch-peer-dot-color);
+}
+
+.remoteHostPillName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .closeButton {
@@ -462,6 +533,13 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.pickerEmptyStack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
 .pickerStatus {
   padding: 8px 12px;
   text-align: center;
@@ -781,15 +859,15 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 2px 14px 10px;
+  padding: 2px 14px 6px;
 }
 
 .selectedCard {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px 7px 11px;
-  border-radius: 11px;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 10px;
   border: 1px solid var(--ge-card-hairline);
   background: var(--ge-card-bg);
   box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
@@ -801,7 +879,7 @@
 
 .selectedCardCompact {
   gap: 0;
-  padding: 6px 10px 6px 11px;
+  padding: 6px 10px;
 }
 
 .selectedCardLeader {
@@ -827,28 +905,71 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 7px;
   flex: none;
   background: var(--ge-surface-control);
   color: var(--dsw-alias-label-primary);
 }
 
+.selectedAvatarRing {
+  width: 24px;
+  height: 24px;
+  padding: 1px;
+  box-sizing: border-box;
+  flex: none;
+}
+
+.selectedIdentity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.selectedNameWrap {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 36px;
+  max-width: 100%;
+  margin-left: -6px;
+}
+
+.selectedNameSizer,
 .selectedNameInput {
-  flex: 1 1 110px;
-  min-width: 72px;
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
   height: 24px;
   padding: 0 6px;
-  margin-left: -6px;
-  border-radius: 7px;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 22px;
+  font-weight: 560;
+  font-family: inherit;
+}
+
+.selectedNameSizer {
+  visibility: hidden;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  padding-right: 10px;
+}
+
+.selectedNameInput {
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  font-weight: 560;
-  font-family: inherit;
   outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition:
     background-color 130ms ease,
     border-color 130ms ease,
@@ -868,18 +989,31 @@
 .headMeta {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  max-width: 46%;
-  flex: 0 1 auto;
+  max-width: 48%;
+  flex: 0 2 auto;
 }
 
 .headMetaHarness {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ge-pill-bg);
   min-width: 0;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.headControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
 }
 
 .leaderPickBtn {
@@ -888,14 +1022,14 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px 0 7px;
+  height: 22px;
+  padding: 0 8px 0 6px;
   border-radius: 999px;
   border: 1px solid var(--ge-hairline);
   background: var(--ge-surface-control);
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
-  line-height: 20px;
+  line-height: 18px;
   font-weight: 500;
   font-family: inherit;
   white-space: nowrap;
@@ -946,8 +1080,8 @@
 .leaderRadioDot {
   position: relative;
   flex: none;
-  width: 11px;
-  height: 11px;
+  width: 10px;
+  height: 10px;
   border-radius: 999px;
   box-sizing: border-box;
   border: 1.5px solid color-mix(in srgb, currentColor 55%, transparent);
@@ -974,14 +1108,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
   border-radius: 999px;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
-  opacity: 0.72;
+  opacity: 0.7;
   cursor: pointer;
   flex: none;
   transition:
@@ -1006,105 +1140,102 @@
   opacity: 1;
 }
 
-.harnessConfigGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  min-width: 0;
-  align-items: center;
-}
-
-.harnessConfigCols2 {
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-}
-
-.harnessConfigCols3 {
-  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.86fr) minmax(0, 1.16fr);
-}
-
-.roleControlsRow {
+/* Frameless inline parameter strip aligned with member display name */
+.inlineParamsBar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
+  flex-wrap: wrap;
+  gap: 2px 3px;
+  padding-left: 26px;
   min-width: 0;
 }
 
-.rolePermissionSlot {
-  flex: 1 1 200px;
+.inlineParamItem {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
-  max-width: 280px;
+  max-width: 100%;
+}
+
+.paramDivider {
+  flex: none;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 999px;
+  margin: 0 4px 0 1px;
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 38%, transparent);
 }
 
 .compactSelect {
+  display: inline-flex;
+  width: auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 196px;
 }
 
-/* Soft-filled borderless inline Model, Thinking Effort, and Permission selectors */
+.compactSelectModel {
+  max-width: 204px;
+}
+
+.compactSelectThinking {
+  max-width: 148px;
+}
+
+.compactSelectPermission {
+  max-width: 184px;
+}
+
+.compactSelectDangerous {
+  /* Marker class; dangerous emphasis lives solely on the restrained amber shield icon. */
+}
+
+/* Frameless lightweight inline Model, Thinking Effort, and Permission triggers */
 .modal .compactSelect button[aria-haspopup="listbox"] {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
+  display: inline-flex;
+  width: auto;
+  max-width: 100%;
+  height: 24px;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 6px;
   border-color: transparent;
-  background: var(--ge-surface-control);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
   font-size: 12px;
+  font-weight: 450;
+  line-height: 16px;
 }
 
 .modal .compactSelect button[aria-haspopup="listbox"]:hover:not(:disabled) {
   border-color: transparent;
-  background: var(--ge-surface-control-hover);
+  background: var(--ge-surface-control);
+  color: var(--dsw-alias-label-primary);
 }
 
 .modal .compactSelect button[aria-haspopup="listbox"]:focus-visible,
 .modal .compactSelect button[aria-haspopup="listbox"][aria-expanded="true"] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
-  background: var(--ge-surface-control-hover);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  background: var(--ge-surface-control);
+  color: var(--dsw-alias-label-primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
 }
 
-/* Calm warm tint for dangerous/full-access permission modes */
-.modal .compactSelectDangerous button[aria-haspopup="listbox"] {
-  border-color: var(--ge-danger-border);
-  background: var(--ge-danger-bg);
-  color: var(--ge-danger-text);
+/* Restrained warm amber shield icon for dangerous permission modes (trigger + portaled menu) */
+.permissionDangerIcon {
+  color: var(--dsw-alias-state-warn-label);
 }
 
-.modal .compactSelectDangerous button[aria-haspopup="listbox"] svg {
-  color: var(--ge-danger-text);
-}
-
-.modal .compactSelectDangerous button[aria-haspopup="listbox"]:hover:not(:disabled) {
-  border-color: var(--ge-danger-border);
-  background: var(--ge-danger-bg-hover);
-}
-
-.modal .compactSelectDangerous button[aria-haspopup="listbox"]:focus-visible,
-.modal .compactSelectDangerous button[aria-haspopup="listbox"][aria-expanded="true"] {
-  border-color: color-mix(in srgb, var(--ge-danger-text) 55%, transparent);
-  background: var(--ge-danger-bg-hover);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ge-danger-text) 16%, transparent);
+:global(body[data-ds-dark-theme]) .permissionDangerIcon {
+  color: var(--dsw-alias-state-warn-secondary);
 }
 
 .permissionRetryBtn {
-  width: 100%;
-  height: 28px;
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
   justify-content: center;
-}
-
-.selectedMetaRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.selectedMetaCaption {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  flex: 1 1 auto;
 }
 
 .metaHarnessIcon {
@@ -1113,21 +1244,26 @@
 }
 
 .metaText {
-  font-size: 11.5px;
-  line-height: 15px;
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 500;
   color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .metaSubtleTag {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
   min-width: 0;
-  padding: 1px 6px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--ge-pill-bg);
   font-size: 10.5px;
   line-height: 14px;
+  font-weight: 450;
   color: var(--dsw-alias-label-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1137,15 +1273,39 @@
 .worktreeControl {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
-  margin-left: auto;
+  cursor: pointer;
+  user-select: none;
 }
 
 .worktreeLabel {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  transition: color 130ms ease;
+}
+
+.worktreeControl:hover .worktreeLabel,
+.worktreeControlActive .worktreeLabel {
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Compact Switch geometry for header-row Worktree toggle */
+.modal .worktreeSwitch {
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+}
+
+.modal .worktreeSwitch > span {
+  width: 12px;
+  height: 12px;
+}
+
+.modal .worktreeSwitch[aria-checked="true"] > span {
+  transform: translateX(12px);
 }
 
 .worktreeNotice {
@@ -1353,36 +1513,44 @@
 
   .selectedHead {
     flex-wrap: wrap;
-    row-gap: 4px;
+    row-gap: 6px;
   }
 
-  .headMeta {
+  .selectedIdentity {
+    order: 2;
+    flex: 1 1 calc(100% - 68px);
+    min-width: 0;
+  }
+
+  .removeBtn {
     order: 3;
+    margin-left: auto;
+  }
+
+  .headControls {
+    order: 4;
     flex: 1 0 100%;
-    max-width: 100%;
-    padding-left: 34px;
+    margin-left: 0;
+    padding-left: 32px;
     box-sizing: border-box;
-  }
-
-  .harnessConfigCols2 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .harnessConfigCols3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .harnessConfigCols3 > :nth-child(3) {
-    grid-column: 1 / -1;
-  }
-
-  .roleControlsRow {
     flex-wrap: wrap;
+    gap: 6px 12px;
   }
 
-  .rolePermissionSlot {
-    flex: 1 1 100%;
-    max-width: none;
+  .inlineParamsBar {
+    padding-left: 26px;
+    gap: 2px 8px;
+  }
+
+  .paramDivider {
+    display: none;
+  }
+
+  .modal .compactSelect,
+  .modal .compactSelectModel,
+  .modal .compactSelectThinking,
+  .modal .compactSelectPermission {
+    max-width: min(190px, calc(100vw - 96px));
   }
 
   .footer {
@@ -1405,25 +1573,24 @@
   }
 }
 
-@media (max-width: 440px) {
-  .harnessConfigCols3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .harnessConfigCols3 > :nth-child(3) {
-    grid-column: auto;
-  }
-}
-
 @media (pointer: coarse) {
   .textInput,
   .searchInput,
-  .selectedNameInput {
+  .selectedNameInput,
+  .selectedNameSizer {
     font-size: 16px;
   }
 
   .pickerRow {
     min-height: 44px;
+  }
+
+  .modal .compactSelect button[aria-haspopup="listbox"] {
+    min-height: 36px;
+  }
+
+  .modal .worktreeSwitch::after {
+    inset: -14px -6px;
   }
 
   .cancelButton,

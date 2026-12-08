@@ -651,10 +651,11 @@ it("supports group list, member rebind, session reset, and system notices with r
       expect(rejected.error).toContain(message);
     }
 
-    const roomNow = async (roomId: string) =>
-      groupsGetResultSchema.parse(
-        (await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId })).result,
-      ).room!;
+    const roomNow = async (roomId: string) => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
     const beforeReset = await roomNow(room1.roomId);
     const aliceBefore = beforeReset.members.find((m) => m.memberId === alice!.memberId)!;
     const resetByHandle = await cli(dispatchEnv, [

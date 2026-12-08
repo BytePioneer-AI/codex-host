@@ -52,6 +52,7 @@ import {
   groupsUpdateResultSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
+  harnessModelRefSchema,
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
@@ -1228,6 +1229,7 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
 
 it("resets member sessions in place: keeps seat identity, sidebar choice, cursor and queued wake, re-injects rules and memory, and rejects busy or broken seats before creating a Thread", async () => {
   const { fixture, call } = await setup();
+  const piHarnessId = harnessIdSchema.parse("pi");
   const role = rolesSaveResultSchema.parse(
     await call(ROLES_SAVE_METHOD, {
       slug: "reviewer",
@@ -1249,6 +1251,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
   const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
   let holdTurnOn: string | null = null;
   let gateCreate: Promise<void> | null = null;
+  let gateInspect: Promise<void> | null = null;
   let seq = 0;
   const host = new GroupRoomHost({
     store: fixture.mappingStore,
@@ -1275,10 +1278,16 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     memberConfig: {
       inspectThread: async (member) => {
         inspected.push(member.threadId);
-        if (brokenSeats.has(member.threadId)) return { error: "Session file is corrupted" };
+        if (brokenSeats.has(member.threadId)) {
+          if (gateInspect) await gateInspect;
+          return { error: "Session file is corrupted" };
+        }
         return {
           cwd: "/reviewer/custom",
-          effectiveModel: { id: "fake-model-v1", serviceTier: "priority" },
+          effectiveModel: harnessModelRefSchema.parse({
+            id: "fake-model-v1",
+            serviceTier: "priority",
+          }),
           effectiveThinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
           effectivePermissionModeId: harnessPermissionModeIdSchema.parse("edit"),
           running: runningSeats.has(member.threadId),
@@ -1315,7 +1324,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
       defaultCwd: "/synthetic",
       members: [
         { kind: "role", roleSlug: role.slug },
-        { kind: "harness", harnessId: "pi", handle: "peer" },
+        { kind: "harness", harnessId: piHarnessId, handle: "peer" },
       ],
     });
     const [reviewer, peer] = room.members;
@@ -1521,10 +1530,10 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     const { room: batchRoom } = await host.create({
       defaultCwd: "/synthetic",
       members: [
-        { kind: "harness", harnessId: "pi", handle: "idle" },
-        { kind: "harness", harnessId: "pi", handle: "busy" },
-        { kind: "harness", harnessId: "pi", handle: "broken" },
-        { kind: "harness", harnessId: "pi", handle: "gone" },
+        { kind: "harness", harnessId: piHarnessId, handle: "idle" },
+        { kind: "harness", harnessId: piHarnessId, handle: "busy" },
+        { kind: "harness", harnessId: piHarnessId, handle: "broken" },
+        { kind: "harness", harnessId: piHarnessId, handle: "gone" },
       ],
     });
     const [idle, busy, broken, gone] = batchRoom.members;
@@ -1538,7 +1547,9 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     brokenSeats.add(broken!.threadId);
     const createdBeforeBatch = created.length;
     const batchGate = Promise.withResolvers<void>();
+    const tailGate = Promise.withResolvers<void>();
     gateCreate = batchGate.promise;
+    gateInspect = tailGate.promise;
     const batchResetting = host.resetMembers({ roomId: batchRoom.roomId });
     await vi.waitFor(() => expect(created).toHaveLength(createdBeforeBatch + 1));
     const inspectedBatchSeats = () =>
@@ -1547,6 +1558,18 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
       );
     expect(inspectedBatchSeats()).toEqual([idle!.threadId]);
     batchGate.resolve();
+    // Hold the trailing broken seat mid-inspection and change room metadata while the batch is
+    // still running, so a batch that returned the last success snapshot would miss this write.
+    await vi.waitFor(() =>
+      expect(inspectedBatchSeats()).toEqual([idle!.threadId, broken!.threadId]),
+    );
+    const tailSnapshot = (await fixture.mappingStore.getGroupRoom(batchRoom.roomId))!;
+    await fixture.mappingStore.saveGroupRoom({
+      ...tailSnapshot,
+      title: "Concurrent tail write",
+    });
+    tailGate.resolve();
+    gateInspect = null;
     gateCreate = null;
 
     const batch = groupsResetMembersResultSchema.parse(await batchResetting);
@@ -1576,6 +1599,9 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     expect(
       batch.room.members.find((member) => member.memberId === idle!.memberId)?.threadId,
     ).not.toBe(idle!.threadId);
+    // The trailing skip/failure happens after the last success, so the batch must surface the
+    // metadata write that landed during it rather than the last reset snapshot.
+    expect(batch.room.title).toBe("Concurrent tail write");
     expect(batch.room).toEqual((await host.get({ roomId: batchRoom.roomId })).room);
     officialTurns.delete(busy!.threadId);
     brokenSeats.delete(broken!.threadId);

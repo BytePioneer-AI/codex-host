@@ -59,6 +59,7 @@ import {
 } from "./group-member-config.js";
 import { canonicalizeAgentGroupMentions, parseGroupMentions } from "./group-mention-parser.js";
 import { GroupWakeSuperseded } from "./group-native-turns.js";
+import type { GroupTurnFinalResult } from "./group-turn-text.js";
 import {
   planGroupMember,
   validateGroupRoster,
@@ -92,6 +93,8 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   ): Promise<string | null>;
   activeTurn(threadId: string): string | null | undefined;
   isBlocked?: (threadId: string) => boolean;
+  busyRetryDelaysMs?: readonly number[];
+  transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
   changed(roomId: string): void;
   onTurnNotification?(event: {
@@ -112,7 +115,8 @@ interface Wake {
   relayGeneration: number;
   triggerSeq?: number | undefined;
 }
-type FinalText = () => string | undefined | Promise<string | undefined>;
+type FinalTextValue = string | GroupTurnFinalResult | undefined;
+type FinalText = () => FinalTextValue | Promise<FinalTextValue>;
 export interface GroupTurnCompletionDetails {
   readonly status?: string | undefined;
   readonly errorMessage?: string | undefined;
@@ -149,6 +153,30 @@ interface PublishOptions {
 }
 
 const MAX_RELAY_BUDGET_ENTRIES = 512;
+const DEFAULT_BUSY_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
+const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [250, 1_000] as const;
+const NON_RETRYABLE_START_ERROR_CODES = new Set([
+  "THREAD_NOT_FOUND",
+  "INVALID_ARGUMENT",
+  "FORBIDDEN",
+  "ROLE_NOT_FOUND",
+  "UNSUPPORTED",
+  "CONFLICT",
+]);
+
+function isRetryableStartTurnError(error: unknown, claimed: boolean): boolean {
+  if (error instanceof DelegationControlError) {
+    if (NON_RETRYABLE_START_ERROR_CODES.has(error.code)) return false;
+    // Once claimWake() has crossed the send boundary, only retry when the backend explicitly
+    // rejected the Turn before starting it (never re-send outcome-unknown submissions).
+    return !claimed || error.details?.notStarted === true;
+  }
+  if (claimed) return false;
+  if (error instanceof Error && error.message === "Group roster exceeds the context budget") {
+    return false;
+  }
+  return true;
+}
 const MAX_STICKY_REPLIES = 2048;
 const MAX_STICKY_DEDUPE_ENTRIES = 512;
 const MAX_DETACHED_STICKY_THREADS = 2048;
@@ -290,6 +318,9 @@ export class GroupRoomHost {
   readonly #pendingStickyNotifications = new Set<string>();
   readonly #pumps = new Set<string>();
   readonly #nudged = new Set<string>();
+  readonly #retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #busyRetryAttempts = new Map<string, number>();
+  readonly #transientRetryAttempts = new Map<string, Map<string, number>>();
   readonly #handoffPausedThreads = new Set<string>();
   readonly #stoppingRooms = new Set<string>();
   readonly #pausingRelayRooms = new Set<string>();
@@ -319,6 +350,7 @@ export class GroupRoomHost {
 
   close(): void {
     this.#closed = true;
+    this.#clearAllRetries();
     this.#pending.clear();
     this.#flights.clear();
     this.#stickyReplies.clear();
@@ -674,11 +706,15 @@ export class GroupRoomHost {
         if (wake.roomId !== roomId) continue;
         if (wake.hop > 0) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
         } else {
           wakes.set(key, { ...wake, relayGeneration: next });
         }
       }
-      if (!wakes.size) this.#pending.delete(threadId);
+      if (!wakes.size) {
+        this.#pending.delete(threadId);
+        this.#clearRetry(threadId);
+      }
     }
     return next;
   }
@@ -2041,10 +2077,67 @@ export class GroupRoomHost {
 
   #clearPending(roomId: string, clear: (wake: Wake, threadId: string) => boolean) {
     for (const [threadId, wakes] of this.#pending) {
-      for (const [key, wake] of wakes)
-        if (wake.roomId === roomId && clear(wake, threadId)) wakes.delete(key);
-      if (!wakes.size) this.#pending.delete(threadId);
+      for (const [key, wake] of wakes) {
+        if (wake.roomId === roomId && clear(wake, threadId)) {
+          wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
+        }
+      }
+      if (!wakes.size) {
+        this.#pending.delete(threadId);
+        this.#clearRetry(threadId);
+      }
     }
+  }
+
+  #transientRetryAttempt(threadId: string, key: string): number {
+    return this.#transientRetryAttempts.get(threadId)?.get(key) ?? 0;
+  }
+
+  #recordTransientRetryAttempt(threadId: string, key: string, nextAttempt: number): void {
+    let byWake = this.#transientRetryAttempts.get(threadId);
+    if (!byWake) {
+      byWake = new Map();
+      this.#transientRetryAttempts.set(threadId, byWake);
+    }
+    byWake.set(key, nextAttempt);
+  }
+
+  #clearTransientRetryForWake(threadId: string, key: string): void {
+    const byWake = this.#transientRetryAttempts.get(threadId);
+    if (!byWake) return;
+    byWake.delete(key);
+    if (byWake.size === 0) this.#transientRetryAttempts.delete(threadId);
+  }
+
+  #clearRetry(threadId: string, resetCounts = true): void {
+    const timer = this.#retryTimers.get(threadId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.#retryTimers.delete(threadId);
+    }
+    if (resetCounts) {
+      this.#busyRetryAttempts.delete(threadId);
+      this.#transientRetryAttempts.delete(threadId);
+    }
+  }
+
+  #clearAllRetries(): void {
+    for (const timer of this.#retryTimers.values()) clearTimeout(timer);
+    this.#retryTimers.clear();
+    this.#busyRetryAttempts.clear();
+    this.#transientRetryAttempts.clear();
+  }
+
+  #scheduleRetry(threadId: string, delayMs: number): void {
+    if (this.#closed) return;
+    this.#clearRetry(threadId, false);
+    const timer = setTimeout(() => {
+      this.#retryTimers.delete(threadId);
+      this.#pumpThread(threadId, true);
+    }, delayMs);
+    timer.unref?.();
+    this.#retryTimers.set(threadId, timer);
   }
 
   #enqueue(threadId: string, wake: Wake) {
@@ -2090,6 +2183,11 @@ export class GroupRoomHost {
   }
 
   threadIdle(threadId: string): void {
+    this.#pumpThread(threadId, false);
+  }
+
+  #pumpThread(threadId: string, fromRetry: boolean): void {
+    if (!fromRetry) this.#clearRetry(threadId, true);
     if (this.#closed || !this.#pending.has(threadId)) return;
     if (this.#handoffPausedThreads.has(threadId)) return;
     if (this.#pumps.has(threadId)) {
@@ -2143,11 +2241,13 @@ export class GroupRoomHost {
         const target = await this.#eligible(threadId, wake);
         if (!target) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         const { room, member } = target;
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         if (
@@ -2156,6 +2256,7 @@ export class GroupRoomHost {
           member.lastDeliveredSeq >= wake.triggerSeq
         ) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         await this.#pendingCompactionSync;
@@ -2227,6 +2328,7 @@ export class GroupRoomHost {
         const needsMetadataSync = compacted || activeMember.lastRosterVersion === 0;
         if (packed.unreadMessageCount === 0 && !needsMetadataSync) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return null;
         }
         const memoryDelivered = !memoryUnavailable && packed.memoryDelivered;
@@ -2272,6 +2374,7 @@ export class GroupRoomHost {
         }
         if (wake.hop > 0 && this.options.isBlocked?.(threadId)) {
           wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
           return false;
         }
         claimedStopGeneration = this.#stopGeneration(wake.roomId);
@@ -2292,6 +2395,7 @@ export class GroupRoomHost {
           prepared.imagePaths,
         );
         if (!turnId) continue;
+        this.#clearRetry(threadId, true);
         flight.turnId = turnId;
         if (
           !this.#closed &&
@@ -2334,7 +2438,11 @@ export class GroupRoomHost {
           }
         });
       } catch (error) {
-        if (error instanceof DelegationControlError && error.code === "THREAD_BUSY") {
+        if (
+          !flight.turnId &&
+          error instanceof DelegationControlError &&
+          error.code === "THREAD_BUSY"
+        ) {
           if (claimed)
             await this.#lock(wake.roomId, async () => {
               if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
@@ -2345,11 +2453,63 @@ export class GroupRoomHost {
               const target = await this.#eligible(threadId, requeued);
               if (target) this.#keepWake(threadId, requeued);
             });
+          if (
+            !this.#closed &&
+            this.#pending.get(threadId)?.size &&
+            !this.#handoffPausedThreads.has(threadId) &&
+            !this.options.activeTurn(threadId)
+          ) {
+            const attempt = this.#busyRetryAttempts.get(threadId) ?? 0;
+            const delays = this.options.busyRetryDelaysMs ?? DEFAULT_BUSY_RETRY_DELAYS_MS;
+            const delayMs = delays[attempt];
+            if (delayMs !== undefined) {
+              this.#busyRetryAttempts.set(threadId, attempt + 1);
+              this.#scheduleRetry(threadId, delayMs);
+            }
+          }
           return;
         }
-        if (wakes.get(key) === wake) wakes.delete(key);
-        if (error instanceof GroupWakeSuperseded) return;
+        if (error instanceof GroupWakeSuperseded) {
+          if (!flight.turnId && wakes.get(key) === wake) {
+            wakes.delete(key);
+            this.#clearTransientRetryForWake(threadId, key);
+          }
+          return;
+        }
+        const transientDelays =
+          this.options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+        const transientAttempt = this.#transientRetryAttempt(threadId, key);
+        const retryDelayMs =
+          !flight.turnId && !flight.interrupted && isRetryableStartTurnError(error, claimed)
+            ? transientDelays[transientAttempt]
+            : undefined;
         this.options.diagnose(error);
+        if (retryDelayMs !== undefined && !this.#closed) {
+          if (claimed) {
+            await this.#lock(wake.roomId, async () => {
+              if (this.#stopGeneration(wake.roomId) !== claimedStopGeneration) return;
+              const requeued =
+                wake.hop === 0
+                  ? { ...wake, relayGeneration: this.#relayGeneration(wake.roomId) }
+                  : wake;
+              const target = await this.#eligible(threadId, requeued);
+              if (target) this.#keepWake(threadId, requeued);
+            });
+          }
+          if (
+            this.#pending.get(threadId)?.size &&
+            !this.#handoffPausedThreads.has(threadId) &&
+            !flight.interrupted
+          ) {
+            this.#recordTransientRetryAttempt(threadId, key, transientAttempt + 1);
+            this.#scheduleRetry(threadId, retryDelayMs);
+            return;
+          }
+        }
+        if (!flight.turnId && wakes.get(key) === wake) {
+          wakes.delete(key);
+          this.#clearTransientRetryForWake(threadId, key);
+        }
         if (!flight.turnId && !flight.interrupted && !this.#closed) {
           await this.#appendFailureNotice({
             roomId: wake.roomId,
@@ -2363,7 +2523,10 @@ export class GroupRoomHost {
           }).catch(this.options.diagnose);
         }
       } finally {
-        if (!wakes.size && this.#pending.get(threadId) === wakes) this.#pending.delete(threadId);
+        if (!wakes.size && this.#pending.get(threadId) === wakes) {
+          this.#pending.delete(threadId);
+          this.#clearRetry(threadId, true);
+        }
         if (!flight.turnId) {
           this.#flights.delete(threadId);
           this.#drainEarlyTurnNotifications(threadId, flight.early, undefined, priorStickyTarget);
@@ -2723,7 +2886,8 @@ export class GroupRoomHost {
       emit(target.roomId, false);
       return;
     }
-    const content = await finalText();
+    const raw = await finalText();
+    const content = typeof raw === "string" ? raw : raw?.text;
     if (this.#closed) return;
     const outcome = await this.#lock(
       target.roomId,
@@ -2873,12 +3037,18 @@ export class GroupRoomHost {
       emit(true);
       return;
     }
-    const content = await finalText();
+    const raw = await finalText();
+    const primary = typeof raw === "string" ? raw : raw?.text;
+    const commentaryFallback = typeof raw === "string" ? undefined : raw?.commentaryFallback;
+    const hasPrimary = Boolean(primary?.trim());
     if (this.#closed) return;
     const posted = await this.#lock(roomId, async () => {
       this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
       const hasCliPost = Boolean(flight.cliAppended) || flight.cliPostedContents.length > 0;
-      if (!content?.trim() || isGroupNoReply(content)) {
+      if (hasPrimary && isGroupNoReply(primary!)) {
+        return hasCliPost;
+      }
+      if (!hasPrimary && !commentaryFallback?.trim()) {
         return hasCliPost;
       }
       if (this.#memberBindingGeneration(roomId, memberId) !== flight.bindingGeneration) {
@@ -2889,6 +3059,43 @@ export class GroupRoomHost {
         (m) => m.memberId === memberId && m.threadId === threadId && m.status !== "removed",
       );
       if (!room || !sender) return hasCliPost;
+      let content: string | undefined = hasPrimary ? primary : undefined;
+      if (content === undefined) {
+        // Rescue commentary-only turns only when no CLI post was sent, relays are active,
+        // and the commentary explicitly @mentions an eligible unblocked teammate to continue a relay.
+        if (
+          hasCliPost ||
+          !commentaryFallback?.trim() ||
+          !room.allowAgentMentions ||
+          room.relayPaused ||
+          !this.#relayValid(room.roomId, flight.wake.relayGeneration)
+        ) {
+          return hasCliPost;
+        }
+        if (isGroupNoReply(commentaryFallback) || hasGroupNoReplyDirective(commentaryFallback)) {
+          return hasCliPost;
+        }
+        const canonical = canonicalizeAgentGroupMentions(
+          commentaryFallback,
+          room.members,
+          sender.memberId,
+        );
+        const parsed = parseGroupMentions({
+          content: canonical,
+          senderType: "agent",
+          members: room.members,
+          senderMemberId: sender.memberId,
+        });
+        const relayTargets = parsed.memberIds.filter((id) => {
+          if (room.leaderMemberId !== undefined && sender.memberId !== room.leaderMemberId) {
+            if (id !== room.leaderMemberId) return false;
+          }
+          const target = room.members.find((m) => m.memberId === id);
+          return target !== undefined && !this.options.isBlocked?.(target.threadId);
+        });
+        if (relayTargets.length === 0) return hasCliPost;
+        content = commentaryFallback;
+      }
       if (
         hasCliPost &&
         flight.cliPostedContents.includes(

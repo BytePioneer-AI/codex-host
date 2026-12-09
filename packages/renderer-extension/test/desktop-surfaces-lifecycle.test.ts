@@ -660,4 +660,125 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       lifecycle.dispose();
     }
   });
+
+  it("skips inactive cached pages, keeps titlebar clear when main starts at y=0, and respects docked sidebar in fallback mode", () => {
+    document.body.innerHTML = "";
+    const resizeCallbacks: Array<() => void> = [];
+    const observedElements = new Set<Element>();
+    class FakeResizeObserver {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe(target: Element) {
+        observedElements.add(target);
+      }
+      disconnect() {
+        observedElements.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const titlebar = document.createElement("header");
+    titlebar.setAttribute("data-app-shell-titlebar", "true");
+    titlebar.getBoundingClientRect = () => rect(0, 0, 1512, 46);
+
+    const backing = document.createElement("div");
+    backing.setAttribute("aria-hidden", "true");
+    backing.setAttribute("data-app-shell-surface-backing", "true");
+    let sidebarWidth = 442;
+    backing.getBoundingClientRect = () =>
+      sidebarWidth > 52 ? rect(sidebarWidth, 0, 1512 - sidebarWidth, 894) : rect(0, 0, 1512, 894);
+
+    // Floating peek left panel appears earlier in DOM than the docked left panel.
+    const floatingAside = document.createElement("aside");
+    floatingAside.setAttribute("data-app-shell-floating-left-panel", "true");
+    floatingAside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    floatingAside.getBoundingClientRect = () => rect(0, 0, 340, 894);
+
+    const dockedAside = document.createElement("aside");
+    dockedAside.setAttribute("data-app-shell-left-panel-appearance", "default");
+    dockedAside.getBoundingClientRect = () => rect(0, 46, sidebarWidth, 848);
+
+    const rail = document.createElement("nav");
+    rail.setAttribute("data-app-navigation-rail", "true");
+    rail.getBoundingClientRect = () => rect(0, 46, 52, 848);
+    const column = document.createElement("div");
+    const dest = document.createElement("button");
+    dest.setAttribute("data-sidebar-destination", "builtin:home");
+    column.append(dest);
+    rail.append(column);
+    dockedAside.append(rail);
+
+    // Inactive cached page precedes the active page in DOM order.
+    const inactiveWrap = document.createElement("div");
+    inactiveWrap.setAttribute("data-app-shell-active-page", "false");
+    inactiveWrap.hidden = true;
+    const inactiveMain = document.createElement("main");
+    inactiveMain.setAttribute("data-app-shell-main-surface", "default");
+    inactiveMain.getBoundingClientRect = () => rect(0, 0, 0, 0);
+    inactiveWrap.append(inactiveMain);
+
+    const activeWrap = document.createElement("div");
+    activeWrap.setAttribute("data-app-shell-active-page", "true");
+    const activeMain = document.createElement("main");
+    activeMain.setAttribute("data-app-shell-main-surface", "default");
+    let mainVisible = true;
+    activeMain.getBoundingClientRect = () =>
+      mainVisible ? rect(sidebarWidth, 0, 1512 - sidebarWidth, 894) : rect(0, 0, 0, 0);
+    activeWrap.append(activeMain);
+
+    document.body.append(titlebar, backing, floatingAside, dockedAside, inactiveWrap, activeWrap);
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => {},
+    });
+
+    try {
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      const host = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="groups"]`,
+      );
+      // Picks activeMain (ignoring inactiveMain), stays beside expanded sidebar, and leaves 46px titlebar clear.
+      expect(host?.style.left).toBe("442px");
+      expect(host?.style.top).toBe("46px");
+      expect(host?.style.width).toBe("1070px");
+      expect(host?.style.height).toBe("848px");
+      expect(observedElements.has(dockedAside)).toBe(true);
+      expect(observedElements.has(floatingAside)).toBe(false);
+
+      // Collapsing the sidebar updates bounds cleanly to rail width (52px) while keeping titlebar clear.
+      sidebarWidth = 52;
+      resizeCallbacks.at(-1)?.();
+      expect(host?.style.left).toBe("52px");
+      expect(host?.style.top).toBe("46px");
+      expect(host?.style.width).toBe("1460px");
+      expect(host?.style.height).toBe("848px");
+
+      // Even if no visible <main> is mounted, fallback uses docked sidebar/backing rather than covering expanded sidebar,
+      // and ignores floatingAside when collapsed.
+      mainVisible = false;
+      sidebarWidth = 442;
+      resizeCallbacks.at(-1)?.();
+      expect(host?.style.left).toBe("442px");
+      expect(host?.style.top).toBe("46px");
+      expect(observedElements.has(dockedAside)).toBe(true);
+
+      sidebarWidth = 52;
+      resizeCallbacks.at(-1)?.();
+      expect(host?.style.left).toBe("52px");
+      expect(host?.style.top).toBe("46px");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
 });

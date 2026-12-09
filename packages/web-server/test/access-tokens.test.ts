@@ -162,6 +162,37 @@ it("reads forwarding headers only from a configured proxy", () => {
   assert.throws(() => new RequestTrust("proxy.example"), /not an IP address/u);
 });
 
+it("admits internet peers only through a relay, a configured proxy or a public URL", () => {
+  const from = (remoteAddress: string | undefined) => request({}, { remoteAddress });
+  const lanOnly = new RequestTrust("198.51.100.7");
+  for (const address of [
+    "127.0.0.1",
+    "::1",
+    "::ffff:192.168.0.14",
+    "10.1.2.3",
+    "172.31.0.9",
+    "169.254.10.1",
+    "100.89.178.38",
+    "fd7a:115c:a1e0::1",
+    "fe80::1%eth0",
+    "198.51.100.7",
+    undefined,
+  ]) {
+    assert.equal(lanOnly.admitsPeer(from(address)), true, String(address));
+  }
+  for (const address of ["203.0.113.7", "::ffff:203.0.113.7", "172.32.0.1", "240e:3a1::14"]) {
+    assert.equal(lanOnly.admitsPeer(from(address)), false, address);
+  }
+  const relayed = from("203.0.113.7");
+  lanOnly.relaySockets.set(relayed.socket as never, {
+    address: "203.0.113.7",
+    origin: "https://a",
+  });
+  assert.equal(lanOnly.admitsPeer(relayed), true);
+  const opened = new RequestTrust(undefined, { internetPeers: true });
+  assert.equal(opened.admitsPeer(from("203.0.113.7")), true);
+});
+
 it("blocks an address for a minute after ten failures in a minute", () => {
   let now = 0;
   const limit = new FailedSignInLimit(() => now);

@@ -22,6 +22,8 @@ const MACHINE = {
   "vEthernet (WSL)": ipv4("172.24.0.1"),
   "vEthernet (External)": ipv4("192.168.1.8"),
   utun7: ipv4("100.89.178.38"),
+  // A public address on the interface itself (bridged modem, cloud server): never offered as LAN.
+  eth1: ipv4("203.0.113.20"),
 };
 
 it("orders addresses by how likely another device can reach them", () => {
@@ -66,6 +68,7 @@ it("treats an explicitly chosen address as reachable", () => {
   assert.deepEqual(networkAccessUrls("192.168.139.3", 4400, MACHINE), [
     { kind: "lan", url: "http://192.168.139.3:4400/" },
   ]);
+  assert.deepEqual(networkAccessUrls("203.0.113.20", 4400, MACHINE), []);
 });
 
 it("prints virtual addresses only when nothing else is available", () => {

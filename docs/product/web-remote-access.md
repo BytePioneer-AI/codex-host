@@ -85,6 +85,8 @@ codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0
 
 > **HTTP 不加密。** 内容以明文传输，只在你信任的网络中使用。
 
+**只接受本地网络。** 监听所有网卡时，Web 只接受来自本机、局域网（`10/8`、`172.16/12`、`192.168/16`、链路本地）、`100.64.0.0/10`（Tailscale 与运营商共享地址）和 IPv6 唯一本地 / 链路本地地址的直连；其他公网地址在认证前即返回 403，说明改用加密中转、Tailscale 或 `--public-url`。网卡上的公网 IP 不出现在“同一 Wi-Fi”地址中。codexhost 中转、`--trusted-proxy` 列出的代理和本机回环上的隧道不受影响。确需让公网设备直连时，配置 `--public-url`（推荐 HTTPS），配置后公网直连按原规则凭令牌访问。
+
 前台 Web 不能在页面上更改监听地址，可以使用已有地址或 Tailscale HTTPS。
 
 ### Tailscale HTTPS（推荐）
@@ -156,7 +158,7 @@ Web 本身走 HTTP，由 Tailscale 网络加密传输。能开启 HTTPS 时优�
 | 参数 | 作用 | 注意 |
 | --- | --- | --- |
 | `--host 127.0.0.1` | Web 只监听本机，由代理转发 | Web 的 HTTP 端口不要对公网开放 |
-| `--public-url https://code.example.com` | 让链接和二维码使用这个地址 | 只影响地址显示，不会自动信任代理 |
+| `--public-url https://code.example.com` | 让链接和二维码使用这个地址，并允许公网设备直连 | 不会自动信任代理；未配置时公网直连在认证前被拒绝 |
 | `--trusted-proxy 127.0.0.1` | 指定**直接连接 Web 的代理 IP** | 不要填浏览器、域名或上游 CDN 的地址 |
 
 `codexhost web` 会把这些参数保存到 Web 数据目录的 `service.json`，后续启动沿用。配置后，页面在“其他连接方式”中显示“公开地址”，并优先选中它。
@@ -397,7 +399,7 @@ Web 的 HTTP/1.1 空闲保持时间为 120 秒，本机、局域网、Tailscale�
 
 ### 地址规则
 
-- **`--public-url`：** 只接受 `http`、`https` 的根地址（可带端口和结尾 `/`），不允许用户信息、路径、查询或片段，无效值使启动失败。HTTP 可用，但以明文传输。它只用于链接和二维码，不会成为可信代理、同源白名单或本机访问。
+- **`--public-url`：** 只接受 `http`、`https` 的根地址（可带端口和结尾 `/`），不允许用户信息、路径、查询或片段，无效值使启动失败。HTTP 可用，但以明文传输。它用于链接和二维码，并允许公网设备直连（未配置时公网直连在认证前被拒绝）；不会成为可信代理、同源白名单或本机访问。
 - **参数来源：** 后台 Web 读取保存的设置，不沿用 Web 环境变量。源码入口 `npm start web -- --public-url ...`、`node preview.mjs --public-url ...` 和直接入口 `node app/server.mjs --public-url ...` 支持参数或 `CODEXHOST_WEB_PUBLIC_URL`，命令行优先；preview 在清理环境前把环境变量转成参数。`--trusted-proxy` 接受逗号分隔的多个 IP；直接入口也接受 `CODEXHOST_WEB_TRUSTED_PROXIES`，preview 使用命令行参数。
 - **页面默认选择：** 公开地址、已启用的官方或自建中转（准备中也选中对应卡片以显示状态）、Funnel、Serve HTTPS、Tailscale IP、局域网、虚拟网卡。没有可用入口时优先预览局域网候选地址，否则显示 HTTPS 设置。同一方式有多个地址时提供下拉选择。
 - **终端地址顺序：** 公开地址、启动输出时已连接的中转地址、Funnel、Serve HTTPS、Tailscale IP、局域网；只有没有其他地址时才显示虚拟网卡。

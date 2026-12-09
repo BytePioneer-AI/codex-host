@@ -78,7 +78,7 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { isLocalConnection, RequestTrust } from "./request-trust.ts";
+import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
@@ -327,7 +327,7 @@ const trustedProxies = background
   : (values["trusted-proxy"] ?? process.env.CODEXHOST_WEB_TRUSTED_PROXIES);
 const publicUrls: WebNetworkAccessUrl[] =
   publicUrl === undefined ? [] : [{ kind: "public", url: publicAccessUrl(publicUrl) }];
-const trust = new RequestTrust(trustedProxies);
+const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
 const accessTokens =
   values["no-auth"] === true
     ? undefined
@@ -901,6 +901,16 @@ const server = createWebServer((request, response) => {
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    if (!trust.admitsPeer(request)) {
+      response
+        .writeHead(403, {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          connection: "close",
+        })
+        .end(INTERNET_PEER_REFUSED);
+      return;
+    }
     if (trust.relaySockets.has(request.socket))
       response.setHeader("Strict-Transport-Security", "max-age=31536000");
     if (
@@ -1432,6 +1442,11 @@ const sidebarBrowser = new SidebarBrowser({
 });
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
+  if (!trust.admitsPeer(request)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (!trust.sameOrigin(request)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     socket.destroy();

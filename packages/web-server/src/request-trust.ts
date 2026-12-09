@@ -8,6 +8,18 @@
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
 
+import { isLocalNetworkAddress } from "./network-urls.ts";
+
+/** Shown to a browser on the public internet that reached a server not opened to it. */
+export const INTERNET_PEER_REFUSED = [
+  "This codexhost Web accepts only devices on this computer's local network or Tailscale.",
+  "For access over the internet, use the encrypted relay or Tailscale under Connect devices, or start Web with --public-url.",
+  "",
+  "此 codexhost Web 只接受本机所在局域网或 Tailscale 内的设备。",
+  "需要通过互联网访问时，请在「连接设备」中使用加密中转或 Tailscale，或使用 --public-url 启动 Web。",
+  "",
+].join("\n");
+
 function normalizedAddress(address: string | undefined): string {
   const value = (address ?? "").trim().toLowerCase();
   return value.startsWith("::ffff:") ? value.slice("::ffff:".length) : value;
@@ -86,8 +98,19 @@ export class RequestTrust {
     }
   }
 
-  /** @param trustedProxies - comma-separated IP addresses of proxies allowed to set forwarding headers. */
-  constructor(trustedProxies: string | undefined) {
+  /**
+   * Whether a direct peer on the public internet may connect. Off unless a public URL is configured:
+   * listening on every interface is meant for the local network, and its plain HTTP must not carry
+   * the access token across the internet by accident.
+   */
+  private readonly internetPeers: boolean;
+
+  /**
+   * @param trustedProxies - comma-separated IP addresses of proxies allowed to set forwarding headers.
+   * @param options.internetPeers - accept direct peers on the public internet (a public URL is configured).
+   */
+  constructor(trustedProxies: string | undefined, options: { internetPeers?: boolean } = {}) {
+    this.internetPeers = options.internetPeers === true;
     const addresses = (trustedProxies ?? "")
       .split(",")
       .map((address) => address.trim())
@@ -96,6 +119,19 @@ export class RequestTrust {
       if (isIP(address) === 0) throw new Error(`--trusted-proxy: ${address} is not an IP address`);
     }
     this.proxies = new Set(addresses.map(normalizedAddress));
+  }
+
+  /**
+   * Whether this connection may reach the server at all, before any authentication. Relay
+   * connections, configured proxies and local or private networks always may; a direct peer on the
+   * public internet only when a public URL is configured.
+   */
+  admitsPeer(request: IncomingMessage): boolean {
+    if (this.internetPeers || this.relaySockets.has(request.socket)) return true;
+    const address = normalizedAddress(request.socket.remoteAddress);
+    // Connections handed over in-process have no network peer to judge.
+    if (address === "") return true;
+    return this.proxies.has(address) || isLocalNetworkAddress(address);
   }
 
   private fromTrustedProxy(request: IncomingMessage): boolean {

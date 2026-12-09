@@ -25,8 +25,17 @@ export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-ban
 
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const LEFT_PANEL_SELECTOR = "aside[data-app-shell-left-panel-appearance]";
+const DOCKED_LEFT_PANEL_SELECTOR =
+  "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
+const SURFACE_BACKING_SELECTOR = "[data-app-shell-surface-backing]";
+const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
+const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
+const INACTIVE_PAGE_SELECTOR =
+  '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
+const INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR =
+  '[data-app-shell-active-page="false"], [hidden], [inert]';
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
 const RAIL_ICON_COLOR = "var(--color-text-secondary-ghost, rgba(26, 28, 31, 0.5))";
 const RAIL_ICON_HOVER_COLOR = "var(--color-text-secondary-ghost-hover, #1a1c1f)";
@@ -176,17 +185,66 @@ function findRailColumn(doc: Document): HTMLElement | null {
   return ([...rail.children].find(hasDestination) as HTMLElement | undefined) ?? null;
 }
 
+function pickVisibleElement(
+  doc: Document,
+  selector: string,
+  {
+    preferActivePage = false,
+    allowAriaHidden = false,
+  }: { readonly preferActivePage?: boolean; readonly allowAriaHidden?: boolean } = {},
+): HTMLElement | null {
+  const hiddenSelector = allowAriaHidden
+    ? INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR
+    : INACTIVE_PAGE_SELECTOR;
+  let fallback: HTMLElement | null = null;
+  for (const element of doc.querySelectorAll<HTMLElement>(selector)) {
+    if (!isVisible(element)) continue;
+    if (element.closest(hiddenSelector)) continue;
+    if (!preferActivePage || element.closest(ACTIVE_PAGE_SELECTOR)) return element;
+    fallback ??= element;
+  }
+  return fallback;
+}
+
 function findMainSurface(doc: Document): HTMLElement | null {
-  const main =
-    doc.querySelector<HTMLElement>(MAIN_SURFACE_SELECTOR) ?? doc.querySelector<HTMLElement>("main");
-  if (main && isVisible(main)) return main;
-  return null;
+  return (
+    pickVisibleElement(doc, MAIN_SURFACE_SELECTOR, { preferActivePage: true }) ??
+    pickVisibleElement(doc, "main", { preferActivePage: true })
+  );
+}
+
+function findDockedLeftPanel(doc: Document): HTMLElement | null {
+  return pickVisibleElement(doc, DOCKED_LEFT_PANEL_SELECTOR);
+}
+
+function findSurfaceBacking(doc: Document): HTMLElement | null {
+  return pickVisibleElement(doc, SURFACE_BACKING_SELECTOR, { allowAriaHidden: true });
 }
 
 function findSidebarScroll(doc: Document): HTMLElement | null {
-  const scroll = doc.querySelector<HTMLElement>(SIDEBAR_SCROLL_SELECTOR);
-  if (scroll && isVisible(scroll)) return scroll;
-  return null;
+  return pickVisibleElement(doc, SIDEBAR_SCROLL_SELECTOR, { preferActivePage: true });
+}
+
+function resolveTitlebarBottom(
+  doc: Document,
+  rail: HTMLElement | null,
+  dockedLeftPanel: HTMLElement | null,
+): number {
+  let top = 0;
+  const titlebar = pickVisibleElement(doc, TITLEBAR_SELECTOR);
+  if (titlebar) {
+    const tbRect = titlebar.getBoundingClientRect();
+    if (tbRect.top <= 4 && tbRect.height > 0 && tbRect.height <= 120) {
+      top = Math.max(top, tbRect.bottom);
+    }
+  }
+  if (rail && isVisible(rail)) {
+    top = Math.max(top, rail.getBoundingClientRect().top);
+  }
+  if (dockedLeftPanel) {
+    top = Math.max(top, dockedLeftPanel.getBoundingClientRect().top);
+  }
+  return top;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {
@@ -370,7 +428,7 @@ export function installDesktopSurfacesLifecycle(
   let returnBannerEl: HTMLElement | null = null;
   let returnTarget: DesktopGroupReturnTarget | null = null;
   let openThreadController: AbortController | null = null;
-  let observedMain: HTMLElement | null = null;
+  let observedResizeTargets: HTMLElement[] = [];
   let mainResizeObserver: ResizeObserver | null = null;
   let disposed = false;
 
@@ -407,39 +465,66 @@ export function installDesktopSurfacesLifecycle(
     });
   }
 
+  const syncResizeObservers = (targets: readonly HTMLElement[]): void => {
+    const unchanged =
+      targets.length === observedResizeTargets.length &&
+      targets.every((target, index) => target === observedResizeTargets[index]);
+    if (unchanged) return;
+    mainResizeObserver?.disconnect();
+    mainResizeObserver = null;
+    observedResizeTargets = [...targets];
+    if (targets.length === 0) return;
+    const ResizeObsCtor = (ownerWindow as Window & typeof globalThis).ResizeObserver;
+    if (!ResizeObsCtor) return;
+    mainResizeObserver = new ResizeObsCtor(() => syncHostBounds());
+    for (const target of targets) {
+      mainResizeObserver.observe(target);
+    }
+  };
+
   const syncHostBounds = (): void => {
     if (!hostContainer) return;
     const main = findMainSurface(doc);
+    const dockedLeftPanel = findDockedLeftPanel(doc);
+    const surfaceBacking = findSurfaceBacking(doc);
+    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+    const titlebarBottom = resolveTitlebarBottom(doc, rail, dockedLeftPanel);
+    const observeTargets = [main, dockedLeftPanel, surfaceBacking].filter(
+      (element): element is HTMLElement => element !== null,
+    );
+    syncResizeObservers(observeTargets);
+
     if (main) {
       const rect = main.getBoundingClientRect();
-      hostContainer.style.left = `${Math.round(rect.left)}px`;
-      hostContainer.style.top = `${Math.round(rect.top)}px`;
-      hostContainer.style.width = `${Math.round(rect.width)}px`;
-      hostContainer.style.height = `${Math.round(rect.height)}px`;
+      const left = Math.round(rect.left);
+      const top = Math.round(Math.max(rect.top, titlebarBottom));
+      const width = Math.max(0, Math.round(rect.right) - left);
+      const height = Math.max(0, Math.round(rect.bottom) - top);
+      const cornerSource = surfaceBacking ?? main;
+      const computedCorner = cornerSource
+        ? ownerWindow.getComputedStyle?.(cornerSource)
+        : undefined;
+      hostContainer.style.left = `${left}px`;
+      hostContainer.style.top = `${top}px`;
+      hostContainer.style.width = `${width}px`;
+      hostContainer.style.height = `${height}px`;
       hostContainer.style.right = "auto";
       hostContainer.style.bottom = "auto";
-      hostContainer.style.setProperty(
-        "--codexhost-surface-inset-left",
-        `${Math.round(rect.left)}px`,
-      );
-      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${Math.round(rect.top)}px`);
-      if (observedMain !== main) {
-        mainResizeObserver?.disconnect();
-        const ResizeObsCtor = (ownerWindow as Window & typeof globalThis).ResizeObserver;
-        if (ResizeObsCtor) {
-          mainResizeObserver = new ResizeObsCtor(() => syncHostBounds());
-          mainResizeObserver.observe(main);
-          const aside = doc.querySelector<HTMLElement>(LEFT_PANEL_SELECTOR);
-          if (aside) mainResizeObserver.observe(aside);
-        }
-        observedMain = main;
-      }
+      hostContainer.style.borderTopLeftRadius =
+        top <= Math.round(rect.top) ? (computedCorner?.borderTopLeftRadius ?? "") : "0px";
+      hostContainer.style.borderBottomLeftRadius = computedCorner?.borderBottomLeftRadius ?? "";
+      hostContainer.style.setProperty("--codexhost-surface-inset-left", `${left}px`);
+      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${top}px`);
       return;
     }
-    const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
-    const railRect = rail?.getBoundingClientRect();
-    const fallbackLeft = railRect ? Math.round(railRect.right) : 0;
-    const fallbackTop = railRect ? Math.round(railRect.top) : 0;
+
+    const railRect = rail && isVisible(rail) ? rail.getBoundingClientRect() : null;
+    const asideRect = dockedLeftPanel?.getBoundingClientRect() ?? null;
+    const backingRect = surfaceBacking?.getBoundingClientRect() ?? null;
+    const fallbackLeft = Math.round(
+      Math.max(railRect?.right ?? 0, asideRect?.right ?? 0, backingRect?.left ?? 0),
+    );
+    const fallbackTop = Math.round(titlebarBottom);
     hostContainer.style.left = `${fallbackLeft}px`;
     hostContainer.style.top = `${fallbackTop}px`;
     hostContainer.style.right = "0";
@@ -555,7 +640,7 @@ export function installDesktopSurfacesLifecycle(
     mountedHandle = null;
     mainResizeObserver?.disconnect();
     mainResizeObserver = null;
-    observedMain = null;
+    observedResizeTargets = [];
     hostContainer?.remove();
     hostContainer = null;
     updateSelectionState();

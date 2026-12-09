@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { formatHostDiagnostic } from "../src/host-diagnostic.js";
 
+function traceLine(length: number): string {
+  const prefix = "[thread/list] ";
+  const render = (padding: number) =>
+    `${prefix}${JSON.stringify({ method: "thread/list", items: 1, padding: "x".repeat(padding) })}`;
+  return render(length - render(0).length);
+}
+
 describe("Host diagnostic formatting", () => {
   it("expands nested errors, causes, and native Harness failure metadata", () => {
     const claude = Object.assign(
@@ -78,17 +85,33 @@ describe("Host diagnostic formatting", () => {
     expect(line).not.toContain("errors[11]");
   });
 
+  const trace = traceLine(600);
   it.each([
-    { bytes: 4104, position: 2 },
-    { bytes: 4104, position: 7 },
-    { bytes: 4104, position: 8 },
+    {
+      name: "keeps a 600-character top-level trace JSON intact",
+      diagnostic: trace,
+      expected: trace,
+    },
+    {
+      name: "keeps the 400-character budget for structured error fields",
+      diagnostic: Object.assign(new Error("close failed"), { diagnostic: "x".repeat(600) }),
+      expected: `close failed | diagnostic=${"x".repeat(399)}…`,
+    },
+  ])("$name", ({ diagnostic, expected }) => {
+    expect(formatHostDiagnostic(diagnostic)).toBe(expected);
+  });
+
+  it.each([
+    { bytes: 408, position: 2 },
+    { bytes: 408, position: 7 },
+    { bytes: 408, position: 8 },
     { bytes: 65536, position: 8 },
     { bytes: 65536, position: 8, fill: "a-" },
   ])(
-    "redacts $bytes-byte stderr before trimming through credential position $position",
+    "redacts $bytes-byte stderr before keeping its 400-character tail at credential position $position",
     ({ bytes, position, fill = "x" }) => {
       const credential = ["fixture", "value", "3482"].join("-");
-      const prefixLength = bytes - 4096 - position;
+      const prefixLength = bytes - 400 - position;
       const beforeKey =
         prefixLength > 0
           ? `${fill.repeat(Math.ceil((prefixLength - 1) / fill.length)).slice(0, prefixLength - 1)} `
@@ -98,9 +121,9 @@ describe("Host diagnostic formatting", () => {
       expect(stderr).toHaveLength(bytes);
       const line = formatHostDiagnostic(Object.assign(new Error("close failed"), { stderr }));
       const expected = `${beforeKey}api_key=[redacted] ${"y".repeat(bytes - text.length)}`
-        .slice(-4096)
+        .slice(-400)
         .trimStart();
-      expect(line).toBe(`close failed | stderr=${expected.slice(0, 399)}…`);
+      expect(line).toBe(`close failed | stderr=${expected}`);
       expect(line).not.toContain(credential);
     },
   );
@@ -195,6 +218,18 @@ describe("Host diagnostic formatting", () => {
     [
       "call('https://example.invalid', 'person@other.invalid')",
       "call('https://example.invalid', 'person@other.invalid')",
+    ],
+    ["Authorization: Bearer synthetic-bearer-value", "Authorization: [redacted]"],
+    ["Authorization: Basic synthetic-basic-value", "Authorization: [redacted]"],
+    ["Authorization: Token synthetic-token-value", "Authorization: [redacted]"],
+    [
+      'connect https://example.invalid;password="synthetic password with spaces"',
+      "connect https://example.invalid;password=[redacted]",
+    ],
+    ['password="synthetic password with spaces"', "password=[redacted]"],
+    [
+      "connect https://user:fixture-prefix;token='fixture-suffix@example.invalid/path'",
+      "connect https://example.invalid/path'",
     ],
     ["'https://example.invalid/path' and 'other'", "'https://example.invalid/path' and 'other'"],
     ["api_key=https://example.invalid/synthetic-secret?mode=fast", "api_key=[redacted]"],

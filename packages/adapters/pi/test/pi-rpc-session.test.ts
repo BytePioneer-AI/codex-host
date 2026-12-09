@@ -2050,31 +2050,27 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("shares pending close confirmation between concurrent callers", async () => {
+  it("shares a failed pending close and rechecks child exit on retry", async () => {
     const child = new FakePiRpcProcess("final-only");
     const rpc = new PiRpcSession(
-      { cwd: process.cwd(), closeTimeoutMs: 500 },
+      { cwd: process.cwd(), closeTimeoutMs: 2 },
       {
         spawn: () => child as unknown as ChildProcessWithoutNullStreams,
       },
     );
     await rpc.start();
     child.stdin.removeAllListeners("finish");
-    const first = rpc.close();
-    let confirmed = false;
-    const second = rpc.close().then(() => {
-      confirmed = true;
-    });
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(confirmed).toBe(false);
-    } finally {
-      child.exitCode = 0;
-      child.stdout.end();
-      child.stderr.end();
-      child.emit("exit", 0, null);
-      await Promise.all([first, second]);
-    }
+    Object.defineProperty(child, "pid", { value: undefined });
+
+    const results = await Promise.allSettled([rpc.close(), rpc.close()]);
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    const rejections = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    expect(rejections[0]).toBe(rejections[1]);
+
+    child.exitCode = 0;
+    await expect(rpc.close()).resolves.toBeUndefined();
   });
 
   it("reports each finished assistant message with its request timing for usage metering", async () => {

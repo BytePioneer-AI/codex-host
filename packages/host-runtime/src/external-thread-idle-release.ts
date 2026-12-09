@@ -493,7 +493,6 @@ export class ExternalThreadIdleRelease {
     let timeout: NodeJS.Timeout | undefined;
     // Late completion records proof without changing which instance owns the Thread.
     const closingSession = Promise.resolve().then(() => thread.session.close());
-    state.closingSession = closingSession;
     const closed = closingSession
       .then(async () => {
         await thread.outputTask;
@@ -507,6 +506,7 @@ export class ExternalThreadIdleRelease {
       .finally(() => {
         state.closingSession = undefined;
       });
+    state.closingSession = closed;
     try {
       await Promise.race([
         closed,

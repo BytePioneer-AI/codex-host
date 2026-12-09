@@ -1364,9 +1364,11 @@ export class PiRpcSession {
       this.#closed = true;
       this.#rejectAll(new Error("Pi RPC Session closed"));
     }
-    // Closed admission is not proof of process exit. Every caller awaits the same cleanup,
-    // including calls racing cancellation or a timed-out Prompt.
-    this.#closePromise ??= this.#stopProcess();
+    // Share in-flight cleanup, but let a later call recheck exit after a failed attempt.
+    this.#closePromise ??= this.#stopProcess().catch((error: unknown) => {
+      this.#closePromise = null;
+      throw error;
+    });
     return this.#closePromise;
   }
 

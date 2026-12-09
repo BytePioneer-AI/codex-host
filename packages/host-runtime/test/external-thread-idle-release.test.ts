@@ -511,7 +511,12 @@ describe("external Thread idle release", () => {
         const initial = f.idle.releaseIdle();
         await vi.advanceTimersByTimeAsync(MINUTE);
         expect(await initial).toEqual(failedRelease);
-        const shutdown = f.idle.closeForShutdown(f.thread);
+        let shutdownSettled = false;
+        const shutdown = f.idle.closeForShutdown(f.thread).then(() => {
+          shutdownSettled = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shutdownSettled).toBe(false);
         expect(await f.runtime.locate(f.id)).toMatchObject(blocked);
         expect(await f.runtime.resolve(f.id)).toMatchObject(blocked);
         expect(await f.idle.releaseIdle()).toEqual(failedRelease);
@@ -520,6 +525,7 @@ describe("external Thread idle release", () => {
 
         late.resolve();
         await shutdown;
+        expect(shutdownSettled).toBe(true);
         await vi.advanceTimersByTimeAsync(0);
         expect(f.runtime.get(f.id)).toBe(f.thread);
         if (outcome === "persistence failure") {

@@ -17,11 +17,18 @@ const DETAIL_KEYS = [
 ];
 const CREDENTIAL_KIND = String.raw`(?:api[-_]?key|(?:(?:access|auth|refresh)[-_]?)?token|password|secret|authorization|auth|credentials?)`;
 const CREDENTIAL_NAME = String.raw`(?:[\w-]*[-_])?${CREDENTIAL_KIND}`;
-const CREDENTIAL_VALUE = String.raw`(?:Bearer\s+)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)`;
+const CREDENTIAL_SCHEME = String.raw`(?:(?:Bearer|Basic|Token)\s+)?`;
+const QUOTED_CREDENTIAL_VALUE = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`;
+const CREDENTIAL_VALUE = String.raw`${CREDENTIAL_SCHEME}(?:${QUOTED_CREDENTIAL_VALUE}|[^\s,;]+)`;
 // Try the unbounded name and scheme patterns only at the start of a token.
 const FLAG_ARGUMENT = String.raw`(?=[\w-]*--)[\w-]*[-_]${CREDENTIAL_KIND}(?:=|\s+)`;
-const CREDENTIAL_ARGUMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)${CREDENTIAL_VALUE}`;
+const CREDENTIAL_ASSIGNMENT = String.raw`((?<![\w-])(?:${FLAG_ARGUMENT}|${CREDENTIAL_NAME}\s*[:=]\s*)|["']${CREDENTIAL_NAME}["']\s*:\s*)`;
+const CREDENTIAL_ARGUMENT = String.raw`${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_VALUE}`;
 const SENSITIVE_ARGUMENT = new RegExp(CREDENTIAL_ARGUMENT, "giu");
+const QUOTED_SENSITIVE_ARGUMENT = new RegExp(
+  `${CREDENTIAL_ASSIGNMENT}${CREDENTIAL_SCHEME}${QUOTED_CREDENTIAL_VALUE}`,
+  "giu",
+);
 // Consume punctuation before the first possible scheme while keeping credential assignments first.
 const URL_SCHEME = String.raw`(?<![a-z\d+.-])(?:[+\d.-]|(?<=\w)[a-z])*(\b(?!${CREDENTIAL_NAME}:)[a-z][a-z\d+.-]*://)`;
 const DIAGNOSTIC_TOKEN = new RegExp(`${CREDENTIAL_ARGUMENT}|${URL_SCHEME}`, "giu");
@@ -131,6 +138,11 @@ function scanUrlEnd(text: string, start: number, authorityStart: number): Wrappe
 }
 
 function redactDiagnostic(text: string): string {
+  const quotedSpans = Array.from(text.matchAll(QUOTED_SENSITIVE_ARGUMENT), (match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+  let quotedIndex = 0;
   let redacted = "";
   let offset = 0;
   DIAGNOSTIC_TOKEN.lastIndex = 0;
@@ -144,9 +156,16 @@ function redactDiagnostic(text: string): string {
     if (urlScheme) {
       const authorityStart = start + matched.length;
       const urlStart = authorityStart - urlScheme.length;
-      const { end, redactAuthority } = scanUrlEnd(text, urlStart, authorityStart);
+      const scanned = scanUrlEnd(text, urlStart, authorityStart);
+      let end = scanned.end;
+      while (quotedIndex < quotedSpans.length && quotedSpans[quotedIndex]!.end <= end) {
+        quotedIndex += 1;
+      }
+      const quoted = quotedSpans[quotedIndex];
+      // Keep complete quoted values and the original @host boundary until redaction.
+      if (quoted && quoted.start < end) end = quoted.end;
       redacted += sanitizeDiagnosticTail(text.slice(offset, urlStart));
-      redacted += redactUrl(text.slice(urlStart, end), redactAuthority);
+      redacted += redactUrl(text.slice(urlStart, end), scanned.redactAuthority);
       offset = end;
       DIAGNOSTIC_TOKEN.lastIndex = end;
     } else {
@@ -158,7 +177,7 @@ function redactDiagnostic(text: string): string {
   return redacted + sanitizeDiagnosticTail(text.slice(offset));
 }
 
-function diagnosticValue(value: unknown): string {
+function diagnosticValue(value: unknown, maxLength = MAX_FIELD_LENGTH): string {
   const isBuffer = Buffer.isBuffer(value);
   if (isBuffer && value.length > MAX_BUFFER_BYTES) return "[diagnostic buffer exceeds 64 KiB]";
   const raw = isBuffer ? value.toString("utf8") : value;
@@ -169,8 +188,8 @@ function diagnosticValue(value: unknown): string {
     raw.replace(/\x1B\[[0-?]*[ -/]*[@-~]/gu, "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " "),
   );
   const normalized = redacted.replace(/\s+/gu, " ").trim();
-  const text = isBuffer ? normalized.slice(-MAX_LINE_LENGTH).trimStart() : normalized;
-  return text.length <= MAX_FIELD_LENGTH ? text : `${text.slice(0, MAX_FIELD_LENGTH - 1)}…`;
+  const text = isBuffer ? normalized.slice(-maxLength).trimStart() : normalized;
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`;
 }
 
 export function formatHostDiagnostic(error: unknown, context?: string): string {
@@ -188,7 +207,7 @@ export function formatHostDiagnostic(error: unknown, context?: string): string {
     if (depth > MAX_DEPTH) return append(`${label}[depth limit]`);
     if (typeof value !== "object" || value === null) {
       append(
-        `${label}${diagnosticValue(value) || (typeof value === "string" ? "[empty]" : typeof value)}`,
+        `${label}${diagnosticValue(value, depth === 0 ? MAX_LINE_LENGTH : MAX_FIELD_LENGTH) || (typeof value === "string" ? "[empty]" : typeof value)}`,
       );
       return;
     }

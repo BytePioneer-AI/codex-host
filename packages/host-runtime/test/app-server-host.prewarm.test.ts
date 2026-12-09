@@ -536,6 +536,7 @@ describe("external Thread prewarm lifecycle", () => {
 
   it("recycles an idle Session after a rejected close and keeps expanded diagnostics out of the RPC error", async () => {
     const f = createFixture();
+    let close: { mockRestore(): void } | undefined;
     try {
       const threadId = await startExternalThread(f, "codexhost/pi-native");
       const session = firstSession(f);
@@ -544,7 +545,7 @@ describe("external Thread prewarm lifecycle", () => {
         "close failed",
         { cause: new Error("native cleanup pending") },
       );
-      const close = vi
+      close = vi
         .spyOn(session, "close")
         .mockRejectedValueOnce(failure)
         .mockRejectedValueOnce(failure);
@@ -590,6 +591,7 @@ describe("external Thread prewarm lifecycle", () => {
       restored.succeedTurn();
       await f.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
     } finally {
+      close?.mockRestore();
       await stopFixture(f);
     }
   });

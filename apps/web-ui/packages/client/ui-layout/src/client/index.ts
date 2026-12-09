@@ -13,7 +13,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import type { HostObservable, SnapshotSelectorHook } from "@deepseek-ai/dsh-client-ui-slots";
-import type { PanelInfo } from "./service.ts";
+import type { ILayout, PanelInfo } from "./service.ts";
 import { AppFrame } from "./AppFrame.tsx";
 import { createLayoutStore } from "./stores.ts";
 import { LayoutController } from "./service.ts";
@@ -36,7 +36,9 @@ export type UsePanelInfo = SnapshotSelectorHook<PanelInfo>;
 declare module "@deepseek-ai/cordis" {
   interface Context {
     /** The outward face only; the concrete service stays inside this plugin. */
-    layout: import("./service.ts").ILayout;
+    layout: ILayout;
+    /** Enabled by Web boot for mobile browsers outside native shells. */
+    mobileWebBack?: true;
   }
 }
 
@@ -210,6 +212,14 @@ export function apply(ctx: ClientContext): void {
           "shell.leading": { kind: "single", scope: "root" },
         },
         store,
+        inject: () => ({
+          mobileWebBack: ctx.get("mobileWebBack") === true,
+          dismissMainPanel: () => {
+            if (layout.panelInfo.getSnapshot().activePanelId === null) return false;
+            layout.selectPanel(null);
+            return true;
+          },
+        }),
       },
       AppFrame,
     );

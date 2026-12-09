@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
+import { useBackDismiss } from "./useModalLayer.ts";
 import css from "./ImageLightbox.module.css";
 
 /** Lightbox strings the owner resolves from its own locale namespace. */
@@ -39,6 +40,7 @@ export function ImageLightbox({
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  useBackDismiss(closeRef, true, onClose);
 
   useEffect(() => {
     restoreRef.current =

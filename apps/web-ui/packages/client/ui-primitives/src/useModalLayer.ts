@@ -55,6 +55,67 @@ export function topModal(document: Document): HTMLElement | undefined {
 
 const layers = new WeakMap<Document, { element: HTMLElement; close: () => void }[]>();
 
+const backLayers = new WeakMap<
+  Document,
+  { element: HTMLElement; close: () => void; kind: "overlay" | "drawer" }[]
+>();
+
+const backLayerOpenListeners = new WeakMap<Document, Set<() => void>>();
+
+/** Notify the history guard when an open layer becomes available to dismiss. */
+export function subscribeBackLayerOpen(document: Document, listener: () => void): () => void {
+  const listeners = backLayerOpenListeners.get(document) ?? new Set<() => void>();
+  backLayerOpenListeners.set(document, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) backLayerOpenListeners.delete(document);
+  };
+}
+
+/** Dismiss the most recently opened visible layer of this kind. */
+export function dismissBackLayer(document: Document, kind: "overlay" | "drawer"): boolean {
+  const layer = backLayers
+    .get(document)
+    ?.findLast((entry) => entry.kind === kind && isModalShown(entry.element));
+  if (layer === undefined) return false;
+  layer.close();
+  return true;
+}
+
+/** Register a close action without changing focus, Escape handling, or browser history. */
+export function useBackDismiss(
+  ref: RefObject<HTMLElement | null>,
+  open: boolean,
+  onClose: () => void,
+  kind: "overlay" | "drawer" = "overlay",
+): void {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!open || element === null) return;
+    const document = element.ownerDocument;
+    const stack = backLayers.get(document) ?? [];
+    backLayers.set(document, stack);
+    const layer = { element, close: () => close.current(), kind };
+    stack.push(layer);
+    const listeners = backLayerOpenListeners.get(document);
+    if (listeners !== undefined) {
+      // Layout effects can finish positioning the surface later in the same commit.
+      queueMicrotask(() => {
+        if (listeners.size > 0 && stack.includes(layer) && isModalShown(element)) {
+          listeners.forEach((listener) => listener());
+        }
+      });
+    }
+    return () => {
+      stack.splice(stack.indexOf(layer), 1);
+      if (stack.length === 0) backLayers.delete(document);
+    };
+  }, [ref, open, kind]);
+}
+
 /**
  * Request closure of the foreground registered modal using its current onClose callback.
  * A newer menu or unregistered dialog blocks dismissal of the modal behind it.
@@ -104,12 +165,15 @@ function deepActiveElement(document: Document): Element | null {
  * @param dialog - mounted dialog element.
  * @param open - whether this layer is active.
  * @param onClose - top-layer Escape or application close action.
+ * @param backDismiss - whether mobile back treats this layer as an overlay.
  */
 export function useModalLayer(
   dialog: RefObject<HTMLElement | null>,
   open: boolean,
   onClose: () => void,
+  backDismiss = true,
 ): void {
+  useBackDismiss(dialog, open && backDismiss, onClose);
   const close = useRef(onClose);
   close.current = onClose;
   useLayoutEffect(() => {

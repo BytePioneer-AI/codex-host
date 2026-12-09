@@ -6,7 +6,7 @@ import clsx from "clsx";
 import { IconCheckOutlineRegular } from "./icons/index.tsx";
 import { overlayTopMargin } from "./overlay-top-margin.ts";
 import { usePointerGrace } from "./pointer-grace.ts";
-import { isBehindModal } from "./useModalLayer.ts";
+import { isBehindModal, useBackDismiss } from "./useModalLayer.ts";
 import { observeComposition } from "./keyboard-composition.ts";
 import { focusWithoutRing, shouldAutoFocusTextInput } from "./focus.ts";
 import { SearchField } from "./SearchField.tsx";
@@ -332,6 +332,14 @@ export function Menu({
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
   const [fixedPos, setFixedPos] = useState<CSSProperties | null>(null);
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(onClose);
+  useBackDismiss(listRef, open && !phoneView, () => {
+    if (openSubmenuId !== null) {
+      setOpenSubmenuId(null);
+      return;
+    }
+    onClose();
+    refocusAnchor();
+  });
 
   // Portal mode: fixed-position the list from the anchor rect before paint;
   // track the anchor while open (capture-phase scroll catches nested panes).

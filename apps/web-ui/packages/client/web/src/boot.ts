@@ -17,6 +17,9 @@ import {
   startWebNativeExtensionHost,
   type WebNativeExtensionHostHandle,
 } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/native-extensions/index.ts";
+import { isNativeShell } from "@deepseek-ai/dsh-client-ui-codexhost/src/client/shell-notifications.ts";
+import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
+import { isMobileDevice } from "@deepseek-ai/dsh-client-ui-primitives";
 import { bootClient, partitionBootManifest } from "./boot-client.ts";
 import { BootPage } from "./boot-page.ts";
 import { PwaInstall } from "./pwa-install.ts";
@@ -125,6 +128,16 @@ export class AppWebEntry {
       const prefetching = this.prefetchImmediateTier(core);
       const ctx = new Context();
       this.ctx = ctx;
+      if (
+        browser !== null &&
+        !isNativeShell(browser) &&
+        !("dshDesktop" in browser) &&
+        !("dshDesktopBoot" in browser) &&
+        /^https?:$/u.test(browser.location.protocol) &&
+        isMobileDevice()
+      ) {
+        ctx.provide("mobileWebBack", true);
+      }
       if (this.pwaInstall !== undefined) ctx.provide("pwaInstall", this.pwaInstall);
       this.page.setTotal(core.plugins.length);
       await prefetching;

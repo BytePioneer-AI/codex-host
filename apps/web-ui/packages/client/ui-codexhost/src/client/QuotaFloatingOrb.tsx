@@ -11,7 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { useBackDismiss, useDismissOnOutsidePointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatAccountCreditsCompactCountdown,
   type HarnessAccountInspectResult,
@@ -497,7 +497,14 @@ export function QuotaFloatingOrb({
     setPopoverOpen(false);
     setRevealed(false);
   }, []);
-  useDismissOnOutsidePointer(dockRef, revealed || popoverOpen, dismissAll, popoverRef);
+  const orbShown = !prefs.quotaOrbHidden && accounts.length > 0;
+  useBackDismiss(
+    dockRef,
+    orbShown && !settingsOpen && revealed && !popoverOpen && !dragging,
+    dismissAll,
+  );
+  useBackDismiss(popoverRef, orbShown && !settingsOpen && popoverOpen, dismissAll);
+  useDismissOnOutsidePointer(dockRef, revealed || popoverOpen, dismissAll, popoverRef, false);
 
   const duplicateHarnessIds = useMemo(() => {
     const counts = new Map<string, number>();
@@ -511,7 +518,7 @@ export function QuotaFloatingOrb({
     return duplicates;
   }, [accounts]);
 
-  if (prefs.quotaOrbHidden || accounts.length === 0) return null;
+  if (!orbShown) return null;
 
   const isMobile = viewport.width <= 640;
   const anchor = resolveOrbAnchor(

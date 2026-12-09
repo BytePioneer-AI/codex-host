@@ -17,8 +17,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  dismissBackLayer,
   focusWithoutRing,
   PhoneSidebarProvider,
+  Toast,
   useModalLayer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -43,6 +45,7 @@ import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
+import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import type { MainPanelId } from "./service.ts";
 import type { createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
@@ -53,7 +56,10 @@ export type AppFrameProps = PropsRuntime<"root"> &
     "sidebar" | "main" | "rightbar" | "shell.bottom" | "shell.overlay" | "shell.leading"
   > &
   PropsStore<ReturnType<typeof createLayoutStore>> &
-  PropsLocale<"common">;
+  PropsLocale<"common"> & {
+    mobileWebBack: boolean;
+    dismissMainPanel: () => boolean;
+  };
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
@@ -172,6 +178,8 @@ export function AppFrame({
   actions,
   renderSlot,
   t,
+  mobileWebBack,
+  dismissMainPanel,
 }: AppFrameProps) {
   const layoutInfo = useStore((state) => state.layoutInfo);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -243,8 +251,26 @@ export function AppFrame({
   useLayoutEffect(() => {
     if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
   }, [drawerPresent, phone]);
-  useModalLayer(drawerRef, phone && drawerPresent && phoneViewCount === 0, () =>
-    setPhoneOpen(false),
+  useModalLayer(
+    drawerRef,
+    phone && drawerPresent && phoneViewCount === 0,
+    closePhoneSidebar,
+    false,
+  );
+  const leftDrawerOpen = phone && !sidebarCollapsed;
+  const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
+  const exitPrompt = useMobileWebBack(
+    mobileWebBack,
+    () => {
+      if (dismissBackLayer(document, "overlay")) return true;
+      if (leftDrawerOpen) {
+        closePhoneSidebar();
+        return true;
+      }
+      return dismissBackLayer(document, "drawer") || dismissMainPanel();
+    },
+    leftDrawerOpen,
+    activeMainPanelId,
   );
   const wasDrawerPresent = useRef(drawerPresent);
   useEffect(() => {
@@ -536,6 +562,14 @@ export function AppFrame({
       enterView={enterPhoneView}
     >
       {frame}
+      {exitPrompt.deadline !== null && (
+        <Toast
+          key={exitPrompt.deadline}
+          text={t("backAgainToExit")}
+          holdMs={1000}
+          onDone={exitPrompt.dismiss}
+        />
+      )}
     </PhoneSidebarProvider>
   );
 }

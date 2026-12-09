@@ -634,6 +634,12 @@ export function RelatedThreadViewer({
           <div className={css.reconnectingBanner}>{t("viewer.snapshotOnly")}</div>
         ) : null}
 
+        {snapshot.status === "ready" && snapshot.manualRefreshFailed ? (
+          <div className={css.errorBanner} role="status">
+            {t("viewer.refreshFailed")}
+          </div>
+        ) : null}
+
         {snapshot.hasOlder ? (
           <button
             type="button"

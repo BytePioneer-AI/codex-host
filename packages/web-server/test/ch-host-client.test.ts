@@ -3,8 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
+import {
+  RELATED_THREADS_HOST_READ_METHOD,
+  RELATED_THREADS_READ_METHOD,
+} from "@codexhost/shared-contracts";
 import { createChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { RelatedThreadsService } from "../src/related-threads.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
@@ -15,15 +20,22 @@ import { defined } from "./support/defined.ts";
 const busyMessage =
   "External Native Session is busy. Close it in the other client or wait for its active operation to finish, then retry.";
 
-async function fixture(t: TestContext) {
+async function channelFixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "ch-host-errors-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const host = new FakeChChannel();
   host.add("imported", directory);
   const control = await startFakeChChannel(host, directory, "service");
-  t.after(() => control.close());
+  let stopping: Promise<void> | undefined;
+  const stopHost = () => (stopping ??= control.close());
+  t.after(stopHost);
   const client = await createChHostClient({ directory });
   t.after(() => client.close());
+  return { directory, host, client, stopHost };
+}
+
+async function fixture(t: TestContext) {
+  const { directory, host, client } = await channelFixture(t);
   const sessions = new ChSessions(
     client,
     new Workspaces(new DataDir(directory), directory),
@@ -145,6 +157,96 @@ it("preserves Host error details for ordinary, realtime, and interaction request
       error: { code: "host/rejected", message: busyMessage, details: { hostCode: -32072 } },
     });
   }
+});
+
+const relatedRequest = {
+  hostId: "local",
+  parentId: "imported",
+  childId: "child",
+  kind: "sidechat",
+};
+
+async function relatedFixture(t: TestContext) {
+  const { host, client, stopHost } = await channelFixture(t);
+  const related = new RelatedThreadsService({ host: client });
+  t.after(() => related.close());
+  const rpc = new RpcRegistry();
+  related.register(rpc, new StreamRegistry());
+  const read = () =>
+    rpc.dispatch(RELATED_THREADS_READ_METHOD, { args: { request: relatedRequest } });
+  return { host, client, read, stopHost };
+}
+
+it("preserves a pre-send Host disconnect between parent ownership and metadata", async (t) => {
+  const { host, client, read, stopHost } = await relatedFixture(t);
+  const disconnected = Promise.withResolvers<void>();
+  t.after(
+    defined(client.realtime).subscribe((event) => {
+      if (event.type === "connection" && !event.online) disconnected.resolve();
+    }),
+  );
+  const request = client.request.bind(client);
+  t.mock.method(client, "request", async (method: string, params: Record<string, unknown>) => {
+    const result = await request(method, params);
+    if (method === "codexhost/thread/ownership/list") {
+      // Ownership really came back over the wire. Drop the channel before the next request.
+      await stopHost();
+      await disconnected.promise;
+    }
+    return result;
+  });
+  const before = host.requests.length;
+  const result = await read();
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "host/disconnected");
+  assert.deepEqual(
+    host.requests.slice(before).map(({ method }) => method),
+    ["codexhost/thread/ownership/list"],
+  );
+});
+
+it("keeps authoritative relation and authorization denials separate from a disconnect", async (t) => {
+  const { host, client, read } = await relatedFixture(t);
+  const parent = defined(host.threads.get("imported"));
+  parent.archived = false;
+  host.add("child", parent.cwd).attachedToThreadId = parent.id;
+  const request = host.request.bind(host);
+  const modes: unknown[] = [];
+  let unauthorized = false;
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method !== RELATED_THREADS_HOST_READ_METHOD) return request(method, params);
+    modes.push(params.mode);
+    if (unauthorized)
+      throw Object.assign(
+        new Error("CH is disconnected; reconnect before submitting an operation"),
+        {
+          code: -32001,
+        },
+      );
+    return {
+      mode: "verifyExternalRelation",
+      owner: "external",
+      verified: false,
+      reason: "relation-mismatch",
+    };
+  });
+  for (unauthorized of [false, true]) {
+    const result = await read();
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, "related-thread/not-found");
+  }
+  await assert.rejects(
+    client.request(RELATED_THREADS_HOST_READ_METHOD, {
+      ...relatedRequest,
+      mode: "verifyExternalRelation",
+    }),
+    { code: "host/rejected", details: { hostCode: -32001 } },
+  );
+  assert.deepEqual(modes, [
+    "verifyExternalRelation",
+    "verifyExternalRelation",
+    "verifyExternalRelation",
+  ]);
 });
 
 it("resynchronizes an obsolete Host snapshot before returning Web history", async (t) => {

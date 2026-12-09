@@ -5,6 +5,7 @@ import type {
   RelatedThreadReadResponse,
   RelatedThreadTarget,
 } from "@codexhost/shared-contracts";
+import { relatedThreadAddress } from "../src/client/related-threads/related-threads-address.ts";
 import {
   probeHiddenRelatedThread,
   RelatedThreadsApiError,
@@ -244,6 +245,7 @@ describe("related-thread mux recovery", () => {
           turns: page("one", "two", "three").turns,
         });
       }
+      expect(store.getViewerSnapshot(target).manualRefreshFailed).toBeUndefined();
       expect(fetch).not.toHaveBeenCalled();
     },
   );
@@ -302,6 +304,7 @@ describe("related-thread mux recovery", () => {
       liveSupported: false,
       turns: page("old").turns,
       errorCode: "gateway/http",
+      manualRefreshFailed: true,
     });
     const verified = page("fresh");
     fetch.mockResolvedValueOnce(response(verified));
@@ -312,6 +315,7 @@ describe("related-thread mux recovery", () => {
       turns: verified.turns,
       liveSupported: false,
     });
+    expect(store.getViewerSnapshot(target).manualRefreshFailed).toBeUndefined();
     expect(Mux.sockets).toHaveLength(1);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -343,7 +347,7 @@ describe("related-thread mux recovery", () => {
     },
   );
 
-  it("keeps paged, snapshot-only history and its cursor across a failed manual refresh and recovers without repaging", async () => {
+  it("keeps paged, snapshot-only history and its cursor across a failed manual refresh until an explicit retry", async () => {
     vi.stubGlobal("WebSocket", undefined);
     const ok = (value: RelatedThreadReadResponse) => Response.json({ result: { ok: true, value } });
     fetch.mockResolvedValueOnce(ok(page("three", "four")));
@@ -354,7 +358,8 @@ describe("related-thread mux recovery", () => {
     fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await store.refreshViewer(target);
     expect(store.getViewerSnapshot(target)).toMatchObject({
-      status: "reconnecting",
+      status: "ready",
+      manualRefreshFailed: true,
       errorCode: "gateway/http",
       liveSupported: false,
       imageRetryGeneration: 0,
@@ -363,15 +368,47 @@ describe("related-thread mux recovery", () => {
       hasOlder: true,
     });
     fetch.mockResolvedValueOnce(ok(page("four", "five")));
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await store.refreshViewer(target);
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(store.getViewerSnapshot(target)).toMatchObject({
       status: "ready",
-      turns: page("one", "two", "three", "four", "five").turns,
-      nextCursor: "before-one",
+      turns: page("four", "five").turns,
+      nextCursor: "older",
     });
     expect(store.getViewerSnapshot(target).errorCode).toBeUndefined();
+    expect(store.getViewerSnapshot(target).manualRefreshFailed).toBeUndefined();
   });
+
+  it.each(["ended", "disconnected"] as const)(
+    "distinguishes a static manual warning from real mux retry (%s)",
+    async (mode) => {
+      store.subscribeViewer(target, () => {});
+      const socket = Mux.sockets[0]!;
+      socket.open();
+      socket.message({ type: "item", value: { type: "snapshot", ...page("old") } });
+      if (mode === "ended") socket.message({ type: "end" });
+      else socket.close();
+      fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await store.refreshViewer(target);
+      expect(store.getViewerSnapshot(target).manualRefreshFailed).toBe(
+        mode === "ended" ? true : undefined,
+      );
+      if (mode === "ended") {
+        store.noteAuxiliaryHistoryReadFailure(
+          target,
+          "e1",
+          new RelatedThreadsApiError("denied", "gateway/access-denied"),
+        );
+        expect(store.getViewerSnapshot(target)).toMatchObject({ status: "unavailable", turns: [] });
+        expect(store.getViewerSnapshot(target).manualRefreshFailed).toBeUndefined();
+      }
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(Mux.sockets).toHaveLength(mode === "ended" ? 1 : 2);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(["relation", "permission"] as const)(
     "discards history, cancels pending retries and rejects stale frames on confirmed %s loss",
@@ -1113,18 +1150,239 @@ describe("related-thread store request ordering", () => {
     },
   );
 
+  it.each(["denied head", "new epoch head", "same epoch reverified"] as const)(
+    "revokes only the stale catalog scope until first-page proof (%s)",
+    async (outcome) => {
+      const scope = { hostId: "local", parentId: "p", kind: "subagent" as const };
+      const child = { ...read.summary, ...scope, childId: "old" };
+      const freshChild = { ...child, childId: "new" };
+      const otherKind = { ...child, kind: "sidechat" as const };
+      const otherParent = { ...child, parentId: "q" };
+      const lateChild = { ...child, childId: "late" };
+      const list = vi.fn<RelatedThreadsTransport["list"]>();
+      const detail = vi.fn<RelatedThreadsTransport["read"]>();
+      let push!: (frame: RelatedThreadFollowFrame) => void;
+      const store = new RelatedThreadsStore({
+        list,
+        read: detail,
+        follow: (_req, cb) => {
+          push = cb.onFrame;
+          return () => {};
+        },
+      });
+      const first = { ...scope, epoch: "e1", items: [child], nextCursor: "expired" };
+      for (const item of [child, otherKind, otherParent]) {
+        list.mockResolvedValueOnce({
+          ...first,
+          parentId: item.parentId,
+          kind: item.kind,
+          items: [item],
+        });
+        store.ensureLoaded(item.parentId, item.kind);
+        await vi.waitFor(() =>
+          expect(store.getCatalogSnapshot(item.parentId, item.kind).headRevision).toBe(1),
+        );
+      }
+      const delayed = Promise.withResolvers<RelatedThreadReadResponse>();
+      detail.mockReturnValueOnce(delayed.promise);
+      const lookup = store.verifyReceiverOnDemand(scope.parentId, lateChild.childId);
+      store.subscribeViewer(child, () => {});
+      const pending = Promise.withResolvers<RelatedThreadListResponse>();
+      list
+        .mockRejectedValueOnce(
+          new RelatedThreadsApiError("epoch changed", "related-thread/stale-epoch"),
+        )
+        .mockReturnValueOnce(pending.promise);
+      store.loadMoreCatalog(scope.parentId, scope.kind);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(5));
+      const state = () => store.getCatalogSnapshot(scope.parentId, scope.kind);
+      const checkRevoked = () => {
+        expect(store.findVerifiedChild(scope.parentId, scope.kind, child.childId)).toBeUndefined();
+        expect(store.getKnownSummary(relatedThreadAddress(child))).toBeUndefined();
+        expect(
+          store.findVerifiedChild(otherKind.parentId, otherKind.kind, otherKind.childId),
+        ).toEqual(otherKind);
+        expect(
+          store.findVerifiedChild(otherParent.parentId, otherParent.kind, otherParent.childId),
+        ).toEqual(otherParent);
+      };
+      expect(state()).toMatchObject({
+        status: "loading",
+        items: [],
+        epoch: null,
+        nextCursor: null,
+      });
+      const oldFrame = { ...snapshot(["old turn"]), summary: child };
+      push(oldFrame);
+      checkRevoked();
+      if (outcome === "denied head") {
+        pending.reject(
+          new RelatedThreadsApiError("parent hidden", "related-thread/parent-unavailable"),
+        );
+        await vi.waitFor(() =>
+          expect(state()).toMatchObject({ status: "error", error: "parent hidden", items: [] }),
+        );
+      } else {
+        const epoch = outcome === "same epoch reverified" ? "e1" : "e2";
+        pending.resolve({ ...first, epoch, items: [freshChild], nextCursor: null });
+        await vi.waitFor(() =>
+          expect(state()).toMatchObject({ headRevision: 2, epoch, items: [freshChild] }),
+        );
+      }
+      push(oldFrame);
+      delayed.resolve({ ...read, ...scope, childId: lateChild.childId, summary: lateChild });
+      await expect(lookup).rejects.toMatchObject({ code: "related-thread/stale-epoch" });
+      expect(
+        store.findVerifiedChild(scope.parentId, scope.kind, lateChild.childId),
+      ).toBeUndefined();
+      checkRevoked();
+      expect(list).toHaveBeenCalledTimes(5);
+      store.dispose();
+    },
+  );
+
+  it("preserves confirmed children across a matching first head and accepts a genuine new epoch on an existing watch", async () => {
+    const scope = { hostId: "local", parentId: "p", kind: "subagent" as const };
+    const child = { ...read.summary, ...scope, childId: "watched" };
+    const offPage = { ...child, childId: "direct" };
+    const list = vi.fn<RelatedThreadsTransport["list"]>();
+    const detail = vi
+      .fn<RelatedThreadsTransport["read"]>()
+      .mockResolvedValueOnce({ ...read, ...scope, childId: offPage.childId, summary: offPage });
+    let push!: (frame: RelatedThreadFollowFrame) => void;
+    const follow = vi.fn<RelatedThreadsTransport["follow"]>((_req, cb) => {
+      push = cb.onFrame;
+      return () => {};
+    });
+    const store = new RelatedThreadsStore({ list, read: detail, follow });
+    await expect(store.verifyReceiverOnDemand(scope.parentId, offPage.childId)).resolves.toEqual(
+      offPage,
+    );
+    store.subscribeViewer(child, () => {});
+    const frame = (epoch: string, title: string) => ({
+      ...snapshot(["turn"]),
+      epoch,
+      summary: { ...child, title },
+    });
+    push(frame("e1", "first"));
+    const head = { ...scope, epoch: "e1", items: [child], nextCursor: "page" };
+    list.mockResolvedValueOnce(head);
+    store.ensureLoaded(scope.parentId, scope.kind);
+    const state = () => store.getCatalogSnapshot(scope.parentId, scope.kind);
+    await vi.waitFor(() => expect(state().headRevision).toBe(1));
+    expect(store.findVerifiedChild(scope.parentId, scope.kind, offPage.childId)).toEqual(offPage);
+    push(frame("e1", "live after first head"));
+    expect(state().items[0]?.title).toBe("live after first head");
+    list
+      .mockRejectedValueOnce(new RelatedThreadsApiError("expired", "related-thread/stale-epoch"))
+      .mockResolvedValueOnce({ ...head, epoch: "e2", items: [] });
+    store.loadMoreCatalog(scope.parentId, scope.kind);
+    await vi.waitFor(() => expect(state().headRevision).toBe(2));
+    expect(store.findVerifiedChild(scope.parentId, scope.kind, offPage.childId)).toBeUndefined();
+    push(frame("e1", "late old frame"));
+    expect(store.getKnownSummary(relatedThreadAddress(child))).toBeUndefined();
+    push(frame("e2", "newly verified"));
+    expect(store.getKnownSummary(relatedThreadAddress(child))?.title).toBe("newly verified");
+    expect(follow).toHaveBeenCalledTimes(1);
+    store.dispose();
+  });
+
+  it("evicts the old summary and rejects its in-flight receiver when its catalog scope is dropped", async () => {
+    const scope = { hostId: "local", parentId: "p", kind: "subagent" as const };
+    const child = { ...read.summary, ...scope };
+    const list = vi
+      .fn<RelatedThreadsTransport["list"]>()
+      .mockResolvedValueOnce({ ...scope, epoch: "e1", items: [child], nextCursor: "page" });
+    const delayed = Promise.withResolvers<RelatedThreadReadResponse>();
+    const detail = vi.fn<RelatedThreadsTransport["read"]>().mockReturnValueOnce(delayed.promise);
+    const store = new RelatedThreadsStore({ list, read: detail, follow: vi.fn() });
+    store.ensureLoaded(scope.parentId, scope.kind);
+    const state = () => store.getCatalogSnapshot(scope.parentId, scope.kind);
+    await vi.waitFor(() => expect(state().headRevision).toBe(1));
+    const lateChild = { ...child, childId: "delayed" };
+    const pending = store.verifyReceiverOnDemand(scope.parentId, lateChild.childId);
+    const oldPage = Promise.withResolvers<RelatedThreadListResponse>();
+    list.mockReturnValueOnce(oldPage.promise);
+    store.loadMoreCatalog(scope.parentId, scope.kind);
+    store.handleReconnect(); // Release an unsubscribed catalog.
+    expect(store.getKnownSummary(relatedThreadAddress(child))).toBeUndefined();
+    const currentChild = { ...child, childId: "current" };
+    list.mockResolvedValueOnce({ ...scope, epoch: "e2", items: [currentChild], nextCursor: null });
+    store.ensureLoaded(scope.parentId, scope.kind);
+    await vi.waitFor(() => expect(state().epoch).toBe("e2"));
+    oldPage.resolve({ ...scope, epoch: "after-release", items: [child], nextCursor: null });
+    delayed.resolve({ ...read, ...scope, childId: lateChild.childId, summary: lateChild });
+    await expect(pending).rejects.toMatchObject({ code: "related-thread/stale-epoch" });
+    expect(store.findVerifiedChild(scope.parentId, scope.kind, child.childId)).toBeUndefined();
+    expect(state()).toMatchObject({ items: [currentChild], epoch: "e2" });
+    expect(store.getKnownSummary(relatedThreadAddress(currentChild))).toEqual(currentChild);
+    expect(list).toHaveBeenCalledTimes(3);
+    store.dispose();
+  });
+
+  it("discards a cross-epoch append and ignores a superseded stale error after a verified rollback", async () => {
+    const scope = { hostId: target.hostId, parentId: target.parentId, kind: target.kind };
+    const first = { ...scope, epoch: "e1", items: [read.summary], nextCursor: "e1-page" };
+    const list = vi.fn<RelatedThreadsTransport["list"]>();
+    const store = new RelatedThreadsStore({ list, read: vi.fn(), follow: vi.fn() });
+    const state = () => store.getCatalogSnapshot(scope.parentId, scope.kind);
+    const second = {
+      ...first,
+      epoch: "e2",
+      nextCursor: "e2-page",
+      items: [{ ...read.summary, childId: "fresh" }],
+    };
+    list
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...second, items: [{ ...read.summary, childId: "not a head" }] })
+      .mockResolvedValueOnce(second);
+    store.ensureLoaded(scope.parentId, scope.kind);
+    await vi.waitFor(() => expect(state().headRevision).toBe(1));
+    store.loadMoreCatalog(scope.parentId, scope.kind);
+    await vi.waitFor(() =>
+      expect(state()).toMatchObject({ headRevision: 2, items: second.items, epoch: "e2" }),
+    );
+    expect(list.mock.calls[2]?.[0].cursor).toBeUndefined();
+    expect(store.findVerifiedChild(scope.parentId, scope.kind, "not a head")).toBeUndefined();
+    const stale = Promise.withResolvers<RelatedThreadListResponse>();
+    list.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ ...first, nextCursor: null });
+    store.loadMoreCatalog(scope.parentId, scope.kind);
+    store.refreshCatalog(scope.parentId, scope.kind);
+    await vi.waitFor(() =>
+      expect(state()).toMatchObject({ headRevision: 3, items: first.items, epoch: "e1" }),
+    );
+    stale.reject(new RelatedThreadsApiError("delayed stale cursor", "related-thread/stale-epoch"));
+    await Promise.resolve();
+    expect(state()).toMatchObject({ headRevision: 3, items: first.items, epoch: "e1" });
+    expect(store.findVerifiedChild(scope.parentId, scope.kind, "fresh")).toBeUndefined();
+    expect(list).toHaveBeenCalledTimes(5);
+    store.dispose();
+  });
+
   it("distinguishes a confirmed non-child from an indeterminate read so a later refresh can retry", async () => {
+    const verified = {
+      ...read,
+      kind: "subagent" as const,
+      summary: { ...read.summary, kind: "subagent" as const },
+    };
     const readPage = vi
       .fn<RelatedThreadsTransport["read"]>()
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockRejectedValueOnce(
         new RelatedThreadsApiError("wrong parent", "related-thread/relation-mismatch"),
       )
-      .mockResolvedValueOnce(read);
+      .mockResolvedValueOnce(verified);
     const store = new RelatedThreadsStore({ list: vi.fn(), read: readPage, follow: vi.fn() });
     await expect(store.verifyReceiverOnDemand("p", "c")).rejects.toThrow("Failed to fetch");
     await expect(store.verifyReceiverOnDemand("p", "other")).resolves.toBeNull();
-    await expect(store.verifyReceiverOnDemand("p", "c")).resolves.toEqual(read.summary);
+    await expect(store.verifyReceiverOnDemand("p", "c")).resolves.toEqual(verified.summary);
+    readPage.mockResolvedValueOnce({
+      ...verified,
+      summary: { ...verified.summary, parentId: "elsewhere" },
+    });
+    await expect(store.verifyReceiverOnDemand("p", "foreign")).rejects.toMatchObject({
+      code: "related-thread/stale-epoch",
+    });
     store.dispose();
   });
 });

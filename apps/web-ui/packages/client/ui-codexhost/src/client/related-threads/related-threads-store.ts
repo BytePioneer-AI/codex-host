@@ -33,7 +33,7 @@ const NEGATIVE_RECEIVER_CODES = new Set([
 
 // Pagination can fail even when the viewer is still authorized (for example, a stale cursor).
 // Only an explicit denial or failure to verify this target invalidates all of its cached pages.
-const VIEWER_ACCESS_ERRORS = new Set([
+const RELATED_ACCESS_ERRORS = new Set([
   ...NEGATIVE_RECEIVER_CODES,
   RELATED_PARENT_UNAVAILABLE,
   "related-thread/deleted",
@@ -44,6 +44,17 @@ const VIEWER_ACCESS_ERRORS = new Set([
   // A generic Host rejection may wrap a denied relation; known transport errors have distinct codes.
   "host/rejected",
 ]);
+
+function isRelatedAccessError(error: unknown): error is RelatedThreadsApiError {
+  if (!(error instanceof RelatedThreadsApiError)) return false;
+  const { code } = error;
+  return (
+    RELATED_ACCESS_ERRORS.has(code) ||
+    (code.startsWith("auth/") &&
+      code !== "auth/request-too-large" &&
+      !isRetryableRelatedThreadReadError(code))
+  );
+}
 
 export interface ParentCatalogSnapshot {
   /** Successful first-page refreshes, independent of pagination and live summary updates. */
@@ -59,6 +70,8 @@ export interface ParentCatalogSnapshot {
 export interface RelatedViewerSnapshot {
   readonly target: RelatedThreadTarget;
   readonly imageRetryGeneration: number;
+  /** The last explicit Refresh failed while its verified snapshot stayed readable and no retry was scheduled. */
+  readonly manualRefreshFailed?: true;
   readonly status: "loading" | "ready" | "reconnecting" | "unavailable" | "error";
   readonly epoch: string | null;
   readonly summary: RelatedThreadSummary | null;
@@ -118,6 +131,8 @@ function isEligibleLocalParent(parentId: string): boolean {
 }
 
 interface CatalogEntry {
+  // Replacing this object invalidates lookups started against the old parent/kind catalog.
+  proof: { epoch?: string | null; invalidated?: true };
   snapshot: ParentCatalogSnapshot;
   listeners: Set<() => void>;
   requestToken: number;
@@ -233,7 +248,10 @@ export class RelatedThreadsStore {
   private readonly transport: RelatedThreadsTransport;
   private readonly catalogs = new Map<string, CatalogEntry>();
   private readonly viewers = new Map<string, ViewerEntry>();
-  private readonly knownSummaries = new Map<string, RelatedThreadSummary>();
+  private readonly knownSummaries = new Map<
+    string,
+    { summary: RelatedThreadSummary; epoch: string | null }
+  >();
   private readonly summaryListeners = new Set<() => void>();
   private readonly noticeListeners = new Set<() => void>();
   private notice: RelatedNoticeState | null = null;
@@ -303,8 +321,7 @@ export class RelatedThreadsStore {
     if (this.disposed) return;
     for (const [key, entry] of this.catalogs) {
       if (entry.listeners.size === 0) {
-        entry.abort?.abort();
-        this.catalogs.delete(key);
+        this.retireCatalog(key, entry);
         continue;
       }
       const sep = key.indexOf("\0");
@@ -325,12 +342,17 @@ export class RelatedThreadsStore {
     }
   }
 
+  private retireCatalog(key: string, entry: CatalogEntry): void {
+    entry.abort?.abort();
+    this.catalogs.delete(key);
+    this.forgetCatalogSummaries(key);
+  }
+
   private pruneCatalogs(): void {
     if (this.catalogs.size <= MAX_CACHED_CATALOGS) return;
     for (const [key, entry] of this.catalogs) {
       if (entry.listeners.size === 0) {
-        entry.abort?.abort();
-        this.catalogs.delete(key);
+        this.retireCatalog(key, entry);
         if (this.catalogs.size <= MAX_CACHED_CATALOGS) break;
       }
     }
@@ -341,6 +363,7 @@ export class RelatedThreadsStore {
     let entry = this.catalogs.get(key);
     if (!entry) {
       entry = {
+        proof: {},
         snapshot: EMPTY_CATALOG,
         listeners: new Set(),
         requestToken: 0,
@@ -355,32 +378,71 @@ export class RelatedThreadsStore {
     for (const listener of entry.listeners) listener();
   }
 
-  private rememberSummary(summary: RelatedThreadSummary): void {
+  private invalidateCatalogProof(
+    entry: CatalogEntry,
+    parentId: string,
+    kind: RelatedThreadKind,
+  ): void {
+    if (entry.proof.invalidated) return;
+    entry.proof = { invalidated: true };
+    entry.snapshot = {
+      ...EMPTY_CATALOG,
+      status: "loading",
+      headRevision: entry.snapshot.headRevision,
+    };
+    this.forgetCatalogSummaries(catalogKey(parentId, kind));
+  }
+
+  private forgetCatalogSummaries(key: string, keepEpoch?: string | null): void {
+    let removed = false;
+    for (const [address, { summary, epoch }] of this.knownSummaries) {
+      if (
+        epoch !== keepEpoch &&
+        summary.hostId === LOCAL_HOST_ID &&
+        catalogKey(summary.parentId, summary.kind) === key
+      ) {
+        this.knownSummaries.delete(address);
+        removed = true;
+      }
+    }
+    if (removed) for (const listener of this.summaryListeners) listener();
+  }
+
+  private rememberSummary(
+    summary: RelatedThreadSummary,
+    epoch: string | null,
+    proof: CatalogEntry["proof"],
+  ): boolean {
+    const catalog = this.catalogs.get(catalogKey(summary.parentId, summary.kind));
+    if (
+      catalog?.proof !== proof ||
+      proof.invalidated ||
+      (proof.epoch !== undefined && proof.epoch !== epoch)
+    )
+      return false;
     const address = relatedThreadAddress({
       hostId: summary.hostId,
       parentId: summary.parentId,
       childId: summary.childId,
       kind: summary.kind,
     });
-    this.knownSummaries.set(address, summary);
-    const catalog = this.catalogs.get(catalogKey(summary.parentId, summary.kind));
-    if (catalog) {
-      const idx = catalog.snapshot.items.findIndex((item) => item.childId === summary.childId);
-      if (idx >= 0) {
-        const prev = catalog.snapshot.items[idx]!;
-        if (prev.status !== summary.status || prev.title !== summary.title) {
-          const nextItems = [...catalog.snapshot.items];
-          nextItems[idx] = summary;
-          catalog.snapshot = { ...catalog.snapshot, items: nextItems };
-          this.emitCatalog(catalog);
-        }
+    this.knownSummaries.set(address, { summary, epoch });
+    const idx = catalog.snapshot.items.findIndex((item) => item.childId === summary.childId);
+    if (idx >= 0) {
+      const prev = catalog.snapshot.items[idx]!;
+      if (prev.status !== summary.status || prev.title !== summary.title) {
+        const nextItems = [...catalog.snapshot.items];
+        nextItems[idx] = summary;
+        catalog.snapshot = { ...catalog.snapshot, items: nextItems };
+        this.emitCatalog(catalog);
       }
     }
     for (const listener of this.summaryListeners) listener();
+    return true;
   }
 
   getKnownSummary(address: string): RelatedThreadSummary | undefined {
-    return this.knownSummaries.get(address);
+    return this.knownSummaries.get(address)?.summary;
   }
 
   subscribeKnownSummaries(listener: () => void): () => void {
@@ -412,7 +474,7 @@ export class RelatedThreadsStore {
     const snap = this.getCatalogSnapshot(parentId, kind);
     const fromCatalog = snap.items.find((item) => item.childId === childId);
     if (fromCatalog) return fromCatalog;
-    return this.knownSummaries.get(
+    return this.getKnownSummary(
       relatedThreadAddress({ hostId: LOCAL_HOST_ID, parentId, childId, kind }),
     );
   }
@@ -473,17 +535,42 @@ export class RelatedThreadsStore {
         },
         controller.signal,
       );
-      if (this.disposed || entry.requestToken !== token) return;
-      for (const item of response.items) this.rememberSummary(item);
-      const merged =
-        append && entry.snapshot.epoch === response.epoch
-          ? [
-              ...entry.snapshot.items,
-              ...response.items.filter(
-                (item) => !entry.snapshot.items.some((prev) => prev.childId === item.childId),
-              ),
-            ]
-          : response.items;
+      if (
+        this.disposed ||
+        entry.requestToken !== token ||
+        controller.signal.aborted ||
+        this.catalogs.get(catalogKey(parentId, kind)) !== entry
+      )
+        return;
+      if (
+        response.hostId !== LOCAL_HOST_ID ||
+        response.parentId !== parentId ||
+        response.kind !== kind ||
+        response.items.some(
+          (item) =>
+            item.hostId !== LOCAL_HOST_ID || item.parentId !== parentId || item.kind !== kind,
+        )
+      ) {
+        throw new Error("Related catalog response does not match its requested scope.");
+      }
+      if (entry.proof.epoch !== undefined && entry.proof.epoch !== response.epoch) {
+        this.invalidateCatalogProof(entry, parentId, kind);
+        if (append) return this.fetchCatalogPage(parentId, kind, null, false);
+      }
+      if (entry.proof.epoch === undefined && !entry.proof.invalidated) {
+        // Direct reads can precede the first catalog. Preserve matching proofs, not older epochs.
+        this.forgetCatalogSummaries(catalogKey(parentId, kind), response.epoch);
+      }
+      delete entry.proof.invalidated;
+      entry.proof.epoch = response.epoch;
+      const merged = append
+        ? [
+            ...entry.snapshot.items,
+            ...response.items.filter(
+              (item) => !entry.snapshot.items.some((prev) => prev.childId === item.childId),
+            ),
+          ]
+        : response.items;
       entry.snapshot = {
         headRevision: entry.snapshot.headRevision + (append ? 0 : 1),
         status: "ready",
@@ -492,16 +579,15 @@ export class RelatedThreadsStore {
         epoch: response.epoch,
         loadingMore: false,
       };
+      for (const item of response.items) this.rememberSummary(item, response.epoch, entry.proof);
       this.emitCatalog(entry);
     } catch (error) {
       if (this.disposed || entry.requestToken !== token || controller.signal.aborted) return;
-      if (
-        append &&
-        error instanceof RelatedThreadsApiError &&
-        error.code === "related-thread/stale-epoch"
-      ) {
-        // A scoped cursor cannot cross epochs; only an append can trigger this single head reread.
-        return this.fetchCatalogPage(parentId, kind, null, false);
+      const stale =
+        error instanceof RelatedThreadsApiError && error.code === "related-thread/stale-epoch";
+      if (stale || (!append && isRelatedAccessError(error))) {
+        this.invalidateCatalogProof(entry, parentId, kind);
+        if (stale && append) return this.fetchCatalogPage(parentId, kind, null, false);
       }
       entry.snapshot = {
         ...entry.snapshot,
@@ -520,6 +606,20 @@ export class RelatedThreadsStore {
     const cached = this.findVerifiedChild(parentId, "subagent", childId);
     if (cached) return cached;
     if (!isEligibleLocalParent(parentId) || !childId || childId === parentId) return null;
+    const catalog = this.entryForCatalog(parentId, "subagent");
+    const proof = catalog.proof;
+    const stale = () =>
+      new RelatedThreadsApiError("The receiver catalog changed.", "related-thread/stale-epoch");
+    const assertCurrent = () => {
+      if (
+        this.disposed ||
+        this.catalogs.get(catalogKey(parentId, "subagent")) !== catalog ||
+        catalog.proof !== proof ||
+        proof.invalidated
+      )
+        throw stale();
+    };
+    assertCurrent();
     try {
       const res = await this.transport.read({
         hostId: LOCAL_HOST_ID,
@@ -528,9 +628,18 @@ export class RelatedThreadsStore {
         kind: "subagent",
         limit: 1,
       });
-      this.rememberSummary(res.summary);
+      assertCurrent();
+      if (
+        res.summary.hostId !== LOCAL_HOST_ID ||
+        res.summary.parentId !== parentId ||
+        res.summary.kind !== "subagent" ||
+        res.summary.childId !== childId
+      )
+        throw stale();
+      if (!this.rememberSummary(res.summary, res.epoch, proof)) throw stale();
       return res.summary;
     } catch (error) {
+      assertCurrent();
       // Only a confirmed negative belongs in the card's checked-ID cache. An offline Host,
       // failed read or indeterminate ownership may resolve on the next catalog refresh.
       if (error instanceof RelatedThreadsApiError && NEGATIVE_RECEIVER_CODES.has(error.code)) {
@@ -549,7 +658,7 @@ export class RelatedThreadsStore {
       imageRetryGeneration: 0,
       status: "loading",
       epoch: null,
-      summary: this.knownSummaries.get(address) ?? null,
+      summary: this.getKnownSummary(address) ?? null,
       turns: [],
       nextCursor: null,
       hasOlder: false,
@@ -648,19 +757,14 @@ export class RelatedThreadsStore {
       hasOlder: false,
       loadingOlder: false,
       olderErrorMessage: undefined,
+      manualRefreshFailed: undefined,
       liveSupported: false,
     };
   }
 
   private handleViewerAccessFailure(entry: ViewerEntry, error: unknown): boolean {
-    if (!(error instanceof RelatedThreadsApiError)) return false;
-    const { code } = error;
-    const authFailure =
-      code.startsWith("auth/") &&
-      code !== "auth/request-too-large" &&
-      !isRetryableRelatedThreadReadError(code);
-    if (!authFailure && !VIEWER_ACCESS_ERRORS.has(code)) return false;
-    this.viewerReadFailed(entry, code, error.message);
+    if (!isRelatedAccessError(error)) return false;
+    this.viewerReadFailed(entry, error.code, error.message);
     return true;
   }
 
@@ -734,15 +838,22 @@ export class RelatedThreadsStore {
     entry: ViewerEntry,
     code: string,
     message: string,
-    source: "read" | "open-stream" | "static-recovery" = "read",
+    source: "read" | "manual" | "open-stream" | "static-recovery" = "read",
   ): void {
     if (isRetryableRelatedThreadReadError(code)) {
       // A failed re-verification cannot re-open a viewer whose last authoritative result was denial.
-      const willRetry = source !== "static-recovery" && !entry.streamEnded && !!entry.stopStream;
+      const verified = this.hasVerifiedHead(entry);
+      const staticManual =
+        source === "manual" && verified && this.transport.canStream?.() === false;
+      const willRetry =
+        !staticManual && source !== "static-recovery" && !entry.streamEnded && !!entry.stopStream;
       if (entry.snapshot.status !== "unavailable") {
+        const retrying = willRetry || entry.reconnectTimer !== undefined;
+        const status = !verified ? "error" : retrying ? "reconnecting" : "ready";
         entry.snapshot = {
           ...entry.snapshot,
-          status: !this.hasVerifiedHead(entry) ? "error" : willRetry ? "reconnecting" : "ready",
+          status,
+          ...(source === "manual" && status === "ready" ? { manualRefreshFailed: true } : {}),
           errorCode: code,
           errorMessage: message,
         };
@@ -767,7 +878,8 @@ export class RelatedThreadsStore {
       errorMessage: message,
     };
     this.emitViewer(entry);
-    if (parentUnavailable && source === "read") this.scheduleViewerReconnect(entry);
+    if (parentUnavailable && (source === "read" || source === "manual"))
+      this.scheduleViewerReconnect(entry);
   }
 
   private startViewerStream(entry: ViewerEntry): void {
@@ -775,6 +887,9 @@ export class RelatedThreadsStore {
     entry.stopStream?.();
     this.clearViewerReconnect(entry);
     entry.streamEnded = false;
+    const scope = catalogKey(entry.target.parentId, entry.target.kind);
+    let proof = this.entryForCatalog(entry.target.parentId, entry.target.kind).proof;
+    let observedEpoch = proof.epoch;
     let disconnected = false;
     let stopped = false;
     let unsubscribe: (() => void) | undefined;
@@ -801,7 +916,20 @@ export class RelatedThreadsStore {
               this.clearViewerReconnect(entry);
               entry.reconnectDelayMs = INITIAL_RECONNECT_MS;
             }
-            this.rememberSummary(frame.summary);
+            // An ongoing watch may cross into the newly verified epoch. An old same-epoch
+            // projection must not restore a catalog generation which has since been revoked.
+            const currentProof = this.catalogs.get(scope)?.proof;
+            if (
+              currentProof &&
+              currentProof !== proof &&
+              currentProof.epoch === frame.epoch &&
+              observedEpoch !== undefined &&
+              observedEpoch !== frame.epoch
+            ) {
+              proof = currentProof;
+            }
+            if (this.rememberSummary(frame.summary, frame.epoch, proof))
+              observedEpoch = frame.epoch;
             const reconciled = reconcileViewerSnapshot(
               {
                 epoch: entry.epoch,
@@ -908,6 +1036,7 @@ export class RelatedThreadsStore {
   ): Promise<void> {
     if (this.disposed || entry.disposed || entry.headRead) return;
     const { target } = entry;
+    const proof = this.entryForCatalog(target.parentId, target.kind).proof;
     const reqToken = ++entry.loadOlderToken;
     const controller = new AbortController();
     entry.headRead = controller;
@@ -939,7 +1068,7 @@ export class RelatedThreadsStore {
       entry.stopStream?.();
       this.clearViewerReconnect(entry);
       entry.snapshotRevision += 1;
-      this.rememberSummary(res.summary);
+      this.rememberSummary(res.summary, res.epoch, proof);
       entry.epoch = res.epoch;
       entry.loadedTurns = res.turns;
       entry.olderCursor = res.nextCursor;
@@ -976,7 +1105,7 @@ export class RelatedThreadsStore {
         entry,
         code,
         error instanceof Error ? error.message : String(error),
-        mode === "static-recovery" ? mode : "read",
+        mode,
       );
     } finally {
       if (entry.headRead === controller) delete entry.headRead;

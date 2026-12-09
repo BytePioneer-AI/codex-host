@@ -271,7 +271,9 @@ export const en = {
   "connectDevices.subtitle":
     "Pick a connection method, then scan the QR code or copy the sign-in link on your phone.",
   "connectDevices.httpsSummary": "Across networks · Needs Tailscale on phone",
-  "connectDevices.lanSummary": "Same Wi-Fi · Ready without setup",
+  "connectDevices.lanSummary": "Same Wi-Fi · Unencrypted, trusted networks only",
+  "connectDevices.plainHttpWarning":
+    "Unencrypted HTTP: others on this network may see your access token and everything you do here. On public or shared networks, use the encrypted relay or Tailscale HTTPS.",
   "connectDevices.address": "Connection address",
   "connectDevices.refresh": "Refresh status",
   "connectDevices.otherMethods": "Other connection methods",
@@ -1704,7 +1706,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.title": "连接这台电脑",
   "connectDevices.subtitle": "选择连接方式，扫码或复制登录链接即可在其他设备继续使用。",
   "connectDevices.httpsSummary": "跨网络访问 · 手机需开启 Tailscale",
-  "connectDevices.lanSummary": "同一局域网 · 无需额外配置",
+  "connectDevices.lanSummary": "同一局域网 · 未加密，仅限可信网络",
+  "connectDevices.plainHttpWarning":
+    "未加密的 HTTP 连接：同一网络中的其他人可能看到访问令牌和你在这里的全部操作。在公共或共享网络中，请改用加密中转或 Tailscale HTTPS。",
   "connectDevices.address": "连接地址",
   "connectDevices.refresh": "刷新状态",
   "connectDevices.otherMethods": "其他连接方式",

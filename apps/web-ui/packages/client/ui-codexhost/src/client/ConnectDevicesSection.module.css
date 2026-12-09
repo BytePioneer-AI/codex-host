@@ -713,6 +713,28 @@
   margin-top: 2px;
   color: var(--dsw-alias-state-success-primary, #65af91);
 }
+.plainHttpWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warn-primary, #e67e22) 11%,
+    var(--dsw-alias-bg-base)
+  );
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.plainHttpWarning svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--dsw-alias-state-warn-primary, #e67e22);
+}
 .manage {
   display: flex;
   flex-direction: column;

@@ -7,6 +7,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
   IconShieldOutlineRegular,
+  IconWarningOutlineRegular,
   Menu,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
@@ -114,6 +115,12 @@ export function ConnectionCard({
   const hint = ready ? HINT[method] : undefined;
   const https = method === "tailscale-https";
   const direct = method === "lan" || method === "tailscale" || method === "virtual";
+  // Tailscale IP is HTTP inside an encrypted tunnel; the other direct routes and an http://
+  // public address carry the token and all content in the clear.
+  const plainHttp =
+    selected !== undefined &&
+    selected.url.startsWith("http:") &&
+    (method === "lan" || method === "virtual" || method === "public");
   const canEnable = https
     ? tailscale.status === "not-serving"
     : direct && background !== undefined && !background.lan && selected !== undefined;
@@ -389,6 +396,12 @@ export function ConnectionCard({
                 </div>
               )}
             </div>
+          )}
+          {plainHttp && (
+            <p className={css.plainHttpWarning} data-connect-warning="plain-http">
+              <IconWarningOutlineRegular size={16} />
+              <span>{t("connectDevices.plainHttpWarning")}</span>
+            </p>
           )}
           {selected !== undefined && (
             <div className={css.addressBlock}>

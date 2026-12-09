@@ -1502,6 +1502,14 @@ server.listen(Number(values.port), values.host, async () => {
     }
   }
   console.log(`codexhost web: ${localUrl}`);
+  if (accessTokens?.rotatedForSecurity) {
+    console.log(
+      "  security: this update replaced the remote access token; other devices must sign in again with the new QR code or link from Connect devices.",
+    );
+    console.log(
+      "  安全提示：本次更新已重置远程访问令牌，其他设备需在「连接设备」中重新扫码或复制新链接登录。",
+    );
+  }
   const urls = reachableNetworkUrls(
     accessTokens !== undefined && local
       ? (await readNetworkAccess()).networkUrls

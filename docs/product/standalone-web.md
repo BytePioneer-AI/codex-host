@@ -282,6 +282,8 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 
 **访问令牌：** 其他设备共用一个，第一次查看时生成（32 字节随机值的 base64url），明文保存在 `access-token.json`，已认证页面可随时查看、复制。最近使用时间单独保存在 `access-token-usage.json`，按分钟节流。
 
+**安全代际轮换：** 令牌文件记录签发时的安全代际（`generation`，当前为 `ACCESS_TOKEN_SECURITY_GENERATION = 1`）。Web 启动时若已有令牌的代际低于当前值（或缺失、格式不对），就按“重新生成”的规则替换一次：旧令牌立即失效，其推送订阅被丢弃，启动输出在 `codexhost web:` 行之后附中英文安全提示；其他设备用旧令牌访问时，登录页显示“登录已失效，令牌可能已重新生成”。本机令牌不受影响。新签发的令牌带当前代际，之后不会重复轮换。发布涉及令牌可能泄露的安全修复时，把该常量加一，所有安装在更新后各轮换一次。
+
 **本机令牌：** 保存在 `auth.json`，不在界面中展示，不随重新生成改变，只用于启动输出第一行的本机链接（`?token=`），`--token` 只设置它。令牌文件权限均为 `0600`（Windows 上依赖用户目录权限）。
 
 **登录：** 未登录的页面请求返回登录页，可手动输入令牌，也可打开 `#token=<token>` 链接；页面读取后立即从地址栏移除，所以访问令牌不会出现在请求 URL 或代理日志中。已登录时打开带当前令牌的链接会切换到该令牌。登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie，HTTPS 访问（可信代理或中转）使用 `__Host-codexhost_token` 并带 Secure、Path=/、无 Domain，HTTP 使用 `codexhost_token`，只读取当前协议对应的名字；已有 HTTPS 登录升级后需重新登录一次；原生客户端可用 `Authorization: Bearer`。`?token=` 只接受本机令牌。

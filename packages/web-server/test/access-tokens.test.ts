@@ -35,6 +35,25 @@ function request(
   } as unknown as IncomingMessage;
 }
 
+it("replaces an access token from an older security generation once, keeping the local token", (t) => {
+  for (const legacy of [
+    { id: "legacy", secret: "legacy-secret-from-an-older-release" },
+    { id: "legacy", secret: "legacy-secret-from-an-older-release", generation: "1" },
+  ]) {
+    const data = dataDir(t);
+    data.writeJson("access-token.json", legacy, { mode: 0o600 });
+    const upgraded = store(t, data, { token: "local-token-0123456789" });
+    assert.equal(upgraded.rotatedForSecurity, true);
+    assert.equal(upgraded.resolve(legacy.secret), undefined);
+    const { secret } = upgraded.current();
+    assert.notEqual(secret, legacy.secret);
+    assert.equal(upgraded.isLocalToken("local-token-0123456789"), true);
+    const reopened = store(t, data);
+    assert.equal(reopened.rotatedForSecurity, false);
+    assert.equal(reopened.current().secret, secret);
+  }
+});
+
 it("creates the access token when first viewed and keeps it after reopening the store", (t) => {
   const data = dataDir(t);
   const tokens = store(t, data);

@@ -18,11 +18,19 @@ const USAGE_FILE = "access-token-usage.json";
 const SECRET_MODE = 0o600;
 const USAGE_WRITE_INTERVAL_MS = 60_000;
 const REPLACEMENT_CHECK_INTERVAL_MS = 5_000;
+/**
+ * Raise to make every installation replace an access token issued before this generation, once,
+ * on the first start of the release that raises it. 1: remote access before this release could
+ * carry the token in plain HTTP beyond the local network.
+ */
+export const ACCESS_TOKEN_SECURITY_GENERATION = 1;
 
 interface StoredToken {
   /** Owns this token's connections and push subscriptions; changes when the token is regenerated. */
   id: string;
   secret: string;
+  /** Security generation the token was issued under; absent before generations existed. */
+  generation?: number;
 }
 
 function hashOf(token: string): string {
@@ -36,6 +44,8 @@ function isStoredToken(value: unknown): value is StoredToken {
 
 export class AccessTokenStore {
   readonly localToken: string;
+  /** Whether opening the store replaced an access token from an older security generation. */
+  readonly rotatedForSecurity: boolean;
   private readonly localHash: Buffer;
   private token: (StoredToken & { hash: string }) | undefined;
   private signature: string | undefined;
@@ -59,6 +69,16 @@ export class AccessTokenStore {
     this.localToken = token;
     this.localHash = createHash("sha256").update(token).digest();
     this.load();
+    // A token issued before the current security generation may have been exposed; devices
+    // signed in with it must sign in again with a new one.
+    const generation = this.token?.generation;
+    this.rotatedForSecurity =
+      this.token !== undefined &&
+      (typeof generation === "number" ? generation : 0) < ACCESS_TOKEN_SECURITY_GENERATION;
+    if (this.rotatedForSecurity) {
+      this.write();
+      this.load();
+    }
     this.timer = setInterval(() => {
       this.sync();
     }, REPLACEMENT_CHECK_INTERVAL_MS);
@@ -127,7 +147,11 @@ export class AccessTokenStore {
   }
 
   private write(): void {
-    const token: StoredToken = { id: randomUUID(), secret: randomBytes(32).toString("base64url") };
+    const token: StoredToken = {
+      id: randomUUID(),
+      secret: randomBytes(32).toString("base64url"),
+      generation: ACCESS_TOKEN_SECURITY_GENERATION,
+    };
     this.data.writeJson(TOKEN_FILE, token, { mode: SECRET_MODE });
   }
 

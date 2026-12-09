@@ -65,6 +65,11 @@ export interface RendererContractAuditInspection {
     candidateButtonCount: number;
     verifiedButtonCount: number;
   };
+  submitScroll: {
+    scrollContainerCount: number;
+    verifiedControllerCount: number;
+    footerCount: number;
+  };
   production: {
     bindingPresent: boolean;
     adapterState: "installing" | "ready" | "unsupported" | "absent";
@@ -145,6 +150,7 @@ export function validateRendererContractAuditInspection(
       "transcript",
       "codexUsageGate",
       "fork",
+      "submitScroll",
       "production",
     ],
     "Renderer contract audit",
@@ -232,6 +238,11 @@ export function validateRendererContractAuditInspection(
       value.fork,
       ["annotatedResponseCount", "candidateButtonCount", "verifiedButtonCount"] as const,
       "Renderer fork contract",
+    ),
+    submitScroll: integerRecord(
+      value.submitScroll,
+      ["scrollContainerCount", "verifiedControllerCount", "footerCount"] as const,
+      "Renderer submit scroll contract",
     ),
     production: {
       bindingPresent: production.bindingPresent,

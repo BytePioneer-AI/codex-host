@@ -48,6 +48,8 @@ export {
   inspectRendererTranscriptContract,
 } from "./renderer-transcript-dom.js";
 export type { RendererTranscriptContractInspection } from "./renderer-transcript-dom.js";
+export { inspectRendererSubmitScrollContract } from "./renderer-submit-scroll-recovery.js";
+export type { RendererSubmitScrollContractInspection } from "./renderer-submit-scroll-recovery.js";
 export {
   REASONING_LIVE_OUTPUT_ATTRIBUTE,
   REASONING_LIVE_OUTPUT_SELECTOR,

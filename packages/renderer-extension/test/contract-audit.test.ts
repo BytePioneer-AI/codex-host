@@ -5,6 +5,7 @@ import {
   inspectRendererForkContract,
   inspectRendererSettingsContract,
   inspectRendererSidebarContract,
+  inspectRendererSubmitScrollContract,
 } from "../src/index.js";
 
 function list<T>(values: T[]): NodeListOf<T & Node> {
@@ -139,6 +140,11 @@ describe("Renderer contract audit inspectors", () => {
       annotatedResponseCount: 0,
       candidateButtonCount: 0,
       verifiedButtonCount: 0,
+    });
+    expect(inspectRendererSubmitScrollContract(root)).toEqual({
+      scrollContainerCount: 0,
+      verifiedControllerCount: 0,
+      footerCount: 0,
     });
   });
 });

@@ -80,6 +80,7 @@ import {
   TRANSCRIPT_ITEM_SELECTOR,
 } from "./renderer-transcript-dom.js";
 import { installReasoningTranscriptLiveOutput } from "./renderer-reasoning-live-output.js";
+import { installRendererSubmitScrollRecovery } from "./renderer-submit-scroll-recovery.js";
 import { RendererCodexAccountState } from "./renderer-codex-account-state.js";
 import {
   createRendererCodexUsageGate,
@@ -947,6 +948,7 @@ export function installRendererBindingProbe(
   let disposed = false;
   const disposeReasoningSoftWrap = installReasoningTranscriptSoftWrap(document);
   const disposeReasoningLiveOutput = installReasoningTranscriptLiveOutput(window, document);
+  const submitScrollRecovery = installRendererSubmitScrollRecovery(window);
   let scanScheduled = false;
   let refreshTargetsOnNextScan = false;
   let adapterDispose: (() => void) | null = null;
@@ -1361,6 +1363,7 @@ export function installRendererBindingProbe(
         },
       }),
     );
+    submitScrollRecovery.notifySubmission(composer, trigger);
     questions?.notifyActivity?.();
   };
 
@@ -4815,6 +4818,7 @@ export function installRendererBindingProbe(
       mutationObserver.disconnect();
       disposeReasoningSoftWrap();
       disposeReasoningLiveOutput();
+      submitScrollRecovery.dispose();
       delegationMention?.dispose();
       skillLibrary.dispose();
       disposeSkillReferences();

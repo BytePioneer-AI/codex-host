@@ -29,6 +29,7 @@ const contracts = {
   },
   codexUsageGate: { composerCount: 1, ownerCount: 1, reserveGateCount: 1, accountGateCount: 1 },
   fork: { annotatedResponseCount: 0, candidateButtonCount: 0, verifiedButtonCount: 0 },
+  submitScroll: { scrollContainerCount: 0, verifiedControllerCount: 0, footerCount: 0 },
   production: {
     bindingPresent: false,
     adapterState: "absent",
@@ -222,5 +223,22 @@ describe("Codex Desktop contract audit report", () => {
     expect(() => validateAuditReport({ ...reportFor(surfaces), privatePrompt: "secret" })).toThrow(
       "unknown or missing fields",
     );
+  });
+
+  it("classifies the submit-scroll surface from verified scroll controller cardinality", () => {
+    const inactive = buildSurfaceResults(contracts).find(({ id }) => id === "submit-scroll");
+    expect(inactive?.verdict).toBe("unverified");
+
+    const passing = buildSurfaceResults({
+      ...contracts,
+      submitScroll: { scrollContainerCount: 1, verifiedControllerCount: 1, footerCount: 1 },
+    }).find(({ id }) => id === "submit-scroll");
+    expect(passing?.verdict).toBe("no-impact");
+
+    const failing = buildSurfaceResults({
+      ...contracts,
+      submitScroll: { scrollContainerCount: 1, verifiedControllerCount: 0, footerCount: 1 },
+    }).find(({ id }) => id === "submit-scroll");
+    expect(failing?.verdict).toBe("confirmed-impact");
   });
 });

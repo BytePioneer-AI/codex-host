@@ -21,6 +21,10 @@ import {
   type RendererSidebarContractInspection,
 } from "./renderer-sidebar-agent-icons.js";
 import {
+  inspectRendererSubmitScrollContract,
+  type RendererSubmitScrollContractInspection,
+} from "./renderer-submit-scroll-recovery.js";
+import {
   inspectRendererTranscriptContract,
   type RendererTranscriptContractInspection,
 } from "./renderer-transcript-dom.js";
@@ -61,6 +65,7 @@ export interface RendererContractAuditInspection {
   transcript: RendererTranscriptContractInspection;
   codexUsageGate: RendererCodexUsageGateInspection & { composerCount: number };
   fork: RendererForkContractInspection;
+  submitScroll: RendererSubmitScrollContractInspection;
   production: {
     bindingPresent: boolean;
     adapterState: "installing" | "ready" | "unsupported" | "absent";
@@ -168,6 +173,7 @@ export function inspectRendererContracts(
     transcript: inspectRendererTranscriptContract(ownerWindow.document),
     codexUsageGate: codexUsageGateCounts(composers),
     fork: inspectRendererForkContract(ownerWindow.document),
+    submitScroll: inspectRendererSubmitScrollContract(ownerWindow.document),
     production: {
       bindingPresent: binding !== undefined,
       adapterState,

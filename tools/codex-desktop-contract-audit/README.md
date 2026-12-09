@@ -75,6 +75,26 @@ whether a derived Item id renders at all, and whether the Reasoning summary lane
 produces its ephemeral preview are behavioral properties that need a submitted Turn, so
 they stay outside this read-only tool.
 
+## Submit scroll surface
+
+The `submit-scroll` surface covers `renderer-submit-scroll-recovery.ts`, which recovers
+Desktop's post-submit viewport scroll when a follow-up or steering submission from near the
+bottom lands hidden behind the Composer footer. It records bounded counts from the active
+document:
+
+- `scrollContainerCount` — `.thread-scroll-container` elements currently rendered;
+- `verifiedControllerCount` — scroll containers whose committed React ancestors expose a
+  matching `ThreadScrollController` (`getScrollElement() === container`, `getResponseSpacer`,
+  and `scrollToBottom`);
+- `footerCount` — `[data-thread-scroll-footer="true"]` containers hosting the Composer and
+  queued-message controls.
+
+Verdicts:
+
+- no `.thread-scroll-container` rendered is `unverified` (`thread-scroll-state-inactive`);
+- any scroll container missing a verified committed `ThreadScrollController`, or a missing
+  scroll footer, is `confirmed-impact`.
+
 ## Evidence
 
 Reports are written under ignored `.codexhost/update-impact/<desktop-version>/` as:

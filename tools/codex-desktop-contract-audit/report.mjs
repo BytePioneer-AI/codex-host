@@ -19,6 +19,7 @@ export const AUDIT_SURFACE_IDS = Object.freeze([
   "usage-credits",
   "codex-usage-gate",
   "fork",
+  "submit-scroll",
 ]);
 
 const verdictRank = Object.freeze({
@@ -463,6 +464,20 @@ export function buildSurfaceResults(contracts, baseline = null, controlled = nul
     reason: forkActive ? "fork-owner-cardinality" : "fork-surface-state-inactive",
     baseline,
   });
+  const submitScrollActive = contracts.submitScroll.scrollContainerCount > 0;
+  const submitScrollReady =
+    contracts.submitScroll.verifiedControllerCount ===
+      contracts.submitScroll.scrollContainerCount && contracts.submitScroll.footerCount > 0;
+  const submitScroll = classifySurface({
+    id: "submit-scroll",
+    observed: contracts.submitScroll,
+    live: !submitScrollActive ? "inactive" : submitScrollReady ? "pass" : "fail",
+    active: submitScrollActive,
+    reason: submitScrollActive
+      ? "thread-scroll-controller-binding"
+      : "thread-scroll-state-inactive",
+    baseline,
+  });
   return [
     composer,
     model,
@@ -476,6 +491,7 @@ export function buildSurfaceResults(contracts, baseline = null, controlled = nul
     usageCredits,
     codexUsageGate,
     fork,
+    submitScroll,
   ];
 }
 

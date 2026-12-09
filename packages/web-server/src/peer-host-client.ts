@@ -1311,6 +1311,7 @@ export class PeerHostClient {
           cwd: op.cwd,
           historyMode: "paginated",
           model: op.model,
+          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
         })) as { thread: { id: string } };

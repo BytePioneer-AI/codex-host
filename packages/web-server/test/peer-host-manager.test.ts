@@ -916,9 +916,11 @@ it("starts new Codex & external threads without bogus thread/resume and retains 
     cwd: root,
     harnessId: "codex",
     model: "gpt-5.4",
+    permissionModeId: ":workspace",
   });
   const startCall = rpcCalls.find((c) => c.method === "thread/start");
   assert.ok(startCall);
+  assert.equal(startCall.params.permissions, ":workspace");
   assert.equal("config" in startCall.params, false);
   assert.equal("serviceTier" in startCall.params, false);
 

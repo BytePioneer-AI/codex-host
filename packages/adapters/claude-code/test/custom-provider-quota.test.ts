@@ -410,29 +410,35 @@ describe("Claude Code custom Provider quota", () => {
         apiKey: "sk-test",
         hostLabel: "gateway.example.test",
       };
+      const expectedIdentity = expect.stringMatching(/^[0-9a-f]{64}$/u);
 
       await expect(
         probeClaudeCustomProviderAccounts({ readConfig: async () => null }),
       ).resolves.toEqual({ status: "unconfigured", accounts: [] });
 
       // Confirmed empty responses (200 empty seats + 200 unlimited key, or 404/401) yield `empty`.
-      await expect(
-        probeClaudeCustomProviderAccounts({
-          readConfig: async () => config,
-          fetch: async (url) =>
-            String(url).endsWith("/quota-api/seats")
-              ? new Response(JSON.stringify({ object: "key_seats", seats: [] }), { status: 200 })
-              : new Response(
-                  JSON.stringify({
-                    object: "api_key_quota",
-                    key: { name: "UNLIMITED", status: "active", expired: false },
-                    usd: { limit: null, used: 10, remaining: null },
-                    windows: { "5h": { limit: null, used: 1 }, "7d": { limit: null, used: 10 } },
-                  }),
-                  { status: 200 },
-                ),
-        }),
-      ).resolves.toEqual({ status: "empty", accounts: [] });
+      const emptyProbe = await probeClaudeCustomProviderAccounts({
+        readConfig: async () => config,
+        fetch: async (url) =>
+          String(url).endsWith("/quota-api/seats")
+            ? new Response(JSON.stringify({ object: "key_seats", seats: [] }), { status: 200 })
+            : new Response(
+                JSON.stringify({
+                  object: "api_key_quota",
+                  key: { name: "UNLIMITED", status: "active", expired: false },
+                  usd: { limit: null, used: 10, remaining: null },
+                  windows: { "5h": { limit: null, used: 1 }, "7d": { limit: null, used: 10 } },
+                }),
+                { status: 200 },
+              ),
+      });
+      expect(emptyProbe).toEqual({
+        status: "empty",
+        accounts: [],
+        providerIdentity: expectedIdentity,
+      });
+      if (emptyProbe.status !== "empty") throw new Error("Expected empty status");
+      expect(emptyProbe.providerIdentity).not.toContain(config.apiKey);
 
       for (const status of [401, 404]) {
         await expect(
@@ -440,7 +446,11 @@ describe("Claude Code custom Provider quota", () => {
             readConfig: async () => config,
             fetch: async () => new Response("Not Found", { status }),
           }),
-        ).resolves.toEqual({ status: "empty", accounts: [] });
+        ).resolves.toEqual({
+          status: "empty",
+          accounts: [],
+          providerIdentity: emptyProbe.providerIdentity,
+        });
       }
 
       // Non-JSON 200 bodies (e.g. HTML from an unsupported proxy) throw SyntaxError and yield empty.
@@ -453,7 +463,11 @@ describe("Claude Code custom Provider quota", () => {
               headers: { "content-type": "text/html" },
             }),
         }),
-      ).resolves.toEqual({ status: "empty", accounts: [] });
+      ).resolves.toEqual({
+        status: "empty",
+        accounts: [],
+        providerIdentity: emptyProbe.providerIdentity,
+      });
 
       // Dropped streams / socket resets during response.json() on a 200 response throw
       // a non-SyntaxError (e.g. TypeError: terminated) while signal.aborted is still false.
@@ -469,9 +483,42 @@ describe("Claude Code custom Provider quota", () => {
               },
             }) as unknown as Response,
         }),
-      ).resolves.toEqual({ status: "transientError", accounts: [] });
+      ).resolves.toEqual({
+        status: "transientError",
+        accounts: [],
+        providerIdentity: emptyProbe.providerIdentity,
+      });
 
-      // Caller AbortSignal abort reports transientError rather than confirmed empty.
+      // Changing the key or origin produces a distinct providerIdentity fingerprint,
+      // while normalized path variations on the same origin and key share the same identity.
+      const normalizedPathProbe = await probeClaudeCustomProviderAccounts({
+        readConfig: async () => ({
+          ...config,
+          baseUrl: "https://gateway.example.test/v1/messages",
+        }),
+        fetch: async () => new Response("retry later", { status: 503 }),
+      });
+      expect(normalizedPathProbe).toEqual({
+        status: "transientError",
+        accounts: [],
+        providerIdentity: emptyProbe.providerIdentity,
+      });
+
+      const rotatedKeyProbe = await probeClaudeCustomProviderAccounts({
+        readConfig: async () => ({ ...config, apiKey: "sk-other-key" }),
+        fetch: async () => new Response("retry later", { status: 503 }),
+      });
+      expect(rotatedKeyProbe).toEqual({
+        status: "transientError",
+        accounts: [],
+        providerIdentity: expectedIdentity,
+      });
+      if (rotatedKeyProbe.status !== "transientError") {
+        throw new Error("Expected transientError status");
+      }
+      expect(rotatedKeyProbe.providerIdentity).not.toBe(emptyProbe.providerIdentity);
+
+      // Caller AbortSignal abort before reading config reports transientError with no providerIdentity.
       const aborted = new AbortController();
       aborted.abort();
       await expect(
@@ -512,6 +559,7 @@ describe("Claude Code custom Provider quota", () => {
       await expect(seatsTimeoutPending).resolves.toEqual({
         status: "transientError",
         accounts: [],
+        providerIdentity: emptyProbe.providerIdentity,
       });
 
       // HTTP 5xx / 429 / network errors report transientError.
@@ -521,7 +569,11 @@ describe("Claude Code custom Provider quota", () => {
             readConfig: async () => config,
             fetch: async () => new Response("retry later", { status }),
           }),
-        ).resolves.toEqual({ status: "transientError", accounts: [] });
+        ).resolves.toEqual({
+          status: "transientError",
+          accounts: [],
+          providerIdentity: emptyProbe.providerIdentity,
+        });
       }
       await expect(
         probeClaudeCustomProviderAccounts({
@@ -530,7 +582,11 @@ describe("Claude Code custom Provider quota", () => {
             throw new TypeError("fetch failed");
           },
         }),
-      ).resolves.toEqual({ status: "transientError", accounts: [] });
+      ).resolves.toEqual({
+        status: "transientError",
+        accounts: [],
+        providerIdentity: emptyProbe.providerIdentity,
+      });
     } finally {
       vi.useRealTimers();
     }

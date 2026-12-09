@@ -3630,6 +3630,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   #quotaGeneration = 0;
   #committedQuotaGeneration = 0;
   #customProviderActive = false;
+  #customProviderIdentity: string | null = null;
   #customProviderCredits: AccountCreditsSnapshot | null = null;
   #customProviderBalance: AccountBalanceSnapshot | null = null;
   #customProviderNextRefreshAt = Number.NEGATIVE_INFINITY;
@@ -3824,8 +3825,20 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return { status: "unconfigured", accounts: [] };
   }
 
-  #recordCustomProviderTransientFailure(generation: number): void {
+  #recordCustomProviderTransientFailure(generation: number, providerIdentity?: string): void {
     if (this.#closePromise || generation < this.#committedQuotaGeneration) return;
+    // Only retain cached credits/balance across transient failures when the
+    // configured custom Provider identity has not changed; if the user switched
+    // endpoints or keys, revoke the previous account's cache before backing off.
+    if (
+      providerIdentity !== undefined &&
+      this.#customProviderIdentity !== null &&
+      providerIdentity !== this.#customProviderIdentity
+    ) {
+      if (!this.#applyCustomProviderAccounts([], generation)) return;
+      this.#customProviderIdentity = providerIdentity;
+      this.#customProviderTransientFailures = 0;
+    }
     const exponent = Math.min(2, this.#customProviderTransientFailures);
     this.#customProviderTransientFailures = Math.min(3, this.#customProviderTransientFailures + 1);
     const delayMs = Math.min(
@@ -3844,11 +3857,13 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       const result = await this.#probeCustomProviderAccounts(this.#abortController.signal);
       if (this.#closePromise) return;
       if (result.status === "transientError") {
-        this.#recordCustomProviderTransientFailure(generation);
+        this.#recordCustomProviderTransientFailure(generation, result.providerIdentity);
         return;
       }
       const committed = this.#applyCustomProviderAccounts(result.accounts, generation);
       if (committed && !this.#closePromise) {
+        this.#customProviderIdentity =
+          result.status === "ready" ? (result.providerIdentity ?? null) : null;
         this.#customProviderTransientFailures = 0;
         this.#customProviderNextRefreshAt = Date.now() + CUSTOM_PROVIDER_REFRESH_INTERVAL_MS;
       }
@@ -3865,6 +3880,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     if (customResult.status === "ready" && customResult.accounts.length > 0) {
       if (this.#applyCustomProviderAccounts(customResult.accounts, generation)) {
         this.#customProviderActive = true;
+        this.#customProviderIdentity = customResult.providerIdentity ?? null;
         this.#creditsSeeded = true;
         this.#customProviderTransientFailures = 0;
         this.#customProviderNextRefreshAt = Date.now() + CUSTOM_PROVIDER_REFRESH_INTERVAL_MS;
@@ -3872,13 +3888,14 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       return customResult.accounts;
     }
     if (customResult.status === "transientError") {
-      this.#recordCustomProviderTransientFailure(generation);
+      this.#recordCustomProviderTransientFailure(generation, customResult.providerIdentity);
       return [];
     }
     if (generation >= this.#committedQuotaGeneration) {
       this.#committedQuotaGeneration = generation;
       const hadCustomProvider = this.#customProviderActive || this.#customProviderCredits !== null;
       this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
       this.#customProviderCredits = null;
       this.#customProviderBalance = null;
       this.#customProviderTransientFailures = 0;
@@ -4294,6 +4311,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     if (this.#latestPlanLimit) {
       this.#committedQuotaGeneration = ++this.#quotaGeneration;
       this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
       this.#customProviderCredits = null;
       this.#customProviderBalance = null;
       this.#customProviderTransientFailures = 0;
@@ -4356,6 +4374,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       this.#committedQuotaGeneration = ++this.#quotaGeneration;
       this.#creditsSeeded = false;
       this.#customProviderActive = false;
+      this.#customProviderIdentity = null;
       this.#customProviderCredits = null;
       this.#customProviderBalance = null;
       this.#customProviderTransientFailures = 0;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,9 +31,26 @@ export interface ClaudeCustomProviderConfig {
 
 export type ClaudeCustomProviderAccountsProbeResult =
   | { readonly status: "unconfigured"; readonly accounts: readonly [] }
-  | { readonly status: "ready"; readonly accounts: readonly HarnessAccountSnapshot[] }
-  | { readonly status: "empty"; readonly accounts: readonly [] }
-  | { readonly status: "transientError"; readonly accounts: readonly [] };
+  | {
+      readonly status: "ready";
+      readonly accounts: readonly HarnessAccountSnapshot[];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "empty";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    }
+  | {
+      readonly status: "transientError";
+      readonly accounts: readonly [];
+      readonly providerIdentity?: string;
+    };
+
+function customProviderIdentity(config: ClaudeCustomProviderConfig): string {
+  const origin = customProviderEndpoint(config.baseUrl, "/") ?? config.baseUrl;
+  return createHash("sha256").update(`${origin}\0${config.apiKey}`).digest("hex");
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -421,6 +439,7 @@ export async function probeClaudeCustomProviderAccounts(
   if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
   if (!config) return { status: "unconfigured", accounts: [] };
 
+  const providerIdentity = customProviderIdentity(config);
   const fetchImpl = input.fetch ?? fetch;
   let transientFailure = false;
 
@@ -433,10 +452,12 @@ export async function probeClaudeCustomProviderAccounts(
       const seatsResult = await withTimeout(callerSignal, seatsBudget, (signal) =>
         fetchJson(seatsUrl, config.apiKey, fetchImpl, signal),
       ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
-      if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
       if (seatsResult.ok) {
         const seats = projectCustomProviderSeatQuota(seatsResult.payload, config.hostLabel);
-        if (seats.length > 0) return { status: "ready", accounts: seats };
+        if (seats.length > 0) return { status: "ready", accounts: seats, providerIdentity };
       } else if (seatsResult.transient) {
         transientFailure = true;
       }
@@ -452,17 +473,23 @@ export async function probeClaudeCustomProviderAccounts(
       const quotaResult = await withTimeout(callerSignal, quotaBudget, (signal) =>
         fetchJson(quotaUrl, config.apiKey, fetchImpl, signal),
       ).catch((): FetchJsonResult => ({ ok: false, transient: true }));
-      if (callerSignal?.aborted) return { status: "transientError", accounts: [] };
+      if (callerSignal?.aborted) {
+        return { status: "transientError", accounts: [], providerIdentity };
+      }
       if (quotaResult.ok) {
         const account = projectCustomProviderKeyQuota(quotaResult.payload, config.hostLabel);
-        if (account) return { status: "ready", accounts: [account] };
+        if (account) return { status: "ready", accounts: [account], providerIdentity };
       } else if (quotaResult.transient) {
         transientFailure = true;
       }
     }
   }
 
-  return { status: transientFailure ? "transientError" : "empty", accounts: [] };
+  return {
+    status: transientFailure ? "transientError" : "empty",
+    accounts: [],
+    providerIdentity,
+  };
 }
 
 /**

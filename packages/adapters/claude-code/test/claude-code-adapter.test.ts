@@ -9012,6 +9012,106 @@ describe("Claude Code HarnessAdapter", () => {
     }
   });
 
+  it("clears cached custom Provider credits and balance on transient failure when Provider identity changes", async () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Prepaid balance: switching from Key A to Key B while Key B returns 503 revokes A's balance.
+      const wallet = fixture({}, { accountCreditsSupported: true });
+      const keyABalance = { amount: 42, currency: "USD", label: "KEY-A" };
+      const keyBBalance = { amount: 99, currency: "USD", label: "KEY-B" };
+      wallet.dependencies.probeCustomProviderAccounts = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "ready" as const,
+          accounts: [{ label: "KEY-A", balance: keyABalance }],
+          providerIdentity: "identity-a",
+        })
+        .mockResolvedValueOnce({
+          status: "transientError" as const,
+          accounts: [] as const,
+          providerIdentity: "identity-a",
+        })
+        .mockResolvedValueOnce({
+          status: "transientError" as const,
+          accounts: [] as const,
+          providerIdentity: "identity-b",
+        })
+        .mockResolvedValueOnce({
+          status: "ready" as const,
+          accounts: [{ label: "KEY-B", balance: keyBBalance }],
+          providerIdentity: "identity-b",
+        });
+
+      await expect(wallet.adapter.refreshBalance()).resolves.toEqual(keyABalance);
+      expect(wallet.adapter.balance()).toEqual(keyABalance);
+
+      // Same identity transient error preserves Key A's balance.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(wallet.adapter.refreshBalance()).resolves.toEqual(keyABalance);
+
+      // Switching to Key B on transient error revokes Key A's balance and resets backoff to 15s.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(wallet.adapter.refreshBalance()).resolves.toBeNull();
+      expect(wallet.adapter.balance()).toBeNull();
+      expect(wallet.dependencies.createInspector).not.toHaveBeenCalled();
+
+      // Key B recovers after fresh 15s backoff (not 30s inherited from Key A).
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(wallet.adapter.refreshBalance()).resolves.toEqual(keyBBalance);
+      expect(wallet.adapter.balance()).toEqual(keyBBalance);
+      await wallet.adapter.close();
+
+      // 2. Seat credits + open sessions: explicit inspectAccounts() with a new identity revokes A's plan windows.
+      const seats = fixture({}, { accountCreditsSupported: true });
+      const keyACredits = { usedPercent: 18, periodType: "five_hour" as const };
+      const keyBCredits = { usedPercent: 5, periodType: "five_hour" as const };
+      seats.dependencies.probeCustomProviderAccounts = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "ready" as const,
+          accounts: [{ label: "TEAM-A", credits: keyACredits }],
+          providerIdentity: "identity-a",
+        })
+        .mockResolvedValueOnce({
+          status: "transientError" as const,
+          accounts: [] as const,
+          providerIdentity: "identity-b",
+        })
+        .mockResolvedValueOnce({
+          status: "ready" as const,
+          accounts: [{ label: "TEAM-B", credits: keyBCredits }],
+          providerIdentity: "identity-b",
+        });
+
+      const session = await openSession(seats.adapter);
+      const iterator = session.outputs[Symbol.asyncIterator]();
+      await seats.adapter.inspectAccounts();
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 18 },
+      });
+
+      await expect(seats.adapter.inspectAccounts()).resolves.toEqual([]);
+      expect(seats.adapter.credits()).toBeNull();
+      expect(await nextEvent(iterator)).toEqual({
+        type: "session.usage.changed",
+        usage: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(seats.adapter.refreshCredits()).resolves.toEqual(keyBCredits);
+      expect(await nextEvent(iterator)).toMatchObject({
+        type: "session.usage.changed",
+        usage: { planFiveHourUsedPercent: 5 },
+      });
+
+      await session.close();
+      await seats.adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("projects the five-hour window as the primary credits pill, with the seven-day window riding along", async () => {
     const { adapter, transports } = fixture();
     const session = await openSession(adapter);

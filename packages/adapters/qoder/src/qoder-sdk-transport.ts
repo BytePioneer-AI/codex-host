@@ -304,6 +304,7 @@ export class QoderSession implements HarnessSession {
   #state: HarnessSessionState;
   #preferredThinkingOptionId: HarnessThinkingOptionId | undefined;
   #activeTurn: ActiveTurnState | null = null;
+  #configurationSelectionInProgress: Promise<void> | undefined;
   #closed = false;
   #consumerLoopDone: Promise<void>;
   #configuredContextWindows: Promise<void> | undefined;
@@ -1455,6 +1456,11 @@ export class QoderSession implements HarnessSession {
     command: PermissionModeSelectCommand,
   ): Promise<HarnessResult<PermissionModeSelectCompleted>>;
   async execute(command: HostCommand): Promise<HarnessResult<unknown>> {
+    if (command.type === "turn.start") {
+      while (this.#configurationSelectionInProgress && !this.#closed) {
+        await this.#configurationSelectionInProgress;
+      }
+    }
     if (this.#closed) {
       return {
         ok: false,
@@ -1466,7 +1472,7 @@ export class QoderSession implements HarnessSession {
       case "turn.steer":
         return unsupportedSteer("Qoder");
       case "turn.start": {
-        if (this.#activeTurn) {
+        if (this.#activeTurn || this.#configurationSelectionInProgress) {
           return {
             ok: false,
             error: {
@@ -1665,234 +1671,303 @@ export class QoderSession implements HarnessSession {
       }
 
       case "model.select": {
-        if (this.#activeTurn) {
+        if (this.#configurationSelectionInProgress) {
           return {
             ok: false,
             error: {
               code: "sessionBusy",
-              message: "Cannot switch model during active turn",
+              message: "Another configuration change is currently running",
               retryable: true,
             },
           };
         }
-
-        const nativeModel = qoderModelValue(command.model);
-        if (!nativeModel) {
-          return {
-            ok: false,
-            error: {
-              code: "invalidRequest",
-              message: "Invalid Qoder model ref",
-              retryable: false,
-            },
-          };
-        }
-
-        const availableThinkingOptions = this.#catalog
-          ? qoderAvailableThinkingOptions(this.#catalog, command.model)
-          : this.#state.availableThinkingOptions;
-
-        const compatiblePreference = availableThinkingOptions?.some(
-          ({ id }) => id === this.#preferredThinkingOptionId,
-        )
-          ? this.#preferredThinkingOptionId
-          : undefined;
-        const effectiveThinkingOptionId =
-          compatiblePreference ??
-          catalogModelForRef(this.#catalog, command.model)?.supportedThinkingOptionIds?.[0] ??
-          availableThinkingOptions?.[0]?.id;
-
-        if (typeof this.#query.request !== "function") {
-          return {
-            ok: false,
-            error: {
-              code: "unsupported",
-              message: "This Qoder SDK does not support changing models",
-              retryable: false,
-            },
-          };
-        }
-
-        let previousConfiguration: QoderNativeConfiguration;
-        try {
-          previousConfiguration = await readQoderNativeConfiguration(this.#query);
-        } catch (err) {
-          return {
-            ok: false,
-            error: unconfirmedConfigurationError("previous model settings", err),
-          };
-        }
-
-        try {
-          await this.#query.request({
-            type: "set_model",
-            model: nativeModel,
-            ...(effectiveThinkingOptionId ? { reasoningEffort: effectiveThinkingOptionId } : {}),
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            error: await this.#recoverConfiguration(previousConfiguration, "model selection", err),
-          };
-        }
-
-        try {
-          const confirmed = await readQoderNativeConfiguration(this.#query);
-          if (!qoderNativeModelMatches(nativeModel, confirmed.model)) {
-            throw new Error(`Qoder applied model '${confirmed.model}' instead of '${nativeModel}'`);
-          }
-          if (
-            effectiveThinkingOptionId &&
-            !qoderNativeEffortMatches(effectiveThinkingOptionId, confirmed.effort)
-          ) {
-            throw new Error(
-              `Qoder applied thinking '${confirmed.effort ?? "default"}' instead of '${effectiveThinkingOptionId}'`,
-            );
-          }
-        } catch (err) {
-          return {
-            ok: false,
-            error: await this.#recoverConfiguration(previousConfiguration, "model selection", err),
-          };
-        }
-
-        const nextState: HarnessSessionState = {
-          ...this.#state,
-          effectiveModel: command.model,
-        };
-        this.#preferredThinkingOptionId = compatiblePreference;
-        if (effectiveThinkingOptionId) {
-          nextState.effectiveThinkingOptionId = effectiveThinkingOptionId;
-        } else {
-          delete nextState.effectiveThinkingOptionId;
-        }
-        if (availableThinkingOptions && availableThinkingOptions.length > 0) {
-          nextState.availableThinkingOptions = availableThinkingOptions;
-        } else {
-          delete nextState.availableThinkingOptions;
-        }
-        this.#state = nextState;
-        this.#usageModelRevision += 1;
-        this.#usageTracker.setModel(nativeModel);
-        this.#emitEvent({ type: "session.usage.changed", usage: this.#usageTracker.snapshot() });
-        void this.#loadConfiguredContextWindows();
-        void this.refreshUsage();
-        this.#emitEvent({
-          type: "session.state.changed",
-          state: { ...this.#state },
+        let releaseSelection!: () => void;
+        this.#configurationSelectionInProgress = new Promise<void>((resolve) => {
+          releaseSelection = resolve;
         });
+        try {
+          if (this.#activeTurn) {
+            return {
+              ok: false,
+              error: {
+                code: "sessionBusy",
+                message: "Cannot switch model during active turn",
+                retryable: true,
+              },
+            };
+          }
 
-        return { ok: true, value: { completed: true } };
-      }
-
-      case "thinking.select": {
-        if (this.#activeTurn) {
-          return {
-            ok: false,
-            error: {
-              code: "sessionBusy",
-              message: "Cannot switch thinking option during active turn",
-              retryable: true,
-            },
-          };
-        }
-
-        const thinkingOptionId = command.thinkingOptionId;
-        if (this.#catalog) {
-          const available = qoderAvailableThinkingOptions(
-            this.#catalog,
-            this.#state.effectiveModel,
-          );
-          if (available && !available.some((o) => o.id === thinkingOptionId)) {
+          const nativeModel = qoderModelValue(command.model);
+          if (!nativeModel) {
             return {
               ok: false,
               error: {
                 code: "invalidRequest",
-                message: `Thinking option '${thinkingOptionId}' is not supported by current model`,
+                message: "Invalid Qoder model ref",
                 retryable: false,
               },
             };
           }
-        }
 
-        const nativeModel = this.#state.effectiveModel
-          ? qoderModelValue(this.#state.effectiveModel)
-          : undefined;
-        if (this.#state.effectiveModel && !nativeModel) {
-          return {
-            ok: false,
-            error: { code: "invalidRequest", message: "Invalid Qoder Model Ref", retryable: false },
+          const availableThinkingOptions = this.#catalog
+            ? qoderAvailableThinkingOptions(this.#catalog, command.model)
+            : this.#state.availableThinkingOptions;
+
+          const compatiblePreference = availableThinkingOptions?.some(
+            ({ id }) => id === this.#preferredThinkingOptionId,
+          )
+            ? this.#preferredThinkingOptionId
+            : undefined;
+          const effectiveThinkingOptionId =
+            compatiblePreference ??
+            catalogModelForRef(this.#catalog, command.model)?.supportedThinkingOptionIds?.[0] ??
+            availableThinkingOptions?.[0]?.id;
+
+          if (typeof this.#query.request !== "function") {
+            return {
+              ok: false,
+              error: {
+                code: "unsupported",
+                message: "This Qoder SDK does not support changing models",
+                retryable: false,
+              },
+            };
+          }
+
+          let previousConfiguration: QoderNativeConfiguration;
+          try {
+            previousConfiguration = await readQoderNativeConfiguration(this.#query);
+          } catch (err) {
+            return {
+              ok: false,
+              error: unconfirmedConfigurationError("previous model settings", err),
+            };
+          }
+
+          if (this.#closed) {
+            return {
+              ok: false,
+              error: { code: "invalidState", message: "Session is closed", retryable: false },
+            };
+          }
+
+          try {
+            await this.#query.request({
+              type: "set_model",
+              model: nativeModel,
+              ...(effectiveThinkingOptionId ? { reasoningEffort: effectiveThinkingOptionId } : {}),
+            });
+          } catch (err) {
+            return {
+              ok: false,
+              error: await this.#recoverConfiguration(
+                previousConfiguration,
+                "model selection",
+                err,
+              ),
+            };
+          }
+
+          try {
+            const confirmed = await readQoderNativeConfiguration(this.#query);
+            if (!qoderNativeModelMatches(nativeModel, confirmed.model)) {
+              throw new Error(
+                `Qoder applied model '${confirmed.model}' instead of '${nativeModel}'`,
+              );
+            }
+            if (
+              effectiveThinkingOptionId &&
+              !qoderNativeEffortMatches(effectiveThinkingOptionId, confirmed.effort)
+            ) {
+              throw new Error(
+                `Qoder applied thinking '${confirmed.effort ?? "default"}' instead of '${effectiveThinkingOptionId}'`,
+              );
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              error: await this.#recoverConfiguration(
+                previousConfiguration,
+                "model selection",
+                err,
+              ),
+            };
+          }
+
+          const nextState: HarnessSessionState = {
+            ...this.#state,
+            effectiveModel: command.model,
           };
-        }
+          this.#preferredThinkingOptionId = compatiblePreference;
+          if (effectiveThinkingOptionId) {
+            nextState.effectiveThinkingOptionId = effectiveThinkingOptionId;
+          } else {
+            delete nextState.effectiveThinkingOptionId;
+          }
+          if (availableThinkingOptions && availableThinkingOptions.length > 0) {
+            nextState.availableThinkingOptions = availableThinkingOptions;
+          } else {
+            delete nextState.availableThinkingOptions;
+          }
+          this.#state = nextState;
+          this.#usageModelRevision += 1;
+          this.#usageTracker.setModel(nativeModel);
+          this.#emitEvent({ type: "session.usage.changed", usage: this.#usageTracker.snapshot() });
+          void this.#loadConfiguredContextWindows();
+          void this.refreshUsage();
+          this.#emitEvent({
+            type: "session.state.changed",
+            state: { ...this.#state },
+          });
 
-        if (typeof this.#query.request !== "function") {
+          return { ok: true, value: { completed: true } };
+        } finally {
+          this.#configurationSelectionInProgress = undefined;
+          releaseSelection();
+        }
+      }
+
+      case "thinking.select": {
+        if (this.#configurationSelectionInProgress) {
           return {
             ok: false,
             error: {
-              code: "unsupported",
-              message: "This Qoder SDK does not support changing Thinking settings",
-              retryable: false,
+              code: "sessionBusy",
+              message: "Another configuration change is currently running",
+              retryable: true,
             },
           };
         }
-        let previousConfiguration: QoderNativeConfiguration;
-        try {
-          previousConfiguration = await readQoderNativeConfiguration(this.#query);
-        } catch (err) {
-          return {
-            ok: false,
-            error: unconfirmedConfigurationError("previous Thinking settings", err),
-          };
-        }
-        try {
-          await this.#query.request({
-            type: "set_model",
-            ...(nativeModel ? { model: nativeModel } : {}),
-            reasoningEffort: thinkingOptionId,
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            error: await this.#recoverConfiguration(
-              previousConfiguration,
-              "Thinking selection",
-              err,
-            ),
-          };
-        }
-
-        try {
-          const confirmed = await readQoderNativeConfiguration(this.#query);
-          if (nativeModel && !qoderNativeModelMatches(nativeModel, confirmed.model)) {
-            throw new Error(`Qoder applied model '${confirmed.model}' instead of '${nativeModel}'`);
-          }
-          if (!qoderNativeEffortMatches(thinkingOptionId, confirmed.effort)) {
-            throw new Error(
-              `Qoder applied thinking '${confirmed.effort ?? "default"}' instead of '${thinkingOptionId}'`,
-            );
-          }
-        } catch (err) {
-          return {
-            ok: false,
-            error: await this.#recoverConfiguration(
-              previousConfiguration,
-              "Thinking selection",
-              err,
-            ),
-          };
-        }
-
-        this.#preferredThinkingOptionId = thinkingOptionId;
-        this.#state = {
-          ...this.#state,
-          effectiveThinkingOptionId: thinkingOptionId,
-        };
-        this.#emitEvent({
-          type: "session.state.changed",
-          state: { ...this.#state },
+        let releaseSelection!: () => void;
+        this.#configurationSelectionInProgress = new Promise<void>((resolve) => {
+          releaseSelection = resolve;
         });
+        try {
+          if (this.#activeTurn) {
+            return {
+              ok: false,
+              error: {
+                code: "sessionBusy",
+                message: "Cannot switch thinking option during active turn",
+                retryable: true,
+              },
+            };
+          }
 
-        return { ok: true, value: { completed: true } };
+          const thinkingOptionId = command.thinkingOptionId;
+          if (this.#catalog) {
+            const available = qoderAvailableThinkingOptions(
+              this.#catalog,
+              this.#state.effectiveModel,
+            );
+            if (available && !available.some((o) => o.id === thinkingOptionId)) {
+              return {
+                ok: false,
+                error: {
+                  code: "invalidRequest",
+                  message: `Thinking option '${thinkingOptionId}' is not supported by current model`,
+                  retryable: false,
+                },
+              };
+            }
+          }
+
+          const nativeModel = this.#state.effectiveModel
+            ? qoderModelValue(this.#state.effectiveModel)
+            : undefined;
+          if (this.#state.effectiveModel && !nativeModel) {
+            return {
+              ok: false,
+              error: {
+                code: "invalidRequest",
+                message: "Invalid Qoder Model Ref",
+                retryable: false,
+              },
+            };
+          }
+
+          if (typeof this.#query.request !== "function") {
+            return {
+              ok: false,
+              error: {
+                code: "unsupported",
+                message: "This Qoder SDK does not support changing Thinking settings",
+                retryable: false,
+              },
+            };
+          }
+          let previousConfiguration: QoderNativeConfiguration;
+          try {
+            previousConfiguration = await readQoderNativeConfiguration(this.#query);
+          } catch (err) {
+            return {
+              ok: false,
+              error: unconfirmedConfigurationError("previous Thinking settings", err),
+            };
+          }
+
+          if (this.#closed) {
+            return {
+              ok: false,
+              error: { code: "invalidState", message: "Session is closed", retryable: false },
+            };
+          }
+
+          try {
+            await this.#query.request({
+              type: "set_model",
+              ...(nativeModel ? { model: nativeModel } : {}),
+              reasoningEffort: thinkingOptionId,
+            });
+          } catch (err) {
+            return {
+              ok: false,
+              error: await this.#recoverConfiguration(
+                previousConfiguration,
+                "Thinking selection",
+                err,
+              ),
+            };
+          }
+
+          try {
+            const confirmed = await readQoderNativeConfiguration(this.#query);
+            if (nativeModel && !qoderNativeModelMatches(nativeModel, confirmed.model)) {
+              throw new Error(
+                `Qoder applied model '${confirmed.model}' instead of '${nativeModel}'`,
+              );
+            }
+            if (!qoderNativeEffortMatches(thinkingOptionId, confirmed.effort)) {
+              throw new Error(
+                `Qoder applied thinking '${confirmed.effort ?? "default"}' instead of '${thinkingOptionId}'`,
+              );
+            }
+          } catch (err) {
+            return {
+              ok: false,
+              error: await this.#recoverConfiguration(
+                previousConfiguration,
+                "Thinking selection",
+                err,
+              ),
+            };
+          }
+
+          this.#preferredThinkingOptionId = thinkingOptionId;
+          this.#state = {
+            ...this.#state,
+            effectiveThinkingOptionId: thinkingOptionId,
+          };
+          this.#emitEvent({
+            type: "session.state.changed",
+            state: { ...this.#state },
+          });
+
+          return { ok: true, value: { completed: true } };
+        } finally {
+          this.#configurationSelectionInProgress = undefined;
+          releaseSelection();
+        }
       }
 
       case "permissionMode.select": {
@@ -1997,7 +2072,7 @@ export class QoderSession implements HarnessSession {
         },
       };
     }
-    if (this.#activeTurn) {
+    if (this.#activeTurn || this.#configurationSelectionInProgress) {
       return {
         ok: false,
         error: {

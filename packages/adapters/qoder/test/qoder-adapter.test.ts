@@ -1820,6 +1820,169 @@ describe("QoderAdapter", () => {
       },
     );
 
+    it.each(
+      (["model", "thinking"] as const).flatMap((selection) =>
+        (["read", "write", "confirmation", "rollback"] as const).map((phase) => ({
+          selection,
+          phase,
+        })),
+      ),
+    )(
+      "excludes Turns and other selections during $selection $phase",
+      async ({ selection, phase }) => {
+        const fakeQuery = new FakeQoderQuery();
+        const adapter = new QoderAdapter({
+          resolveExecutable: () => "D:/tools/qodercli.exe",
+          queryFactory: () => fakeQuery,
+          getAvailableModels: fakeQuery.getAvailableModels,
+        });
+        const opened = await adapter.open({ kind: "create", cwd: "D:/project" });
+        if (!opened.ok) {
+          throw new Error("open failed");
+        }
+        let entered!: () => void;
+        let release!: () => void;
+        const paused = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const nativeRequest = fakeQuery.request.getMockImplementation()!;
+        let written = false;
+        let failedReadback = false;
+        let held = false;
+        fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+          if (
+            request.type === "get_settings" &&
+            written &&
+            phase === "rollback" &&
+            !failedReadback
+          ) {
+            failedReadback = true;
+            throw new Error("readback failed");
+          }
+          const current =
+            request.type === "set_model"
+              ? failedReadback
+                ? "rollback"
+                : "write"
+              : written
+                ? "confirmation"
+                : "read";
+          if (!held && current === phase) {
+            held = true;
+            entered();
+            await gate;
+          }
+          if (request.type === "set_model") {
+            written = true;
+          }
+          return nativeRequest(request);
+        });
+        const configuring =
+          selection === "model"
+            ? opened.value.execute({
+                type: "model.select",
+                model: encodeQoderModelRef("qoder-fast"),
+              })
+            : opened.value.execute({
+                type: "thinking.select",
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+              });
+        try {
+          await paused;
+          const turn = {
+            type: "turn.start" as const,
+            turnId: hostTurnIdSchema.parse("during-configuration"),
+            input: [{ type: "text" as const, text: "hello" }],
+          };
+          let turnSettled = false;
+          const pendingTurn = opened.value.execute(turn).then((result) => {
+            turnSettled = true;
+            return result;
+          });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(turnSettled).toBe(false);
+          expect(
+            await opened.value.commands.execute({
+              turnId: turn.turnId,
+              commandId: "qoder.compact",
+            }),
+          ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+          expect(
+            await opened.value.execute({
+              type: "model.select",
+              model: encodeQoderModelRef("default"),
+            }),
+          ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+          expect(
+            await opened.value.execute({
+              type: "thinking.select",
+              thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+            }),
+          ).toMatchObject({ ok: false, error: { code: "sessionBusy" } });
+          release();
+          expect((await configuring).ok).toBe(phase !== "rollback");
+          expect(await pendingTurn).toMatchObject({ ok: true });
+        } finally {
+          release();
+          await configuring;
+          await adapter.close();
+        }
+      },
+    );
+
+    it.each(["model", "thinking"] as const)(
+      "does not write %s settings after the session closes during the pre-read",
+      async (selection) => {
+        const fakeQuery = new FakeQoderQuery();
+        const adapter = new QoderAdapter({
+          resolveExecutable: () => "D:/tools/qodercli.exe",
+          queryFactory: () => fakeQuery,
+          getAvailableModels: fakeQuery.getAvailableModels,
+        });
+        const opened = await adapter.open({ kind: "create", cwd: "D:/project" });
+        if (!opened.ok) {
+          throw new Error("open failed");
+        }
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const nativeRequest = fakeQuery.request.getMockImplementation()!;
+        fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+          if (request.type === "get_settings") {
+            await gate;
+          }
+          return nativeRequest(request);
+        });
+        const configuring =
+          selection === "model"
+            ? opened.value.execute({
+                type: "model.select",
+                model: encodeQoderModelRef("qoder-fast"),
+              })
+            : opened.value.execute({
+                type: "thinking.select",
+                thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+              });
+        const pendingTurn = opened.value.execute({
+          type: "turn.start",
+          turnId: hostTurnIdSchema.parse("closed-during-configuration"),
+          input: [{ type: "text", text: "hello" }],
+        });
+        await opened.value.close();
+        release();
+        expect(await configuring).toMatchObject({ ok: false, error: { code: "invalidState" } });
+        expect(await pendingTurn).toMatchObject({ ok: false, error: { code: "invalidState" } });
+        expect(fakeQuery.request).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "set_model" }),
+        );
+        await adapter.close();
+      },
+    );
+
     it("does not mutate native settings when the previous configuration cannot be read", async () => {
       const fakeQuery = new FakeQoderQuery();
       const adapter = new QoderAdapter({

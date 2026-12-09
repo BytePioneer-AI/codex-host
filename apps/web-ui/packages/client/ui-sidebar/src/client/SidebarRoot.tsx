@@ -370,92 +370,141 @@ export function SidebarRoot({
               </button>
             );
           })()}
-        {/* Phone drawer: the settings seat rides the logo row as a compact
-            icon trigger, freeing the foot row entirely. */}
+        {/* Phone drawer: the four global controls (panel expand, new session,
+            settings, drawer toggle) ride the logo row as icon-only buttons,
+            right-aligned; the New Session row below is skipped entirely. */}
         {wide && phoneSidebar !== null && (
-          <div className={css.logoSettings}>
-            {renderSlot("sidebar.settings", { wide, inline: true })}
+          <div className={css.logoActions}>
+            <Tooltip label={t("panels.label")} delayMs={350} side="right">
+              <button
+                type="button"
+                className={css.panelToggleBtn}
+                aria-label={t("panels.label")}
+                aria-expanded={panelsExpanded}
+                onClick={togglePanelsExpanded}
+              >
+                <svg
+                  className={clsx(
+                    css.panelToggleChevron,
+                    panelsExpanded && css.panelToggleChevronOpen,
+                  )}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3.75 5.5L7 8.75L10.25 5.5"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
+            <Tooltip label={t("session.new.label")} delayMs={500}>
+              <button
+                type="button"
+                className={css.logoNewSession}
+                aria-label={t("session.new.label")}
+                aria-keyshortcuts={newShortcut?.aria}
+                onClick={() => {
+                  phoneSidebar?.close();
+                  startSession();
+                }}
+              >
+                <IconNewChatOutlineMedium size={18} />
+              </button>
+            </Tooltip>
+            <div className={css.logoSettings}>
+              {renderSlot("sidebar.settings", { wide, inline: true })}
+            </div>
+            {toggle}
           </div>
         )}
-        {!darwinDesktop && toggle}
+        {!darwinDesktop && !(wide && phoneSidebar !== null) && toggle}
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
-      <div
-        className={clsx(
-          css.newSessionRow,
-          wide && (!panelsExpanded || !hasVisibleNavEntries) && css.newSessionRowCompact,
-        )}
-        onContextMenu={handleNavContextMenu}
-      >
-        <Tooltip
-          label={t("session.new.label")}
-          shortcutKeys={newShortcut?.keys}
-          delayMs={500}
-          side={captionTooltipSide}
-          disabled={wide}
+      {!(wide && phoneSidebar !== null) && (
+        <div
+          className={clsx(
+            css.newSessionRow,
+            wide && (!panelsExpanded || !hasVisibleNavEntries) && css.newSessionRowCompact,
+          )}
+          onContextMenu={handleNavContextMenu}
         >
-          <button
-            type="button"
-            className={css.newSession}
-            aria-label={t("session.new.label")}
-            aria-keyshortcuts={newShortcut?.aria}
-            onClick={() => {
-              phoneSidebar?.close();
-              startSession();
-            }}
+          <Tooltip
+            label={t("session.new.label")}
+            shortcutKeys={newShortcut?.keys}
+            delayMs={500}
+            side={captionTooltipSide}
+            disabled={wide}
           >
-            <span className={css.newSessionLabelMask}>
-              <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
-                {wide && (
-                  <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
-                )}
-              </span>
-            </span>
-            {wide && newShortcut !== undefined && newShortcut.keys.length > 0 && (
-              <span className={css.newSessionShortcut} aria-hidden="true">
-                <ShortcutKeys keys={newShortcut.keys} />
-              </span>
-            )}
-          </button>
-        </Tooltip>
-        {wide && (
-          <Tooltip label={t("panels.label")} delayMs={350} side="right">
             <button
               type="button"
-              className={css.panelToggleBtn}
-              aria-label={t("panels.label")}
-              aria-expanded={panelsExpanded}
-              onClick={togglePanelsExpanded}
+              className={css.newSession}
+              aria-label={t("session.new.label")}
+              aria-keyshortcuts={newShortcut?.aria}
+              onClick={() => {
+                phoneSidebar?.close();
+                startSession();
+              }}
             >
-              <svg
-                className={clsx(
-                  css.panelToggleChevron,
-                  panelsExpanded && css.panelToggleChevronOpen,
-                )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <span className={css.newSessionLabelMask}>
+                <span className={css.newSessionContent}>
+                  {wide ? (
+                    <IconNewChatOutlineMedium size={18} />
+                  ) : (
+                    <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
+                  )}
+                  {wide && (
+                    <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
+                  )}
+                </span>
+              </span>
+              {wide && newShortcut !== undefined && newShortcut.keys.length > 0 && (
+                <span className={css.newSessionShortcut} aria-hidden="true">
+                  <ShortcutKeys keys={newShortcut.keys} />
+                </span>
+              )}
             </button>
           </Tooltip>
-        )}
-      </div>
+          {wide && (
+            <Tooltip label={t("panels.label")} delayMs={350} side="right">
+              <button
+                type="button"
+                className={css.panelToggleBtn}
+                aria-label={t("panels.label")}
+                aria-expanded={panelsExpanded}
+                onClick={togglePanelsExpanded}
+              >
+                <svg
+                  className={clsx(
+                    css.panelToggleChevron,
+                    panelsExpanded && css.panelToggleChevronOpen,
+                  )}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 14 14"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M3.75 5.5L7 8.75L10.25 5.5"
+                    stroke="currentColor"
+                    strokeWidth="1.45"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      )}
 
       {(!wide || panelsExpanded) && (
         <nav

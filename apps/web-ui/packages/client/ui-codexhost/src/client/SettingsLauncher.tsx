@@ -361,12 +361,12 @@ export function SettingsLauncher({
       : t("settings.open");
 
   return (
-    <div className={css.row} data-wide={wide}>
+    <div className={css.row} data-wide={wide && !inline}>
       <Tooltip disabled={settingsOpen} label={label} shortcutKeys={settingsShortcut?.keys}>
         <button
           type="button"
           className={css.trigger}
-          data-wide={wide}
+          data-wide={wide && !inline}
           data-update-available={updateAvailable || undefined}
           data-update-ready={readyVersion ? "true" : undefined}
           aria-label={label}
@@ -382,7 +382,7 @@ export function SettingsLauncher({
             <IconSettingsOutlineMedium size={wide ? 16 : 18} />
             {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
           </span>
-          {wide ? <span className={css.label}>{t("settings.open")}</span> : null}
+          {wide && !inline ? <span className={css.label}>{t("settings.open")}</span> : null}
         </button>
       </Tooltip>
 

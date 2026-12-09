@@ -554,7 +554,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     textContent: string;
     disabled?: boolean;
     type?: string;
-    style: { cssText: string };
+    style: { cssText: string; readonly zIndex: string };
     attrs: Map<string, string>;
     children: FakeEl[];
     parent: FakeEl | null;
@@ -573,7 +573,12 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
       tagName: tag.toUpperCase(),
       id,
       textContent: "",
-      style: { cssText: "" },
+      style: {
+        cssText: "",
+        get zIndex() {
+          return /(?:^|;)\s*z-index\s*:\s*([^;]+)/u.exec(this.cssText)?.[1]?.trim() ?? "";
+        },
+      },
       attrs: new Map(),
       children: [],
       parent: null,
@@ -782,7 +787,8 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
 
   // 1. First failed boot script clears shell cache and reloads once automatically.
   const sharedSession = new Map<string, string>();
-  const first = runHarness({ sessionData: sharedSession });
+  const desktopGlobals = { __CODEXHOST_DESKTOP_SHELL__: true };
+  const first = runHarness({ sessionData: sharedSession, desktopGlobals });
   first.emitScriptError("./assets/index-stale.js");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(JSON.parse(JSON.stringify(first.swMessages)), [
@@ -793,12 +799,13 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.equal(sharedSession.get("codexhost.boot.recovery.v1"), "1");
 
   // 2. Repeated failure stays non-looping (no time-window expiry) and renders a working Reload overlay.
-  const second = runHarness({ sessionData: sharedSession });
+  const second = runHarness({ sessionData: sharedSession, desktopGlobals });
   second.emitScriptError("./assets/index-stale.js");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(second.reloadCount, 0);
   const overlay = findById(second.documentElement, "codexhost-boot-recovery");
   assert.ok(overlay, "fallback recovery overlay must render when auto-reload already fired");
+  assert.equal(overlay.style.zIndex, "2147483635");
   const button = overlay.children[0]?.children.find((child) => child.tagName === "BUTTON");
   assert.ok(button);
   for (const click of button.listeners.get("click") ?? []) click();
@@ -827,10 +834,25 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   slowHidden.mountRootChild();
   assert.equal(findById(slowHidden.documentElement, "codexhost-boot-recovery"), null);
 
-  // 5. Shipped native/desktop shells skip the web watchdog completely.
+  const slowDesktop = runHarness({ desktopGlobals, fastTimeoutMs: 25 });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(slowDesktop.reloadCount, 0);
+  const desktopOverlay = findById(slowDesktop.documentElement, "codexhost-boot-recovery");
+  assert.ok(desktopOverlay, "desktop timeout must show a recovery overlay");
+  const reloadButton = desktopOverlay.children[0]?.children.find(
+    (child) => child.tagName === "BUTTON",
+  );
+  assert.ok(reloadButton);
+  for (const click of reloadButton.listeners.get("click") ?? []) click();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(slowDesktop.deletedCaches, ["codexhost-shell-v1"]);
+  assert.equal(slowDesktop.reloadCount, 1);
+  slowDesktop.mountRootChild();
+
+  // 5. Shells with native recovery skip the web watchdog completely.
   for (const desktopGlobals of [
+    { dshDesktop: {} },
     { dshDesktopBoot: {} },
-    { __CODEXHOST_DESKTOP_SHELL__: true },
     { __CODEXHOST_NATIVE_SHELL__: true },
   ]) {
     const desktop = runHarness({ desktopGlobals });

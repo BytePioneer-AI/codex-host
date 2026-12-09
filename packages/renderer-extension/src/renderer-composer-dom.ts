@@ -61,12 +61,15 @@ import { observeRendererCompactComposer } from "./renderer-trigger-chip-style.js
 import { isNativeModelLoadingButton } from "./renderer-native-model-loading.js";
 import { isNativeModelRetryButton } from "./renderer-native-model-retry.js";
 import {
+  clearNativeFitControlGroupCache,
   clearOuterTrailingBoundaryCache,
   findNativeFitControlWrapper,
   findOuterTrailingBoundaryForFitFooter,
   isNativeFitWrapperCurrent,
+  resolveNativeFitControlGroup,
   restoreNativeFitWrapper,
   setNativeFitWrapperMode,
+  type NativeFitControlGroup,
   type NativeFitControlWrapper,
   type NativeFitWrapperMode,
 } from "./renderer-native-fit-wrapper.js";
@@ -83,6 +86,7 @@ interface NativeControlState {
   hidden: HTMLElement["hidden"];
   ariaHidden: string | null;
   fitWrapper?: NativeFitControlWrapper | null;
+  fitGroup?: NativeFitControlGroup | null;
 }
 
 type NativeModelControlState = NativeControlState;
@@ -473,15 +477,21 @@ export function inspectRendererComposerContract(
 function captureNativeControl(
   element: HTMLElement | null,
   composer?: Element,
+  detectFitGroup = false,
 ): NativeControlState | null {
-  return element
-    ? {
-        element,
-        hidden: element.hidden,
-        ariaHidden: element.getAttribute("aria-hidden"),
-        fitWrapper: composer ? findNativeFitControlWrapper(element, composer) : null,
-      }
-    : null;
+  if (!element) return null;
+  const fitWrapper = composer ? findNativeFitControlWrapper(element, composer) : null;
+  const state: NativeControlState = {
+    element,
+    hidden: element.hidden,
+    ariaHidden: element.getAttribute("aria-hidden"),
+    fitWrapper,
+    fitGroup: null,
+  };
+  if (composer && detectFitGroup && !fitWrapper) {
+    state.fitGroup = resolveNativeFitControlGroup(state, element, composer);
+  }
+  return state;
 }
 
 function restoreNativeControl(state: NativeControlState | null | undefined): void {
@@ -497,6 +507,7 @@ function restoreNativeControl(state: NativeControlState | null | undefined): voi
 function refreshNativeFitWrapper(
   state: NativeControlState | null | undefined,
   composer: Element,
+  detectFitGroup = false,
 ): void {
   if (!state) return;
   if (state.fitWrapper && isNativeFitWrapperCurrent(state.fitWrapper, state.element, composer)) {
@@ -504,6 +515,14 @@ function refreshNativeFitWrapper(
   }
   restoreNativeFitWrapper(state.fitWrapper);
   state.fitWrapper = findNativeFitControlWrapper(state.element, composer);
+  if (state.fitWrapper) {
+    clearNativeFitControlGroupCache(state);
+    state.fitGroup = null;
+  } else if (detectFitGroup) {
+    state.fitGroup = resolveNativeFitControlGroup(state, state.element, composer);
+  } else {
+    state.fitGroup = null;
+  }
 }
 
 function refreshNativeContextUsageControl(control: ComposerAgentControl): void {
@@ -533,7 +552,8 @@ function isContextInsideModelFitWrapper(control: ComposerAgentControl): boolean 
 function hasFitFooter(control: ComposerAgentControl): boolean {
   return Boolean(
     control.nativeModelControl?.fitWrapper ||
-    control.nativePermissionModeControl?.fitWrapper?.group,
+    control.nativePermissionModeControl?.fitWrapper?.group ||
+    control.nativePermissionModeControl?.fitGroup?.group,
   );
 }
 
@@ -544,6 +564,7 @@ function outerTrailingBoundaryForFitFooter(
   return findOuterTrailingBoundaryForFitFooter(control, control.composer, trailingAnchor, {
     modelWrapper: control.nativeModelControl?.fitWrapper?.wrapper,
     permissionFit: control.nativePermissionModeControl?.fitWrapper,
+    permissionGroup: control.nativePermissionModeControl?.fitGroup,
     permissionAnchor: permissionPlacementAnchor(control.nativePermissionModeControl),
   });
 }
@@ -711,16 +732,22 @@ function permissionPlacementAnchor(
   state: NativeControlState | null | undefined,
 ): HTMLElement | null {
   if (!state) return null;
-  return state.fitWrapper?.group ?? state.fitWrapper?.wrapper ?? state.element;
+  return (
+    state.fitWrapper?.group ?? state.fitGroup?.group ?? state.fitWrapper?.wrapper ?? state.element
+  );
 }
 
 function refreshNativePermissionModeControl(control: ComposerAgentControl): void {
   const semanticCandidate = semanticNativePermissionModeControlForComposer(control.composer);
   if (semanticCandidate !== control.nativePermissionModeControl?.element) {
     restoreNativeControl(control.nativePermissionModeControl);
-    control.nativePermissionModeControl = captureNativeControl(semanticCandidate, control.composer);
+    control.nativePermissionModeControl = captureNativeControl(
+      semanticCandidate,
+      control.composer,
+      true,
+    );
   } else {
-    refreshNativeFitWrapper(control.nativePermissionModeControl, control.composer);
+    refreshNativeFitWrapper(control.nativePermissionModeControl, control.composer, true);
   }
   const candidate = nativePermissionModeControlForComposer(control.composer);
   control.nativePermissionModeControlVerified =
@@ -837,6 +864,7 @@ export function mountComposerAgentControl(
   const nativePermissionModeControl = captureNativeControl(
     semanticNativePermissionModeControl,
     composer,
+    true,
   );
   const nativePermissionModeControlVerified =
     semanticNativePermissionModeControl !== null &&
@@ -1057,6 +1085,9 @@ export function renderComposerAgentControl(
 
 export function disposeComposerAgentControl(control: ComposerAgentControl): void {
   clearOuterTrailingBoundaryCache(control);
+  if (control.nativePermissionModeControl) {
+    clearNativeFitControlGroupCache(control.nativePermissionModeControl);
+  }
   control.stopCompactLayout?.();
   if (control.sendDisabledBeforeSwitch !== null) {
     control.sendButton.disabled = nativeSendDisabled(

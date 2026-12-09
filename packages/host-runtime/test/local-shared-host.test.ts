@@ -39,6 +39,7 @@ import { sharedHostDesktop } from "../src/shared-host-desktop.js";
 import { prepareLocalCodex } from "../src/native-account-host.js";
 import { ModelPriceCatalog } from "../src/model-prices.js";
 import { readNativeWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
+import { resolveDelegatedProjectId } from "../src/delegation-project.js";
 import {
   createFixture,
   JsonLineCollector,
@@ -718,7 +719,22 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     projectless: ["unselected"],
     pinned: [],
   });
-  expect((await readNativeWorkspaceSnapshot(environment, [])).assignments).toEqual({});
+  await expect(readNativeWorkspaceSnapshot(environment, [])).resolves.toEqual({
+    projects: [],
+    nativeProjects: true,
+    assignments: {},
+    projectless: ["unselected"],
+    pinned: [],
+  });
+  await expect(
+    resolveDelegatedProjectId({
+      environment,
+      parentThreadId: "thread",
+      parent: { cwd: selected.rootPaths[0] },
+      selectedCwd: path.join(root, "outside-worktree"),
+      listNativeProjects: async () => [],
+    }),
+  ).resolves.toBeUndefined();
   expect(readFileSync(file, "utf8")).toBe(JSON.stringify(migrated));
   const pinnedState = {
     ...migrated,

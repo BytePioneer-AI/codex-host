@@ -89,6 +89,7 @@ export interface ChPinChange {
 export interface ChProjectSnapshot {
   projects: ClientWorkspaceSnapshot["projects"];
   nativeProjects?: true | undefined;
+  nativeProjectsEmpty?: true | undefined;
   assignments: Record<string, string>;
   projectless: string[];
   /** Projects in each native custom section, keyed by official section ID; shared Host only. */
@@ -412,6 +413,7 @@ export async function createChHostClient(
         ? channel.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {
             threadIds: ids,
             nativeProjects: true,
+            allowEmptyNativeFallback: true,
           })
         : desktop.projects(ids),
     pins: (change) => requestPins((method, params) => channel.request(method, params), change),

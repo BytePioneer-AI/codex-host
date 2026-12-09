@@ -1613,7 +1613,7 @@ describe("QoderAdapter", () => {
       await adapter.close();
     });
 
-    it("does not report a Model change as successful when native readback disagrees", async () => {
+    it("invalidates the Model state when native readback disagrees so a retry is not skipped", async () => {
       const fakeQuery = new FakeQoderQuery();
       fakeQuery.getAvailableModels.mockResolvedValueOnce([
         { value: "first-model", displayName: "First Model", description: "" },
@@ -1632,6 +1632,7 @@ describe("QoderAdapter", () => {
       });
       expect(opened.ok).toBe(true);
       if (!opened.ok) return;
+      const collector = new OutputCollector(opened.value.outputs);
 
       fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
         if (request.type === "get_settings") {
@@ -1651,6 +1652,67 @@ describe("QoderAdapter", () => {
       if (!result.ok) {
         expect(result.error.message).toContain("did not confirm the requested model selection");
       }
+      await collector.waitFor(
+        (output) =>
+          output.kind === "event" &&
+          output.event.type === "session.state.changed" &&
+          output.event.state.effectiveModel === undefined,
+      );
+      expect(
+        await opened.value.execute({
+          type: "model.select",
+          model: encodeQoderModelRef("first-model"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(fakeQuery.request).toHaveBeenCalledWith({ type: "set_model", model: "first-model" });
+      await opened.value.close();
+      await adapter.close();
+    });
+
+    it("invalidates the Thinking state when native readback fails", async () => {
+      const fakeQuery = new FakeQoderQuery();
+      fakeQuery.getAvailableModels.mockResolvedValueOnce([
+        {
+          value: "reasoning-model",
+          displayName: "Reasoning Model",
+          description: "",
+          efforts: ["low", "high"],
+        },
+      ]);
+      const adapter = new QoderAdapter({
+        resolveExecutable: () => "D:/tools/qodercli.exe",
+        queryFactory: () => fakeQuery,
+        getAvailableModels: fakeQuery.getAvailableModels,
+      });
+      await adapter.inspect({ cwd: "D:/project" });
+      const opened = await adapter.open({
+        kind: "create",
+        cwd: "D:/project",
+        model: encodeQoderModelRef("reasoning-model"),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      const collector = new OutputCollector(opened.value.outputs);
+      fakeQuery.request.mockImplementation(async (request: Record<string, unknown>) => {
+        if (request.type === "get_settings") {
+          throw new Error("native settings unavailable");
+        }
+        return {};
+      });
+
+      const result = await opened.value.execute({
+        type: "thinking.select",
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("low"),
+      });
+
+      expect(result).toMatchObject({ ok: false });
+      await collector.waitFor(
+        (output) =>
+          output.kind === "event" &&
+          output.event.type === "session.state.changed" &&
+          output.event.state.effectiveThinkingOptionId === undefined,
+      );
       await opened.value.close();
       await adapter.close();
     });

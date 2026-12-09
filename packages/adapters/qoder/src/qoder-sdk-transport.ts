@@ -431,6 +431,24 @@ export class QoderSession implements HarnessSession {
     this.#channel.emit({ kind: "event", event });
   }
 
+  #invalidateModelSelection(): void {
+    this.#preferredThinkingOptionId = undefined;
+    const nextState = { ...this.#state };
+    delete nextState.effectiveModel;
+    delete nextState.effectiveThinkingOptionId;
+    delete nextState.availableThinkingOptions;
+    this.#state = nextState;
+    this.#emitEvent({ type: "session.state.changed", state: { ...this.#state } });
+  }
+
+  #invalidateThinkingSelection(): void {
+    this.#preferredThinkingOptionId = undefined;
+    const nextState = { ...this.#state };
+    delete nextState.effectiveThinkingOptionId;
+    this.#state = nextState;
+    this.#emitEvent({ type: "session.state.changed", state: { ...this.#state } });
+  }
+
   #emitInteraction(interaction: HostApprovalInteraction | HostQuestionInteraction): void {
     this.#channel.emit({ kind: "interaction", interaction });
   }
@@ -1669,6 +1687,7 @@ export class QoderSession implements HarnessSession {
             }
           }
         } catch (err) {
+          this.#invalidateModelSelection();
           return {
             ok: false,
             error: unconfirmedConfigurationError("model selection", err),
@@ -1776,6 +1795,7 @@ export class QoderSession implements HarnessSession {
             );
           }
         } catch (err) {
+          this.#invalidateThinkingSelection();
           return {
             ok: false,
             error: unconfirmedConfigurationError("Thinking selection", err),

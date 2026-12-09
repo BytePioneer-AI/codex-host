@@ -271,7 +271,7 @@ export const en = {
   "connectDevices.subtitle":
     "Pick a connection method, then scan the QR code or copy the sign-in link on your phone.",
   "connectDevices.httpsSummary": "Across networks · Needs Tailscale on phone",
-  "connectDevices.lanSummary": "Same Wi-Fi · Unencrypted, trusted networks only",
+  "connectDevices.lanSummary": "Same local network · Unencrypted, trusted networks only",
   "connectDevices.plainHttpWarning":
     "Unencrypted HTTP: others on this network may see your access token and everything you do here. On public or shared networks, use the encrypted relay or Tailscale HTTPS.",
   "connectDevices.address": "Connection address",

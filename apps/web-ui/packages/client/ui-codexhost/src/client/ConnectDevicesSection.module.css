@@ -735,6 +735,18 @@
   margin-top: 1px;
   color: var(--dsw-alias-state-warn-primary, #e67e22);
 }
+/* Absolutely positioned, so the empty live region takes no slot in the flex gap. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 .manage {
   display: flex;
   flex-direction: column;

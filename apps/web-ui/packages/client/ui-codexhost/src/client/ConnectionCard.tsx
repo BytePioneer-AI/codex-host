@@ -397,12 +397,20 @@ export function ConnectionCard({
               )}
             </div>
           )}
-          {plainHttp && (
-            <p className={css.plainHttpWarning} data-connect-warning="plain-http">
-              <IconWarningOutlineRegular size={16} />
-              <span>{t("connectDevices.plainHttpWarning")}</span>
-            </p>
-          )}
+          {/* Always mounted, so screen readers announce the warning when a plain-HTTP route is
+              chosen; while empty it is visually hidden and out of the layout. */}
+          <p
+            role="status"
+            className={plainHttp ? css.plainHttpWarning : css.srOnly}
+            data-connect-warning={plainHttp ? "plain-http" : undefined}
+          >
+            {plainHttp && (
+              <>
+                <IconWarningOutlineRegular size={16} />
+                <span>{t("connectDevices.plainHttpWarning")}</span>
+              </>
+            )}
+          </p>
           {selected !== undefined && (
             <div className={css.addressBlock}>
               {ready && !isRelay(method) && hint === undefined && (

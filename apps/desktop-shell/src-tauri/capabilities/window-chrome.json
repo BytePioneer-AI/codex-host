@@ -13,6 +13,7 @@
     "allow-window-close",
     "allow-window-set-theme",
     "allow-window-chrome-state",
+    "allow-show-page-menu",
     "allow-window-visibility-get",
     "allow-window-zoom-get",
     "allow-window-zoom-step",

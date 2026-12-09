@@ -172,6 +172,17 @@ describe("harness discovery", () => {
       ]),
     );
   });
+
+  it("reads FNM_DIR as fnm's root on Windows too", () => {
+    const directories = versionManagerBinaryDirectories({
+      platform: "win32",
+      environment: { FNM_DIR: String.raw`D:\fnm` },
+      home: String.raw`C:\Users\u`,
+      subdirectories: (directory) =>
+        directory === String.raw`D:\fnm\node-versions` ? ["v22.12.0"] : [],
+    });
+    expect(directories).toContain(String.raw`D:\fnm\node-versions\v22.12.0\installation`);
+  });
 });
 
 describe("command invocation", () => {

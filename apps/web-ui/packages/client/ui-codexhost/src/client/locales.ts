@@ -1138,6 +1138,9 @@ export const en = {
   "extensions.starBackfill.dismiss": "No thanks",
   "extensions.starBackfill.done": "Starred {count} plugin repositories.",
   "extensions.starBackfill.doneOne": "Starred 1 plugin repository.",
+  "extensions.starBackfill.alreadyDone": "All your plugin repositories are already starred.",
+  "extensions.starBackfill.partial":
+    "Starred {count}, but some didn't go through. You can star the rest from each plugin's GitHub page.",
   "extensions.starBackfill.failed":
     "Couldn't star the repositories. You can still star them from each plugin's GitHub page.",
   "extensions.create.button": "Create plugin",
@@ -2110,6 +2113,9 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.starBackfill.dismiss": "暂不需要",
   "extensions.starBackfill.done": "已给 {count} 个插件仓库点 Star。",
   "extensions.starBackfill.doneOne": "已给 1 个插件仓库点 Star。",
+  "extensions.starBackfill.alreadyDone": "插件仓库都已经点过 Star 了。",
+  "extensions.starBackfill.partial":
+    "点上了 {count} 个，还有几个没点上，可以去对应插件的 GitHub 页面手动点。",
   "extensions.starBackfill.failed": "没能点上 Star，之后可以去插件的 GitHub 页面手动点。",
   "extensions.create.button": "制作插件",
   "extensions.create.title": "制作 codexhost 插件",

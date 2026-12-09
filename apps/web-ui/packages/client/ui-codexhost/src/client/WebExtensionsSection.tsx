@@ -25,6 +25,7 @@ import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
   resolveLocalizedExtensionText,
   type DesktopExtensionCategory,
+  type ExtensionStarBackfillResult,
   type HostExtensionCatalogEntry,
   type HostExtensionInstallSource,
   type HostExtensionInstallation,
@@ -110,6 +111,8 @@ type SelectedRef =
 type Feedback = ExtensionsFeedback;
 
 const INSTALL_STAR_PRECHECK_TIMEOUT_MS = 3_500;
+/** Waits after each failed attempt to record the installed-plugins Star prompt as shown. */
+const STAR_BACKFILL_SHOWN_RETRY_MS = [1_000, 3_000, 0] as const;
 
 type PendingStarInstall =
   | {
@@ -436,42 +439,63 @@ export function WebExtensionsSection({
     };
   }, []);
 
-  // One-time offer to star plugins installed before the install-time prompt. The Host records it
-  // as shown right away, so it never appears again whether the user stars, dismisses, or leaves.
+  // One-time offer to star plugins installed before the install-time prompt. The card records
+  // itself as shown once it renders, so it never appears again whether the user stars,
+  // dismisses, or leaves; a standalone plugin page does not use up that one showing.
   useEffect(() => {
     const { getStarBackfill, setStarBackfill } = transport;
     if (!getStarBackfill || !setStarBackfill) return;
     const controller = new AbortController();
     getStarBackfill(controller.signal).then(
       (state) => {
-        if (controller.signal.aborted || !state.show) return;
-        setStarBackfillCount(state.count);
-        setStarBackfill({ action: "shown" }).catch(() => undefined);
+        if (!controller.signal.aborted && state.show) setStarBackfillCount(state.count);
       },
       () => undefined,
     );
     return () => controller.abort();
   }, [transport]);
 
+  const handleStarBackfillShown = useCallback(() => {
+    const record = async () => {
+      // The write is idempotent; retry a dropped connection a few times so the card stays one-time.
+      for (const delay of STAR_BACKFILL_SHOWN_RETRY_MS) {
+        try {
+          await transport.setStarBackfill?.({ action: "shown" });
+          return;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    };
+    void record();
+  }, [transport]);
+
   const handleStarBackfill = async (): Promise<void> => {
-    let starred = 0;
+    let result: ExtensionStarBackfillResult = { status: "failed", starred: 0 };
     try {
-      starred = (await transport.setStarBackfill?.({ action: "star" }))?.starred ?? 0;
+      result = (await transport.setStarBackfill?.({ action: "star" })) ?? result;
     } catch {
-      starred = 0;
+      // Reported as failed below.
     }
     if (!mountedRef.current) return;
     setStarBackfillCount(0);
+    const { status, starred } = result;
     setFeedback(
-      starred > 0
-        ? {
-            tone: "success",
-            text: t(
-              starred === 1 ? "extensions.starBackfill.doneOne" : "extensions.starBackfill.done",
-              { count: starred },
-            ),
-          }
-        : { tone: "warning", text: t("extensions.starBackfill.failed") },
+      status === "failed"
+        ? { tone: "warning", text: t("extensions.starBackfill.failed") }
+        : status === "partial"
+          ? { tone: "warning", text: t("extensions.starBackfill.partial", { count: starred }) }
+          : starred === 0
+            ? { tone: "success", text: t("extensions.starBackfill.alreadyDone") }
+            : {
+                tone: "success",
+                text: t(
+                  starred === 1
+                    ? "extensions.starBackfill.doneOne"
+                    : "extensions.starBackfill.done",
+                  { count: starred },
+                ),
+              },
     );
   };
 
@@ -2559,6 +2583,7 @@ export function WebExtensionsSection({
       <ExtensionStarBackfillCard
         t={t}
         count={starBackfillCount}
+        onShown={handleStarBackfillShown}
         onClose={() => setStarBackfillCount(0)}
         onStar={handleStarBackfill}
       />

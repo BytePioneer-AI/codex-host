@@ -3,7 +3,7 @@
  * plugins installed before the install-time Star prompt existed. The Host decides whether it shows
  * and records that it was shown, so it never appears again whatever the user picks.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, IconCloseOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./ExtensionStarBackfillCard.module.css";
@@ -29,14 +29,45 @@ function StarIcon({ size = 16 }: { readonly size?: number }): ReactNode {
 type Props = PropsLocale<"codexhostImport"> & {
   /** Installed plugin repositories not starred yet; the card renders only when this is > 0. */
   readonly count: number;
+  /** Called once when the card is first rendered, so the Host records it as shown. */
+  readonly onShown: () => void;
   readonly onClose: () => void;
   /** Stars the pending repositories and reports the outcome; the card closes afterwards. */
   readonly onStar: () => Promise<void>;
 };
 
-export function ExtensionStarBackfillCard({ t, count, onClose, onStar }: Props): ReactNode {
+export function ExtensionStarBackfillCard({
+  t,
+  count,
+  onShown,
+  onClose,
+  onStar,
+}: Props): ReactNode {
   const [starring, setStarring] = useState(false);
-  if (count <= 0) return null;
+  const visible = count > 0;
+  const reportedRef = useRef(false);
+  const latest = useRef({ onShown, onClose, starring });
+  latest.current = { onShown, onClose, starring };
+
+  useEffect(() => {
+    if (!visible || reportedRef.current) return;
+    reportedRef.current = true;
+    latest.current.onShown();
+  }, [visible]);
+
+  // The card never takes focus, so listen page-wide. Window listeners run after the document ones
+  // that menus and modals use, so an Escape they already handled (preventDefault) is skipped.
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || latest.current.starring) return;
+      latest.current.onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visible]);
+
+  if (!visible) return null;
 
   const handleStar = async (): Promise<void> => {
     if (starring) return;
@@ -55,12 +86,6 @@ export function ExtensionStarBackfillCard({ t, count, onClose, onStar }: Props):
       aria-modal="false"
       aria-labelledby="extension-star-backfill-title"
       data-extension-star-backfill
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && !starring) {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
     >
       <div className={css.header}>
         <span className={css.icon} aria-hidden="true">

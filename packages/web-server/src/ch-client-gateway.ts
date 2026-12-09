@@ -201,7 +201,7 @@ export async function serveChClientGateway(
         return;
       }
       if (input.method === EXTENSION_STAR_BACKFILL_SET_METHOD && !localOwner) {
-        await reply(200, { result: { starred: 0 } });
+        await reply(200, { result: { status: "failed", starred: 0 } });
         return;
       }
       if (input.method === PRODUCT_TELEMETRY_SIGNAL_METHOD) {

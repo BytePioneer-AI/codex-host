@@ -120,17 +120,24 @@ export class ExtensionGitHubStars {
 
   /**
    * Records that the prompt was shown, and for `star` stars every installed plugin repository the
-   * user has not starred yet. Repositories already starred are left alone.
+   * user has not starred yet. Repositories already starred are left alone, and a "never star"
+   * choice saved while this runs stops the remaining PUTs.
    */
   async backfill(dataDir: string, action: "shown" | "star"): Promise<ExtensionStarBackfillResult> {
     await this.#update(dataDir, (choice) => ({ ...choice, backfillPrompted: true }));
-    if (action === "shown") return { starred: 0 };
+    if (action === "shown") return { status: "done", starred: 0 };
     return this.#serial(async () => {
+      const pending = await unstarredRepositories(this.baseEnv, dataDir);
+      if (!pending) return { status: "failed", starred: 0 };
       let starred = 0;
-      for (const repository of (await unstarredRepositories(this.baseEnv, dataDir)) ?? []) {
+      let failed = 0;
+      for (const repository of pending) {
+        if ((await readChoice(dataDir)).enabled === false) break;
         if ((await ghStarRequest(this.baseEnv, repository, "PUT")) === "starred") starred += 1;
+        else failed += 1;
       }
-      return { starred };
+      const status = failed === 0 ? "done" : starred === 0 ? "failed" : "partial";
+      return { status, starred };
     });
   }
 

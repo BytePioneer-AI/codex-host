@@ -46,6 +46,12 @@ export const extensionStarBackfillStateSchema = z.object({
   count: z.number().int().nonnegative(),
 });
 export const extensionStarBackfillResultSchema = z.object({
+  /**
+   * `done`: every pending repository is starred now (including when none were pending, or the
+   * user chose "never star" midway); `partial`: some PUTs failed; `failed`: `gh` could not list or
+   * star any pending repository. Always `done` for `shown`.
+   */
+  status: z.enum(["done", "partial", "failed"]),
   /** Repositories starred by this call; always 0 for `shown`. */
   starred: z.number().int().nonnegative(),
 });

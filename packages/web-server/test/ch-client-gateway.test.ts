@@ -66,7 +66,8 @@ it(
         githubStarHostCalls += 1;
         if (method === EXTENSION_STAR_BACKFILL_GET_METHOD)
           return Promise.resolve({ show: true, count: 2 });
-        if (method === EXTENSION_STAR_BACKFILL_SET_METHOD) return Promise.resolve({ starred: 2 });
+        if (method === EXTENSION_STAR_BACKFILL_SET_METHOD)
+          return Promise.resolve({ status: "done", starred: 2 });
         assert.deepEqual(params, {});
         return Promise.resolve({ ghAvailable: true, starred: method === GITHUB_STAR_ADD_METHOD });
       }
@@ -172,7 +173,7 @@ it(
     const callsBeforeBackfill = githubStarHostCalls;
     for (const [method, params, hidden] of [
       [EXTENSION_STAR_BACKFILL_GET_METHOD, {}, { show: false, count: 0 }],
-      [EXTENSION_STAR_BACKFILL_SET_METHOD, { action: "star" }, { starred: 0 }],
+      [EXTENSION_STAR_BACKFILL_SET_METHOD, { action: "star" }, { status: "failed", starred: 0 }],
     ] as const) {
       const remoteReply = await fetch(`${origin}/api/ch/v1/rpc`, {
         method: "POST",

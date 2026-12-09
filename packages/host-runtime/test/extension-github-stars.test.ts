@@ -21,12 +21,18 @@ let dataDir: string;
 /** Repositories GitHub reports as starred by the user, lowercased. */
 let starred: Set<string>;
 let calls: Array<{ method: string; repository: string }>;
+/** Repositories whose PUT fails, lowercased. */
+let failPut: Set<string>;
+/** Runs before each PUT, so a test can change state between stars. */
+let beforePut: (() => Promise<void>) | undefined;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(await realpath(tmpdir()), "extension-stars-"));
   dataDir = path.join(root, "host");
   starred = new Set();
   calls = [];
+  failPut = new Set();
+  beforePut = undefined;
   vi.mocked(execFile).mockImplementation(((
     _file: string,
     args: readonly string[],
@@ -36,10 +42,17 @@ beforeEach(async () => {
     const method = args[1] === "--method" ? args[2]! : "GET";
     const repository = args.at(-1)!.replace("user/starred/", "").toLowerCase();
     calls.push({ method, repository });
-    if (method === "PUT") starred.add(repository);
-    if (method === "GET" && !starred.has(repository))
-      callback(Object.assign(new Error("gh"), { code: 1 }), "", "gh: Not Found (HTTP 404)");
-    else callback(null, "", "");
+    void (async () => {
+      if (method === "PUT") await beforePut?.();
+      if (method === "PUT" && failPut.has(repository))
+        callback(Object.assign(new Error("gh"), { code: 1 }), "", "gh: Server Error (HTTP 500)");
+      else if (method === "GET" && !starred.has(repository))
+        callback(Object.assign(new Error("gh"), { code: 1 }), "", "gh: Not Found (HTTP 404)");
+      else {
+        if (method === "PUT") starred.add(repository);
+        callback(null, "", "");
+      }
+    })();
     return {} as ReturnType<typeof execFile>;
   }) as unknown as typeof execFile);
 });
@@ -203,11 +216,11 @@ it("offers installed plugin repositories once and stars only the ones not starre
 
   expect(await service.backfillState(dataDir)).toEqual({ show: true, count: 2 });
   // Showing the prompt records it, so it never shows again.
-  expect(await service.backfill(dataDir, "shown")).toEqual({ starred: 0 });
+  expect(await service.backfill(dataDir, "shown")).toEqual({ status: "done", starred: 0 });
   expect(await service.backfillState(dataDir)).toEqual({ show: false, count: 0 });
 
   calls = [];
-  expect(await service.backfill(dataDir, "star")).toEqual({ starred: 2 });
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "done", starred: 2 });
   expect(starred).toEqual(new Set(["owner/mine", "owner/gh-ext", "owner/cat-ext"]));
   expect(
     calls
@@ -230,4 +243,29 @@ it.each([
   await install("gh-ext", { type: "github", repository: "owner/gh-ext" });
   if (enabled !== undefined) await service.set(dataDir, enabled);
   expect(await service.backfillState(dataDir)).toEqual({ show: false, count: 0 });
+});
+
+it("reports partial and failed backfills, and nothing pending as done", async () => {
+  const service = stars();
+  await install("one", { type: "github", repository: "owner/one" });
+  await install("two", { type: "github", repository: "owner/two" });
+  failPut.add("owner/two");
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "partial", starred: 1 });
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "failed", starred: 0 });
+  failPut.clear();
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "done", starred: 1 });
+  // Starred by hand in the meantime: nothing left to do is not a failure.
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "done", starred: 0 });
+});
+
+it("stops backfilling when the user chooses never to star midway", async () => {
+  const service = stars();
+  await install("one", { type: "github", repository: "owner/one" });
+  await install("two", { type: "github", repository: "owner/two" });
+  beforePut = async () => {
+    beforePut = undefined;
+    await service.set(dataDir, false);
+  };
+  expect(await service.backfill(dataDir, "star")).toEqual({ status: "done", starred: 1 });
+  expect(starred.size).toBe(1);
 });

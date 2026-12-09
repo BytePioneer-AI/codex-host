@@ -236,7 +236,7 @@ export class DesktopControlRequests {
         const result =
           "action" in parsed.data
             ? !manager || !allowGitHubStar
-              ? { starred: 0 }
+              ? { status: "failed", starred: 0 }
               : await extensionGitHubStars.backfill(manager.dataDir, parsed.data.action)
             : !manager || !allowGitHubStar
               ? { show: false, count: 0 }

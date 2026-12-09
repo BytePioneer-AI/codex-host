@@ -1691,6 +1691,11 @@ export class PeerHostManager {
             this.changed(next.hostId);
             return { peer: this.summarize(next) };
           }
+          case "usage": {
+            // Only the usage page's own methods reach the Peer's Host; it validates the params.
+            const { method, params } = c.remotePeerUsageParamsSchema.parse(input);
+            return client.post("rpc", { method, params: params ?? {} }, { timeoutMs: 60_000 });
+          }
           case "listDirs":
             return client.listDirs(c.remotePeerListDirsParamsSchema.parse(input).path);
           case "createDir": {

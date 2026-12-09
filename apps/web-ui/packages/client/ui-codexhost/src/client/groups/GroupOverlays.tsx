@@ -19,6 +19,7 @@ import type { GroupStore, GroupStoreState } from "./store.ts";
 
 interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
+  readonly createSeed: GroupStoreState["createSeed"];
   readonly renameRoom: GroupRoom | undefined;
   readonly deleteRoom: GroupRoom | undefined;
   readonly hideToastSeq: number | null;
@@ -69,6 +70,7 @@ export function GroupOverlays({
     if (
       prev !== null &&
       prev.createModalOpen === raw.createModalOpen &&
+      prev.createSeed === raw.createSeed &&
       prev.renameRoom === renameRoom &&
       prev.deleteRoom === deleteRoom &&
       prev.hideToastSeq === raw.hideToastSeq &&
@@ -78,6 +80,7 @@ export function GroupOverlays({
     }
     const next: GroupOverlaySnapshot = {
       createModalOpen: raw.createModalOpen,
+      createSeed: raw.createSeed,
       renameRoom,
       deleteRoom,
       hideToastSeq: raw.hideToastSeq,
@@ -151,6 +154,7 @@ export function GroupOverlays({
       <GroupEditorModal
         open={state.createModalOpen}
         mode="create"
+        createSeed={state.createSeed}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
         harnessCatalog={harnessCatalog}

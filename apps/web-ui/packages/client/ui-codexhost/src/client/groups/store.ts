@@ -30,6 +30,7 @@ import type {
   HarnessId,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
+import { resolveGroupMaxAgentHops } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { deriveSidebarGroupRooms, roomTimestampMs } from "./derive.ts";
@@ -39,6 +40,37 @@ import {
   type LatestLeaderQueue,
   type RoomLeaderQueueState,
 } from "./reply-target.ts";
+
+export interface GroupCreateSeed {
+  readonly title: string;
+  readonly defaultCwd: string;
+  readonly leaderIndex: number;
+  readonly unmentionedPolicy: GroupRoom["unmentionedPolicy"];
+  readonly allowAgentMentions: boolean;
+  readonly maxAgentHops: number;
+  readonly members: readonly Pick<
+    GroupRoom["members"][number],
+    "displayName" | "harnessId" | "roleSlug" | "roleSnapshot"
+  >[];
+}
+
+function copyGroupConfiguration(room: GroupRoom): GroupCreateSeed {
+  const members = room.members.filter((member) => member.status !== "removed");
+  return {
+    title: room.title,
+    defaultCwd: room.projectlessWorkspace ? "" : room.defaultCwd,
+    leaderIndex: members.findIndex((member) => member.memberId === room.leaderMemberId),
+    unmentionedPolicy: room.unmentionedPolicy,
+    allowAgentMentions: room.allowAgentMentions,
+    maxAgentHops: resolveGroupMaxAgentHops(room),
+    members: members.map(({ displayName, harnessId, roleSlug, roleSnapshot }) => ({
+      displayName,
+      harnessId,
+      ...(roleSlug ? { roleSlug } : {}),
+      ...(roleSnapshot ? { roleSnapshot } : {}),
+    })),
+  };
+}
 
 const MESSAGE_PAGE_LIMIT = 80;
 const MAX_RETAINED_TAIL_MESSAGES = 200;
@@ -127,6 +159,7 @@ export interface GroupStoreState {
   readonly dismissedReturnKeys: readonly string[];
   /** Overlay modals driven from sidebar rows or group page header. */
   readonly createModalOpen: boolean;
+  readonly createSeed: GroupCreateSeed | null;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
   /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
@@ -302,6 +335,7 @@ export class GroupStore {
     returnToGroupThreadId: null,
     dismissedReturnKeys: [],
     createModalOpen: false,
+    createSeed: null,
     renameRoomId: null,
     deleteRoomId: null,
     showInSidebar: readPersistedShowInSidebar(),
@@ -715,6 +749,7 @@ export class GroupStore {
     this.upsertRoom(room);
     this.store.update((draft) => {
       draft.createModalOpen = false;
+      draft.createSeed = null;
       draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: [] };
       draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: false };
     });
@@ -1150,15 +1185,18 @@ export class GroupStore {
     }
   }
 
-  openCreateModal(): void {
+  openCreateModal(source?: GroupRoom): void {
+    if (source?.remote) return;
     this.store.update((draft) => {
       draft.createModalOpen = true;
+      draft.createSeed = source ? copyGroupConfiguration(source) : null;
     });
   }
 
   closeCreateModal(): void {
     this.store.update((draft) => {
       draft.createModalOpen = false;
+      draft.createSeed = null;
     });
   }
 

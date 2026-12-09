@@ -7,6 +7,7 @@ import {
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   GITHUB_STAR_ADD_METHOD,
@@ -87,6 +88,8 @@ export async function serveChClientGateway(
       const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
       const supportsGroupTurnNotifications =
         url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
+      const supportsHarnessAccountsChanged =
+        url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
       const stop = channel.subscribe((event) => {
         if (event.type === "connection") {
           if (!event.online && !response.writableEnded && !response.destroyed) {
@@ -116,7 +119,8 @@ export async function serveChClientGateway(
           (event.type === "sections-changed" && !supportsSections) ||
           (event.type === "groups-changed" && !supportsGroups) ||
           (event.type === "roles-changed" && !supportsRoles) ||
-          (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
+          (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
+          (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
         const frame = hidden
           ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
           : event;

@@ -17,6 +17,7 @@ import {
   AGENT_ROLES_CAPABILITY,
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
+  HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   THREAD_SECTION_CAPABILITY,
 } from "@codexhost/shared-contracts";
 import type { JsonValue } from "@codexhost/protocol-core";
@@ -112,6 +113,8 @@ export async function startClientChannelServer(options: {
         const supportsRoles = url.searchParams.get(AGENT_ROLES_CAPABILITY) === "1";
         const supportsGroupTurnNotifications =
           url.searchParams.get(GROUP_TURN_NOTIFICATIONS_CAPABILITY) === "1";
+        const supportsHarnessAccountsChanged =
+          url.searchParams.get(HARNESS_ACCOUNTS_CHANGED_CAPABILITY) === "1";
         response.writeHead(200, {
           "content-type": "application/x-ndjson",
           "cache-control": "no-store",
@@ -126,7 +129,8 @@ export async function startClientChannelServer(options: {
             (event.type === "sections-changed" && !supportsSections) ||
             (event.type === "groups-changed" && !supportsGroups) ||
             (event.type === "roles-changed" && !supportsRoles) ||
-            (event.type === "group-turn-notification" && !supportsGroupTurnNotifications);
+            (event.type === "group-turn-notification" && !supportsGroupTurnNotifications) ||
+            (event.type === "harness-accounts-changed" && !supportsHarnessAccountsChanged);
           const frame = hidden
             ? { type: "hello", version: 1, cursor: event.cursor, reset: true }
             : event;

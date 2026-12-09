@@ -2111,7 +2111,8 @@ export class AppServerHost {
       ],
       applyHarnessPreferences: (snapshot) => this.#applyHarnessPreferences(snapshot),
       attachUsageStatistics: () => this.#attachUsageStatistics(),
-      inspectHarnessAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh),
+      inspectHarnessAccount: (adapter, refresh, allowCredentialRefresh) =>
+        this.#inspectHarnessAccount(adapter, refresh, allowCredentialRefresh),
       recycleSessions: (params) => this.recycleSessions(params),
       releaseAnnouncement: options.releaseAnnouncement,
       productTelemetry: options.productTelemetry,
@@ -4079,8 +4080,11 @@ export class AppServerHost {
   #inspectHarnessAccount(
     adapter: HarnessAdapter,
     refresh = false,
+    allowCredentialRefresh = true,
   ): Promise<HarnessAccountInspectResult> {
-    return this.#accountInspections.inspect(adapter, this.#pluginDescriptors, refresh);
+    return this.#accountInspections.inspect(adapter, this.#pluginDescriptors, refresh, {
+      allowCredentialRefresh,
+    });
   }
 
   /**
@@ -4114,7 +4118,7 @@ export class AppServerHost {
       releaseIdle: (harnessId) => this.#externalRuntime.idleRelease.releaseIdle({ harnessId }),
       invalidateAccounts: (harnessId) =>
         this.#accountInspections.invalidate(harnessId as HarnessId | undefined),
-      inspectAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh),
+      inspectAccount: (adapter, refresh) => this.#inspectHarnessAccount(adapter, refresh, false),
     };
   }
 

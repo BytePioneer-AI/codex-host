@@ -120,6 +120,7 @@ async function fetchAccountQuotas(
   locale: string,
   labels: OpsQuotaPeriodLabels,
   refresh: boolean,
+  allowCredentialRefresh: boolean,
 ): Promise<AccountQuotaFetchOutcome> {
   const gate = createConcurrencyGate(QUOTA_INSPECT_CONCURRENCY);
   const [codexSettled, sourcesSettled] = await Promise.allSettled([
@@ -168,7 +169,12 @@ async function fetchAccountQuotas(
           gate(async () => {
             if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
             return runWithTimeout(signal, (timeoutSignal) =>
-              opsStripApi.inspectHarnessAccount(source.harnessId, timeoutSignal, refresh),
+              opsStripApi.inspectHarnessAccount(
+                source.harnessId,
+                timeoutSignal,
+                refresh,
+                allowCredentialRefresh,
+              ),
             );
           }),
         ),
@@ -277,6 +283,7 @@ export function QuotaFloatingOrb({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeControllerRef = useRef<AbortController | null>(null);
+  const refreshInFlightRef = useRef(false);
   const connectedRef = useRef(connected);
   connectedRef.current = connected;
   const viewportRef = useRef(viewport);
@@ -308,13 +315,25 @@ export function QuotaFloatingOrb({
   }, [cancelRetreat]);
 
   const runFetch = useCallback(
-    (options?: { readonly refresh?: boolean }) => {
+    (options?: { readonly refresh?: boolean; readonly allowCredentialRefresh?: boolean }) => {
       if (!connectedRef.current || opsPreferencesStore.getSnapshot().quotaOrbHidden) return;
+      if (refreshInFlightRef.current && options?.refresh !== true) {
+        // A Host notification that lands mid-refresh is replayed once after it finishes.
+        pendingExternalRefreshRef.current = true;
+        return;
+      }
       activeControllerRef.current?.abort();
       const controller = new AbortController();
       activeControllerRef.current = controller;
+      refreshInFlightRef.current = true;
       setRefreshing(true);
-      void fetchAccountQuotas(controller.signal, locale, periodLabels, options?.refresh === true)
+      void fetchAccountQuotas(
+        controller.signal,
+        locale,
+        periodLabels,
+        options?.refresh === true,
+        options?.allowCredentialRefresh !== false,
+      )
         .then((outcome) => {
           if (controller.signal.aborted) return;
           if (outcome.codexOk && outcome.harnessOk) {
@@ -326,8 +345,10 @@ export function QuotaFloatingOrb({
         .finally(() => {
           if (activeControllerRef.current === controller) {
             activeControllerRef.current = null;
+            refreshInFlightRef.current = false;
             setRefreshing(false);
           } else if (activeControllerRef.current === null) {
+            refreshInFlightRef.current = false;
             setRefreshing(false);
           }
         });
@@ -347,6 +368,7 @@ export function QuotaFloatingOrb({
     if (!connected || prefs.quotaOrbHidden) {
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      refreshInFlightRef.current = false;
       setRefreshing(false);
       return;
     }
@@ -363,7 +385,7 @@ export function QuotaFloatingOrb({
       if (pendingExternalRefreshRef.current) {
         // The Host cache changed while the page could not show it; read it now.
         pendingExternalRefreshRef.current = false;
-        runFetch({ refresh: false });
+        runFetch({ refresh: false, allowCredentialRefresh: false });
         return;
       }
       if (Date.now() - lastFetchedAtRef.current >= REFRESH_INTERVAL_MS) {
@@ -377,6 +399,7 @@ export function QuotaFloatingOrb({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       activeControllerRef.current?.abort();
       activeControllerRef.current = null;
+      refreshInFlightRef.current = false;
       setRefreshing(false);
     };
   }, [connected, prefs.quotaOrbHidden, runFetch]);
@@ -391,7 +414,7 @@ export function QuotaFloatingOrb({
         document.visibilityState === "visible"
       ) {
         pendingExternalRefreshRef.current = false;
-        runFetch({ refresh: false });
+        runFetch({ refresh: false, allowCredentialRefresh: false });
         return;
       }
       // Deferred like every other refresh while the settings page is open; its closing effect
@@ -399,6 +422,13 @@ export function QuotaFloatingOrb({
       pendingExternalRefreshRef.current = true;
     });
   }, [runFetch]);
+
+  useEffect(() => {
+    if (refreshing || !pendingExternalRefreshRef.current) return;
+    if (document.visibilityState !== "visible" || settingsOpenStore.getSnapshot()) return;
+    pendingExternalRefreshRef.current = false;
+    runFetch({ refresh: false, allowCredentialRefresh: false });
+  }, [refreshing, runFetch]);
 
   useEffect(() => {
     return subscribeLiveQuota((entry) => {
@@ -416,8 +446,11 @@ export function QuotaFloatingOrb({
       return;
     }
     if (wasOpen && connected && !prefs.quotaOrbHidden && document.visibilityState === "visible") {
+      const pendingExternalRefresh = pendingExternalRefreshRef.current;
       pendingExternalRefreshRef.current = false;
-      runFetch();
+      runFetch(
+        pendingExternalRefresh ? { refresh: false, allowCredentialRefresh: false } : undefined,
+      );
     }
   }, [connected, prefs.quotaOrbHidden, runFetch, settingsOpen]);
 

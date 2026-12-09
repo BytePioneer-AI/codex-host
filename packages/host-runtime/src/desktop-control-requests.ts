@@ -129,6 +129,7 @@ export interface DesktopControlRequestHost {
   inspectHarnessAccount(
     adapter: HarnessAdapter,
     refresh?: boolean,
+    allowCredentialRefresh?: boolean,
   ): Promise<HarnessAccountInspectResult>;
   recycleSessions(params: SessionsRecycleParams): Promise<SessionsRecycleResult>;
   readonly releaseAnnouncement: HostReleaseAnnouncement | undefined;
@@ -514,7 +515,11 @@ export class DesktopControlRequests {
           return;
         }
         const result = harnessAccountInspectResultSchema.parse(
-          await this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+          await this.#host.inspectHarnessAccount(
+            adapter,
+            params.data.refresh === true,
+            params.data.allowCredentialRefresh,
+          ),
         );
         await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       });
@@ -532,7 +537,11 @@ export class DesktopControlRequests {
         await this.#host.waitForPlugins();
         const inspections = await Promise.all(
           [...this.#host.externalAdapters.values()].map((adapter) =>
-            this.#host.inspectHarnessAccount(adapter, params.data.refresh === true),
+            this.#host.inspectHarnessAccount(
+              adapter,
+              params.data.refresh === true,
+              params.data.allowCredentialRefresh,
+            ),
           ),
         );
         const result = harnessAccountListResultSchema.parse({

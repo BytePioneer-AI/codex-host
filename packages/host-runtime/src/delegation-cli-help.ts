@@ -234,6 +234,16 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
       .map(([, help]) => help.split("\n")[0]);
     return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
   }
+  if (
+    group === "harness" &&
+    command === "account" &&
+    (!subcommand || subcommand === "--help" || subcommand === "-h" || subcommand === "help")
+  ) {
+    const usages = Object.entries(COMMAND_HELP)
+      .filter(([name]) => name.startsWith("harness account "))
+      .map(([, help]) => help.split("\n")[0]);
+    return `${usages.join("\n")}\n\n${COMMAND_TAIL}\n`;
+  }
   if (subcommand && hasHelpOption(afterSubcommand)) {
     const nestedName = `${group} ${command} ${subcommand}`;
     if (Object.hasOwn(COMMAND_HELP, nestedName)) {

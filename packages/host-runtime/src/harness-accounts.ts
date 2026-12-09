@@ -54,7 +54,15 @@ export async function inspectHarnessAccount(
   if (!adapter.inspectAccount && !adapter.inspectAccounts) {
     return harnessAccountInspectResultSchema.parse({ ...identity, account: null });
   }
-  const input = options?.refresh ? { refresh: true } : undefined;
+  const refreshInput = options?.refresh === true;
+  const allowCredentialRefresh = options?.allowCredentialRefresh === false;
+  const input =
+    refreshInput || allowCredentialRefresh
+      ? {
+          ...(refreshInput ? { refresh: true } : {}),
+          ...(allowCredentialRefresh ? { allowCredentialRefresh: false } : {}),
+        }
+      : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
@@ -114,10 +122,16 @@ interface CachedHarnessAccountInspection {
   readonly freshUntil: number;
 }
 
+const NO_CREDENTIAL_REFRESH_SUFFIX = "\0no-credential-refresh";
+
+function harnessAccountCacheKey(harnessId: HarnessId, allowCredentialRefresh: boolean): string {
+  return allowCredentialRefresh ? harnessId : `${harnessId}${NO_CREDENTIAL_REFRESH_SUFFIX}`;
+}
+
 /** Per-Harness result cache shared by progressive and legacy account inspection routes. */
 export class HarnessAccountInspectionCache {
-  readonly #results = new Map<HarnessId, CachedHarnessAccountInspection>();
-  readonly #flights = new Map<HarnessId, Promise<HarnessAccountInspectResult>>();
+  readonly #results = new Map<string, CachedHarnessAccountInspection>();
+  readonly #flights = new Map<string, Promise<HarnessAccountInspectResult>>();
   readonly #listeners = new Set<
     (harnessId: HarnessId, result: HarnessAccountInspectResult) => void
   >();
@@ -152,8 +166,13 @@ export class HarnessAccountInspectionCache {
       this.#results.clear();
       this.#flights.clear();
     } else {
-      this.#results.delete(harnessId);
-      this.#flights.delete(harnessId);
+      for (const key of [
+        harnessAccountCacheKey(harnessId, true),
+        harnessAccountCacheKey(harnessId, false),
+      ]) {
+        this.#results.delete(key);
+        this.#flights.delete(key);
+      }
     }
   }
 
@@ -161,28 +180,41 @@ export class HarnessAccountInspectionCache {
     adapter: HarnessAdapter,
     descriptors: readonly HarnessPluginDescriptor[],
     refresh = false,
+    options?: InspectHarnessAccountInput,
   ): Promise<HarnessAccountInspectResult> {
-    const cached = this.#results.get(adapter.harnessId);
+    const allowCredentialRefresh = options?.allowCredentialRefresh !== false;
+    const cacheKey = harnessAccountCacheKey(adapter.harnessId, allowCredentialRefresh);
+    const cached = this.#results.get(cacheKey);
     if (!refresh && cached && this.now() < cached.freshUntil) {
       return Promise.resolve(cached.result);
     }
-    const active = this.#flights.get(adapter.harnessId);
+    const active = this.#flights.get(cacheKey);
     if (!refresh && active) return active;
     const flight = inspectHarnessAccount(
       adapter,
       descriptors,
       DEFAULT_ACCOUNT_INSPECTION_TIMEOUT_MS,
-      refresh ? { refresh: true } : undefined,
+      {
+        ...(refresh ? { refresh: true } : {}),
+        ...(options?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
+      },
     )
       .then((result) => {
         // Only the flight still registered for this Harness may write back: one that
         // `invalidate()` dropped while it was running must not put its stale snapshot back.
-        if (this.#flights.get(adapter.harnessId) === flight) {
-          this.#results.set(adapter.harnessId, {
-            result,
-            freshUntil: this.now() + this.ttlMs,
-          });
+        if (this.#flights.get(cacheKey) === flight) {
+          const snapshot = { result, freshUntil: this.now() + this.ttlMs };
+          this.#results.set(cacheKey, snapshot);
           if (refresh) {
+            // A credential-enabled forced refresh is authoritative for the read-only bucket
+            // too, so a queued silent notification cannot replay an older maintenance null.
+            // Drop any older read-only flight so its late result cannot overwrite this snapshot.
+            // The reverse is not allowed: a maintenance result must never suppress settings.
+            if (allowCredentialRefresh) {
+              const readOnlyKey = harnessAccountCacheKey(adapter.harnessId, false);
+              this.#flights.delete(readOnlyKey);
+              this.#results.set(readOnlyKey, snapshot);
+            }
             // The snapshot is already stored; a failed notification must not fail the refresh.
             for (const listener of [...this.#listeners]) {
               try {
@@ -196,11 +228,11 @@ export class HarnessAccountInspectionCache {
         return result;
       })
       .finally(() => {
-        if (this.#flights.get(adapter.harnessId) === flight) {
-          this.#flights.delete(adapter.harnessId);
+        if (this.#flights.get(cacheKey) === flight) {
+          this.#flights.delete(cacheKey);
         }
       });
-    this.#flights.set(adapter.harnessId, flight);
+    this.#flights.set(cacheKey, flight);
     return flight;
   }
 }

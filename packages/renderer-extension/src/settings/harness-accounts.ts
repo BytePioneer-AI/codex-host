@@ -53,6 +53,7 @@ export function createHarnessAccounts(
       Pick<RendererHarnessAccountClient, "listHarnessAccountSources" | "inspectHarnessAccount">
     >,
     force: boolean,
+    silent: boolean,
     isCurrent: () => boolean,
   ): Promise<boolean> => {
     let sources: HarnessAccountSourceListResult;
@@ -69,6 +70,7 @@ export function createHarnessAccounts(
           const result = await client.inspectHarnessAccount({
             harnessId: source.harnessId,
             ...(force ? { refresh: true } : {}),
+            ...(silent ? { allowCredentialRefresh: false } : {}),
           });
           if (!isCurrent() || result.harnessId !== source.harnessId) return;
           for (const key of [...byAccount.keys()]) {
@@ -130,12 +132,16 @@ export function createHarnessAccounts(
                 inspectHarnessAccount: client.inspectHarnessAccount.bind(client),
               },
               force,
+              silent,
               isCurrent,
             )
           : false;
       if (progressive || !isCurrent()) return;
       if (!client.listHarnessAccounts) return;
-      const result = await client.listHarnessAccounts(force ? { refresh: true } : {});
+      const result = await client.listHarnessAccounts({
+        ...(force ? { refresh: true } : {}),
+        ...(silent ? { allowCredentialRefresh: false } : {}),
+      });
       if (isCurrent()) accounts = sortedAccounts(result.accounts);
     } catch {
       // Do not keep stale identities after authentication changes or a failed query.

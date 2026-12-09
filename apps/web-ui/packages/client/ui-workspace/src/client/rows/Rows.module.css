@@ -321,7 +321,7 @@
 .sessionRow,
 .searchResultRow {
   --ch-sidebar-text-primary: #1a1c1f;
-  font-family: var(--dsw-font-family);
+  font-family: -apple-system, "system-ui", "Segoe UI", sans-serif;
   font-size: 14px;
   font-weight: 430;
   line-height: 20px;
@@ -463,7 +463,7 @@
 
 @media (hover: none), (pointer: coarse) {
   .sessionRow:not(:has(> [data-thread-summary])) .identityButton::after {
-    inset: -12px -6px -12px -8px;
+    inset: -5px -6px -5px -8px;
   }
 }
 
@@ -866,9 +866,11 @@
   }
 }
 
-/* Frame phone layout only: touch laptops and desktop search keep their rules. */
-:global([data-phone-drawer]) .sessionRow {
-  min-height: 44px;
+/* Frame phone layout only: touch laptops and desktop search keep their rules.
+   Phone rows match the reference drawer's ~36px pitch (34px row + 2px gap);
+   the 44px touch floor is preserved through the hit-expansion insets below. */
+:global([data-phone-drawer]) :is(.projectRow, .sessionRow) {
+  min-height: 34px;
 }
 
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
@@ -1142,12 +1144,20 @@
 }
 
 /* Keep the hit target and keyboard ring; a press changes the glyph, not a
-   second rectangle over the row's feedback. */
+   second rectangle over the row's feedback. The compact 34px box matches the
+   row pitch; the ::after inset restores the 44px touch reach. */
 :global([data-phone-drawer]) .iconButton {
-  width: 44px;
-  height: 44px;
+  position: relative;
+  width: 34px;
+  height: 34px;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
+}
+
+:global([data-phone-drawer]) .iconButton::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
 }
 
 :global([data-phone-drawer]) .iconButton:active {

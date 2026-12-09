@@ -549,6 +549,12 @@
   padding-right: 12px;
   will-change: transform;
   box-sizing: border-box;
+  /* Android Chrome font boosting inflates unguarded text blocks (the New
+     Session label rendered ~19px instead of 14px). The drawer's rows and
+     headers are tuned at fixed 14px/20px steps, so pin the adjustment scale
+     here; text-size-adjust inherits to every block inside the drawer. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 /* Keep the Windows caption bar and its bottom hairline clear above the phone

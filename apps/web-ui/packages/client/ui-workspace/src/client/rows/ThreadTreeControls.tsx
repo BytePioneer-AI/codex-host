@@ -10,11 +10,7 @@ import {
 } from "react";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { useThreadTreeView } from "./ThreadTreeView.tsx";
-import {
-  effectiveThreadDescendantCount,
-  threadChildrenMoreInfo,
-  threadChildrenOverflowKey,
-} from "../thread-tree.ts";
+import { threadChildrenMoreInfo, threadChildrenOverflowKey } from "../thread-tree.ts";
 import type { SessionNode } from "../tree.ts";
 import css from "./ThreadTreeControls.module.css";
 import { threadTreeSummary } from "./thread-tree-presentation.ts";
@@ -193,11 +189,13 @@ function ThreadTreeBranch({
 
 export function ThreadTreeSummary({
   node,
+  count,
   title,
   toggle,
   t,
 }: {
   node: SessionNode;
+  count: number;
   title: string;
   toggle: () => void;
   t: WorkspaceBrowserProps["t"];
@@ -215,7 +213,6 @@ export function ThreadTreeSummary({
     };
   }, []);
   const tree = node.tree;
-  const count = effectiveThreadDescendantCount(node);
   if (count === 0) return null;
   const activity = tree?.activity ?? { running: 0, pendingInteraction: 0, completed: 0 };
   const summary = threadTreeSummary(count, activity, t);

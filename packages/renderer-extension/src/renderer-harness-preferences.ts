@@ -13,6 +13,7 @@ export const HARNESS_PREFERENCES_UPDATED_EVENT = "codexhost:harness-preferences-
 interface State {
   generation: number;
   snapshot?: HarnessPreferenceSnapshot;
+  lastConfirmedSnapshot?: HarnessPreferenceSnapshot;
   client: RendererModelClient | null;
   tail: Promise<unknown>;
   status: "pending" | "applied" | "unavailable" | "failed";
@@ -29,6 +30,10 @@ const stateOf = (id: string) => {
 export function rendererHarnessPreferences(hostId = "local") {
   return stateOf(hostId).snapshot;
 }
+export function rendererLastConfirmedHarnessPreferences(hostId = "local") {
+  const state = stateOf(hostId);
+  return state.snapshot ?? state.lastConfirmedSnapshot;
+}
 export function rendererHarnessPreferenceStatus(hostId = "local") {
   return stateOf(hostId).status;
 }
@@ -44,6 +49,7 @@ function accept(owner: Window, hostId: string, snapshot: HarnessPreferenceSnapsh
   const changed =
     state.status !== "applied" || JSON.stringify(state.snapshot) !== JSON.stringify(snapshot);
   state.snapshot = snapshot;
+  state.lastConfirmedSnapshot = snapshot;
   state.status = "applied";
   if (changed) notify(owner, hostId);
 }
@@ -248,6 +254,7 @@ export function installRendererHarnessPreferenceSync(owner: Window) {
           state.client = null;
           state.generation++;
           delete state.snapshot;
+          delete state.lastConfirmedSnapshot;
           state.status = "unavailable";
         }
       }

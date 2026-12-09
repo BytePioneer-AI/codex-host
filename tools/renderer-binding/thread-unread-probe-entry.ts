@@ -54,7 +54,9 @@ export async function inspect() {
         timer = setTimeout(resolve, 5_000);
       }),
     ]);
-    const unknown = ids.filter((id) => typeof latest[id] !== "boolean").length;
+    const badge = await inspectDesktopBadgeBindings(window);
+    const snapshot = latest;
+    const unknown = ids.filter((id) => typeof snapshot[id] !== "boolean").length;
     if (unknown)
       return {
         state: "unverified",
@@ -62,32 +64,29 @@ export async function inspect() {
         requested: ids.length,
         unknown,
       };
-    const mismatches = ids.filter((id) => latest[id] !== reader(scope.get, `local:${id}`)).length;
-    const badge = await inspectDesktopBadgeBindings(window);
-    const activeProductMode = badge.productModeSelector
-      ? scope.get(badge.productModeSelector)
-      : null;
+    const mismatches = ids.filter((id) => snapshot[id] !== reader(scope.get, `local:${id}`)).length;
     const badgeBindings = {
       messageBus: badge.messageBus !== null,
       sidebarKeys: badge.sidebarKeysSelector !== null,
       automationUnread: badge.automationUnreadSelector !== null,
-      productMode: badge.productModeSelector !== null,
+      productMode: badge.productMode,
       workVisibility: badge.workVisibilityFamily !== null,
+      workLocalThreadsAllowed: badge.workLocalThreadsAllowed,
       mountedBadgeCount: badge.mountedBadgeCount,
     };
     const badgeReady =
       badgeBindings.messageBus &&
       badgeBindings.sidebarKeys &&
       badgeBindings.automationUnread &&
-      badgeBindings.productMode &&
-      (activeProductMode !== "work" || badgeBindings.workVisibility) &&
+      (badge.productMode === "codex" ||
+        (badge.productMode === "work" && typeof badge.workLocalThreadsAllowed === "boolean")) &&
       badgeBindings.mountedBadgeCount !== null;
     return {
       state: mismatches ? "mismatch" : badgeReady ? "pass" : "unverified",
       ...(badgeReady ? {} : { reason: "app-badge-binding-unavailable" }),
       requested: ids.length,
       unmounted: ids.filter((id) => !mounted.has(id)).length,
-      unread: ids.filter((id) => latest[id] === true).length,
+      unread: ids.filter((id) => snapshot[id] === true).length,
       mismatches,
       badgeBindings,
     };

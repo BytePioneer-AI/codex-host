@@ -2,6 +2,7 @@ import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferenceStatus,
   rendererHarnessPreferences,
+  rendererLastConfirmedHarnessPreferences,
   writeRendererHarnessPreferences,
 } from "../renderer-harness-preferences.js";
 import {
@@ -146,8 +147,10 @@ export function createAppearanceSettingsPage(
         excludeBadgeId,
         excludeBadgeRow.description.id,
       );
-      const readExcludeSubConversationsFromBadge = (): boolean =>
-        rendererHarnessPreferences("local")?.values.excludeSubConversationsFromBadge ?? true;
+      const readExcludeSubConversationsFromBadge = (): boolean => {
+        const snapshot = rendererLastConfirmedHarnessPreferences("local");
+        return snapshot ? (snapshot.values.excludeSubConversationsFromBadge ?? true) : false;
+      };
       excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
       excludeBadgeToggle.addEventListener("change", () => {
         const exclude = excludeBadgeToggle.checked;
@@ -157,7 +160,9 @@ export function createAppearanceSettingsPage(
           excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
         });
       });
-      const syncExcludeBadge = (): void => {
+      const syncExcludeBadge = (event: Event): void => {
+        const detail = (event as CustomEvent<{ hostId?: string }>).detail;
+        if (detail?.hostId && detail.hostId !== "local") return;
         if (rendererHarnessPreferenceStatus("local") === "pending") return;
         excludeBadgeToggle.checked = readExcludeSubConversationsFromBadge();
       };

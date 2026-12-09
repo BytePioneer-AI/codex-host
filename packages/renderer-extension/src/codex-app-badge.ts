@@ -12,7 +12,7 @@ import {
 } from "./codex-thread-unread.js";
 import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
-  rendererHarnessPreferences,
+  rendererLastConfirmedHarnessPreferences,
 } from "./renderer-harness-preferences.js";
 
 const BADGE_MESSAGE_TYPE = "electron-set-badge-count";
@@ -52,7 +52,9 @@ export interface DesktopBadgeBindings {
   readonly sidebarKeysSelector: unknown;
   readonly automationUnreadSelector: unknown;
   readonly productModeSelector: unknown;
+  readonly productMode: "codex" | "work" | null;
   readonly workVisibilityFamily: unknown;
+  readonly workLocalThreadsAllowed: boolean | null;
   readonly mountedBadgeCount: number | null;
 }
 
@@ -283,6 +285,21 @@ export function readMountedDesktopBadgeCount(doc: Document): number | null {
   return matched;
 }
 
+function readMountedWorkVisibility(
+  scope: RendererAppScope,
+  workVisibilityFamily: unknown,
+): WorkVisibilitySnapshot | null {
+  if (!workVisibilityFamily) return null;
+  const members = scope.node.familyBindings?.get(workVisibilityFamily);
+  if (!(members instanceof Map) || !members.has("work")) return null;
+  try {
+    const value = scope.get(workVisibilityFamily, "work");
+    return isWorkVisibilitySnapshot(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Read-only discovery snapshot used by tooling probes to verify live Desktop compatibility. */
 export async function inspectDesktopBadgeBindings(
   ownerWindow: Window,
@@ -322,6 +339,12 @@ export async function inspectDesktopBadgeBindings(
         ).catch(() => null)
       : Promise.resolve(null),
   ]);
+  const rawProductMode =
+    scope && productModeSelector ? readCachedSelector(scope, productModeSelector) : undefined;
+  const productMode =
+    rawProductMode === "codex" || rawProductMode === "work" ? rawProductMode : null;
+  const workVisibilityFamily = scope ? findWorkVisibilityFamily(scope) : null;
+  const workVisibility = scope ? readMountedWorkVisibility(scope, workVisibilityFamily) : null;
   return {
     messageBus,
     readState,
@@ -329,7 +352,9 @@ export async function inspectDesktopBadgeBindings(
     sidebarKeysSelector,
     automationUnreadSelector,
     productModeSelector,
-    workVisibilityFamily: scope ? findWorkVisibilityFamily(scope) : null,
+    productMode,
+    workVisibilityFamily,
+    workLocalThreadsAllowed: workVisibility ? workVisibility.localThreadsAllowed : null,
     mountedBadgeCount: readMountedDesktopBadgeCount(ownerWindow.document),
   };
 }
@@ -353,7 +378,10 @@ export function installDesktopAppBadgeExclusion(
 ): DesktopAppBadgeExclusionHandle {
   const readPreference =
     options.readExcludePreference ??
-    (() => rendererHarnessPreferences("local")?.values.excludeSubConversationsFromBadge ?? true);
+    (() => {
+      const snapshot = rendererLastConfirmedHarnessPreferences("local");
+      return snapshot ? (snapshot.values.excludeSubConversationsFromBadge ?? true) : false;
+    });
 
   let disposed = false;
   let excludeEnabled = readPreference();

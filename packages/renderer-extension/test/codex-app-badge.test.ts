@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ThreadTreeSnapshot } from "@codexhost/shared-contracts";
 import {
   findWorkVisibilityFamily,
+  inspectDesktopBadgeBindings,
   installDesktopAppBadgeExclusion,
   isAutomationUnreadSelectorForScope,
   isNativeMessageBus,
@@ -41,11 +42,13 @@ interface FixtureOptions {
   readonly unreadAutomationThreadIds?: readonly string[];
   readonly productMode?: "codex" | "work";
   readonly workLocalThreadsAllowed?: boolean;
+  readonly mountWorkVisibilityMember?: boolean;
   readonly exposeBus?: boolean;
   readonly exposeSidebarKeys?: boolean;
   readonly exposeAutomationUnread?: boolean;
   readonly exposeProductMode?: boolean;
   readonly readExcludePreference?: () => boolean;
+  readonly useDefaultPreferenceReader?: boolean;
 }
 
 function createBadgeFixture(options: FixtureOptions = {}) {
@@ -101,14 +104,12 @@ function createBadgeFixture(options: FixtureOptions = {}) {
     cachedBindings.set(productModeSelector, Symbol("product-mode-atom"));
   }
 
+  const workFamilyMembers = new Map<unknown, { value?: unknown }>([["codex", {}]]);
+  if (options.mountWorkVisibilityMember !== false) {
+    workFamilyMembers.set("work", {});
+  }
   const familyBindings = new Map<unknown, Map<unknown, { value?: unknown }>>([
-    [
-      workVisibilityFamily,
-      new Map<unknown, { value?: unknown }>([
-        ["codex", {}],
-        ["work", {}],
-      ]),
-    ],
+    [workVisibilityFamily, workFamilyMembers],
   ]);
 
   const buildEntries = () =>
@@ -296,9 +297,9 @@ function createBadgeFixture(options: FixtureOptions = {}) {
       treeListeners.add(receive);
       return () => treeListeners.delete(receive);
     },
-    ...(options.readExcludePreference
-      ? { readExcludePreference: options.readExcludePreference }
-      : {}),
+    ...(options.useDefaultPreferenceReader
+      ? {}
+      : { readExcludePreference: options.readExcludePreference ?? (() => true) }),
     importModule,
   });
   cleanups.push(() => handle.dispose());
@@ -310,6 +311,7 @@ function createBadgeFixture(options: FixtureOptions = {}) {
     sentMessages,
     handle,
     moduleExports,
+    importModule,
     emitTree(parents: Record<string, string>, handoffs?: ThreadTreeSnapshot["handoffs"]) {
       const tree: ThreadTreeSnapshot = {
         parents,
@@ -534,19 +536,63 @@ it.each([
   expect(f.sentMessages.at(-1)).toEqual({ type: "electron-set-badge-count", count: 2 });
 });
 
-it("General settings toggle defaults to enabled and persists subConversationBadge patches", async () => {
+it("keeps unloaded preferences disabled, defaults omitted confirmed fields to enabled, and retains saved false across unavailable reconnects", async () => {
   const patched: unknown[] = [];
   const prefSync = installRendererHarnessPreferenceSync(window);
   cleanups.push(() => prefSync.dispose());
 
+  const f = createBadgeFixture({
+    unreadLocalIds: ["parent-1", "child-1"],
+    allSidebarThreadKeys: ["local:parent-1", "local:child-1"],
+    useDefaultPreferenceReader: true,
+  });
+  const forwardPrefs = (event: Event) => {
+    f.ownerWindow.dispatchEvent(
+      new CustomEvent(HARNESS_PREFERENCES_UPDATED_EVENT, {
+        detail: (event as CustomEvent).detail,
+      }),
+    );
+  };
+  window.addEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, forwardPrefs);
+  cleanups.push(() => window.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, forwardPrefs));
+
+  const mountSwitch = () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const page = createAppearanceSettingsPage(rendererSettingsMessages("en"));
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: host,
+      signal: scope.signal,
+      runLatest: scope.runLatest.bind(scope),
+    });
+    if (typeof cleanup === "function") cleanups.push(cleanup);
+    cleanups.push(() => scope.dispose());
+    const badgeSwitch = [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find(
+      (input) => input.id.includes("exclude-sub-conversations-from-badge"),
+    );
+    expect(badgeSwitch).toBeDefined();
+    return badgeSwitch!;
+  };
+
+  let resolveInitialSnapshot!: (value: unknown) => void;
+  const initialSnapshotPromise = new Promise((resolve) => {
+    resolveInitialSnapshot = resolve;
+  });
   let revision = 1;
-  let exclude = true;
+  let exclude: boolean | undefined;
   const fakeClient = {
-    getHarnessPreferences: vi.fn(async () => ({
-      scope: "external",
-      revision,
-      values: { favorites: {}, excludeSubConversationsFromBadge: exclude },
-    })),
+    getHarnessPreferences: vi.fn(async () => {
+      if (revision === 1) return await initialSnapshotPromise;
+      return {
+        scope: "external",
+        revision,
+        values: {
+          favorites: {},
+          ...(exclude === undefined ? {} : { excludeSubConversationsFromBadge: exclude }),
+        },
+      };
+    }),
     patchHarnessPreferences: vi.fn(async (input: { operations: unknown[] }) => {
       patched.push(...input.operations);
       const op = input.operations[0] as { kind: string; exclude?: boolean };
@@ -563,33 +609,83 @@ it("General settings toggle defaults to enabled and persists subConversationBadg
     subscribeHarnessPreferences: vi.fn(() => () => {}),
   } as unknown as RendererModelClient;
 
+  // Before the initial snapshot resolves, neither Settings nor badge exclusion assumes enabled.
   prefSync.connect("local", fakeClient);
+  const badgeSwitch = mountSwitch();
   await flushMicrotasks();
+  expect(badgeSwitch.checked).toBe(false);
+  f.bus.dispatchMessage("electron-set-badge-count", { count: 2 });
+  expect(f.sentMessages.at(-1)).toEqual({ type: "electron-set-badge-count", count: 2 });
 
-  const host = document.createElement("div");
-  document.body.append(host);
-  const page = createAppearanceSettingsPage(rendererSettingsMessages("en"));
-  const scope = new RendererSettingsPageScope();
-  const cleanup = page.mount({
-    content: host,
-    signal: scope.signal,
-    runLatest: scope.runLatest.bind(scope),
+  // Once confirmed with the field omitted, both default to enabled and exclude child-1.
+  resolveInitialSnapshot({
+    scope: "external",
+    revision: 1,
+    values: { favorites: {} },
   });
-  if (typeof cleanup === "function") cleanups.push(cleanup);
-  cleanups.push(() => scope.dispose());
+  await flushMicrotasks();
+  f.emitTree({ "child-1": "parent-1" });
+  await flushMicrotasks();
+  expect(badgeSwitch.checked).toBe(true);
+  expect(f.sentMessages.at(-1)).toEqual({ type: "electron-set-badge-count", count: 1 });
 
-  const switches = [...host.querySelectorAll<HTMLInputElement>('input[role="switch"]')];
-  const badgeSwitch = switches.find((input) =>
-    input.id.includes("exclude-sub-conversations-from-badge"),
-  );
-  expect(badgeSwitch).toBeDefined();
-  expect(badgeSwitch!.checked).toBe(true);
+  // Turning off persists false and restores raw badge count.
+  badgeSwitch.checked = false;
+  badgeSwitch.dispatchEvent(new Event("change"));
+  await flushMicrotasks();
+  expect(patched).toEqual([{ kind: "subConversationBadge", exclude: false }]);
+  expect(f.sentMessages.at(-1)).toEqual({ type: "electron-set-badge-count", count: 2 });
 
-  badgeSwitch!.checked = false;
-  badgeSwitch!.dispatchEvent(new Event("change"));
+  // Replacing the local client with a failing/unavailable client retains saved false everywhere.
+  const failingClient = {
+    getHarnessPreferences: vi.fn(async () => {
+      throw new Error("Host unavailable");
+    }),
+    patchHarnessPreferences: vi.fn(async () => {
+      throw new Error("Host unavailable");
+    }),
+    subscribeHarnessPreferences: vi.fn(() => () => {}),
+  } as unknown as RendererModelClient;
+  prefSync.connect("local", failingClient);
   await flushMicrotasks();
 
-  expect(patched).toEqual([{ kind: "subConversationBadge", exclude: false }]);
+  expect(badgeSwitch.checked).toBe(false);
+  expect(mountSwitch().checked).toBe(false);
+  f.emitTree({ "child-1": "parent-1" });
+  f.bus.dispatchMessage("electron-set-badge-count", { count: 2 });
+  await flushMicrotasks();
+  expect(f.sentMessages.at(-1)).toEqual({ type: "electron-set-badge-count", count: 2 });
+});
+
+it("inspectDesktopBadgeBindings verifies mounted work visibility member and accepts localThreadsAllowed false", async () => {
+  const unmountedWork = createBadgeFixture({
+    productMode: "work",
+    mountWorkVisibilityMember: false,
+    initialBadgeCount: 2,
+  });
+  const unmountedResult = await inspectDesktopBadgeBindings(
+    unmountedWork.ownerWindow,
+    unmountedWork.importModule,
+  );
+  expect(unmountedResult.productMode).toBe("work");
+  expect(unmountedResult.workVisibilityFamily).not.toBeNull();
+  expect(unmountedResult.workLocalThreadsAllowed).toBeNull();
+
+  unmountedWork.handle.dispose();
+  document.body.innerHTML = "";
+
+  const mountedWork = createBadgeFixture({
+    productMode: "work",
+    mountWorkVisibilityMember: true,
+    workLocalThreadsAllowed: false,
+    initialBadgeCount: 2,
+  });
+  const mountedResult = await inspectDesktopBadgeBindings(
+    mountedWork.ownerWindow,
+    mountedWork.importModule,
+  );
+  expect(mountedResult.productMode).toBe("work");
+  expect(mountedResult.workLocalThreadsAllowed).toBe(false);
 });
 
 it("emits local-host-client-changed and reconnects tree watch when local Host drops and returns under a remote Composer", async () => {
@@ -659,8 +755,8 @@ it("emits local-host-client-changed and reconnects tree watch when local Host dr
     const next = adapter.modelControl.clientForHost?.("local") ?? null;
     if (next === lastLocal) return;
     lastLocal = next;
+    clearCount += 1;
     treeRelay.reconnect();
-    if (!next) clearCount += 1;
   };
   window.addEventListener(LOCAL_HOST_CLIENT_CHANGED_EVENT, onLocalChanged);
   cleanups.push(() => window.removeEventListener(LOCAL_HOST_CLIENT_CHANGED_EVENT, onLocalChanged));
@@ -678,6 +774,7 @@ it("emits local-host-client-changed and reconnects tree watch when local Host dr
   activeLocalRoute = makeRoute("local", localRequests2);
   adapter.modelControl.currentHostId?.();
   await flushMicrotasks();
+  expect(clearCount).toBe(2);
   expect(localRequests2).toContain("codexhost/thread/tree/watch");
   expect(receivedTrees.at(-1)?.parents).toEqual({ "child-reconnected": "parent-1" });
 
@@ -732,6 +829,7 @@ it("emits local-host-client-changed and reconnects tree watch when local Host dr
   await flushMicrotasks();
 
   expect(directEvents).toBe(1);
+  expect(clearCount).toBe(3);
   expect(localRequests3.filter((method) => method === "codexhost/thread/tree/watch")).toHaveLength(
     1,
   );

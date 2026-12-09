@@ -4585,10 +4585,11 @@ export function installRendererBindingProbe(
   });
   function syncLocalTreeRelay(force = false): void {
     const next = modelClientForHost("local");
-    if (!force && next === localTreeClient) return;
+    const clientChanged = next !== localTreeClient;
+    if (!force && !clientChanged) return;
     localTreeClient = next;
+    if (clientChanged) appBadgeExclusion.clearTree();
     treeRelay.reconnect();
-    if (!next) appBadgeExclusion.clearTree();
   }
   const onLocalHostClientChange = (): void => {
     syncLocalTreeRelay();

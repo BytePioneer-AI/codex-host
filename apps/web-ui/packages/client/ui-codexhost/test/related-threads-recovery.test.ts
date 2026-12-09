@@ -37,7 +37,7 @@ const read: RelatedThreadReadResponse = {
   liveSupported: true,
   bodyUnavailableReason: "unknown-inherited-boundary",
 };
-const response = () => Response.json({ result: { ok: true, value: read } });
+const response = (value = read) => Response.json({ result: { ok: true, value } });
 
 class Mux extends EventTarget {
   static readonly OPEN = 1;
@@ -245,6 +245,88 @@ describe("related-thread mux recovery", () => {
         });
       }
       expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["before its first frame", "after its first frame"] as const)(
+    "retires the old follow %s when a manual head wins, but accepts a real rollback on its replacement",
+    async (phase) => {
+      store.subscribeViewer(target, () => {});
+      const old = Mux.sockets[0]!;
+      old.open();
+      const oldHead = { type: "snapshot" as const, ...page("11", "12") };
+      if (phase === "after its first frame") old.message({ type: "item", value: oldHead });
+      const verified = {
+        ...page("12", "13"),
+        summary: { ...read.summary, title: "verified head" },
+        nextCursor: "verified cursor",
+      };
+      fetch.mockResolvedValueOnce(response(verified));
+      await store.refreshViewer(target);
+
+      const stale =
+        phase === "before its first frame" ? oldHead : { ...oldHead, turns: page("12").turns };
+      old.message({ type: "item", value: stale });
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        turns: verified.turns,
+        summary: verified.summary,
+        nextCursor: verified.nextCursor,
+        imageRetryGeneration: 1,
+      });
+      expect(Mux.sockets).toHaveLength(2);
+      const fresh = Mux.sockets[1]!;
+      fresh.open();
+      fresh.message({ type: "item", value: { type: "snapshot", ...page("12", "13", "14") } });
+      expect(store.getViewerSnapshot(target).turns).toEqual(page("12", "13", "14").turns);
+      fresh.message({ type: "item", value: { type: "snapshot", ...page("12") } });
+      expect(store.getViewerSnapshot(target).turns).toEqual(page("12").turns);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps manual heads after a protocol end snapshot-only", async () => {
+    store.subscribeViewer(target, () => {});
+    const socket = Mux.sockets[0]!;
+    socket.open();
+    socket.message({ type: "item", value: { type: "snapshot", ...page("old") } });
+    socket.message({ type: "end" });
+    const verified = page("fresh");
+    fetch.mockResolvedValueOnce(response(verified));
+    await store.refreshViewer(target);
+    store.handleReconnect();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(store.getViewerSnapshot(target)).toMatchObject({
+      turns: verified.turns,
+      liveSupported: false,
+    });
+    expect(Mux.sockets).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["pending initial read", "settled initial read", "unknown boundary"] as const)(
+    "uses only the requested HTTP read on a snapshot-only manual refresh (%s)",
+    async (phase) => {
+      vi.stubGlobal("WebSocket", undefined);
+      const initial = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(initial.promise);
+      store.subscribeViewer(target, () => {});
+      const settle = () => initial.resolve(response(page("old")));
+      if (phase !== "pending initial read") {
+        settle();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const verified = phase === "unknown boundary" ? read : page("fresh");
+      fetch.mockResolvedValueOnce(response(verified));
+      await store.refreshViewer(target);
+      if (phase === "pending initial read") settle();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(store.getViewerSnapshot(target)).toMatchObject({
+        turns: verified.turns,
+        liveSupported: false,
+        imageRetryGeneration: 1,
+      });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(Mux.sockets).toHaveLength(0);
     },
   );
 

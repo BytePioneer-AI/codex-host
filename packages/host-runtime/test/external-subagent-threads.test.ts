@@ -184,7 +184,9 @@ describe("External native child identity", () => {
       ]) {
         expect(await repository.projectStoredSnapshot(child, { turns: [invalid] })).toBeNull();
       }
-      const snapshot = { turns: [turn(sourceRef, "nested", ["grandchild"])] };
+      const snapshot = {
+        turns: [turn(sourceRef, "nested", ["grandchild", "unopened-grandchild"])],
+      };
       const item = snapshot.turns[0]!.items[0]!.item;
       if (item.type !== "subagentDelegation") throw new Error("Missing delegation item");
       const grandchild = item.subagents[0]!;
@@ -216,6 +218,43 @@ describe("External native child identity", () => {
       await repository.close();
     }
   });
+
+  it.each(["foreign owner", "different session", "not ready", "ambiguous"] as const)(
+    "does not treat a %s nested record as a missing navigation target",
+    async (state) => {
+      const { input, repository, parent } = await fixture();
+      try {
+        await repository.alignSnapshot(parent, { turns: [turn(sourceRef, "spawn", ["child"])] });
+        const child = (await repository.list()).find(({ subagent }) => subagent)!;
+        // Legacy records have no canonical create-request index for this parent/native key.
+        const nativeSubagentId = "nested-agent";
+        for (let i = 0; i < (state === "ambiguous" ? 2 : 1); i++) {
+          const hostThreadId = hostThreadIdSchema.parse(`legacy-nested-${i}`);
+          await repository.createProvisional({
+            ...input,
+            hostThreadId,
+            createRequestId: `legacy-${i}`,
+            subagent: {
+              parentHostThreadId: state === "foreign owner" ? parentId : child.hostThreadId,
+              nativeSubagentId,
+            },
+          });
+          if (state !== "not ready")
+            await repository.commitNative(
+              hostThreadId,
+              state === "different session" ? replacementRef : sourceRef,
+            );
+        }
+        expect(
+          await repository.projectStoredSnapshot(child, {
+            turns: [turn(sourceRef, "nested", [nativeSubagentId])],
+          }),
+        ).toBeNull();
+      } finally {
+        await repository.close();
+      }
+    },
+  );
 
   it.each([sourceRef, replacementRef])(
     "retains child and Turn IDs across rollback to $nativeSessionId",

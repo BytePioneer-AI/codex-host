@@ -79,6 +79,8 @@ export interface RelatedNoticeState {
 }
 
 export interface RelatedThreadsTransport {
+  /** Without a live transport, follow only performs a one-shot HTTP read. */
+  readonly canStream?: () => boolean;
   readonly list: typeof listRelatedThreads;
   readonly read: typeof readRelatedThread;
   readonly follow: (
@@ -88,6 +90,7 @@ export interface RelatedThreadsTransport {
 }
 
 const DEFAULT_TRANSPORT: RelatedThreadsTransport = {
+  canStream: () => typeof WebSocket !== "undefined",
   list: listRelatedThreads,
   read: readRelatedThread,
   follow: followRelatedThread,
@@ -136,6 +139,7 @@ interface ViewerEntry {
   listeners: Set<() => void>;
   refCount: number;
   stopStream?: () => void;
+  streamEnded: boolean;
   reconnectTimer?: ReturnType<typeof setTimeout>;
   disposed: boolean;
 }
@@ -309,7 +313,8 @@ export class RelatedThreadsStore {
       void this.fetchCatalogPage(parentId, kind, null, false);
     }
     for (const viewer of this.viewers.values()) {
-      if (viewer.disposed || viewer.refCount <= 0 || !viewer.stopStream) continue;
+      if (viewer.disposed || viewer.refCount <= 0 || !viewer.stopStream || viewer.streamEnded)
+        continue;
       viewer.loadOlderToken += 1;
       if (viewer.snapshot.loadingOlder) {
         viewer.snapshot = { ...viewer.snapshot, loadingOlder: false };
@@ -560,6 +565,7 @@ export class RelatedThreadsStore {
         snapshotRevision: 0,
         reconnectDelayMs: INITIAL_RECONNECT_MS,
         refreshing: false,
+        streamEnded: false,
         listeners: new Set(),
         refCount: 0,
         disposed: false,
@@ -602,6 +608,7 @@ export class RelatedThreadsStore {
       this.disposed ||
       entry.disposed ||
       entry.refCount === 0 ||
+      entry.streamEnded ||
       entry.reconnectTimer !== undefined
     )
       return;
@@ -652,7 +659,7 @@ export class RelatedThreadsStore {
     this.handleViewerAccessFailure(entry, error);
   }
 
-  private hideHistoryWithUnknownBoundary(entry: ViewerEntry): void {
+  private hideHistoryWithUnknownBoundary(entry: ViewerEntry, reverify = true): void {
     // A summary-only result is not permission to reopen a viewer already denied outright.
     if (entry.snapshot.status === "unavailable") return;
     this.clearViewerHistory(entry);
@@ -666,7 +673,7 @@ export class RelatedThreadsStore {
       errorMessage: undefined,
     };
     this.emitViewer(entry);
-    this.scheduleViewerReconnect(entry);
+    if (reverify) this.scheduleViewerReconnect(entry);
   }
 
   noteAuxiliaryHistoryBoundaryUnavailable(target: RelatedThreadTarget, epoch: string | null): void {
@@ -718,6 +725,7 @@ export class RelatedThreadsStore {
     const parentUnavailable = code === RELATED_PARENT_UNAVAILABLE;
     if (!parentUnavailable || onOpenStream) this.clearViewerReconnect(entry);
     if (!parentUnavailable) {
+      entry.streamEnded = false; // A later explicitly verified manual read may reopen this viewer.
       entry.stopStream?.();
       delete entry.stopStream;
     }
@@ -736,10 +744,12 @@ export class RelatedThreadsStore {
     if (this.disposed || entry.disposed || entry.refCount === 0) return;
     entry.stopStream?.();
     this.clearViewerReconnect(entry);
+    entry.streamEnded = false;
     let disconnected = false;
     let stopped = false;
     let unsubscribe: (() => void) | undefined;
     entry.stopStream = () => {
+      if (stopped) return;
       stopped = true;
       unsubscribe?.();
     };
@@ -813,6 +823,7 @@ export class RelatedThreadsStore {
         onClose: (reason) => {
           if (!active()) return;
           if (reason === "end") {
+            entry.streamEnded = true;
             this.clearViewerReconnect(entry);
             if (entry.snapshot.status === "reconnecting" && entry.snapshotRevision > 0) {
               entry.snapshot = { ...entry.snapshot, status: "ready", liveSupported: false };
@@ -829,6 +840,8 @@ export class RelatedThreadsStore {
         },
         onError: (code, message) => {
           if (!active()) return;
+          // A mux error reports closure first; the error, rather than a clean end, decides retry.
+          entry.streamEnded = false;
           this.viewerReadFailed(entry, code, message);
         },
       },
@@ -861,6 +874,11 @@ export class RelatedThreadsStore {
         kind: target.kind,
       });
       if (!isCurrent()) return;
+      // Reads and follow projections have no common sequence number. Retire the old producer
+      // before publishing the verified head; the replacement may still report genuine rollbacks.
+      const renewFollow = !entry.streamEnded && this.transport.canStream?.() !== false;
+      entry.stopStream?.();
+      this.clearViewerReconnect(entry);
       entry.snapshotRevision += 1;
       this.rememberSummary(res.summary);
       entry.epoch = res.epoch;
@@ -878,16 +896,15 @@ export class RelatedThreadsStore {
         nextCursor: res.nextCursor,
         hasOlder: res.hasOlder,
         loadingOlder: false,
-        liveSupported: res.liveSupported,
+        liveSupported: renewFollow && res.liveSupported,
         ...(res.bodyUnavailableReason ? { bodyUnavailableReason: res.bodyUnavailableReason } : {}),
       };
       if (res.bodyUnavailableReason === "unknown-inherited-boundary") {
-        this.hideHistoryWithUnknownBoundary(entry);
+        this.hideHistoryWithUnknownBoundary(entry, renewFollow);
         return;
       }
       this.emitViewer(entry);
-      // Only a fresh verified read can reopen a follow closed for a terminal denial.
-      if (!entry.stopStream) this.startViewerStream(entry);
+      if (renewFollow) this.startViewerStream(entry);
     } catch (error) {
       if (!isCurrent()) return;
       const code =

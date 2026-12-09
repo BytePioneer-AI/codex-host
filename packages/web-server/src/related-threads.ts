@@ -93,6 +93,15 @@ interface ThreadListPageResponse {
   nextCursor?: string | null;
 }
 
+/** Only explicit transport failures are retryable. Never infer one from a denial or its message. */
+function rethrowRelatedTransportFailure(error: unknown): void {
+  if (!(error instanceof RpcError)) return;
+  if (error.code === "host/timeout" || error.code === "host/resync") throw error;
+  if (error.code !== "host/rejected" || !isRecord(error.details)) return;
+  if (error.details.hostCode === -32093) throw new RpcError("host/timeout", error.message);
+  if (error.details.hostCode === -32094) throw new RpcError("host/resync", error.message);
+}
+
 function mapThreadStatus(status: { type?: string } | undefined): RelatedThreadStatus {
   const type = status?.type;
   if (type === "active" || type === "running" || type === "inProgress") return "running";
@@ -844,7 +853,7 @@ export class RelatedThreadsService {
         parsed.data.verified
       );
     } catch (error) {
-      if (!isRelatedHostReadMethodUnavailable(error)) return false;
+      if (!isRelatedHostReadMethodUnavailable(error)) throw error;
     }
     return (
       (await this.verifyListedUnderParent(parentId, childId, kind, Boolean(archived))) ||
@@ -1001,7 +1010,10 @@ export class RelatedThreadsService {
         childId,
         kind,
         thread.archived,
-      );
+      ).catch((error: unknown) => {
+        rethrowRelatedTransportFailure(error);
+        return false;
+      });
       if (!confirmed) {
         throw new RpcError(
           "related-thread/not-found",
@@ -1026,16 +1038,17 @@ export class RelatedThreadsService {
     const parentId = this.canonicalId(parsed.data.parentId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor = parsed.data.cursor
-      ? decodeBoundCursor(parsed.data.cursor, {
-          scope: "list",
-          hostId,
-          epoch: requestEpoch,
-          parentId,
-          kind,
-          includeArchived,
-        })
-      : null;
+    const decodedCursor =
+      typeof parsed.data.cursor === "string"
+        ? decodeBoundCursor(parsed.data.cursor, {
+            scope: "list",
+            hostId,
+            epoch: requestEpoch,
+            parentId,
+            kind,
+            includeArchived,
+          })
+        : null;
 
     await this.verifyVisibleParent(parentId);
     this.assertEpochUnchanged(requestEpoch, "verifying parent visibility");
@@ -1205,16 +1218,17 @@ export class RelatedThreadsService {
     const childId = this.canonicalId(parsed.data.childId);
 
     const requestEpoch = this.epoch;
-    const decodedCursor = parsed.data.cursor
-      ? decodeBoundCursor(parsed.data.cursor, {
-          scope: "read",
-          hostId,
-          epoch: requestEpoch,
-          parentId,
-          kind,
-          childId,
-        })
-      : null;
+    const decodedCursor =
+      typeof parsed.data.cursor === "string"
+        ? decodeBoundCursor(parsed.data.cursor, {
+            scope: "read",
+            hostId,
+            epoch: requestEpoch,
+            parentId,
+            kind,
+            childId,
+          })
+        : null;
 
     const { thread, owner, harnessId } = await this.verifyDirectRelation(parentId, childId, kind);
     const history = await readSafeRelatedHistoryPage({
@@ -1233,11 +1247,7 @@ export class RelatedThreadsService {
           context,
         ),
     }).catch((error: unknown) => {
-      // The generic rejection also wraps lost ownership/relation. Never give it retry semantics.
-      if (error instanceof RpcError && error.code === "host/rejected" && isRecord(error.details)) {
-        if (error.details.hostCode === -32093) throw new RpcError("host/timeout", error.message);
-        if (error.details.hostCode === -32094) throw new RpcError("host/resync", error.message);
-      }
+      rethrowRelatedTransportFailure(error);
       throw error;
     });
     this.assertEpochUnchanged(requestEpoch, "reading related Thread history");

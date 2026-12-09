@@ -931,13 +931,74 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
   const cursor = (page1.value as RelatedThreadListResponse).nextCursor;
   assert.ok(cursor);
 
-  // Epoch changes -> old cursor must be rejected
-  mock.setOnline(true, "epoch-9");
-  const stale = await rpc.dispatch(RELATED_THREADS_LIST_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", kind: "subagent", limit: 1, cursor },
+  const target = {
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "sub-a",
+    kind: "subagent",
+    limit: 1,
+  };
+  const firstRead = await rpc.dispatch(RELATED_THREADS_READ_METHOD, { args: target });
+  assert.equal(firstRead.ok, true);
+  const readCursor = (firstRead.value as RelatedThreadReadResponse).nextCursor;
+  assert.ok(readCursor);
+  const rewrite = (value: string, changes: Record<string, unknown>) =>
+    Buffer.from(
+      JSON.stringify({
+        ...JSON.parse(Buffer.from(value, "base64url").toString("utf8")),
+        ...changes,
+      }),
+    ).toString("base64url");
+
+  // A v1 native cursor may omit mode. It is still subject to every scope check.
+  const compatible = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+    args: { ...target, cursor: rewrite(readCursor, { mode: undefined }) },
   });
-  assert.equal(stale.ok, false);
-  assert.equal(stale.error.code, "related-thread/invalid-cursor");
+  assert.equal(compatible.ok, true);
+  assert.equal((compatible.value as RelatedThreadReadResponse).turns[0]?.id, "t1");
+
+  mock.setOnline(true, "epoch-9");
+  const listTarget = { hostId: "local", parentId: "parent-1", kind: "subagent", limit: 1 };
+  const noHostReads = mock.requests.length;
+  for (const [method, args, validCursor] of [
+    [RELATED_THREADS_LIST_METHOD, listTarget, cursor],
+    [RELATED_THREADS_READ_METHOD, target, readCursor],
+  ] as const) {
+    const stale = await rpc.dispatch(method, { args: { ...args, cursor: validCursor } });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, "related-thread/stale-epoch");
+    for (const changes of [
+      { v: 2 },
+      { hostId: "other-host" },
+      { parentId: "other-parent" },
+      { kind: "sidechat" },
+      { scope: method === RELATED_THREADS_READ_METHOD ? "list" : "read" },
+      { epoch: 1 },
+      { epoch: undefined },
+      { mode: "other" },
+      { rawCursor: "" },
+      ...(method === RELATED_THREADS_READ_METHOD
+        ? [{ childId: "other-child" }, { includeArchived: true }]
+        : [
+            { includeArchived: true },
+            { includeArchived: "false" },
+            { childId: "sub-a" },
+            { mode: "legacy" },
+          ]),
+    ]) {
+      const invalid = await rpc.dispatch(method, {
+        args: { ...args, cursor: rewrite(validCursor, changes) },
+      });
+      assert.equal(invalid.ok, false);
+      assert.equal(invalid.error.code, "related-thread/invalid-cursor", JSON.stringify(changes));
+    }
+    for (const malformedCursor of ["", validCursor + "!"]) {
+      const malformed = await rpc.dispatch(method, { args: { ...args, cursor: malformedCursor } });
+      assert.equal(malformed.ok, false);
+      assert.equal(malformed.error.code, "related-thread/invalid-cursor");
+    }
+  }
+  assert.equal(mock.requests.length, noHostReads);
 
   // Legacy non-paginated external subagent reads cleanly without thread/resume
   const kiroRead = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
@@ -1230,6 +1291,66 @@ it("shows only verified summaries for older Hosts and keeps external history on 
         method === "thread/resume" ||
         (method === "thread/read" && params.includeTurns === true),
     ),
+    false,
+  );
+});
+
+it("keeps only typed relation-check timeouts and resyncs retryable, without reading unverified history", async (t) => {
+  let failure: unknown;
+  const mock = createMockHost({
+    onHostRead(params) {
+      if (params.mode === "verifyExternalRelation" && failure) throw failure;
+    },
+  });
+  mock.add("parent", tmpdir());
+  const child = mock.add("child", tmpdir(), { owner: "external", attachedToThreadId: "parent" });
+  const service = new RelatedThreadsService({ host: mock.host });
+  t.after(() => service.close());
+  const target = { hostId: "local", parentId: "parent", childId: child.id, kind: "sidechat" };
+  const check = (code: string) => assert.rejects(service.handleRead(target), { code });
+  for (const [error, code] of [
+    [new RpcError("host/rejected", "verification delayed", { hostCode: -32093 }), "host/timeout"],
+    [new RpcError("host/rejected", "verification obsolete", { hostCode: -32094 }), "host/resync"],
+    [new RpcError("host/resync", "Host generation changed"), "host/resync"],
+    [new RpcError("host/timeout", "Host request timeout"), "host/timeout"],
+    [
+      new RpcError("host/rejected", "membership refused", { hostCode: -32602 }),
+      "related-thread/not-found",
+    ],
+    [
+      new RpcError("auth/denied", "membership refused", { hostCode: -32093 }),
+      "related-thread/not-found",
+    ],
+    [new Error("Host timeout"), "related-thread/not-found"],
+  ] as const) {
+    failure = error;
+    await check(code);
+  }
+  failure = undefined;
+  child.listedUnderParent = false;
+  await check("related-thread/not-found");
+  assert.equal(
+    mock.requests.some(
+      ({ method, params }) => method === "thread/list" || params.mode === "readHistory",
+    ),
+    false,
+  );
+
+  // Older Hosts have only bounded thread/list verification. Its transport failure must not grant fallback access either.
+  failure = new RpcError("host/rejected", "Method unavailable", { hostCode: -32601 });
+  let legacyFailure: Error = new RpcError("host/rejected", "list request timed out", {
+    hostCode: -32093,
+  });
+  const request = mock.host.request.bind(mock.host);
+  t.mock.method(mock.host, "request", (method: string, params: Record<string, unknown>) => {
+    if (method === "thread/list") throw legacyFailure;
+    return request(method, params);
+  });
+  await check("host/timeout");
+  legacyFailure = new Error("membership unavailable");
+  await check("related-thread/not-found");
+  assert.equal(
+    mock.requests.some(({ params }) => params.mode === "readHistory"),
     false,
   );
 });

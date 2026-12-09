@@ -134,6 +134,24 @@ describe("Related Threads Host Read-Only RPC", () => {
                 },
                 outcome: { status: "succeeded" },
               },
+              {
+                item: {
+                  type: "subagentDelegation",
+                  itemId: hostItemIdSchema.parse("child-spawn"),
+                  operation: "spawn",
+                  prompt: "Nested task",
+                  subagents: [
+                    {
+                      subagentId: "nested-call",
+                      nativeSubagentId: "native-grandchild",
+                      description: "Nested worker",
+                      background: false,
+                      status: "completed",
+                    },
+                  ],
+                },
+                outcome: { status: "succeeded" },
+              },
             ],
             outcome: { status: "succeeded" },
           },
@@ -206,6 +224,14 @@ describe("Related Threads Host Read-Only RPC", () => {
             id: expect.any(String),
             items: expect.arrayContaining([
               expect.objectContaining({ type: "agentMessage", text: "Child result" }),
+              expect.objectContaining({
+                type: "collabAgentToolCall",
+                id: "child-spawn",
+                prompt: "Nested task",
+                status: "completed",
+                receiverThreadIds: [],
+                agentsStates: {},
+              }),
             ]),
           },
         ],

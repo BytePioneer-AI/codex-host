@@ -3,10 +3,12 @@
  * backward pagination by turn ID anchor), and constrained Host history loading for related Threads.
  */
 import { basename } from "node:path";
+import { z } from "zod";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   RELATED_THREADS_HOST_READ_METHOD,
   relatedThreadHostReadResultSchema,
+  relatedThreadKindSchema,
   type RelatedThreadBodyUnavailableReason,
   type RelatedThreadImage,
   type RelatedThreadItem,
@@ -60,19 +62,20 @@ interface PageImageBudget {
   dataUrlBytes: number;
 }
 
-export interface BoundCursorPayload {
-  v: 1;
-  scope: "list" | "read";
-  hostId: string;
-  epoch: string | null;
-  parentId: string;
-  kind: RelatedThreadKind;
-  childId?: string;
-  includeArchived?: boolean;
-  /** `"native"` for Host paginated cursors; `"legacy"` for turn-ID anchors in full legacy history. */
-  mode?: "native" | "legacy";
-  rawCursor: string;
-}
+const boundCursorSchema = z.strictObject({
+  v: z.literal(1),
+  scope: z.enum(["list", "read"]),
+  hostId: z.string().min(1),
+  epoch: z.string().min(1).nullable(),
+  parentId: z.string().min(1),
+  kind: relatedThreadKindSchema,
+  childId: z.string().min(1).optional(),
+  includeArchived: z.boolean().optional(),
+  // An omitted v1 mode denotes native Host pagination.
+  mode: z.enum(["native", "legacy"]).optional(),
+  rawCursor: z.string().min(1),
+});
+export type BoundCursorPayload = z.infer<typeof boundCursorSchema>;
 
 export interface DecodedBoundCursor {
   readonly mode: "native" | "legacy";
@@ -99,32 +102,37 @@ export function decodeBoundCursor(
   token: string,
   expected: Omit<BoundCursorPayload, "v" | "rawCursor" | "mode">,
 ): DecodedBoundCursor {
-  let parsed: unknown;
+  let parsed: BoundCursorPayload;
   try {
-    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+    const json = Buffer.from(token, "base64url").toString("utf8");
+    // Buffer's decoder otherwise silently skips invalid characters in a token.
+    if (Buffer.from(json, "utf8").toString("base64url") !== token)
+      throw new Error("Non-canonical cursor encoding.");
+    parsed = boundCursorSchema.parse(JSON.parse(json));
   } catch {
     throw new RpcError("related-thread/invalid-cursor", "Invalid pagination cursor.");
   }
-  if (!isRecord(parsed) || parsed.v !== 1 || typeof parsed.rawCursor !== "string") {
-    throw new RpcError("related-thread/invalid-cursor", "Invalid pagination cursor.");
-  }
-  const mode = parsed.mode === "legacy" ? "legacy" : "native";
   if (
     parsed.scope !== expected.scope ||
     parsed.hostId !== expected.hostId ||
-    (parsed.epoch ?? null) !== (expected.epoch ?? null) ||
     parsed.parentId !== expected.parentId ||
     parsed.kind !== expected.kind ||
-    (expected.childId !== undefined && parsed.childId !== expected.childId) ||
-    (expected.includeArchived !== undefined &&
-      Boolean(parsed.includeArchived) !== expected.includeArchived)
+    parsed.childId !== expected.childId ||
+    parsed.includeArchived !== expected.includeArchived ||
+    (parsed.scope === "list" && parsed.mode === "legacy")
   ) {
     throw new RpcError(
       "related-thread/invalid-cursor",
-      "Pagination cursor does not match the current Host, epoch, parent, or relation kind.",
+      "Pagination cursor does not match the requested target or scope.",
     );
   }
-  return { mode, rawCursor: parsed.rawCursor };
+  if (parsed.epoch !== expected.epoch) {
+    throw new RpcError(
+      "related-thread/stale-epoch",
+      "Pagination cursor belongs to an earlier Host generation.",
+    );
+  }
+  return { mode: parsed.mode ?? "native", rawCursor: parsed.rawCursor };
 }
 
 function nativeSecondsToMs(seconds: number | null | undefined): number | undefined {

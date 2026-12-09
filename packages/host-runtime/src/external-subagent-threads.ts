@@ -243,6 +243,30 @@ export async function projectExistingExternalSnapshot(
   if (!ref) return null;
   let allKnown = true;
   let legacy: Promise<StoredThreadSummaryV1[]> | undefined;
+  let claimedIds: Promise<Set<string>> | undefined;
+  const genuinelyMissing = async (nativeId: string, displayId: string) => {
+    if (!record.subagent || record.attachedToThreadId) return false;
+    // Only an independent subagent may retain its body without a nested Host record.
+    // Neither ID can claim an existing Host Thread, another owner in this native Session,
+    // or an unfinished/stale child of this owner. Never use displayId to establish a link.
+    claimedIds ??= store.listThreadSummaries({ readonly: true }).then((rows) => {
+      const ids = new Set<string>();
+      for (const row of rows) {
+        ids.add(row.hostThreadId);
+        if (
+          row.subagent &&
+          (row.subagent.parentHostThreadId === record.hostThreadId ||
+            (row.harnessId === record.harnessId &&
+              row.nativeSessionRef?.nativeSessionId === ref.nativeSessionId))
+        ) {
+          ids.add(row.subagent.nativeSubagentId);
+        }
+      }
+      return ids;
+    });
+    const ids = await claimedIds;
+    return !ids.has(nativeId) && !ids.has(displayId);
+  };
   const resolved = new Map<StoredThreadRecordV1["hostThreadId"], number>();
   const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
     // A spawn can fail before any child exists. Keep the tool card, but never use its
@@ -262,6 +286,11 @@ export async function projectExistingExternalSnapshot(
         ? store.listSubagentThreads(record.hostThreadId)
         : store.listThreadSummaries({ readonly: true });
       const candidates = (await legacy).filter(matches);
+      if (
+        candidates.length === 0 &&
+        (await genuinelyMissing(child.nativeSubagentId, child.subagentId))
+      )
+        return "unlinked";
       stored = candidates.length === 1 ? candidates[0]! : null;
     }
     if (!stored || !matches(stored)) {

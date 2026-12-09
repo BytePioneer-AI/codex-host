@@ -112,7 +112,6 @@ function ThreadTreeBranch({
   const groupId = useId();
   const {
     expansion,
-    childWindow,
     childrenLoadState,
     showMoreChildren,
     stylePrompt,
@@ -124,12 +123,8 @@ function ThreadTreeBranch({
   const expanded = expansion[node.id] === true;
   const depth = node.tree?.depth ?? 0;
   const children = node.tree?.children ?? [];
-  const visible = expanded && children.length > 0 ? childWindow(node.id, children) : null;
-  const moreInfo = threadChildrenMoreInfo(
-    node,
-    visible?.hiddenCount ?? 0,
-    childrenLoadState(node.id),
-  );
+  // Every loaded child renders; the more control only covers server-unloaded descendants.
+  const moreInfo = threadChildrenMoreInfo(node, childrenLoadState(node.id));
   const hasGroupContent = children.length > 0 || moreInfo.visible;
   return (
     <div className={css.branch} data-thread-branch={node.id}>
@@ -160,8 +155,8 @@ function ThreadTreeBranch({
         >
           {expanded && (
             <>
-              {visible !== null && (
-                <ThreadTreeRows roots={visible.rows} rowKeyOf={rowKeyOf}>
+              {children.length > 0 && (
+                <ThreadTreeRows roots={children} rowKeyOf={rowKeyOf}>
                   {renderRow}
                 </ThreadTreeRows>
               )}
@@ -173,13 +168,7 @@ function ThreadTreeBranch({
                   remainingCount={moreInfo.remainingCount}
                   loading={moreInfo.loading}
                   retry={moreInfo.retry}
-                  onShowMore={() =>
-                    showMoreChildren(node.id, {
-                      localHiddenCount: visible?.hiddenCount ?? 0,
-                      loadedDirectChildrenCount: children.length,
-                      needsServerFetch: moreInfo.needsServerFetch,
-                    })
-                  }
+                  onShowMore={() => showMoreChildren(node.id)}
                   t={t}
                 />
               )}

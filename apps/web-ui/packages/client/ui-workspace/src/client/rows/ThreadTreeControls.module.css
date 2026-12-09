@@ -195,7 +195,11 @@
 }
 
 :global([data-phone-drawer]) .branch {
-  --dsh-thread-row-height: 44px;
+  --dsh-thread-row-height: 34px;
+}
+
+:global([data-phone-drawer]) .moreChildren {
+  min-height: 34px;
 }
 
 :global([data-phone-drawer]) .branch:has(> :first-child > [data-thread-summary]) {

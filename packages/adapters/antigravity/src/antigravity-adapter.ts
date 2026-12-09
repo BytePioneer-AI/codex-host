@@ -23,6 +23,7 @@ import {
   type HarnessSession,
   type HarnessSessionCapabilities,
   type HarnessSessionState,
+  type HarnessSubagentCapability,
   type HostCommand,
   type HostEvent,
   type HostAgentMessageItem,
@@ -2643,12 +2644,9 @@ export class AntigravityAdapter implements HarnessAdapter {
     }
   }
 
-  readonly subagents = {
-    readSnapshot: async (input: {
-      parent: NativeSessionRef;
-      nativeSubagentId: string;
-      cwd: string;
-    }): Promise<HarnessResult<HostThreadSnapshot>> => {
+  readonly subagents: HarnessSubagentCapability = {
+    supportsAvailableOnly: true,
+    readSnapshot: async (input) => {
       if (this.#closed) return err("invalidState", "Adapter is closed");
       if (!validNativeSessionRef(input.parent, harnessId))
         return err("invalidRequest", "Invalid parent Native Session");

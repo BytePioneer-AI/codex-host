@@ -189,7 +189,9 @@ export function nativeUserInput(content: readonly unknown[]): NativeUserPart[] {
     }
     dedupedMetadata.push(entry);
   }
-  const paths = new Set(structured.map((image) => normImgPath(imagePath(image.source))).filter(Boolean));
+  const paths = new Set(
+    structured.map((image) => normImgPath(imagePath(image.source))).filter(Boolean),
+  );
   const usedMeta = new Set<NativeImage>();
   const matchedStructured = new Set<NativeImage>();
   // Pass 1: apply exact path matches to every structured image with that path (including duplicates).

@@ -1204,7 +1204,10 @@ export class ChThreadView {
         view.items.set(item.id, projected);
         // CH publishes these display Items only once they have succeeded; they carry no status.
         const itemOutcome: HostItemOutcome | undefined =
-          item.status === "completed" || item.type === "webSearch" || item.type === "imageView"
+          item.status === "completed" ||
+          item.type === "webSearch" ||
+          item.type === "imageView" ||
+          item.type === "subAgentActivity"
             ? { status: "succeeded" }
             : item.status === "failed"
               ? {

@@ -12,6 +12,8 @@ import {
   type RelatedThreadReadResponse,
 } from "@codexhost/shared-contracts";
 
+export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
+
 export class RelatedThreadsApiError extends Error {
   constructor(
     message: string,
@@ -41,7 +43,14 @@ async function callRelatedRpc<T>(
     ...(signal === undefined ? {} : { signal }),
   });
   if (!response.ok) {
-    throw new RelatedThreadsApiError(`HTTP ${String(response.status)}`, "gateway/http");
+    const status = response.status;
+    const code =
+      status === 401 || status === 403
+        ? "gateway/access-denied"
+        : status === 408 || status === 429 || status >= 500
+          ? "gateway/http"
+          : "gateway/http-error";
+    throw new RelatedThreadsApiError(`HTTP ${String(status)}`, code);
   }
   const envelope = (await response.json()) as {
     result:
@@ -97,7 +106,7 @@ function resolveMuxWebSocketUrl(): string {
 export interface FollowRelatedThreadCallbacks {
   readonly onFrame: (frame: RelatedThreadFollowFrame) => void;
   readonly onError: (code: string, message: string) => void;
-  readonly onClose?: () => void;
+  readonly onClose?: (reason: "end" | "disconnect") => void;
 }
 
 /**
@@ -108,11 +117,11 @@ export function followRelatedThread(
   request: RelatedThreadFollowRequest,
   callbacks: FollowRelatedThreadCallbacks,
 ): () => void {
-  if (typeof WebSocket === "undefined") {
-    let disposed = false;
-    void readRelatedThread(request).then(
+  const pending = new AbortController();
+  const readSnapshot = () => {
+    void readRelatedThread(request, pending.signal).then(
       (snapshot) => {
-        if (disposed) return;
+        if (pending.signal.aborted) return;
         callbacks.onFrame({
           type: "snapshot",
           epoch: snapshot.epoch,
@@ -121,35 +130,54 @@ export function followRelatedThread(
           nextCursor: snapshot.nextCursor,
           hasOlder: snapshot.hasOlder,
           liveSupported: false,
+          ...(snapshot.bodyUnavailableReason
+            ? { bodyUnavailableReason: snapshot.bodyUnavailableReason }
+            : {}),
         });
       },
       (error: unknown) => {
-        if (disposed) return;
-        const code = error instanceof RelatedThreadsApiError ? error.code : "related-thread/error";
+        if (pending.signal.aborted) return;
+        const code =
+          error instanceof RelatedThreadsApiError
+            ? error.code
+            : "related-thread/stream-unavailable";
         callbacks.onError(code, error instanceof Error ? error.message : String(error));
       },
     );
-    return () => {
-      disposed = true;
-    };
+  };
+
+  if (typeof WebSocket === "undefined") {
+    readSnapshot();
+    return () => pending.abort();
   }
 
   const streamId = randomUUID();
-  let disposed = false;
-  let receivedAnyFrame = false;
+  let finished = false;
+  let receivedSnapshot = false;
+  let terminalUnavailable = false;
+  // Browsers normally dispatch error followed by close; a silent pre-frame close also needs the
+  // HTTP fallback. Signal the disconnect once so the store can back off independently of HTTP.
+  const onDisconnect = () => {
+    if (pending.signal.aborted || finished) return;
+    finished = true;
+    if (terminalUnavailable) {
+      callbacks.onClose?.("end");
+      return;
+    }
+    callbacks.onClose?.("disconnect");
+    if (!receivedSnapshot && !pending.signal.aborted) readSnapshot();
+  };
+
   let socket: WebSocket;
   try {
     socket = new WebSocket(resolveMuxWebSocketUrl());
-  } catch (error) {
-    callbacks.onError(
-      "related-thread/stream-unavailable",
-      error instanceof Error ? error.message : String(error),
-    );
-    return () => {};
+  } catch {
+    onDisconnect();
+    return () => pending.abort();
   }
 
   socket.addEventListener("open", () => {
-    if (disposed) {
+    if (pending.signal.aborted || finished) {
       socket.close();
       return;
     }
@@ -164,7 +192,7 @@ export function followRelatedThread(
   });
 
   socket.addEventListener("message", (event) => {
-    if (disposed) return;
+    if (pending.signal.aborted || finished) return;
     let parsed: {
       type?: string;
       streamId?: string;
@@ -178,58 +206,34 @@ export function followRelatedThread(
     }
     if (parsed.streamId !== streamId) return;
     if (parsed.type === "item" && parsed.value && typeof parsed.value === "object") {
-      receivedAnyFrame = true;
-      callbacks.onFrame(parsed.value as RelatedThreadFollowFrame);
+      const frame = parsed.value as RelatedThreadFollowFrame;
+      if (frame.type === "snapshot") receivedSnapshot = true;
+      // A verified archived parent may become visible again on this same subscription.
+      terminalUnavailable =
+        (frame.type === "unavailable" && frame.code !== RELATED_PARENT_UNAVAILABLE) ||
+        (frame.type === "status" && frame.state === "unavailable");
+      callbacks.onFrame(frame);
     } else if (parsed.type === "error") {
+      finished = true;
+      callbacks.onClose?.("end");
       callbacks.onError(
         parsed.error?.code ?? "related-thread/unavailable",
         parsed.error?.message ?? "Related thread stream failed.",
       );
       socket.close();
     } else if (parsed.type === "end") {
-      callbacks.onClose?.();
+      finished = true;
+      callbacks.onClose?.("end");
       socket.close();
     }
   });
 
-  socket.addEventListener("close", () => {
-    if (disposed) return;
-    if (receivedAnyFrame) {
-      callbacks.onFrame({ type: "status", state: "reconnecting" });
-    }
-    callbacks.onClose?.();
-  });
-
-  socket.addEventListener("error", () => {
-    if (disposed) return;
-    if (!receivedAnyFrame) {
-      // Fall back to one-shot read if the WebSocket fails before delivering a snapshot.
-      void readRelatedThread(request).then(
-        (snapshot) => {
-          if (disposed) return;
-          callbacks.onFrame({
-            type: "snapshot",
-            epoch: snapshot.epoch,
-            summary: snapshot.summary,
-            turns: snapshot.turns,
-            nextCursor: snapshot.nextCursor,
-            hasOlder: snapshot.hasOlder,
-            liveSupported: false,
-          });
-        },
-        (error: unknown) => {
-          if (disposed) return;
-          const code =
-            error instanceof RelatedThreadsApiError ? error.code : "related-thread/unavailable";
-          callbacks.onError(code, error instanceof Error ? error.message : String(error));
-        },
-      );
-    }
-  });
+  socket.addEventListener("close", onDisconnect);
+  socket.addEventListener("error", onDisconnect);
 
   return () => {
-    if (disposed) return;
-    disposed = true;
+    if (pending.signal.aborted) return;
+    pending.abort();
     if (socket.readyState === WebSocket.OPEN) {
       try {
         socket.send(JSON.stringify({ type: "cancel", streamId }));

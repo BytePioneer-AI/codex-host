@@ -81,6 +81,7 @@ import {
   remotePromptText,
   type RemoteSessionCall,
 } from "./remote-session-delivery.ts";
+import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { requestOf } from "./store.ts";
 import {
   RpcError,
@@ -119,6 +120,20 @@ import {
 import type { WebGroupsSidebarVisibility } from "./groups.ts";
 
 const PREFIX = "web-remote:";
+
+function assertLocalRelatedRoute(args: Record<string, unknown>): void {
+  const { hostId, parentId, childId } = relatedThreadRequestOf(args);
+  if (
+    (typeof hostId === "string" && hostId !== "local") ||
+    (typeof parentId === "string" && parentId.startsWith(PREFIX)) ||
+    (typeof childId === "string" && childId.startsWith(PREFIX))
+  ) {
+    throw new RpcError(
+      "related-thread/unsupported-host",
+      "Related thread viewing is currently supported only on the local execution Host.",
+    );
+  }
+}
 const PEER_CATALOG_REFRESH_MIN_INTERVAL_MS = 600;
 /** The Host reports an `expectedRevision` mismatch for Harness preferences with this JSON-RPC code. */
 const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
@@ -3730,17 +3745,7 @@ export class RemoteSessions {
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
       if (method === RELATED_THREADS_LIST_METHOD || method === RELATED_THREADS_READ_METHOD) {
-        const relReq = requestOf<{ hostId?: unknown; parentId?: unknown; childId?: unknown }>(args);
-        if (
-          (typeof relReq.hostId === "string" && relReq.hostId !== "local") ||
-          (typeof relReq.parentId === "string" && relReq.parentId.startsWith(PREFIX)) ||
-          (typeof relReq.childId === "string" && relReq.childId.startsWith(PREFIX))
-        ) {
-          throw new RpcError(
-            "related-thread/unsupported-host",
-            "Related thread viewing is currently supported only on the local execution Host.",
-          );
-        }
+        assertLocalRelatedRoute(args);
         return next();
       }
       if (method === "session/modelCatalog") {
@@ -3921,17 +3926,7 @@ export class RemoteSessions {
         return true;
       }
       if (endpoint === RELATED_THREADS_FOLLOW_METHOD) {
-        const relReq = requestOf<{ hostId?: unknown; parentId?: unknown; childId?: unknown }>(args);
-        if (
-          (typeof relReq.hostId === "string" && relReq.hostId !== "local") ||
-          (typeof relReq.parentId === "string" && relReq.parentId.startsWith(PREFIX)) ||
-          (typeof relReq.childId === "string" && relReq.childId.startsWith(PREFIX))
-        ) {
-          throw new RpcError(
-            "related-thread/unsupported-host",
-            "Related thread viewing is currently supported only on the local execution Host.",
-          );
-        }
+        assertLocalRelatedRoute(args);
         return false;
       }
       const request = requestOf<{ address?: { sessionId?: string } }>(args);

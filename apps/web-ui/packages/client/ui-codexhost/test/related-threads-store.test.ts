@@ -53,7 +53,8 @@ describe("RelatedThreadsStore manual image retry", () => {
   it("publishes a retry only with the refreshed history, and ignores a disposed viewer", async () => {
     const first = Promise.withResolvers<RelatedThreadReadResponse>();
     const late = Promise.withResolvers<RelatedThreadReadResponse>();
-    const read = vi.fn<RelatedThreadsTransport["read"]>()
+    const read = vi
+      .fn<RelatedThreadsTransport["read"]>()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(late.promise);
     let pushFrame!: (frame: RelatedThreadFollowFrame) => void;
@@ -66,11 +67,13 @@ describe("RelatedThreadsStore manual image retry", () => {
       },
     });
     const image = { name: "preview.png", url: "/related-image?id=same-token", available: true };
-    const turns: RelatedThreadTurn[] = [{
-      id: "image-turn",
-      status: "completed",
-      items: [{ type: "imageView", itemId: "image-1", image }],
-    }];
+    const turns: RelatedThreadTurn[] = [
+      {
+        id: "image-turn",
+        status: "completed",
+        items: [{ type: "imageView", itemId: "image-1", image }],
+      },
+    ];
     const payload = {
       epoch: "epoch-1",
       summary: SUMMARY,
@@ -80,7 +83,9 @@ describe("RelatedThreadsStore manual image retry", () => {
       liveSupported: true,
     };
     const seen: Array<ReturnType<typeof store.getViewerSnapshot>> = [];
-    const unsubscribe = store.subscribeViewer(TARGET, () => seen.push(store.getViewerSnapshot(TARGET)));
+    const unsubscribe = store.subscribeViewer(TARGET, () =>
+      seen.push(store.getViewerSnapshot(TARGET)),
+    );
     pushFrame({ type: "snapshot", ...payload });
     const refresh = store.refreshViewer(TARGET);
     await store.refreshViewer(TARGET);

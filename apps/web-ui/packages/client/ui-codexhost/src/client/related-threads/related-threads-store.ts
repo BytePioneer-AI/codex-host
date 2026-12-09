@@ -11,15 +11,28 @@ import {
   followRelatedThread,
   listRelatedThreads,
   readRelatedThread,
+  RELATED_PARENT_UNAVAILABLE,
   RelatedThreadsApiError,
   type FollowRelatedThreadCallbacks,
 } from "./related-threads-api.ts";
 
 const LOCAL_HOST_ID = "local";
 const MAX_CACHED_CATALOGS = 64;
+const INITIAL_RECONNECT_MS = 2_000;
+const MAX_RECONNECT_MS = 30_000;
 const REMOTE_SESSION_PREFIX = "web-remote:";
 
+const NEGATIVE_RECEIVER_CODES = new Set([
+  "related-thread/relation-mismatch",
+  "related-thread/relation-conflict",
+  "related-thread/kind-mismatch",
+  "related-thread/ownership-mismatch",
+  "related-thread/unsupported-host",
+]);
+
 export interface ParentCatalogSnapshot {
+  /** Successful first-page refreshes, independent of pagination and live summary updates. */
+  readonly headRevision: number;
   readonly status: "idle" | "loading" | "ready" | "error";
   readonly items: readonly RelatedThreadSummary[];
   readonly nextCursor: string | null;
@@ -40,6 +53,7 @@ export interface RelatedViewerSnapshot {
   readonly loadingOlder: boolean;
   readonly liveSupported: boolean;
   readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
+  readonly olderErrorMessage?: string;
   readonly errorCode?: string;
   readonly errorMessage?: string;
 }
@@ -65,6 +79,7 @@ const DEFAULT_TRANSPORT: RelatedThreadsTransport = {
 };
 
 const EMPTY_CATALOG: ParentCatalogSnapshot = {
+  headRevision: 0,
   status: "idle",
   items: [],
   nextCursor: null,
@@ -100,6 +115,8 @@ interface ViewerEntry {
   olderCursor: string | null;
   hasOlder: boolean;
   loadOlderToken: number;
+  snapshotRevision: number;
+  reconnectDelayMs: number;
   refreshing: boolean;
   listeners: Set<() => void>;
   refCount: number;
@@ -382,7 +399,7 @@ export class RelatedThreadsStore {
   ensureLoaded(parentId: string, kind: RelatedThreadKind): void {
     if (this.disposed || !isEligibleLocalParent(parentId)) return;
     const entry = this.entryForCatalog(parentId, kind);
-    if (entry.snapshot.status !== "idle") return;
+    if (entry.snapshot.status !== "idle" && entry.snapshot.status !== "error") return;
     void this.fetchCatalogPage(parentId, kind, null, false);
   }
 
@@ -414,10 +431,12 @@ export class RelatedThreadsStore {
     entry.abort = controller;
 
     entry.snapshot = append
-      ? { ...entry.snapshot, loadingMore: true }
+      ? { ...entry.snapshot, loadingMore: true, error: undefined }
       : {
           ...entry.snapshot,
           status: entry.snapshot.items.length > 0 ? "ready" : "loading",
+          // A retained cursor belongs to the previous head and must not preempt this refresh.
+          nextCursor: null,
           loadingMore: false,
           error: undefined,
         };
@@ -445,6 +464,7 @@ export class RelatedThreadsStore {
             ]
           : response.items;
       entry.snapshot = {
+        headRevision: entry.snapshot.headRevision + (append ? 0 : 1),
         status: "ready",
         items: merged,
         nextCursor: response.nextCursor,
@@ -481,8 +501,13 @@ export class RelatedThreadsStore {
       });
       this.rememberSummary(res.summary);
       return res.summary;
-    } catch {
-      return null;
+    } catch (error) {
+      // Only a confirmed negative belongs in the card's checked-ID cache. An offline Host,
+      // failed read or indeterminate ownership may resolve on the next catalog refresh.
+      if (error instanceof RelatedThreadsApiError && NEGATIVE_RECEIVER_CODES.has(error.code)) {
+        return null;
+      }
+      throw error;
     }
   }
 
@@ -517,6 +542,8 @@ export class RelatedThreadsStore {
         olderCursor: null,
         hasOlder: false,
         loadOlderToken: 0,
+        snapshotRevision: 0,
+        reconnectDelayMs: INITIAL_RECONNECT_MS,
         refreshing: false,
         listeners: new Set(),
         refCount: 0,
@@ -551,20 +578,26 @@ export class RelatedThreadsStore {
   private startViewerStream(entry: ViewerEntry): void {
     if (this.disposed || entry.disposed) return;
     entry.stopStream?.();
-    if (entry.reconnectTimer) {
-      clearTimeout(entry.reconnectTimer);
-      delete entry.reconnectTimer;
-    }
+    const clearReconnect = () => {
+      if (entry.reconnectTimer !== undefined) {
+        clearTimeout(entry.reconnectTimer);
+        delete entry.reconnectTimer;
+      }
+    };
+    clearReconnect();
+    let disconnected = false;
 
     const scheduleReconnect = () => {
       if (this.disposed || entry.disposed || entry.refCount === 0) return;
-      if (entry.reconnectTimer) return;
+      if (entry.reconnectTimer !== undefined) return;
+      const delay = entry.reconnectDelayMs;
+      entry.reconnectDelayMs = Math.min(delay * 2, MAX_RECONNECT_MS);
       entry.reconnectTimer = setTimeout(() => {
         delete entry.reconnectTimer;
         if (!this.disposed && !entry.disposed && entry.refCount > 0) {
           this.startViewerStream(entry);
         }
-      }, 2_000);
+      }, delay);
     };
 
     entry.stopStream = this.transport.follow(
@@ -578,6 +611,12 @@ export class RelatedThreadsStore {
         onFrame: (frame: RelatedThreadFollowFrame) => {
           if (this.disposed || entry.disposed) return;
           if (frame.type === "snapshot") {
+            entry.snapshotRevision += 1;
+            // A one-shot fallback keeps history visible, but does not mean mux recovered.
+            if (!disconnected) {
+              clearReconnect();
+              entry.reconnectDelayMs = INITIAL_RECONNECT_MS;
+            }
             this.rememberSummary(frame.summary);
             const reconciled = reconcileViewerSnapshot(
               {
@@ -606,6 +645,9 @@ export class RelatedThreadsStore {
               hasOlder: reconciled.hasOlder,
               loadingOlder: reconciled.resetHistory ? false : entry.snapshot.loadingOlder,
               liveSupported: frame.liveSupported,
+              ...(!reconciled.resetHistory && entry.snapshot.olderErrorMessage
+                ? { olderErrorMessage: entry.snapshot.olderErrorMessage }
+                : {}),
               ...(frame.bodyUnavailableReason
                 ? { bodyUnavailableReason: frame.bodyUnavailableReason }
                 : {}),
@@ -619,7 +661,9 @@ export class RelatedThreadsStore {
             };
             this.emitViewer(entry);
             if (frame.state === "reconnecting") scheduleReconnect();
+            else clearReconnect();
           } else if (frame.type === "unavailable") {
+            clearReconnect();
             entry.loadOlderToken += 1;
             entry.loadedTurns = [];
             entry.olderCursor = null;
@@ -631,19 +675,37 @@ export class RelatedThreadsStore {
               nextCursor: null,
               hasOlder: false,
               loadingOlder: false,
+              olderErrorMessage: undefined,
               errorCode: frame.code,
               errorMessage: frame.message,
             };
             this.emitViewer(entry);
           }
         },
+        onClose: (reason) => {
+          if (this.disposed || entry.disposed) return;
+          if (reason === "end") {
+            clearReconnect();
+            return;
+          }
+          disconnected = true;
+          if (entry.snapshot.status !== "unavailable") {
+            entry.snapshot = { ...entry.snapshot, status: "reconnecting" };
+            this.emitViewer(entry);
+          }
+          scheduleReconnect();
+        },
         onError: (code, message) => {
           if (this.disposed || entry.disposed) return;
-          const isPermanent =
-            code.startsWith("related-thread/") &&
-            code !== "related-thread/stale-epoch" &&
-            code !== "related-thread/stream-unavailable";
-          if (isPermanent) {
+          const hideHistory =
+            (code.startsWith("related-thread/") &&
+              code !== "related-thread/stale-epoch" &&
+              code !== "related-thread/stream-unavailable") ||
+            code === "gateway/access-denied" ||
+            code === "gateway/http-error" ||
+            (code.startsWith("auth/") && code !== "auth/rate-limited");
+          if (hideHistory) {
+            if (code !== RELATED_PARENT_UNAVAILABLE) clearReconnect();
             entry.loadOlderToken += 1;
             entry.loadedTurns = [];
             entry.olderCursor = null;
@@ -651,15 +713,26 @@ export class RelatedThreadsStore {
           }
           entry.snapshot = {
             ...entry.snapshot,
-            status: isPermanent ? "unavailable" : "error",
-            ...(isPermanent
-              ? { turns: [], nextCursor: null, hasOlder: false, loadingOlder: false }
+            status: hideHistory
+              ? "unavailable"
+              : entry.snapshotRevision > 0
+                ? "reconnecting"
+                : "error",
+            ...(hideHistory
+              ? {
+                  turns: [],
+                  nextCursor: null,
+                  hasOlder: false,
+                  loadingOlder: false,
+                  olderErrorMessage: undefined,
+                }
               : {}),
             errorCode: code,
             errorMessage: message,
           };
           this.emitViewer(entry);
-          if (!isPermanent) scheduleReconnect();
+          // Parent visibility can change after an archive. Retry verification, never the old body.
+          if (!hideHistory || code === RELATED_PARENT_UNAVAILABLE) scheduleReconnect();
         },
       },
     );
@@ -671,6 +744,16 @@ export class RelatedThreadsStore {
     if (!entry || entry.disposed || entry.refreshing) return;
     entry.refreshing = true;
     const reqToken = ++entry.loadOlderToken;
+    const revision = entry.snapshotRevision;
+    if (entry.snapshot.loadingOlder) {
+      entry.snapshot = { ...entry.snapshot, loadingOlder: false };
+      this.emitViewer(entry);
+    }
+    const isCurrent = () =>
+      !this.disposed &&
+      !entry.disposed &&
+      entry.loadOlderToken === reqToken &&
+      entry.snapshotRevision === revision;
     try {
       const res = await this.transport.read({
         hostId: target.hostId,
@@ -678,7 +761,7 @@ export class RelatedThreadsStore {
         childId: target.childId,
         kind: target.kind,
       });
-      if (this.disposed || entry.disposed || entry.loadOlderToken !== reqToken) return;
+      if (!isCurrent()) return;
       this.rememberSummary(res.summary);
       entry.epoch = res.epoch;
       entry.loadedTurns = res.turns;
@@ -700,7 +783,7 @@ export class RelatedThreadsStore {
       };
       this.emitViewer(entry);
     } catch (error) {
-      if (this.disposed || entry.disposed || entry.loadOlderToken !== reqToken) return;
+      if (!isCurrent()) return;
       const code =
         error instanceof RelatedThreadsApiError ? error.code : "related-thread/unavailable";
       entry.loadedTurns = [];
@@ -713,6 +796,7 @@ export class RelatedThreadsStore {
         nextCursor: null,
         hasOlder: false,
         loadingOlder: false,
+        olderErrorMessage: undefined,
         errorCode: code,
         errorMessage: error instanceof Error ? error.message : String(error),
       };
@@ -731,7 +815,7 @@ export class RelatedThreadsStore {
     const cursor = entry.olderCursor;
     const reqToken = ++entry.loadOlderToken;
     const reqEpoch = entry.epoch;
-    entry.snapshot = { ...entry.snapshot, loadingOlder: true };
+    entry.snapshot = { ...entry.snapshot, loadingOlder: true, olderErrorMessage: undefined };
     this.emitViewer(entry);
     try {
       const res = await this.transport.read({
@@ -745,9 +829,13 @@ export class RelatedThreadsStore {
         this.disposed ||
         entry.disposed ||
         entry.loadOlderToken !== reqToken ||
-        entry.epoch !== reqEpoch ||
-        res.epoch !== reqEpoch
+        entry.epoch !== reqEpoch
       ) {
+        return;
+      }
+      if (res.epoch !== reqEpoch) {
+        entry.snapshot = { ...entry.snapshot, loadingOlder: false };
+        this.emitViewer(entry);
         return;
       }
       const existingIds = new Set(entry.loadedTurns.map((turn) => turn.id));
@@ -775,7 +863,7 @@ export class RelatedThreadsStore {
       entry.snapshot = {
         ...entry.snapshot,
         loadingOlder: false,
-        errorMessage: error instanceof Error ? error.message : String(error),
+        olderErrorMessage: error instanceof Error ? error.message : String(error),
       };
       this.emitViewer(entry);
     }

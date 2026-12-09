@@ -43,7 +43,7 @@ export function normalizeCollabAgentToolCall(item: ChItem): RelatedThreadCollabI
   if (typeof item.receiverThreadId === "string") {
     addReceiver(item.receiverThreadId);
   }
-  const agentsStates: Record<string, { status: string; message: string | null }> = {};
+  const agentsStates = new Map<string, { status: string; message: string | null }>();
   if (isRecord(item.agentsStates)) {
     for (const [id, rawState] of Object.entries(item.agentsStates)) {
       const normalizedId = nonEmptyString(id);
@@ -57,9 +57,9 @@ export function normalizeCollabAgentToolCall(item: ChItem): RelatedThreadCollabI
             : typeof rawState.resultSummary === "string"
               ? truncateText(rawState.resultSummary, 8_000)
               : null;
-        agentsStates[normalizedId] = { status: stateStatus, message };
+        agentsStates.set(normalizedId, { status: stateStatus, message });
       } else {
-        agentsStates[normalizedId] = { status: "unknown", message: null };
+        agentsStates.set(normalizedId, { status: "unknown", message: null });
       }
     }
   }
@@ -73,7 +73,7 @@ export function normalizeCollabAgentToolCall(item: ChItem): RelatedThreadCollabI
     prompt: typeof item.prompt === "string" ? truncateText(item.prompt, 8_000) : null,
     model: typeof item.model === "string" ? item.model : null,
     reasoningEffort: typeof item.reasoningEffort === "string" ? item.reasoningEffort : null,
-    agentsStates,
+    agentsStates: Object.fromEntries(agentsStates),
   };
 }
 

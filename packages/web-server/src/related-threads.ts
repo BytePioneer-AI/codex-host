@@ -52,6 +52,7 @@ import {
   isVisibleMainParentThread,
   sourceKindLabel,
 } from "./related-threads-relation.ts";
+import { relatedThreadRequestOf } from "./related-threads-request.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
 import {
   inspectImage,
@@ -90,11 +91,6 @@ type OwnershipEntry = {
 interface ThreadListPageResponse {
   data?: ChThread[];
   nextCursor?: string | null;
-}
-
-function requestOf(args: Record<string, unknown>): Record<string, unknown> {
-  if (isRecord(args.request)) return args.request;
-  return args;
 }
 
 function mapThreadStatus(status: { type?: string } | undefined): RelatedThreadStatus {
@@ -191,6 +187,8 @@ interface ChildFollower {
   readonly childId: string;
   readonly kind: RelatedThreadKind;
   readonly limit: number;
+  /** Changes only when an in-flight read loses its connection or parent context. */
+  revision: number;
 }
 
 interface WatchedChild {
@@ -200,8 +198,9 @@ interface WatchedChild {
   ready?: Promise<boolean>;
   liveActive: boolean;
   timer?: ReturnType<typeof setTimeout>;
-  refreshing: boolean;
-  dirty: boolean;
+  retryTimer?: ReturnType<typeof setTimeout>;
+  readonly pending: Set<ChildFollower>;
+  refreshing?: Promise<void>;
 }
 
 export interface RelatedThreadsServiceOptions {
@@ -282,10 +281,14 @@ export class RelatedThreadsService {
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry): void {
-    rpc.register(RELATED_THREADS_LIST_METHOD, (args) => this.handleList(requestOf(args)));
-    rpc.register(RELATED_THREADS_READ_METHOD, (args) => this.handleRead(requestOf(args)));
+    rpc.register(RELATED_THREADS_LIST_METHOD, (args) =>
+      this.handleList(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_READ_METHOD, (args) =>
+      this.handleRead(relatedThreadRequestOf(args)),
+    );
     streams.register(RELATED_THREADS_FOLLOW_METHOD, (args, sink) =>
-      this.handleFollow(requestOf(args), sink),
+      this.handleFollow(relatedThreadRequestOf(args), sink),
     );
   }
 
@@ -295,7 +298,7 @@ export class RelatedThreadsService {
     this.stopRealtime?.();
     delete this.stopRealtime;
     for (const watched of this.watched.values()) {
-      if (watched.timer) clearTimeout(watched.timer);
+      this.clearFollowTimers(watched);
       watched.controller.abort();
       for (const follower of watched.followers) {
         if (!follower.sink.closed) follower.sink.end();
@@ -307,12 +310,14 @@ export class RelatedThreadsService {
     this.imageViewFingerprints.clear();
   }
 
-  private purgeImageTokensForThread(threadId: string): void {
+  private purgeImageTokensForThread(threadId: string, deleted: boolean): void {
     for (const [id, entry] of this.imageTokensById) {
       if (entry.parentId === threadId || entry.childId === threadId) {
         this.imageTokensById.delete(id);
       }
     }
+    // Archive is reversible: retain immutable observations across archive/unarchive.
+    if (!deleted) return;
     for (const [obsKey, entry] of this.imageViewFingerprints) {
       if (entry.parentId === threadId || entry.childId === threadId) {
         this.imageViewFingerprints.delete(obsKey);
@@ -465,7 +470,10 @@ export class RelatedThreadsService {
     if (expectedWebLeaf !== undefined && image.leaf !== expectedWebLeaf) {
       return { name: label, available: false };
     }
-    if (imageViewKey !== undefined && !this.bindImageViewObservation(imageViewKey, scope, image.leaf)) {
+    if (
+      imageViewKey !== undefined &&
+      !this.bindImageViewObservation(imageViewKey, scope, image.leaf)
+    ) {
       return { name: label, available: false };
     }
     const id = createHash("sha256")
@@ -541,7 +549,9 @@ export class RelatedThreadsService {
     };
     const onClose = () => {
       responseClosed = true;
-      done();
+      // Before writing, the async frame still owns any retained image bytes.
+      // The finally block releases them once that work unwinds.
+      if (waitingForFinish) done();
     };
     const notFound = () => {
       if (isResponseClosed()) return;
@@ -578,10 +588,16 @@ export class RelatedThreadsService {
         this.realtimeOnline &&
         entry.epoch === this.epoch &&
         this.imageTokensById.get(id) === entry;
-      try {
-        await this.verifyDirectRelation(entry.parentId, entry.childId, entry.kind);
-      } catch {
-        if (this.imageTokensById.get(id) === entry) this.imageTokensById.delete(id);
+      const verifyImageRelation = async () => {
+        try {
+          await this.verifyDirectRelation(entry.parentId, entry.childId, entry.kind);
+          return true;
+        } catch {
+          if (this.imageTokensById.get(id) === entry) this.imageTokensById.delete(id);
+          return false;
+        }
+      };
+      if (!(await verifyImageRelation())) {
         notFound();
         return;
       }
@@ -605,6 +621,12 @@ export class RelatedThreadsService {
         notFound();
         return;
       }
+      // Relation changes without an archive/delete event still invalidate the response.
+      if (!(await verifyImageRelation()) || !isStillAuthorized()) {
+        notFound();
+        return;
+      }
+      if (isResponseClosed()) return;
       const headers = {
         ...PEER_IMAGE_SECURITY_HEADERS,
         "content-type": read.image.ref.mediaType,
@@ -1289,7 +1311,7 @@ export class RelatedThreadsService {
 
     if (sink.closed || this.closed) return;
 
-    const follower: ChildFollower = { sink, parentId, childId, kind, limit };
+    const follower: ChildFollower = { sink, parentId, childId, kind, limit, revision: 0 };
     let watched = this.watched.get(childId);
     if (!watched) {
       watched = {
@@ -1297,8 +1319,7 @@ export class RelatedThreadsService {
         followers: new Set(),
         controller: new AbortController(),
         liveActive: false,
-        refreshing: false,
-        dirty: false,
+        pending: new Set(),
       };
       this.watched.set(childId, watched);
     }
@@ -1308,21 +1329,26 @@ export class RelatedThreadsService {
       this.detachFollower(childId, follower);
     });
 
-    await this.ensureFollowThread(watched);
-    if (sink.closed || this.closed) return;
-
-    await this.pushSnapshotToFollower(follower, watched);
+    await this.queueSnapshots(watched, [follower]);
   }
 
   private detachFollower(childId: string, follower: ChildFollower): void {
     const watched = this.watched.get(childId);
     if (!watched) return;
     watched.followers.delete(follower);
+    watched.pending.delete(follower);
     if (watched.followers.size === 0) {
-      if (watched.timer) clearTimeout(watched.timer);
+      this.clearFollowTimers(watched);
       watched.controller.abort();
       this.watched.delete(childId);
     }
+  }
+
+  private clearFollowTimers(watched: WatchedChild): void {
+    clearTimeout(watched.timer);
+    clearTimeout(watched.retryTimer);
+    delete watched.timer;
+    delete watched.retryTimer;
   }
 
   private async ensureFollowThread(watched: WatchedChild): Promise<boolean> {
@@ -1330,23 +1356,20 @@ export class RelatedThreadsService {
       watched.liveActive = false;
       return false;
     }
-    if (watched.ready) {
-      try {
-        return await watched.ready;
-      } catch {
-        return false;
-      }
-    }
-    const invalidate = () => {
-      if (this.watched.get(watched.childId) !== watched || watched.ready !== ready) return false;
+    if (watched.retryTimer !== undefined) return false;
+    if (watched.ready) return watched.ready;
+    const retry = () => {
+      if (this.watched.get(watched.childId) !== watched || watched.ready !== ready) return;
       delete watched.ready;
       watched.liveActive = false;
-      return true;
+      // History invalidations still run at their normal cadence during attach backoff.
+      watched.retryTimer = setTimeout(() => {
+        delete watched.retryTimer;
+        void this.queueSnapshots(watched, watched.followers);
+      }, this.followRetryMs);
     };
     const ready: Promise<boolean> = this.host.realtime
-      .followThread(watched.childId, watched.controller.signal, () => {
-        if (invalidate()) this.scheduleRefresh(watched.childId, this.followRetryMs);
-      })
+      .followThread(watched.childId, watched.controller.signal, retry)
       .then(() => {
         if (this.watched.get(watched.childId) === watched && watched.ready === ready) {
           watched.liveActive = true;
@@ -1355,10 +1378,7 @@ export class RelatedThreadsService {
         return false;
       })
       .catch(() => {
-        if (invalidate()) {
-          // Schedule retry on the same connection so transient followThread attach failure recovers cleanly.
-          this.scheduleRefresh(watched.childId, this.followRetryMs);
-        }
+        retry();
         return false;
       });
     watched.ready = ready;
@@ -1369,7 +1389,9 @@ export class RelatedThreadsService {
     follower: ChildFollower,
     watched: WatchedChild,
   ): Promise<void> {
-    if (follower.sink.closed || this.closed) return;
+    const revision = follower.revision;
+    const isStale = () => follower.sink.closed || this.closed || follower.revision !== revision;
+    if (isStale()) return;
     try {
       const result = (await this.handleRead({
         hostId: LOCAL_HOST_ID,
@@ -1378,7 +1400,7 @@ export class RelatedThreadsService {
         kind: follower.kind,
         limit: follower.limit,
       })) as RelatedThreadReadResponse;
-      if (follower.sink.closed || this.closed) return;
+      if (isStale()) return;
       const frame: RelatedThreadFollowFrame = {
         type: "snapshot",
         epoch: result.epoch,
@@ -1393,7 +1415,7 @@ export class RelatedThreadsService {
       };
       follower.sink.push(frame);
     } catch (error) {
-      if (follower.sink.closed || this.closed) return;
+      if (isStale()) return;
       const code = error instanceof RpcError ? error.code : "related-thread/unavailable";
       const message = error instanceof Error ? error.message : String(error);
       if (code === "host/offline" || code === "related-thread/stale-epoch") {
@@ -1415,32 +1437,34 @@ export class RelatedThreadsService {
   private scheduleRefresh(childId: string, delayMs: number): void {
     const watched = this.watched.get(childId);
     if (!watched || this.closed) return;
-    watched.dirty = true;
-    if (watched.timer) clearTimeout(watched.timer);
+    clearTimeout(watched.timer);
     watched.timer = setTimeout(() => {
       delete watched.timer;
-      void this.flushRefresh(childId);
+      void this.queueSnapshots(watched, watched.followers);
     }, delayMs);
   }
 
-  private async flushRefresh(childId: string): Promise<void> {
-    const watched = this.watched.get(childId);
-    if (!watched || this.closed || watched.refreshing) return;
-    watched.refreshing = true;
-    watched.dirty = false;
+  private queueSnapshots(watched: WatchedChild, followers: Iterable<ChildFollower>): Promise<void> {
+    for (const follower of followers) watched.pending.add(follower);
+    // Install the shared drain before an attach or read can trigger another invalidation.
+    return (watched.refreshing ??= Promise.resolve().then(() => this.flushRefresh(watched)));
+  }
+
+  private async flushRefresh(watched: WatchedChild): Promise<void> {
     try {
-      await this.ensureFollowThread(watched);
-      const followers = [...watched.followers];
-      for (const follower of followers) {
-        if (!follower.sink.closed) {
-          await this.pushSnapshotToFollower(follower, watched);
-        }
+      // A join targets only its viewer. Changes during a read stage one more pass.
+      while (
+        watched.pending.size &&
+        !this.closed &&
+        this.watched.get(watched.childId) === watched
+      ) {
+        const batch = [...watched.pending];
+        watched.pending.clear();
+        await this.ensureFollowThread(watched);
+        for (const follower of batch) await this.pushSnapshotToFollower(follower, watched);
       }
     } finally {
-      watched.refreshing = false;
-      if (watched.dirty && this.watched.get(childId) === watched && !this.closed) {
-        this.scheduleRefresh(childId, this.debounceMs);
-      }
+      delete watched.refreshing;
     }
   }
 
@@ -1450,13 +1474,11 @@ export class RelatedThreadsService {
       this.realtimeOnline = event.online;
       for (const watched of this.watched.values()) {
         if (!event.online) {
-          if (watched.timer) {
-            clearTimeout(watched.timer);
-            delete watched.timer;
-          }
+          this.clearFollowTimers(watched);
           delete watched.ready;
           watched.liveActive = false;
           for (const follower of watched.followers) {
+            follower.revision++;
             if (!follower.sink.closed) {
               follower.sink.push({
                 type: "status",
@@ -1479,13 +1501,27 @@ export class RelatedThreadsService {
     }
     if (event.type === "changed") {
       if (event.method === "thread/deleted" || event.method === "thread/archived") {
-        this.purgeImageTokensForThread(event.threadId);
+        this.purgeImageTokensForThread(event.threadId, event.method === "thread/deleted");
+      }
+      if (
+        event.method === "thread/archived" ||
+        event.method === "thread/deleted" ||
+        event.method === "thread/unarchived"
+      ) {
+        for (const entry of this.watched.values()) {
+          const affected = [...entry.followers].filter(
+            (follower) => follower.parentId === event.threadId,
+          );
+          if (!affected.length) continue;
+          for (const follower of affected) follower.revision++;
+          void this.queueSnapshots(entry, affected);
+        }
       }
       const watched = this.watched.get(event.threadId);
       if (!watched) return;
       if (event.method === "thread/closed") return;
       if (event.method === "thread/deleted") {
-        if (watched.timer) clearTimeout(watched.timer);
+        this.clearFollowTimers(watched);
         watched.controller.abort();
         for (const follower of watched.followers) {
           if (!follower.sink.closed) {

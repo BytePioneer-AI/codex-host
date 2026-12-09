@@ -8,6 +8,7 @@ import type { JsonObject } from "@codexhost/protocol-core";
 import {
   RELATED_THREADS_HOST_READ_METHOD,
   harnessIdSchema,
+  hostItemIdSchema,
   hostThreadIdSchema,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
@@ -15,6 +16,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   closeFixture,
   createFixture,
+  messageParams,
+  method,
   requestId,
   startExternalThread,
   stopFixture,
@@ -107,6 +110,118 @@ class SnapshotCapableAdapter extends FakeHarnessAdapter {
 }
 
 describe("Related Threads Host Read-Only RPC", () => {
+  it("reads a newly materialized completed subagent through hostRead before any ordinary child read", async () => {
+    const readSnapshot = vi.fn(async ({ parent }: { parent: NativeSessionRef }) => ({
+      ok: true as const,
+      value: {
+        turns: [
+          {
+            nativeTurnRef: {
+              harnessId: parent.harnessId,
+              nativeSessionId: parent.nativeSessionId,
+              nativeTurnKey: "child-turn",
+              formatVersion: 1,
+            },
+            input: [{ type: "text", text: "Child task" }],
+            items: [
+              {
+                item: {
+                  type: "agentMessage",
+                  itemId: hostItemIdSchema.parse("child-answer"),
+                  text: "Child result",
+                },
+                outcome: { status: "succeeded" },
+              },
+            ],
+            outcome: { status: "succeeded" },
+          },
+        ],
+      } satisfies HostThreadSnapshot,
+    }));
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+      subagents: { supportsAvailableOnly: true as const, readSnapshot },
+    });
+    const fixture = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+    try {
+      const parentId = await startExternalThread(fixture, "codexhost/pi-native", 1);
+      const started = await call(fixture, 2, "turn/start", {
+        threadId: parentId,
+        input: [{ type: "text", text: "Delegate one task" }],
+      });
+      const turnId = ((started.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((event) => turnEvent(event, "turn/started", turnId));
+      const session = adapter.sessions[0]!;
+      const childItem = session.startSubagentDelegation({
+        subagentId: "native-call",
+        nativeSubagentId: "native-child",
+        description: "Completed worker",
+        background: false,
+        status: "completed",
+      });
+      session.completeItem(childItem, { status: "succeeded" });
+      session.succeedTurn();
+      const childStarted = await fixture.collector.waitFor(
+        (event) =>
+          method(event, "thread/started") &&
+          (messageParams(event).thread as JsonObject | undefined)?.parentThreadId === parentId,
+      );
+      const childId = hostThreadIdSchema.parse(
+        (messageParams(childStarted).thread as JsonObject).id,
+      );
+      await fixture.collector.waitFor((event) => turnEvent(event, "turn/completed", turnId));
+      const store = fixture.mappingStore;
+      const before = await store.getThread(childId);
+      expect(before).toMatchObject({
+        state: "ready",
+        subagent: { parentHostThreadId: parentId },
+        turnMappings: [],
+      });
+      expect(readSnapshot).not.toHaveBeenCalled();
+
+      // Measure the viewer request only; creation of the parent and child above is intentional.
+      const open = vi.spyOn(adapter, "open");
+      const writes = [
+        vi.spyOn(store, "reconcileTurnMappings"),
+        vi.spyOn(store, "repairAntigravityTurnMappings"),
+        vi.spyOn(store, "saveTurnTimes"),
+        vi.spyOn(store, "updateMetadata"),
+        vi.spyOn(store, "createProvisional"),
+        vi.spyOn(store, "commitReady"),
+        vi.spyOn(store, "rebindSubagentSession"),
+      ];
+      const reply = await call(fixture, 3, RELATED_THREADS_HOST_READ_METHOD, {
+        mode: "readHistory",
+        kind: "subagent",
+        parentId,
+        childId,
+      });
+      expect(reply.result).toMatchObject({
+        owner: "external",
+        bodyAvailable: true,
+        nextCursor: null,
+        data: [
+          {
+            id: expect.any(String),
+            items: expect.arrayContaining([
+              expect.objectContaining({ type: "agentMessage", text: "Child result" }),
+            ]),
+          },
+        ],
+      });
+      expect(readSnapshot).toHaveBeenCalledExactlyOnceWith({
+        parent: before!.nativeSessionRef,
+        nativeSubagentId: "native-child",
+        cwd: before!.cwd,
+        availableOnly: true,
+      });
+      expect(open).not.toHaveBeenCalled();
+      for (const write of writes) expect(write).not.toHaveBeenCalled();
+      expect(await store.getThread(childId)).toEqual(before);
+    } finally {
+      await closeFixture(fixture);
+    }
+  });
+
   it("shows a running side chat before completion and keeps archived parents unavailable", async () => {
     const fixture = createFixture();
     try {
@@ -435,8 +550,18 @@ describe("Related Threads Host Read-Only RPC", () => {
       for (const write of historyWrites) expect(write).not.toHaveBeenCalled();
       saved.set(nativeId, original);
 
-      // Also verify hot loaded read on sideUnknownId still blocks unknown-inherited-boundary!
-      await call(fixture, 24, "thread/turns/list", { threadId: sideUnknownId, limit: 10 });
+      // Listing turns can succeed statelessly. Explicitly load the legacy Side Chat first.
+      const resumed = await call(fixture, 24, "thread/resume", {
+        threadId: sideUnknownId,
+        excludeTurns: true,
+      });
+      expect(resumed.result).toMatchObject({ thread: { id: sideUnknownId } });
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "resume",
+          nativeRef: unknownRec!.nativeSessionRef,
+        }),
+      );
       const unknownHot = await call(fixture, 25, RELATED_THREADS_HOST_READ_METHOD, {
         mode: "readHistory",
         parentId: parentId,

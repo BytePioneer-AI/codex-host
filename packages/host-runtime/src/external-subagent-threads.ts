@@ -240,7 +240,11 @@ export async function projectExistingExternalSnapshot(
   let legacy: Promise<StoredThreadSummaryV1[]> | undefined;
   const resolved = new Map<StoredThreadRecordV1["hostThreadId"], number>();
   const projection = await projectSnapshotTurns(record, snapshot, async (child) => {
-    if (!child.nativeSubagentId) return null; // The ordinary projector also keeps this ID as supplied.
+    if (!child.nativeSubagentId) {
+      // A supplied display ID alone cannot identify a persisted child of this snapshot.
+      allKnown = false;
+      return null;
+    }
     const matches = (item: StoredThreadSummaryV1) =>
       item.state === "ready" &&
       item.harnessId === record.harnessId &&

@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -10,7 +11,6 @@ import {
   splitAnnotatedMessage,
   type RelatedThreadImage,
   type RelatedThreadItem,
-  type RelatedThreadStatus,
   type RelatedThreadTurn,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts";
@@ -28,11 +28,13 @@ import {
   type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { readRelatedThread } from "./related-threads-api.ts";
+import { rereadRelatedImage, type ImageLocation } from "./related-threads-image-retry.ts";
 import { parseRelatedThreadAddress } from "./related-threads-address.ts";
 import {
   RELATED_THREADS_LOCALE_NS,
   relatedMarkdownLabels,
-  type RelatedThreadsLocaleKey,
+  relatedStatusLabel,
 } from "./related-threads-locales.ts";
 import type { RelatedThreadsStore } from "./related-threads-store.ts";
 import css from "./RelatedThreadViewer.module.css";
@@ -48,24 +50,10 @@ export type RelatedThreadViewerProps = PropsRuntime<"sidebar.right.pane.tab"> &
 export type RelatedThreadTabTitleProps = PropsRuntime<"sidebar.right.pane.tab.title"> &
   RelatedThreadViewerInjected;
 
-function statusLocaleKey(status: RelatedThreadStatus): RelatedThreadsLocaleKey {
-  switch (status) {
-    case "running":
-      return "status.running";
-    case "completed":
-      return "status.completed";
-    case "failed":
-      return "status.failed";
-    case "interrupted":
-      return "status.interrupted";
-    case "idle":
-      return "status.idle";
-    case "notLoaded":
-      return "status.notLoaded";
-    default:
-      return "status.unknown";
-  }
-}
+type RetryImage = (
+  location: ImageLocation,
+  signal: AbortSignal,
+) => Promise<RelatedThreadImage | undefined>;
 
 function CollapsibleItemCard({
   title,
@@ -110,33 +98,54 @@ function parseUserMessageContent(text: string): {
 function RelatedImageThumb({
   img,
   t,
-  retryGeneration,
+  onRetry,
   onPreview,
 }: {
   readonly img: RelatedThreadImage;
   readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
-  readonly retryGeneration: number;
+  readonly onRetry: (signal: AbortSignal) => Promise<RelatedThreadImage | undefined>;
   readonly onPreview: (img: RelatedThreadImage) => void;
 }) {
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [failedKey, setFailedKey] = useState<string | null>(null);
-  const attemptKey = img.url ? `${img.url}#${String(retryGeneration)}:${String(retryNonce)}` : null;
-  if (!img.available || !img.url) {
+  const [projected, setProjected] = useState(img);
+  const [failed, setFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const inflight = useRef<AbortController | null>(null);
+  useEffect(() => () => inflight.current?.abort(), []);
+  const retry = async () => {
+    if (inflight.current) return;
+    const request = new AbortController();
+    inflight.current = request;
+    setRetrying(true);
+    try {
+      const fresh = await onRetry(request.signal);
+      if (!request.signal.aborted && fresh?.available && fresh.url) {
+        setProjected(fresh);
+        setFailed(false);
+      }
+    } catch {
+      // Keep the retry control and do not remount the stale URL after a failed read.
+    } finally {
+      inflight.current = null;
+      if (!request.signal.aborted) setRetrying(false);
+    }
+  };
+  if (!projected.available || !projected.url) {
     return (
-      <span className={css.imageUnavailableChip} title={img.name}>
-        {t("viewer.imageUnavailable")}: {img.name}
+      <span className={css.imageUnavailableChip} title={projected.name}>
+        {t("viewer.imageUnavailable")}: {projected.name}
       </span>
     );
   }
-  if (failedKey === attemptKey) {
+  if (failed) {
     return (
       <button
         type="button"
         className={css.imageRetryChip}
-        title={`${t("viewer.refresh")}: ${img.name}`}
-        onClick={() => setRetryNonce((n) => n + 1)}
+        title={`${t("viewer.refresh")}: ${projected.name}`}
+        disabled={retrying}
+        onClick={() => void retry()}
       >
-        {t("viewer.imageUnavailable")}: {img.name} · {t("viewer.refresh")}
+        {t("viewer.imageUnavailable")}: {projected.name} · {t("viewer.refresh")}
       </button>
     );
   }
@@ -144,27 +153,28 @@ function RelatedImageThumb({
     <button
       type="button"
       className={css.imageThumbButton}
-      title={img.name}
-      onClick={() => onPreview(img)}
+      title={projected.name}
+      onClick={() => onPreview(projected)}
     >
       <img
-        key={attemptKey ?? undefined}
-        src={img.url}
-        alt={img.name}
+        src={projected.url}
+        alt={projected.name}
         className={css.imageThumb}
         loading="lazy"
-        onError={() => setFailedKey(attemptKey)}
+        onError={() => setFailed(true)}
       />
     </button>
   );
 }
 
 function renderReadOnlyItem(
+  turnId: string,
   item: RelatedThreadItem,
   t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>,
   mdLabels: MarkdownLabels,
   replyAnnotations: MarkdownResponseAnnotations | undefined,
   retryGeneration: number,
+  onRetryImage: RetryImage,
   onPreviewImage: (img: RelatedThreadImage) => void,
 ): ReactNode {
   switch (item.type) {
@@ -188,10 +198,12 @@ function renderReadOnlyItem(
             <div className={css.imageGrid}>
               {images.map((img, idx) => (
                 <RelatedImageThumb
-                  key={`${item.itemId}-img-${String(idx)}`}
+                  key={JSON.stringify([idx, img.url, img.available, img.name, retryGeneration])}
                   img={img}
                   t={t}
-                  retryGeneration={retryGeneration}
+                  onRetry={(signal) =>
+                    onRetryImage({ turnId, itemId: item.itemId, index: idx }, signal)
+                  }
                   onPreview={onPreviewImage}
                 />
               ))}
@@ -200,7 +212,11 @@ function renderReadOnlyItem(
           {files.length > 0 ? (
             <div className={css.fileChips}>
               {files.map((file, idx) => (
-                <span key={`${item.itemId}-file-${String(idx)}`} className={css.fileChip} title={file}>
+                <span
+                  key={`${item.itemId}-file-${String(idx)}`}
+                  className={css.fileChip}
+                  title={file}
+                >
                   {file}
                 </span>
               ))}
@@ -229,9 +245,15 @@ function renderReadOnlyItem(
       return (
         <div key={item.itemId} className={css.imageViewBlock}>
           <RelatedImageThumb
+            key={JSON.stringify([
+              item.image.url,
+              item.image.available,
+              item.image.name,
+              retryGeneration,
+            ])}
             img={item.image}
             t={t}
-            retryGeneration={retryGeneration}
+            onRetry={(signal) => onRetryImage({ turnId, itemId: item.itemId }, signal)}
             onPreview={onPreviewImage}
           />
         </div>
@@ -324,6 +346,7 @@ function TurnView({
   mdLabels,
   annotationLabels,
   retryGeneration,
+  onRetryImage,
   onPreviewImage,
 }: {
   readonly turn: RelatedThreadTurn;
@@ -331,6 +354,7 @@ function TurnView({
   readonly mdLabels: MarkdownLabels;
   readonly annotationLabels: ResponseAnnotationLabels;
   readonly retryGeneration: number;
+  readonly onRetryImage: RetryImage;
   readonly onPreviewImage: (img: RelatedThreadImage) => void;
 }) {
   const turnAnnotations = useMemo(() => {
@@ -357,7 +381,16 @@ function TurnView({
   return (
     <div className={css.turnBlock} data-related-turn={turn.id}>
       {turn.items.map((item) =>
-        renderReadOnlyItem(item, t, mdLabels, replyAnnotations, retryGeneration, onPreviewImage),
+        renderReadOnlyItem(
+          turn.id,
+          item,
+          t,
+          mdLabels,
+          replyAnnotations,
+          retryGeneration,
+          onRetryImage,
+          onPreviewImage,
+        ),
       )}
       {turn.errorMessage ? <div className={css.errorBanner}>{turn.errorMessage}</div> : null}
     </div>
@@ -457,6 +490,9 @@ export function RelatedThreadViewer({
     ),
   );
 
+  // Older pages retain their turn objects until replacement. Anchoring them by object
+  // avoids holding removed history and lets retry reproject an old image with one read.
+  const imagePageCursors = useMemo(() => new WeakMap<RelatedThreadTurn, string>(), []);
   // Dismiss any open image lightbox when the related target, Host epoch, or viewer availability changes.
   useEffect(() => {
     setPreviewImage(null);
@@ -478,6 +514,32 @@ export function RelatedThreadViewer({
       </div>
     );
   }
+
+  const loadOlder = async () => {
+    const cursor = snapshot.nextCursor;
+    const firstId = snapshot.turns[0]?.id;
+    if (!cursor || !firstId || snapshot.loadingOlder) return;
+    await store.loadOlderTurns(effectiveTarget);
+    const after = store.getViewerSnapshot(effectiveTarget);
+    if (after.epoch !== snapshot.epoch || after.nextCursor === cursor) return;
+    const boundary = after.turns.findIndex((turn) => turn.id === firstId);
+    if (boundary > 0) {
+      for (let i = 0; i < boundary; i++) imagePageCursors.set(after.turns[i]!, cursor);
+    }
+  };
+  const retryImage: RetryImage = (location, signal) => {
+    const turn = snapshot.turns.find((row) => row.id === location.turnId);
+    if (!turn) return Promise.resolve(undefined);
+    return rereadRelatedImage(
+      readRelatedThread,
+      effectiveTarget,
+      snapshot.epoch,
+      location,
+      imagePageCursors.get(turn),
+      snapshot.turns[0]?.id,
+      signal,
+    );
+  };
 
   const summary = snapshot.summary;
   const kindLabel = effectiveTarget.kind === "sidechat" ? t("kind.sidechat") : t("kind.subagent");
@@ -506,7 +568,7 @@ export function RelatedThreadViewer({
             <div className={css.metaRow}>
               <span className={css.statusPill}>
                 <span className={css.statusDot} data-status={status} />
-                {t(statusLocaleKey(status))}
+                {relatedStatusLabel(status, t)}
               </span>
               {summary?.harnessName ? <span>· {summary.harnessName}</span> : null}
               {summary?.model ? <span>· {summary.model}</span> : null}
@@ -538,10 +600,16 @@ export function RelatedThreadViewer({
             type="button"
             className={css.loadOlderButton}
             disabled={snapshot.loadingOlder}
-            onClick={() => void store.loadOlderTurns(effectiveTarget)}
+            onClick={() => void loadOlder()}
           >
             {snapshot.loadingOlder ? t("header.loading") : t("viewer.loadOlder")}
           </button>
+        ) : null}
+
+        {snapshot.olderErrorMessage !== undefined ? (
+          <div className={css.errorBanner} role="status">
+            {t("viewer.olderError")}
+          </div>
         ) : null}
 
         {snapshot.status === "loading" && snapshot.turns.length === 0 ? (
@@ -562,12 +630,13 @@ export function RelatedThreadViewer({
         ) : (
           snapshot.turns.map((turn) => (
             <TurnView
-              key={turn.id}
+              key={JSON.stringify([tab.contentId, snapshot.epoch, turn.id])}
               turn={turn}
               t={t}
               mdLabels={mdLabels}
               annotationLabels={annotationLabels}
               retryGeneration={snapshot.imageRetryGeneration}
+              onRetryImage={retryImage}
               onPreviewImage={setPreviewImage}
             />
           ))

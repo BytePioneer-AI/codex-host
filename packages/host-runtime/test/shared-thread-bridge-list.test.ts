@@ -112,6 +112,8 @@ it("routes the scoped related history request to the shared child owner", async 
       id: 5,
       result: { parent: "parent", child: "shared-0", kind: "sidechat" },
     });
+    await bridge.list(query);
+    expect(shared.listCalls).toHaveLength(1);
   } finally {
     bridge.close();
   }

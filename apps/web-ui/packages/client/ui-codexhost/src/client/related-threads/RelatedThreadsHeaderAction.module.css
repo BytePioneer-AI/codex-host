@@ -181,3 +181,13 @@
   background: var(--dsw-alias-border-l2);
   margin: 0 4px;
 }
+
+@media (pointer: coarse) {
+  .trigger,
+  .iconButton,
+  .row,
+  .loadMore {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

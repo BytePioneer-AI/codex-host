@@ -26,6 +26,7 @@ export const en = {
   "status.reconnecting": "Reconnecting…",
   "viewer.readonlyNote": "Read-only view · Closing this tab will not stop running tasks",
   "viewer.loadOlder": "Load older turns",
+  "viewer.olderError": "Could not load older turns. Try loading them again.",
   "viewer.loading": "Loading history…",
   "viewer.empty": "No turns recorded yet.",
   "viewer.unavailable": "This related conversation is currently unavailable.",
@@ -101,6 +102,7 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "status.reconnecting": "重连中…",
   "viewer.readonlyNote": "只读查看 · 关闭此标签不会停止后台运行",
   "viewer.loadOlder": "加载更早的回合",
+  "viewer.olderError": "无法加载更早的回合，请重试。",
   "viewer.loading": "正在加载历史…",
   "viewer.empty": "暂无对话回合。",
   "viewer.unavailable": "该关联对话当前不可查看。",
@@ -150,6 +152,26 @@ export const zh: Record<RelatedThreadsLocaleKey, string> = {
   "markdown.mermaid.source": "源码",
   "markdown.mermaid.failed": "图表渲染失败",
 };
+
+/** Known collaboration statuses use this locale; preserve adapter-specific labels verbatim. */
+export function relatedStatusLabel(
+  status: string,
+  t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>,
+): string {
+  switch (status) {
+    case "running":
+    case "completed":
+    case "failed":
+    case "interrupted":
+    case "idle":
+    case "notLoaded":
+    case "unknown":
+    case "reconnecting":
+      return t(`status.${status}`);
+    default:
+      return status;
+  }
+}
 
 export function relatedMarkdownLabels(
   t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>,

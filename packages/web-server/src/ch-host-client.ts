@@ -68,7 +68,9 @@ export interface ChHostClient {
   pins(change?: ChPinChange): Promise<string[]>;
   close(): void;
   readonly realtime?: {
-    followThread?(threadId: string, signal: AbortSignal, onDisconnect: () => void): Promise<void>;
+    followThread?:
+      | ((threadId: string, signal: AbortSignal, onDisconnect: () => void) => Promise<void>)
+      | undefined;
     subscribe(listener: (event: HostClientUpdate) => void, after?: ClientChannelCursor): () => void;
     request<T = unknown>(
       method: string,
@@ -398,10 +400,13 @@ export async function createChHostClient(
     params: Record<string, unknown>,
     timeoutMs?: number,
   ): Promise<T> => hostOperation(channel.request<T>(method, params, timeoutMs));
+  const followThread = channel.followThread.bind(channel);
   return {
     realtime: {
-      followThread: (threadId, signal, onDisconnect) =>
-        channel.followThread(threadId, signal, onDisconnect),
+      // Reconnection may change the Host descriptor and its observation support.
+      get followThread() {
+        return channel.nativeThreadFollowSupported ? followThread : undefined;
+      },
       subscribe: (listener, after) => channel.subscribe(listener, after),
       request: realtimeRequest,
       snapshot: (threadId, options) => hostOperation(channel.snapshot(threadId, options)),

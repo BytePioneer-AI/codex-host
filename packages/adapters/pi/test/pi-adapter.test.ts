@@ -908,6 +908,7 @@ describe("Pi HarnessAdapter Session", () => {
       parent,
       nativeSubagentId,
       cwd: "/synthetic",
+      availableOnly: true,
     });
     expect(result).toMatchObject({
       ok: true,
@@ -918,6 +919,16 @@ describe("Pi HarnessAdapter Session", () => {
       await adapter.subagents.readSnapshot({ parent, nativeSubagentId, cwd: "/foreign" }),
     ).toMatchObject({ ok: false });
     expect(transports[0]?.inspectSubagent).toHaveBeenCalledTimes(1);
+    await session.close();
+    expect(
+      await adapter.subagents.readSnapshot({
+        parent,
+        nativeSubagentId,
+        cwd: "/synthetic",
+        availableOnly: true,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    expect(transports).toHaveLength(1);
     await adapter.close();
   });
 

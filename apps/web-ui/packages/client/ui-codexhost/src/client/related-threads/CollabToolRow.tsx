@@ -7,10 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import type { RelatedThreadCollabItem, RelatedThreadTarget } from "@codexhost/shared-contracts";
-import { IconAgentPresetOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, IconAgentPresetOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   RELATED_THREADS_LOCALE_NS,
+  relatedStatusLabel,
   type RelatedThreadsLocaleKey,
 } from "./related-threads-locales.ts";
 import type { RelatedThreadsStore } from "./related-threads-store.ts";
@@ -118,10 +119,6 @@ export function CollabToolRow({
   t,
 }: CollabToolRowProps): ReactNode {
   const collab = useMemo(() => parseCollabPayload(block), [block]);
-  const [checkedOverflowIds, setCheckedOverflowIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-
   const catalog = useSyncExternalStore(
     useCallback(
       (listener) => store.subscribeCatalog(sessionId, "subagent", listener),
@@ -131,26 +128,22 @@ export function CollabToolRow({
     useCallback(() => store.getCatalogSnapshot(sessionId, "subagent"), [store, sessionId]),
   );
 
+  const getReceiverSnapshot = useCallback(
+    () =>
+      JSON.stringify(
+        collab?.receiverThreadIds.map((id) => {
+          const summary = store.findVerifiedChild(sessionId, "subagent", id);
+          return summary
+            ? [summary.childId, summary.title, collab.agentsStates[id]?.status ?? summary.status]
+            : null;
+        }) ?? [],
+      ),
+    [collab, sessionId, store],
+  );
   useSyncExternalStore(
     useCallback((listener) => store.subscribeKnownSummaries(listener), [store]),
-    useCallback(
-      () =>
-        collab
-          ? collab.receiverThreadIds
-              .map((id) => store.findVerifiedChild(sessionId, "subagent", id)?.childId ?? "")
-              .join(",")
-          : "",
-      [collab, sessionId, store],
-    ),
-    useCallback(
-      () =>
-        collab
-          ? collab.receiverThreadIds
-              .map((id) => store.findVerifiedChild(sessionId, "subagent", id)?.childId ?? "")
-              .join(",")
-          : "",
-      [collab, sessionId, store],
-    ),
+    getReceiverSnapshot,
+    getReceiverSnapshot,
   );
 
   const isLocalParent = !sessionId.startsWith("web-remote:") && !sessionId.startsWith("draft-");
@@ -166,39 +159,48 @@ export function CollabToolRow({
     }
   }, [collab?.itemId, collab?.tool, isLocalParent, receiverSignature, sessionId, store]);
 
-  // If the first page is full (nextCursor != null), verify any unlisted receiver IDs on demand so
-  // genuine older children still get a jump button while non-children never show an invalid jump.
+  // A checked relation (including a definite non-child) lasts for this Host epoch. An
+  // undecidable read waits for the next successful first-page refresh before retrying.
+  const checks = useMemo(
+    () => new Map<string, { revision: number; state: "pending" | "confirmed" | "retryable" }>(),
+    [sessionId, store, catalog.epoch],
+  );
+  const [checkVersion, setCheckVersion] = useState(0);
+  useEffect(() => () => checks.clear(), [checks]);
   useEffect(() => {
-    if (!collab || !isLocalParent) return;
-    if (catalog.status !== "ready" || catalog.nextCursor === null) return;
-    let cancelled = false;
-    for (const receiverId of collab.receiverThreadIds) {
+    if (!collab || !isLocalParent || catalog.status !== "ready" || !catalog.nextCursor) return;
+    for (const id of collab.receiverThreadIds) {
+      const previous = checks.get(id);
       if (
-        checkedOverflowIds.has(receiverId) ||
-        store.findVerifiedChild(sessionId, "subagent", receiverId) !== undefined
-      ) {
+        (previous &&
+          (previous.state !== "retryable" || previous.revision === catalog.headRevision)) ||
+        store.findVerifiedChild(sessionId, "subagent", id)
+      )
         continue;
-      }
-      setCheckedOverflowIds((prev) => {
-        if (prev.has(receiverId)) return prev;
-        const next = new Set(prev);
-        next.add(receiverId);
-        return next;
-      });
-      void store.verifyReceiverOnDemand(sessionId, receiverId).catch(() => {
-        if (cancelled) return;
-      });
+      const check = { revision: catalog.headRevision, state: "pending" as const };
+      checks.set(id, check);
+      void store.verifyReceiverOnDemand(sessionId, id).then(
+        () => {
+          if (checks.get(id) === check) checks.set(id, { ...check, state: "confirmed" });
+        },
+        () => {
+          if (checks.get(id) !== check) return;
+          checks.set(id, { ...check, state: "retryable" });
+          // The newer catalog may already have arrived while this check was in flight.
+          if (store.getCatalogSnapshot(sessionId, "subagent").headRevision > check.revision) {
+            setCheckVersion((version) => version + 1);
+          }
+        },
+      );
     }
-    return () => {
-      cancelled = true;
-    };
   }, [
+    catalog.headRevision,
     catalog.nextCursor,
     catalog.status,
-    checkedOverflowIds,
+    checks,
+    checkVersion,
     collab,
     isLocalParent,
-    receiverSignature,
     sessionId,
     store,
   ]);
@@ -211,7 +213,7 @@ export function CollabToolRow({
         <IconAgentPresetOutlineRegular size={14} className={css.icon} />
         <span className={css.title}>{t(toolLabelKey(collab.tool))}</span>
         <span className={css.meta}>
-          {collab.status}
+          {relatedStatusLabel(collab.status, t)}
           {collab.model ? ` · ${collab.model}` : ""}
           {collab.reasoningEffort ? ` (${collab.reasoningEffort})` : ""}
         </span>
@@ -235,7 +237,7 @@ export function CollabToolRow({
                       {verified?.title ?? receiverId.slice(0, 12)}
                     </span>
                     <span className={css.receiverStatus}>
-                      {state?.status ?? verified?.status ?? collab.status}
+                      {relatedStatusLabel(state?.status ?? verified?.status ?? collab.status, t)}
                     </span>
                   </div>
                   {state?.message ? (
@@ -243,8 +245,9 @@ export function CollabToolRow({
                   ) : null}
                 </div>
                 {verified !== undefined ? (
-                  <button
-                    type="button"
+                  <Button
+                    size="sm"
+                    variant="outline"
                     className={css.viewButton}
                     data-collab-view-aside={receiverId}
                     onClick={() =>
@@ -257,7 +260,7 @@ export function CollabToolRow({
                     }
                   >
                     {t("collab.viewAside")}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             );

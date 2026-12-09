@@ -2298,7 +2298,7 @@ export class ChSessions {
 
   /** Resolve display name for a Harness ID via the shared catalog. */
   harnessDisplayName(harnessId: string): Promise<string> {
-    return this.catalog.name(harnessId);
+    return this.catalog.name(harnessId).catch(() => harnessId);
   }
 
   private async readThread(id: string) {

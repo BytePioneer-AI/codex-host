@@ -229,8 +229,7 @@ export async function readImageFileAsync(
       options?.maxBytes !== undefined
         ? Math.min(WEB_IMAGE_LIMITS.maxImageBytes, options.maxBytes)
         : WEB_IMAGE_LIMITS.maxImageBytes;
-    if (before.size > maxBytes)
-      return invalid("IMAGE_TOO_LARGE", "Image exceeds 50 MiB.");
+    if (before.size > maxBytes) return invalid("IMAGE_TOO_LARGE", "Image exceeds 50 MiB.");
     if (options?.beforeAlloc && !options.beforeAlloc(before.size))
       throw new Error("Image byte budget exceeded");
     const buffer = Buffer.alloc(before.size + 1);

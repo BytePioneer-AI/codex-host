@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { it, type TestContext } from "node:test";
+import { setImmediate as settle, setTimeout as delay } from "node:timers/promises";
 import {
   RELATED_THREADS_FOLLOW_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
@@ -18,10 +18,13 @@ import {
   type RelatedThreadReadResponse,
 } from "@codexhost/shared-contracts";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
-import type { ChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
-import { RelatedThreadsService } from "../src/related-threads.ts";
+import {
+  RelatedThreadsService,
+  type RelatedThreadsServiceOptions,
+} from "../src/related-threads.ts";
 import { DataDir } from "../src/store.ts";
 import {
   EventHub,
@@ -38,6 +41,7 @@ import {
   WebImages,
 } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 
 class CapturingStreams extends StreamRegistry {
   readonly handlers = new Map<string, StreamHandler>();
@@ -697,6 +701,196 @@ it("follows live subagent updates, shares ref-counted observation across two vie
   assert.equal(lastC.type, "unavailable");
   if (lastC.type === "unavailable") assert.equal(lastC.code, "related-thread/deleted");
   assert.equal(mock.snapshotCalls, 0);
+});
+
+function followFixture(
+  t: TestContext,
+  mock: ReturnType<typeof createMockHost>,
+  options: Omit<RelatedThreadsServiceOptions, "host"> = {},
+) {
+  const parent = mock.add("follow-parent", tmpdir());
+  const child = mock.add("follow-child", tmpdir(), {
+    attachedToThreadId: parent.id,
+    turns: [makeTurn("one", "first", "done")],
+  });
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, ...options });
+  service.register(new RpcRegistry(), streams);
+  t.after(() => service.close());
+  const follow = streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!;
+  const open = (viewer: ReturnType<typeof makeSink>, limit = 10) =>
+    follow(
+      { hostId: "local", parentId: parent.id, childId: child.id, kind: "sidechat", limit },
+      viewer.sink,
+    );
+  return { parent, child, open };
+}
+
+function snapshots(viewer: ReturnType<typeof makeSink>) {
+  return (viewer.frames as RelatedThreadFollowFrame[]).filter((frame) => frame.type === "snapshot");
+}
+
+it("serializes a joining viewer's first page with changes and still publishes a real rollback", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mock = createMockHost();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let pause = false;
+  const { child, open } = followFixture(t, mock, {
+    harnessName: async (id) => {
+      if (pause) {
+        pause = false;
+        started.resolve();
+        await resume.promise;
+      }
+      return id;
+    },
+  });
+
+  const existing = makeSink();
+  const joining = makeSink();
+  const limited = makeSink();
+  const gone = makeSink();
+  await open(existing);
+  pause = true;
+  const firstPage = open(joining);
+  await started.promise; // Its old history has been read; the display name hasn't returned.
+  const otherJoins = [open(limited, 1), open(gone)];
+  await settle();
+  gone.close();
+  child.turns.push(makeTurn("two", "second", "done"));
+  const change = () => mock.emit({ type: "changed", threadId: child.id, method: "turn/completed" });
+  change();
+  t.mock.timers.tick(1);
+  await settle();
+  resume.resolve();
+  await Promise.all([firstPage, ...otherJoins]);
+  await settle();
+
+  const pages = (v: ReturnType<typeof makeSink>) =>
+    snapshots(v).map((f) => f.turns.map((turn) => turn.id));
+  assert.deepEqual(pages(joining), [["one"], ["one", "two"]]);
+  assert.deepEqual(pages(existing), [["one"], ["one", "two"]]);
+  assert.deepEqual(pages(limited), [["two"]]);
+  assert.deepEqual(gone.frames, []);
+  assert.equal(mock.followSignals.length, 1);
+
+  child.turns.pop();
+  change();
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(pages(joining).at(-1), ["one"]);
+  assert.deepEqual(pages(limited).at(-1), ["one"]);
+});
+
+it("drops an old follow read across a same-epoch reconnect", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mock = createMockHost();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const { child, open } = followFixture(t, mock, {
+    debounceMs: 1,
+    harnessName: async (id) => {
+      started.resolve();
+      await resume.promise;
+      return id;
+    },
+  });
+  const viewer = makeSink();
+  const opening = open(viewer);
+  await started.promise;
+  mock.setOnline(false);
+  child.turns = [makeTurn("reconnected", "after reconnect", "done")];
+  mock.setOnline(true);
+  t.mock.timers.tick(1);
+  await settle();
+  resume.resolve();
+  await opening;
+  await settle();
+  assert.ok(viewer.frames.some((f) => (f as RelatedThreadFollowFrame).type === "status"));
+  assert.deepEqual(
+    snapshots(viewer).map((f) => f.turns[0]?.id),
+    ["reconnected"],
+  );
+});
+
+it("preserves the attach retry interval while still refreshing snapshot-only history", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mock = createMockHost({ failFirstFollowAttempts: 2 });
+  const { child, open } = followFixture(t, mock, { debounceMs: 10, followRetryMs: 100 });
+  const viewer = makeSink();
+  await open(viewer);
+  const live = () => snapshots(viewer).map((f) => f.liveSupported);
+  assert.deepEqual(live(), [false]);
+  t.mock.timers.tick(100);
+  await settle();
+  assert.deepEqual(live(), [false, false]);
+  t.mock.timers.tick(10);
+  await settle();
+  assert.deepEqual(live(), [false, false]);
+
+  child.turns.push(makeTurn("two", "second", "done"));
+  mock.emit({ type: "changed", threadId: child.id, method: "turn/completed" });
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(live(), [false, false, false]);
+  assert.equal(snapshots(viewer).at(-1)?.turns.at(-1)?.id, "two");
+  t.mock.timers.tick(89);
+  await settle();
+  assert.deepEqual(live(), [false, false, false, true]);
+});
+
+it("revalidates an idle child's viewer on its parent's archive, not unrelated parents", async (t) => {
+  const mock = createMockHost();
+  const { parent, open } = followFixture(t, mock);
+  const viewer = makeSink();
+  await open(viewer);
+  mock.emit({ type: "changed", threadId: "another-parent", method: "thread/archived" });
+  await settle();
+  assert.equal(viewer.frames.length, 1);
+  parent.archived = true;
+  mock.emit({ type: "changed", threadId: parent.id, method: "thread/archived" });
+  await settle();
+  const states = () =>
+    (viewer.frames as RelatedThreadFollowFrame[]).map((f) =>
+      f.type === "unavailable" ? f.code : f.type,
+    );
+  assert.deepEqual(states(), ["snapshot", "related-thread/parent-unavailable"]);
+  parent.archived = false;
+  mock.emit({ type: "changed", threadId: parent.id, method: "thread/unarchived" });
+  await settle();
+  assert.deepEqual(states(), ["snapshot", "related-thread/parent-unavailable", "snapshot"]);
+});
+
+it("reports snapshot-only history and follow when the Host descriptor has no native observer", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-follow-no-cap-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  host.threadOwnership = (threadId) => ({ threadId, owner: "codex" });
+  const parent = host.add("parent", directory);
+  const child = host.add("child", directory);
+  parent.modelProvider = child.modelProvider = "openai";
+  child.attachedToThreadId = parent.id;
+  child.historyMode = "paginated";
+  child.turns = [makeTurn("readable", "question", "reply")];
+  const server = await startFakeChChannel(host, directory, "service");
+  const client = await createChHostClient({ directory });
+  const service = new RelatedThreadsService({ host: client });
+  t.after(async () => {
+    service.close();
+    client.close();
+    await server.close();
+  });
+  const streams = new CapturingStreams();
+  service.register(new RpcRegistry(), streams);
+  const target = { hostId: "local", kind: "sidechat", parentId: parent.id, childId: child.id };
+  const read = await service.handleRead(target);
+  assert.ok("turns" in read && read.turns[0]?.id === "readable");
+  assert.equal(read.liveSupported, false);
+  const viewer = makeSink();
+  await streams.handlers.get(RELATED_THREADS_FOLLOW_METHOD)!(target, viewer.sink);
+  assert.equal(snapshots(viewer)[0]?.turns[0]?.id, "readable");
+  assert.equal(snapshots(viewer)[0]?.liveSupported, false);
 });
 
 it("rejects stale-epoch cursors and verifies official reads omitting parentThreadId via bounded list fallback", async (t) => {
@@ -1466,7 +1660,11 @@ it("unwraps nested file/image envelopes, strips delegation footers, projects ima
 
   const bad = captureResponse();
   await svc.serveImage(
-    { method: "GET", url: "/api/codexhost/related-threads/image?id=deadbeef", headers: {} } as never,
+    {
+      method: "GET",
+      url: "/api/codexhost/related-threads/image?id=deadbeef",
+      headers: {},
+    } as never,
     bad.mockRes,
   );
   assert.equal(bad.result().status, 404);
@@ -1513,7 +1711,10 @@ it("unwraps nested file/image envelopes, strips delegation footers, projects ima
 
   parent.archived = true;
   const afterArchive = captureResponse();
-  await svc.serveImage({ method: "GET", url: freshUrl!, headers: {} } as never, afterArchive.mockRes);
+  await svc.serveImage(
+    { method: "GET", url: freshUrl!, headers: {} } as never,
+    afterArchive.mockRes,
+  );
   assert.equal(afterArchive.result().status, 404);
   parent.archived = false;
 
@@ -1623,7 +1824,11 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
     "C:\\temp\\..\\secret.png",
     "C:\\temp\\bad\u0000.png",
   ]) {
-    assert.equal(isSafeLocalImagePath(unsafeWin, "win32"), false, `expected unsafe win32: ${unsafeWin}`);
+    assert.equal(
+      isSafeLocalImagePath(unsafeWin, "win32"),
+      false,
+      `expected unsafe win32: ${unsafeWin}`,
+    );
   }
   assert.equal(isSafeLocalImagePath("C:\\Temp\\a.png", "win32"), true);
   assert.equal(isSafeLocalImagePath("D:/Temp/a.png", "win32"), true);
@@ -1835,7 +2040,10 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
   };
 
   const heldResp = makeEmitterResponse();
-  await svc.serveImage({ method: "GET", url: structuredUrl, headers: {} } as never, heldResp.mockRes);
+  await svc.serveImage(
+    { method: "GET", url: structuredUrl, headers: {} } as never,
+    heldResp.mockRes,
+  );
   assert.equal(heldResp.result().status, 200);
   // Budget is now full (pngBytes.length / pngBytes.length) until heldResp emits 'finish'.
   const blockedByBudget = makeEmitterResponse();
@@ -1913,16 +2121,24 @@ function createImageViewFixture(readLocalImage: () => Promise<Buffer>) {
   const hello = (epoch: string) => mock.emit({ type: "hello", cursor: { epoch, seq: 1 } });
   hello("observation-epoch-1");
   const childId = "child-observation";
-  const setItems = (...ids: string[]) => mock.add(childId, cwd, {
-    attachedToThreadId: parent.id,
-    turns: [{
-      id: "observation-turn",
-      status: "completed",
-      items: ids.map((id) => ({ id, type: "imageView", path: join(cwd, "observation.png") })),
-    }],
-  });
+  const setItems = (...ids: string[]) =>
+    mock.add(childId, cwd, {
+      attachedToThreadId: parent.id,
+      turns: [
+        {
+          id: "observation-turn",
+          status: "completed",
+          items: ids.map((id) => ({ id, type: "imageView", path: join(cwd, "observation.png") })),
+        },
+      ],
+    });
   const read = async () => {
-    const res = await svc.handleRead({ hostId: "local", parentId: parent.id, childId, kind: "sidechat" });
+    const res = await svc.handleRead({
+      hostId: "local",
+      parentId: parent.id,
+      childId,
+      kind: "sidechat",
+    });
     assert.ok("turns" in res);
     return res.turns[0]!.items.map((item) => {
       assert.equal(item.type, "imageView");
@@ -1985,10 +2201,12 @@ it("keeps observed imageViews immutable after the per-epoch observation limit", 
   const limit = 4096;
   // History independently projects at most 24 images per read.
   for (let start = 0; start < limit; start += 24) {
-    fixture.setItems(...Array.from(
-      { length: Math.min(24, limit - start) },
-      (_, offset) => `image-${start + offset}`,
-    ));
+    fixture.setItems(
+      ...Array.from(
+        { length: Math.min(24, limit - start) },
+        (_, offset) => `image-${start + offset}`,
+      ),
+    );
     assert.ok((await fixture.read()).every((image) => image.available));
   }
   fixture.setItems("image-over-limit", "image-0");

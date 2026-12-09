@@ -259,7 +259,7 @@ export class HostClientChannel {
     signal: AbortSignal,
     onDisconnect?: () => void,
   ): Promise<void> {
-    if (this.descriptor.capabilities?.nativeThreadFollow !== 1) return;
+    if (!this.nativeThreadFollowSupported) return;
     const connection = this.controller;
     if (!this.online || !connection) throw new Error("CH is disconnected");
     const url = new URL(`http://127.0.0.1:${this.descriptor.port}/v1/follow`);
@@ -285,6 +285,9 @@ export class HostClientChannel {
     void drain().then(disconnected, disconnected);
   }
 
+  get nativeThreadFollowSupported(): boolean {
+    return this.descriptor.capabilities?.nativeThreadFollow === 1;
+  }
   get peerDelegationSupported(): boolean {
     return this.descriptor.capabilities?.peerDelegation === 1;
   }

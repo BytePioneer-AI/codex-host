@@ -420,8 +420,8 @@ it("projects collabAgentToolCall with pending/no receiver IDs cleanly", () => {
 
 it("projects the official native spawn activity as a card for its exact child", () => {
   const view = new ChThreadView(thread(), "codex", () => {});
-  view.update(
-    thread([
+  const initial = thread(
+    [
       {
         id: "spawn-1",
         type: "subAgentActivity",
@@ -444,13 +444,17 @@ it("projects the official native spawn activity as a card for its exact child", 
         agentThreadId: "child-a",
         agentPath: "/root/worker",
       },
-    ]),
+    ],
+    "inProgress",
   );
+  view.update(initial);
+  view.update(initial);
   const calls = view.log.events.filter((event) => event.type === "tool/call");
   assert.equal(calls.length, 1);
   assert.equal((calls[0]?.data as { name?: string }).name, "subagent_collab");
-  const settled = view.log.events.find((event) => event.type === "tool/result");
-  const result = settled?.data as { message?: { content?: Array<{ text?: string }> } };
+  const results = view.log.events.filter((event) => event.type === "tool/result");
+  assert.equal(results.length, 1);
+  const result = results[0]?.data as { message?: { content?: Array<{ text?: string }> } };
   const payload = JSON.parse(result.message?.content?.[0]?.text ?? "{}");
   assert.equal(payload.itemId, "spawn-1");
   assert.equal(payload.tool, "spawnAgent");

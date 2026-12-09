@@ -84,7 +84,6 @@ const LIST_CHANGING_METHODS = new Set([
   "thread/start",
   "thread/unarchive",
   THREAD_HANDOFF_METHOD,
-  RELATED_THREADS_HOST_READ_METHOD,
 ]);
 
 /** A GUI keeps its native Codex connection and forwards only shared external Threads. */

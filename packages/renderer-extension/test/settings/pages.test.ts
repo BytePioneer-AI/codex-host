@@ -54,6 +54,12 @@ class FakeElement {
   readonly style: Record<string, string> = {};
   readonly #listeners = new Map<string, (event?: unknown) => void>();
   className = "";
+  readonly classList = {
+    add: (...tokens: string[]) => {
+      const classes = this.className.split(/\s+/u).filter(Boolean);
+      this.className = [...new Set([...classes, ...tokens])].join(" ");
+    },
+  };
   hidden = false;
   href = "";
   rel = "";

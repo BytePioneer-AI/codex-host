@@ -997,7 +997,12 @@ export class ExternalThreadRuntime {
           const harnessId = record.harnessId as ExternalHarnessId;
           const adapter = this.#adapters.get(harnessId);
           if (record.subagent) {
-            if (this.#subagentRunning(record.hostThreadId) || !adapter?.subagents) {
+            if (
+              !adapter?.subagents ||
+              (options?.readOnlyProjection
+                ? adapter.subagents.supportsAvailableOnly !== true
+                : this.#subagentRunning(record.hostThreadId))
+            ) {
               return { kind: "unsupported" };
             }
             const readSubagentCold = async (
@@ -1011,6 +1016,7 @@ export class ExternalThreadRuntime {
                 parent,
                 nativeSubagentId: subagent.nativeSubagentId,
                 cwd: current.cwd,
+                ...(options?.readOnlyProjection ? { availableOnly: true } : {}),
               });
               const latest = await this.#repository.find(current.hostThreadId);
               if (options?.readOnlyProjection && latest?.revision !== current.revision) {

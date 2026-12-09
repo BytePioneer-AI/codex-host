@@ -618,7 +618,26 @@ export function apply(ctx: ClientContext): void {
     void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
       openSession: (id) => face.openSession(id),
       openRelated,
-      showUnavailable: showRelatedUnavailable,
+      showUnavailable: (offline) => {
+        if (offline && typeof input === "string") {
+          const id = input as SessionId;
+          const catalog = ctx.sessions.list.getSnapshot();
+          const loaded = ctx.sessions.binding(id)?.session.getSnapshot();
+          // Only a previously opened ordinary catalog entry can be used offline. Retained
+          // subagent fallbacks also exist in byId, and explicit links always need verification.
+          if (
+            loaded?.openState === "open" &&
+            !loaded.removed &&
+            loaded.subagent === null &&
+            catalog.ids.includes(id) &&
+            catalog.byId[id]?.origin !== "subagent"
+          ) {
+            face.openSession(id);
+            return;
+          }
+        }
+        showRelatedUnavailable(offline);
+      },
     });
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);

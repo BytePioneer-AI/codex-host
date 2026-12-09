@@ -9,7 +9,6 @@ import {
 import { createPortal } from "react-dom";
 import type {
   RelatedThreadKind,
-  RelatedThreadStatus,
   RelatedThreadSummary,
   RelatedThreadTarget,
 } from "@codexhost/shared-contracts";
@@ -20,10 +19,7 @@ import {
   IconRefreshOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import {
-  RELATED_THREADS_LOCALE_NS,
-  type RelatedThreadsLocaleKey,
-} from "./related-threads-locales.ts";
+import { RELATED_THREADS_LOCALE_NS, relatedStatusLabel } from "./related-threads-locales.ts";
 import type { ParentCatalogSnapshot, RelatedThreadsStore } from "./related-threads-store.ts";
 import css from "./RelatedThreadsHeaderAction.module.css";
 
@@ -35,25 +31,6 @@ export interface RelatedThreadsHeaderActionInjected {
 export type RelatedThreadsHeaderActionProps = PropsRuntime<"conversation.session.header.actions"> &
   RelatedThreadsHeaderActionInjected &
   PropsLocale<typeof RELATED_THREADS_LOCALE_NS>;
-
-function statusKey(status: RelatedThreadStatus): RelatedThreadsLocaleKey {
-  switch (status) {
-    case "running":
-      return "status.running";
-    case "completed":
-      return "status.completed";
-    case "failed":
-      return "status.failed";
-    case "interrupted":
-      return "status.interrupted";
-    case "idle":
-      return "status.idle";
-    case "notLoaded":
-      return "status.notLoaded";
-    default:
-      return "status.unknown";
-  }
-}
 
 function SectionList({
   kind,
@@ -120,9 +97,14 @@ function SectionList({
                   {item.model ? ` · ${item.model}` : ""}
                 </span>
               </div>
-              <span className={css.statusBadge}>{t(statusKey(item.status))}</span>
+              <span className={css.statusBadge}>{relatedStatusLabel(item.status, t)}</span>
             </button>
           ))}
+          {catalog.error !== undefined ? (
+            <div className={css.emptyNote} role="status">
+              {t("header.error")}
+            </div>
+          ) : null}
           {catalog.nextCursor ? (
             <button
               type="button"
@@ -179,16 +161,24 @@ export function RelatedThreadsHeaderAction({
     store.ensureLoaded(sessionId, "subagent");
     store.ensureLoaded(sessionId, "sidechat");
     let lastRefreshAt = Date.now();
+    let trailing: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      if (trailing !== undefined) clearTimeout(trailing);
+      trailing = undefined;
+      if (document.visibilityState === "hidden") return;
+      lastRefreshAt = Date.now();
+      store.refreshCatalog(sessionId);
+    };
     const refreshOnReturn = () => {
       if (document.visibilityState === "hidden") return;
-      const now = Date.now();
-      if (now - lastRefreshAt < 15_000) return;
-      lastRefreshAt = now;
-      store.refreshCatalog(sessionId);
+      const remaining = 15_000 - (Date.now() - lastRefreshAt);
+      if (remaining <= 0) refresh();
+      else if (trailing === undefined) trailing = setTimeout(refresh, remaining);
     };
     window.addEventListener("focus", refreshOnReturn);
     document.addEventListener("visibilitychange", refreshOnReturn);
     return () => {
+      if (trailing !== undefined) clearTimeout(trailing);
       window.removeEventListener("focus", refreshOnReturn);
       document.removeEventListener("visibilitychange", refreshOnReturn);
     };
@@ -235,7 +225,9 @@ export function RelatedThreadsHeaderAction({
     subagents.items.some((item) => item.status === "running") ||
     sidechats.items.some((item) => item.status === "running");
 
-  if (totalCount === 0 && !open) return null;
+  if (totalCount === 0 && !open && subagents.status === "ready" && sidechats.status === "ready") {
+    return null;
+  }
 
   const handleSelect = (item: RelatedThreadSummary) => {
     setOpen(false);

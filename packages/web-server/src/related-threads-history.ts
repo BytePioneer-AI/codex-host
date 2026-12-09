@@ -189,7 +189,9 @@ async function extractUserMessage(
     typeof content === "string"
       ? [{ type: "text", text: content }]
       : Array.isArray(content)
-        ? content.map((entry) => (typeof entry === "string" ? { type: "text", text: entry } : entry))
+        ? content.map((entry) =>
+            typeof entry === "string" ? { type: "text", text: entry } : entry,
+          )
         : [];
   const hasStructuredImage = entries.some(
     (entry) =>
@@ -261,7 +263,7 @@ async function collectUserParts(
   };
 }
 
-function extractMcpOutputText(item: ChItem): string {
+function extractToolOutputText(item: ChItem): string {
   if (typeof item.error === "string") return item.error;
   if (isRecord(item.error) && typeof item.error.message === "string") return item.error.message;
   if (typeof item.result === "string") return item.result;
@@ -277,6 +279,15 @@ function extractMcpOutputText(item: ChItem): string {
     } catch {
       return "";
     }
+  }
+  if (item.type === "dynamicToolCall" && Array.isArray(item.contentItems)) {
+    return item.contentItems
+      .flatMap((entry) =>
+        isRecord(entry) && entry.type === "inputText" && typeof entry.text === "string"
+          ? [entry.text]
+          : [],
+      )
+      .join("\n");
   }
   return "";
 }
@@ -397,7 +408,7 @@ export async function projectReadOnlyTurn(
             argumentsSummary = undefined;
           }
         }
-        const outputText = extractMcpOutputText(item);
+        const outputText = extractToolOutputText(item);
         items.push({
           type: "toolExecution",
           itemId,

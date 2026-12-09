@@ -102,29 +102,15 @@
 }
 
 .viewButton {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 9px;
-  border-radius: var(--dsw-radius-sm);
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-primary);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-  white-space: nowrap;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.viewButton:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.viewButton:disabled {
-  opacity: 0.6;
-  cursor: default;
+@media (pointer: coarse) {
+  .viewButton {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 .pendingNote {

@@ -2221,7 +2221,8 @@ export class PiAdapter implements HarnessAdapter {
   readonly liveCommandCatalog = true;
   readonly harnessId: HarnessId = piHarnessId;
   readonly subagents: HarnessSubagentCapability = {
-    readSnapshot: async ({ parent, nativeSubagentId, cwd }) => {
+    supportsAvailableOnly: true,
+    readSnapshot: async ({ parent, nativeSubagentId, cwd, availableOnly }) => {
       let transport: PiTurnTransport | undefined;
       try {
         if (this.#closePromise || parent.harnessId !== this.harnessId) {
@@ -2244,6 +2245,15 @@ export class PiAdapter implements HarnessAdapter {
             );
           reply = await live.inspectSubagent(nativeSubagentId, cwd);
         } else {
+          if (availableOnly)
+            return {
+              ok: false,
+              error: {
+                code: "unsupported",
+                message: "Pi Subagent requires a live parent transport",
+                retryable: false,
+              },
+            };
           const sessionFile = sessionFileFromRef(parent);
           transport = this.#createTransport({ cwd, sessionFile });
           this.#inspections.add(transport);

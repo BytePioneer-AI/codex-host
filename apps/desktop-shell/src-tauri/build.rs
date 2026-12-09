@@ -63,6 +63,7 @@ fn main() {
                 "window_zoom_step",
                 "window_zoom_set",
                 "shortcut_recording_set",
+                "startup_diagnostic_report",
                 "notification_get_state",
                 "notification_request_permission",
                 "notification_set_enabled",

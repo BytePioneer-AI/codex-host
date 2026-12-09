@@ -76,6 +76,8 @@ Web「设置 → 通用设置 → 应用与通知」为当前浏览器或原生�
 
 独立原生桌面壳（`apps/desktop-shell/src-tauri`）仅在实时 Web 页注入 `window.__codexhostNotifications` 桥接（不注入内置引导／加载页，并跳过浏览器 Service Worker 与 Web Push 订阅流程），将开启状态原子持久化到数据目录下的 `desktop-shell-notifications-v1.json`（Unix 权限 `0600`）。通知相关 Tauri 命令仅允许在已认证的本机回环 Web 源（`Page::Web` 且严格匹配 `last_login` origin、无 userinfo）调用，并对标题／正文／标识截断及按 5 秒最多 10 条限流。原生桌面壳在窗口可见、获得焦点且主视图正停留在同一会话时抑制弹窗，后台、失焦或停留在其他会话时弹出系统原生通知；点击通知后将主窗口置前并跳转到对应会话。macOS 使用 `CFBundleIdentifier = com.codexhost.shell` 的事件驱动原生通知实现（零常驻等待线程与主线程轮询），并在通知开启期间持有 `NSProcessInfo` 后台活动令牌以减轻 App Nap 延迟：打包 `.app` 包通过 `UNUserNotificationCenter` 解析与请求真实系统权限（`prompt`／`granted`／`denied`）并启用前台横幅展示；带内嵌 `Info.plist` 的未打包开发二进制回退至事件驱动 `NSUserNotificationCenter` delegate（`granted`）；无 Bundle ID 的裸二进制降级为 `unsupported`。Windows 登记进程与 HKCU `AppUserModelId` 及安装包开始菜单快捷方式 `com.codexhost.shell`，沿用 `tauri-plugin-notification` 将权限直接解析为 `granted`，系统通知开关与专注模式仍由操作系统控制；若原生壳返回 `denied` 且提供系统设置入口，设置行展示「打开系统通知设置」按钮。原生壳登出时保留本机壳层通知开关。macOS WKWebView 渲染进程（`WebContent`）意外终止或被系统回收时，主窗口按当前活跃页面自动重载恢复（`Dormant` 休眠态不误触发显示），并在 60 秒窗口内连续触发超过 3 次自动恢复时熔断切回错误提示页等待手动重试，防止崩溃死循环。
 
+桌面壳主 Web 页面在 `document_start` 阶段异步注销遗留 Service Worker 并清理 `codexhost-shell-v1` 缓存，不依赖前端应用挂载。在 `#root` 挂载前捕获页面启动期异常，单页最多记录 10 条，并剥离 URL 查询参数与凭据；诊断同时输出到 stderr，并追加写入 `<数据目录>/logs/desktop-shell-<pid>.log`，文件上限 256 KiB，Unix 权限为 `0600`。
+
 ## 侧栏文件下载进度托盘与桌面壳原生流式下载
 
 右侧文档预览顶栏下载按钮与不可预览文件空态主按钮统一接入 `WorkspaceDownloadManager`，按文件实际所属会话 `sessionId` 请求 `/api/workspace-file/download`（本机与远端 Peer 响应均附带 ASCII 安全回退文件名与 RFC 5987 `filename*` 及 `Content-Length`）。下载中按钮原位切换为环形进度环并在右下角 `shell.overlay` 展示轻量化悬浮下载托盘（支持多文件并发、汇总折叠、实时百分比、EMA 平滑瞬时速率与剩余时间、随时取消、错误原因展示与一键重试、成功后自动收起且悬停/聚焦暂停，存在失败项或待保存项时不自动收起）；同文件进行中或大文件移交短窗内再次点击聚焦高亮托盘中已有任务，不重复发起请求。

@@ -30,6 +30,18 @@ const HTTP_RESPONSE_PREFIX = "HTTP/1.";
 export interface PortMapEntry {
   readonly localPort: number;
   readonly remotePort: number;
+  readonly remoteHost?: string;
+}
+
+function normalizeLoopbackHost(host: string): string {
+  const lower = host.toLowerCase();
+  if (lower === "::1" || lower === "[::1]") return "[::1]";
+  return lower;
+}
+
+function hostsMatch(entryHost: string | undefined, candidateHost: string): boolean {
+  if (entryHost === undefined) return false;
+  return normalizeLoopbackHost(entryHost) === normalizeLoopbackHost(candidateHost);
 }
 
 function isLoopbackAuthorityHost(host: string): boolean {
@@ -74,6 +86,7 @@ function rewriteLoopbackUrlPort(
   mappings: readonly PortMapEntry[],
   direction: "to-remote" | "to-local",
   prefixOnly: boolean,
+  preferredEntry?: PortMapEntry,
 ): string {
   const trimmed = value.trim();
   const match = (prefixOnly ? URL_PREFIX_PATTERN : EXACT_ORIGIN_PATTERN).exec(trimmed);
@@ -81,14 +94,41 @@ function rewriteLoopbackUrlPort(
   const [matched, scheme, host, portText] = match;
   if (!scheme || !host || !isLoopbackAuthorityHost(host)) return value;
   const port = portText ? Number(portText) : schemeDefaultPort(scheme);
-  const mapping = mappings.find((entry) =>
-    direction === "to-remote"
-      ? entry.localPort === port && entry.localPort !== entry.remotePort
-      : entry.remotePort === port && entry.localPort !== entry.remotePort,
-  );
+  const normalizedHost = normalizeLoopbackHost(host);
+
+  let mapping: PortMapEntry | undefined;
+  if (direction === "to-remote") {
+    mapping = mappings.find(
+      (entry) => entry.localPort === port && entry.localPort !== entry.remotePort,
+    );
+  } else {
+    const candidates = mappings.filter(
+      (entry) =>
+        entry.remotePort === port &&
+        (entry.localPort !== entry.remotePort || normalizedHost === "[::1]"),
+    );
+    if (
+      preferredEntry !== undefined &&
+      preferredEntry.remotePort === port &&
+      (preferredEntry.localPort !== preferredEntry.remotePort || normalizedHost === "[::1]") &&
+      (preferredEntry.remoteHost === undefined ||
+        hostsMatch(preferredEntry.remoteHost, host) ||
+        normalizeLoopbackHost(preferredEntry.remoteHost) === "localhost")
+    ) {
+      mapping = preferredEntry;
+    } else {
+      mapping =
+        candidates.find((entry) => hostsMatch(entry.remoteHost, host)) ??
+        candidates.find((entry) => entry.remoteHost === "localhost") ??
+        candidates[0];
+    }
+  }
   if (!mapping) return value;
   const targetPort = direction === "to-remote" ? mapping.remotePort : mapping.localPort;
-  const rewrittenOrigin = formatLoopbackOrigin(scheme, host, targetPort);
+  // Hub forward listeners bind 127.0.0.1 only, so IPv6 loopback response URLs must target 127.0.0.1.
+  const targetHost = direction === "to-local" && normalizedHost === "[::1]" ? "127.0.0.1" : host;
+  if (targetPort === port && targetHost === host) return value;
+  const rewrittenOrigin = formatLoopbackOrigin(scheme, targetHost, targetPort);
   return prefixOnly ? rewrittenOrigin + trimmed.slice(matched.length) : rewrittenOrigin;
 }
 
@@ -202,6 +242,7 @@ export interface RewrittenHttpResponseHead {
 export function rewriteHttpResponseHead(
   rawHead: Buffer,
   mappings: readonly PortMapEntry[],
+  preferredEntry?: PortMapEntry,
 ): RewrittenHttpResponseHead {
   const lines = rawHead.toString("latin1").split("\r\n");
   const statusLine = lines[0] ?? "";
@@ -244,9 +285,9 @@ export function rewriteHttpResponseHead(
 
     let updated = trimmed;
     if (lower === "access-control-allow-origin") {
-      updated = rewriteLoopbackUrlPort(trimmed, mappings, "to-local", false);
+      updated = rewriteLoopbackUrlPort(trimmed, mappings, "to-local", false, preferredEntry);
     } else if (lower === "location") {
-      updated = rewriteLoopbackUrlPort(trimmed, mappings, "to-local", true);
+      updated = rewriteLoopbackUrlPort(trimmed, mappings, "to-local", true, preferredEntry);
     }
 
     rewrittenLines.push(updated === trimmed ? line : `${name}: ${updated}`);
@@ -413,6 +454,10 @@ class HalfStreamRewriter {
     return output;
   }
 
+  enterPassthrough(): void {
+    this.state = { kind: "passthrough" };
+  }
+
   flush(): Buffer[] {
     if (this.pending.length === 0) return [];
     const tail = this.pending;
@@ -422,39 +467,65 @@ class HalfStreamRewriter {
   }
 }
 
+interface PendingRequestMeta {
+  readonly isHead: boolean;
+  readonly isConnect: boolean;
+}
+
 /**
  * Bidirectional streaming HTTP/1.x rewriter for one forwarded TCP connection.
  */
 export class PeerHttpForwardRewriter {
-  private readonly pendingHeadFlags: boolean[] = [];
+  private readonly pendingRequests: PendingRequestMeta[] = [];
   private readonly upstream: HalfStreamRewriter;
   private readonly downstream: HalfStreamRewriter;
 
-  constructor(localPort: number, remotePort: number, getMappings: () => readonly PortMapEntry[]) {
+  constructor(
+    localPort: number,
+    remotePort: number,
+    getMappings: () => readonly PortMapEntry[],
+    remoteHost?: string,
+  ) {
+    const preferredEntry: PortMapEntry = {
+      localPort,
+      remotePort,
+      ...(remoteHost === undefined ? {} : { remoteHost }),
+    };
     this.upstream = new HalfStreamRewriter(detectHttpRequestPrefix, (rawHead) => {
       const parsed = rewriteHttpRequestHead(rawHead, localPort, remotePort, getMappings());
-      this.pendingHeadFlags.push(parsed.method === "HEAD");
-      if (parsed.upgrade || parsed.hasUnknownTransferEncoding) {
+      this.pendingRequests.push({
+        isHead: parsed.method === "HEAD",
+        isConnect: parsed.method === "CONNECT",
+      });
+      if (parsed.hasUnknownTransferEncoding) {
         return { head: parsed.head, next: { kind: "passthrough" } };
       }
       if (parsed.chunked) return { head: parsed.head, next: { kind: "chunk-size" } };
       if (parsed.contentLength !== null && parsed.contentLength > 0) {
         return { head: parsed.head, next: { kind: "fixed", remaining: parsed.contentLength } };
       }
+      // Stay in `detect` after an `Upgrade` or `CONNECT` proposal until the server confirms `101`
+      // or `2xx` CONNECT so rejected upgrades keep rewriting subsequent Keep-Alive requests while
+      // non-HTTP upgraded payloads still drop cleanly into passthrough.
       return { head: parsed.head, next: { kind: "detect" } };
     });
 
     this.downstream = new HalfStreamRewriter(detectHttpResponsePrefix, (rawHead) => {
-      const parsed = rewriteHttpResponseHead(rawHead, getMappings());
+      const parsed = rewriteHttpResponseHead(rawHead, getMappings(), preferredEntry);
       if (parsed.status === 101) {
-        this.pendingHeadFlags.shift();
+        this.pendingRequests.shift();
+        this.upstream.enterPassthrough();
         return { head: parsed.head, next: { kind: "passthrough" } };
       }
       if (parsed.status >= 100 && parsed.status < 200) {
         return { head: parsed.head, next: { kind: "detect" } };
       }
-      const isHeadResponse = this.pendingHeadFlags.shift() === true;
-      if (isHeadResponse || parsed.status === 204 || parsed.status === 304) {
+      const pending = this.pendingRequests.shift();
+      if (pending?.isConnect && parsed.status >= 200 && parsed.status < 300) {
+        this.upstream.enterPassthrough();
+        return { head: parsed.head, next: { kind: "passthrough" } };
+      }
+      if (pending?.isHead || parsed.status === 204 || parsed.status === 304) {
         return { head: parsed.head, next: { kind: "detect" } };
       }
       if (parsed.hasUnknownTransferEncoding) {

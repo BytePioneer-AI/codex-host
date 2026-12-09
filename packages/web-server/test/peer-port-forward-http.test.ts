@@ -194,3 +194,59 @@ it("falls back safely to passthrough when HTTP headers exceed 64 KiB", () => {
   ]);
   assert.deepEqual(out, hugeHeader);
 });
+
+it("rewrites IPv6 [::1] redirects to 127.0.0.1 and keeps HTTP rewriting after a rejected Upgrade", () => {
+  const mappings: PortMapEntry[] = [
+    { localPort: 5173, remotePort: 5173, remoteHost: "::1" },
+    { localPort: 56001, remotePort: 3000, remoteHost: "127.0.0.1" },
+    { localPort: 56002, remotePort: 3000, remoteHost: "::1" },
+  ];
+  const ipv6Redirect = rewriteHttpResponseHead(
+    Buffer.from(
+      ["HTTP/1.1 302 Found", "Location: http://[::1]:5173/login", "Content-Length: 0"].join("\r\n"),
+      "latin1",
+    ),
+    mappings,
+    mappings[0],
+  );
+  assert.match(
+    ipv6Redirect.head.toString("latin1"),
+    /Location: http:\/\/127\.0\.0\.1:5173\/login\r\n/,
+  );
+
+  // Disambiguate IPv4 vs IPv6 services sharing the same remote port.
+  const ipv6Remapped = rewriteHttpResponseHead(
+    Buffer.from(
+      ["HTTP/1.1 302 Found", "Location: http://[::1]:3000/next", "Content-Length: 0"].join("\r\n"),
+      "latin1",
+    ),
+    mappings,
+    mappings[2],
+  );
+  assert.match(
+    ipv6Remapped.head.toString("latin1"),
+    /Location: http:\/\/127\.0\.0\.1:56002\/next\r\n/,
+  );
+
+  // Rejected Upgrade (200 OK) preserves Keep-Alive HTTP request rewriting on the same socket.
+  const rewriter = new PeerHttpForwardRewriter(56001, 3000, () => mappings, "127.0.0.1");
+  const req1 = Buffer.from(
+    [
+      "GET /probe HTTP/1.1",
+      "Host: 127.0.0.1:56001",
+      "Connection: Upgrade",
+      "Upgrade: h2c",
+      "",
+      "",
+    ].join("\r\n"),
+    "latin1",
+  );
+  const res1 = Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "latin1");
+  const req2 = Buffer.from("GET /after HTTP/1.1\r\nHost: 127.0.0.1:56001\r\n\r\n", "latin1");
+
+  const out1 = concatChunks(rewriter.clientToRemote(req1)).toString("latin1");
+  assert.match(out1, /Host: 127\.0\.0\.1:3000\r\n/);
+  rewriter.remoteToClient(res1);
+  const out2 = concatChunks(rewriter.clientToRemote(req2)).toString("latin1");
+  assert.match(out2, /Host: 127\.0\.0\.1:3000\r\n/);
+});

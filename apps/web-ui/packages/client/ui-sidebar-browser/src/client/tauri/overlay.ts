@@ -16,6 +16,7 @@ export const OVERLAY_SELECTOR = [
   '[role="alertdialog"]',
   '[role="menu"]',
   '[role="listbox"]',
+  '[role="tooltip"]',
   '[aria-modal="true"]',
   "[data-menu-popup]",
   '[data-state="open"]',

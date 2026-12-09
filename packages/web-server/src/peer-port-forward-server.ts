@@ -106,6 +106,8 @@ function isEofControlMessage(data: WebSocket.RawData): boolean {
 
 export interface CodexHostInternalPortsOptions {
   readonly dataDirectory?: string;
+  /** Explicit Host Runtime control directory (defaults to `<dataDirectory>/client-hosts`). */
+  readonly controlDirectory?: string;
   readonly extraPorts?: () => Iterable<number>;
   readonly cacheTtlMs?: number;
 }
@@ -170,19 +172,25 @@ export function createCodexHostInternalPortsCollector(
         if (Number.isInteger(port) && port >= 1 && port <= 65535) ports.add(port);
       }
     }
-    if (options.dataDirectory !== undefined) {
+    if (options.dataDirectory !== undefined || options.controlDirectory !== undefined) {
       const now = Date.now();
       if (now - cachedAt >= ttlMs) {
         cachedAt = now;
+        const clientHostsDir =
+          options.controlDirectory ??
+          (options.dataDirectory !== undefined
+            ? join(options.dataDirectory, "client-hosts")
+            : undefined);
         cachedDiskPorts = [
-          ...readDescriptorPorts(
-            join(options.dataDirectory, "client-hosts"),
-            /^host-\d+(?:-[0-9a-f-]+)?\.json$/u,
-          ),
-          ...readDescriptorPorts(
-            join(options.dataDirectory, "peer-delegation-bridges"),
-            /^bridge-.*\.json$/u,
-          ),
+          ...(clientHostsDir !== undefined
+            ? readDescriptorPorts(clientHostsDir, /^host-\d+(?:-[0-9a-f-]+)?\.json$/u)
+            : []),
+          ...(options.dataDirectory !== undefined
+            ? readDescriptorPorts(
+                join(options.dataDirectory, "peer-delegation-bridges"),
+                /^bridge-.*\.json$/u,
+              )
+            : []),
         ];
       }
       for (const port of cachedDiskPorts) ports.add(port);
@@ -264,7 +272,7 @@ export class PeerPortForwardServer {
       rejectUpgrade(socket, 401, "Unauthorized");
       return;
     }
-    const credential = auth.admitUpgrade(request, socket);
+    const credential = auth.admitUpgrade(request, socket, true, true);
     if (credential === undefined) return;
 
     const parsed = parseForwardTarget(request.url);
@@ -283,15 +291,23 @@ export class PeerPortForwardServer {
       rejectUpgrade(socket, 429, "Too Many Requests");
       return;
     }
+    // Release the slot even if `handleUpgrade` rejects a malformed WS handshake (e.g. 400)
+    // without invoking its callback; `releaseSlot` is idempotent.
+    socket.once("close", releaseSlot);
 
-    this.wss.handleUpgrade(request, socket, head, (ws) => {
-      if (this.closed) {
-        releaseSlot();
-        ws.close(1001, "Server shutting down");
-        return;
-      }
-      this.bridge(ws, host, port, releaseSlot);
-    });
+    try {
+      this.wss.handleUpgrade(request, socket, head, (ws) => {
+        if (this.closed) {
+          releaseSlot();
+          ws.close(1001, "Server shutting down");
+          return;
+        }
+        this.bridge(ws, host, port, releaseSlot);
+      });
+    } catch {
+      releaseSlot();
+      rejectUpgrade(socket, 400, "Bad Request");
+    }
   }
 
   private bridge(
@@ -360,6 +376,9 @@ export class PeerPortForwardServer {
 
     const maybeFinishCleanClose = (): void => {
       if (wsEnded && tcpEnded && !cleanedUp) {
+        if (tcp && !tcp.destroyed && !tcp.writableFinished) {
+          return;
+        }
         cleanup(1000, "EOF");
       }
     };
@@ -418,6 +437,10 @@ export class PeerPortForwardServer {
         } else {
           maybeFinishCleanClose();
         }
+      });
+
+      socket.on("finish", () => {
+        maybeFinishCleanClose();
       });
 
       socket.on("error", () => {

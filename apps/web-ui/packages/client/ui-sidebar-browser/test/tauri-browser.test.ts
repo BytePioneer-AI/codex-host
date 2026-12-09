@@ -497,6 +497,33 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
     expect(page.frame.getSnapshot().portForward).toBeUndefined();
     expect(page.frame.getSnapshot().externalUrl).toBeUndefined();
 
+    // Navigating Back to the forwarded local origin restores displayUrl and mapping metadata.
+    fake.emit({
+      tabId: "web-remote:peer-1:tab-remote",
+      kind: "state",
+      url: "http://127.0.0.1:54321/settings?tab=general",
+      title: "Settings",
+      loading: false,
+      canGoBack: true,
+      canGoForward: true,
+    });
+    expect(page.frame.getSnapshot()).toMatchObject({
+      target: { url: "http://localhost:5173/settings?tab=general" },
+      externalUrl: "http://127.0.0.1:54321/settings?tab=general",
+      portForward: {
+        localUrl: "http://127.0.0.1:54321/settings?tab=general",
+        localPort: 54321,
+        remotePort: 5173,
+        remapped: true,
+      },
+    });
+
+    // Reloading a forwarded remote page re-resolves the forwarding binding instead of hitting a stale port.
+    page.frame.reload();
+    await vi.waitFor(() => {
+      expect(resolveForward).toHaveBeenCalledTimes(2);
+    });
+
     unmount();
     await page.frame.dispose();
   });
@@ -566,9 +593,13 @@ describe("TauriWebViewFrame and TauriWebViewPresentation lifecycle", () => {
       });
     });
 
-    // If Rust evicts the child Webview via LRU, reload transparently recreates it.
+    // If Rust evicts the child Webview via LRU while hidden, returning to visibility auto-recreates it.
+    dom.setInert(true);
+    await vi.waitFor(() => {
+      expect(fake.boundsCalls.at(-1)?.bounds.visible).toBe(false);
+    });
     fake.emit({ tabId: "s1:tab-sync", kind: "closed" });
-    page.frame.reload();
+    dom.setInert(false);
     await vi.waitFor(() => {
       expect(fake.ensured).toHaveLength(2);
     });

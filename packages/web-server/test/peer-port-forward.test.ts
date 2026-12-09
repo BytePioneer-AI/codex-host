@@ -158,7 +158,7 @@ it("enforces auth, origin, literal loopback host, blocked internal ports, concur
   const baseWs = `ws://127.0.0.1:${String(peerHttpPort)}${PEER_PORT_FORWARD_PATH}`;
   const authHeaders = { authorization: `Bearer ${peerToken}` };
 
-  // 1. Reject unauthenticated & bad token
+  // 1. Reject unauthenticated, bad token, and cookie-only upgrade (Bearer token required)
   assert.equal((await openRawWsUpgrade(`${baseWs}?host=127.0.0.1&port=${echoPort}`)).status, 401);
   assert.equal(
     (
@@ -168,6 +168,39 @@ it("enforces auth, origin, literal loopback host, blocked internal ports, concur
     ).status,
     401,
   );
+  assert.equal(
+    (
+      await openRawWsUpgrade(`${baseWs}?host=127.0.0.1&port=${echoPort}`, {
+        cookie: `codexhost_token=${encodeURIComponent(peerToken)}`,
+      })
+    ).status,
+    401,
+  );
+
+  // 1b. Malformed WS upgrade (missing Sec-WebSocket-Key -> 400) must not leak concurrency slots
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((resolve, reject) => {
+      const raw = netConnect({ host: "127.0.0.1", port: peerHttpPort });
+      let response = "";
+      raw.on("connect", () => {
+        raw.write(
+          `GET ${PEER_PORT_FORWARD_PATH}?host=127.0.0.1&port=${echoPort} HTTP/1.1\r\n` +
+            `Host: 127.0.0.1:${peerHttpPort}\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Authorization: Bearer ${peerToken}\r\n\r\n`,
+        );
+      });
+      raw.on("data", (chunk) => {
+        response += chunk.toString("latin1");
+      });
+      raw.on("end", () => {
+        assert.match(response, /^HTTP\/1\.1 400 /u);
+        resolve();
+      });
+      raw.on("error", reject);
+    });
+  }
 
   // 2. Reject cross-origin upgrade
   assert.equal(

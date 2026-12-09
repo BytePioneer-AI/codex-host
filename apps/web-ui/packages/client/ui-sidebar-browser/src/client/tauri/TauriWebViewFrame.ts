@@ -58,6 +58,8 @@ function sameEffectiveBounds(
   );
 }
 
+const MAX_FORWARD_HISTORY = 16;
+
 function translateForwardedUrl(rawUrl: string, mapping: ActiveForwardMapping): string | undefined {
   try {
     const parsed = new URL(rawUrl);
@@ -89,6 +91,7 @@ export class TauriWebViewFrame implements BrowserFrame {
   private disposal: Promise<void> | undefined;
   private mounted = false;
   private ensured = false;
+  private evicted = false;
   private ensuring: Promise<void> | undefined;
   private hasRequestedPage = false;
   private latestBounds: TauriSidebarBrowserBounds = {
@@ -101,6 +104,7 @@ export class TauriWebViewFrame implements BrowserFrame {
   private lastSentBounds: TauriSidebarBrowserBounds | undefined;
   private forwardAbort: AbortController | undefined;
   private activeForward: ActiveForwardMapping | undefined;
+  private readonly forwardHistory = new Map<string, ActiveForwardMapping>();
 
   constructor(
     private readonly options: BrowserPageOptions,
@@ -127,6 +131,7 @@ export class TauriWebViewFrame implements BrowserFrame {
     if (this.disposed) return;
     this.mounted = true;
     this.latestBounds = bounds;
+    if (this.maybeRestoreEvicted()) return;
     this.syncBoundsIfEnsured();
   }
 
@@ -140,6 +145,7 @@ export class TauriWebViewFrame implements BrowserFrame {
   /** Called by presentation when CSS geometry, zoom, or overlay visibility changes. */
   boundsChanged(bounds: TauriSidebarBrowserBounds): void {
     this.latestBounds = bounds;
+    if (this.maybeRestoreEvicted()) return;
     this.syncBoundsIfEnsured();
   }
 
@@ -148,6 +154,7 @@ export class TauriWebViewFrame implements BrowserFrame {
     const current = this.store.getSnapshot();
     const revision = ++this.revision;
     this.hasRequestedPage = true;
+    this.evicted = false;
     this.forwardAbort?.abort();
     this.forwardAbort = undefined;
     this.activeForward = undefined;
@@ -175,13 +182,15 @@ export class TauriWebViewFrame implements BrowserFrame {
           try {
             const localOrigin = new URL(result.localUrl).origin;
             const displayOrigin = new URL(displayTarget.url).origin;
-            this.activeForward = {
+            const mapping: ActiveForwardMapping = {
               localOrigin,
               displayOrigin,
               localPort: result.localPort,
               remotePort: result.remotePort,
               remapped: result.remapped,
             };
+            this.activeForward = mapping;
+            this.rememberForwardMapping(mapping);
           } catch {
             this.activeForward = undefined;
           }
@@ -230,7 +239,8 @@ export class TauriWebViewFrame implements BrowserFrame {
   reload(): void {
     const current = this.store.getSnapshot();
     if (this.disposed || current.target === undefined) return;
-    if (!this.ensured || current.error !== undefined) {
+    // Re-resolve forwarded remote pages so idle-swept or reconnected local listeners are renewed.
+    if (!this.ensured || current.error !== undefined || this.activeForward !== undefined) {
       this.loadUrl(current.target);
       return;
     }
@@ -249,6 +259,9 @@ export class TauriWebViewFrame implements BrowserFrame {
     this.presentation.dispose();
     const shouldClose = this.ensured || this.ensuring !== undefined;
     this.ensured = false;
+    this.evicted = false;
+    this.activeForward = undefined;
+    this.forwardHistory.clear();
     this.lastSentBounds = undefined;
     this.disposal = Promise.resolve(this.ensuring)
       .catch(() => {})
@@ -269,6 +282,35 @@ export class TauriWebViewFrame implements BrowserFrame {
       ...this.latestBounds,
       visible: show,
     };
+  }
+
+  private rememberForwardMapping(mapping: ActiveForwardMapping): void {
+    this.forwardHistory.delete(mapping.localOrigin);
+    this.forwardHistory.set(mapping.localOrigin, mapping);
+    while (this.forwardHistory.size > MAX_FORWARD_HISTORY) {
+      const oldest = this.forwardHistory.keys().next().value;
+      if (oldest === undefined) break;
+      this.forwardHistory.delete(oldest);
+    }
+  }
+
+  private lookupForwardMapping(rawUrl: string): ActiveForwardMapping | undefined {
+    try {
+      const origin = new URL(rawUrl).origin;
+      if (this.activeForward?.localOrigin === origin) return this.activeForward;
+      return this.forwardHistory.get(origin);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private maybeRestoreEvicted(): boolean {
+    if (!this.evicted || this.ensured || this.ensuring !== undefined) return false;
+    const target = this.store.getSnapshot().target;
+    if (target === undefined || !this.effectiveBounds().visible) return false;
+    this.evicted = false;
+    this.loadUrl(target);
+    return true;
   }
 
   private syncBoundsIfEnsured(): void {
@@ -318,14 +360,14 @@ export class TauriWebViewFrame implements BrowserFrame {
     if (this.disposed || event.tabId !== this.webviewTabId) return;
     if (event.kind === "closed") {
       this.ensured = false;
+      this.evicted = this.hasRequestedPage && this.store.getSnapshot().target !== undefined;
       this.lastSentBounds = undefined;
       return;
     }
     if (event.kind === "openTab") {
+      const mapping = this.lookupForwardMapping(event.url);
       const translated =
-        this.activeForward === undefined
-          ? undefined
-          : translateForwardedUrl(event.url, this.activeForward);
+        mapping === undefined ? undefined : translateForwardedUrl(event.url, mapping);
       this.options.openRequested(translated ?? event.url);
       return;
     }
@@ -337,13 +379,13 @@ export class TauriWebViewFrame implements BrowserFrame {
     let portForward = current.portForward;
 
     if (typeof event.url === "string" && event.url !== "") {
+      const mapping = this.lookupForwardMapping(event.url);
       const translated =
-        this.activeForward === undefined
-          ? undefined
-          : translateForwardedUrl(event.url, this.activeForward);
-      if (translated !== undefined && this.activeForward !== undefined) {
+        mapping === undefined ? undefined : translateForwardedUrl(event.url, mapping);
+      if (translated !== undefined && mapping !== undefined) {
         const parsed = parseBrowserAddress(translated);
         if (parsed.ok) {
+          this.activeForward = mapping;
           target = {
             ...parsed.target,
             title:
@@ -357,9 +399,9 @@ export class TauriWebViewFrame implements BrowserFrame {
           externalUrl = event.url;
           portForward = {
             localUrl: event.url,
-            localPort: this.activeForward.localPort,
-            remotePort: this.activeForward.remotePort,
-            remapped: this.activeForward.remapped,
+            localPort: mapping.localPort,
+            remotePort: mapping.remotePort,
+            remapped: mapping.remapped,
             canSwitchToStream: false,
           };
         }

@@ -423,15 +423,15 @@ export class PeerPortForwardClient {
     };
   }
 
-  private remappedPortsForHost(hostId: string): PortMapEntry[] {
+  private portMappingsForHost(hostId: string): PortMapEntry[] {
     const mappings: PortMapEntry[] = [];
     for (const entry of this.listeners.values()) {
-      if (
-        entry.hostId === hostId &&
-        entry.localPort !== null &&
-        entry.localPort !== entry.remotePort
-      ) {
-        mappings.push({ localPort: entry.localPort, remotePort: entry.remotePort });
+      if (entry.hostId === hostId && entry.localPort !== null) {
+        mappings.push({
+          localPort: entry.localPort,
+          remotePort: entry.remotePort,
+          remoteHost: entry.remoteHost,
+        });
       }
     }
     return mappings;
@@ -452,8 +452,11 @@ export class PeerPortForwardClient {
     socket.pause();
 
     const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(localPort, entry.remotePort, () =>
-      this.remappedPortsForHost(entry.hostId),
+    const rewriter = new PeerHttpForwardRewriter(
+      localPort,
+      entry.remotePort,
+      () => this.portMappingsForHost(entry.hostId),
+      entry.remoteHost,
     );
     const candidates = resolveLoopbackCandidates(entry.remoteHost);
     let upstream: TcpSocket | undefined;
@@ -619,21 +622,33 @@ export class PeerPortForwardClient {
     socket.pause();
 
     const localPort = entry.localPort;
-    const rewriter = new PeerHttpForwardRewriter(localPort, entry.remotePort, () =>
-      this.remappedPortsForHost(entry.hostId),
+    const rewriter = new PeerHttpForwardRewriter(
+      localPort,
+      entry.remotePort,
+      () => this.portMappingsForHost(entry.hostId),
+      entry.remoteHost,
     );
     const dialAbort = new AbortController();
     let ws: WebSocket | undefined;
     let cleanupDialAgent: (() => void) | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     let cleanedUp = false;
     let tcpEnded = false;
     let wsEnded = false;
     let tcpPaused = false;
     let wsPaused = false;
 
+    const clearDrainTimer = (): void => {
+      if (drainTimer !== undefined) {
+        clearTimeout(drainTimer);
+        drainTimer = undefined;
+      }
+    };
+
     const cleanup = (): void => {
       if (cleanedUp) return;
       cleanedUp = true;
+      clearDrainTimer();
       dialAbort.abort();
       entry.connections.delete(cleanup);
       entry.lastActivityAt = Date.now();
@@ -678,12 +693,25 @@ export class PeerPortForwardClient {
         });
         ws = upstream;
 
+        const scheduleDrainGuard = (): void => {
+          if (drainTimer !== undefined || cleanedUp) return;
+          drainTimer = setTimeout(cleanup, 5_000);
+          drainTimer.unref();
+        };
+
         const maybeFinishCleanClose = (): void => {
-          if (tcpEnded && wsEnded && !cleanedUp) {
-            if (upstream.readyState === WebSocket.OPEN) upstream.close(1000, "EOF");
+          if (!tcpEnded || !wsEnded || cleanedUp) return;
+          if (upstream.readyState === WebSocket.OPEN) upstream.close(1000, "EOF");
+          if (socket.destroyed || socket.writableFinished) {
             cleanup();
+          } else {
+            scheduleDrainGuard();
           }
         };
+
+        socket.once("finish", () => {
+          maybeFinishCleanClose();
+        });
 
         const sendUpstreamChunk = (chunk: Buffer): boolean => {
           if (chunk.byteLength === 0) return true;
@@ -769,7 +797,15 @@ export class PeerPortForwardClient {
         });
 
         upstream.on("error", cleanup);
-        upstream.on("close", cleanup);
+        upstream.on("close", (code: number) => {
+          if (cleanedUp) return;
+          if (wsEnded && code === 1000 && !socket.destroyed && !socket.writableFinished) {
+            if (!socket.writableEnded) socket.end();
+            scheduleDrainGuard();
+            return;
+          }
+          cleanup();
+        });
       } catch {
         cleanup();
       }
@@ -861,7 +897,14 @@ function buildForwardedResponse(
   scope: "local" | "remote",
 ): SidebarBrowserForwardResponse {
   const local = new URL(target.parsed.href);
-  local.hostname = LOOPBACK_IPV4;
+  // Preserve `localhost` for same-port HTTPS remote forwards so localhost-only TLS certs validate.
+  local.hostname =
+    scope === "remote" &&
+    target.parsed.protocol === "https:" &&
+    target.remoteHost === "localhost" &&
+    !binding.remapped
+      ? "localhost"
+      : LOOPBACK_IPV4;
   local.port = String(binding.localPort);
   return {
     mode: "forwarded",
@@ -890,6 +933,10 @@ export async function resolveSidebarBrowserForward(
     return { mode: "stream", reason: "not-remote-peer" };
   }
   if (sessionScope.kind === "local") {
+    // Raw TLS passthrough cannot strip embed-blocking headers and breaks localhost-only certs on 127.0.0.1.
+    if (target.parsed.protocol === "https:") {
+      return { mode: "stream", reason: "forward-failed" };
+    }
     try {
       const binding = await deps.forwardClient.ensureLocalForward(
         target.remoteHost,

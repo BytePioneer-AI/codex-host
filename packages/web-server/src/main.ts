@@ -697,8 +697,14 @@ const bridgePort = (() => {
   const port = parsed?.port ? Number.parseInt(parsed.port, 10) : 0;
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
 })();
+const chControlDirectory = values["ch-control-directory"]
+  ? resolve(values["ch-control-directory"])
+  : values["ch-data"]
+    ? join(resolve(values["ch-data"]), "client-hosts")
+    : undefined;
 const collectStaticInternalPorts = createCodexHostInternalPortsCollector({
   dataDirectory: displayDirectory,
+  ...(chControlDirectory === undefined ? {} : { controlDirectory: chControlDirectory }),
   extraPorts: () => [
     listeningPort,
     ...(bridgePort === undefined ? [] : [bridgePort]),
@@ -716,6 +722,9 @@ const peerPortForwardServer = new PeerPortForwardServer({
   },
 });
 peerManager.onChange = (hostId) => {
+  if (hostId !== undefined && peerManager.client(hostId)?.record.enabled !== true) {
+    peerPortForwardClient.closePeer(hostId);
+  }
   remoteSessions.hostsChanged(hostId);
 };
 const previousPeerOnConnection = peerManager.onConnection;

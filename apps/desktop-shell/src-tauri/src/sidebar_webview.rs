@@ -25,6 +25,21 @@ const SIDEBAR_DATA_STORE_ID: [u8; 16] = [
     0x63, 0x6f, 0x64, 0x65, 0x78, 0x68, 0x6f, 0x73, 0x74, 0x73, 0x69, 0x64, 0x65, 0x62, 0x72, 0x31,
 ];
 
+/// `WKWebsiteDataStore.dataStoreForIdentifier` is only honored on macOS 14+;
+/// older macOS versions silently fall back to `defaultDataStore`, which would
+/// share loopback auth cookies with the main window unless incognito is used.
+#[cfg(any(target_os = "macos", test))]
+const fn use_persistent_macos_data_store(major_version: isize) -> bool {
+    major_version >= 14
+}
+
+#[cfg(target_os = "macos")]
+fn macos_major_version() -> isize {
+    objc2_foundation::NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+}
+
 /// Returns true on platforms where Tauri 2 child Webviews support absolute
 /// overlay positioning via `Window::add_child` + `Webview::set_bounds`.
 /// Linux `tauri-runtime-wry` packs child Webviews inside a vertical `GtkBox`
@@ -193,10 +208,26 @@ pub(crate) fn validate_sidebar_navigation_url(
     }
 }
 
+fn is_loopback_host(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+    })
+}
+
+fn targets_app_loopback_server(url: &Url, login: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(login.scheme(), "http" | "https")
+        && is_loopback_host(url)
+        && is_loopback_host(login)
+        && url.port_or_known_default().is_some()
+        && url.port_or_known_default() == login.port_or_known_default()
+}
+
 /// Classifies an in-webview navigation request for a sidebar child Webview.
 /// Blocks every non-HTTP(S) scheme (`file:`, `tauri:`, `javascript:`, `data:`,
-/// `blob:`) as well as CodexHost's own embedded and live Web origins to prevent
-/// recursive nesting or privilege escalation.
+/// `blob:`) as well as CodexHost's own embedded and live Web origins (including
+/// loopback host aliases on the same port) to prevent recursive nesting or
+/// privilege escalation.
 pub(crate) fn classify_sidebar_navigation(
     url: &Url,
     app_login: Option<&Url>,
@@ -217,7 +248,9 @@ pub(crate) fn classify_sidebar_navigation(
     }) {
         return SidebarNavigation::Block;
     }
-    if app_login.is_some_and(|login| is_same_web_origin(url, login)) {
+    if app_login.is_some_and(|login| {
+        is_same_web_origin(url, login) || targets_app_loopback_server(url, login)
+    }) {
         return SidebarNavigation::Block;
     }
     match url.scheme() {
@@ -522,7 +555,11 @@ impl SidebarBrowserManager {
             });
 
         #[cfg(target_os = "macos")]
-        let builder = builder.data_store_identifier(SIDEBAR_DATA_STORE_ID);
+        let builder = if use_persistent_macos_data_store(macos_major_version()) {
+            builder.data_store_identifier(SIDEBAR_DATA_STORE_ID)
+        } else {
+            builder.incognito(true)
+        };
         #[cfg(target_os = "windows")]
         let builder =
             builder.data_directory(shell.launcher.data_dir.join("sidebar-browser-profile"));
@@ -867,12 +904,19 @@ mod tests {
             "http://user:pass@example.com/",
             "http://127.0.0.1:4400/",
             "http://127.0.0.1:4400/extensions",
+            "http://localhost:4400/",
+            "http://[::1]:4400/extensions",
         ] {
             assert!(
                 validate_sidebar_navigation_url(blocked, Some(&login)).is_err(),
                 "expected blocked URL: {blocked}"
             );
         }
+
+        assert!(!use_persistent_macos_data_store(12));
+        assert!(!use_persistent_macos_data_store(13));
+        assert!(use_persistent_macos_data_store(14));
+        assert!(use_persistent_macos_data_store(15));
 
         // Initial about:blank is allowed only before any HTTP(S) page loads.
         assert_eq!(

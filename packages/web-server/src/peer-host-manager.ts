@@ -525,16 +525,21 @@ export class PeerHostManager {
     return [...tokens];
   }
 
-  /** Active local loopback ports owned by managed SSH tunnels. */
+  /** Active local loopback ports owned by managed SSH tunnels (including in-flight reconnects). */
   managedLoopbackPorts(): number[] {
-    const ports: number[] = [];
-    for (const tunnel of this.tunnels.values()) {
-      const port = tunnel.livePort();
+    const ports = new Set<number>();
+    const addPort = (port: number | undefined): void => {
       if (typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535) {
-        ports.push(port);
+        ports.add(port);
       }
+    };
+    for (const tunnel of this.tunnels.values()) {
+      addPort(tunnel.livePort());
     }
-    return ports;
+    for (const entry of this.reconnectInFlight.values()) {
+      addPort(entry.tunnel.livePort());
+    }
+    return [...ports];
   }
 
   source(hostId: string): PeerThreadSource | undefined {

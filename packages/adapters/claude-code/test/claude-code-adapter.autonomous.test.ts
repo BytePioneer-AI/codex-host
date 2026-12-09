@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { hostTurnIdSchema } from "@codexhost/shared-contracts";
 
 import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
@@ -9,6 +9,7 @@ import type { ClaudeAdapterDependencies } from "../src/transport.js";
 import { FakeQuery } from "./fake-sdk-query.js";
 
 type HostEvent = Extract<HarnessOutput, { kind: "event" }>["event"];
+type HostInteraction = Extract<HarnessOutput, { kind: "interaction" }>["interaction"];
 
 const SESSION_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -16,6 +17,7 @@ const SESSION_ID = "00000000-0000-4000-8000-000000000001";
 async function liveSession() {
   const fakeQuery = new FakeQuery();
   const history: unknown[] = [];
+  let canUseToolCallback: CanUseTool | undefined;
   let uuid = 0;
   const dependencies: ClaudeAdapterDependencies = {
     randomUUID: () => (++uuid === 1 ? SESSION_ID : `claude-id-${uuid}`),
@@ -40,7 +42,10 @@ async function liveSession() {
         sessionId: SESSION_ID,
         command: process.execPath,
         closeTimeoutMs: 100,
-        queryFactory: () => fakeQuery as unknown as Query,
+        queryFactory: (queryInput) => {
+          canUseToolCallback = queryInput.options?.canUseTool;
+          return fakeQuery as unknown as Query;
+        },
       }),
   };
   const adapter = new ClaudeCodeAdapter(
@@ -51,15 +56,25 @@ async function liveSession() {
   if (!opened.ok) throw new Error(opened.error.message);
   const session: HarnessSession = opened.value;
   const events: HostEvent[] = [];
+  const interactions: HostInteraction[] = [];
+  const outputs: HarnessOutput[] = [];
   const drained = (async () => {
     for await (const output of session.outputs) {
+      outputs.push(output);
       if (output.kind === "event") events.push(output.event);
+      else if (output.kind === "interaction") interactions.push(output.interaction);
     }
   })();
   return {
+    canUseTool() {
+      if (!canUseToolCallback) throw new Error("SDK canUseTool callback was not configured");
+      return canUseToolCallback;
+    },
     events,
     fakeQuery,
     history,
+    interactions,
+    outputs,
     session,
     async close() {
       await session.close();
@@ -536,4 +551,117 @@ describe("Claude live autonomous continuation (issue #495)", () => {
       await live.close();
     }
   });
+
+  it.each([true, false])(
+    "answers an AskUserQuestion interaction during an autonomous background-command continuation (afterAssistantText=%s)",
+    async (afterAssistantText) => {
+      const live = await liveSession();
+      try {
+        await live.session.execute(textTurn("run-tests"));
+        backgroundCommandTurn(live.fakeQuery, "bash-call-1", "bash-task-1");
+        await vi.waitFor(() => expect(completion(live.events, "run-tests")).toBeDefined());
+
+        const notificationUuid = "00000000-0000-4000-8000-0000000000a1";
+        commandNotification(live.fakeQuery, notificationUuid, "bash-call-1", "bash-task-1");
+        if (afterAssistantText) {
+          assistantText(
+            live.fakeQuery,
+            "00000000-0000-4000-8000-0000000000a2",
+            "Need your choice.",
+          );
+          await vi.waitFor(() => expect(autonomousTurnIds(live.events)).toHaveLength(1));
+        } else {
+          // Wait until the detached background command settles so the pending Segment holds the
+          // notification UUID before the Root callback arrives without prior assistant text.
+          await vi.waitFor(() =>
+            expect(
+              live.events.some(
+                (event) =>
+                  event.type === "item.completed" &&
+                  event.turnId === "run-tests" &&
+                  event.snapshot.item.type === "commandExecution",
+              ),
+            ).toBe(true),
+          );
+          expect(autonomousTurnIds(live.events)).toEqual([]);
+        }
+
+        const input = {
+          questions: [
+            {
+              question: "How should we proceed?",
+              header: "Review loop",
+              multiSelect: false,
+              options: [
+                { label: "Wrap up", description: "Finish after one last check." },
+                { label: "Keep fixing", description: "Continue another review round." },
+              ],
+            },
+          ],
+        };
+        const permission = live.canUseTool()("AskUserQuestion", input, {
+          signal: new AbortController().signal,
+          toolUseID: "autonomous-question-tool",
+          requestId: "autonomous-question-control",
+        });
+
+        await vi.waitFor(() => expect(live.interactions).toHaveLength(1));
+        const [turnId] = autonomousTurnIds(live.events);
+        if (!turnId) throw new Error("Autonomous Turn did not start");
+        const [interaction] = live.interactions;
+        if (interaction?.type !== "question") {
+          throw new Error("Question interaction was not emitted");
+        }
+        expect(interaction.turnId).toBe(turnId);
+        const turnStartedIndex = live.outputs.findIndex(
+          (output) =>
+            output.kind === "event" &&
+            output.event.type === "turn.started" &&
+            output.event.turnId === turnId,
+        );
+        const interactionIndex = live.outputs.findIndex(
+          (output) =>
+            output.kind === "interaction" &&
+            output.interaction.interactionId === interaction.interactionId,
+        );
+        expect(turnStartedIndex).toBeGreaterThan(-1);
+        expect(turnStartedIndex).toBeLessThan(interactionIndex);
+
+        await expect(
+          live.session.execute({
+            type: "interaction.respond",
+            interactionId: interaction.interactionId,
+            response: { type: "question", answers: { "question-1": ["Wrap up"] } },
+          }),
+        ).resolves.toEqual({ ok: true, value: { accepted: true } });
+
+        await expect(permission).resolves.toEqual({
+          behavior: "allow",
+          updatedInput: { ...input, answers: { "How should we proceed?": "Wrap up" } },
+          toolUseID: "autonomous-question-tool",
+          decisionClassification: "user_temporary",
+        });
+        await vi.waitFor(() =>
+          expect(live.events).toContainEqual({
+            type: "interaction.closed",
+            interactionId: interaction.interactionId,
+            turnId,
+            reason: "responded",
+          }),
+        );
+
+        assistantText(live.fakeQuery, "00000000-0000-4000-8000-0000000000a3", "Wrapping up.");
+        result(live.fakeQuery);
+        await vi.waitFor(() =>
+          expect(completion(live.events, turnId)).toMatchObject({
+            nativeTurnRef: { nativeTurnKey: notificationUuid },
+            outcome: { status: "succeeded" },
+          }),
+        );
+        expect(live.events.some((event) => event.type === "session.faulted")).toBe(false);
+      } finally {
+        await live.close();
+      }
+    },
+  );
 });

@@ -158,6 +158,13 @@ describe("delegation CLI option values", () => {
       ["harness", "recycle", "pi", "extra"],
       "harness recycle accepts at most one Harness identifier",
     ],
+    // An empty target comes from an unset shell variable: it is rejected, never read as "every
+    // Harness" the way a missing target is.
+    [["harness", "recycle", ""], "harness recycle requires a non-empty Harness identifier"],
+    [
+      ["harness", "account", "list", ""],
+      "harness account list requires a non-empty Harness identifier",
+    ],
     [
       ["harness", "account", "inspect", "pi"],
       "Unknown harness account command; use harness account list",

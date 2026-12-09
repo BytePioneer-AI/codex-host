@@ -212,6 +212,23 @@ describe("text delegation CLI output", () => {
     );
   });
 
+  it("does not count a prewarm the idle scan released afterwards as left", async () => {
+    const result = await run(["harness", "recycle", "pi", "--format", "text"], {
+      released: [
+        { threadId: "draft-1", harnessId: "pi" },
+        { threadId: "thread-2", harnessId: "pi" },
+      ],
+      skipped: [],
+      prewarmsDiscarded: [],
+      prewarmsSkipped: [{ threadId: "draft-1", harnessId: "pi" }],
+      harnesses: [{ harnessId: "pi", status: "recycled" }],
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe(
+      "pi: recycled\nreleased: 2\nskipped: 0\nprewarms discarded: 0\nprewarms left: 0\n",
+    );
+  });
+
   it("points the official Codex Harness and Account at the existing entry", async () => {
     const recycled = await run(["harness", "recycle", "codex", "--format", "text"], {
       released: [],

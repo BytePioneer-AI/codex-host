@@ -5,6 +5,7 @@ import {
   HOST_EXTENSIONS_RPC,
   WEB_CONNECT_DEVICES_METHOD,
   harnessIdSchema,
+  type HarnessAccountsChanged,
   harnessModelRefSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
@@ -39,6 +40,7 @@ import {
   UPDATE_CHECK_METHOD,
   UPDATE_START_METHOD,
   UPDATE_STATUS_METHOD,
+  createHarnessAccountsSubscriptionRelay,
   createRendererModelClient,
   createThreadUsageSubscriptionRelay,
 } from "../src/renderer-model-client.js";
@@ -1178,6 +1180,58 @@ describe("Renderer fixed Model request client", () => {
     expect(listener).toHaveBeenCalledTimes(3);
     relay.dispose();
     expect(current.remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebinds Harness Account notifications to the replaced connection", () => {
+    const relay = createHarnessAccountsSubscriptionRelay();
+    const listener = vi.fn();
+    const unsubscribe = relay.subscribe(listener);
+    const connection = () => {
+      let notify: ((event: HarnessAccountsChanged) => void) | undefined;
+      const remove = vi.fn();
+      return {
+        remove,
+        subscribeHarnessAccounts: vi.fn((callback: (event: HarnessAccountsChanged) => void) => {
+          notify = callback;
+          return remove;
+        }),
+        push() {
+          notify?.({ harnessId: piHarnessId });
+        },
+      };
+    };
+    const previous = connection();
+    const current = connection();
+    relay.connect(previous);
+    previous.push();
+    relay.connect(current);
+    current.push();
+    // The retired connection no longer reaches the page, and its callback was released.
+    previous.push();
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(previous.remove).toHaveBeenCalledOnce();
+    expect(current.subscribeHarnessAccounts).toHaveBeenCalledOnce();
+
+    // A second listener shares the one callback, and it attaches without a later request.
+    const second = relay.subscribe(vi.fn());
+    expect(current.subscribeHarnessAccounts).toHaveBeenCalledOnce();
+    relay.connect(null);
+    current.push();
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(current.remove).toHaveBeenCalledOnce();
+    unsubscribe();
+    second();
+    relay.dispose();
+  });
+
+  it("attaches a listener to the already connected client without a later request", () => {
+    const relay = createThreadUsageSubscriptionRelay();
+    const subscribeThreadUsage = vi.fn(() => () => undefined);
+    relay.connect({ subscribeThreadUsage });
+    expect(subscribeThreadUsage).not.toHaveBeenCalled();
+    relay.subscribe(() => undefined);
+    expect(subscribeThreadUsage).toHaveBeenCalledOnce();
+    relay.dispose();
   });
 
   it("fails closed when request manager ownership is absent or ambiguous", () => {

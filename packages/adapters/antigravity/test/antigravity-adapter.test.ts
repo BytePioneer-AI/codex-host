@@ -5661,6 +5661,107 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it("confirms steered Turn identity after the native writer recycles WAL -shm mid-Turn", async () => {
+    const { spawn } = await import("node:child_process");
+    const { home, adapter, session, outputs, transport, db } = await setup();
+    const dbPath = nativeBoundaries.nativeConversationDbPath(required(transport.sessionId), home);
+    let dbClosed = false;
+    let writer: ReturnType<typeof spawn> | undefined;
+    try {
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("ALTER TABLE steps ADD COLUMN metadata BLOB");
+      stampStep(db, 0, Date.now() - 500);
+      stampStep(db, 1, Date.now() - 400);
+      const handler = required(transport.handler);
+      // Trigger AntigravityReplyBoundaries.read() before the native writer closes its idle WAL.
+      handler.onEvent({ type: "agent.text", text: "hello there" });
+
+      // Simulate agy's idle SQLite close recycling -wal and -shm before steer arrives.
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      db.close();
+      dbClosed = true;
+      for (const suffix of ["-wal", "-shm"]) {
+        try {
+          fs.unlinkSync(`${dbPath}${suffix}`);
+        } catch {
+          // Ignore if SQLite already removed the sidecar on close.
+        }
+      }
+
+      await moment();
+      expect(
+        await session.execute({
+          type: "turn.steer",
+          turnId: turnId("t1"),
+          input: [{ type: "text", text: "steered after idle recycle" }],
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      const steerCreatedAtMs = Date.now();
+      const userPayload = Buffer.concat([
+        runField("run-after-recycle"),
+        bytes(19, bytes(3, textField(1, "steered after idle recycle"))),
+      ]);
+      const answerPayload = Buffer.concat([
+        runField("run-after-recycle"),
+        bytes(20, textField(1, "steered reply")),
+      ]);
+      const steerMetadata = bytes(1, nanoseconds(BigInt(steerCreatedAtMs) * 1_000_000n));
+
+      // Write the steered steps from a separate process so a fresh -wal/-shm inode stays live.
+      writer = spawn(
+        process.execPath,
+        [
+          "-e",
+          `
+            const { DatabaseSync } = require("node:sqlite");
+            const db = new DatabaseSync(process.argv[1]);
+            const ins = db.prepare("INSERT INTO steps (idx, step_type, status, step_payload, metadata) VALUES (?, ?, 3, ?, ?)");
+            ins.run(2, 14, Buffer.from(process.argv[2], "base64"), Buffer.from(process.argv[4], "base64"));
+            ins.run(3, 15, Buffer.from(process.argv[3], "base64"), Buffer.from(process.argv[4], "base64"));
+            process.stdout.write("READY\\n");
+            process.stdin.resume();
+            process.stdin.once("end", () => db.close());
+          `,
+          dbPath,
+          userPayload.toString("base64"),
+          answerPayload.toString("base64"),
+          steerMetadata.toString("base64"),
+        ],
+        { stdio: ["pipe", "pipe", "inherit"] },
+      );
+      await new Promise<void>((resolve, reject) => {
+        writer?.once("error", reject);
+        writer?.once("exit", (code) =>
+          reject(new Error(`WAL writer exited before READY (code ${code})`)),
+        );
+        writer?.stdout?.on("data", (chunk: Buffer) => {
+          if (chunk.toString().includes("READY")) resolve();
+        });
+      });
+
+      handler.onEvent({ type: "agent.text", text: "steered reply" });
+      handler.onResponse?.();
+      transport.result.resolve({ stopReason: "end_turn" });
+      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t1");
+
+      const done = events(outputs).find(
+        (event) => event.type === "turn.completed" && event.turnId === "t1",
+      );
+      expect(done).toMatchObject({
+        nativeTurnRef: { nativeTurnKey: "turn-1" },
+        outcome: { status: "succeeded", checkpoint: { checkpointId: "turn-1" } },
+      });
+      expect(done).not.toHaveProperty("ephemeral");
+      await session.close();
+      await adapter.close();
+    } finally {
+      writer?.stdin?.end();
+      writer?.kill();
+      if (!dbClosed) db.close();
+    }
+  });
+
   it("flushes unsaved prompt windows on transport fault during post-response turn settlement", async () => {
     const { home, adapter, session, outputs, transport, db } = await setup();
     try {

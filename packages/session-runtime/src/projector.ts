@@ -142,6 +142,8 @@ export function capText(text: string, limit = MAX_TOOL_TEXT): string {
     : Buffer.from(capped, "utf16le").toString("utf16le");
 }
 
+const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u;
+
 /** Convert one unified diff into the before/after texts DSH diff cards draw. */
 export function diffTexts(change: HostFileChange): {
   path: string;
@@ -151,21 +153,38 @@ export function diffTexts(change: HostFileChange): {
 } {
   const oldLines: string[] = [];
   const newLines: string[] = [];
+  // Lines still to come in the current hunk, from its `@@` header. The `---`
+  // and `+++` file headers only come before a hunk: inside one, `--- x` is the
+  // removed line `-- x` and `+++i` the added line `++i`.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of change.unifiedDiff.split("\n")) {
+    const hunk = HUNK_HEADER.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+      continue;
+    }
+    const inHunk = oldLeft > 0 || newLeft > 0;
     if (
-      line.startsWith("---") ||
-      line.startsWith("+++") ||
+      (!inHunk && (line.startsWith("---") || line.startsWith("+++"))) ||
       line.startsWith("@@") ||
       line.startsWith("diff ") ||
       line.startsWith("index ") ||
       line.startsWith("\\")
     )
       continue;
-    if (line.startsWith("+")) newLines.push(line.slice(1));
-    else if (line.startsWith("-")) oldLines.push(line.slice(1));
-    else if (line.startsWith(" ")) {
+    if (line.startsWith("+")) {
+      newLines.push(line.slice(1));
+      newLeft -= 1;
+    } else if (line.startsWith("-")) {
+      oldLines.push(line.slice(1));
+      oldLeft -= 1;
+    } else if (line.startsWith(" ")) {
       oldLines.push(line.slice(1));
       newLines.push(line.slice(1));
+      oldLeft -= 1;
+      newLeft -= 1;
     }
   }
   return {

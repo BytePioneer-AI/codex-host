@@ -492,6 +492,8 @@ function normalizedDiffChangeKind(value: unknown): "add" | "update" | "delete" {
   return "update";
 }
 
+const DIFF_HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u;
+
 /** Measure full unified-diff line counts and UTF-8 content bytes before truncating a `fileChange` diff. */
 export function measureTruncatedDiffStats(
   unifiedDiff: string,
@@ -504,10 +506,21 @@ export function measureTruncatedDiffStats(
   let newBytes = 0;
   let oldLineCount = 0;
   let newLineCount = 0;
+  // Lines still to come in the current hunk, from its `@@` header. The `---`
+  // and `+++` file headers only come before a hunk: inside one, `--- x` is the
+  // removed line `-- x` and `+++i` the added line `++i`.
+  let oldLeft = 0;
+  let newLeft = 0;
   for (const line of unifiedDiff.split("\n")) {
+    const hunk = DIFF_HUNK_HEADER.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+      continue;
+    }
+    const inHunk = oldLeft > 0 || newLeft > 0;
     if (
-      line.startsWith("---") ||
-      line.startsWith("+++") ||
+      (!inHunk && (line.startsWith("---") || line.startsWith("+++"))) ||
       line.startsWith("@@") ||
       line.startsWith("diff ") ||
       line.startsWith("index ") ||
@@ -516,6 +529,7 @@ export function measureTruncatedDiffStats(
       continue;
     if (line.startsWith("+")) {
       added += 1;
+      newLeft -= 1;
       if (kind !== "delete") {
         if (newLineCount > 0) newBytes += 1;
         newBytes += utf8ByteLength(line, 1);
@@ -523,12 +537,15 @@ export function measureTruncatedDiffStats(
       }
     } else if (line.startsWith("-")) {
       removed += 1;
+      oldLeft -= 1;
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;
         oldBytes += utf8ByteLength(line, 1);
         oldLineCount += 1;
       }
     } else if (line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
       const length = utf8ByteLength(line, 1);
       if (kind !== "add") {
         if (oldLineCount > 0) oldBytes += 1;

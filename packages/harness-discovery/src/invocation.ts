@@ -10,7 +10,9 @@ export interface CommandInvocation {
 
 /**
  * Windows cannot execute a `.cmd`/`.bat` shim directly, so it is wrapped in
- * `cmd.exe` with verbatim arguments and manual quoting.
+ * `cmd.exe` with verbatim arguments and manual quoting. On a `cmd /c` line `%%`
+ * is not an escape (only a batch file reads it as one) and quotes do not stop
+ * `%NAME%` expansion, so each `%` is taken out of the quotes and caret-escaped.
  */
 export function commandInvocation(
   command: string,
@@ -22,7 +24,8 @@ export function commandInvocation(
   if (platform !== "win32" || ![".cmd", ".bat"].includes(extension)) {
     return { command, arguments: [...arguments_], windowsVerbatimArguments: false };
   }
-  const quote = (value: string): string => `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
+  const quote = (value: string): string =>
+    `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
   const commandLine = [command, ...arguments_].map(quote).join(" ");
   return {
     command: environmentValue(environment, "ComSpec") ?? "cmd.exe",

@@ -35,7 +35,7 @@ function environmentValue(environment: NodeJS.ProcessEnv, name: string): string 
 }
 
 function quoteWindowsCmdArgument(value: string): string {
-  return `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
+  return `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
 }
 
 function resolveWindowsSystem32Executable(

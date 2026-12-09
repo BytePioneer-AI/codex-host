@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -198,6 +203,31 @@ describe("command invocation", () => {
     expect(invocation.arguments.at(-1)).toContain(String.raw`"C:\bin\demo.CMD" "--mode" "rpc"`);
     expect(invocation.windowsVerbatimArguments).toBe(true);
   });
+
+  it.runIf(process.platform === "win32")(
+    "a cmd shim receives arguments with percent signs as given",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "percent shim "));
+      try {
+        const directory = path.join(root, "100% tools");
+        await mkdir(directory);
+        const shim = path.join(directory, "echo.cmd");
+        const script = path.join(root, "echo.cjs");
+        await writeFile(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)));");
+        await writeFile(shim, `@"${process.execPath}" "${script}" %*\r\n`);
+        const values = ["100%", "%PATH%", "a%%b", "50% & echo injected", 'say "hi"'];
+        const invocation = commandInvocation(shim, values, process.env, "win32");
+        const result = spawnSync(invocation.command, invocation.arguments, {
+          encoding: "utf8",
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        });
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toEqual(values);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("spawns a native executable directly", () => {
     const invocation = commandInvocation("/opt/bin/demo", ["--mode", "rpc"], {}, "linux");

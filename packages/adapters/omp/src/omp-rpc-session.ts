@@ -598,7 +598,8 @@ export function ompRpcProcessCommand(
   if (platform !== "win32" || ![".cmd", ".bat"].includes(extension)) {
     return { command, arguments: arguments_, windowsVerbatimArguments: false };
   }
-  const quote = (value: string): string => `"${value.replaceAll("%", "%%").replaceAll('"', '""')}"`;
+  const quote = (value: string): string =>
+    `"${value.replaceAll('"', '""').replaceAll("%", '"^%"')}"`;
   const commandLine = [command, ...arguments_].map(quote).join(" ");
   return {
     command: options.environment?.ComSpec ?? options.environment?.COMSPEC ?? "cmd.exe",

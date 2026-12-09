@@ -570,6 +570,60 @@ it("starts official Codex Turns natively and reads only the matching completed T
   );
 });
 
+it.each([false, true])(
+  "identifies a failed group member and safe Harness reason (earlier member: %s)",
+  async (earlierMember) => {
+    class UnauthenticatedAdapter extends FakeHarnessAdapter {
+      override async open(): ReturnType<FakeHarnessAdapter["open"]> {
+        return {
+          ok: false,
+          error: {
+            code: "authenticationRequired",
+            message: "private CLI credentials and native logs",
+            retryable: false,
+          },
+        };
+      }
+    }
+    const adapter = new UnauthenticatedAdapter(harnessIdSchema.parse("grok"));
+    const { fixture, call, nativeInitialize } = await setup({
+      additionalAdapters: new Map([["grok", adapter]]),
+    });
+    await nativeInitialize();
+    writeRequest(fixture.desktopInput, {
+      id: 301,
+      method: GROUPS_CREATE_METHOD,
+      params: {
+        defaultCwd: "/synthetic",
+        members: [
+          ...(earlierMember
+            ? [{ kind: "harness", harnessId: "pi", displayName: "Researcher" }]
+            : []),
+          { kind: "harness", harnessId: "grok", displayName: "Critic" },
+        ],
+      },
+    });
+    const response = await fixture.collector.waitFor((message) => requestId(message, 301));
+    expect(response).toMatchObject({
+      error: {
+        message:
+          'Could not create member "Critic" (Harness: grok): External Harness requires authentication. Sign in to its CLI and retry.',
+        code: -32000,
+      },
+    });
+    expect(JSON.stringify(response)).not.toContain("private CLI credentials");
+    const error = response.error as JsonObject;
+    if (earlierMember) {
+      expect(error.data).toMatchObject({
+        createdThreads: [
+          { memberIndex: 0, displayName: "Researcher", threadId: expect.any(String) },
+        ],
+      });
+    } else expect(error.data).toBeUndefined();
+    expect(await call(GROUPS_LIST_METHOD)).toMatchObject({ rooms: [] });
+  },
+);
+
 it("reports a retained Codex Thread when permission confirmation and cleanup fail", async () => {
   const { fixture, call, nativeReply, nativeInitialize } = await setup();
   await nativeInitialize();

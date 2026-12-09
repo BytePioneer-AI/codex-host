@@ -45,6 +45,7 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 
 ## Persistence, RPCs, and CLI
 
+- **Creation failures**: If a new member Thread cannot be created, the error names that member and its Harness and includes a bounded failure reason. Missing CLI installation, authentication, and configuration have distinct actionable messages without exposing native diagnostics; existing RPC error codes and any `createdThreads` / retained-Thread recovery details remain unchanged.
 - **Storage (`packages/mapping-store/src/group-rooms.ts`)**: Atomic file-backed persistence under `<mapping-store>/groups/`:
   - `<roomId>.json` — `GroupRoom` metadata, settings, `memoryVersion`, and `members[]` (UUIDv4-validated filename).
   - `<roomId>.messages.jsonl` — append-only public `GroupMessage` records supporting `fromSeq` / `toSeq` / `beforeSeq` / `limit` queries with corrupt-line tolerance.

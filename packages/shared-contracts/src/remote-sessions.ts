@@ -91,6 +91,7 @@ export const remoteSessionOperationSchema = z.discriminatedUnion("kind", [
       model: z.string().min(1).max(4096),
       serviceTier: z.enum(["priority", "ultrafast"]).optional(),
       reasoningEffort: identity.optional(),
+      permissionModeId: identity.optional(),
     })
     .refine((op) => (op.cwd === undefined) !== (op.projectlessWorkspace === undefined), {
       message: "Provide exactly one of cwd or projectlessWorkspace",

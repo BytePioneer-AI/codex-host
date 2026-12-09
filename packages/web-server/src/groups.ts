@@ -13,6 +13,8 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -44,6 +46,10 @@ import {
   groupsRebindMemberResultSchema,
   groupsRemoveMemberParamsSchema,
   groupsRemoveMemberResultSchema,
+  groupsResetMemberParamsSchema,
+  groupsResetMemberResultSchema,
+  groupsResetMembersParamsSchema,
+  groupsResetMembersResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
   groupsUpdateMemberConfigParamsSchema,
@@ -63,6 +69,8 @@ import {
   type GroupMemberConfigSnapshot,
   type GroupMessage,
   type GroupRoom,
+  type GroupsResetMemberResult,
+  type GroupsResetMembersResult,
   type HarnessConfigurationState,
   type HarnessInspection,
   type HarnessModelRef,
@@ -245,6 +253,21 @@ function isUnsupportedGroupMethodError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /unknown group room method|method is not available|method not found|no handler for/iu.test(
     message,
+  );
+}
+
+/**
+ * Session reset is a newer group method: an outdated Peer or local Host answers with a raw
+ * method-not-found. Replace that with the same actionable upgrade hint the other new group
+ * capabilities use, and pass every other failure through untouched.
+ */
+function unsupportedResetError(error: unknown, peer: RemoteGroupPeer | undefined): unknown {
+  if (!isUnsupportedGroupMethodError(error)) return error;
+  return new RpcError(
+    "groups/unsupported",
+    peer === undefined
+      ? "This Host version does not support resetting group member sessions; update codexhost and try again."
+      : `Remote peer “${peer.displayName}” does not support resetting group member sessions; update the remote host.`,
   );
 }
 
@@ -732,6 +755,62 @@ export class WebGroups {
                 remoteSessionId(peer.hostId, result.previousThreadId),
               ),
             };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_RESET_MEMBER_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsResetMemberParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      let result: GroupsResetMemberResult;
+      try {
+        const raw = await (peer?.host ?? this.host).request(GROUPS_RESET_MEMBER_METHOD, {
+          ...parsed,
+          roomId: nativeRoomId,
+        });
+        result = groupsResetMemberResultSchema.parse(raw);
+      } catch (error) {
+        throw unsupportedResetError(error, peer);
+      }
+      const projected =
+        peer === undefined
+          ? result
+          : {
+              ...result,
+              room: projectRemoteRoom(peer, result.room),
+              member: projectRemoteMember(peer.hostId, result.member),
+              previousThreadId: hostThreadIdSchema.parse(
+                remoteSessionId(peer.hostId, result.previousThreadId),
+              ),
+            };
+      this.emitChangedAfterWrite(
+        projected.room.roomId,
+        watermark,
+        peer === undefined ? this.unsubscribe !== undefined : this.unsubscribeRemote !== undefined,
+      );
+      return projected;
+    });
+
+    rpc.register(GROUPS_RESET_MEMBERS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsResetMembersParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      const watermark = this.captureRealtimeWatermark(parsed.roomId);
+      let result: GroupsResetMembersResult;
+      try {
+        const raw = await (peer?.host ?? this.host).request(GROUPS_RESET_MEMBERS_METHOD, {
+          roomId: nativeRoomId,
+        });
+        result = groupsResetMembersResultSchema.parse(raw);
+      } catch (error) {
+        throw unsupportedResetError(error, peer);
+      }
+      const projected =
+        peer === undefined ? result : { ...result, room: projectRemoteRoom(peer, result.room) };
       this.emitChangedAfterWrite(
         projected.room.roomId,
         watermark,

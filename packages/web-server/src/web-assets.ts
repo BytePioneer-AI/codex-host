@@ -147,16 +147,41 @@ function globalScript(name: string, value: unknown): string {
 const THEME_SCRIPT = `(() => {
   let preference = "system"
   let fontSize = 14
+  let uiFont = ""
+  let codeFont = ""
+  const normalizeFont = (value) => {
+    if (typeof value !== 'string') return ''
+    let s = value.trim()
+    if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+      s = s.slice(1, -1).trim()
+    }
+    s = s.replace(/[ \\t]+/g, ' ')
+    if (!s || s.length > 100 || /[\\u0000-\\u001f\\u007f;{},\\\\"'><]/.test(s)) return ''
+    return s
+  }
   try {
     const saved = JSON.parse(localStorage.getItem('codexhost.web.preferences.v1:ui-theme') || 'null')
     if (['light', 'dark', 'system'].includes(saved?.user?.preference)) preference = saved.user.preference
     if (Number.isInteger(saved?.user?.fontSize) && saved.user.fontSize >= 10 && saved.user.fontSize <= 22) fontSize = saved.user.fontSize
+    uiFont = normalizeFont(saved?.user?.uiFont)
+    codeFont = normalizeFont(saved?.user?.codeFont)
   } catch {}
   const systemDark = preference === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
   const dark = preference === 'dark' || systemDark
-  document.documentElement.dataset.dsThemeSource = preference
+  const root = document.documentElement
+  root.dataset.dsThemeSource = preference
+  if (uiFont) {
+    const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
+    root.dataset.dshUiFont = uiFont
+    root.style.setProperty('--dsw-font-family', uiStack)
+    root.style.setProperty('--dsh-ui-font-family', uiStack)
+  }
+  if (codeFont) {
+    root.dataset.dshCodeFont = codeFont
+    root.style.setProperty('--ds-font-family-code', JSON.stringify(codeFont) + ', "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei"')
+  }
   document.body.toggleAttribute('data-ds-dark-theme', dark)
   document.body.style.setProperty('--dsh-content-font-size', fontSize + 'px')
 })()`;

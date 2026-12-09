@@ -255,6 +255,53 @@ it("auto-posts non-flight background turns to the most recent sticky room and ho
     });
     await new Promise((r) => setTimeout(r, 40));
     expect((await host.read({ roomId: roomA.roomId })).messages).toHaveLength(9);
+
+    // The replacement Thread must have a live sticky binding of its own before the reset, otherwise
+    // "late output stays out" would pass even if reset never cleared an existing binding.
+    await host.post({
+      roomId: roomA.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", alphaA!.memberId)} round 5`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(7));
+    activeTurns.delete(replacementThreadId);
+    host.turnCompleted(replacementThreadId, delivered[6]!.turnId, () => "Round 5 ack");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: roomA.roomId })).messages).toHaveLength(11),
+    );
+    host.turnCompleted(
+      replacementThreadId,
+      "bg-replacement-sticky",
+      () => "Sticky on replacement",
+      {
+        status: "completed",
+      },
+    );
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId: roomA.roomId })).messages).toHaveLength(12),
+    );
+
+    // An in-place session reset detaches the replaced Thread and drops its established sticky
+    // binding: late output from the replaced Thread no longer reaches the room.
+    const reset = await host.resetMember({
+      roomId: roomA.roomId,
+      memberId: alphaA!.memberId,
+    });
+    expect(reset).toMatchObject({
+      previousThreadId: replacementThreadId,
+      member: { memberId: alphaA!.memberId, handle: "alpha" },
+    });
+    host.turnCompleted(
+      replacementThreadId,
+      "bg-after-reset",
+      () => "Stale replaced thread output",
+      { status: "completed" },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    const afterReset = await host.read({ roomId: roomA.roomId });
+    expect(afterReset.messages).toHaveLength(12);
+    expect((await host.get({ roomId: roomA.roomId })).room?.members[0]?.threadId).toBe(
+      reset.member.threadId,
+    );
   } finally {
     host.close();
   }

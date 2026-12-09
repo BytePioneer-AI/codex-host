@@ -1323,6 +1323,7 @@ export class PeerHostClient {
             : { projectlessWorkspace: op.projectlessWorkspace }),
           historyMode: "paginated",
           model: op.model,
+          ...(op.permissionModeId ? { permissions: op.permissionModeId } : {}),
           ...(op.serviceTier ? { serviceTier: op.serviceTier } : {}),
           ...(op.reasoningEffort ? { config: { model_reasoning_effort: op.reasoningEffort } } : {}),
         }).catch((error: unknown) => {

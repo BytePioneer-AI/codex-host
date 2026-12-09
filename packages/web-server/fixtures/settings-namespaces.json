@@ -42,6 +42,17 @@
             "default": 14
           }
         },
+        "3743": {
+          "type": "string",
+          "meta": {
+            "max": 100,
+            "pattern": {
+              "source": "^[^\\u0000-\\u001f\\u007f;{},\\\\\"'><]*$",
+              "flags": "u"
+            },
+            "default": ""
+          }
+        },
         "3742": {
           "type": "object",
           "meta": {
@@ -49,18 +60,24 @@
           },
           "dict": {
             "preference": 3740,
-            "fontSize": 3741
+            "fontSize": 3741,
+            "uiFont": 3743,
+            "codeFont": 3743
           }
         }
       }
     },
     "value": {
       "preference": "system",
-      "fontSize": 14
+      "fontSize": 14,
+      "uiFont": "",
+      "codeFont": ""
     },
     "base": {
       "preference": "system",
-      "fontSize": 14
+      "fontSize": 14,
+      "uiFont": "",
+      "codeFont": ""
     },
     "user": {},
     "applies": "live",

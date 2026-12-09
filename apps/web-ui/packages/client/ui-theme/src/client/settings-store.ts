@@ -4,7 +4,7 @@
  * row components read via props.useStore.
  */
 import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
-import { DEFAULT_FONT_SIZE, type ThemePreference } from "../theme-settings.ts";
+import { DEFAULT_FONT_SIZE, DEFAULT_UI_FONT, type ThemePreference } from "../theme-settings.ts";
 
 /** Store state mirrored from the theme snapshot. */
 export interface AppearanceRowState {
@@ -63,6 +63,39 @@ export function createFontSizeRowStore(): EngineStoreHandle<FontSizeRowState, Fo
       sync: (d, fontSize: number, revision: number) => {
         if (revision <= d.revision) return;
         d.fontSize = fontSize;
+        d.revision = revision;
+      },
+    },
+  });
+}
+
+/** Store state mirrored from one theme snapshot font family field. */
+export interface FontFamilyRowState {
+  /** Persisted local font name (`""` = built-in default). */
+  font: string;
+  /** Service revision; -1 until first sync so revision 0 lands as a change. */
+  revision: number;
+}
+
+/** Declared action shape giving the exported factory a stable return type. */
+type FontFamilyRowActions = {
+  sync: (draft: FontFamilyRowState, font: string, revision: number) => void;
+};
+
+/**
+ * Declares one font-family row state and write surface.
+ * @returns the store handle.
+ */
+export function createFontFamilyRowStore(): EngineStoreHandle<
+  FontFamilyRowState,
+  FontFamilyRowActions
+> {
+  return defineStore({
+    init: (): FontFamilyRowState => ({ font: DEFAULT_UI_FONT, revision: -1 }),
+    actions: {
+      sync: (d, font: string, revision: number) => {
+        if (revision <= d.revision) return;
+        d.font = font;
         d.revision = revision;
       },
     },

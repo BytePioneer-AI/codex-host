@@ -294,6 +294,8 @@ export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
 export const GROUPS_UPDATE_MEMBER_METHOD = "codexhost/groups/member/update";
 export const GROUPS_REMOVE_MEMBER_METHOD = "codexhost/groups/member/remove";
 export const GROUPS_REBIND_MEMBER_METHOD = "codexhost/groups/member/rebind";
+export const GROUPS_RESET_MEMBER_METHOD = "codexhost/groups/member/reset";
+export const GROUPS_RESET_MEMBERS_METHOD = "codexhost/groups/members/reset";
 export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
 export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
 export const GROUPS_READ_MEMORY_METHOD = "codexhost/groups/memory/read";
@@ -408,24 +410,48 @@ export const groupsRebindMemberParamsSchema = z.strictObject({
   redeliverFrom: positiveInteger.optional(),
   note: z.string().optional(),
 });
+const memberTarget = {
+  memberId: groupMemberIdSchema.optional(),
+  memberHandle: groupMemberHandleSchema.optional(),
+};
+const exactlyOneMemberTarget = (value: {
+  memberId?: string | undefined;
+  memberHandle?: string | undefined;
+}) => (value.memberId !== undefined) !== (value.memberHandle !== undefined);
 export const groupCliRebindMemberParamsSchema = z
   .strictObject({
     ...roomIdentity,
-    memberId: groupMemberIdSchema.optional(),
-    memberHandle: groupMemberHandleSchema.optional(),
+    ...memberTarget,
     threadId: hostThreadIdSchema,
     redeliverFrom: positiveInteger.optional(),
     note: z.string().optional(),
   })
-  .refine(
-    (value) => (value.memberId !== undefined) !== (value.memberHandle !== undefined),
-    "Provide exactly one of memberId or memberHandle",
-  );
+  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
 export const groupsRebindMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
   previousThreadId: hostThreadIdSchema,
   awakened: z.boolean(),
+});
+export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+export const groupCliResetMemberParamsSchema = z
+  .strictObject({ ...roomIdentity, ...memberTarget })
+  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
+export const groupsResetMemberResultSchema = z.object({
+  room: groupRoomSchema,
+  member: groupMemberSchema,
+  previousThreadId: hostThreadIdSchema,
+});
+export const groupsResetMembersParamsSchema = z.strictObject(roomIdentity);
+export const groupResetEntrySchema = z.object({
+  memberId: groupMemberIdSchema,
+  displayName: nonblankString,
+});
+export const groupsResetMembersResultSchema = z.object({
+  room: groupRoomSchema,
+  reset: z.array(groupResetEntrySchema),
+  skipped: z.array(groupResetEntrySchema.extend({ reason: z.string() })),
+  failed: z.array(groupResetEntrySchema.extend({ message: z.string() })),
 });
 export const groupCliListMemberSchema = z.object({
   memberId: groupMemberIdSchema,
@@ -673,6 +699,12 @@ export type GroupsRemoveMemberResult = z.infer<typeof groupsRemoveMemberResultSc
 export type GroupsRebindMemberParams = z.infer<typeof groupsRebindMemberParamsSchema>;
 export type GroupCliRebindMemberParams = z.infer<typeof groupCliRebindMemberParamsSchema>;
 export type GroupsRebindMemberResult = z.infer<typeof groupsRebindMemberResultSchema>;
+export type GroupsResetMemberParams = z.infer<typeof groupsResetMemberParamsSchema>;
+export type GroupCliResetMemberParams = z.infer<typeof groupCliResetMemberParamsSchema>;
+export type GroupsResetMemberResult = z.infer<typeof groupsResetMemberResultSchema>;
+export type GroupsResetMembersParams = z.infer<typeof groupsResetMembersParamsSchema>;
+export type GroupResetEntry = z.infer<typeof groupResetEntrySchema>;
+export type GroupsResetMembersResult = z.infer<typeof groupsResetMembersResultSchema>;
 export type GroupCliListMember = z.infer<typeof groupCliListMemberSchema>;
 export type GroupCliListEntry = z.infer<typeof groupCliListEntrySchema>;
 export type GroupCliListParams = z.infer<typeof groupCliListParamsSchema>;

@@ -1,12 +1,15 @@
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   loadCatalog,
   RemoteProjectDraft,
   type RemoteDraftCatalog,
+  type RemoteDraftPermissionLoader,
 } from "./remote-project-draft.ts";
 import { remoteApprovalPresentation } from "./remote-approval.ts";
 import { requestRemoteSession, RemoteSessionError } from "@codexhost/desktop-control";
 import { z } from "zod";
+import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
   harnessConfigurationStateSchema,
@@ -667,25 +670,16 @@ export class RemoteSessions {
     for (const draft of this.drafts.values()) {
       if (draft.canonicalId) continue;
       if (hostId !== undefined && draft.target.hostId !== hostId) continue;
-      const summary = this.draftSummary(draft);
-      this.events.emit("api-session/added", summary);
-      for (const sink of this.controls) {
-        sink.push({
-          type: "projection",
-          sessionId: draft.id,
-          key: "remoteHost",
-          value: summary.projections.values.remoteHost,
-          seq: 0,
-        });
-        sink.push({
-          type: "projection",
-          sessionId: draft.id,
-          key: "attachmentInput",
-          value: summary.projections.values.attachmentInput,
-          seq: 0,
-        });
-      }
+      this.publishDraft(draft, ["remoteHost", "attachmentInput", "nativePermissions"]);
     }
+  }
+  private publishDraft(draft: RemoteProjectDraft, keys?: string[]): void {
+    const summary = this.draftSummary(draft);
+    this.events.emit("api-session/added", summary);
+    for (const sink of this.controls)
+      for (const [key, value] of Object.entries(summary.projections.values))
+        if (!keys || keys.includes(key))
+          sink.push({ type: "projection", sessionId: draft.id, key, value, seq: 0 });
   }
   async uploadFile(
     id: string,
@@ -793,27 +787,45 @@ export class RemoteSessions {
       });
     return () => loadCatalog(draft.target, (op) => this.invoke(op));
   }
-  /** Persist a Peer draft's Harness/Model as that Peer's new-thread default; the saved choice
-   * replaces the whole per-Harness entry, so an existing permission mode is carried over. A failed
-   * read aborts the write instead of replacing that entry without its permission mode, and a write
-   * rejected by a concurrent edit retries from the newer revision instead of overwriting it. */
+  private draftPermissionLoader(
+    draft: RemoteProjectDraft,
+  ): RemoteDraftPermissionLoader | undefined {
+    const peer = this.peers?.source(draft.target.hostId);
+    if (!peer) return undefined;
+    return async (harnessId) => {
+      const [inspection, saved] = await Promise.all([
+        peer.catalog.inspect(harnessId, draft.target.cwd).catch(() => undefined),
+        peer.preferences.configuration(harnessId).catch(() => undefined),
+      ]);
+      if (!inspection) return null;
+      const view = nativePermissionView(harnessId, inspection, false);
+      if (!view.catalog?.modes.length) return null;
+      const modeId = saved?.permissionModeId;
+      return {
+        view,
+        ...(modeId && view.catalog.modes.some((mode) => mode.id === modeId) ? { modeId } : {}),
+      };
+    };
+  }
+  /** Peer preferences replace the whole per-Harness entry. Keep the saved mode on Model
+   * changes and retry from the latest revision if another client saves first. */
   private async rememberPeerSelection(
     peerSource: PeerThreadSource,
     selection: ModelSelection,
+    permissionModeId?: string,
   ): Promise<void> {
     const { provider, model, reasoningEffort } = selection;
     const preferences = peerSource.preferences;
     for (let attempt = 0; ; attempt++) {
       const { revision, configuration } = await preferences.readForWrite(provider);
       try {
+        const mode = permissionModeId ?? configuration?.permissionModeId;
         await preferences.remember(
           provider,
           {
             model: harnessModelRefFromKey(model),
             thinkingOptionId: reasoningEffort,
-            ...(configuration?.permissionModeId
-              ? { permissionModeId: configuration.permissionModeId }
-              : {}),
+            ...(mode ? { permissionModeId: mode } : {}),
           },
           revision,
         );
@@ -822,6 +834,20 @@ export class RemoteSessions {
         if (attempt + 1 >= PEER_PREFERENCE_WRITE_ATTEMPTS || !isPreferenceRevisionConflict(error))
           throw error;
       }
+    }
+  }
+  private async rememberDraftSelection(draft: RemoteProjectDraft, permissionModeId?: string) {
+    const peer = this.peers?.source(draft.target.hostId);
+    if (!peer || !draft.selection) return;
+    try {
+      await this.rememberPeerSelection(peer, draft.selection, permissionModeId);
+      // The Peer's preference events stay on its own hub.
+      for (const candidate of this.drafts.values()) {
+        if (candidate.target.hostId === draft.target.hostId) candidate.invalidateCatalog();
+      }
+      this.events.emit("codexhost/preferences-changed");
+    } catch {
+      this.events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
     }
   }
   private async invoke(
@@ -1865,8 +1891,12 @@ export class RemoteSessions {
       target,
       remoteHostDisplayName(host),
     );
-    this.drafts.set(draft.id, draft);
     this.hosts.set(host.hostId, host);
+    const permissions = this.draftPermissionLoader(draft);
+    if (permissions)
+      await draft.initialize(this.draftCatalogLoader(draft), permissions).catch(() => undefined);
+    if (this.closed) throw new RpcError("remote/offline", "Remote session gateway is closed");
+    this.drafts.set(draft.id, draft);
     this.syncGroups();
     this.events.emit("api-session/added", this.draftSummary(draft));
     return { sessionId: draft.id, agentPreset: "standard" };
@@ -3782,6 +3812,10 @@ export class RemoteSessions {
         return next();
       const draft = this.drafts.get(id);
       if (method === "commands/list") {
+        if (draft && !draft.canonicalId)
+          return this.draftOnline(draft.target.hostId) && draft.permissionModes?.length
+            ? [permissionCommand]
+            : [];
         const threadId = draft?.canonicalId ?? id;
         let entry = this.entries.get(threadId);
         if (entry?.reading && !entry.controls) {
@@ -3828,35 +3862,27 @@ export class RemoteSessions {
             throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
           }
           case "session/selectModel": {
-            await draft.select(input, this.draftCatalogLoader(draft));
-            const summary = this.draftSummary(draft);
-            this.events.emit("api-session/added", summary);
-            for (const sink of this.controls)
-              for (const [key, value] of Object.entries(summary.projections.values))
-                sink.push({ type: "projection", sessionId: id, key, value, seq: 0 });
-            // Same as local drafts: a Peer draft's choice becomes that Peer's new-thread default.
-            // Saved on the Peer itself so each remote Host keeps its own last Harness and Model.
-            const selection = draft.selection;
-            const peerSource = selection && this.peers?.source(draft.target.hostId);
-            if (peerSource && selection) {
-              try {
-                await this.rememberPeerSelection(peerSource, selection);
-                // Drafts cache the catalog they first read. Invalidate every draft for this Peer
-                // after saving, then refresh browsers because the Peer's preference events stay
-                // on its isolated hub.
-                for (const peerDraft of this.drafts.values()) {
-                  if (peerDraft.target.hostId === draft.target.hostId)
-                    peerDraft.invalidateCatalog();
-                }
-                this.events.emit("codexhost/preferences-changed");
-              } catch {
-                this.events.emit(
-                  "codexhost/preferences-error",
-                  "New session defaults could not be saved.",
-                );
-              }
-            }
+            await draft.select(
+              input,
+              this.draftCatalogLoader(draft),
+              this.draftPermissionLoader(draft),
+            );
+            this.publishDraft(draft);
+            await this.rememberDraftSelection(draft);
             return {};
+          }
+          case "commands/execute": {
+            const modeId =
+              typeof input.line === "string"
+                ? /^\/permission\s+(.+)$/u.exec(input.line)?.[1]?.trim()
+                : undefined;
+            if (!modeId) return undefined;
+            if (!this.draftOnline(draft.target.hostId))
+              throw new RpcError("remote/offline", "Reconnect this remote peer.");
+            const mode = draft.selectPermission(modeId);
+            this.publishDraft(draft, ["permissions"]);
+            await this.rememberDraftSelection(draft, modeId);
+            return { commandId: randomUUID(), result: { kind: "success", text: mode.label } };
           }
           case "workspace/deleteSession":
           case "session/delete": {

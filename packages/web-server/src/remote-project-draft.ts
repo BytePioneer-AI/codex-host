@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { NativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   encodeHarnessPluginRoute,
   harnessIdSchema,
@@ -31,6 +32,9 @@ export interface RemoteDraftCatalog {
     credentialAccessRequired?: true;
   }>;
 }
+
+type DraftPermissions = { view: NativePermissionView; modeId?: string };
+export type RemoteDraftPermissionLoader = (harnessId: string) => Promise<DraftPermissions | null>;
 
 export type RemoteDraftCatalogLoader = (() => Promise<RemoteDraftCatalog>) | Call;
 
@@ -89,7 +93,9 @@ export class RemoteProjectDraft {
   lastUsed = this.createdAt;
   sending = false;
   selection?: ModelSelection;
-  private selectedHarnessName?: string;
+  private selectedHarnessName: string | undefined;
+  private permissions: DraftPermissions | null = null;
+
   private catalogRequest?: Promise<RemoteDraftCatalog>;
   submission?: { key: string; result: Promise<unknown> };
   canonicalId?: string;
@@ -119,9 +125,23 @@ export class RemoteProjectDraft {
     });
     return this.catalogRequest;
   }
-  async select(request: Record<string, unknown>, load: RemoteDraftCatalogLoader) {
+  async initialize(load: RemoteDraftCatalogLoader, permissions: RemoteDraftPermissionLoader) {
     const catalog = await this.catalog(load);
-    if (this.submission)
+    if (!catalog.default) return;
+    const selection = catalog.default;
+    const controls = await permissions(selection.provider);
+    this.selection = selection;
+    this.selectedHarnessName = catalog.groups.find((g) => g.id === selection.provider)?.name;
+    this.permissions = controls;
+  }
+  async select(
+    request: Record<string, unknown>,
+    load: RemoteDraftCatalogLoader,
+    permissions?: RemoteDraftPermissionLoader,
+  ) {
+    const previous = this.selection;
+    const catalog = await this.catalog(load);
+    if (this.submission || this.selection !== previous)
       throw new RpcError("session/busy", "The first message is already being sent.");
     const group = catalog.groups.find((g) => g.id === request.provider);
     const model =
@@ -137,6 +157,12 @@ export class RemoteProjectDraft {
         !model.reasoning?.efforts.some((e) => e.id === request.reasoningEffort))
     )
       throw new RpcError("session/model-unavailable", "Choose a model from the remote project.");
+    if (group.id !== previous?.provider) {
+      const controls = permissions ? await permissions(group.id) : null;
+      if (this.submission || this.selection !== previous)
+        throw new RpcError("session/busy", "Draft selection changed.");
+      this.permissions = controls;
+    }
     this.selection = {
       provider: group.id,
       model: request.model,
@@ -146,6 +172,20 @@ export class RemoteProjectDraft {
     };
     this.selectedHarnessName = group.name;
   }
+  get permissionModes() {
+    return this.permissions?.view.catalog?.modes;
+  }
+
+  selectPermission(modeId: string) {
+    if (this.submission)
+      throw new RpcError("session/busy", "The first message is already being sent.");
+    const mode = this.permissionModes?.find((item) => item.id === modeId);
+    if (!mode || !this.permissions)
+      throw new RpcError("session/permission-unavailable", "Mode not advertised by this Harness.");
+    this.permissions.modeId = modeId;
+    return mode;
+  }
+
   async startOperation(
     load: RemoteDraftCatalogLoader,
     promptHint = "",
@@ -157,6 +197,7 @@ export class RemoteProjectDraft {
     }
     const { provider, model, reasoningEffort } = selection;
     const ref = harnessModelRefFromKey(model);
+    const permissionModeId = this.permissions?.modeId;
     const { cwd, ...host } = this.target;
     const base = {
       kind: "startSelected" as const,
@@ -178,6 +219,7 @@ export class RemoteProjectDraft {
             harnessId: provider,
             model: ref,
             thinkingOptionId: reasoningEffort,
+            ...(permissionModeId ? { permissionModeId } : {}),
           }),
         ),
       };
@@ -185,6 +227,7 @@ export class RemoteProjectDraft {
       ...base,
       model: ref.id,
       ...(ref.serviceTier ? { serviceTier: ref.serviceTier } : {}),
+      ...(permissionModeId ? { permissionModeId } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
     };
   }
@@ -202,6 +245,10 @@ export class RemoteProjectDraft {
         values: {
           ...defaultProjections(),
           modelSelection: { lastUsed: null, next: this.selection ?? null },
+          nativePermissions: this.permissions
+            ? { ...this.permissions.view, locked: !online }
+            : null,
+          permissions: { currentValue: this.permissions?.modeId ?? "" },
           ...(this.selection
             ? {
                 harnessIdentity: {

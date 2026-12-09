@@ -1009,6 +1009,70 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.resetResult {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 260px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.resetResultGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.resetResultHeading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.resetResultList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.resetResultItem {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.resetResultName {
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 550;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resetResultReason,
+.resetResultFailure {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.resetResultFailure {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 /* ==================== Room Stop Error Banner ==================== */
 
 .stopErrorBar {

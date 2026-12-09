@@ -80,5 +80,6 @@
 .body {
   padding: 6px 22px 20px;
   font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
   overflow-x: auto;
 }

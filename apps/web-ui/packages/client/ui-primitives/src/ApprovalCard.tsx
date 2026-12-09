@@ -7,7 +7,7 @@ import {
 } from "./icons/index.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { focusWithoutRing } from "./focus.ts";
-import { isBehindModal, modalSelector } from "./useModalLayer.ts";
+import { isBehindModal, topModal } from "./useModalLayer.ts";
 import css from "./ApprovalCard.module.css";
 
 /** Semantic role for one approval decision button. */
@@ -207,7 +207,7 @@ export function ApprovalCard({
     if (el === null || el.contains(document.activeElement)) return;
     if (el.closest("[inert], [hidden]") !== null) return;
     // Yield to open modals or settings surfaces so they keep keyboard ownership.
-    if (isBehindModal(el) || document.querySelector(modalSelector) !== null) return;
+    if (isBehindModal(el) || topModal(document) !== undefined) return;
     // Only claim focus from a neutral state (body/documentElement), or when focus
     // still sits in the chain overlay fallback of the same composer seat: the card
     // mounts in the same commit that hides that fallback, and browsers typically

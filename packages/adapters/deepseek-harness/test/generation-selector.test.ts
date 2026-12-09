@@ -574,7 +574,7 @@ describe("DeepSeek executable generation probe", () => {
         "/v:off",
         "/s",
         "/c",
-        String.raw`""C:\Program Files\Deep%%Seek\dsh.cmd" "web" "--no-open" "--host" "127.0.0.1" "--port" "0""`,
+        String.raw`""C:\Program Files\Deep"^%"Seek\dsh.cmd" "web" "--no-open" "--host" "127.0.0.1" "--port" "0""`,
       ],
       windowsVerbatimArguments: true,
     });

@@ -947,18 +947,6 @@
   white-space: nowrap;
 }
 
-.phoneDetails {
-  padding: 8px 8px 16px;
-}
-
-.phoneDetails .hoverTitle {
-  display: none;
-}
-
-.phoneDetails :is(.hoverTitle, .hoverTime, .hoverStatus, .hoverPath) {
-  color: inherit;
-}
-
 /* Session drag insert marker: a leading chevron and 2px rule between rows,
    absolutely positioned so it neither resembles a row border nor changes layout. */
 .sessionRow.dropBefore,

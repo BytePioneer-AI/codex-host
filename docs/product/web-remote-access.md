@@ -85,7 +85,7 @@ codexhost web pair --public-url https://code.example.com --trusted-proxy 127.0.0
 
 > **HTTP 不加密。** 内容以明文传输，只在你信任的网络中使用。
 
-**只接受本地网络。** 监听所有网卡时，Web 只接受来自本机、局域网（`10/8`、`172.16/12`、`192.168/16`、链路本地）、经本机 Tailscale 地址到达的 Tailscale 设备，以及 IPv6 唯一本地 / 链路本地地址的直连；其他公网地址在认证前即返回 403，说明改用加密中转、Tailscale 或 `--public-url`。`100.64.0.0/10` 同时被 Tailscale 和运营商级 NAT 使用，只有在 `tailscale status` 报告的本机 Tailscale 地址上收到的连接才算 Tailscale；网卡上的其他 `100.64.0.0/10` 地址和公网 IP 都不出现在连接地址中。codexhost 中转、`--trusted-proxy` 列出的代理和本机回环上的隧道不受影响。确需让公网设备直连时，配置 `--public-url`（推荐 HTTPS），配置后公网直连按原规则凭令牌访问。
+**只接受本地网络。** 监听所有网卡时，Web 只接受来自本机、局域网（`10/8`、`172.16/12`、`192.168/16`、链路本地）、经本机 Tailscale 地址到达的 Tailscale 设备，以及 IPv6 唯一本地 / 链路本地地址的直连；其他公网地址在认证前即返回 403，说明改用加密中转、Tailscale 或 `--public-url`。`100.64.0.0/10` 同时被 Tailscale 和运营商级 NAT 使用，只有在 `tailscale status` 报告的本机 Tailscale 地址上收到的连接才算 Tailscale；网卡上的其他 `100.64.0.0/10` 地址和公网 IP 都不出现在连接地址中。codexhost 中转、`--trusted-proxy` 列出的代理和本机回环上的隧道不受影响。确需让公网设备直连时，配置 `--public-url`。该选项只影响链接、二维码和公网直连准入，不会启用 TLS：使用 `https://` 地址时，须在 Web 前部署 TLS 终止的反向代理或隧道（见下文[使用自己的域名或隧道](#使用自己的域名或隧道)），否则该地址无法连接；同时 Web 的 HTTP 端口会接受公网设备并以明文传输令牌，应只对代理开放该端口（例如让 Web 只监听 `127.0.0.1`）。
 
 前台 Web 不能在页面上更改监听地址，可以使用已有地址或 Tailscale HTTPS。
 

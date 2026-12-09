@@ -624,6 +624,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   workspaceFiles: z.literal(1).optional(),
   /** Peer supports officeToPdf/render over /api/peer/v1/workspace-files/rpc. */
   officePreview: z.literal(1).optional(),
+  /** /api/peer/v1/terminals/rpc and /api/peer/v1/terminals/mux are available. */
+  terminals: z.literal(1).optional(),
   /** /api/peer/v1/delegation is available for fixed-whitelist cross-host delegation. */
   delegation: z.literal(1).optional(),
   /** POST /api/peer/v1/peers is available. */

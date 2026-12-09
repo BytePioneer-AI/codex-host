@@ -103,6 +103,9 @@ import {
   UNGROUPED_KEY,
 } from "../tree.ts";
 import { pinOrderSource } from "../pin-order.ts";
+
+/** Sidebar key of the synthetic "Chats" group: Recents minus Workspace-owned Sessions. */
+const CHAT_GROUP_KEY = "chat";
 import { deriveActivityView } from "../activity-view.ts";
 import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-order.ts";
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
@@ -825,6 +828,54 @@ function SessionTree({
     groupRooms.length,
     forestRoots,
   ]);
+  // 聊天 sits between Workspaces and Recents and clones the Recents group with
+  // one difference: Sessions assigned to any Workspace are dropped, so only
+  // loose chats remain. Group-chat rooms are not Workspace-owned and keep
+  // their Recents treatment (renderGroup merges them like it does for Recents).
+  const workspaceOwnedSessionIds = useMemo(() => {
+    const owned = new Set<string>();
+    for (const workspace of workspaces) for (const id of workspace.sessionIds) owned.add(id);
+    return owned;
+  }, [workspaces]);
+  const chatGroup = useMemo((): GroupNode | undefined => {
+    const recent = groups.find((group) => group.key === UNGROUPED_KEY);
+    if (recent === undefined) return undefined;
+    const nodes = [...forestRoots.values()]
+      .filter((node) => !workspaceOwnedSessionIds.has(node.id))
+      .sort(
+        (a, b) =>
+          (b.tree?.updatedAt ?? b.updatedAt) - (a.tree?.updatedAt ?? a.updatedAt) ||
+          a.id.localeCompare(b.id),
+      );
+    if (nodes.length === 0) return undefined;
+    const expanded = groupExpansion[CHAT_GROUP_KEY] ?? true;
+    const activity = { running: 0, pendingInteraction: 0, completed: 0 };
+    for (const node of nodes) {
+      if (node.archived) continue;
+      activity.running +=
+        Number(node.running || node.runningSubagentCount > 0) + (node.tree?.activity.running ?? 0);
+      activity.pendingInteraction +=
+        Number(node.pendingInteraction !== undefined) +
+        (node.tree?.activity.pendingInteraction ?? 0);
+      activity.completed += Number(node.completed) + (node.tree?.activity.completed ?? 0);
+    }
+    return {
+      key: CHAT_GROUP_KEY,
+      workspaceId: undefined,
+      cwd: undefined,
+      createdAt: undefined,
+      label: "",
+      sessionCount: nodes.length,
+      expanded,
+      activity,
+      containsCurrent: nodes.some(
+        (node) =>
+          node.id === current ||
+          (current !== undefined && node.tree?.descendantIds.includes(current)),
+      ),
+      sessions: expanded ? nodes : [],
+    };
+  }, [current, forestRoots, groupExpansion, groups, workspaceOwnedSessionIds]);
   const now = useRelativeTimeNow();
   const sessionWindow = (group: GroupNode) =>
     sidebarWindow(
@@ -838,11 +889,13 @@ function SessionTree({
     if (sessionDropCommitted.current) return;
     sessionDropCommitted.current = true;
     setDrag(null);
-    const group = groups.find((candidate) => candidate.key === activeDrag.accountKey);
+    const group =
+      groups.find((candidate) => candidate.key === activeDrag.accountKey) ??
+      (activeDrag.accountKey === CHAT_GROUP_KEY ? chatGroup : undefined);
     if (group === undefined) return;
     if (over.id === activeDrag.sessionId) return;
     const accountSessionIds =
-      activeDrag.accountKey === UNGROUPED_KEY
+      activeDrag.accountKey === UNGROUPED_KEY || activeDrag.accountKey === CHAT_GROUP_KEY
         ? ungroupedSessionIds
         : workspaces.find((workspace) => workspace.workspaceId === activeDrag.accountKey)
             ?.sessionIds;
@@ -1020,6 +1073,11 @@ function SessionTree({
         parents: reorderParents,
       });
     const isRecentGroup = workspaceId === undefined;
+    // The Chats clone shares the Recents presentation (rooms merged in, recent
+    // order) but needs its own row-key namespace: the same loose Session can
+    // render in both groups, and AnimatedRows keys must stay unique.
+    const isChatGroup = group.key === CHAT_GROUP_KEY;
+    const groupRowPrefix = isChatGroup ? "chat" : "recent";
     const recentWindow =
       isRecentGroup && group.expanded
         ? recentSidebarWindow(
@@ -1049,14 +1107,16 @@ function SessionTree({
     );
     const rowKeyOf = (id: string): string =>
       workspaceId === undefined
-        ? `recent:${id}`
+        ? isChatGroup
+          ? `chat:${id}`
+          : `recent:${id}`
         : linkedRows.has(id)
           ? `linked:${group.key}:${id}`
           : `session:${id}`;
     if (recentWindow !== null) {
       for (const entry of recentWindow.entries) {
         if (entry.kind === "group") {
-          rowKeys.push(`recent-group:${entry.room.roomId}`);
+          rowKeys.push(`${groupRowPrefix}-group:${entry.room.roomId}`);
           for (const key of threadView.rowKeys(entry.members, rowKeyOf)) rowKeys.push(key);
         } else {
           for (const key of threadView.rowKeys([entry.node], rowKeyOf)) rowKeys.push(key);
@@ -1320,7 +1380,7 @@ function SessionTree({
       >
         {workspaceId === undefined ? (
           <SectionHeading
-            label={t("group.ungrouped")}
+            label={isChatGroup ? t("group.chat") : t("group.ungrouped")}
             expanded={group.expanded}
             onToggle={() => {
               toggleGroup(group);
@@ -1435,11 +1495,11 @@ function SessionTree({
             {recentWindow !== null ? (
               recentWindow.entries.map((entry) =>
                 entry.kind === "group" ? (
-                  <Fragment key={`recent-group:${entry.room.roomId}`}>
+                  <Fragment key={`${groupRowPrefix}-group:${entry.room.roomId}`}>
                     <div>
                       {renderSlot("sidebar.workspaces.groups.row", {
                         roomId: entry.room.roomId,
-                        rowKey: `recent-group:${entry.room.roomId}`,
+                        rowKey: `${groupRowPrefix}-group:${entry.room.roomId}`,
                         placement: "recent",
                         showHost: !singleRemoteHostScoped,
                       })}
@@ -1562,6 +1622,9 @@ function SessionTree({
       );
     }
   }
+  // 聊天 rides between the Workspace section and Recents; it only renders
+  // when it has members, so an all-Workspace catalog shows no empty header.
+  if (chatGroup !== undefined) groupRows.push(renderGroup(chatGroup, 0));
   const recentRoot = rootGroups.find((group) => group.key === UNGROUPED_KEY);
   if (recentRoot !== undefined) groupRows.push(renderGroup(recentRoot, 0));
   return (

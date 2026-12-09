@@ -88,6 +88,8 @@ import {
   RELEASE_ANNOUNCEMENT_GET_METHOD,
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
+import { resolveDelegatedProjectId } from "./delegation-project.js";
+import { listNativeProjects } from "./native-project-list.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import {
   GROUPS_CHANGED_EVENT,
@@ -1771,6 +1773,12 @@ export class AppServerHost {
         this.#startOfficialDelegation(input, resolveConfiguration, readParent, role),
       listOfficial: (input) => this.#listDelegationThreads(input),
       officialThreadMetadata: (threadId) => this.#readThreadMetadata(threadId),
+      resolveDelegatedProject: (input) =>
+        resolveDelegatedProjectId({
+          environment: this.#options.environment ?? process.env,
+          listNativeProjects: () => this.#listDelegationNativeProjects(),
+          ...input,
+        }),
       sharedParentMetadata: async (threadId) => {
         const bridge = options.sharedThreads;
         if (!bridge?.options.delegateCreates) return null;
@@ -2972,7 +2980,9 @@ export class AppServerHost {
           const options = this.#observedSessionUsage.requestOptions("initialize", params);
           const nativeParams = options ? { ...params, ...options } : params;
           const response = await this.#officialRuntime.initializeProtocol(nativeParams);
-          if (!isRecord(response.error)) this.#observedSessionUsage.initialized(nativeParams);
+          if (!isRecord(response.error)) {
+            this.#observedSessionUsage.initialized(nativeParams);
+          }
           await this.#writer.json({ ...response, id: request.id });
           this.#nativeAccountObserver?.initialized(nativeGeneration);
           this.#scheduleSectionReconciliation();
@@ -4300,7 +4310,7 @@ export class AppServerHost {
   async #readThreadMetadata(
     threadId: string,
     owner?: SharedThreadBridge,
-  ): Promise<{ cwd?: string; title?: string; projectId?: string } | null> {
+  ): Promise<{ cwd?: string; title?: string; projectId?: string; projectless?: boolean } | null> {
     const params = { threadId, includeTurns: false };
     const response = owner
       ? await owner.request("thread/read", params)
@@ -4314,6 +4324,7 @@ export class AppServerHost {
     return {
       ...(typeof thread.cwd === "string" && thread.cwd.trim() ? { cwd: thread.cwd } : {}),
       ...(projectId ? { projectId } : {}),
+      ...(thread.workspaceKind === "projectless" ? { projectless: true } : {}),
       ...(typeof title === "string" && title.trim() ? { title } : {}),
     };
   }
@@ -6699,6 +6710,24 @@ export class AppServerHost {
         response.result.project.id === projectId,
       () => false,
     );
+  }
+
+  async #listDelegationNativeProjects() {
+    if (!this.#options.externalOnly && !this.#officialRuntime.hasProtocolInitialization()) {
+      return undefined;
+    }
+    return listNativeProjects({
+      request: async (method, params) => {
+        const reply = await this.#requestOfficial(method, params);
+        if (isRecord(reply.error)) {
+          const code = typeof reply.error.code === "number" ? reply.error.code : -32000;
+          const message =
+            typeof reply.error.message === "string" ? reply.error.message : "Native request failed";
+          return { error: { code, message } };
+        }
+        return { result: reply.result ?? null };
+      },
+    });
   }
 
   /** Clear External assignments to a project official Codex reported as deleted. */
